@@ -1099,3 +1099,63 @@ fn a_disputed_cluster_beside_a_separator_leaves_it_intact() {
     assert_eq!(fresh.cells[0][10], '│');
     assert_eq!(outside(&screen, 0, 8..10), outside(&fresh, 0, 8..10));
 }
+
+/// Stage 7c follow-up review F3: a cluster whose per-char width is far
+/// beyond what a cell can record (402 cells for 201 joined people) is
+/// still judged by its true width: on a 300-column screen it is drawn as
+/// U+FFFD, in the text and in the prompt.
+#[test]
+fn a_very_long_cluster_is_judged_by_its_true_width() {
+    let cluster = format!("\u{1F469}{}", "\u{200D}\u{1F469}".repeat(200));
+    let ed = editor_with(&cluster, 300, 3);
+    let bytes = frame(&ed);
+    assert!(
+        !String::from_utf8_lossy(&bytes).contains(&cluster),
+        "the raw cluster was written"
+    );
+    let s = Screen::emulate(&bytes, 300, 3, true);
+    assert_eq!(s.cells[0][0], '\u{fffd}');
+    // The prompt draws text the same way.
+    let mut ed = editor_with("", 300, 3);
+    ed.handle(&Event::Key(KeyEvent::new(
+        KeyCode::Char('o'),
+        Modifiers::CTRL,
+    )));
+    ed.handle(&Event::Paste {
+        text: cluster.clone(),
+    });
+    let bytes = frame(&ed);
+    assert!(!String::from_utf8_lossy(&bytes).contains(&cluster));
+    Screen::emulate(&bytes, 300, 3, true);
+}
+
+/// The boundary of what a cell records: a spill of 255 is kept (and
+/// repainted), 256 is drawn as U+FFFD whatever room there is.
+#[test]
+fn spill_beyond_a_cell_falls_back() {
+    use crate::grid::Grid;
+    use flash_core::theme::Style;
+    let mut g = Grid::new(1000, 1);
+    g.put_disputed(
+        0,
+        0,
+        1000,
+        "\u{1F469}\u{200D}\u{1F4BB}",
+        2,
+        Style::default(),
+        255,
+    );
+    assert_eq!(g.cell(0, 0).spill, 255);
+    assert_eq!(g.cell(0, 0).symbol, "\u{1F469}\u{200D}\u{1F4BB}");
+    g.put_disputed(
+        10,
+        0,
+        1000,
+        "\u{1F469}\u{200D}\u{1F4BB}",
+        2,
+        Style::default(),
+        256,
+    );
+    assert_eq!(g.cell(10, 0).symbol, "\u{fffd}");
+    assert_eq!(g.cell(10, 0).spill, 0);
+}

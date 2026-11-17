@@ -204,8 +204,18 @@ impl Editor {
     }
 
     /// Delivers the queued events now (after direct API calls; `handle`
-    /// and `run` deliver on their own). Returns what subscribers changed.
+    /// and `run` deliver on their own), then brings every view on screen
+    /// up to date with its document: this is the outermost boundary of
+    /// every operation, after anything a subscriber edited (Stage 7c
+    /// follow-up review F1). Returns what subscribers changed.
     pub fn flush_events(&mut self) -> Effects {
+        let mut fx = self.deliver_queued();
+        fx.scroll |= self.sync_visible();
+        fx
+    }
+
+    /// The bounded delivery rounds of [`flush_events`](Self::flush_events).
+    fn deliver_queued(&mut self) -> Effects {
         let mut fx = Effects::default();
         for _ in 0..MAX_ROUNDS {
             if self.hooks.queue.is_empty() {

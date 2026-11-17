@@ -1439,3 +1439,58 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `cargo +1.90.0 test --offline --workspace --no-run` builds every target.
   Not verified: a build on 1.85 or 1.88 (neither is installed); no CI job
   exists.
+
+## 054 — Follow-up review: one preparation boundary, a typed `:wq`, true cluster widths, frames counted apart
+
+- **Date:** 2026-11-17 (Stage 7c follow-up review,
+  `docs/reviews/stage-7c-follow-up-review.md`; amends 049–051)
+- **Decision:**
+  - Visible views are brought up to date at the end of
+    `Editor::flush_events`, which every `handle` and `run` reaches at
+    its outermost level after hook delivery has settled (and which a
+    frontend calls after direct API use). A named command, a composed
+    command, and a hook that edits after a key all leave every visible
+    view current. One check per visible view, O(1) when current.
+  - `:wq` is a typed intent, `QuitAfter::Save(doc)`, replacing the
+    editor-wide `quit_after_save` flag; a quit waiting for saves in
+    progress is `QuitAfter::Saves`. The quit happens only after a
+    *successful* save of that document (then `quit` asks if anything is
+    still unsaved, e.g. text typed during the save); a conflict keeps
+    the intent while the overwrite question is open; a failure, a
+    declined overwrite, or a cancelled or empty save-as cancels it.
+    Another document's save never fires it.
+  - A disputed cluster is judged by its full per-char width: the
+    U+FFFD fallback is taken when that width would cross the right
+    edge or exceeds what a cell records (spill > 255), never after
+    saturating it. Text and prompt/status drawing share the path.
+  - Frame statistics come from their own samples (`Frame`), one per
+    frame written, including frames caused only by a worker's result;
+    event statistics from `Timing`. Each 32 bytes; `MAX_SAMPLES` of each
+    is 16 MiB together.
+- **Alternatives:** adding a sync call to `run` as well (misses hook
+  edits delivered after it); keeping a boolean and checking the save's
+  result (still inherited by an unrelated save after a cancelled
+  save-as); widening `Cell::spill` to `u16` (moves the limit, keeps the
+  saturation bug class).
+- **Why:** the follow-up review reproduced stale layouts after
+  `run_named("insert-text")` and after a selection hook's edit; `:wq
+  existing` on an unmodified file exiting without writing; a cancelled
+  `:wq` save-as quitting at a later save; a 201-person ZWJ cluster (402
+  cells per char) written raw on a 300-column screen.
+- **Evidence:** `editor/tests.rs`
+  (`a_named_edit_keeps_every_visible_view_current`,
+  `a_composed_command_keeps_every_visible_view_current`,
+  `a_hook_edit_after_a_key_keeps_every_visible_view_current`);
+  `commands_tests.rs` (`wq_onto_an_existing_file_asks_before_quitting`,
+  `wq_does_not_quit_after_a_failed_save`,
+  `cancelling_wq_save_as_cancels_the_quit`,
+  `wq_quits_after_its_own_save_succeeds`,
+  `wq_asks_when_the_document_changed_during_the_save`,
+  `a_quit_waiting_for_a_save_is_cancelled_by_a_declined_overwrite`);
+  pty (`wq_onto_an_existing_file_asks_and_no_keeps_running`,
+  `a_cancelled_wq_does_not_quit_after_a_later_save`, both failing with
+  the old `commands.rs`/`mod.rs`); `render/tests.rs`
+  (`a_very_long_cluster_is_judged_by_its_true_width`,
+  `spill_beyond_a_cell_falls_back`); `latency.rs`
+  (`frames_are_counted_once_each`). Every test failed before its fix,
+  except the latency one (written with the new API).

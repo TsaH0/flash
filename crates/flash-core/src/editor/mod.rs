@@ -229,7 +229,7 @@ pub struct Editor {
     /// A count typed before a command.
     count: Option<std::num::NonZeroUsize>,
     /// `:wq`: quit once the pending save succeeds.
-    quit_after_save: bool,
+    quit_after: Option<commands::QuitAfter>,
     /// Search state: the pattern, highlighting, an incremental search.
     search: find::Search,
     /// Styles for drawing, from the config's `[theme]` layers.
@@ -266,7 +266,7 @@ impl Editor {
             modes: Modes::default(),
             keymap: Keymap::default(),
             count: None,
-            quit_after_save: false,
+            quit_after: None,
             search: find::Search::default(),
             theme: crate::theme::Theme::default(),
             tiling: tiles::Tiling::default(),
