@@ -245,6 +245,7 @@ esc = "prompt-no"
 "ui.selection" = "reverse"
 "ui.cursor" = "reverse"
 "ui.search" = "underline"
+"ui.mark" = "underline"
 "ui.statusline" = "reverse"
 "ui.prompt" = {}
 "ui.separator" = "reverse"

@@ -246,6 +246,20 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         |ed, cx| on_view(ed, cx, |ed, v| ed.replace(v, true, cx.arg.unwrap_or(""))),
     ),
     (
+        "mark",
+        "Mark every selection with a decoration (the argument: a theme scope, default ui.mark).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.mark_selections(v, cx.arg.filter(|a| !a.is_empty()))
+            })
+        },
+    ),
+    (
+        "mark-clear",
+        "Remove every mark made with `mark`.",
+        |ed, _| ed.mark_clear(),
+    ),
+    (
         "keep-primary",
         "Keep only the primary selection.",
         |ed, cx| on_view(ed, cx, |ed, v| ed.collapse_to_primary(v)),

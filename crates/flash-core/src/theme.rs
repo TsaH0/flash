@@ -222,13 +222,16 @@ pub struct Theme {
     ui: UiStyles,
 }
 
-/// The scope names [`UiStyles`] reads.
-pub const UI_SCOPES: [&str; 8] = [
+/// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
+/// `ui.mark`.
+pub const UI_SCOPES: [&str; 9] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
     "ui.cursor",
     "ui.search",
+    // The `mark` command's default decoration (Stage 8).
+    "ui.mark",
     "ui.statusline",
     "ui.prompt",
     "ui.separator",
