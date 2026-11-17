@@ -265,6 +265,67 @@ fn split_long_line_case(json: &mut Option<std::fs::File>, idle: &str, split: boo
     }
 }
 
+/// Stage 8: the `medium` fixture (1 MB) at 80×24 with `n` decorated
+/// markers spread over its lines (several on the screen), the key pattern
+/// typed in insert mode in the middle; each key's event plus frame.
+fn markers_case(json: &mut Option<std::fs::File>, idle: &str, n: usize) {
+    use flash_core::marker::MarkerSpec;
+    let fx = common::medium();
+    let mut editor = flash_core::Editor::new(80, 24);
+    let doc = editor.open(Text::from(fx.content.as_str()), None);
+    let view = editor.open_view(doc).unwrap();
+    let ns = editor
+        .register_namespace("bench", flash_core::Owner::CONFIG)
+        .unwrap();
+    let decoration = Some(editor.scope("ui.search"));
+    let text = editor.document(doc).unwrap().text().snapshot();
+    let lines = text.line_count();
+    let specs = (0..n).map(|i| {
+        let r = text.line_range(i * lines / n).unwrap();
+        MarkerSpec {
+            decoration,
+            ..MarkerSpec::new(r.start, r.end, ns, flash_core::Owner::CONFIG)
+        }
+    });
+    editor.add_markers(doc, specs).unwrap();
+    let middle = text.line_start(lines / 2).unwrap();
+    editor
+        .set_selection(view, flash_core::Selection::point(middle))
+        .unwrap();
+    let mut t = 0u64;
+    editor.handle_at(
+        &Event::Key(KeyEvent::plain(KeyCode::Char('i'))),
+        Timestamp::from_nanos(t),
+    );
+    let mut renderer = Renderer::new();
+    let mut sink: Vec<u8> = Vec::with_capacity(1 << 16);
+    renderer.render(&editor, 0, &mut sink).unwrap();
+    let mut events = Vec::with_capacity(REPEATS * 20);
+    for _ in 0..REPEATS {
+        for event in pattern() {
+            t += 100_000_000;
+            sink.clear();
+            let start = Instant::now();
+            editor.handle_at(&event, Timestamp::from_nanos(t));
+            renderer.render(&editor, 0, &mut sink).unwrap();
+            events.push(start.elapsed().as_nanos() as u64);
+            black_box(&sink);
+        }
+    }
+    let op = format!("key pattern, {n} markers");
+    let s = summarize(&events).expect("non-empty");
+    println!(
+        "{:<10} {:<9} {:<6} {:>8} {:>8} {:>8} {:>10}  ({op})",
+        "medium", "80x24", "cells", s.p50, s.p95, s.p99, s.max
+    );
+    if let Some(f) = json.as_mut() {
+        let fields = format!(
+            r#""fixture":"medium","viewport":"80x24","op":"{op}","strategy":"cells","markers":{n}{idle}"#
+        );
+        writeln!(f, "{}", s.to_json(&fields)).unwrap();
+    }
+}
+
 fn main() {
     // `cargo bench` passes `--bench`; ignore arguments.
     let fixtures = [
@@ -326,4 +387,7 @@ fn main() {
     highlight_case(&mut json, &idle, false);
     split_long_line_case(&mut json, &idle, false);
     split_long_line_case(&mut json, &idle, true);
+    for n in [0, 1_000, 10_000, 100_000] {
+        markers_case(&mut json, &idle, n);
+    }
 }

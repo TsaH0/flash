@@ -120,9 +120,9 @@ proptest! {
     /// One change: every marker where the model puts it, invalidated ones
     /// gone, the store sorted, and range queries equal to filtering.
     #[test]
-    fn mapping_matches_the_model((s, c, wants, queries) in case()) {
+    fn mapping_matches_the_model((s, c, wants, queries) in case(), chunk in 2usize..9) {
         let t = Text::from(s.as_str());
-        let mut m = Markers::default();
+        let mut m = Markers::with_chunk_max(chunk);
         let ids = m.add_all(&t, wants.iter().map(|&w| spec_for(&s, w))).unwrap();
         let before: Vec<Marker> = ids.iter().map(|&id| m.get(id).unwrap()).collect();
         m.map(&c);
@@ -155,9 +155,10 @@ proptest! {
     fn queries_match_filtering(
         spans in prop::collection::vec((0usize..2000, 0usize..300), 0..400),
         queries in prop::collection::vec((0usize..2400, 0usize..400), 1..20),
+        chunk in prop_oneof![Just(2usize), Just(5), Just(64), Just(512)],
     ) {
         let t = Text::from("x".repeat(2400).as_str());
-        let mut m = Markers::default();
+        let mut m = Markers::with_chunk_max(chunk);
         m.add_all(&t, spans.iter().map(|&(s, l)| MarkerSpec::new(s, s + l, Namespace(1), Owner::CONFIG)))
             .unwrap();
         let all: Vec<Marker> = m.iter().collect();
@@ -170,6 +171,102 @@ proptest! {
         let all: Vec<Marker> = m.iter().collect();
         for a in (0..2400).step_by(97) {
             prop_assert_eq!(query(&m, a, a + 50), query_model(&all, a, a + 50));
+        }
+    }
+}
+
+/// A tiny deterministic generator for the sequence test.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// A random edit of `s` (char boundaries): a few non-overlapping
+/// deletions and insertions.
+fn random_change(s: &str, rng: &mut Rng) -> ChangeSet {
+    let bounds: Vec<usize> = (0..=s.len()).filter(|&i| s.is_char_boundary(i)).collect();
+    let mut cuts: Vec<usize> = (0..rng.below(4) * 2)
+        .map(|_| bounds[rng.below(bounds.len())])
+        .collect();
+    cuts.sort_unstable();
+    let pieces = ["", "x", "é", "\n", "ab", "👩\u{200d}💻"];
+    let edits: Vec<(std::ops::Range<usize>, &str)> = cuts
+        .chunks(2)
+        .filter(|p| p.len() == 2)
+        .map(|p| (p[0]..p[1], pieces[rng.below(pieces.len())]))
+        .collect();
+    // Merge touching ranges away: keep only strictly separated ones.
+    let mut kept: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+    for e in edits {
+        if kept.last().is_none_or(|k| k.0.end < e.0.start) {
+            kept.push(e);
+        }
+    }
+    ChangeSet::from_edits(s.len(), kept).unwrap()
+}
+
+proptest! {
+    /// Many operations in a row, on a store with tiny chunks: adds,
+    /// removals, edits (each checked against mapping the model's markers
+    /// one by one) and queries.
+    #[test]
+    fn a_sequence_matches_the_model(seed in any::<u64>(), steps in 1usize..60, chunk in 2usize..6) {
+        let mut rng = Rng(seed);
+        let mut s = "hello wörld\nsecond line\n👩\u{200d}💻 third".to_owned();
+        let mut m = Markers::with_chunk_max(chunk);
+        // The model: id → (start, end, gravities, invalidate).
+        let mut model: Vec<Marker> = Vec::new();
+        for _ in 0..steps {
+            let t = Text::from(s.as_str());
+            match rng.below(5) {
+                0 | 1 => {
+                    let w = Want {
+                        a: rng.next() as usize,
+                        b: rng.next() as usize,
+                        start_after: rng.below(2) == 0,
+                        end_after: rng.below(2) == 0,
+                        invalidate: rng.below(2) == 0,
+                    };
+                    let id = m.add(&t, spec_for(&s, w)).unwrap();
+                    model.push(m.get(id).unwrap());
+                }
+                2 if !model.is_empty() => {
+                    let gone = model.swap_remove(rng.below(model.len()));
+                    prop_assert!(m.remove(gone.id));
+                }
+                _ => {
+                    let c = random_change(&s, &mut rng);
+                    let mut next = Vec::new();
+                    for old in &model {
+                        if let Some((start, end)) = super::proptests::model(&c, old) {
+                            next.push(Marker { start, end, ..*old });
+                        }
+                    }
+                    model = next;
+                    m.map(&c);
+                    s = super::super::changeset::reference::apply_ops(c.ops(), &s);
+                }
+            }
+            prop_assert_eq!(m.len(), model.len());
+            for k in &model {
+                prop_assert_eq!(m.get(k.id), Some(*k));
+            }
+            let order: Vec<(usize, usize, MarkerId)> = m.iter().map(|k| (k.start, k.end, k.id)).collect();
+            prop_assert!(order.windows(2).all(|w| (w[0].0, w[0].1) <= (w[1].0, w[1].1)), "{:?}", order);
+            let (a, b) = (rng.below(s.len() + 2), rng.below(s.len() + 2));
+            let (a, b) = (a.min(b), a.max(b));
+            prop_assert_eq!(query(&m, a, b), query_model(&model, a, b));
         }
     }
 }

@@ -27,15 +27,20 @@
 //! - Undo maps markers through the inverse change like any other commit;
 //!   it does not bring back removed markers or restore earlier ranges.
 //!
-//! # Storage (Phase A)
+//! # Storage (Phase B, DECISIONS 055)
 //!
-//! One vector of slots sorted by `(start, end, id)`, mapped in one pass
-//! per commit: O(markers · log edit groups) time, no allocation once its
-//! scratch space is grown. Range queries use an implicit interval tree
-//! over the same vector (the `cgranges` layout: each slot also holds the
-//! largest end in its subtree, recomputed in O(markers) after each
-//! change), so a viewport query costs O(log markers + hits). A marker ID
-//! finds its slot through a slot map.
+//! Markers sorted by `(start, end, id)` and cut into chunks of 256 to
+//! 512. Each chunk stores positions relative to its own `delta`. An edit
+//! remaps only the chunks whose span (first start to largest end) one of
+//! its edit groups touches; every other chunk lies strictly between
+//! groups, where the change shifts all positions by the same amount, and
+//! only adds that to its `delta`. A typing commit with 100,000 markers is
+//! then O(chunks + one chunk), not O(markers). Range queries skip chunks
+//! by their span and scan the rest. A marker ID finds its chunk and index
+//! through a slot map. The Phase A store (one sorted vector, every marker
+//! mapped on every commit) measured 1.7 ms per commit at 100,000 markers;
+//! the property tests check this store against a naive model (each
+//! marker mapped alone with `map_pos`).
 
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -173,14 +178,16 @@ const START_AFTER: u8 = 1;
 const END_AFTER: u8 = 2;
 const INVALIDATE: u8 = 4;
 
-/// One marker's place in the sorted vector.
+/// Markers per chunk a chunk is split at twice of (Phase B).
+const CHUNK: usize = 256;
+
+/// One marker's place in its chunk. Positions are stored relative to the
+/// chunk's `delta`: the marker's offsets are `start + delta` and
+/// `end + delta`.
 #[derive(Debug, Clone, Copy)]
 struct Slot {
     start: usize,
     end: usize,
-    /// The largest `end` in this slot's subtree of the implicit interval
-    /// tree.
-    max: usize,
     id: Key,
     flags: u8,
 }
@@ -199,11 +206,67 @@ impl Slot {
     }
 }
 
-/// What a marker carries besides its range.
+new_key_type! {
+    /// A chunk, by a key that survives chunks being added and removed.
+    struct ChunkKey;
+}
+
+/// A run of markers, sorted by `(start, end, id)`, whose positions all
+/// move together while no edit touches the run.
+#[derive(Debug, Clone, Default)]
+struct Chunk {
+    slots: Vec<Slot>,
+    /// Added to every stored position (an edit before the chunk shifts
+    /// it in O(1)).
+    delta: isize,
+    /// The largest stored `end` (without `delta`).
+    max_end: usize,
+    /// Remapped by the edit being mapped (cleared after it).
+    touched: bool,
+}
+
+impl Chunk {
+    fn abs(&self, stored: usize) -> usize {
+        stored.wrapping_add_signed(self.delta)
+    }
+
+    /// The first marker's start and the largest end, as offsets.
+    fn span(&self) -> (usize, usize) {
+        (self.abs(self.slots[0].start), self.abs(self.max_end))
+    }
+
+    fn first_key(&self) -> (usize, usize, Key) {
+        let s = self.slots[0];
+        (self.abs(s.start), self.abs(s.end), s.id)
+    }
+
+    fn last_key(&self) -> (usize, usize, Key) {
+        let s = self.slots[self.slots.len() - 1];
+        (self.abs(s.start), self.abs(s.end), s.id)
+    }
+
+    /// Folds `delta` into the stored positions.
+    fn normalize(&mut self) {
+        if self.delta != 0 {
+            for s in &mut self.slots {
+                s.start = s.start.wrapping_add_signed(self.delta);
+                s.end = s.end.wrapping_add_signed(self.delta);
+            }
+            self.max_end = self.max_end.wrapping_add_signed(self.delta);
+            self.delta = 0;
+        }
+    }
+
+    fn recompute_max(&mut self) {
+        self.max_end = self.slots.iter().map(|s| s.end).max().unwrap_or(0);
+    }
+}
+
+/// What a marker carries besides its range, and where its slot is.
 #[derive(Debug, Clone, Copy)]
 struct Entry {
-    /// Index of its slot.
-    slot: usize,
+    chunk: ChunkKey,
+    index: usize,
     namespace: Namespace,
     owner: Owner,
     data: u64,
@@ -213,34 +276,78 @@ struct Entry {
 /// The markers of one document.
 #[derive(Debug, Clone, Default)]
 pub struct Markers {
-    /// Sorted by [`Slot::key`].
-    slots: Vec<Slot>,
+    /// The chunks in order: every marker of one sorts at or before every
+    /// marker of the next.
+    order: Vec<ChunkKey>,
+    chunks: SlotMap<ChunkKey, Chunk>,
     entries: SlotMap<Key, Entry>,
     /// This store's tag in its [`MarkerId`]s (0 until the first marker).
     tag: u64,
-    /// The interval tree's top level (`floor(log2(len))`), if not empty.
-    levels: Option<u32>,
+    /// Markers per chunk before a split halves it (tests make it small).
+    chunk_max: usize,
     /// Scratch for the change set's edit groups.
     groups: Vec<Group>,
+    /// Scratch: the chunks an edit touched.
+    touched: Vec<ChunkKey>,
 }
 
 impl Markers {
+    /// A store whose chunks split above `chunk_max` markers (tests).
+    #[cfg(test)]
+    pub(crate) fn with_chunk_max(chunk_max: usize) -> Markers {
+        Markers {
+            chunk_max: chunk_max.max(2),
+            ..Markers::default()
+        }
+    }
+
+    fn max(&self) -> usize {
+        if self.chunk_max == 0 {
+            2 * CHUNK
+        } else {
+            self.chunk_max
+        }
+    }
+
     pub fn len(&self) -> usize {
-        self.slots.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
+        self.entries.is_empty()
     }
 
-    /// Adds a marker after checking its range against `text`. O(markers).
+    /// Adds a marker after checking its range against `text`.
+    /// O(log chunks + chunk size).
     pub fn add(&mut self, text: &Text, spec: MarkerSpec) -> Result<MarkerId, MarkerError> {
         let key = self.insert_entry(text, spec)?;
-        let slot = self.slot_for(key, &spec);
-        let at = self.slots.partition_point(|s| s.key() < slot.key());
-        self.slots.insert(at, slot);
-        self.reindex_from(at);
-        self.build_index();
+        let slot = slot_for(key, &spec);
+        let k = slot.key();
+        // The last chunk whose first marker sorts at or before it.
+        let at = self
+            .order
+            .partition_point(|&c| self.chunks[c].first_key() <= k)
+            .saturating_sub(1);
+        match self.order.get(at).copied() {
+            None => {
+                let c = self.chunks.insert(Chunk {
+                    slots: vec![slot],
+                    max_end: slot.end,
+                    ..Chunk::default()
+                });
+                self.order.push(c);
+                self.reindex(c, 0);
+            }
+            Some(c) => {
+                let chunk = &mut self.chunks[c];
+                chunk.normalize();
+                let i = chunk.slots.partition_point(|s| s.key() < k);
+                chunk.slots.insert(i, slot);
+                chunk.max_end = chunk.max_end.max(slot.end);
+                self.reindex(c, i);
+                self.split_if_full(at);
+            }
+        }
         Ok(self.id(key))
     }
 
@@ -255,48 +362,56 @@ impl Markers {
         for spec in &specs {
             check(text, spec)?;
         }
+        let mut all = self.take_all();
         let mut ids = Vec::with_capacity(specs.len());
         for spec in specs {
             let key = self.insert_entry(text, spec)?;
-            let slot = self.slot_for(key, &spec);
-            self.slots.push(slot);
+            all.push(slot_for(key, &spec));
             ids.push(self.id(key));
         }
-        self.slots.sort_unstable_by_key(Slot::key);
-        self.reindex_from(0);
-        self.build_index();
+        self.rebuild(all);
         Ok(ids)
     }
 
-    /// Removes a marker; whether it existed. O(markers).
+    /// Removes a marker; whether it existed. O(chunk size).
     pub fn remove(&mut self, id: MarkerId) -> bool {
         let Some(entry) = self.own(id).and_then(|key| self.entries.remove(key)) else {
             return false;
         };
-        self.slots.remove(entry.slot);
-        self.reindex_from(entry.slot);
-        self.build_index();
+        let chunk = &mut self.chunks[entry.chunk];
+        chunk.slots.remove(entry.index);
+        if chunk.slots.is_empty() {
+            self.chunks.remove(entry.chunk);
+            self.order.retain(|&c| c != entry.chunk);
+        } else {
+            chunk.recompute_max();
+            self.reindex(entry.chunk, entry.index);
+        }
         true
     }
 
     /// Removes every marker `remove` says to; how many. O(markers).
     pub fn remove_where(&mut self, mut remove: impl FnMut(&Marker) -> bool) -> usize {
-        let before = self.slots.len();
         let tag = self.tag;
-        let entries = &mut self.entries;
-        self.slots.retain(|slot| {
-            let m = marker(tag, slot, &entries[slot.id]);
-            if remove(&m) {
-                entries.remove(slot.id);
-                false
-            } else {
-                true
-            }
-        });
-        let removed = before - self.slots.len();
+        let mut removed = 0;
+        for &c in &self.order {
+            let chunk = &mut self.chunks[c];
+            let delta = chunk.delta;
+            let entries = &mut self.entries;
+            chunk.slots.retain(|slot| {
+                let m = marker(tag, delta, slot, &entries[slot.id]);
+                if remove(&m) {
+                    entries.remove(slot.id);
+                    removed += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         if removed > 0 {
-            self.reindex_from(0);
-            self.build_index();
+            let all = self.take_all();
+            self.rebuild(all);
         }
         removed
     }
@@ -304,117 +419,147 @@ impl Markers {
     /// The marker `id`, as it is now. O(1).
     pub fn get(&self, id: MarkerId) -> Option<Marker> {
         let entry = self.entries.get(self.own(id)?)?;
-        Some(marker(self.tag, &self.slots[entry.slot], entry))
+        let chunk = &self.chunks[entry.chunk];
+        Some(marker(
+            self.tag,
+            chunk.delta,
+            &chunk.slots[entry.index],
+            entry,
+        ))
     }
 
     /// Every marker, sorted by start (then end, then ID).
     pub fn iter(&self) -> impl Iterator<Item = Marker> + '_ {
-        self.slots
-            .iter()
-            .map(|s| marker(self.tag, s, &self.entries[s.id]))
+        self.order.iter().flat_map(move |&c| {
+            let chunk = &self.chunks[c];
+            chunk
+                .slots
+                .iter()
+                .map(move |s| marker(self.tag, chunk.delta, s, &self.entries[s.id]))
+        })
     }
 
     /// Calls `f` with every marker touching `range` (`start <=
     /// range.end() && end >= range.start()`), in order of start (then
-    /// end, then ID). O(log markers + hits).
+    /// end, then ID). O(chunks + markers in the chunks that touch it).
     pub fn for_each_in(&self, range: RangeInclusive<usize>, mut f: impl FnMut(Marker)) {
         let (a, b) = (*range.start(), *range.end());
-        let Some(levels) = self.levels else {
-            return;
-        };
-        let slots = &self.slots;
-        let n = slots.len();
-        let mut hit = |i: usize| f(marker(self.tag, &slots[i], &self.entries[slots[i].id]));
-        // (node, level, left subtree done): at most two entries per level.
-        let mut stack: [(usize, u32, bool); 130] = [(0, 0, false); 130];
-        let mut top = 0;
-        stack[top] = ((1usize << levels) - 1, levels, false);
-        top += 1;
-        while top > 0 {
-            top -= 1;
-            let (x, level, left_done) = stack[top];
-            if level <= 3 {
-                // A small subtree: scan it.
-                let i0 = x >> level << level;
-                let i1 = (i0 + (1usize << (level + 1)) - 1).min(n);
-                for (i, slot) in slots.iter().enumerate().take(i1).skip(i0) {
-                    if slot.start > b {
-                        break;
-                    }
-                    if slot.end >= a {
-                        hit(i);
-                    }
+        for &c in &self.order {
+            let chunk = &self.chunks[c];
+            let (first, max_end) = chunk.span();
+            if first > b {
+                break;
+            }
+            if max_end < a {
+                continue;
+            }
+            for s in &chunk.slots {
+                let (start, end) = (chunk.abs(s.start), chunk.abs(s.end));
+                if start > b {
+                    break;
                 }
-            } else if !left_done {
-                let y = x - (1usize << (level - 1));
-                stack[top] = (x, level, true);
-                top += 1;
-                // The left child may be past the end (an incomplete tree):
-                // visit it then, its own children decide.
-                if y >= n || slots[y].max >= a {
-                    stack[top] = (y, level - 1, false);
-                    top += 1;
+                if end >= a {
+                    f(marker(self.tag, chunk.delta, s, &self.entries[s.id]));
                 }
-            } else if x < n && slots[x].start <= b {
-                if slots[x].end >= a {
-                    hit(x);
-                }
-                stack[top] = (x + (1usize << (level - 1)), level - 1, false);
-                top += 1;
             }
         }
     }
 
     /// Maps every marker through `changes` (valid for the text they were
-    /// placed in; see the module docs). O(markers · log groups + ops);
-    /// nothing when there are no markers or `changes` is the identity.
+    /// placed in; see the module docs). A chunk no edit group touches
+    /// only shifts its `delta`: O(chunks · log groups + markers in
+    /// touched chunks · log groups + ops). Nothing when there are no
+    /// markers or `changes` is the identity.
     pub(crate) fn map(&mut self, changes: &ChangeSet) {
-        if self.slots.is_empty() || changes.is_identity() {
+        if self.entries.is_empty() || changes.is_identity() {
             return;
         }
         let mut groups = std::mem::take(&mut self.groups);
         changes.groups_into(&mut groups);
-        let mut sorted = true;
-        let mut removed = false;
-        let mut prev: Option<(usize, usize, Key)> = None;
-        for slot in &mut self.slots {
-            if slot.flags & INVALIDATE != 0 && deleted_whole(&groups, slot.start, slot.end) {
-                // Marked for removal below: an impossible range.
-                slot.start = usize::MAX;
-                removed = true;
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.clear();
+        let mut emptied = false;
+        for &c in &self.order {
+            let chunk = &mut self.chunks[c];
+            let (lo, hi) = chunk.span();
+            // The first group whose closed range ends at or after `lo`.
+            let i = groups.partition_point(|g| g.old + g.deleted < lo);
+            if groups.get(i).is_none_or(|g| g.old > hi) {
+                // Strictly between groups: the net shift of those before.
+                if let Some(g) = i.checked_sub(1).map(|j| groups[j]) {
+                    chunk.delta += (g.new + g.inserted) as isize - (g.old + g.deleted) as isize;
+                }
                 continue;
             }
-            let start = map_through(&groups, slot.start, slot.assoc(START_AFTER));
-            let end = map_through(&groups, slot.end, slot.assoc(END_AFTER));
-            slot.start = start;
-            slot.end = end.max(start);
-            let key = slot.key();
-            if prev.is_some_and(|p| p > key) {
-                sorted = false;
-            }
-            prev = Some(key);
-        }
-        if removed {
+            touched.push(c);
+            chunk.touched = true;
+            chunk.normalize();
+            let mut sorted = true;
+            let mut prev: Option<(usize, usize, Key)> = None;
             let entries = &mut self.entries;
-            self.slots.retain(|slot| {
-                if slot.start == usize::MAX {
+            chunk.slots.retain_mut(|slot| {
+                if slot.flags & INVALIDATE != 0 && deleted_whole(&groups, slot.start, slot.end) {
                     entries.remove(slot.id);
+                    return false;
+                }
+                let start = map_through(&groups, slot.start, slot.assoc(START_AFTER));
+                let end = map_through(&groups, slot.end, slot.assoc(END_AFTER));
+                slot.start = start;
+                slot.end = end.max(start);
+                let key = slot.key();
+                if prev.is_some_and(|p| p > key) {
+                    sorted = false;
+                }
+                prev = Some(key);
+                true
+            });
+            if !sorted {
+                chunk.slots.sort_unstable_by_key(Slot::key);
+            }
+            chunk.recompute_max();
+            emptied |= chunk.slots.is_empty();
+        }
+        self.groups = groups;
+        if touched.is_empty() {
+            self.touched = touched;
+            return;
+        }
+        if emptied {
+            let chunks = &mut self.chunks;
+            self.order.retain(|&c| {
+                if chunks[c].slots.is_empty() {
+                    chunks.remove(c);
                     false
                 } else {
                     true
                 }
             });
-            // The removed slots broke the sortedness check's chain.
-            sorted = self.slots.windows(2).all(|w| w[0].key() <= w[1].key());
         }
-        if !sorted {
-            self.slots.sort_unstable_by_key(Slot::key);
+        // A remapped chunk may now sort past a neighbour (gravity inside
+        // an edit): then rebuild the order (rare). Else reindex the
+        // chunks whose slots moved.
+        // Only boundaries next to a remapped chunk can have moved (the
+        // others shifted together).
+        let in_order = (1..self.order.len()).all(|i| {
+            let (a, b) = (&self.chunks[self.order[i - 1]], &self.chunks[self.order[i]]);
+            !(a.touched || b.touched) || a.last_key() <= b.first_key()
+        });
+        for &c in &touched {
+            if let Some(chunk) = self.chunks.get_mut(c) {
+                chunk.touched = false;
+            }
         }
-        if removed || !sorted {
-            self.reindex_from(0);
+        if !in_order {
+            let all = self.take_all();
+            self.rebuild(all);
+        } else {
+            for &c in &touched {
+                if self.chunks.contains_key(c) {
+                    self.reindex(c, 0);
+                }
+            }
         }
-        self.build_index();
-        self.groups = groups;
+        self.touched = touched;
     }
 
     /// `id`'s key if it names a marker of this store.
@@ -435,7 +580,8 @@ impl Markers {
             self.tag = NEXT_STORE.fetch_add(1, Ordering::Relaxed);
         }
         Ok(self.entries.insert(Entry {
-            slot: usize::MAX,
+            chunk: ChunkKey::default(),
+            index: usize::MAX,
             namespace: spec.namespace,
             owner: spec.owner,
             data: spec.data,
@@ -443,86 +589,91 @@ impl Markers {
         }))
     }
 
-    fn slot_for(&self, id: Key, spec: &MarkerSpec) -> Slot {
-        let mut flags = 0;
-        if spec.start_gravity == Assoc::After {
-            flags |= START_AFTER;
-        }
-        if spec.end_gravity == Assoc::After {
-            flags |= END_AFTER;
-        }
-        if spec.on_delete == OnDelete::Invalidate {
-            flags |= INVALIDATE;
-        }
-        Slot {
-            start: spec.start,
-            end: spec.end,
-            max: spec.end,
-            id,
-            flags,
+    /// Records chunk `c` and each slot's index in its entry, from `from`.
+    fn reindex(&mut self, c: ChunkKey, from: usize) {
+        for (i, slot) in self.chunks[c].slots.iter().enumerate().skip(from) {
+            let e = &mut self.entries[slot.id];
+            e.chunk = c;
+            e.index = i;
         }
     }
 
-    /// Records each slot's index in its entry, from `from` on.
-    fn reindex_from(&mut self, from: usize) {
-        for (i, slot) in self.slots.iter().enumerate().skip(from) {
-            self.entries[slot.id].slot = i;
-        }
-    }
-
-    /// Recomputes the interval tree's subtree maxima (`cgranges`'
-    /// `cr_index`): leaves are the even indices; the node at index `i` of
-    /// level `k` (`i` ends in exactly `k` one bits) has children
-    /// `i ± 2^(k-1)`. A right child past the end stands for the
-    /// incomplete subtree whose maximum is carried in `last`. O(markers).
-    fn build_index(&mut self) {
-        let a = &mut self.slots;
-        let n = a.len();
-        if n == 0 {
-            self.levels = None;
+    /// Splits the chunk at `order[at]` in two if it holds more than the
+    /// maximum.
+    fn split_if_full(&mut self, at: usize) {
+        let c = self.order[at];
+        if self.chunks[c].slots.len() <= self.max() {
             return;
         }
-        let mut last_i = 0;
-        let mut last = 0;
-        for i in (0..n).step_by(2) {
-            a[i].max = a[i].end;
-            last_i = i;
-            last = a[i].max;
+        let chunk = &mut self.chunks[c];
+        chunk.normalize();
+        let tail = chunk.slots.split_off(chunk.slots.len() / 2);
+        chunk.recompute_max();
+        let mut new = Chunk {
+            slots: tail,
+            ..Chunk::default()
+        };
+        new.recompute_max();
+        let n = self.chunks.insert(new);
+        self.order.insert(at + 1, n);
+        self.reindex(n, 0);
+    }
+
+    /// Every slot, as offsets (the chunks are emptied).
+    fn take_all(&mut self) -> Vec<Slot> {
+        let mut all = Vec::with_capacity(self.entries.len());
+        for c in self.order.drain(..) {
+            let mut chunk = self.chunks.remove(c).expect("ordered chunk");
+            chunk.normalize();
+            all.append(&mut chunk.slots);
         }
-        let mut k = 1;
-        while (1usize << k) <= n {
-            let x = 1usize << (k - 1);
-            let i0 = (x << 1) - 1;
-            let step = x << 2;
-            let mut i = i0;
-            while i < n {
-                let left = a[i - x].max;
-                let right = if i + x < n { a[i + x].max } else { last };
-                a[i].max = a[i].end.max(left).max(right);
-                i += step;
-            }
-            last_i = if (last_i >> k) & 1 != 0 {
-                last_i - x
-            } else {
-                last_i + x
+        all
+    }
+
+    /// Sorts `all` into fresh chunks of half the maximum.
+    fn rebuild(&mut self, mut all: Vec<Slot>) {
+        all.sort_unstable_by_key(Slot::key);
+        let size = (self.max() / 2).max(1);
+        for piece in all.chunks(size) {
+            let mut chunk = Chunk {
+                slots: piece.to_vec(),
+                ..Chunk::default()
             };
-            if last_i < n && a[last_i].max > last {
-                last = a[last_i].max;
-            }
-            k += 1;
+            chunk.recompute_max();
+            let c = self.chunks.insert(chunk);
+            self.order.push(c);
+            self.reindex(c, 0);
         }
-        self.levels = Some(k - 1);
     }
 }
 
-fn marker(tag: u64, slot: &Slot, entry: &Entry) -> Marker {
+fn slot_for(id: Key, spec: &MarkerSpec) -> Slot {
+    let mut flags = 0;
+    if spec.start_gravity == Assoc::After {
+        flags |= START_AFTER;
+    }
+    if spec.end_gravity == Assoc::After {
+        flags |= END_AFTER;
+    }
+    if spec.on_delete == OnDelete::Invalidate {
+        flags |= INVALIDATE;
+    }
+    Slot {
+        start: spec.start,
+        end: spec.end,
+        id,
+        flags,
+    }
+}
+
+fn marker(tag: u64, delta: isize, slot: &Slot, entry: &Entry) -> Marker {
     Marker {
         id: MarkerId {
             store: tag,
             key: slot.id,
         },
-        start: slot.start,
-        end: slot.end,
+        start: slot.start.wrapping_add_signed(delta),
+        end: slot.end.wrapping_add_signed(delta),
         start_gravity: slot.assoc(START_AFTER),
         end_gravity: slot.assoc(END_AFTER),
         on_delete: if slot.flags & INVALIDATE != 0 {
