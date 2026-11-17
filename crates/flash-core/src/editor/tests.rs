@@ -880,3 +880,51 @@ fn typing_on_a_long_line_shown_twice_walks_only_near_the_cursor() {
         assert_visible_views_current(&ed);
     }
 }
+
+fn cx_arg(arg: &str) -> crate::Context<'_> {
+    crate::Context {
+        view: None,
+        count: None,
+        arg: Some(arg),
+    }
+}
+
+/// Stage 7c follow-up review F1: a named command run directly (not
+/// through a key) leaves every visible view current.
+#[test]
+fn a_named_edit_keeps_every_visible_view_current() {
+    let (mut ed, _, _, _) = shared_split("abc\ndef", 0);
+    ed.run_named("insert-text", &cx_arg("X"));
+    assert_visible_views_current(&ed);
+}
+
+/// A command composed of native commands, run by name.
+#[test]
+fn a_composed_command_keeps_every_visible_view_current() {
+    let (mut ed, _, _, _) = shared_split("abc\ndef", 0);
+    ed.register_command("twice", Owner(3), "", |ed, _| {
+        let a = ed.run_named("insert-text", &cx_arg("X"));
+        a.or(ed.run_named("insert-text", &cx_arg("Y")))
+    })
+    .unwrap();
+    ed.run_named("twice", &cx_arg(""));
+    assert_visible_views_current(&ed);
+}
+
+/// A hook that edits after a key was handled (delivered after the key's
+/// own view preparation).
+#[test]
+fn a_hook_edit_after_a_key_keeps_every_visible_view_current() {
+    let (mut ed, _, _, _) = shared_split("abc\ndef", 0);
+    let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+    let once = std::rc::Rc::clone(&fired);
+    ed.subscribe(EventKinds::SELECTION, Owner(3), move |ed, _| {
+        if once.replace(true) {
+            return Effects::default();
+        }
+        ed.run_named("insert-text", &cx_arg("X"))
+    });
+    ed.handle(&plain(KeyCode::Right));
+    assert!(fired.get());
+    assert_visible_views_current(&ed);
+}

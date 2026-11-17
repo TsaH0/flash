@@ -369,6 +369,57 @@ fn confirming_an_overwrite_writes_the_file_asked_for() {
     s.assert_restored();
 }
 
+/// Stage 7c follow-up review F2, through the real binary: `:wq` onto an
+/// existing file asks, and declining neither writes nor quits.
+#[test]
+fn wq_onto_an_existing_file_asks_and_no_keeps_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    let dest = dir.path().join("dest.txt");
+    fs::write(&doc, "body\n").unwrap();
+    fs::write(&dest, "preserve\n").unwrap();
+    let mut s = Session::start(&[&doc], &[]);
+    s.wait_ready();
+    s.send(format!(":wq {}\r", dest.display()).as_bytes());
+    s.wait_until("the overwrite question", |s| {
+        s.text().contains("overwrite it?")
+    });
+    s.send(b"n");
+    thread::sleep(Duration::from_millis(300));
+    assert!(s.child.try_wait().unwrap().is_none(), "still running");
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "preserve\n");
+    s.send(b"\x11");
+    assert!(s.wait_exit().success());
+    s.assert_restored();
+}
+
+/// Cancelling `:wq`'s save-as prompt cancels the quit: a later ordinary
+/// save does not exit.
+#[test]
+fn a_cancelled_wq_does_not_quit_after_a_later_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("later.txt");
+    let mut s = Session::start(&[], &[]);
+    s.wait_ready();
+    s.send(b":wq\r");
+    s.wait_until("the save-as prompt", |s| s.text().contains("save as:"));
+    s.send(b"\x1b");
+    s.wait_until("the prompt closed", |s| {
+        s.text().matches("NORMAL").count() >= 2
+    });
+    s.send(b"ix\x13");
+    s.wait_until("the save-as prompt again", |s| {
+        s.text().matches("save as:").count() >= 2
+    });
+    s.send(format!("{}\r", path.display()).as_bytes());
+    s.wait_until("the save", |_| path.exists());
+    thread::sleep(Duration::from_millis(300));
+    assert!(s.child.try_wait().unwrap().is_none(), "still running");
+    s.send(b"\x11");
+    assert!(s.wait_exit().success());
+    s.assert_restored();
+}
+
 #[test]
 fn quitting_with_unsaved_changes_asks() {
     let dir = tempfile::tempdir().unwrap();

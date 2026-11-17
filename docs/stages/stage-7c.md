@@ -105,13 +105,31 @@ unit test is the one that failed); the R2 walk bound and
 `a_loaded_file_keeps_its_line_ending` guard behaviour that was already
 right (the walk bound's view check fails without the fix).
 
+### C.5 Follow-up review fixes
+
+A second independent review
+([reviews/stage-7c-follow-up-review.md](../reviews/stage-7c-follow-up-review.md))
+verified R1–R9 on a frozen copy of the tree and found three remaining
+issue groups, all fixed (DECISIONS 054):
+
+| # | Finding | Fix |
+|---|---|---|
+| F1 | Named commands and hook edits left visible views stale (R2 partial) | Views prepared at the end of `flush_events`, the outermost boundary |
+| F2 | `:wq` quit after a failed save; a cancelled `:wq` save-as quit at a later save | Typed `QuitAfter` intent: success of that save only; cancelled by failure, decline, or cancel |
+| F3 | Spill saturated to 255 before the fit check: a 402-cell cluster written raw on a 300-column screen (R3 partial) | Fit judged on the full width; spill over 255 falls back to U+FFFD |
+| note | Frames caused only by worker results were not in frame statistics; stale 16 MiB comment | Separate `Frame` samples, one per frame written; sizes restated |
+
+The review's note on Stage 8 (marker IDs documented as session-global
+while each document has its own slot map) is fixed on `stage-8`.
+
 ## D. Tests
 
 New since 7b: 18 in `flash-core` (find, search, keymap, editor, tiles;
 one property test), 5 in the renderer, 2 pty tests (both input designs).
 For the architecture review: 18 in `flash-core`, 3 in the renderer, 4
 in the app's library, 3 pty tests. Workspace: 441 passed, 0 failed, 2
-ignored (the pty measurements).
+ignored (the pty measurements). After the follow-up fixes: 454 passed,
+0 failed, 2 ignored.
 
 ## E. Commands run
 
