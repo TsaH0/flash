@@ -154,3 +154,25 @@ fn mark_and_mark_clear() {
     ed.command_line("mark-clear");
     assert!(ed.document(doc).unwrap().markers().is_empty());
 }
+
+/// Follow-up review (Stage 8 note): a marker handle from one document
+/// never resolves in another, even though each document keeps its own
+/// store.
+#[test]
+fn a_marker_id_does_not_resolve_in_another_document() {
+    let mut ed = Editor::new(40, 10);
+    let a = ed.open(Text::from("aaaa"), None);
+    let b = ed.open(Text::from("bbbb"), None);
+    let ns = ed.register_namespace("test", Owner(10)).unwrap();
+    let in_a = ed
+        .add_marker(a, MarkerSpec::new(0, 1, ns, Owner(10)))
+        .unwrap();
+    let in_b = ed
+        .add_marker(b, MarkerSpec::new(0, 1, ns, Owner(10)))
+        .unwrap();
+    assert_ne!(in_a, in_b);
+    assert!(ed.document(b).unwrap().markers().get(in_a).is_none());
+    assert!(!ed.remove_marker(b, in_a));
+    assert_eq!(ed.document(b).unwrap().markers().len(), 1);
+    assert!(ed.remove_marker(a, in_a));
+}
