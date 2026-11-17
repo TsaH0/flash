@@ -5,10 +5,12 @@
 //! other input. While it is open every key goes to it; nothing reaches a
 //! document.
 
+use std::path::PathBuf;
+
 use super::{DocumentId, ViewId};
 
 /// What the prompt is asking for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptKind {
     /// A path to open.
     Open,
@@ -20,8 +22,10 @@ pub enum PromptKind {
     Search { backward: bool },
     /// A path to save this document to.
     SaveAs(DocumentId),
-    /// Yes/no: overwrite this document's file, which changed on disk.
-    Overwrite(DocumentId),
+    /// Yes/no: overwrite `path`, which changed on disk, with this
+    /// document. `path` is the destination of the save that conflicted
+    /// (a save-as target, not necessarily the document's own path).
+    Overwrite { doc: DocumentId, path: PathBuf },
     /// Yes/no: quit with unsaved changes.
     Quit,
     /// Yes/no: close this view, the last of a modified document.
@@ -30,10 +34,10 @@ pub enum PromptKind {
 
 impl PromptKind {
     /// Whether the prompt takes `y` or `n` rather than a line of text.
-    pub fn is_question(self) -> bool {
+    pub fn is_question(&self) -> bool {
         matches!(
             self,
-            PromptKind::Overwrite(_) | PromptKind::Quit | PromptKind::CloseView(_)
+            PromptKind::Overwrite { .. } | PromptKind::Quit | PromptKind::CloseView(_)
         )
     }
 }
@@ -59,7 +63,11 @@ impl Prompt {
         }
     }
 
-    pub fn kind(&self) -> PromptKind {
+    pub fn kind(&self) -> &PromptKind {
+        &self.kind
+    }
+
+    pub(crate) fn into_kind(self) -> PromptKind {
         self.kind
     }
 

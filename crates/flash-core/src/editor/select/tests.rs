@@ -91,7 +91,7 @@ fn keys_and_the_pattern_prompt() {
     press(&mut ed, 's');
     assert_eq!(
         ed.prompt().unwrap().kind(),
-        PromptKind::Regex(RegexAction::Select)
+        &PromptKind::Regex(RegexAction::Select)
     );
     for c in r"\d+".chars() {
         press(&mut ed, c);

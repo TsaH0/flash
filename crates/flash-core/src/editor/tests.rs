@@ -601,3 +601,282 @@ fn local_edits_on_a_long_line_do_not_walk_it() {
     assert_eq!(Some(c), fresh);
     assert!(text(&ed, doc).len() > line.len());
 }
+
+/// A supplementary-plane character is inserted, not taken for a special
+/// key (review finding, Stage 7).
+#[test]
+fn supplementary_characters_insert_themselves() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from(""), None);
+    let view = ed.open_view(doc).unwrap();
+    for c in ['i', '\u{10_0000}', '\u{10_000c}', '\u{10_ffff}'] {
+        ed.handle(&Event::Key(KeyEvent::new(
+            KeyCode::Char(c),
+            Modifiers::NONE,
+        )));
+    }
+    let (_, d) = ed.view_document(view).unwrap();
+    assert_eq!(d.text().to_string(), "\u{10_0000}\u{10_000c}\u{10_ffff}");
+}
+
+fn with_keys(config: &str, s: &str) -> (Editor, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    let errors = ed.apply_config(super::owner::Owner::CONFIG, "test", config);
+    assert!(errors.is_empty(), "{errors:?}");
+    let doc = ed.open(Text::from(s), None);
+    let view = ed.open_view(doc).unwrap();
+    (ed, view)
+}
+
+fn type_keys(ed: &mut Editor, keys: &str) {
+    for c in keys.chars() {
+        ed.handle(&Event::Key(KeyEvent::new(
+            KeyCode::Char(c),
+            Modifiers::NONE,
+        )));
+    }
+}
+
+/// A prefix that is also bound (`g`, with `g g`) runs when the next key
+/// does not continue it; if its action changes the mode, the next key is
+/// resolved in the new mode (review finding, Stage 7).
+#[test]
+fn a_key_after_a_mode_changing_prefix_uses_the_new_mode() {
+    let (mut ed, v) = with_keys("[keys.normal]\ng = \"insert-mode\"\n", "abc");
+    type_keys(&mut ed, "gx");
+    let (_, d) = ed.view_document(v).unwrap();
+    assert_eq!(d.text().to_string(), "xabc");
+}
+
+/// The same when the prefix opens a prompt: the key goes to it.
+#[test]
+fn a_key_after_a_prompt_opening_prefix_goes_to_the_prompt() {
+    let (mut ed, v) = with_keys("[keys.normal]\ng = \"command-line\"\n", "abc");
+    type_keys(&mut ed, "gx");
+    assert_eq!(ed.prompt().map(|p| p.input()), Some("x"));
+    let (_, d) = ed.view_document(v).unwrap();
+    assert_eq!(d.text().to_string(), "abc");
+}
+
+fn split_editor() -> (Editor, ViewId, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("one two three\n".repeat(10).as_str()), None);
+    let first = ed.open_view(doc).unwrap();
+    ed.command_line("vsplit");
+    let second = ed.focus().unwrap();
+    assert_ne!(first, second);
+    (ed, first, second)
+}
+
+/// A global option change reaches every pane's layout, not only the
+/// focused one's (review finding, Stage 7).
+#[test]
+fn option_changes_reconfigure_every_visible_split() {
+    let (mut ed, first, second) = split_editor();
+    ed.set_option(Scope::Global, OptionId::SOFT_WRAP, OptionValue::Bool(true))
+        .unwrap();
+    ed.set_option(Scope::Global, OptionId::TAB_WIDTH, OptionValue::Int(2))
+        .unwrap();
+    for v in [first, second] {
+        let (view, _) = ed.view_document(v).unwrap();
+        assert!(view.options().soft_wrap, "{v:?}");
+        let config = view.layout().config();
+        assert!(config.wrap.is_some(), "{v:?}: {config:?}");
+        assert_eq!(config.tab_width.get(), 2, "{v:?}");
+    }
+}
+
+/// A split copies the view-scoped option values of the view it splits,
+/// so its registry agrees with its resolved options, before and after
+/// an unrelated refresh (review finding, Stage 7).
+#[test]
+fn a_split_copies_view_scoped_options() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("a\tb"), None);
+    let first = ed.open_view(doc).unwrap();
+    ed.set_option(Scope::View(first), OptionId::TAB_WIDTH, OptionValue::Int(2))
+        .unwrap();
+    ed.command_line("vsplit");
+    let second = ed.focus().unwrap();
+    let check = |ed: &Editor| {
+        let (view, _) = ed.view_document(second).unwrap();
+        assert_eq!(view.options().tab_width.get(), 2);
+        assert_eq!(
+            ed.option(OptionId::TAB_WIDTH, Some(second)),
+            Some(OptionValue::Int(2))
+        );
+    };
+    check(&ed);
+    ed.set_option(Scope::Global, OptionId::SOFT_WRAP, OptionValue::Bool(true))
+        .unwrap();
+    check(&ed);
+    // The copy is the new view's own: changing it leaves the first alone.
+    ed.set_option(
+        Scope::View(second),
+        OptionId::TAB_WIDTH,
+        OptionValue::Int(8),
+    )
+    .unwrap();
+    assert_eq!(
+        ed.option(OptionId::TAB_WIDTH, Some(first)),
+        Some(OptionValue::Int(2))
+    );
+}
+
+/// The review's reproduction: 18 `vsplit`s on the widest screen.
+#[test]
+fn many_splits_on_the_widest_screen_do_not_overflow() {
+    let mut ed = Editor::new(u16::MAX, u16::MAX);
+    let doc = ed.open(Text::from("abc"), None);
+    ed.open_view(doc).unwrap();
+    for _ in 0..18 {
+        ed.command_line("vsplit");
+        ed.command_line("split");
+    }
+    assert_eq!(ed.tiles().len(), 37);
+}
+
+/// Every view on screen is up to date with its document: its layout is
+/// of the current revision, its top line is in the text, and its cursor
+/// location is where its cursor is now, inside the view (Stage 7c review
+/// R2: a sibling split kept the old viewport and cache after an edit).
+fn assert_visible_views_current(ed: &Editor) {
+    for &(view, _) in ed.tiles() {
+        let (v, doc) = ed.view_document(view).unwrap();
+        let text = doc.text();
+        assert_eq!(
+            v.layout().revision(),
+            doc.revision(),
+            "{view:?}: stale layout"
+        );
+        assert!(
+            v.top() < text.line_count().max(1),
+            "{view:?}: top {} of {} lines",
+            v.top(),
+            text.line_count()
+        );
+        let head = ed.cursor_position(view).unwrap();
+        let loc =
+            crate::layout::Layout::locate_from_start(v.layout().config(), text, head).unwrap();
+        assert_eq!(v.cursor(), Some(&loc), "{view:?}: cursor location");
+        let (width, height) = v.size();
+        if v.options().soft_wrap {
+            assert!((v.top(), v.top_row()) <= (loc.line, loc.row), "{view:?}");
+        } else {
+            assert!(
+                loc.line >= v.top() && loc.line < v.top() + usize::from(height),
+                "{view:?}"
+            );
+            assert!(
+                loc.column >= v.left() && loc.column < v.left() + usize::from(width).max(1),
+                "{view:?}: column {} left {}",
+                loc.column,
+                v.left()
+            );
+        }
+    }
+}
+
+/// Two side-by-side views of `s`, both with the cursor at `at`; the
+/// second (focused) one in insert mode.
+fn shared_split(s: &str, at: usize) -> (Editor, DocumentId, ViewId, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from(s), None);
+    let first = ed.open_view(doc).unwrap();
+    ed.set_selection(first, Selection::point(at)).unwrap();
+    ed.command_line("vsplit");
+    let second = ed.focus().unwrap();
+    insert_mode(&mut ed, second);
+    ed.set_selection(second, Selection::point(at)).unwrap();
+    assert_visible_views_current(&ed);
+    (ed, doc, first, second)
+}
+
+fn replace_all(ed: &mut Editor, view: ViewId, with: &str) {
+    let doc = ed.view(view).unwrap().doc();
+    let len = ed.document(doc).unwrap().text().byte_len();
+    let txn = Transaction::new(ChangeSet::from_edits(len, [(0..len, with)]).unwrap(), None);
+    ed.commit(view, txn).unwrap();
+}
+
+#[test]
+fn deleting_most_of_a_shared_document_keeps_the_sibling_valid() {
+    let s = "line\n".repeat(100);
+    let (mut ed, _, _, second) = shared_split(&s, s.len());
+    replace_all(&mut ed, second, "visible");
+    assert_visible_views_current(&ed);
+}
+
+#[test]
+fn typing_keeps_the_sibling_valid() {
+    let s = "line\n".repeat(100);
+    let (mut ed, _, first, second) = shared_split(&s, s.len());
+    // The sibling looks at the end; the focus types at the start.
+    ed.set_selection(second, Selection::point(0)).unwrap();
+    for _ in 0..3 {
+        ed.handle(&plain(KeyCode::Enter));
+    }
+    assert_visible_views_current(&ed);
+    assert_eq!(ed.view(first).unwrap().cursor().unwrap().line, 103);
+}
+
+#[test]
+fn undo_and_redo_keep_the_sibling_valid() {
+    let s = "line\n".repeat(100);
+    let (mut ed, _, _, second) = shared_split(&s, s.len());
+    replace_all(&mut ed, second, "visible");
+    ed.undo(second).unwrap();
+    assert_visible_views_current(&ed);
+    ed.redo(second).unwrap();
+    assert_visible_views_current(&ed);
+}
+
+#[test]
+fn a_horizontally_scrolled_sibling_follows_a_shortened_line() {
+    let s = "x".repeat(10_000);
+    let (mut ed, _, first, second) = shared_split(&s, s.len());
+    assert!(ed.view(first).unwrap().left() > 0);
+    replace_all(&mut ed, second, "short");
+    assert_visible_views_current(&ed);
+    // Scrolled back by the least amount that shows the cursor (column 5).
+    assert!(ed.view(first).unwrap().left() <= 5);
+}
+
+#[test]
+fn a_wrapped_sibling_follows_a_shortened_document() {
+    let s = "word ".repeat(4_000);
+    let mut ed = Editor::new(80, 24);
+    ed.set_option(Scope::Global, OptionId::SOFT_WRAP, OptionValue::Bool(true))
+        .unwrap();
+    let doc = ed.open(Text::from(s.as_str()), None);
+    let first = ed.open_view(doc).unwrap();
+    ed.set_selection(first, Selection::point(s.len())).unwrap();
+    ed.command_line("vsplit");
+    let second = ed.focus().unwrap();
+    assert!(ed.view(first).unwrap().top_row() > 0);
+    replace_all(&mut ed, second, "short");
+    assert_visible_views_current(&ed);
+}
+
+/// Typing at the end of a long line shown in two panes walks only near
+/// the cursor in both: the sibling's layout follows each edit from its
+/// marks instead of being left stale for the renderer to lay out from the
+/// line start (Stage 7c review R2: 8 ms a frame on a 100,000-byte line).
+#[test]
+fn typing_on_a_long_line_shown_twice_walks_only_near_the_cursor() {
+    use crate::layout::{SPACING, WALKED};
+    let s = "x".repeat(100_000);
+    let (mut ed, _, _, second) = shared_split(&s, s.len());
+    ed.set_selection(second, Selection::point(s.len())).unwrap();
+    let walked = || WALKED.with(|w| w.get());
+    for c in "hello world, typed at the end of a long line".chars() {
+        let start = walked();
+        ed.handle(&plain(KeyCode::Char(c)));
+        let n = walked() - start;
+        assert!(
+            n <= 2 * (4 * SPACING + 160),
+            "walked {n} graphemes for {c:?}"
+        );
+        assert_visible_views_current(&ed);
+    }
+}

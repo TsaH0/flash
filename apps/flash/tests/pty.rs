@@ -148,10 +148,14 @@ impl Session {
         String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
     }
 
+    /// Waits for the child to exit, then for its last output (written just
+    /// before exiting, e.g. by a panic hook) to reach `output`: the test
+    /// keeps the slave open, so the reader never sees end of file.
     fn wait_exit(&mut self) -> ExitStatus {
         let start = Instant::now();
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
+                self.drain_output();
                 return status;
             }
             if start.elapsed() > TIMEOUT {
@@ -159,6 +163,23 @@ impl Session {
                 panic!("flash did not exit; output: {:?}", self.text());
             }
             thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Until nothing is left to read on the master and the reader has
+    /// appended what it read (the length is stable over a pause), or a
+    /// second has passed.
+    fn drain_output(&self) {
+        let start = Instant::now();
+        let mut last = usize::MAX;
+        while start.elapsed() < Duration::from_secs(1) {
+            let pending = rustix::io::ioctl_fionread(&self.master).unwrap_or(0);
+            let len = self.output.lock().unwrap().len();
+            if pending == 0 && len == last {
+                return;
+            }
+            last = len;
+            thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -242,6 +263,112 @@ fn type_save_and_quit() {
     s.assert_restored();
 }
 
+/// The polled input design (the default since Stage 7c, DECISIONS 045):
+/// keys typed, a resize redraws at the new size, a save on the I/O thread
+/// reports back (waking the poll), and the terminal is restored.
+#[test]
+fn the_polled_input_loop_types_resizes_and_saves() {
+    types_resizes_and_saves("main");
+}
+
+/// The same with the input thread (`FLASH_INPUT=thread`), the fallback.
+#[test]
+fn the_threaded_input_loop_types_resizes_and_saves() {
+    types_resizes_and_saves("thread");
+}
+
+fn types_resizes_and_saves(input: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let mut s = Session::start(&[&doc], &[("FLASH_INPUT", input)]);
+    s.wait_ready();
+    s.send(b"ix");
+    s.wait_until("the typed key drawn", |s| s.text().contains("[+]  1:2"));
+    // A resize reaches crossterm through its own pipe; the signal thread
+    // wakes the poll so the frame follows.
+    let before = s.output.lock().unwrap().len();
+    tcsetwinsize(
+        &s.slave,
+        Winsize {
+            ws_row: 10,
+            ws_col: 40,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+    kill("WINCH", s.child.id());
+    s.wait_until("a frame after the resize", |s| {
+        s.output.lock().unwrap().len() > before
+    });
+    // Ctrl+S: the save runs on the I/O thread; its report must wake the
+    // loop, or the quit below would ask about unsaved changes.
+    s.send(b"\x13");
+    s.wait_until("the save reported", |_| {
+        fs::read_to_string(&doc).is_ok_and(|t| t == "xabc\n")
+    });
+    thread::sleep(Duration::from_millis(200));
+    s.send(b"\x11");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
+/// Stage 7c review R4, through the real binary: a file named on the
+/// command line that does not exist yet takes the configured
+/// `default-line-ending`.
+#[test]
+fn a_new_file_takes_the_configured_line_ending() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("new.txt");
+    let config = dir.path().join("config.toml");
+    fs::write(&config, "[options]\ndefault-line-ending = \"crlf\"\n").unwrap();
+    let mut s = Session::start(&[Path::new("--config"), &config, &doc], &[]);
+    s.wait_ready();
+    s.send(b"iX\r\x13");
+    s.wait_until("the save", |_| doc.exists());
+    thread::sleep(Duration::from_millis(200));
+    s.send(b"\x11");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    assert_eq!(fs::read(&doc).unwrap(), b"X\r\n");
+    s.assert_restored();
+}
+
+/// Stage 7c review R1, through the real binary: `:w other` onto an
+/// existing file asks, and yes overwrites that file, not the document's
+/// own.
+#[test]
+fn confirming_an_overwrite_writes_the_file_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original.txt");
+    let destination = dir.path().join("destination.txt");
+    fs::write(&original, "original\n").unwrap();
+    fs::write(&destination, "keep destination\n").unwrap();
+    let mut s = Session::start(&[&original], &[]);
+    s.wait_ready();
+    s.send(b"iNEW");
+    s.wait_until("the typed text", |s| s.text().contains("[+]"));
+    // Esc alone: followed by more bytes in one read it would be Alt.
+    s.send(b"\x1b");
+    s.wait_until("normal mode", |s| s.text().matches("NORMAL").count() >= 2);
+    s.send(format!(":w {}\r", destination.display()).as_bytes());
+    s.wait_until("the overwrite question", |s| {
+        s.text().contains("overwrite it?")
+    });
+    s.send(b"y");
+    s.wait_until("the destination written", |_| {
+        fs::read_to_string(&destination).is_ok_and(|t| t == "NEWoriginal\n")
+    });
+    thread::sleep(Duration::from_millis(200));
+    s.send(b"\x11");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    assert_eq!(fs::read_to_string(&original).unwrap(), "original\n");
+    s.assert_restored();
+}
+
 #[test]
 fn quitting_with_unsaved_changes_asks() {
     let dir = tempfile::tempdir().unwrap();
@@ -282,6 +409,57 @@ fn sigterm_restores_the_terminal() {
     assert_eq!(status.code(), Some(128 + 15));
     s.assert_restored();
     assert_eq!(fs::read_to_string(&doc).unwrap(), "abc\n");
+}
+
+/// Stage 7c review R5: while the terminal stays readable (keys arriving
+/// faster than the editor handles them), a signal sent down the channel
+/// is still served within a bounded number of events. Both input designs.
+#[test]
+fn a_signal_is_served_while_keys_keep_arriving() {
+    for input in ["main", "thread"] {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("doc.txt");
+        fs::write(&doc, "abc\n").unwrap();
+        let mut s = Session::start(&[&doc], &[("FLASH_INPUT", input)]);
+        s.wait_ready();
+        s.send(b"i");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let mut master = s.master.try_clone().unwrap();
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                let keys = [b'x'; 256];
+                let end = Instant::now() + Duration::from_secs(30);
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < end {
+                    if master.write_all(&keys).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        // Let the input back up before the signal.
+        thread::sleep(Duration::from_millis(300));
+        kill("TERM", s.child.id());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let exited = loop {
+            if let Some(status) = s.child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() > deadline {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if exited.is_none() {
+            let _ = s.child.kill();
+            let _ = s.child.wait();
+        }
+        let status = exited.unwrap_or_else(|| panic!("{input}: SIGTERM not served in 5 s"));
+        assert_eq!(status.code(), Some(128 + 15), "{input}");
+        // The writer may be blocked on a full pty: it is not joined.
+        drop(writer);
+    }
 }
 
 #[test]
@@ -544,7 +722,9 @@ fn input_and_output_paths() {
     let keys: &[&[u8]] = &[
         b"x", b"y", b"\x7f", b"\x1b[B", b"\x1b[C", b"z", b"\r", b"\x1b[A",
     ];
-    let runs: &[(&str, &str, Option<(usize, Duration)>, u64)] = &[
+    // (input design, strategy, throttle, ms between keys)
+    type Run = (&'static str, &'static str, Option<(usize, Duration)>, u64);
+    let runs: &[Run] = &[
         ("thread", "cells", None, 5),
         ("main", "cells", None, 5),
         ("thread", "full", None, 5),
@@ -584,7 +764,11 @@ fn input_and_output_paths() {
             percentiles(last)
         ));
     }
-    let mut f = OpenOptions::new().create(true).append(true).open(out).unwrap();
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)
+        .unwrap();
     for l in lines {
         writeln!(f, "{l}").unwrap();
     }

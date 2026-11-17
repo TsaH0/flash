@@ -409,6 +409,15 @@ impl Options {
         }
     }
 
+    /// Gives view `to` a copy of the values set at view `from` (a split
+    /// starts with the options of the view it splits).
+    pub(crate) fn copy_view(&mut self, from: ViewId, to: ViewId) {
+        let values = self.views.get(from).cloned().unwrap_or_default();
+        if let Some(slot) = entry(&mut self.views, to) {
+            *slot = values;
+        }
+    }
+
     /// Forgets a closed view's or document's values.
     pub(crate) fn forget_view(&mut self, view: ViewId) {
         self.views.remove(view);

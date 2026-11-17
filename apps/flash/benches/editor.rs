@@ -92,7 +92,12 @@ fn trace_for(fx: &Fixture, text: &Text, width: u16, height: u16) -> (TraceHeader
 
 /// Per-event times, frame sizes in bytes, and cells written, with frames
 /// written by `strategy` (each frame after the first is what changed).
-fn run(fx: &Fixture, width: u16, height: u16, strategy: Strategy) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+fn run(
+    fx: &Fixture,
+    width: u16,
+    height: u16,
+    strategy: Strategy,
+) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
     let text = Text::from(fx.content.as_str());
     let (header, entries) = trace_for(fx, &text, width, height);
     let (mut editor, _) = trace::start(&header, text).unwrap();
@@ -128,6 +133,138 @@ fn run(fx: &Fixture, width: u16, height: u16, strategy: Strategy) -> (Vec<u64>, 
     (samples, frame_bytes, frame_cells)
 }
 
+/// The Stage 7 review's highlight case: 24 lines of 70,000 `a` on an
+/// 80×24 screen, every character matching `.`. Times per frame for a frame
+/// where nothing changed, and per event of the pattern (in insert mode,
+/// on the middle line), with the matches highlighted.
+fn highlight_case(json: &mut Option<std::fs::File>, idle: &str, highlight: bool) {
+    let content = format!("{}\n", "a".repeat(70_000)).repeat(24);
+    let mut editor = flash_core::Editor::new(80, 24);
+    let doc = editor.open(Text::from(content.as_str()), None);
+    editor.open_view(doc).unwrap();
+    let mut t = 0u64;
+    let mut key = |editor: &mut flash_core::Editor, code| {
+        t += 100_000_000;
+        editor.handle_at(&Event::Key(KeyEvent::plain(code)), Timestamp::from_nanos(t));
+    };
+    for c in "12j/.".chars() {
+        key(&mut editor, KeyCode::Char(c));
+    }
+    key(&mut editor, KeyCode::Enter);
+    if !highlight {
+        editor.run_named(
+            "search-clear",
+            &flash_core::Context {
+                view: None,
+                count: None,
+                arg: None,
+            },
+        );
+    }
+    assert_eq!(editor.search_highlight().is_some(), highlight);
+    let mut renderer = Renderer::new();
+    let mut sink: Vec<u8> = Vec::with_capacity(1 << 16);
+    renderer.render(&editor, 0, &mut sink).unwrap();
+    let mut unchanged = Vec::with_capacity(2000);
+    for _ in 0..2000 {
+        sink.clear();
+        let start = Instant::now();
+        renderer.render(&editor, 0, &mut sink).unwrap();
+        unchanged.push(start.elapsed().as_nanos() as u64);
+        black_box(&sink);
+    }
+    key(&mut editor, KeyCode::Char('i'));
+    let mut events = Vec::with_capacity(REPEATS * 20);
+    for _ in 0..REPEATS {
+        for event in pattern() {
+            t += 100_000_000;
+            sink.clear();
+            let start = Instant::now();
+            editor.handle_at(&event, Timestamp::from_nanos(t));
+            renderer.render(&editor, 0, &mut sink).unwrap();
+            events.push(start.elapsed().as_nanos() as u64);
+            black_box(&sink);
+        }
+    }
+    let (frame_op, event_op) = if highlight {
+        ("highlight unchanged frame", "highlight event")
+    } else {
+        ("no-highlight unchanged frame", "no-highlight event")
+    };
+    for (op, times) in [(frame_op, unchanged), (event_op, events)] {
+        let s = summarize(&times).expect("non-empty");
+        println!(
+            "{:<10} {:<9} {:<6} {:>8} {:>8} {:>8} {:>10}  ({op})",
+            "long-a", "80x24", "cells", s.p50, s.p95, s.p99, s.max
+        );
+        if let Some(f) = json.as_mut() {
+            let fields = format!(
+                r#""fixture":"long-a 24x70000","viewport":"80x24","op":"{op}","strategy":"cells","pattern":"."{idle}"#
+            );
+            writeln!(f, "{}", s.to_json(&fields)).unwrap();
+        }
+    }
+}
+
+/// Stage 7c review R2: one 100,000-byte line, the cursor at its end,
+/// shown alone and in two side-by-side views of the same document;
+/// characters typed at the end, each key's event plus frame timed.
+fn split_long_line_case(json: &mut Option<std::fs::File>, idle: &str, split: bool) {
+    let content = "x".repeat(100_000);
+    let mut editor = flash_core::Editor::new(80, 24);
+    let doc = editor.open(Text::from(content.as_str()), None);
+    editor.open_view(doc).unwrap();
+    let mut t = 0u64;
+    let mut key = |editor: &mut flash_core::Editor, code| {
+        t += 100_000_000;
+        editor.handle_at(&Event::Key(KeyEvent::plain(code)), Timestamp::from_nanos(t));
+    };
+    // `A`: insert at the end of the line.
+    key(&mut editor, KeyCode::Char('A'));
+    if split {
+        editor.run_named(
+            "vsplit",
+            &flash_core::Context {
+                view: None,
+                count: None,
+                arg: None,
+            },
+        );
+        assert_eq!(editor.tiles().len(), 2);
+    }
+    let mut renderer = Renderer::new();
+    let mut sink: Vec<u8> = Vec::with_capacity(1 << 16);
+    renderer.render(&editor, 0, &mut sink).unwrap();
+    let mut events = Vec::with_capacity(REPEATS * 20);
+    for i in 0..REPEATS * 20 {
+        sink.clear();
+        let start = Instant::now();
+        key(
+            &mut editor,
+            KeyCode::Char(char::from(b'a' + (i % 26) as u8)),
+        );
+        renderer.render(&editor, 0, &mut sink).unwrap();
+        events.push(start.elapsed().as_nanos() as u64);
+        black_box(&sink);
+    }
+    let op = if split {
+        "type at end, two views"
+    } else {
+        "type at end, one view"
+    };
+    let s = summarize(&events).expect("non-empty");
+    println!(
+        "{:<10} {:<9} {:<6} {:>8} {:>8} {:>8} {:>10}  ({op})",
+        "long-x", "80x24", "cells", s.p50, s.p95, s.p99, s.max
+    );
+    if let Some(f) = json.as_mut() {
+        let fields = format!(
+            r#""fixture":"one line 100000 x","viewport":"80x24","op":"{op}","strategy":"cells"{idle}"#
+        );
+        writeln!(f, "{}", s.to_json(&fields)).unwrap();
+    }
+}
+
 fn main() {
     // `cargo bench` passes `--bench`; ignore arguments.
     let fixtures = [
@@ -138,41 +275,55 @@ fn main() {
     ];
     println!(
         "{:<10} {:<9} {:<6} {:>8} {:>8} {:>8} {:>10} {:>7} {:>7} {:>7} {:>7}",
-        "fixture", "viewport", "write", "p50 ns", "p95 ns", "p99 ns", "max ns", "p50 B", "p99 B", "p50 c", "p99 c"
+        "fixture",
+        "viewport",
+        "write",
+        "p50 ns",
+        "p95 ns",
+        "p99 ns",
+        "max ns",
+        "p50 B",
+        "p99 B",
+        "p50 c",
+        "p99 c"
     );
     let idle = common::idle_json();
     let mut json = std::env::var_os("FLASH_BENCH_JSON")
         .map(|p| std::fs::File::create(p).expect("create JSON output"));
     for fx in &fixtures {
         for (w, h) in [(80, 24), (200, 60)] {
-          for (name, strategy) in [
-            ("full", Strategy::Full),
-            ("rows", Strategy::Rows),
-            ("cells", Strategy::Cells),
-          ] {
-            let (times, bytes, cells) = run(fx, w, h, strategy);
-            let s = summarize(&times).expect("trace is non-empty");
-            let b = summarize(&bytes).expect("trace is non-empty");
-            let c = summarize(&cells).expect("trace is non-empty");
-            let viewport = format!("{w}x{h}");
-            println!(
-                "{:<10} {:<9} {:<6} {:>8} {:>8} {:>8} {:>10} {:>7} {:>7} {:>7} {:>7}",
-                fx.name, viewport, name, s.p50, s.p95, s.p99, s.max, b.p50, b.p99, c.p50, c.p99
-            );
-            if let Some(f) = json.as_mut() {
-                let fields = format!(
-                    r#""fixture":"{}","viewport":"{viewport}","op":"skeleton event","strategy":"{name}"{idle}"#,
-                    fx.name
+            for (name, strategy) in [
+                ("full", Strategy::Full),
+                ("rows", Strategy::Rows),
+                ("cells", Strategy::Cells),
+            ] {
+                let (times, bytes, cells) = run(fx, w, h, strategy);
+                let s = summarize(&times).expect("trace is non-empty");
+                let b = summarize(&bytes).expect("trace is non-empty");
+                let c = summarize(&cells).expect("trace is non-empty");
+                let viewport = format!("{w}x{h}");
+                println!(
+                    "{:<10} {:<9} {:<6} {:>8} {:>8} {:>8} {:>10} {:>7} {:>7} {:>7} {:>7}",
+                    fx.name, viewport, name, s.p50, s.p95, s.p99, s.max, b.p50, b.p99, c.p50, c.p99
                 );
-                let mut line = s.to_json(&fields);
-                line.pop();
-                line.push_str(&format!(
+                if let Some(f) = json.as_mut() {
+                    let fields = format!(
+                        r#""fixture":"{}","viewport":"{viewport}","op":"skeleton event","strategy":"{name}"{idle}"#,
+                        fx.name
+                    );
+                    let mut line = s.to_json(&fields);
+                    line.pop();
+                    line.push_str(&format!(
                     r#","frame_bytes":{{"p50":{},"p99":{},"max":{}}},"frame_cells":{{"p50":{},"p99":{},"max":{}}}}}"#,
                     b.p50, b.p99, b.max, c.p50, c.p99, c.max
                 ));
-                writeln!(f, "{line}").unwrap();
+                    writeln!(f, "{line}").unwrap();
+                }
             }
-          }
         }
     }
+    highlight_case(&mut json, &idle, true);
+    highlight_case(&mut json, &idle, false);
+    split_long_line_case(&mut json, &idle, false);
+    split_long_line_case(&mut json, &idle, true);
 }

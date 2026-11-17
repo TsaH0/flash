@@ -1,5 +1,6 @@
 //! Latency summaries over per-event samples (nanoseconds), and event times.
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 /// An input event's time for the editor and the trace: nanoseconds from
@@ -71,19 +72,49 @@ pub struct Timing {
     pub bytes: u64,
     /// Cells the frame wrote (0 without a frame).
     pub cells: u64,
+    /// This sample carries its frame's `layout`, `flush`, `bytes` and
+    /// `cells`: one sample per frame (events handled in one batch share a
+    /// frame), so frame statistics count each frame once.
+    pub frame: bool,
 }
 
-/// Timings of many events, summarised per stage.
+/// Samples a recording [`Stages`] keeps (16 MiB of [`Timing`]): a longer
+/// session summarises its most recent `MAX_SAMPLES` events.
+pub const MAX_SAMPLES: usize = 1 << 18;
+
+/// Timings of many events, summarised per stage. Keeps at most its
+/// capacity (the most recent samples) and always the last timing, so a
+/// session that reports nothing keeps no history (Stage 7c review R6).
 #[derive(Debug, Default)]
 pub struct Stages {
-    samples: Vec<Timing>,
+    samples: VecDeque<Timing>,
+    capacity: usize,
+    last: Option<Timing>,
 }
 
 impl Stages {
-    pub fn push(&mut self, t: Timing) {
-        self.samples.push(t);
+    /// Keeps up to `capacity` samples for [`to_json`](Self::to_json); 0
+    /// keeps only the last timing.
+    pub fn new(capacity: usize) -> Stages {
+        Stages {
+            samples: VecDeque::new(),
+            capacity,
+            last: None,
+        }
     }
 
+    pub fn push(&mut self, t: Timing) {
+        self.last = Some(t);
+        if self.capacity == 0 {
+            return;
+        }
+        if self.samples.len() == self.capacity {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(t);
+    }
+
+    /// The samples kept.
     pub fn len(&self) -> usize {
         self.samples.len()
     }
@@ -92,33 +123,51 @@ impl Stages {
         self.samples.is_empty()
     }
 
-    /// The last timing pushed.
+    /// The last timing pushed (kept even without samples).
     pub fn last(&self) -> Option<&Timing> {
-        self.samples.last()
+        self.last.as_ref()
     }
 
     /// One JSON object: `fields`, then the total's counts and percentiles
     /// at the top level (as before Stage 6), then `"stages"` with each
-    /// stage's percentiles. `None` without samples.
+    /// stage's percentiles. Event stages (`queue`, `command`, `commit`, the
+    /// total) are per event; `layout`, `flush`, `frame_bytes` and
+    /// `frame_cells` per frame (zeros if no frame was written). `None`
+    /// without samples.
     pub fn to_json(&self, fields: &str) -> Option<String> {
         let pick = |f: fn(&Timing) -> u64| -> Vec<u64> { self.samples.iter().map(f).collect() };
+        let frames: Vec<&Timing> = self.samples.iter().filter(|t| t.frame).collect();
+        let per_frame = |f: fn(&Timing) -> u64| -> Summary {
+            let v: Vec<u64> = frames.iter().map(|t| f(t)).collect();
+            summarize(&v).unwrap_or(Summary {
+                events: 0,
+                p50: 0,
+                p95: 0,
+                p99: 0,
+                max: 0,
+            })
+        };
         let total = summarize(&pick(|t| t.total))?;
         let mut json = total.to_json(fields);
         json.pop();
         json.push_str(",\"stages\":{");
-        type Stage = (&'static str, fn(&Timing) -> u64);
+        type Stage = (&'static str, fn(&Timing) -> u64, bool);
         let stages: [Stage; 5] = [
-            ("queue", |t| t.queue),
-            ("command", |t| t.command),
-            ("commit", |t| t.commit),
-            ("layout", |t| t.layout),
-            ("flush", |t| t.flush),
+            ("queue", |t| t.queue, false),
+            ("command", |t| t.command, false),
+            ("commit", |t| t.commit, false),
+            ("layout", |t| t.layout, true),
+            ("flush", |t| t.flush, true),
         ];
         // Not times: summarised in their own objects after "stages".
-        let bytes = summarize(&pick(|t| t.bytes))?;
-        let cells = summarize(&pick(|t| t.cells))?;
-        for (i, (name, f)) in stages.into_iter().enumerate() {
-            let s = summarize(&pick(f))?;
+        let bytes = per_frame(|t| t.bytes);
+        let cells = per_frame(|t| t.cells);
+        for (i, (name, f, frame)) in stages.into_iter().enumerate() {
+            let s = if frame {
+                per_frame(f)
+            } else {
+                summarize(&pick(f))?
+            };
             if i > 0 {
                 json.push(',');
             }
@@ -166,10 +215,11 @@ mod tests {
 
     #[test]
     fn stages_json() {
-        let mut st = Stages::default();
+        let mut st = Stages::new(MAX_SAMPLES);
         assert!(st.to_json("").is_none());
         for i in 1..=4 {
             st.push(Timing {
+                frame: true,
                 total: 100 * i,
                 queue: i,
                 command: 10 * i,
@@ -196,5 +246,68 @@ mod tests {
         );
         assert_eq!(st.len(), 4);
         assert_eq!(st.last().unwrap().total, 400);
+    }
+
+    fn sample(total: u64) -> Timing {
+        Timing {
+            total,
+            frame: true,
+            bytes: total,
+            ..Timing::default()
+        }
+    }
+
+    /// Stage 7c review R6: with nothing to report, no history is kept;
+    /// the last timing (the status readout) still is.
+    #[test]
+    fn disabled_stages_keep_only_the_last_timing() {
+        let mut st = Stages::new(0);
+        for i in 1..=10_000 {
+            st.push(sample(i));
+        }
+        assert_eq!(st.len(), 0);
+        assert_eq!(st.last().map(|t| t.total), Some(10_000));
+        assert!(st.to_json("").is_none());
+    }
+
+    /// Recording keeps at most its cap: the most recent samples.
+    #[test]
+    fn recording_keeps_at_most_its_cap() {
+        let mut st = Stages::new(100);
+        for i in 1..=1_000 {
+            st.push(sample(i));
+        }
+        assert_eq!(st.len(), 100);
+        let json = st.to_json("").unwrap();
+        assert!(json.starts_with(r#"{"events":100,"p50_ns":951,"#), "{json}");
+        assert_eq!(st.last().unwrap().total, 1_000);
+    }
+
+    /// Events handled in one batch share one frame: frame statistics
+    /// count it once, not once per event.
+    #[test]
+    fn a_batch_frame_is_counted_once() {
+        let mut st = Stages::new(MAX_SAMPLES);
+        st.push(Timing {
+            frame: true,
+            bytes: 900,
+            cells: 9,
+            ..Timing::default()
+        });
+        for i in 0..3 {
+            st.push(Timing {
+                frame: i == 2,
+                bytes: 100,
+                cells: 1,
+                ..Timing::default()
+            });
+        }
+        let json = st.to_json("").unwrap();
+        assert!(json.starts_with(r#"{"events":4,"#), "{json}");
+        // Two frames, 100 and 900 bytes: the median is 900 (index 1).
+        assert!(
+            json.contains(r#""frame_bytes":{"p50":900,"p95":900,"p99":900,"max":900}"#),
+            "{json}"
+        );
     }
 }

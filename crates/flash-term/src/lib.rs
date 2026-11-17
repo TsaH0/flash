@@ -19,6 +19,6 @@ pub mod osc52;
 pub mod render;
 pub mod terminal;
 
-pub use input::convert;
 pub use emit::Strategy;
+pub use input::convert;
 pub use render::Renderer;

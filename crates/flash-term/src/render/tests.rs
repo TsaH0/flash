@@ -48,8 +48,8 @@ struct Term {
 
 impl Screen {
     /// A blank terminal. With `per_char`, one that does not join
-    /// clusters: every char takes its own width, and cells past the right
-    /// edge are clipped.
+    /// clusters: every char takes its own width (a char that would wrap
+    /// past the right edge fails the test).
     fn new(w: usize, h: usize, per_char: bool) -> Screen {
         Screen {
             cells: vec![vec![' '; w]; h],
@@ -173,10 +173,15 @@ impl Screen {
             if cw == 0 {
                 continue;
             }
-            if per_char && t.x + cw > w {
-                t.x = w;
-                continue;
-            }
+            // A real terminal would wrap this char to the next row (and
+            // scroll at the bottom right): the renderer must never let a
+            // cluster's per-char width cross the right edge.
+            assert!(
+                !(per_char && t.x + cw > w),
+                "{c:?} would autowrap at column {}, row {}",
+                t.x,
+                t.y
+            );
             assert!(
                 t.x + cw <= w,
                 "{c:?} drawn past the right edge at {}, row {} of {h}: {:?}",
@@ -497,14 +502,20 @@ fn the_latency_is_on_the_status_line_when_asked_for() {
         flash_core::OptionValue::Bool(true),
     )
     .unwrap();
-    assert!(screen(&ed).row(2).contains("  1 µs"), "{}", screen(&ed).row(2));
+    assert!(
+        screen(&ed).row(2).contains("  1 µs"),
+        "{}",
+        screen(&ed).row(2)
+    );
 }
 
 /// A cursor move rewrites the status line's position and moves the
 /// cursor: tens of bytes, not a screen.
 #[test]
 fn small_changes_write_few_bytes() {
-    let text: String = (0..30).map(|i| format!("line {i} of some text\n")).collect();
+    let text: String = (0..30)
+        .map(|i| format!("line {i} of some text\n"))
+        .collect();
     let mut ed = editor_with(&text, 80, 24);
     let mut r = Renderer::new();
     let first = r.frame(&ed, 0).len();
@@ -795,12 +806,24 @@ fn random_events_render_cleanly() {
                     eprintln!(
                         "{y}: full {:?} {:?} | diffed {:?} {:?}",
                         full.cells[y].iter().collect::<String>(),
-                        full.reversed[y].iter().map(|&r| if r { 'r' } else { '.' }).collect::<String>(),
+                        full.reversed[y]
+                            .iter()
+                            .map(|&r| if r { 'r' } else { '.' })
+                            .collect::<String>(),
                         screen.cells[y].iter().collect::<String>(),
-                        screen.reversed[y].iter().map(|&r| if r { 'r' } else { '.' }).collect::<String>(),
+                        screen.reversed[y]
+                            .iter()
+                            .map(|&r| if r { 'r' } else { '.' })
+                            .collect::<String>(),
                     );
                 }
-                eprintln!("cursor full {:?} diffed {:?}; strategy {}; frame {:?}", full.cursor, screen.cursor, run % 3, String::from_utf8_lossy(&bytes));
+                eprintln!(
+                    "cursor full {:?} diffed {:?}; strategy {}; frame {:?}",
+                    full.cursor,
+                    screen.cursor,
+                    run % 3,
+                    String::from_utf8_lossy(&bytes)
+                );
                 panic!(
                     "after {event:?}: text {:?} sel {:?} left {} top {} size {:?} cursor {:?}",
                     d.text().to_string(),
@@ -854,4 +877,225 @@ fn normal_mode_draws_the_block_and_shows_the_mode() {
     let s = screen(&ed);
     assert_eq!(s.row(2), ":");
     assert_eq!(s.cursor_style, Some(6), "the prompt's bar");
+}
+
+fn search(ed: &mut Editor, pattern: &str) {
+    ed.handle(&plain_key(KeyCode::Esc));
+    ed.handle(&plain_key(KeyCode::Char('/')));
+    for c in pattern.chars() {
+        ed.handle(&plain_key(KeyCode::Char(c)));
+    }
+    ed.handle(&plain_key(KeyCode::Enter));
+}
+
+fn underlined(s: &Screen, y: usize, w: usize) -> String {
+    (0..w)
+        .map(|x| if s.underlined[y][x] { 'u' } else { '.' })
+        .collect()
+}
+
+/// Highlighting sees the whole text, as search does: `^foo` does not
+/// match after a newline, `\bfoo` not inside a word, `foo\b` not before a
+/// letter past the right edge (review finding, Stage 7).
+#[test]
+fn highlighting_keeps_the_whole_text_as_context() {
+    let mut ed = editor_with("x\nfoo\n", 20, 4);
+    search(&mut ed, "^foo");
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 1, 20), "....................");
+
+    let mut ed = editor_with("afoo foo", 20, 3);
+    search(&mut ed, r"\bfoo");
+    assert_eq!(underlined(&screen(&ed), 0, 20), ".....uuu............");
+
+    // The view is 5 wide: "abfoo" shows, the "x" after it does not.
+    let mut ed = editor_with("abfoox\nabfoo", 5, 4);
+    search(&mut ed, r"foo\b");
+    ed.handle(&plain_key(KeyCode::Char('g')));
+    ed.handle(&plain_key(KeyCode::Char('g')));
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 0, 5), ".....");
+    assert_eq!(underlined(&s, 1, 5), "..uuu");
+}
+
+/// A match is highlighted where it shows even when it starts before the
+/// left edge of a horizontally scrolled long line.
+#[test]
+fn highlighting_on_a_scrolled_long_line() {
+    let line = format!("{}needle{}", "x".repeat(5000), "y".repeat(5000));
+    let mut ed = editor_with(&line, 20, 3);
+    search(&mut ed, "needle");
+    let s = screen(&ed);
+    let row = underlined(&s, 0, 20);
+    assert_eq!(row.matches('u').count(), 6, "{row}");
+}
+
+/// An unchanged frame reuses the last frame's matches: no search runs
+/// (review finding, Stage 7: every frame searched up to 64 KiB per line).
+#[test]
+fn unchanged_frames_do_not_search_again() {
+    let mut ed = editor_with("foo bar foo\nxfoo", 20, 4);
+    search(&mut ed, "foo");
+    let mut r = Renderer::new();
+    r.frame(&ed, 0);
+    assert!(r.highlight_bytes() > 0);
+    r.frame(&ed, 0);
+    assert_eq!(r.highlight_bytes(), 0, "cached");
+    // A new pattern searches again.
+    search(&mut ed, "bar");
+    r.frame(&ed, 0);
+    assert!(r.highlight_bytes() > 0);
+    // So does an edit.
+    ed.handle(&plain_key(KeyCode::Char('i')));
+    ed.handle(&plain_key(KeyCode::Char('Q')));
+    r.frame(&ed, 0);
+    assert!(r.highlight_bytes() > 0);
+    let s = Screen::of(
+        &{
+            let mut fresh = Renderer::new();
+            fresh.frame(&ed, 0).to_vec()
+        },
+        20,
+        4,
+    );
+    assert!(s.underlined.iter().flatten().any(|&u| u));
+}
+
+/// The bytes searched for highlights follow what is visible, not the
+/// lines' lengths: 24 lines of 70,000 `a` under `.` search about a
+/// screen's worth, not 24 × 64 KiB.
+#[test]
+fn highlight_work_is_bounded_by_the_visible_text() {
+    let text = format!("{}\n", "a".repeat(70_000)).repeat(24);
+    let mut ed = editor_with(&text, 80, 24);
+    search(&mut ed, ".");
+    let mut r = Renderer::new();
+    r.frame(&ed, 0);
+    let searched = r.highlight_bytes();
+    assert!(searched > 0);
+    assert!(searched <= 23 * 4096, "{searched} bytes searched");
+}
+
+/// A match crossing a wrapped row break is underlined on both rows (a
+/// 7b limitation: each row searched only itself).
+#[test]
+fn a_match_across_a_wrapped_row_break_is_underlined() {
+    let mut ed = soft_wrapped("aaaaaaaneedle bb", 10, 4);
+    search(&mut ed, "needle");
+    let s = screen(&ed);
+    let rows = format!("{}|{}", underlined(&s, 0, 10), underlined(&s, 1, 10));
+    assert_eq!(rows.matches('u').count(), 6, "{rows}");
+}
+
+/// The cells of row `y` outside `skip`, as a per-char or cluster-aware
+/// terminal shows them.
+fn outside(s: &Screen, y: usize, skip: std::ops::Range<usize>) -> Vec<(usize, char)> {
+    s.cells[y]
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(x, _)| !skip.contains(x))
+        .collect()
+}
+
+/// Stage 7c review R3: a cluster terminals disagree on, written into
+/// unchanged neighbours by a cell-diff frame. A terminal that draws it
+/// per char (4 cells, not 2) overdraws the next two cells; the frame must
+/// repaint them, so the screen matches a fresh full frame outside the
+/// cluster on either kind of terminal.
+#[test]
+fn an_incremental_frame_repairs_what_a_disputed_cluster_overdraws() {
+    use crate::emit::Emitter;
+    use crate::grid::Grid;
+    use flash_core::theme::Style;
+    let style = Style::default();
+    let mut prev = Grid::new(10, 2);
+    for (x, c) in "abcd|RIGHT".chars().enumerate() {
+        prev.put(x as u16, 0, 10, c.encode_utf8(&mut [0; 4]), 1, style, false);
+    }
+    let mut next = prev.clone();
+    let family = "\u{1F469}\u{200D}\u{1F4BB}";
+    next.put_disputed(2, 0, 10, family, 2, style, 2);
+    for strategy in [Strategy::Full, Strategy::Rows, Strategy::Cells] {
+        for per_char in [false, true] {
+            let mut emitter = Emitter::default();
+            let mut first = Vec::new();
+            emitter.frame(&mut first, None, &prev, None, strategy);
+            let mut second = Vec::new();
+            emitter.frame(&mut second, Some(&prev), &next, None, strategy);
+            let mut incremental = Screen::new(10, 2, per_char);
+            incremental.apply(&first);
+            incremental.apply(&second);
+            let mut fresh = Vec::new();
+            Emitter::default().frame(&mut fresh, None, &next, None, strategy);
+            let fresh = Screen::emulate(&fresh, 10, 2, per_char);
+            // A fresh frame repaints what the cluster overdraws: only
+            // the cluster's own cells may differ.
+            assert_eq!(
+                outside(&incremental, 0, 2..4),
+                outside(&fresh, 0, 2..4),
+                "{strategy:?}, per_char {per_char}"
+            );
+        }
+    }
+    // The repaired neighbours: every cell from the cluster's end to the
+    // end of its overdraw is written again.
+    let mut emitter = Emitter::default();
+    let mut out = Vec::new();
+    emitter.frame(&mut out, None, &prev, None, Strategy::Cells);
+    out.clear();
+    emitter.frame(&mut out, Some(&prev), &next, None, Strategy::Cells);
+    let s = String::from_utf8(out).unwrap();
+    assert!(s.contains("|R"), "{s:?}");
+}
+
+/// A disputed cluster whose per-char width would cross the screen's right
+/// edge is drawn as U+FFFD: a terminal that draws it per char would
+/// otherwise wrap it onto the next row (or scroll at the bottom right),
+/// which no later cursor move repairs (Stage 7c review R3).
+#[test]
+fn a_disputed_cluster_never_wraps_at_the_right_edge() {
+    let family = "\u{1F469}\u{200D}\u{1F4BB}";
+    for width in [4u16, 6] {
+        let ed = editor_with(&format!("ab{family}"), width, 3);
+        let bytes = frame(&ed);
+        let per_char = Screen::emulate(&bytes, usize::from(width), 3, true);
+        let aware = Screen::emulate(&bytes, usize::from(width), 3, false);
+        if width == 4 {
+            assert_eq!(per_char.cells[0][2], '\u{fffd}', "{:?}", per_char.cells[0]);
+            assert_eq!(aware.cells[0][2], '\u{fffd}');
+        } else {
+            // Room for all 4 per-char cells (2 + 4): drawn as itself.
+            assert_eq!(aware.cells[0][2], '\u{1F469}');
+        }
+    }
+}
+
+/// The same across a split's separator: an edit in the left pane next to
+/// the separator leaves the separator and the right pane intact on a
+/// per-char terminal, frame after frame.
+#[test]
+fn a_disputed_cluster_beside_a_separator_leaves_it_intact() {
+    let family = "\u{1F469}\u{200D}\u{1F4BB}";
+    let mut ed = editor_with("abcdefgh", 21, 3);
+    let cx = flash_core::Context {
+        view: None,
+        count: None,
+        arg: None,
+    };
+    ed.run_named("vsplit", &cx);
+    // Focus the left pane and type the cluster at its last two columns.
+    ed.run_named("next-tile", &cx);
+    ed.set_selection(ed.focus().unwrap(), Selection::point(8))
+        .unwrap();
+    let mut renderer = Renderer::new();
+    let mut screen = Screen::new(21, 3, true);
+    screen.apply(renderer.frame(&ed, 0));
+    ed.handle(&Event::Paste {
+        text: family.to_owned(),
+    });
+    screen.apply(renderer.frame(&ed, 0));
+    let fresh = Screen::emulate(Renderer::new().frame(&ed, 0), 21, 3, true);
+    assert_eq!(fresh.cells[0][10], '│');
+    assert_eq!(outside(&screen, 0, 8..10), outside(&fresh, 0, 8..10));
 }

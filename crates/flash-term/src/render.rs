@@ -20,20 +20,19 @@ use std::io::{self, Write};
 use std::num::NonZeroU8;
 use std::ops::Range as Span;
 
-use flash_core::search::Matcher;
-use unicode_segmentation::UnicodeSegmentation;
 use flash_core::theme::{Style, UiStyles};
 use flash_core::width::grapheme_width;
 use flash_core::{
     CursorShape, Direction, Document, Editor, Layout, OptionId, OptionValue, Prompt, Rect, Row,
     Selection, Text, ViewId, key_name,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::emit::{CursorState, Emitter, Shape, Stats, Strategy};
 use crate::grid::Grid;
+use highlight::{Highlights, Window};
 
-/// The most bytes of one drawn line searched for matches to underline.
-const HIGHLIGHT_MAX: usize = 64 << 10;
+mod highlight;
 
 /// The most cells a frame composes. A hostile trace can resize to
 /// 65535×65535; beyond this, rows past it are not drawn.
@@ -58,6 +57,8 @@ pub struct Renderer {
     stats: Stats,
     /// Rows of the line being drawn (reused).
     rows: Vec<Row>,
+    /// Search matches, kept between frames.
+    highlights: Highlights,
 }
 
 impl Default for Renderer {
@@ -78,6 +79,7 @@ impl Renderer {
             emitter: Emitter::default(),
             stats: Stats::default(),
             rows: Vec::new(),
+            highlights: Highlights::default(),
         }
     }
 
@@ -92,6 +94,12 @@ impl Renderer {
     pub fn invalidate(&mut self) {
         self.shown_valid = false;
         self.emitter.reset();
+    }
+
+    /// Bytes the last frame searched for matches to underline (0 when
+    /// nothing changed where they show).
+    pub fn highlight_bytes(&self) -> usize {
+        self.highlights.bytes()
     }
 
     /// What the last frame wrote.
@@ -113,14 +121,17 @@ impl Renderer {
         }
         let rows = (MAX_CELLS / usize::from(width)).clamp(1, usize::from(u16::MAX));
         let height = height.min(rows as u16);
+        self.highlights.begin(editor.search_highlight());
         let cursor = compose(
             &mut self.next,
             &mut self.rows,
+            &mut self.highlights,
             editor,
             (width, height),
             latency_ns,
             self.use_layout,
         );
+        self.highlights.end();
         let prev = self.shown_valid.then_some(&self.shown);
         self.stats = self
             .emitter
@@ -153,6 +164,7 @@ fn shape(s: CursorShape) -> Shape {
 fn compose(
     grid: &mut Grid,
     rows: &mut Vec<Row>,
+    highlights: &mut Highlights,
     editor: &Editor,
     (width, height): (u16, u16),
     latency_ns: u64,
@@ -168,7 +180,7 @@ fn compose(
             height: rect.height.min(height.saturating_sub(rect.y)),
             ..rect
         };
-        let at = draw_view(grid, rows, editor, id, rect, use_layout, &ui);
+        let at = draw_view(grid, rows, highlights, editor, id, rect, use_layout, &ui);
         if focus == Some(id) {
             cursor = at;
         }
@@ -188,7 +200,15 @@ fn compose(
                 .map(|(_, d)| document_name(d))
                 .unwrap_or_default();
             grid.fill(r.x, r.y, r.x + r.width, ui.separator);
-            put_text(grid, r.x, r.y, r.width, &format!(" {name}"), 0, ui.separator);
+            put_text(
+                grid,
+                r.x,
+                r.y,
+                r.width,
+                &format!(" {name}"),
+                0,
+                ui.separator,
+            );
         }
     }
     // The last row: the prompt, or the focused view's status line.
@@ -237,9 +257,14 @@ fn compose(
 
 /// Draws view `id` into `rect`; returns its primary cursor's cell if it is
 /// inside the rectangle.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the frame's parts, borrowed apart"
+)]
 fn draw_view(
     grid: &mut Grid,
     rows: &mut Vec<Row>,
+    highlights: &mut Highlights,
     editor: &Editor,
     id: ViewId,
     rect: Rect,
@@ -284,10 +309,14 @@ fn draw_view(
         while y < height && line < text.line_count() {
             rows.clear();
             rows.extend(layout.rows(doc, line, first).take(height - y));
-            let matches = match (rows.first(), rows.last()) {
-                (Some(a), Some(b)) => find(highlight, text, a.start, b.end),
-                _ => Vec::new(),
+            let window = match (rows.first(), rows.last()) {
+                (Some(a), Some(b)) => Window::Rows {
+                    start: a.start,
+                    end: b.end,
+                },
+                _ => Window::Rows { start: 0, end: 0 },
             };
+            let matches = highlights.matches(highlight, text, view.doc(), doc.revision(), window);
             for r in rows.iter() {
                 if let Some(c) = cursor_at.filter(|c| c.line == line && c.row == r.index) {
                     let x = c.visual_column();
@@ -296,7 +325,7 @@ fn draw_view(
                     }
                 }
                 let s = span(r.start..r.end, r.last, y, r.column, (r.start, r.column));
-                draw_span(grid, text, selection, &matches, &s, ui);
+                draw_span(grid, text, selection, matches, &s, ui);
                 y += 1;
             }
             line += 1;
@@ -311,10 +340,17 @@ fn draw_view(
             // Long lines start drawing at the layout's last mark before
             // the left column.
             let from = layout.start_before(doc, line, view.left());
-            let to = content.end.min(from.0.saturating_add(HIGHLIGHT_MAX));
-            let matches = find(highlight, text, from.0, to);
+            let window = Window::Line {
+                from: from.0,
+                column: from.1,
+                end: content.end,
+                left: view.left(),
+                width: cols,
+                tab,
+            };
+            let matches = highlights.matches(highlight, text, view.doc(), doc.revision(), window);
             let s = span(content, true, row, view.left(), from);
-            draw_span(grid, text, selection, &matches, &s, ui);
+            draw_span(grid, text, selection, matches, &s, ui);
         }
         if let Some(c) = cursor_at {
             let x = c.column.checked_sub(view.left()).filter(|&x| x < cols);
@@ -325,19 +361,6 @@ fn draw_view(
         }
     }
     cell
-}
-
-/// The matches of `highlight` in `from..to` (`to` snapped back to a char
-/// boundary).
-fn find(highlight: Option<&Matcher>, text: &Text, from: usize, to: usize) -> Vec<Span<usize>> {
-    let Some(m) = highlight else {
-        return Vec::new();
-    };
-    let mut to = to.min(text.byte_len()).max(from);
-    while to > from && !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    m.find_in(text, from..to).unwrap_or_default()
 }
 
 /// One span to draw: a line's content or one wrapped row.
@@ -484,8 +507,15 @@ fn put_grapheme(grid: &mut Grid, x: u16, y: u16, right: u16, g: &str, cells: usi
         grid.put(x, y, right, &kept, cells, style, false);
     } else {
         // Terminals may disagree on this cluster's width: the cursor is
-        // placed explicitly after it.
-        grid.put(x, y, right, g, cells, style, disputed(g, cells));
+        // placed explicitly after it, and the cells a per-char terminal
+        // draws past it are repainted.
+        if disputed(g, cells) {
+            let spill = per_char_width(g).saturating_sub(cells);
+            let spill = u8::try_from(spill).unwrap_or(u8::MAX);
+            grid.put_disputed(x, y, right, g, cells, style, spill);
+        } else {
+            grid.put(x, y, right, g, cells, style, false);
+        }
     }
 }
 

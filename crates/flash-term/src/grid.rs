@@ -17,6 +17,10 @@ pub struct Cell {
     /// per-character widths differ from its cluster width): the cursor is
     /// placed explicitly after drawing it.
     pub resync: bool,
+    /// How many cells past its own a terminal that draws this grapheme
+    /// per char may cover (0 unless `resync`): a frame that writes it
+    /// repaints that many cells after it (Stage 7c review R3).
+    pub spill: u8,
 }
 
 impl Cell {
@@ -26,6 +30,7 @@ impl Cell {
             symbol: CompactString::const_new(" "),
             style,
             resync: false,
+            spill: 0,
         }
     }
 
@@ -116,6 +121,7 @@ impl Grid {
                 symbol: CompactString::new(symbol),
                 style,
                 resync,
+                spill: 0,
             },
         );
         for cx in (usize::from(x) + 1)..end {
@@ -126,8 +132,39 @@ impl Grid {
                     symbol: CompactString::const_new(""),
                     style,
                     resync: false,
+                    spill: 0,
                 },
             );
+        }
+    }
+
+    /// Draws `symbol` as [`put`](Self::put) does, as a grapheme terminals
+    /// disagree on: one that draws it per char may cover `spill` more
+    /// cells than `width`. If those would cross the grid's right edge (a
+    /// terminal would wrap there, and at the bottom right scroll), U+FFFD
+    /// is drawn instead, padded with blanks to `width`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_disputed(
+        &mut self,
+        x: u16,
+        y: u16,
+        right: u16,
+        symbol: &str,
+        width: usize,
+        style: Style,
+        spill: u8,
+    ) {
+        if usize::from(x) + width + usize::from(spill) > usize::from(self.width) {
+            self.put(x, y, right, "\u{fffd}", 1, style, false);
+            let end = (usize::from(x) + width).min(usize::from(u16::MAX)) as u16;
+            self.fill(x.saturating_add(1), y, end.min(right), style);
+            return;
+        }
+        self.put(x, y, right, symbol, width, style, true);
+        let right = right.min(self.width);
+        if x < right && y < self.height && usize::from(x) + width <= usize::from(right) {
+            let i = self.index(x, y);
+            self.cells[i].spill = spill;
         }
     }
 
@@ -142,10 +179,7 @@ impl Grid {
         }
         // Overwriting the left half: blank its right (unless this cell
         // is itself a continuation being written).
-        if !cell.is_continuation()
-            && x + 1 < self.width
-            && self.cells[i + 1].is_continuation()
-        {
+        if !cell.is_continuation() && x + 1 < self.width && self.cells[i + 1].is_continuation() {
             let style = self.cells[i + 1].style;
             self.cells[i + 1] = Cell::blank(style);
         }

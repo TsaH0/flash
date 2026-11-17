@@ -157,7 +157,7 @@ fn substitution_specs_parse() {
     );
     assert_eq!(
         parse_substitution("|a\\|b|c|i"),
-        Some(("(?i)a|b".to_owned(), "c".to_owned()))
+        Some(("(?i)a\\|b".to_owned(), "c".to_owned()))
     );
     // Other escapes stay for the regex.
     assert_eq!(
@@ -218,4 +218,169 @@ fn large_documents_are_searched_by_request() {
     let before = primary(&ed, v);
     ed.search_done(job.run());
     assert_eq!(primary(&ed, v), before);
+}
+
+/// A backslash before a delimiter that is a regex meta character keeps it
+/// literal in the pattern: `:%s|a\|b|X|` replaces the text `a|b`, not
+/// every `a` or `b` (review finding, Stage 7).
+#[test]
+fn an_escaped_meta_delimiter_stays_literal() {
+    let (mut ed, v) = editor("a|b a b");
+    ed.command_line(r"%s|a\|b|X|");
+    assert_eq!(text(&ed, v), "X a b");
+    let (mut ed, v) = editor("1.5 105");
+    ed.command_line(r"%s.1\.5.X.");
+    assert_eq!(text(&ed, v), "X 105");
+    // A `$` delimiter escaped in the replacement is a literal `$`.
+    let (mut ed, v) = editor("ab");
+    ed.command_line(r"%s$a$\$$");
+    assert_eq!(text(&ed, v), "$b");
+    // A delimiter that is not a meta character still just becomes itself.
+    let (mut ed, v) = editor("a/b");
+    ed.command_line(r"%s/a\/b/X/");
+    assert_eq!(text(&ed, v), "X");
+}
+
+fn big_with(prefix: &str) -> String {
+    format!("{prefix}{}", "x".repeat(INLINE_MAX))
+}
+
+fn search_job(ed: &mut Editor) -> SearchJob {
+    match ed.take_requests().pop() {
+        Some(Request::Search(job)) => job,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `*` changes the pattern: a search still running for the old one is
+/// dropped when it finishes (review finding, Stage 7).
+#[test]
+fn star_drops_a_pending_search_for_the_old_pattern() {
+    let (mut ed, v) = editor(&big_with("a needle "));
+    press(&mut ed, "/needle");
+    let job = search_job(&mut ed);
+    special(&mut ed, KeyCode::Enter);
+    assert_eq!(primary(&ed, v), (0, 1));
+    press(&mut ed, "*");
+    assert_eq!(ed.search_pattern(), "a");
+    ed.search_done(job.run());
+    assert_eq!(primary(&ed, v), (0, 1), "the stale result is not applied");
+}
+
+/// So does a replacement, which also sets the pattern.
+#[test]
+fn replace_drops_a_pending_search() {
+    let (mut ed, v) = editor(&big_with("a needle "));
+    press(&mut ed, "/needle");
+    let job = search_job(&mut ed);
+    special(&mut ed, KeyCode::Enter);
+    ed.command_line("%s/zzz/q/");
+    ed.search_done(job.run());
+    assert_eq!(primary(&ed, v), (0, 1));
+}
+
+/// A match whose text was edited while it was searched for is not
+/// selected: mapping its ends forward does not prove it still matches
+/// (review finding, Stage 7).
+#[test]
+fn a_match_edited_during_the_search_is_dropped() {
+    let (mut ed, v) = editor(&big_with("a\nneedle\n"));
+    press(&mut ed, "/needle");
+    let job = search_job(&mut ed);
+    special(&mut ed, KeyCode::Enter);
+    // Insert inside the match: "nQeedle".
+    press(&mut ed, "jliQ");
+    special(&mut ed, KeyCode::Esc);
+    assert!(text(&ed, v).starts_with("a\nnQeedle\n"));
+    let before = primary(&ed, v);
+    ed.search_done(job.run());
+    assert_eq!(primary(&ed, v), before, "the edited text is not selected");
+    assert!(ed.message().contains("changed"), "{}", ed.message());
+}
+
+/// An edit around the match (not in it) keeps it valid.
+#[test]
+fn a_match_edited_around_is_still_selected() {
+    let (mut ed, v) = editor(&big_with("a\nneedle\n"));
+    press(&mut ed, "/needle");
+    let job = search_job(&mut ed);
+    special(&mut ed, KeyCode::Enter);
+    press(&mut ed, "jiQ");
+    special(&mut ed, KeyCode::Esc);
+    ed.search_done(job.run());
+    assert_eq!(primary(&ed, v), (3, 9));
+}
+
+/// Esc restores whether highlights were shown, with the old pattern
+/// (review finding, Stage 7).
+#[test]
+fn esc_restores_highlight_visibility() {
+    let (mut ed, _v) = editor("foo bar foo");
+    press(&mut ed, "/foo");
+    special(&mut ed, KeyCode::Enter);
+    assert!(ed.search_highlight().is_some());
+    ed.command_line("noh");
+    assert!(ed.search_highlight().is_none());
+    press(&mut ed, "/bar");
+    assert!(ed.search_highlight().is_some(), "shown while typing");
+    special(&mut ed, KeyCode::Esc);
+    assert_eq!(ed.search_pattern(), "foo");
+    assert!(ed.search_highlight().is_none(), "hidden again, as before");
+}
+
+/// Stage 7c review R7: Enter on a pattern that does not compile keeps the
+/// prompt open with the error (it never accepts the last valid prefix
+/// instead); correcting it and Enter accepts the corrected pattern.
+#[test]
+fn enter_on_an_invalid_pattern_keeps_the_prompt() {
+    let (mut ed, v) = editor("abc abc a[c");
+    press(&mut ed, "/a[");
+    assert!(ed.message().contains("pattern"), "{}", ed.message());
+    special(&mut ed, KeyCode::Enter);
+    assert!(
+        matches!(
+            ed.prompt().map(|p| p.kind()),
+            Some(PromptKind::Search { .. })
+        ),
+        "the prompt stays open"
+    );
+    assert_eq!(ed.prompt().unwrap().input(), "a[");
+    assert!(ed.message().contains("pattern"), "{}", ed.message());
+    // Corrected: Enter accepts the corrected pattern.
+    special(&mut ed, KeyCode::Backspace);
+    press(&mut ed, "\\[");
+    special(&mut ed, KeyCode::Enter);
+    assert!(ed.prompt().is_none());
+    assert_eq!(ed.search_pattern(), "a\\[");
+    assert_eq!(primary(&ed, v), (8, 10));
+}
+
+/// Esc on an invalid pattern brings back the search from before the
+/// prompt.
+#[test]
+fn esc_on_an_invalid_pattern_restores_the_previous_search() {
+    let (mut ed, v) = editor("abc abc");
+    press(&mut ed, "/bc");
+    special(&mut ed, KeyCode::Enter);
+    assert_eq!(primary(&ed, v), (1, 3));
+    press(&mut ed, "/a[");
+    special(&mut ed, KeyCode::Enter);
+    special(&mut ed, KeyCode::Esc);
+    assert!(ed.prompt().is_none());
+    assert_eq!(ed.search_pattern(), "bc");
+    assert_eq!(primary(&ed, v), (1, 3));
+}
+
+/// A pattern made invalid while a background search for its valid prefix
+/// runs: the result is dropped, and Enter still keeps the prompt.
+#[test]
+fn an_invalid_pattern_drops_a_pending_search() {
+    let (mut ed, v) = editor(&big_with("a needle "));
+    press(&mut ed, "/needle");
+    let job = search_job(&mut ed);
+    press(&mut ed, "(");
+    special(&mut ed, KeyCode::Enter);
+    assert!(ed.prompt().is_some());
+    ed.search_done(job.run());
+    assert_eq!(primary(&ed, v), (0, 1), "the old result is not applied");
 }
