@@ -38,6 +38,7 @@
 //! finds its slot through a slot map.
 
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use slotmap::{SlotMap, new_key_type};
 
@@ -51,10 +52,24 @@ mod proptests;
 mod tests;
 
 new_key_type! {
-    /// A marker, unique among all markers of all documents of an editor
-    /// session (IDs are not reused while the store lives).
-    pub struct MarkerId;
+    /// A marker's key within its store.
+    struct Key;
 }
+
+/// A marker. It names a marker of one store (one document): each store
+/// takes a process-unique tag when its first marker is added, and an ID
+/// resolves only in the store whose tag it carries, so a handle from one
+/// document never finds a marker of another. IDs are not reused while
+/// the store lives. A cloned store (a cloned document) keeps its tag:
+/// the same IDs resolve in the copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MarkerId {
+    store: u64,
+    key: Key,
+}
+
+/// The next store tag (0: none yet).
+static NEXT_STORE: AtomicU64 = AtomicU64::new(1);
 
 /// A group of markers: who made them and what for. Registered with the
 /// editor ([`crate::Editor::register_namespace`]).
@@ -166,7 +181,7 @@ struct Slot {
     /// The largest `end` in this slot's subtree of the implicit interval
     /// tree.
     max: usize,
-    id: MarkerId,
+    id: Key,
     flags: u8,
 }
 
@@ -179,7 +194,7 @@ impl Slot {
         }
     }
 
-    fn key(&self) -> (usize, usize, MarkerId) {
+    fn key(&self) -> (usize, usize, Key) {
         (self.start, self.end, self.id)
     }
 }
@@ -200,7 +215,9 @@ struct Entry {
 pub struct Markers {
     /// Sorted by [`Slot::key`].
     slots: Vec<Slot>,
-    entries: SlotMap<MarkerId, Entry>,
+    entries: SlotMap<Key, Entry>,
+    /// This store's tag in its [`MarkerId`]s (0 until the first marker).
+    tag: u64,
     /// The interval tree's top level (`floor(log2(len))`), if not empty.
     levels: Option<u32>,
     /// Scratch for the change set's edit groups.
@@ -218,13 +235,13 @@ impl Markers {
 
     /// Adds a marker after checking its range against `text`. O(markers).
     pub fn add(&mut self, text: &Text, spec: MarkerSpec) -> Result<MarkerId, MarkerError> {
-        let id = self.insert_entry(text, spec)?;
-        let slot = self.slot_for(id, &spec);
+        let key = self.insert_entry(text, spec)?;
+        let slot = self.slot_for(key, &spec);
         let at = self.slots.partition_point(|s| s.key() < slot.key());
         self.slots.insert(at, slot);
         self.reindex_from(at);
         self.build_index();
-        Ok(id)
+        Ok(self.id(key))
     }
 
     /// Adds many markers: all, or none if any range is invalid.
@@ -240,10 +257,10 @@ impl Markers {
         }
         let mut ids = Vec::with_capacity(specs.len());
         for spec in specs {
-            let id = self.insert_entry(text, spec)?;
-            let slot = self.slot_for(id, &spec);
+            let key = self.insert_entry(text, spec)?;
+            let slot = self.slot_for(key, &spec);
             self.slots.push(slot);
-            ids.push(id);
+            ids.push(self.id(key));
         }
         self.slots.sort_unstable_by_key(Slot::key);
         self.reindex_from(0);
@@ -253,7 +270,7 @@ impl Markers {
 
     /// Removes a marker; whether it existed. O(markers).
     pub fn remove(&mut self, id: MarkerId) -> bool {
-        let Some(entry) = self.entries.remove(id) else {
+        let Some(entry) = self.own(id).and_then(|key| self.entries.remove(key)) else {
             return false;
         };
         self.slots.remove(entry.slot);
@@ -265,9 +282,10 @@ impl Markers {
     /// Removes every marker `remove` says to; how many. O(markers).
     pub fn remove_where(&mut self, mut remove: impl FnMut(&Marker) -> bool) -> usize {
         let before = self.slots.len();
+        let tag = self.tag;
         let entries = &mut self.entries;
         self.slots.retain(|slot| {
-            let m = marker(slot, &entries[slot.id]);
+            let m = marker(tag, slot, &entries[slot.id]);
             if remove(&m) {
                 entries.remove(slot.id);
                 false
@@ -285,13 +303,15 @@ impl Markers {
 
     /// The marker `id`, as it is now. O(1).
     pub fn get(&self, id: MarkerId) -> Option<Marker> {
-        let entry = self.entries.get(id)?;
-        Some(marker(&self.slots[entry.slot], entry))
+        let entry = self.entries.get(self.own(id)?)?;
+        Some(marker(self.tag, &self.slots[entry.slot], entry))
     }
 
     /// Every marker, sorted by start (then end, then ID).
     pub fn iter(&self) -> impl Iterator<Item = Marker> + '_ {
-        self.slots.iter().map(|s| marker(s, &self.entries[s.id]))
+        self.slots
+            .iter()
+            .map(|s| marker(self.tag, s, &self.entries[s.id]))
     }
 
     /// Calls `f` with every marker touching `range` (`start <=
@@ -304,7 +324,7 @@ impl Markers {
         };
         let slots = &self.slots;
         let n = slots.len();
-        let mut hit = |i: usize| f(marker(&slots[i], &self.entries[slots[i].id]));
+        let mut hit = |i: usize| f(marker(self.tag, &slots[i], &self.entries[slots[i].id]));
         // (node, level, left subtree done): at most two entries per level.
         let mut stack: [(usize, u32, bool); 130] = [(0, 0, false); 130];
         let mut top = 0;
@@ -356,7 +376,7 @@ impl Markers {
         changes.groups_into(&mut groups);
         let mut sorted = true;
         let mut removed = false;
-        let mut prev: Option<(usize, usize, MarkerId)> = None;
+        let mut prev: Option<(usize, usize, Key)> = None;
         for slot in &mut self.slots {
             if slot.flags & INVALIDATE != 0 && deleted_whole(&groups, slot.start, slot.end) {
                 // Marked for removal below: an impossible range.
@@ -397,8 +417,23 @@ impl Markers {
         self.groups = groups;
     }
 
-    fn insert_entry(&mut self, text: &Text, spec: MarkerSpec) -> Result<MarkerId, MarkerError> {
+    /// `id`'s key if it names a marker of this store.
+    fn own(&self, id: MarkerId) -> Option<Key> {
+        (self.tag != 0 && id.store == self.tag).then_some(id.key)
+    }
+
+    fn id(&self, key: Key) -> MarkerId {
+        MarkerId {
+            store: self.tag,
+            key,
+        }
+    }
+
+    fn insert_entry(&mut self, text: &Text, spec: MarkerSpec) -> Result<Key, MarkerError> {
         check(text, &spec)?;
+        if self.tag == 0 {
+            self.tag = NEXT_STORE.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(self.entries.insert(Entry {
             slot: usize::MAX,
             namespace: spec.namespace,
@@ -408,7 +443,7 @@ impl Markers {
         }))
     }
 
-    fn slot_for(&self, id: MarkerId, spec: &MarkerSpec) -> Slot {
+    fn slot_for(&self, id: Key, spec: &MarkerSpec) -> Slot {
         let mut flags = 0;
         if spec.start_gravity == Assoc::After {
             flags |= START_AFTER;
@@ -480,9 +515,12 @@ impl Markers {
     }
 }
 
-fn marker(slot: &Slot, entry: &Entry) -> Marker {
+fn marker(tag: u64, slot: &Slot, entry: &Entry) -> Marker {
     Marker {
-        id: slot.id,
+        id: MarkerId {
+            store: tag,
+            key: slot.id,
+        },
         start: slot.start,
         end: slot.end,
         start_gravity: slot.assoc(START_AFTER),
