@@ -420,6 +420,29 @@ fn a_cancelled_wq_does_not_quit_after_a_later_save() {
     s.assert_restored();
 }
 
+/// Stage 8, through the real binary: `:mark` decorates the selection in
+/// the default theme's `ui.mark` (underline), and `:mark-clear` removes
+/// it.
+#[test]
+fn mark_underlines_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc def\n").unwrap();
+    let mut s = Session::start(&[&doc], &[]);
+    s.wait_ready();
+    let before = s.output.lock().unwrap().len();
+    s.send(b":mark\r");
+    s.wait_until("the mark", |s| s.text().contains("marked 1 selection"));
+    let after = String::from_utf8_lossy(&s.output.lock().unwrap()[before..]).into_owned();
+    // The block over `a`: reverse (the cursor) and underline (the mark).
+    assert!(after.contains("\x1b[0;4;7ma"), "{after:?}");
+    s.send(b":mark-clear\r");
+    s.wait_until("the clear", |s| s.text().contains("cleared 1 mark"));
+    s.send(b"\x11");
+    assert!(s.wait_exit().success());
+    s.assert_restored();
+}
+
 #[test]
 fn quitting_with_unsaved_changes_asks() {
     let dir = tempfile::tempdir().unwrap();
