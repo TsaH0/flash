@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use crossterm::event as ct;
 use crossterm::terminal;
 use flash_app::io::{Done, Io};
-use flash_app::latency::{MAX_SAMPLES, Stages, Timing, event_time};
+use flash_app::latency::{Frame, MAX_SAMPLES, Stages, Timing, event_time};
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::searcher::Searcher;
 use flash_app::source::{Polled, Source, Threaded, Waker};
@@ -556,20 +556,21 @@ fn run_loop(
             out.flush()?;
         }
         let done = Instant::now();
-        let framed = redraw || full_redraw;
-        let n = batch.len();
-        for (i, (read, dequeued, handled, commit)) in batch.drain(..).enumerate() {
-            stages.push(Timing {
-                // The batch's frame, counted once: on its last event.
-                frame: framed && i + 1 == n,
-                total: nanos(done - read),
-                queue: nanos(dequeued - read),
-                command: nanos(handled - dequeued),
-                commit,
+        if redraw || full_redraw {
+            // Every frame written, once, with or without input events.
+            stages.push_frame(Frame {
                 layout,
                 flush,
                 bytes,
                 cells,
+            });
+        }
+        for (read, dequeued, handled, commit) in batch.drain(..) {
+            stages.push(Timing {
+                total: nanos(done - read),
+                queue: nanos(dequeued - read),
+                command: nanos(handled - dequeued),
+                commit,
             });
         }
         record(entries, recording);
@@ -650,16 +651,19 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
             flush = nanos(t2.elapsed());
         }
         stages.push(Timing {
-            frame: fx.needs_redraw(),
             total: nanos(t0.elapsed()),
             queue: 0,
             command: nanos(t1 - t0),
             commit: if fx.text { editor.last_commit_ns() } else { 0 },
-            layout,
-            flush,
-            bytes,
-            cells,
         });
+        if fx.needs_redraw() {
+            stages.push_frame(Frame {
+                layout,
+                flush,
+                bytes,
+                cells,
+            });
+        }
     }
     match stages.to_json(r#""source":"replay""#) {
         Some(line) => println!("{line}"),

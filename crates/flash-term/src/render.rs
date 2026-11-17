@@ -511,7 +511,6 @@ fn put_grapheme(grid: &mut Grid, x: u16, y: u16, right: u16, g: &str, cells: usi
         // draws past it are repainted.
         if disputed(g, cells) {
             let spill = per_char_width(g).saturating_sub(cells);
-            let spill = u8::try_from(spill).unwrap_or(u8::MAX);
             grid.put_disputed(x, y, right, g, cells, style, spill);
         } else {
             grid.put(x, y, right, g, cells, style, false);

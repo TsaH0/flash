@@ -659,3 +659,116 @@ fn a_loaded_file_keeps_its_line_ending() {
         assert_eq!(doc.line_ending(), ending);
     }
 }
+
+fn io_error() -> Result<Saved, SaveError> {
+    Err(SaveError::Io {
+        phase: crate::file::Phase::CreateTemp,
+        kind: std::io::ErrorKind::PermissionDenied,
+        message: "denied".into(),
+    })
+}
+
+/// The request `:wq` (or a save) queued: its path.
+fn saved_path(ed: &mut Editor) -> PathBuf {
+    match ed.take_requests().as_slice() {
+        [Request::Save { path, .. }] => path.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Stage 7c follow-up review F2: `:wq` quits only once the save it asked
+/// for succeeded. A conflict on an unmodified document asks; no cancels
+/// the quit, yes saves and then quits.
+#[test]
+fn wq_onto_an_existing_file_asks_before_quitting() {
+    let (mut ed, doc, _) = editor_with("body\n", Some("a.txt"));
+    ed.command_line("wq dest.txt");
+    let path = saved_path(&mut ed);
+    ed.saved(doc, path.clone(), Err(SaveError::Conflict));
+    assert!(!ed.should_quit(), "a conflict is not a save");
+    assert!(ed.prompt().is_some());
+    typed(&mut ed, "n");
+    assert!(!ed.should_quit());
+    // The declined quit does not wait for a later save.
+    ed.saved(doc, path.clone(), ok_saved(5));
+    assert!(!ed.should_quit(), "the :wq was cancelled");
+    // Again, and yes: the forced save, then the quit.
+    ed.command_line("wq dest.txt");
+    let path = saved_path(&mut ed);
+    ed.saved(doc, path.clone(), Err(SaveError::Conflict));
+    typed(&mut ed, "y");
+    let forced = saved_path(&mut ed);
+    assert!(!ed.should_quit());
+    ed.saved(doc, forced, ok_saved(5));
+    assert!(ed.should_quit());
+}
+
+/// A failed save cancels `:wq`, even on an unmodified document.
+#[test]
+fn wq_does_not_quit_after_a_failed_save() {
+    let (mut ed, doc, _) = editor_with("body\n", Some("a.txt"));
+    ed.command_line("wq");
+    let path = saved_path(&mut ed);
+    ed.saved(doc, path.clone(), io_error());
+    assert!(!ed.should_quit());
+    assert!(ed.message().contains("denied"));
+    ed.saved(doc, path, ok_saved(5));
+    assert!(!ed.should_quit(), "a later save does not inherit it");
+}
+
+/// Esc on `:wq`'s save-as prompt cancels the quit too.
+#[test]
+fn cancelling_wq_save_as_cancels_the_quit() {
+    let (mut ed, doc, _) = editor_with("", None);
+    ed.command_line("wq");
+    assert_eq!(ed.prompt().unwrap().kind(), &PromptKind::SaveAs(doc));
+    ed.handle(&plain(KeyCode::Esc));
+    typed(&mut ed, "x");
+    ed.saved(doc, PathBuf::from("later.txt"), ok_saved(1));
+    assert!(!ed.should_quit());
+}
+
+/// The ordinary case, and another document's save completing first.
+#[test]
+fn wq_quits_after_its_own_save_succeeds() {
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    let other = ed.open(Text::from("other"), Some(PathBuf::from("o.txt")));
+    typed(&mut ed, "x");
+    ed.command_line("wq");
+    let path = saved_path(&mut ed);
+    ed.saved(other, PathBuf::from("o.txt"), ok_saved(5));
+    assert!(!ed.should_quit(), "not the save :wq asked for");
+    ed.saved(doc, path, ok_saved(4));
+    assert!(ed.should_quit());
+}
+
+/// Typing while `:wq`'s save runs: the saved text is not the current
+/// one, so quitting asks instead of dropping the edit.
+#[test]
+fn wq_asks_when_the_document_changed_during_the_save() {
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    typed(&mut ed, "x");
+    ed.command_line("wq");
+    let path = saved_path(&mut ed);
+    let snap = ed.save_snapshot(doc, &path).unwrap();
+    typed(&mut ed, "y");
+    ed.saved_node(doc, path, snap.node, ok_saved(4));
+    assert!(!ed.should_quit());
+    assert_eq!(ed.prompt().unwrap().kind(), &PromptKind::Quit);
+}
+
+/// A quit waiting for a save in progress: a conflict declined cancels it
+/// as well.
+#[test]
+fn a_quit_waiting_for_a_save_is_cancelled_by_a_declined_overwrite() {
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    typed(&mut ed, "x");
+    let path = PathBuf::from("a.txt");
+    let snap = ed.save_snapshot(doc, &path).unwrap();
+    ed.handle(&ctrl('q'));
+    assert!(!ed.should_quit(), "waits for the save");
+    ed.saved_node(doc, path.clone(), snap.node, Err(SaveError::Conflict));
+    typed(&mut ed, "n");
+    ed.saved(doc, path, ok_saved(4));
+    assert!(!ed.should_quit());
+}

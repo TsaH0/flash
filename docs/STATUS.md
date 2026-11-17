@@ -107,7 +107,11 @@ on 2026-11-17). Stage 7 is gated three times (owner decision
   found nine more (wrong save-as overwrite target, stale sibling splits,
   disputed-cluster overdraw, new-file line endings, input starvation,
   unbounded timings, invalid search accepted, toolchain minimums, backup
-  durability); all fixed (stage-7c.md C.4, DECISIONS 049–053).
+  durability); all fixed (stage-7c.md C.4, DECISIONS 049–053). A
+  follow-up review ([reviews/stage-7c-follow-up-review.md](reviews/stage-7c-follow-up-review.md))
+  found three remaining groups (views stale after named commands and
+  hook edits, `:wq` after failed or cancelled saves, very long clusters
+  past the wrap guard); fixed (stage-7c.md C.5, DECISIONS 054).
 
 ## Implemented but not fully verified
 
