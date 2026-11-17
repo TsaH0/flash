@@ -1092,3 +1092,350 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `substitution_specs_parse`, `replacements_expand_captures`.
 - **Trade-off:** replacing runs on the main thread (a one-off command;
   `:%s` over 100 MB blocks while it runs).
+
+## 044 — Frames are written cell by cell from a composed grid
+
+- **Date:** 2026-11-17 (Stage 7c)
+- **Decision:** every frame is composed into a cell grid (views,
+  separators, the status or prompt line; `flash-term/src/grid.rs`) and
+  compared with the grid the terminal shows; only changed cells are
+  written, runs of changes within 4 cells joined (`Strategy::Cells`, the
+  default). `FLASH_RENDER=full|rows` keep the alternatives for
+  measurement. The status line's latency readout is an option
+  (`status-latency`, off), so an idle frame writes nothing.
+- **Alternatives:** a full redraw per frame (7b); rewriting each changed
+  row (`Rows`).
+- **Why:** PLAN section 4 judges renderers by bytes and cells first: a
+  cursor-only move should write tens of bytes, a one-character edit about
+  a line.
+- **Evidence:** editor bench (`apps/flash/benches/editor.rs`, release,
+  insert-mode key pattern), frame bytes p50 / p99 and cells p50:
+
+  | fixture, viewport | full | rows | cells |
+  |---|---|---|---|
+  | small 80×24 | 595 / 975, 1,920 | 325 / 795, 240 | 113 / 669, 37 |
+  | medium 200×60 | 1,678 / 2,374, 12,000 | 1,207 / 2,021, 3,000 | 761 / 1,683, 378 |
+  | one-line 80×24 | 430 / 432, 1,920 | 128 / 224, 80 | 50 / 148, 1 |
+  | unicode 200×60 | 2,270 / 5,252, 11,900 | 1,727 / 3,962, 2,729 | 1,007 / 3,602, 210 |
+
+  pty, 1 MB, 400 keys, three runs (`bench/results/stage-7c-paths.jsonl`):
+  37,852 bytes in all with cells, 80,247 with rows, 270,749 full. On a
+  link read at 256 bytes per millisecond (about 256 KB/s), key to the
+  frame's last byte p95 / p99: cells 2.2–2.3 / 2.5–2.7 ms, rows
+  2.4–2.5 / 5.7–6.1 ms, full 7.2–7.3 / 7.6–8.0 ms. Interactive (500 keys
+  5 ms apart): frame bytes p50 65, cells p50 5 (7b: 558 bytes, a whole
+  screen). `small_changes_write_few_bytes`: a cursor move under 64 bytes,
+  a typed character under 120.
+- **Trade-off:** composing the grid costs CPU the 7b renderer did not
+  spend. Same machine and day, interactive render stage p50 95–106 µs
+  (7b) → 229–264 µs (7c); editor bench small 200×60 p50 91–104 µs →
+  230–355 µs. A write per cell is about 24 ns (`CompactString` cells),
+  reset and compare 8–15 ns per cell. Every target in section 4 is still
+  met (event to flush p99 well under 2 ms). No writer thread: the slow
+  link costs cells 2.7 ms p99, which does not justify one (PLAN Stage 7).
+- **Reopen if:** frame CPU matters more than bytes (local terminals),
+  or the grid is made cheaper: `Copy` cells with a side table for long
+  graphemes, or composing only rows whose inputs changed.
+
+## 045 — The main thread polls the terminal; no input thread
+
+- **Date:** 2026-11-17 (Stage 7c)
+- **Decision:** the main loop blocks in one `poll(2)` over the terminal
+  and a wake pipe (`apps/flash/src/source.rs`, `Polled`); the search,
+  I/O and signal threads send down the channel and write a byte to the
+  pipe; `SIGWINCH` is forwarded as a wake-up, since crossterm reads
+  resizes from its own pipe. When the terminal is readable, crossterm's
+  own parser reads it on the main thread (`poll(0)` then `read`), so the
+  parser is unchanged. `FLASH_INPUT=thread` restores the input thread.
+- **Alternatives:** the Stage 6 input thread blocking in crossterm's
+  `read` and sending each event down the channel; replacing crossterm's
+  input half with our own parser (not needed: crossterm's `poll(0)` reads
+  what the outer `poll` saw).
+- **Why:** PLAN 2.8 revision 3 asks for the experiment, to be adopted
+  only if the gain repeats and the parser is covered by tests. The
+  hand-off is pure wake-up cost: 104–125 µs p50 in the interactive log
+  this session (7a: 86 µs).
+- **Evidence:** pty side, key written to its frame's first byte arriving
+  (`input_and_output_paths`, release, 1 MB, 400 keys 5 ms apart, three
+  runs), µs p50 / p99:
+
+  | strategy | input thread | main thread |
+  |---|---|---|
+  | cells | 921 / 1,416; 963 / 1,366; 930 / 1,354 | 873 / 1,314; 816 / 1,211; 811 / 1,170 |
+  | full | 858 / 1,270; 837 / 1,309; 868 / 1,121 | 777 / 1,204; 792 / 1,054; 705 / 1,242 |
+
+  Lower in every run, by 50–150 µs at p50. Interactive log (event read
+  → flush, three runs each; `stage-7c-interactive.jsonl`), µs p50 / p99:
+  input thread 416 / 674, 437 / 739, 411 / 768; main thread 334 / 543,
+  334 / 525, 318 / 589 (its queue stage is about 1 µs by construction:
+  the read time is taken on the main thread, so only the pty-side
+  numbers compare the designs fairly). Tests: the whole pty suite passes
+  with either design; `the_polled_input_loop_types_resizes_and_saves`
+  and `the_threaded_input_loop_types_resizes_and_saves` (keys, a
+  resize, a save reported by the I/O thread, restore).
+- **Trade-off:** a slow frame now delays reading the next key (it waits
+  in the kernel's buffer, not our channel); events still carry their
+  read time. The pty harness now waits for the master to drain after the
+  child exits: the faster exit exposed a race (2 failures in about 18
+  runs of the panic test, none in 25 after the fix).
+
+## 046 — Search highlights: whole-text context, visible windows, kept between frames
+
+- **Date:** 2026-11-17 (Stage 7 review fixes)
+- **Decision:** the renderer underlines matches found by
+  `Matcher::find_window`: non-empty matches starting inside a window, the
+  regex reading the whole text as context and at most 1 KiB past the
+  window (`render/highlight.rs`, `OVERRUN`). A window is what one drawn
+  line shows (from the layout's mark before the left column to the last
+  visible grapheme) or a run of wrapped rows. Matches are kept per
+  (document, revision, window) and reused by the next frame; a pattern
+  change drops them. `Renderer::highlight_bytes` counts the bytes a
+  frame searched.
+- **Alternatives:** searching each line's slice (anchors and word
+  boundaries then differ from search navigation: `^foo` underlined after
+  a newline); up to 64 KiB per line per frame (the 7b code); caching per
+  line keyed by revision only (stale after horizontal scroll).
+- **Why:** the Stage 7 review measured 80 ms to compose an unchanged
+  80×24 frame of 24 lines × 70,000 `a` under `.`, and found the anchor
+  mismatch.
+- **Evidence:** `render/tests.rs` (`highlighting_keeps_the_whole_text_as_context`,
+  `unchanged_frames_do_not_search_again`,
+  `highlight_work_is_bounded_by_the_visible_text`),
+  `search::tests::find_window_keeps_context_and_stops_at_the_window`.
+  Editor bench, the review's case (release, 80×24, cells), ns
+  p50 / p99 / max, before → after:
+
+  | | before | after | after, no highlight |
+  |---|---|---|---|
+  | unchanged frame | 139,157,782 / 174,830,133 / 235,450,776 | 192,753 / 207,935 / 248,448 | 175,122 / 195,474 / 247,180 |
+  | event (key pattern) | 123,739 / 134,449,371 / 169,064,559 | 105,356 / 481,431 / 70,952,789 | 79,694 / 216,197 / 71,380,226 |
+
+  The 71 ms maximum is the same with highlighting off: End on a
+  70,000-byte line (DECISIONS 040), not highlighting.
+- **Trade-off:** a match longer than its window plus 1 KiB is underlined
+  only that far; a match that starts before a window (left of the
+  layout's mark) is not underlined in it. Both are display-only: search
+  navigation is unaffected.
+
+## 047 — Search results are checked, not trusted; `:s` delimiters stay literal
+
+- **Date:** 2026-11-17 (Stage 7 review fixes; amends 042 and 043)
+- **Decision:** every change of the pattern (`*`, `:s`, `:%s`, typing in
+  the prompt) drops the pending background search. A result computed
+  against an older revision is applied only if, after mapping its ends,
+  the current matcher matches exactly that span with the whole text as
+  context (`Matcher::matches_at`, an anchored search). Esc in the search
+  prompt restores the highlight visibility with the pattern. In
+  `:s/…/…/`, a backslash before the delimiter keeps the delimiter
+  literal in each part: in the pattern it stays escaped when it is a regex
+  meta character (`:%s|a\|b|X|` replaces the text `a|b`), in the
+  replacement a `$` delimiter becomes `$$`. A backward search reads from
+  the start only up to the first match at or after its origin, and to
+  the end only when it wraps.
+- **Alternatives:** checking the revision log for changes inside the
+  span (needs per-revision change sets kept for this); stripping the
+  backslash (the 7b behaviour, which turned a literal `|` into
+  alternation).
+- **Why:** Stage 7 review findings: a stale job selected `needle` after
+  `*` changed the pattern; mapped ends selected `nQeedle` after an edit
+  inside the match; backward search took 14 ms on 1 MiB for a match at
+  byte 2.
+- **Evidence:** `editor/find/tests.rs` (`star_drops_a_pending_search_for_the_old_pattern`,
+  `replace_drops_a_pending_search`, `a_match_edited_during_the_search_is_dropped`,
+  `a_match_edited_around_is_still_selected`, `esc_restores_highlight_visibility`,
+  `an_escaped_meta_delimiter_stays_literal`); `search.rs`
+  (`matches_at_checks_the_exact_span_with_context`,
+  `previous_before_does_not_scan_the_suffix`,
+  `previous_before_matches_the_reference`).
+- **Trade-off:** revalidation costs one anchored search per stale
+  result; a backward search still reads from the start of the text up to
+  its origin (regexes search forward).
+
+## 048 — After a prefix's own action, the next key starts over in the new mode; splits copy view options
+
+- **Date:** 2026-11-17 (Stage 7 review fixes)
+- **Decision:** when a pending prefix that is also bound (`g`, with
+  `g g`) is not continued, its action runs; if that changes the input
+  mode (or opens a prompt), the key is resolved again in the new mode.
+  A split gives the new view a copy of the view-scoped option values of
+  the view it splits (as vim copies window-local options), and option
+  changes re-lay out every view on screen, not only the focused one.
+  Key identifiers in the trie carry a tag above any `char` value, so
+  characters, special keys and function keys never collide.
+- **Alternatives:** dropping the key after a mode change (surprising:
+  the user typed it); resolving split views from their own empty scope
+  (loses a local tab width the user just set).
+- **Why:** Stage 7 review: `g`→`insert-mode` then `x` ran normal-mode `x`;
+  U+100000 typed as Enter; the second pane kept an unwrapped layout after
+  `soft-wrap` was turned on.
+- **Evidence:** `editor/tests.rs` (`a_key_after_a_mode_changing_prefix_uses_the_new_mode`,
+  `a_key_after_a_prompt_opening_prefix_goes_to_the_prompt`,
+  `supplementary_characters_insert_themselves`,
+  `option_changes_reconfigure_every_visible_split`,
+  `a_split_copies_view_scoped_options`,
+  `many_splits_on_the_widest_screen_do_not_overflow`);
+  `keymap/tests.rs` `every_key_has_its_own_sort_key`; `tiles.rs`
+  `repeated_splits_at_the_largest_area_stay_inside`.
+
+## 049 — Intent travels with the state it belongs to: save destinations, new documents, visible views, search drafts
+
+- **Date:** 2026-11-17 (Stage 7c architecture review, R1, R2, R4, R7;
+  `docs/reviews/stage-7c-architecture-review.md`)
+- **Decision:** four state transitions are made explicit instead of
+  being rebuilt from other state.
+  - The overwrite question carries the destination that conflicted
+    (`PromptKind::Overwrite { doc, path }`; `PromptKind` is `Clone`, not
+    `Copy`, and `Prompt::kind` returns a reference). Yes forces a save to
+    that path, never to the document's own.
+  - Every new empty document comes from `Editor::new_document`, which
+    applies `default-line-ending`: a scratch document, a file named on
+    the command line that does not exist yet (made after the config is
+    read), and a missing file opened later. Loaded files keep the line
+    ending they have.
+  - After every event and every public commit, undo, redo or goto, each
+    view on screen whose layout is behind its document is re-scrolled
+    (`Editor::sync_visible`): current layout, a top line inside the
+    text, the cursor's location, the cursor shown. Views off screen are
+    synchronized when shown. The check is O(views on screen) when
+    nothing changed.
+  - Enter in the search prompt on a pattern that does not compile keeps
+    the prompt open with the error; the last valid pattern stays the
+    preview, and Esc restores the search from before the prompt.
+- **Alternatives:** looking the destination up again on confirmation
+  (the bug); a dirty flag per view set by the document (the revision
+  comparison already says it); synchronizing views inside the renderer
+  (mutable repair in a read-only pass); accepting the last valid prefix
+  or cancelling on Enter (silently does something other than what the
+  prompt shows).
+- **Why:** the review reproduced, in a real pty, `:w destination` + yes
+  writing the original file; a sibling pane blank after its lines were
+  deleted, and 8.4 ms frames typing at the end of a 100,000-byte line
+  shown twice; a missing file saved with LF under a CRLF default; Enter
+  on `a[` accepting `a`.
+- **Evidence:** `commands_tests.rs`
+  (`overwrite_confirmation_saves_to_the_path_that_conflicted`,
+  `overwrite_confirmation_saves_a_scratch_document`,
+  `a_snapshot_conflict_confirms_the_snapshot_path`,
+  `a_missing_file_opened_later_takes_the_default_line_ending`,
+  `new_documents_take_the_default_line_ending`,
+  `a_loaded_file_keeps_its_line_ending`); `editor/tests.rs`
+  (`deleting_most_of_a_shared_document_keeps_the_sibling_valid`,
+  `typing_keeps_the_sibling_valid`, `undo_and_redo_keep_the_sibling_valid`,
+  `a_horizontally_scrolled_sibling_follows_a_shortened_line`,
+  `a_wrapped_sibling_follows_a_shortened_document`,
+  `typing_on_a_long_line_shown_twice_walks_only_near_the_cursor`);
+  `find/tests.rs` (`enter_on_an_invalid_pattern_keeps_the_prompt`,
+  `esc_on_an_invalid_pattern_restores_the_previous_search`,
+  `an_invalid_pattern_drops_a_pending_search`); pty
+  (`confirming_an_overwrite_writes_the_file_asked_for`,
+  `a_new_file_takes_the_configured_line_ending`). Editor bench `long-x`
+  (100,000-byte line, 80×24, cells, a key plus its frame, ns, same
+  day): one view p50 46,232 / p99 50,186; two views before 8,552,230 /
+  8,939,484, after 47,975 / 53,039.
+
+## 050 — A disputed cluster repaints what it may overdraw
+
+- **Date:** 2026-11-17 (Stage 7c architecture review, R3)
+- **Decision:** a grid cell holding a cluster terminals disagree on
+  records `spill`: how many cells past its own a terminal that draws it
+  per char may cover (per-char width minus cluster width). The cells
+  emitter extends a changed run over those cells, so they are written
+  again after the cluster (the cursor is placed explicitly there, as
+  before). A cluster whose spill would cross the screen's right edge is
+  drawn as U+FFFD padded with blanks (`Grid::put_disputed`): there a
+  terminal would wrap, or scroll at the bottom right, which no later
+  cursor move repairs. The renderer tests' per-char terminal now fails
+  on any char that would wrap instead of clipping it.
+- **Alternatives:** moving the cursor only (the 7c behaviour: the
+  cursor is right, the overdrawn neighbours stay wrong); replacing every
+  disputed cluster (loses emoji on terminals that draw them right);
+  full rows whenever a row holds one (more bytes for every edit near an
+  emoji).
+- **Why:** the review showed `👩‍💻` written into `abcd|RIGHT` by a
+  cell-diff frame leaving `|R` overdrawn on a per-char terminal, where a
+  full frame repaired it; across a split that is the separator and the
+  next pane.
+- **Evidence:** `render/tests.rs`
+  (`an_incremental_frame_repairs_what_a_disputed_cluster_overdraws`, all
+  three strategies, both terminal models;
+  `a_disputed_cluster_beside_a_separator_leaves_it_intact`;
+  `a_disputed_cluster_never_wraps_at_the_right_edge`).
+- **Trade-off:** a few more bytes in a frame that writes a disputed
+  cluster; one at the last columns of the screen is shown as U+FFFD
+  even on a terminal that would draw it right.
+
+## 051 — Keys first, but not forever; telemetry kept only when reported
+
+- **Date:** 2026-11-17 (Stage 7c architecture review, R5, R6)
+- **Decision:** the polled source takes at most 16 terminal events in a
+  row (`INPUT_RUN`) before it looks at the channel (signals, save, open
+  and search results); otherwise keys keep priority. The threaded
+  design is one FIFO channel: a message waits only behind the keys
+  queued before it (bounded, but that backlog is not). Per-event timings are
+  kept only with `FLASH_LATENCY_LOG` (and in replays), at most
+  `MAX_SAMPLES` = 262,144 (16 MiB), the most recent; otherwise only the
+  last timing is kept, for `status-latency`. Frame stages (layout,
+  flush, frame bytes, frame cells) are summarised once per frame, not
+  once per event of a batch; the JSON keys are unchanged.
+- **Alternatives:** alternating sources on every call (costs a channel
+  check per key with no benefit); a separate thread for telemetry;
+  zeros for frame fields of the other events of a batch (pulls the
+  percentiles down).
+- **Why:** the review's probe took 64 input events and none of a queued
+  control message; the interactive loop kept a 64-byte sample per event
+  for the whole session with logging off.
+- **Evidence:** `source.rs` `endless_input_does_not_starve_the_channel`
+  (failed before: 18 inputs, no message); `latency.rs`
+  (`disabled_stages_keep_only_the_last_timing`,
+  `recording_keeps_at_most_its_cap`, `a_batch_frame_is_counted_once`).
+  The pty guard `a_signal_is_served_while_keys_keep_arriving` (both
+  designs, SIGTERM under a continuous key stream) passed before the fix
+  too: a pty drains between the writer's bursts, so it checks bounded
+  progress, not the starvation itself.
+
+## 052 — An in-place save flushes its backup's name before truncating
+
+- **Date:** 2026-11-17 (Stage 7c architecture review, R9)
+- **Decision:** the in-place path (hard links, ownership) flushes the
+  backup's directory entry (`Phase::BackupDir`) after flushing its
+  content and before truncating the target; if that fails, the backup
+  is removed and the save fails before anything is truncated. After the
+  backup is removed the directory is flushed again, and `dir_synced`
+  reports whether that worked (it was `true` unconditionally). The
+  atomic path sets the temp file's permissions before flushing it, so
+  the rename publishes flushed metadata.
+- **Alternatives:** best effort for the backup's entry (a crash could
+  leave a truncated target and no backup name); no in-place save on
+  file systems that refuse directory flushes (the outcome now, with an
+  error naming the phase, rather than a silent weaker guarantee).
+- **Why:** the review found the backup's entry never flushed and the
+  flush status reported without being done. Static finding: no crash
+  or power-loss experiment was run, here or by the review.
+- **Evidence:** `file/tests.rs` (`an_unflushed_backup_stops_the_in_place_write`,
+  `an_in_place_save_reports_the_directory_flush`,
+  `permissions_are_set_before_the_flush`).
+- **Trade-off:** on a file system that refuses directory flushes, a
+  file with hard links (or another owner) cannot be saved; the error
+  says which phase failed.
+
+## 053 — Two toolchain minimums: 1.85 to build, 1.88 to test
+
+- **Date:** 2026-11-17 (Stage 7c architecture review, R8)
+- **Decision:** `rust-version = "1.85"` stays and means the libraries
+  and the binary. Tests and benchmarks need 1.88 (proptest 1.12; criterion
+  0.8 needs 1.86). Both are written next to `rust-version` in the root
+  `Cargo.toml`. No development dependency is pinned back.
+- **Alternatives:** raising `rust-version` to 1.88 (raises the
+  application's minimum for a test dependency); pinning older proptest
+  and criterion (older property-test engine, for a toolchain nobody
+  here uses).
+- **Why:** the review found the declared 1.85 did not describe the
+  test toolchain.
+- **Evidence:** `cargo metadata`: the highest `rust-version` among normal
+  dependencies is 1.85 (toml, indexmap, hashbrown, unicode-segmentation);
+  among all, proptest 1.88 and criterion 1.86. The code has no
+  let-chains (1.88), and clippy's `incompatible_msrv` checks standard
+  library use against 1.85 on every clippy run.
+  `cargo +1.90.0 test --offline --workspace --no-run` builds every target.
+  Not verified: a build on 1.85 or 1.88 (neither is installed); no CI job
+  exists.

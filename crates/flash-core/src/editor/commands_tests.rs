@@ -220,7 +220,7 @@ fn save_without_a_path_asks_for_one() {
     let fx = ed.handle(&ctrl('s'));
     assert!(fx.prompt && !fx.requests);
     let prompt = ed.prompt().unwrap();
-    assert_eq!(prompt.kind(), PromptKind::SaveAs(doc));
+    assert_eq!(prompt.kind(), &PromptKind::SaveAs(doc));
     assert_eq!(prompt.label(), "save as: ");
     typed(&mut ed, "newx");
     ed.handle(&plain(KeyCode::Backspace));
@@ -295,7 +295,13 @@ fn a_conflict_asks_before_overwriting() {
     let fx = ed.saved(doc, path.clone(), Err(SaveError::Conflict));
     assert!(fx.prompt);
     let prompt = ed.prompt().unwrap();
-    assert_eq!(prompt.kind(), PromptKind::Overwrite(doc));
+    assert_eq!(
+        prompt.kind(),
+        &PromptKind::Overwrite {
+            doc,
+            path: path.clone()
+        }
+    );
     assert!(prompt.label().contains("changed on disk"));
     // Other letters are ignored; 'n' declines.
     typed(&mut ed, "q");
@@ -318,6 +324,71 @@ fn a_conflict_asks_before_overwriting() {
 }
 
 #[test]
+fn overwrite_confirmation_saves_to_the_path_that_conflicted() {
+    // Save-as onto another existing file: 'y' forces that file, not the
+    // document's own.
+    let (mut ed, doc, _) = editor_with("abc", Some("original.txt"));
+    typed(&mut ed, "x");
+    let other = PathBuf::from("destination.txt");
+    ed.saved(doc, other.clone(), Err(SaveError::Conflict));
+    assert_eq!(
+        ed.prompt().unwrap().kind(),
+        &PromptKind::Overwrite {
+            doc,
+            path: other.clone()
+        }
+    );
+    typed(&mut ed, "y");
+    assert_eq!(
+        ed.take_requests(),
+        [Request::Save {
+            doc,
+            path: other,
+            force: true
+        }]
+    );
+}
+
+#[test]
+fn overwrite_confirmation_saves_a_scratch_document() {
+    let (mut ed, doc, _) = editor_with("abc", None);
+    let path = PathBuf::from("existing.txt");
+    ed.saved(doc, path.clone(), Err(SaveError::Conflict));
+    typed(&mut ed, "y");
+    assert_eq!(
+        ed.take_requests(),
+        [Request::Save {
+            doc,
+            path,
+            force: true
+        }]
+    );
+}
+
+#[test]
+fn a_snapshot_conflict_confirms_the_snapshot_path() {
+    // The asynchronous path: a snapshot to another file, a conflict
+    // reported later for that node, then confirmation.
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    let other = PathBuf::from("b.txt");
+    let snap = ed.save_snapshot(doc, &other).unwrap();
+    typed(&mut ed, "z");
+    ed.saved_node(doc, other.clone(), snap.node, Err(SaveError::Conflict));
+    typed(&mut ed, "n");
+    assert!(ed.take_requests().is_empty(), "declined: nothing saved");
+    ed.saved_node(doc, other.clone(), snap.node, Err(SaveError::Conflict));
+    typed(&mut ed, "y");
+    assert_eq!(
+        ed.take_requests(),
+        [Request::Save {
+            doc,
+            path: other,
+            force: true
+        }]
+    );
+}
+
+#[test]
 fn quit_asks_when_anything_is_modified() {
     let (mut ed, _, _) = editor_with("abc", None);
     assert!(ed.handle(&ctrl('q')).quit, "nothing modified: quits");
@@ -326,7 +397,7 @@ fn quit_asks_when_anything_is_modified() {
     typed(&mut ed, "x");
     let fx = ed.handle(&ctrl('q'));
     assert!(!fx.quit && fx.prompt);
-    assert_eq!(ed.prompt().unwrap().kind(), PromptKind::Quit);
+    assert_eq!(ed.prompt().unwrap().kind(), &PromptKind::Quit);
     assert!(ed.prompt().unwrap().label().contains("1 document with"));
     ed.handle(&plain(KeyCode::Esc));
     assert!(!ed.should_quit());
@@ -344,7 +415,7 @@ fn quit_asks_when_anything_is_modified() {
 fn open_requests_and_results() {
     let (mut ed, first, _) = editor_with("one", Some("one.txt"));
     ed.handle(&ctrl('o'));
-    assert_eq!(ed.prompt().unwrap().kind(), PromptKind::Open);
+    assert_eq!(ed.prompt().unwrap().kind(), &PromptKind::Open);
     typed(&mut ed, "two.txt");
     ed.handle(&plain(KeyCode::Enter));
     let path = PathBuf::from("two.txt");
@@ -386,7 +457,7 @@ fn closing_views_and_the_last_view() {
     assert_eq!(ed.focus(), Some(a));
     // The last view of a modified document asks.
     ed.handle(&ctrl('w'));
-    assert_eq!(ed.prompt().unwrap().kind(), PromptKind::CloseView(a));
+    assert_eq!(ed.prompt().unwrap().kind(), &PromptKind::CloseView(a));
     ed.handle(&plain(KeyCode::Char('n')));
     assert!(ed.view(a).is_some());
     ed.handle(&ctrl('w'));
@@ -538,4 +609,53 @@ fn commit_time_is_measured() {
     assert_eq!(ed.last_commit_ns(), 0);
     typed(&mut ed, "x");
     assert!(ed.last_commit_ns() > 0);
+}
+
+fn crlf_editor() -> Editor {
+    let mut ed = Editor::new(40, 10);
+    ed.set_option_text(Scope::Global, "default-line-ending", "crlf")
+        .unwrap();
+    ed
+}
+
+/// Stage 7c review R4: every new empty document takes the
+/// `default-line-ending` option, however it is created.
+#[test]
+fn a_missing_file_opened_later_takes_the_default_line_ending() {
+    let mut ed = crlf_editor();
+    ed.opened(PathBuf::from("new.txt"), Err(LoadError::NotFound));
+    let view = ed.focus().unwrap();
+    let (_, doc) = ed.view_document(view).unwrap();
+    assert_eq!(doc.line_ending(), LineEnding::Crlf);
+    assert_eq!(doc.path(), Some(std::path::Path::new("new.txt")));
+}
+
+#[test]
+fn new_documents_take_the_default_line_ending() {
+    for (setting, ending) in [("lf", LineEnding::Lf), ("crlf", LineEnding::Crlf)] {
+        let mut ed = Editor::new(40, 10);
+        ed.set_option_text(Scope::Global, "default-line-ending", setting)
+            .unwrap();
+        for path in [None, Some(PathBuf::from("missing.txt"))] {
+            let doc = ed.new_document(path.clone());
+            assert_eq!(doc.line_ending(), ending, "{setting} {path:?}");
+            assert_eq!(doc.path(), path.as_deref());
+            assert!(doc.text().is_empty());
+        }
+    }
+}
+
+/// A loaded file keeps the line ending it has, whatever the default.
+#[test]
+fn a_loaded_file_keeps_its_line_ending() {
+    for (ending, default) in [(LineEnding::Lf, "crlf"), (LineEnding::Crlf, "lf")] {
+        let mut ed = Editor::new(40, 10);
+        ed.set_option_text(Scope::Global, "default-line-ending", default)
+            .unwrap();
+        let mut l = loaded("a\nb\n");
+        l.line_ending = ending;
+        ed.opened(PathBuf::from("x.txt"), Ok(l));
+        let (_, doc) = ed.view_document(ed.focus().unwrap()).unwrap();
+        assert_eq!(doc.line_ending(), ending);
+    }
 }

@@ -8,14 +8,21 @@
 //! redo; Ctrl+C/X/V copy, cut, paste; Ctrl+S save, Ctrl+O open, Ctrl+W
 //! close, Ctrl+PageUp/PageDown switch views; Ctrl+Z suspend; Ctrl+Q quit.
 //!
-//! Main loop (PLAN 2.8): an input thread and a signal thread feed one
-//! channel; the loop blocks for one message, drains what is already
-//! queued (up to a time budget), carries out the editor's requests, then
-//! renders once.
+//! Main loop (PLAN 2.8): the loop blocks in one `poll` over the terminal
+//! and a wake pipe (DECISIONS 045); the signal, search and I/O threads
+//! send down one channel and wake it. It takes one message, drains what
+//! is already queued (up to a time budget), carries out the editor's
+//! requests, then renders once.
 //!
 //! Environment:
+//! - `FLASH_INPUT=thread`: read keys on an input thread that sends them
+//!   down the channel instead (the Stage 6 design).
+//! - `FLASH_RENDER=full|rows|cells`: how frames are written (default
+//!   `cells`, DECISIONS 044).
 //! - `FLASH_LATENCY_LOG=<file>`: on exit, append one JSON line with the
-//!   per-event latency (event read → frame flushed) and its stages.
+//!   per-event latency (event read → frame flushed) and its stages (frame
+//!   stages per frame), over the most recent `MAX_SAMPLES` events.
+//!   Without it no per-event history is kept.
 //! - `FLASH_TRACE=<file>`: record the session's input as a trace
 //!   (`flash_core::trace`), replayable with `--replay`. The trace contains
 //!   everything typed or pasted; the document is referenced by path,
@@ -35,7 +42,7 @@ use std::time::{Duration, Instant};
 use crossterm::event as ct;
 use crossterm::terminal;
 use flash_app::io::{Done, Io};
-use flash_app::latency::{Stages, Timing, event_time};
+use flash_app::latency::{MAX_SAMPLES, Stages, Timing, event_time};
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::searcher::Searcher;
 use flash_app::source::{Polled, Source, Threaded, Waker};
@@ -45,9 +52,7 @@ use flash_core::trace::{
 };
 use flash_core::{Document, Editor, Request, Text, Timestamp, file};
 use flash_term::{Renderer, Strategy, convert, terminal as term};
-use signal_hook::consts::signal::{
-    SIGCONT, SIGHUP, SIGINT, SIGSTOP, SIGTERM, SIGTSTP, SIGWINCH,
-};
+use signal_hook::consts::signal::{SIGCONT, SIGHUP, SIGINT, SIGSTOP, SIGTERM, SIGTSTP, SIGWINCH};
 use signal_hook::iterator::Signals;
 
 const USAGE: &str = "usage: flash [--config <file>] [--tab-width N] [file]\n       \
@@ -170,18 +175,28 @@ fn nanos(d: Duration) -> u64 {
     u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// The document to start with: `path` loaded (a missing file becomes a
-/// new empty document), or an empty scratch document. Refuses invalid
-/// UTF-8 and non-regular files.
-fn initial_document(path: Option<&Path>) -> Result<Document, String> {
+/// The document to start with, before the config is read.
+enum Initial {
+    /// A file, loaded with the line ending it has.
+    Loaded(Box<Document>),
+    /// A new empty document (a scratch one, or a file that does not exist
+    /// yet), made once the config has set the default line ending
+    /// ([`Editor::new_document`]; Stage 7c review R4).
+    New(Option<PathBuf>),
+}
+
+/// `path` loaded (a missing file becomes a new empty document), or an
+/// empty scratch document. Refuses invalid UTF-8 and non-regular files.
+fn initial_document(path: Option<&Path>) -> Result<Initial, String> {
     let Some(path) = path else {
-        return Ok(Document::new(Text::default(), None));
+        return Ok(Initial::New(None));
     };
     match file::load(path) {
-        Ok(loaded) => Ok(Document::from_loaded(loaded, path.to_path_buf())),
-        Err(file::LoadError::NotFound) => {
-            Ok(Document::new(Text::default(), Some(path.to_path_buf())))
-        }
+        Ok(loaded) => Ok(Initial::Loaded(Box::new(Document::from_loaded(
+            loaded,
+            path.to_path_buf(),
+        )))),
+        Err(file::LoadError::NotFound) => Ok(Initial::New(Some(path.to_path_buf()))),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
@@ -199,7 +214,7 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             }
         }
     }
-    let document = initial_document(path)?;
+    let initial = initial_document(path)?;
     // crossterm would otherwise fall back to /dev/tty and take over
     // whatever terminal the process happens to have.
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -210,6 +225,10 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     // the document as it opens.
     let mut editor = Editor::new(width, height);
     let (_, config_hash) = requests::load_config(&mut editor, settings);
+    let document = match initial {
+        Initial::Loaded(document) => *document,
+        Initial::New(path) => editor.new_document(path),
+    };
 
     let recorder = match env::var_os("FLASH_TRACE") {
         Some(trace_path) => {
@@ -235,13 +254,14 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     editor.open_document(document);
 
     let (tx, rx) = mpsc::channel();
-    // Where keys come from (DECISIONS 045): an input thread and the
-    // channel, or (`FLASH_INPUT=main`) a poll on the main thread over the
-    // terminal and a wake pipe the senders write to.
-    let polled = env::var("FLASH_INPUT").is_ok_and(|v| v == "main");
+    // Where keys come from (DECISIONS 045): a poll on the main thread over
+    // the terminal and a wake pipe the senders write to, or
+    // (`FLASH_INPUT=thread`, the Stage 6 design) an input thread and the
+    // channel.
+    let polled = !env::var("FLASH_INPUT").is_ok_and(|v| v == "thread");
     let (mut source, waker): (Box<dyn Source<Msg>>, Option<Waker>) = if polled {
-        let (source, waker) = Polled::new(rx, Msg::Input, Msg::InputError)
-            .map_err(|e| format!("wake pipe: {e}"))?;
+        let (source, waker) =
+            Polled::new(rx, Msg::Input, Msg::InputError).map_err(|e| format!("wake pipe: {e}"))?;
         (Box::new(source), Some(waker))
     } else {
         (Box::new(Threaded { rx }), None)
@@ -309,7 +329,13 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         drop(tx);
     }
 
-    let mut stages = Stages::default();
+    // Full samples only when they will be written out; otherwise just the
+    // last timing, for the status readout (Stage 7c review R6).
+    let mut stages = Stages::new(if env::var_os("FLASH_LATENCY_LOG").is_some() {
+        MAX_SAMPLES
+    } else {
+        0
+    });
     let mut recording = Recording {
         writer: recorder,
         error: None,
@@ -530,8 +556,12 @@ fn run_loop(
             out.flush()?;
         }
         let done = Instant::now();
-        for (read, dequeued, handled, commit) in batch.drain(..) {
+        let framed = redraw || full_redraw;
+        let n = batch.len();
+        for (i, (read, dequeued, handled, commit)) in batch.drain(..).enumerate() {
             stages.push(Timing {
+                // The batch's frame, counted once: on its last event.
+                frame: framed && i + 1 == n,
                 total: nanos(done - read),
                 queue: nanos(dequeued - read),
                 command: nanos(handled - dequeued),
@@ -595,7 +625,7 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
     let mut renderer = Renderer::new();
     renderer.set_strategy(strategy_from_env());
     let mut sink: Vec<u8> = Vec::with_capacity(1 << 16);
-    let mut stages = Stages::default();
+    let mut stages = Stages::new(MAX_SAMPLES);
     for entry in &mut reader {
         let entry = entry.map_err(at)?;
         sink.clear();
@@ -620,6 +650,7 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
             flush = nanos(t2.elapsed());
         }
         stages.push(Timing {
+            frame: fx.needs_redraw(),
             total: nanos(t0.elapsed()),
             queue: 0,
             command: nanos(t1 - t0),

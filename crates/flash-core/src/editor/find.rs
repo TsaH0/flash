@@ -2,8 +2,9 @@
 //!
 //! `/` and `?` open a prompt; as it is typed, the next (or previous) match
 //! from where the search started is selected, wrapping around the text.
-//! Enter keeps it and makes the pattern the current one; Esc restores the
-//! selection. `n`/`N` repeat it from the primary selection (in extend mode
+//! Enter keeps it and makes the pattern the current one (a pattern that
+//! does not compile keeps the prompt open with the error); Esc restores
+//! the selection and the search from before the prompt. `n`/`N` repeat it from the primary selection (in extend mode
 //! adding the match as a new selection), `*` makes the selected text the
 //! pattern, and `:s/pattern/replacement/` (in the selections) or
 //! `:%s/…/…/` (the whole text) replace with `$1`/`${name}` captures, as
@@ -126,10 +127,19 @@ pub(crate) struct Search {
     /// selection to restore, and the pattern to restore on Esc.
     typed: String,
     origin: Option<(ViewId, Selection)>,
-    previous: Option<(String, Option<Matcher>, bool)>,
+    previous: Option<Previous>,
     /// The search whose result is awaited.
     pending: Option<Pending>,
     next_id: u64,
+}
+
+/// The search state from before the prompt opened, restored on Esc.
+#[derive(Debug, Clone)]
+struct Previous {
+    pattern: String,
+    matcher: Option<Matcher>,
+    backward: bool,
+    highlight: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -160,11 +170,12 @@ impl Editor {
         let Some(selection) = self.selection(view).cloned() else {
             return Effects::default();
         };
-        self.search.previous = Some((
-            self.search.pattern.clone(),
-            self.search.matcher.clone(),
-            self.search.backward,
-        ));
+        self.search.previous = Some(Previous {
+            pattern: self.search.pattern.clone(),
+            matcher: self.search.matcher.clone(),
+            backward: self.search.backward,
+            highlight: self.search.highlight,
+        });
         self.search.origin = Some((view, selection));
         self.search.typed.clear();
         self.search.backward = backward;
@@ -210,6 +221,21 @@ impl Editor {
         }
     }
 
+    /// Why `input`, the search prompt's text, cannot be accepted: it is
+    /// not empty and does not compile. `None` if it can.
+    pub(crate) fn invalid_search_draft(&self, input: &str) -> Option<String> {
+        if input.is_empty()
+            || self
+                .search
+                .matcher
+                .as_ref()
+                .is_some_and(|m| m.pattern() == input)
+        {
+            return None;
+        }
+        Matcher::new(input).err().map(|e| e.to_string())
+    }
+
     /// The search prompt closed: `accept` keeps the match, else the
     /// selection and the pattern from before the prompt come back.
     pub(crate) fn search_closed(&mut self, accept: bool) -> Effects {
@@ -220,10 +246,11 @@ impl Editor {
             return Effects::default();
         }
         self.search.pending = None;
-        if let Some((pattern, matcher, backward)) = previous {
-            self.search.pattern = pattern;
-            self.search.matcher = matcher;
-            self.search.backward = backward;
+        if let Some(p) = previous {
+            self.search.pattern = p.pattern;
+            self.search.matcher = p.matcher;
+            self.search.backward = p.backward;
+            self.search.highlight = p.highlight;
         }
         match origin {
             Some((view, selection)) => self.restore(view, selection),
@@ -264,6 +291,8 @@ impl Editor {
         let pattern = escape(&selected);
         match Matcher::new(&pattern) {
             Ok(m) => {
+                // A search still running is for the old pattern.
+                self.search.pending = None;
                 self.search.matcher = Some(m);
                 self.search.pattern = pattern;
                 self.search.backward = false;
@@ -353,14 +382,30 @@ impl Editor {
                 let mut ends = [span.start, span.end];
                 // Start after text inserted at it, end before: the match
                 // keeps its own text.
-                let mapped = if done.revision == doc.revision() {
+                let current = done.revision == doc.revision();
+                let mapped = if current {
                     Ok(())
                 } else {
                     doc.map_from(done.revision, &mut ends[..1], Assoc::After)
                         .and_then(|()| doc.map_from(done.revision, &mut ends[1..], Assoc::Before))
                 };
+                // Mapped ends do not prove the text between them is the
+                // match: an edit inside it maps too. The pattern must
+                // still match exactly there (every pattern change drops
+                // the pending search, so the current matcher is the
+                // job's).
+                let still = |span: &Span<usize>| {
+                    current
+                        || self
+                            .search
+                            .matcher
+                            .as_ref()
+                            .is_some_and(|m| m.matches_at(doc.text(), span.clone()))
+                };
                 match mapped {
-                    Ok(()) if ends[0] < ends[1] => Some((ends[0]..ends[1], wrapped)),
+                    Ok(()) if ends[0] < ends[1] && still(&(ends[0]..ends[1])) => {
+                        Some((ends[0]..ends[1], wrapped))
+                    }
                     _ => return self.notify("the text changed during the search; search again"),
                 }
             }
@@ -451,6 +496,7 @@ impl Editor {
             1 => "1 replacement".to_owned(),
             n => format!("{n} replacements"),
         };
+        self.search.pending = None;
         self.search.pattern = pattern;
         self.search.matcher = Some(matcher);
         fx.or(self.notify(message))
@@ -467,19 +513,35 @@ fn from_of(selection: &Selection, backward: bool) -> usize {
 
 /// Parses `/pattern/replacement/flags` (the first char is the delimiter;
 /// a backslash before it makes it literal; flag `i` ignores case).
+///
+/// A literal delimiter keeps its meaning in each part: in the pattern, a
+/// regex meta character stays escaped (`|a\|b|` matches the text `a|b`,
+/// not `a` or `b`); in the replacement, a `$` becomes `$$`.
 fn parse_substitution(spec: &str) -> Option<(String, String)> {
     let mut chars = spec.chars();
     let delim = chars
         .next()
         .filter(|c| !c.is_alphanumeric() && !c.is_whitespace() && *c != '\\')?;
+    let literal = [
+        escape(delim.encode_utf8(&mut [0; 4])),
+        if delim == '$' {
+            "$$".to_owned()
+        } else {
+            delim.to_string()
+        },
+    ];
     let mut parts = vec![String::new()];
     let mut escaped = false;
     for c in chars {
         if escaped {
             if c != delim {
                 parts.last_mut()?.push('\\');
+                parts.last_mut()?.push(c);
+            } else {
+                let part = parts.len() - 1;
+                let s = literal.get(part).map_or(c.to_string(), Clone::clone);
+                parts.last_mut()?.push_str(&s);
             }
-            parts.last_mut()?.push(c);
             escaped = false;
         } else if c == '\\' {
             escaped = true;

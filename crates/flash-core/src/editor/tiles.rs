@@ -185,6 +185,12 @@ fn first_view(t: &Tile) -> ViewId {
     }
 }
 
+/// `start + by`, at most `start + len` (the area's end), without
+/// overflowing at the largest screen.
+fn within(start: u16, by: u16, len: u16) -> u16 {
+    start.saturating_add(by.min(len))
+}
+
 fn place(t: &Tile, area: Rect, views: &mut Vec<(ViewId, Rect)>, seps: &mut Vec<Separator>) {
     match t {
         Tile::View(v) => views.push((*v, area)),
@@ -209,7 +215,7 @@ fn place(t: &Tile, area: Rect, views: &mut Vec<(ViewId, Rect)>, seps: &mut Vec<S
             if area.width > 0 {
                 seps.push(Separator {
                     rect: Rect {
-                        x: area.x + left,
+                        x: within(area.x, left, area.width),
                         width: 1,
                         ..area
                     },
@@ -220,7 +226,7 @@ fn place(t: &Tile, area: Rect, views: &mut Vec<(ViewId, Rect)>, seps: &mut Vec<S
             place(
                 second,
                 Rect {
-                    x: (area.x + left + 1).min(area.x + area.width),
+                    x: within(area.x, left.saturating_add(1), area.width),
                     width: right,
                     ..area
                 },
@@ -249,7 +255,7 @@ fn place(t: &Tile, area: Rect, views: &mut Vec<(ViewId, Rect)>, seps: &mut Vec<S
             if area.height > 0 {
                 seps.push(Separator {
                     rect: Rect {
-                        y: area.y + top,
+                        y: within(area.y, top, area.height),
                         height: 1,
                         ..area
                     },
@@ -260,7 +266,7 @@ fn place(t: &Tile, area: Rect, views: &mut Vec<(ViewId, Rect)>, seps: &mut Vec<S
             place(
                 second,
                 Rect {
-                    y: (area.y + top + 1).min(area.y + area.height),
+                    y: within(area.y, top.saturating_add(1), area.height),
                     height: bottom,
                     ..area
                 },
@@ -350,6 +356,48 @@ mod tests {
                     r.x + r.width <= w && r.y + r.height <= h,
                     "{r:?} in {w}x{h}"
                 );
+            }
+        }
+    }
+
+    /// Repeated splits at the largest screen, each splitting the newest
+    /// (rightmost or lowest) pane until panes are empty, stay inside the
+    /// area without overflowing (review finding, Stage 7: `vsplit` 18
+    /// times at width 65,535 overflowed `x + left + 1`).
+    #[test]
+    fn repeated_splits_at_the_largest_area_stay_inside() {
+        for vertical in [true, false] {
+            for (x, y, w, h) in [
+                (0, 0, u16::MAX, u16::MAX),
+                (0, 0, u16::MAX, 3),
+                (0, 0, 3, u16::MAX),
+                (u16::MAX - 2, 0, 2, 2),
+                (0, 0, 1, 1),
+            ] {
+                let area = rect(x, y, w, h);
+                let v = ids(40);
+                let mut t = Tiling::default();
+                t.set_only(v[0]);
+                let (mut views, mut seps) = (Vec::new(), Vec::new());
+                for i in 1..v.len() {
+                    assert!(t.split(v[i - 1], v[i], vertical));
+                    t.layout(area, &mut views, &mut seps);
+                    let right = u32::from(x) + u32::from(w);
+                    let bottom = u32::from(y) + u32::from(h);
+                    for r in views
+                        .iter()
+                        .map(|(_, r)| r)
+                        .chain(seps.iter().map(|s| &s.rect))
+                    {
+                        assert!(
+                            r.x >= x
+                                && r.y >= y
+                                && u32::from(r.x) + u32::from(r.width) <= right
+                                && u32::from(r.y) + u32::from(r.height) <= bottom,
+                            "{r:?} outside {area:?}"
+                        );
+                    }
+                }
             }
         }
     }

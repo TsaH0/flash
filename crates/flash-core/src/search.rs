@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use regex_cursor::engines::meta::Regex;
 use regex_cursor::{Cursor, Input};
@@ -19,6 +20,7 @@ use crate::text::{Text, TextError};
 #[derive(Debug, Clone)]
 pub struct Matcher {
     regex: Regex,
+    pattern: Arc<str>,
 }
 
 /// The pattern did not compile.
@@ -36,8 +38,61 @@ impl std::error::Error for PatternError {}
 impl Matcher {
     pub fn new(pattern: &str) -> Result<Matcher, PatternError> {
         Regex::new(pattern)
-            .map(|regex| Matcher { regex })
+            .map(|regex| Matcher {
+                regex,
+                pattern: pattern.into(),
+            })
             .map_err(|e| PatternError(e.to_string()))
+    }
+
+    /// The pattern it was compiled from.
+    pub fn pattern(&self) -> &str {
+        &self.pattern
+    }
+
+    /// The non-empty matches starting inside `window`, in order, as
+    /// [`each_from`](Self::each_from) from `window.start` finds them: the
+    /// regex sees the whole text as context (anchors and word boundaries
+    /// at the window's edges are those of the text). It reads at most
+    /// `overrun` bytes past the window, so a match running further is cut
+    /// short there. O(window + overrun) bytes, whatever the text's length.
+    pub fn find_window(
+        &self,
+        text: &Text,
+        window: Range<usize>,
+        overrun: usize,
+    ) -> Result<Vec<Range<usize>>, TextError> {
+        text.check_offset(window.start)?;
+        text.check_offset(window.end)?;
+        let total = text.byte_len();
+        let mut end = window.end.saturating_add(overrun).min(total);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut found = Vec::new();
+        let mut pos = window.start;
+        while pos < window.end {
+            let Some(cursor) = TextCursor::at(text, pos) else {
+                break;
+            };
+            let mut input = Input::new(cursor);
+            input.set_range(pos..end);
+            let Some(m) = self.regex.find(input) else {
+                break;
+            };
+            if m.start() >= window.end {
+                break;
+            }
+            if m.start() < m.end() {
+                found.push(m.range());
+                pos = m.end();
+            } else if m.end() < total {
+                pos = m.end() + char_len(text, m.end());
+            } else {
+                break;
+            }
+        }
+        Ok(found)
     }
 
     /// Every non-overlapping match inside `range` of `text`, in order,
@@ -157,22 +212,33 @@ impl Matcher {
     }
 
     /// The last match starting before `before`, else (wrapping) the last
-    /// in the text. O(bytes before the match found), since regexes search
-    /// forward.
+    /// in the text. Regexes search forward, so this reads from the start:
+    /// up to the first match at or after `before` when one precedes it,
+    /// the whole text only when it wraps.
     pub fn previous_before(&self, text: &Text, before: usize) -> Option<(Range<usize>, bool)> {
-        let (mut last_before, mut last) = (None, None);
+        let (mut last_before, mut after) = (None, None);
         self.each_from(text, 0, |m| {
             if m.start < before {
-                last_before = Some(m.clone());
+                last_before = Some(m);
+                true
+            } else {
+                after = Some(m);
+                false
             }
-            last = Some(m);
+        })
+        .ok()?;
+        if let Some(m) = last_before {
+            return Some((m, false));
+        }
+        // Wrap: the last match, iterating on from the first one after.
+        let mut last = after?;
+        let resume = last.end;
+        self.each_from(text, resume, |m| {
+            last = m;
             true
         })
         .ok()?;
-        match last_before {
-            Some(m) => Some((m, false)),
-            None => last.map(|m| (m, true)),
-        }
+        Some((last, true))
     }
 
     /// The edits replacing every non-empty match inside `range` (matches
@@ -229,6 +295,25 @@ impl Matcher {
             edits.push((span, with));
         }
         Ok(edits)
+    }
+
+    /// Whether a search reaching `span.start` finds exactly `span`: the
+    /// leftmost-first match anchored there, with the whole text as
+    /// context, ends at `span.end`. O(bytes the regex reads from there).
+    pub fn matches_at(&self, text: &Text, span: Range<usize>) -> bool {
+        if span.is_empty()
+            || text.check_offset(span.start).is_err()
+            || text.check_offset(span.end).is_err()
+        {
+            return false;
+        }
+        let Some(cursor) = TextCursor::at(text, span.start) else {
+            return false;
+        };
+        let mut input = Input::new(cursor);
+        input.set_start(span.start);
+        input.set_anchored(regex_cursor::regex_automata::Anchored::Yes);
+        self.regex.find(input).is_some_and(|m| m.range() == span)
     }
 
     /// Whether `range` of `text` contains a match.
@@ -551,6 +636,79 @@ mod tests {
             lit.next_after(&Text::from("x 1+1=2? y"), 0),
             Some((2..8, false))
         );
+    }
+
+    #[test]
+    fn find_window_keeps_context_and_stops_at_the_window() {
+        let t = Text::from("x\nfoo foo\nafoo foox");
+        let m = |p: &str, w: Range<usize>| Matcher::new(p).unwrap().find_window(&t, w, 64).unwrap();
+        assert_eq!(m("^foo", 2..9), Vec::<Range<usize>>::new());
+        assert_eq!(m("(?m)^foo", 2..9), [2..5]);
+        assert!(m(r"\bfoo\b", 11..19).is_empty());
+        assert_eq!(m(r"\bfoo", 11..19), [15..18]);
+        // A match starting in the window may end past it; one starting
+        // after it is not reported.
+        assert_eq!(m("foo foo", 2..4), [2..9]);
+        assert!(m("foo", 3..6).is_empty());
+        // The overrun cuts a long match.
+        let long = Text::from("aaaaaaaaaa");
+        let a = Matcher::new("a+").unwrap();
+        assert_eq!(a.find_window(&long, 0..2, 3).unwrap(), [0..5]);
+        assert!(a.find_window(&long, 0..11, 0).is_err());
+    }
+
+    #[test]
+    fn matches_at_checks_the_exact_span_with_context() {
+        let t = Text::from("afoo foo foobar");
+        let m = Matcher::new(r"\bfoo\w*").unwrap();
+        assert!(m.matches_at(&t, 5..8));
+        assert!(m.matches_at(&t, 9..15));
+        assert!(!m.matches_at(&t, 9..12), "the match is longer");
+        assert!(!m.matches_at(&t, 1..4), "no word boundary before");
+        assert!(!m.matches_at(&t, 4..7));
+        assert!(!m.matches_at(&t, 5..99), "out of range");
+    }
+
+    /// Searching backward stops at the first match at or after `before`
+    /// instead of scanning the rest of the text (review finding, Stage
+    /// 7): the time does not grow with the text after it.
+    #[test]
+    fn previous_before_does_not_scan_the_suffix() {
+        let t = Text::from("a ".repeat(1 << 20).as_str());
+        let m = Matcher::new("a ").unwrap();
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            assert_eq!(m.previous_before(&t, 3), Some((2..4, false)));
+        }
+        let took = started.elapsed();
+        // Scanning 2 MiB takes far longer than this even in release; the
+        // bounded search takes microseconds even in debug.
+        assert!(took.as_millis() < 50, "{took:?}");
+        // Wrapping still finds the last match.
+        assert_eq!(
+            m.previous_before(&t, 0),
+            Some(((2 << 20) - 2..2 << 20, true))
+        );
+    }
+
+    proptest! {
+        /// Backward search agrees with the last reference match before the
+        /// offset, else the last overall.
+        #[test]
+        fn previous_before_matches_the_reference(
+            s in text_strategy(20),
+            at in any::<prop::sample::Index>(),
+            pat in prop::sample::select(vec!["a", r"\s+", r"\w+", ".", r"\bxyz\b", "(?m)^a$"]),
+        ) {
+            let before = crate::strategies::floor_boundary(&s, at.index(s.len() + 1));
+            let all = reference_from(pat, &s, 0);
+            let want = match all.iter().rev().find(|m| m.start < before) {
+                Some(m) => Some((m.clone(), false)),
+                None => all.last().map(|m| (m.clone(), true)),
+            };
+            let t = Text::from(s.as_str());
+            prop_assert_eq!(Matcher::new(pat).unwrap().previous_before(&t, before), want);
+        }
     }
 
     proptest! {

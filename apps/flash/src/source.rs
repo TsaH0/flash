@@ -6,7 +6,7 @@
 //!   and the signal thread also send to; the main loop blocks on the
 //!   channel. A key costs a thread wake-up and a channel hand-off before
 //!   the main loop sees it.
-//! - [`Polled`]: no input thread. The main loop blocks in one `poll(2)`
+//! - [`Polled`] (the default since Stage 7c): no input thread. The main loop blocks in one `poll(2)`
 //!   over the terminal and a wake pipe; workers and the signal thread send
 //!   down the channel and then write a byte to the pipe ([`Waker`]). When
 //!   the terminal is readable, crossterm parses what is there on the main
@@ -50,6 +50,32 @@ impl<M> Source<M> for Threaded<M> {
     }
 }
 
+/// Terminal events taken in a row before the channel is looked at, so a
+/// terminal that stays readable cannot starve signals and worker results
+/// (Stage 7c review R5). Keys keep priority otherwise.
+const INPUT_RUN: u32 = 16;
+
+/// The next message: input first, but after `INPUT_RUN` inputs in a row
+/// the channel first. `run` counts the inputs taken in a row.
+fn next_fairly<M>(
+    run: &mut u32,
+    mut input: impl FnMut() -> io::Result<Option<M>>,
+    mut channel: impl FnMut() -> Option<M>,
+) -> io::Result<Option<M>> {
+    if *run >= INPUT_RUN {
+        *run = 0;
+        if let Some(m) = channel() {
+            return Ok(Some(m));
+        }
+    }
+    if let Some(m) = input()? {
+        *run += 1;
+        return Ok(Some(m));
+    }
+    *run = 0;
+    Ok(channel())
+}
+
 /// Wakes a [`Polled`] source: after sending a message, write a byte.
 #[derive(Clone)]
 pub struct Waker(Arc<OwnedFd>);
@@ -69,6 +95,8 @@ pub struct Polled<M> {
     input: fn(ct::Event, Instant) -> M,
     /// Builds the message for a read error.
     error: fn(io::Error) -> M,
+    /// Terminal events taken in a row ([`INPUT_RUN`]).
+    run: u32,
 }
 
 impl<M> Polled<M> {
@@ -85,6 +113,7 @@ impl<M> Polled<M> {
                 wake_read: read,
                 input,
                 error,
+                run: 0,
             },
             Waker(Arc::new(write)),
         ))
@@ -122,21 +151,22 @@ impl<M> Source<M> for Polled<M> {
 
     fn try_next(&mut self) -> io::Result<Option<M>> {
         // Input first: crossterm may hold parsed events from an earlier
-        // read, and a key is what latency is about.
-        match ct::poll(Duration::ZERO) {
-            Ok(true) => {
-                return Ok(Some(match ct::read() {
-                    Ok(event) => (self.input)(event, Instant::now()),
-                    Err(e) => (self.error)(e),
-                }));
-            }
-            Ok(false) => {}
-            Err(e) => return Ok(Some((self.error)(e))),
-        }
-        match self.rx.try_recv() {
-            Ok(m) => Ok(Some(m)),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => Ok(None),
-        }
+        // read, and a key is what latency is about; but never more than
+        // `INPUT_RUN` in a row while the channel waits.
+        let (input, error) = (self.input, self.error);
+        let rx = &self.rx;
+        next_fairly(
+            &mut self.run,
+            || match ct::poll(Duration::ZERO) {
+                Ok(true) => Ok(Some(match ct::read() {
+                    Ok(event) => input(event, Instant::now()),
+                    Err(e) => error(e),
+                })),
+                Ok(false) => Ok(None),
+                Err(e) => Ok(Some(error(e))),
+            },
+            || rx.try_recv().ok(),
+        )
     }
 }
 
@@ -145,6 +175,29 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    /// Stage 7c review R5: with a terminal that never stops being
+    /// readable, a queued channel message (a signal, a save or search
+    /// result) is still taken within `INPUT_RUN + 1` calls, and input is
+    /// taken again right after it.
+    #[test]
+    fn endless_input_does_not_starve_the_channel() {
+        let mut run = 0;
+        let mut queued = Some("signal");
+        let mut taken = Vec::new();
+        for _ in 0..(INPUT_RUN as usize + 2) {
+            let next = next_fairly(&mut run, || Ok(Some("key")), || queued.take()).unwrap();
+            taken.push(next.unwrap());
+        }
+        let at = taken.iter().position(|&m| m == "signal");
+        assert!(at.is_some(), "{taken:?}");
+        assert!(at.unwrap() <= INPUT_RUN as usize, "{taken:?}");
+        assert_eq!(taken[at.unwrap() + 1], "key");
+        // Without input, the channel is taken at once.
+        let mut run = 0;
+        let next = next_fairly(&mut run, || Ok(None::<&str>), || Some("done")).unwrap();
+        assert_eq!(next, Some("done"));
+    }
 
     #[test]
     fn a_waker_wakes_and_never_blocks() {
@@ -155,10 +208,16 @@ mod tests {
             waker.wake();
         }
         let mut fds = [PollFd::new(&source.wake_read, PollFlags::IN)];
-        assert_eq!(poll(&mut fds, Some(&rustix::event::Timespec::default())).unwrap(), 1);
+        assert_eq!(
+            poll(&mut fds, Some(&rustix::event::Timespec::default())).unwrap(),
+            1
+        );
         source.drain_wakes();
         let mut fds = [PollFd::new(&source.wake_read, PollFlags::IN)];
-        assert_eq!(poll(&mut fds, Some(&rustix::event::Timespec::default())).unwrap(), 0);
+        assert_eq!(
+            poll(&mut fds, Some(&rustix::event::Timespec::default())).unwrap(),
+            0
+        );
         tx.send(7).unwrap();
         assert_eq!(source.rx.try_recv(), Ok(7));
     }

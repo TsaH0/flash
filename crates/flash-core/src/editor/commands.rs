@@ -160,9 +160,10 @@ impl Editor {
                 )
             }
             Err(SaveError::Conflict) => {
+                let label = format!("{} changed on disk; overwrite it? (y/n) ", display(&path));
                 self.prompt = Some(Prompt::new(
-                    PromptKind::Overwrite(doc),
-                    format!("{} changed on disk; overwrite it? (y/n) ", display(&path)),
+                    PromptKind::Overwrite { doc, path },
+                    label,
                     String::new(),
                 ));
                 String::new()
@@ -195,7 +196,7 @@ impl Editor {
             }
             Err(LoadError::NotFound) => {
                 let message = format!("{}: new file", display(&path));
-                self.open_document(Document::new(Text::default(), Some(path)));
+                self.open_document(self.new_document(Some(path)));
                 Some(message)
             }
             Err(e) => Some(format!("{}: {e}", display(&path))),
@@ -528,8 +529,18 @@ impl Editor {
             prompt: true,
             ..Effects::default()
         };
+        // Enter on a search pattern that does not compile: keep the prompt
+        // and say why, rather than accepting the last valid prefix
+        // searched for while typing (Stage 7c review R7).
+        if yes && matches!(prompt.kind(), PromptKind::Search { .. }) {
+            if let Some(error) = self.invalid_search_draft(prompt.input()) {
+                self.prompt = Some(prompt);
+                fx.message = self.report(Some(error));
+                return fx;
+            }
+        }
         let input = prompt.input().to_owned();
-        match prompt.kind() {
+        match prompt.into_kind() {
             PromptKind::Search { .. } => {
                 fx = fx.or(self.search_closed(yes));
             }
@@ -555,9 +566,11 @@ impl Editor {
                 }
             }
             PromptKind::Open | PromptKind::SaveAs(_) => {}
-            PromptKind::Overwrite(doc) => {
-                if let Some(path) = self.documents.get(doc).and_then(|d| d.path()) {
-                    let path = path.to_path_buf();
+            PromptKind::Overwrite { doc, path } => {
+                // The destination that conflicted, not the document's own
+                // path: a save-as must not turn into a forced save of the
+                // original (Stage 7c review R1).
+                if self.documents.contains_key(doc) {
                     self.request(Request::Save {
                         doc,
                         path,

@@ -163,9 +163,11 @@ unit and property tests, 1 integration; flash-term 24; flash 12 library,
 - `cargo test --offline --workspace`: all pass.
 - `cargo test --offline -p flash-core --features small-chunks`: all pass.
 - `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --lib`:
-  all 323 pass. **Not yet run on the final tree:** the same with
-  `small-chunks` (stopped when the session ended; the layout and search
-  property tests passed at 3,000–5,000 cases with tiny leaves earlier).
+  all 323 pass. The same with `small-chunks` was not run on the 7b tree
+  (stopped when the session ended; the layout and search property tests
+  passed at 3,000–5,000 cases with tiny leaves earlier). It was run on
+  2026-11-17 on the Stage 7c tree, which includes 7b and the Stage 7
+  review fixes: 346 of 346 pass ([stage-7c.md](stage-7c.md) E).
 - `cargo bench -p flash --bench editor`, the latency bench, and three
   runs of the pty `interactive_latency` test (section F).
 

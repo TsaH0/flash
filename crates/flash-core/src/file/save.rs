@@ -35,6 +35,9 @@ pub enum Phase {
     SyncDir,
     /// Copying the target to a backup before writing in place.
     Backup,
+    /// Flushing the directory entry of that backup, before the target is
+    /// truncated.
+    BackupDir,
     /// Writing the target in place.
     WriteInPlace,
 }
@@ -341,14 +344,16 @@ fn atomic(
     let (size, hash) = hook(Phase::Write)
         .and_then(|()| write_content(&file, text, bom))
         .map_err(|e| fail(Phase::Write, e))?;
-    hook(Phase::Sync)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| fail(Phase::Sync, e))?;
+    // Permissions before the flush, so what the rename publishes is
+    // durable, metadata included (Stage 7c review R9).
     if let Some(m) = existing {
         hook(Phase::Permissions)
             .and_then(|()| file.set_permissions(m.permissions()))
             .map_err(|e| fail(Phase::Permissions, e))?;
     }
+    hook(Phase::Sync)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| fail(Phase::Sync, e))?;
     drop(file);
     hook(Phase::Rename)
         .and_then(|()| fs::rename(&temp, target))
@@ -383,6 +388,14 @@ fn in_place(
         let _ = fs::remove_file(&backup);
         return Err(io_error(Phase::Backup)(e));
     }
+    // The backup's name must be durable before the target is truncated:
+    // a flushed file without a flushed directory entry may be lost in a
+    // crash. If it cannot be flushed, nothing destructive starts (Stage
+    // 7c review R9).
+    if let Err(e) = hook(Phase::BackupDir).and_then(|()| sync_dir(&backup)) {
+        let _ = fs::remove_file(&backup);
+        return Err(io_error(Phase::BackupDir)(e));
+    }
     // 2. Truncate and write the target itself (same inode: every hard link
     //    sees it; owner and permissions unchanged).
     let written = hook(Phase::WriteInPlace).and_then(|()| {
@@ -401,13 +414,15 @@ fn in_place(
             });
         }
     };
-    // 3. The backup is no longer needed.
+    // 3. The backup is no longer needed; the directory is flushed again
+    //    for its removal (best effort, reported).
     let _ = fs::remove_file(&backup);
+    let dir_synced = hook(Phase::SyncDir).and_then(|()| sync_dir(target)).is_ok();
     Ok(Saved {
         target: target.to_path_buf(),
         method,
         disk: disk_state(target, size, hash),
-        dir_synced: true,
+        dir_synced,
     })
 }
 

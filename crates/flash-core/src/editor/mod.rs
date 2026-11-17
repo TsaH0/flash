@@ -320,6 +320,15 @@ impl Editor {
         self.insert_document(document)
     }
 
+    /// A new empty document, at `path` if given (a file that does not
+    /// exist yet), with the `default-line-ending` option's line ending:
+    /// the one factory for every new document (a scratch document, a
+    /// missing file named on the command line or opened later; Stage 7c
+    /// review R4). Not inserted: see [`open_document`](Self::open_document).
+    pub fn new_document(&self, path: Option<PathBuf>) -> Document {
+        Document::with_line_ending(Text::default(), path, self.default_line_ending())
+    }
+
     /// Adds `document`, applying the document-scoped options.
     pub(crate) fn insert_document(&mut self, mut document: Document) -> DocumentId {
         document.set_group_pause(self.group_pause(None));
@@ -474,6 +483,12 @@ impl Editor {
         if let Some(doc) = self.documents.get_mut(old.doc) {
             doc.add_view(new);
             let _ = doc.set_selection(new, selection);
+        }
+        // Its own copy of the view-scoped values, so its registry agrees
+        // with the options it was copied with.
+        self.options.copy_view(focus, new);
+        if let Some(v) = self.views.get_mut(new) {
+            v.options = self.options.resolve(Some(new), Some(old.doc));
         }
         self.tiling.split(focus, new, vertical);
         self.focus = Some(new);
@@ -743,8 +758,9 @@ impl Editor {
     }
 
     /// Re-resolves every view's options and every document's undo-group
-    /// pause and size bound,
-    /// then re-scrolls the focused view (the tab width may have changed).
+    /// pause and size bound, then re-scrolls every view on screen (its
+    /// layout follows the tab width and wrapping). A view off screen is
+    /// re-scrolled when shown.
     pub(crate) fn refresh_options(&mut self) {
         for (id, view) in &mut self.views {
             view.options = self.options.resolve(Some(id), Some(view.doc));
@@ -760,7 +776,11 @@ impl Editor {
                 doc.set_group_max_bytes(max_bytes);
             }
         }
-        if let Some(view) = self.focus {
+        for i in 0..self.tiles.len() {
+            let view = self.tiles[i].0;
+            self.scroll(view);
+        }
+        if let Some(view) = self.focus.filter(|f| !self.tiling.contains(*f)) {
             self.scroll(view);
         }
     }
@@ -855,6 +875,7 @@ impl Editor {
             }
             fx.scroll |= self.scroll(view);
         }
+        fx.scroll |= self.sync_visible();
         fx.requests = !self.requests.is_empty();
         fx
     }
@@ -870,12 +891,21 @@ impl Editor {
             .map_or(ViewOptions::default().sequence_timeout_ms, |v| {
                 v.options.sequence_timeout_ms
             });
-        let resolved = self
-            .keymap
-            .feed(mode, key, self.now, timeout_ms.saturating_mul(1_000_000));
+        let timeout_ns = timeout_ms.saturating_mul(1_000_000);
+        let mut resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
         let mut fx = Effects::default();
-        if let Some(action) = resolved.first {
+        let mut mode = mode;
+        if let Some(action) = resolved.first.take() {
             fx = fx.or(self.run_action(&action));
+            // The prefix's action changed the mode (or opened a prompt):
+            // the key was resolved in the old one; it starts over in the
+            // new one.
+            let now_mode = self.input_mode();
+            if now_mode != mode {
+                self.keymap.cancel();
+                mode = now_mode;
+                resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
+            }
         }
         match resolved.step {
             Step::Run(action) => fx = fx.or(self.run_action(&action)),
@@ -1150,10 +1180,36 @@ impl Editor {
         (self.screen.0, self.screen.1.saturating_sub(1))
     }
 
+    /// Scrolls the focused view, then brings every other view on screen
+    /// up to date with its document ([`sync_visible`](Self::sync_visible)).
     fn scroll_focus(&mut self) {
         if let Some(focus) = self.focus {
             self.scroll(focus);
         }
+        self.sync_visible();
+    }
+
+    /// Re-scrolls every view on screen whose layout is behind its
+    /// document's revision: another view's edit, undo or redo moved its
+    /// selection and may have removed the lines it showed. Afterwards each
+    /// visible view has a current layout, a top line inside the text, and
+    /// its cursor's location (Stage 7c review R2). Views off screen are
+    /// synchronized when shown. Returns whether any view scrolled. O(views
+    /// on screen) when nothing changed.
+    fn sync_visible(&mut self) -> bool {
+        let mut scrolled = false;
+        for i in 0..self.tiles.len() {
+            let view = self.tiles[i].0;
+            let stale = self.views.get(view).is_some_and(|v| {
+                self.documents
+                    .get(v.doc)
+                    .is_some_and(|d| v.layout.revision() != d.revision())
+            });
+            if stale {
+                scrolled |= self.scroll(view);
+            }
+        }
+        scrolled
     }
 
     /// Focus a remaining view if the focused one is gone: one on screen if

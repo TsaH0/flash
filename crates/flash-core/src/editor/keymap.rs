@@ -189,29 +189,30 @@ pub fn key_name(key: KeyEvent) -> String {
     s
 }
 
-/// A total order on keys for the trie's sorted children.
+/// A total order on keys for the trie's sorted children, one identifier
+/// per key: the kind of key is a tag above every value it can carry (a
+/// `char` is below 2^21), so characters, special keys and function keys
+/// never collide.
 fn sort_key(key: KeyEvent) -> u64 {
+    const CHAR: u64 = 0;
+    const SPECIAL: u64 = 1 << 32;
+    const FUNCTION: u64 = 2 << 32;
     let code: u64 = match key.code {
-        KeyCode::Char(c) => u64::from(u32::from(c)),
-        KeyCode::F(n) => 0x20_0000 + u64::from(n),
-        other => {
-            0x10_0000
-                + match other {
-                    KeyCode::Enter => 0,
-                    KeyCode::Tab => 1,
-                    KeyCode::Backspace => 2,
-                    KeyCode::Delete => 3,
-                    KeyCode::Left => 4,
-                    KeyCode::Right => 5,
-                    KeyCode::Up => 6,
-                    KeyCode::Down => 7,
-                    KeyCode::Home => 8,
-                    KeyCode::End => 9,
-                    KeyCode::PageUp => 10,
-                    KeyCode::PageDown => 11,
-                    _ => 12,
-                }
-        }
+        KeyCode::Char(c) => CHAR | u64::from(u32::from(c)),
+        KeyCode::F(n) => FUNCTION | u64::from(n),
+        KeyCode::Enter => SPECIAL,
+        KeyCode::Tab => SPECIAL | 1,
+        KeyCode::Backspace => SPECIAL | 2,
+        KeyCode::Delete => SPECIAL | 3,
+        KeyCode::Left => SPECIAL | 4,
+        KeyCode::Right => SPECIAL | 5,
+        KeyCode::Up => SPECIAL | 6,
+        KeyCode::Down => SPECIAL | 7,
+        KeyCode::Home => SPECIAL | 8,
+        KeyCode::End => SPECIAL | 9,
+        KeyCode::PageUp => SPECIAL | 10,
+        KeyCode::PageDown => SPECIAL | 11,
+        KeyCode::Esc => SPECIAL | 12,
     };
     let m = key.modifiers;
     (code << 3) | u64::from(m.shift) | (u64::from(m.ctrl) << 1) | (u64::from(m.alt) << 2)

@@ -9,7 +9,9 @@
 //! - [`Strategy::Cells`]: the changed runs of cells in each row. Runs
 //!   separated by a few unchanged cells are joined (writing them is
 //!   cheaper than moving the cursor); a run reaching blank cells to the
-//!   end of its row ends with "erase to end of line".
+//!   end of its row ends with "erase to end of line". A run holding a
+//!   cluster terminals disagree on also repaints the cells after it that
+//!   a terminal drawing it per char overdraws ([`Cell::spill`]).
 //!
 //! Styles are written only when they change (one SGR sequence with every
 //! attribute, so no state is assumed). The cursor is moved only where the
@@ -297,9 +299,19 @@ impl Writer<'_> {
                     None => break,
                 }
             }
-            // Whole graphemes: through any continuation cells.
-            while end < n && row[end].is_continuation() {
-                end += 1;
+            // Whole graphemes: through any continuation cells, and
+            // through the cells a disputed cluster in the run may overdraw
+            // on a terminal that draws it per char (they are repainted
+            // after it; Stage 7c review R3).
+            loop {
+                while end < n && row[end].is_continuation() {
+                    end += 1;
+                }
+                let reach = overdraw(row, start, end);
+                if reach <= end {
+                    break;
+                }
+                end = reach.min(n);
             }
             if end > tail {
                 // The run reaches the trailing blanks: write up to them
@@ -313,6 +325,25 @@ impl Writer<'_> {
             x = end;
         }
     }
+}
+
+/// The cell after the last one a disputed cluster starting in
+/// `from..to` of `row` may cover when drawn per char (`to` if none
+/// reaches past it).
+fn overdraw(row: &[Cell], from: usize, to: usize) -> usize {
+    let mut reach = to;
+    for x in from..to {
+        let cell = &row[x];
+        if cell.spill > 0 {
+            let cells = if x + 1 < row.len() && row[x + 1].is_continuation() {
+                2
+            } else {
+                1
+            };
+            reach = reach.max(x + cells + usize::from(cell.spill));
+        }
+    }
+    reach
 }
 
 /// The index of the first cell of `row`'s trailing run of default blanks

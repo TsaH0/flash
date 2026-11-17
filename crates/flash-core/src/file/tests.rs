@@ -526,3 +526,102 @@ fn relative_paths_resolve_against_the_current_directory() {
             .join(p)
     );
 }
+
+/// Stage 7c review R9: before the original is truncated, the backup's
+/// directory entry is flushed too; if it cannot be, nothing destructive
+/// starts (the original is intact and the backup removed).
+#[cfg(unix)]
+#[test]
+fn an_unflushed_backup_stops_the_in_place_write() {
+    let d = dir();
+    let (a, _) = existing(&d, "a.txt", "original\n");
+    fs::hard_link(&a, d.path().join("b.txt")).unwrap();
+    let loaded = load(&a).unwrap();
+    let mut phases = Vec::new();
+    let mut hook = |at: Phase| {
+        phases.push(at);
+        if at == Phase::BackupDir {
+            Err(io::Error::other("injected"))
+        } else {
+            Ok(())
+        }
+    };
+    let r = save_with(
+        &a,
+        &text("new\n"),
+        false,
+        Some(&loaded.disk),
+        false,
+        &mut hook,
+    );
+    assert!(
+        matches!(
+            r,
+            Err(SaveError::Io {
+                phase: Phase::BackupDir,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
+    assert!(!phases.contains(&Phase::WriteInPlace), "{phases:?}");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "original\n");
+    assert!(leftovers(&d, &["a.txt", "b.txt"]).is_empty());
+}
+
+/// An in-place save reports whether the directory was flushed after its
+/// backup was removed, not `true` unconditionally.
+#[cfg(unix)]
+#[test]
+fn an_in_place_save_reports_the_directory_flush() {
+    let d = dir();
+    let (a, _) = existing(&d, "a.txt", "original\n");
+    fs::hard_link(&a, d.path().join("b.txt")).unwrap();
+    let loaded = load(&a).unwrap();
+    let mut hook = |at: Phase| {
+        if at == Phase::SyncDir {
+            Err(io::Error::other("injected"))
+        } else {
+            Ok(())
+        }
+    };
+    let saved = save_with(
+        &a,
+        &text("new\n"),
+        false,
+        Some(&loaded.disk),
+        false,
+        &mut hook,
+    )
+    .unwrap();
+    assert!(matches!(saved.method, SaveMethod::InPlaceHardLinks(2)));
+    assert!(!saved.dir_synced);
+    assert_eq!(fs::read_to_string(d.path().join("b.txt")).unwrap(), "new\n");
+    let saved = save(&a, &text("again\n"), false, Some(&saved.disk), false).unwrap();
+    assert!(saved.dir_synced);
+}
+
+/// The atomic path copies the permissions before flushing the temp file,
+/// so the rename never publishes metadata that was not flushed.
+#[test]
+fn permissions_are_set_before_the_flush() {
+    let d = dir();
+    let (p, loaded) = existing(&d, "f.txt", "original\n");
+    let mut phases = Vec::new();
+    let mut hook = |at: Phase| {
+        phases.push(at);
+        Ok(())
+    };
+    save_with(
+        &p,
+        &text("new\n"),
+        false,
+        Some(&loaded.disk),
+        false,
+        &mut hook,
+    )
+    .unwrap();
+    let at = |ph: Phase| phases.iter().position(|&x| x == ph).unwrap();
+    assert!(at(Phase::Permissions) < at(Phase::Sync), "{phases:?}");
+    assert!(at(Phase::Sync) < at(Phase::Rename), "{phases:?}");
+}

@@ -314,3 +314,52 @@ proptest! {
         }
     }
 }
+
+/// Characters and special keys never share an identifier: special keys
+/// used to start at 0x100000, inside the Unicode range, so typing U+100000
+/// ran Enter's binding (review finding, Stage 7).
+#[test]
+fn every_key_has_its_own_sort_key() {
+    let specials = [
+        KeyCode::Enter,
+        KeyCode::Tab,
+        KeyCode::Backspace,
+        KeyCode::Delete,
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Up,
+        KeyCode::Down,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+        KeyCode::Esc,
+    ];
+    let chars = [
+        '\u{0}',
+        'a',
+        '\u{10_0000}',
+        '\u{10_000c}',
+        '\u{10_ffff}',
+        '\u{20_00}',
+    ];
+    let mut codes: Vec<KeyCode> = specials.to_vec();
+    codes.extend(chars.iter().map(|&c| KeyCode::Char(c)));
+    codes.extend([0, 1, 12, 255].map(KeyCode::F));
+    let mut seen = std::collections::HashMap::new();
+    for code in codes {
+        for m in 0..8u8 {
+            let key = KeyEvent::new(
+                code,
+                Modifiers {
+                    shift: m & 1 != 0,
+                    ctrl: m & 2 != 0,
+                    alt: m & 4 != 0,
+                },
+            );
+            if let Some(other) = seen.insert(sort_key(key), key) {
+                panic!("{key:?} and {other:?} share a sort key");
+            }
+        }
+    }
+}
