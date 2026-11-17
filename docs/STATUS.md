@@ -3,6 +3,7 @@
 Updated: 2026-11-17. Stages 1–6 and 7a approved by the owner (6 and 7a
 on 2026-11-17). Stage 7 is gated three times (owner decision
 2026-11-17): 7a done, 7b done, 7c done; 7b and 7c await approval.
+Stage 8 done on branch `stage-8`, awaiting approval.
 
 ## Completed and tested
 
@@ -113,6 +114,13 @@ on 2026-11-17). Stage 7 is gated three times (owner decision
   hook edits, `:wq` after failed or cancelled saves, very long clusters
   past the wrap guard); fixed (stage-7c.md C.5, DECISIONS 054).
 
+- **Stage 8** (2026-11-17, [stage-8.md](stages/stage-8.md), DECISIONS
+  055–056, branch `stage-8`): markers (`crate::marker`) with per-end
+  gravity, collapse or invalidate, namespaces, owners, opaque data, and
+  bulk clear, mapped on every commit by a chunked store with per-chunk
+  offsets (Phase B; 27 µs per commit at 100k markers, Phase A 1.7 ms);
+  decorations drawn in a theme scope; `mark`, `mark-clear`.
+
 ## Implemented but not fully verified
 
 - Stage 3 had no independent fresh-context review; the owner approved it
@@ -145,15 +153,15 @@ on 2026-11-17). Stage 7 is gated three times (owner decision
 
 - Stages 7b and 7c: complete, awaiting the owner's approval; committed
   on `main` as `c399783`.
-- Stage 8 (markers and decorations): started on branch `stage-8` at the
-  owner's request (2026-11-17).
+- Stage 8 (markers and decorations): complete on branch `stage-8`,
+  awaiting the owner's approval and an independent review.
 - Owner decision requested (stage-7c.md I): the grid costs 2–3× the 7b
   renderer's CPU per frame (render stage p50 95–106 → 229–264 µs, same
   day) for 8.6× fewer bytes; keep it, or make the grid cheaper.
 
 ## Planned
 
-- Stages 8–11 as in [PLAN.md](PLAN.md).
+- Stages 9–11 as in [PLAN.md](PLAN.md).
 
 ## Deferred
 
