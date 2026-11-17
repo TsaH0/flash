@@ -176,3 +176,21 @@ fn a_marker_id_does_not_resolve_in_another_document() {
     assert_eq!(ed.document(b).unwrap().markers().len(), 1);
     assert!(ed.remove_marker(a, in_a));
 }
+
+/// Bulk clear by owner, without removing anything else it registered.
+#[test]
+fn clearing_an_owners_markers_keeps_its_namespaces() {
+    let mut ed = Editor::new(40, 10);
+    let a = ed.open(Text::from("aaaa"), None);
+    let ns = ed.register_namespace("lsp", Owner(10)).unwrap();
+    let other = ed.register_namespace("git", Owner(11)).unwrap();
+    ed.add_marker(a, MarkerSpec::new(0, 1, ns, Owner(10)))
+        .unwrap();
+    ed.add_marker(a, MarkerSpec::new(1, 2, other, Owner(10)))
+        .unwrap();
+    ed.add_marker(a, MarkerSpec::new(2, 3, other, Owner(11)))
+        .unwrap();
+    assert_eq!(ed.clear_owner_markers(Owner(10)), 2);
+    assert_eq!(ranges(&ed, a), [(2, 3)]);
+    assert_eq!(ed.namespace("lsp"), Some(ns));
+}
