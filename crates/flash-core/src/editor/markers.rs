@@ -166,6 +166,15 @@ impl Editor {
             .sum()
     }
 
+    /// Removes every marker `owner` made, from every document; how many.
+    /// Its namespaces stay registered.
+    pub fn clear_owner_markers(&mut self, owner: Owner) -> usize {
+        self.documents
+            .values_mut()
+            .map(|d| d.remove_markers_where(|m| m.owner == owner))
+            .sum()
+    }
+
     /// Removes every marker `owner` made, and every marker in a namespace
     /// it registered, and those namespaces. Part of
     /// [`Editor::remove_owner`].
