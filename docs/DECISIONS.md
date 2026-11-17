@@ -1494,3 +1494,79 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `spill_beyond_a_cell_falls_back`); `latency.rs`
   (`frames_are_counted_once_each`). Every test failed before its fix,
   except the latency one (written with the new API).
+
+## 055 — Markers: semantics, and a chunked store with per-chunk offsets (Phase B)
+
+- **Date:** 2026-11-17 (Stage 8)
+- **Decision:** a marker is `start..=end` (bytes, char boundaries) with
+  a gravity per end, `OnDelete::Collapse` or `Invalidate`, a namespace,
+  an owner, an opaque `u64`, and an optional decoration scope. Every
+  commit (edits, undo, redo, jumps) maps a document's markers before it
+  returns: each end as `map_pos` maps it with its gravity; crossed ends
+  meet at the start's image; an invalidating marker goes when the change
+  deletes all its text (inside one deleted run; an empty one strictly
+  inside). Undo does not restore markers. Queries return markers
+  touching a closed range, in order of start. A `MarkerId` carries its
+  store's process-unique tag, so it resolves only in its own document.
+  Storage (PLAN Phase B): markers sorted and cut into chunks of 256–512
+  with a lazy offset each; an edit remaps the chunks its groups touch and
+  shifts the others in O(1); out-of-order chunk boundaries (gravity
+  inside an edit) rebuild the order.
+- **Alternatives:** Phase A, one sorted vector mapped whole with an
+  implicit interval tree (built and measured first, below); a B-tree with
+  relative offsets in every node (Neovim's marktree: more code, same
+  bound for the typing case); restoring markers on undo (needs history
+  to carry marker state).
+- **Why:** PLAN Stage 8: Phase B only if Phase A breaks the edit budget
+  at the required scale, benchmarked at 1k / 10k / 100k. It did.
+- **Evidence:** `crates/flash-core/benches/document.rs`
+  `markers/medium` (1 MB, mean of Criterion runs, same machine and day):
+
+  | markers | commit, Phase A | commit, Phase B | undo, Phase A | undo, Phase B | 60-line query, B |
+  |---|---|---|---|---|---|
+  | 0 | 3.1 µs | 3.0 µs | 2.0 µs | 2.1 µs | 3.5 ns |
+  | 1k | 11.7 µs | 6.2 µs | 10.9 µs | 5.5 µs | 0.20 µs |
+  | 10k | 104 µs | 8.8 µs | 114 µs | 7.7 µs | 0.18 µs |
+  | 100k | 1,717 µs | 26.9 µs | 3,815 µs | 27.8 µs | 0.75 µs |
+
+  A 10,000-cursor commit touches every chunk: 5.9 ms with no markers,
+  14.6 ms with 100k (Phase A 14.3 ms). End to end (editor bench, 1 MB,
+  80×24, key pattern, key plus frame, decorated markers): p50 / p99 113 /
+  272 µs with none, 151 / 296 µs with 100k
+  (`bench/results/stage-8-editor.jsonl`). Correctness: `marker/tests.rs`;
+  `marker/proptests.rs` against a naive model (each marker mapped alone
+  with `map_pos`, deletions found by walking the ops, queries by
+  filtering), with chunks of 2–8, including a multi-step
+  add/remove/edit/query sequence; five mutants of Phase A and five of
+  Phase B, each caught.
+- **Trade-off:** chunks are never merged: after many single removals a
+  store can have small chunks (bounded by the splits it ever made;
+  `remove_where` rebuilds them). A query scans chunk headers from the
+  start of the text to the end of its range. A long marker keeps its
+  chunk remapped on every edit inside it.
+- **Reopen if:** many-cursor edits with many markers matter (both
+  phases are O(markers) then), or a profile shows the chunk walk in
+  frames.
+
+## 056 — Decorations are markers with a theme scope, drawn under search and selection
+
+- **Date:** 2026-11-17 (Stage 8)
+- **Decision:** a decoration is a marker with `decoration: Some(scope)`,
+  a theme scope name interned by the editor (`Editor::scope`); its style
+  is looked up in the theme every frame, so theme reloads restyle it.
+  The renderer queries each drawn line's (or wrapped run's) markers and
+  patches text style with the decorations covering a grapheme in order
+  of start, then the search highlight, then the selection or cursor.
+  Empty markers draw nothing. `mark [scope]` decorates the selections
+  (namespace `mark`, scope `ui.mark`, underline by default) and
+  `mark-clear` removes them.
+- **Alternatives:** a resolved `Style` in each marker (stale after a
+  theme reload); a separate decoration store (a second structure to keep
+  mapped); recomputable syntax highlights as markers (PLAN: render cache,
+  Stage 9).
+- **Evidence:** `render/tests.rs`
+  (`decorations_are_drawn_in_their_scope_style`,
+  `decorations_combine_under_selection_and_search`,
+  `decorations_on_scrolled_and_wrapped_lines`,
+  `decorations_follow_theme_reloads`); pty
+  `mark_underlines_the_selection`; `editor/markers_tests.rs`.
