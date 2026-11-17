@@ -356,3 +356,48 @@ fn log_maps_an_untouched_range_through_every_entry() {
     assert_eq!(all.map_untouched(rev(0), rev(3), 2, 4), None);
     assert_eq!(all.map_untouched(rev(2), rev(3), 1, 2), Some((1, 2)));
 }
+
+/// Stage 8: markers follow every commit, undo, redo and history jump of
+/// their document; an invalidated marker stays gone after undo.
+#[test]
+fn markers_follow_commits_and_history() {
+    use crate::Owner;
+    use crate::marker::{MarkerSpec, Namespace, OnDelete};
+    let (mut doc, views) = doc_with_views("hello world", 1);
+    let v = views[0];
+    let ns = Namespace(1);
+    let world = doc
+        .add_marker(MarkerSpec::new(6, 11, ns, Owner::CONFIG))
+        .unwrap();
+    let hello = doc
+        .add_marker(MarkerSpec {
+            on_delete: OnDelete::Invalidate,
+            ..MarkerSpec::new(0, 5, ns, Owner::CONFIG)
+        })
+        .unwrap();
+    let range = |d: &Document, id| d.markers().get(id).map(|m| (m.start, m.end));
+    // Insert "big " before "world".
+    let txn = Transaction::new(ChangeSet::from_edits(11, [(6..6, "big ")]).unwrap(), None);
+    doc.commit(v, txn).unwrap();
+    assert_eq!(range(&doc, world), Some((10, 15)));
+    doc.undo(v).unwrap();
+    assert_eq!(range(&doc, world), Some((6, 11)));
+    doc.redo(v).unwrap();
+    assert_eq!(range(&doc, world), Some((10, 15)));
+    // Delete "hello": the invalidating marker goes, and undo does not
+    // bring it back.
+    doc.checkpoint();
+    let txn = Transaction::new(ChangeSet::from_edits(15, [(0..5, "")]).unwrap(), None);
+    doc.commit(v, txn).unwrap();
+    assert_eq!(range(&doc, hello), None);
+    assert_eq!(range(&doc, world), Some((5, 10)));
+    doc.undo(v).unwrap();
+    assert_eq!(range(&doc, hello), None);
+    assert_eq!(range(&doc, world), Some((10, 15)));
+    // A jump to the root maps through the composed change.
+    doc.goto(v, NodeId::ROOT).unwrap();
+    assert_eq!(range(&doc, world), Some((6, 11)));
+    // Removal.
+    assert!(doc.remove_marker(world));
+    assert!(doc.markers().is_empty());
+}

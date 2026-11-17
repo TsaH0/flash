@@ -147,3 +147,62 @@ fn group_image(offset: usize, deleted: usize, new: usize, inserted: usize, assoc
         }
     }
 }
+
+/// One edit group of a change set: at old offset `old` (new offset `new`),
+/// `deleted` bytes are replaced by `inserted` bytes. Between groups the
+/// text is retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Group {
+    pub old: usize,
+    pub deleted: usize,
+    pub new: usize,
+    pub inserted: usize,
+}
+
+impl ChangeSet {
+    /// This change set's edit groups, in order, into `out` (cleared
+    /// first). O(ops); no allocation once `out` has the capacity.
+    pub(crate) fn groups_into(&self, out: &mut Vec<Group>) {
+        out.clear();
+        let (mut old, mut new) = (0, 0);
+        let mut ops = self.ops.iter().peekable();
+        while let Some(op) = ops.next() {
+            let (deleted, inserted) = match op {
+                Op::Retain(k) => {
+                    old += k;
+                    new += k;
+                    continue;
+                }
+                Op::Delete(d) => match ops.next_if(|op| matches!(op, Op::Insert(_))) {
+                    Some(Op::Insert(s)) => (*d, s.len()),
+                    _ => (*d, 0),
+                },
+                Op::Insert(s) => (0, s.len()),
+            };
+            out.push(Group {
+                old,
+                deleted,
+                new,
+                inserted,
+            });
+            old += deleted;
+            new += inserted;
+        }
+    }
+}
+
+/// Maps `pos` (at most the old length) through `groups` (from
+/// [`ChangeSet::groups_into`]) exactly as [`ChangeSet::map_pos`] does, in
+/// O(log groups) and for positions in any order: a position belongs to
+/// the first group whose closed range `[old, old + deleted]` holds it,
+/// else to the retained run before the next group.
+pub(crate) fn map_through(groups: &[Group], pos: usize, assoc: Assoc) -> usize {
+    let i = groups.partition_point(|g| g.old + g.deleted < pos);
+    match groups.get(i) {
+        Some(g) if g.old <= pos => group_image(pos - g.old, g.deleted, g.new, g.inserted, assoc),
+        _ => match i.checked_sub(1).map(|j| groups[j]) {
+            None => pos,
+            Some(g) => g.new + g.inserted + (pos - g.old - g.deleted),
+        },
+    }
+}

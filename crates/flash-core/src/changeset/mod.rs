@@ -68,6 +68,8 @@ mod builder;
 mod compose;
 mod map;
 
+pub(crate) use map::{Group, map_through};
+
 #[cfg(test)]
 pub(crate) mod reference;
 
