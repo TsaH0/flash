@@ -55,11 +55,23 @@ pub struct Renderer {
     shown_valid: bool,
     emitter: Emitter,
     stats: Stats,
-    /// Rows of the line being drawn (reused).
+    /// Buffers composing reuses, and search matches kept between frames.
+    scratch: Scratch,
+}
+
+/// What composing a frame reuses from the last one.
+#[derive(Debug, Default)]
+struct Scratch {
+    /// Rows of the line being drawn.
     rows: Vec<Row>,
     /// Search matches, kept between frames.
     highlights: Highlights,
+    /// Decorated marker ranges of the span being drawn.
+    decorations: Vec<Decoration>,
 }
+
+/// A decorated byte range and the style it is drawn in (Stage 8).
+type Decoration = (Span<usize>, Style);
 
 impl Default for Renderer {
     fn default() -> Self {
@@ -78,8 +90,7 @@ impl Renderer {
             shown_valid: false,
             emitter: Emitter::default(),
             stats: Stats::default(),
-            rows: Vec::new(),
-            highlights: Highlights::default(),
+            scratch: Scratch::default(),
         }
     }
 
@@ -99,7 +110,7 @@ impl Renderer {
     /// Bytes the last frame searched for matches to underline (0 when
     /// nothing changed where they show).
     pub fn highlight_bytes(&self) -> usize {
-        self.highlights.bytes()
+        self.scratch.highlights.bytes()
     }
 
     /// What the last frame wrote.
@@ -121,17 +132,16 @@ impl Renderer {
         }
         let rows = (MAX_CELLS / usize::from(width)).clamp(1, usize::from(u16::MAX));
         let height = height.min(rows as u16);
-        self.highlights.begin(editor.search_highlight());
+        self.scratch.highlights.begin(editor.search_highlight());
         let cursor = compose(
             &mut self.next,
-            &mut self.rows,
-            &mut self.highlights,
+            &mut self.scratch,
             editor,
             (width, height),
             latency_ns,
             self.use_layout,
         );
-        self.highlights.end();
+        self.scratch.highlights.end();
         let prev = self.shown_valid.then_some(&self.shown);
         self.stats = self
             .emitter
@@ -163,8 +173,7 @@ fn shape(s: CursorShape) -> Shape {
 /// Composes `editor`'s screen into `grid`; returns where the cursor goes.
 fn compose(
     grid: &mut Grid,
-    rows: &mut Vec<Row>,
-    highlights: &mut Highlights,
+    scratch: &mut Scratch,
     editor: &Editor,
     (width, height): (u16, u16),
     latency_ns: u64,
@@ -180,7 +189,7 @@ fn compose(
             height: rect.height.min(height.saturating_sub(rect.y)),
             ..rect
         };
-        let at = draw_view(grid, rows, highlights, editor, id, rect, use_layout, &ui);
+        let at = draw_view(grid, scratch, editor, id, rect, use_layout, &ui);
         if focus == Some(id) {
             cursor = at;
         }
@@ -257,20 +266,20 @@ fn compose(
 
 /// Draws view `id` into `rect`; returns its primary cursor's cell if it is
 /// inside the rectangle.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the frame's parts, borrowed apart"
-)]
 fn draw_view(
     grid: &mut Grid,
-    rows: &mut Vec<Row>,
-    highlights: &mut Highlights,
+    scratch: &mut Scratch,
     editor: &Editor,
     id: ViewId,
     rect: Rect,
     use_layout: bool,
     ui: &UiStyles,
 ) -> Option<(u16, u16)> {
+    let Scratch {
+        rows,
+        highlights,
+        decorations,
+    } = scratch;
     let (view, doc) = editor.view_document(id)?;
     let selection = doc.selection(id)?;
     let text = doc.text();
@@ -317,6 +326,9 @@ fn draw_view(
                 _ => Window::Rows { start: 0, end: 0 },
             };
             let matches = highlights.matches(highlight, text, view.doc(), doc.revision(), window);
+            if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
+                decorated(editor, doc, a.start..b.end, decorations);
+            }
             for r in rows.iter() {
                 if let Some(c) = cursor_at.filter(|c| c.line == line && c.row == r.index) {
                     let x = c.visual_column();
@@ -325,7 +337,7 @@ fn draw_view(
                     }
                 }
                 let s = span(r.start..r.end, r.last, y, r.column, (r.start, r.column));
-                draw_span(grid, text, selection, matches, &s, ui);
+                draw_span(grid, text, selection, matches, decorations, &s, ui);
                 y += 1;
             }
             line += 1;
@@ -349,8 +361,9 @@ fn draw_view(
                 tab,
             };
             let matches = highlights.matches(highlight, text, view.doc(), doc.revision(), window);
+            decorated(editor, doc, from.0..content.end, decorations);
             let s = span(content, true, row, view.left(), from);
-            draw_span(grid, text, selection, matches, &s, ui);
+            draw_span(grid, text, selection, matches, decorations, &s, ui);
         }
         if let Some(c) = cursor_at {
             let x = c.column.checked_sub(view.left()).filter(|&x| x < cols);
@@ -387,13 +400,30 @@ enum Mark {
     Cursor,
 }
 
+/// The decorated, non-empty markers of `doc` touching `range`, with
+/// their scopes' styles, sorted by start, into `out`. O(log markers +
+/// hits).
+fn decorated(editor: &Editor, doc: &Document, range: Span<usize>, out: &mut Vec<Decoration>) {
+    out.clear();
+    if doc.markers().is_empty() {
+        return;
+    }
+    doc.markers().for_each_in(range.start..=range.end, |m| {
+        if let Some(scope) = m.decoration.filter(|_| m.start < m.end) {
+            out.push((m.start..m.end, editor.scope_style(scope)));
+        }
+    });
+}
+
 /// Draws `s`: the cells from logical column `s.left`, `s.width` wide.
-/// O(log n + log k + columns from `s.from` to `left + width`).
+/// O(log n + log k + columns from `s.from` to `left + width`, times the
+/// decorations on the span).
 fn draw_span(
     grid: &mut Grid,
     text: &Text,
     selection: &Selection,
     matches: &[Span<usize>],
+    decorations: &[Decoration],
     s: &Span_,
     ui: &UiStyles,
 ) {
@@ -438,12 +468,18 @@ fn draw_span(
             .get(next_match)
             .is_some_and(|m| m.start <= pos && pos < m.end)
     };
-    let style_at = |m: Mark, matched: bool| {
-        let base = if matched {
-            ui.text.patch(ui.search)
-        } else {
-            ui.text
-        };
+    // Text, then decorations (in order of start), then the search
+    // highlight, then the selection or cursor.
+    let style_at = |m: Mark, matched: bool, pos: usize| {
+        let mut base = ui.text;
+        for (r, style) in decorations.iter().take_while(|(r, _)| r.start <= pos) {
+            if pos < r.end {
+                base = base.patch(*style);
+            }
+        }
+        if matched {
+            base = base.patch(ui.search);
+        }
         match m {
             Mark::None => base,
             Mark::Selection { primary: true } => base.patch(ui.primary_selection),
@@ -466,7 +502,7 @@ fn draw_span(
             pos += g.len();
             continue;
         }
-        let style = style_at(mark(pos), in_match(pos));
+        let style = style_at(mark(pos), in_match(pos), pos);
         let x = x0 + (column.max(left) - left) as u16;
         let visible = end.min(right) - column.max(left);
         if g == "\t" || column < left || end > right {
@@ -484,7 +520,15 @@ fn draw_span(
         let m = mark(content.end);
         if m != Mark::None {
             let x = x0 + (column - left) as u16;
-            grid.put(x, y, x_right, " ", 1, style_at(m, false), false);
+            grid.put(
+                x,
+                y,
+                x_right,
+                " ",
+                1,
+                style_at(m, false, content.end),
+                false,
+            );
         }
     }
 }

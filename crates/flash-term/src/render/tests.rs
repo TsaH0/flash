@@ -1159,3 +1159,127 @@ fn spill_beyond_a_cell_falls_back() {
     assert_eq!(g.cell(10, 0).symbol, "\u{fffd}");
     assert_eq!(g.cell(10, 0).spill, 0);
 }
+
+/// Stage 8: decorate `start..end` of the focused view's document in
+/// `scope` (a namespace for the tests).
+fn decorate(
+    ed: &mut Editor,
+    start: usize,
+    end: usize,
+    scope: &str,
+) -> flash_core::marker::MarkerId {
+    use flash_core::marker::MarkerSpec;
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    let ns = ed
+        .register_namespace("test", flash_core::Owner::CONFIG)
+        .unwrap();
+    let decoration = Some(ed.scope(scope));
+    ed.add_marker(
+        doc,
+        MarkerSpec {
+            decoration,
+            ..MarkerSpec::new(start, end, ns, flash_core::Owner::CONFIG)
+        },
+    )
+    .unwrap()
+}
+
+fn themed(s: &str, w: u16, h: u16) -> Editor {
+    let mut ed = editor_with(s, w, h);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"diagnostic.error\" = \"underline\"\n\"diagnostic.hint\" = \"reverse\"\n"),
+    );
+    assert_eq!(ed.config_errors(), []);
+    ed
+}
+
+/// A decorated marker's range is drawn in its scope's style, and follows
+/// edits; an undecorated or unstyled one changes nothing.
+#[test]
+fn decorations_are_drawn_in_their_scope_style() {
+    let mut ed = themed("hello world", 20, 3);
+    decorate(&mut ed, 6, 11, "diagnostic.error");
+    decorate(&mut ed, 0, 2, "no.such.scope");
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 0, 14), "......uuuuu...");
+    // Typing at the start moves it.
+    ed.handle(&plain(KeyCode::Char('>')));
+    let s = screen(&ed);
+    assert_eq!(s.row(0), ">hello world");
+    assert_eq!(underlined(&s, 0, 14), ".......uuuuu..");
+}
+
+/// Overlapping decorations combine; the selection and search highlight
+/// draw over them.
+#[test]
+fn decorations_combine_under_selection_and_search() {
+    let mut ed = themed("abcdefgh", 20, 3);
+    decorate(&mut ed, 1, 5, "diagnostic.error");
+    decorate(&mut ed, 3, 7, "diagnostic.hint");
+    let rev = |s: &Screen| -> String {
+        (0..9)
+            .map(|x| if s.reversed[0][x] { 'r' } else { '.' })
+            .collect()
+    };
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 0, 9), ".uuuu....");
+    assert_eq!(rev(&s), "...rrrr..", "the hint");
+    // A selection over 0..2 keeps the error's underline under its own
+    // reverse video.
+    let view = ed.focus().unwrap();
+    ed.set_selection(view, Selection::single(Range::new(0, 2)))
+        .unwrap();
+    let s = screen(&ed);
+    assert_eq!(rev(&s), "rr.rrrr..");
+    assert_eq!(underlined(&s, 0, 9), ".uuuu....");
+    // A search match draws over a decoration too (underline on 6..8).
+    search(&mut ed, "gh");
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 0, 9), ".uuuu.uu.");
+}
+
+/// On a horizontally scrolled long line and on wrapped rows, the right
+/// cells are decorated.
+#[test]
+fn decorations_on_scrolled_and_wrapped_lines() {
+    let line = "x".repeat(100);
+    let mut ed = themed(&line, 10, 3);
+    decorate(&mut ed, 52, 55, "diagnostic.error");
+    let view = ed.focus().unwrap();
+    ed.set_selection(view, Selection::point(55)).unwrap();
+    let left = ed.view(view).unwrap().left();
+    let s = screen(&ed);
+    let want: String = (0..10)
+        .map(|x| {
+            if (52..55).contains(&(left + x)) {
+                'u'
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    assert_eq!(underlined(&s, 0, 10), want, "left {left}");
+    // Wrapped: row 5 holds bytes 50..60.
+    let mut ed = themed(&line, 10, 12);
+    ed.set_option(
+        flash_core::Scope::Global,
+        flash_core::OptionId::SOFT_WRAP,
+        flash_core::OptionValue::Bool(true),
+    )
+    .unwrap();
+    decorate(&mut ed, 58, 62, "diagnostic.error");
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 5, 10), "........uu");
+    assert_eq!(underlined(&s, 6, 10), "uu........");
+}
+
+/// Decorations follow the theme: a reloaded style is drawn at once.
+#[test]
+fn decorations_follow_theme_reloads() {
+    let mut ed = themed("abc", 20, 3);
+    decorate(&mut ed, 0, 3, "diagnostic.error");
+    assert_eq!(underlined(&screen(&ed), 0, 3), "uuu");
+    ed.load_config("test", Some("[theme]\n\"diagnostic.error\" = {}\n"));
+    assert_eq!(underlined(&screen(&ed), 0, 3), "...");
+}
