@@ -58,8 +58,27 @@ pub struct SaveSnapshot {
     pub node: NodeId,
 }
 
+/// How a save ended, for a quit waiting on it.
+enum Outcome {
+    Saved,
+    Conflict,
+    Failed,
+}
+
 fn display(path: &Path) -> String {
     path.display().to_string()
+}
+
+/// A quit waiting for a save (Stage 7c follow-up review F2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuitAfter {
+    /// `:wq`: quit once this document's save succeeds. A conflict keeps
+    /// it while the overwrite question is open; a failure, a declined
+    /// overwrite, or a cancelled save-as cancels it.
+    Save(DocumentId),
+    /// Quit was asked while saves were writing every modified document:
+    /// quit (or ask) when one succeeds; a failure cancels it.
+    Saves,
 }
 
 impl Editor {
@@ -136,6 +155,11 @@ impl Editor {
             return Effects::default();
         };
         document.set_saving(None);
+        let outcome = match &result {
+            Ok(_) => Outcome::Saved,
+            Err(SaveError::Conflict) => Outcome::Conflict,
+            Err(_) => Outcome::Failed,
+        };
         let message = match result {
             Ok(saved) => {
                 document.mark_saved_node(path.clone(), saved.disk, node);
@@ -176,11 +200,23 @@ impl Editor {
             text: true,
             ..Effects::default()
         };
-        // `:wq`: quit once the save went through.
-        if std::mem::take(&mut self.quit_after_save)
-            && self.documents.get(doc).is_some_and(|d| !d.is_modified())
-        {
-            return fx.or(self.quit_command());
+        // `:wq` (or a quit waiting for saves): quit once the save it waits
+        // for went through, asking if anything is still unsaved.
+        let waiting = match self.quit_after {
+            Some(QuitAfter::Save(d)) => d == doc,
+            Some(QuitAfter::Saves) => true,
+            None => false,
+        };
+        if waiting {
+            match &outcome {
+                Outcome::Saved => {
+                    self.quit_after = None;
+                    return fx.or(self.quit_command());
+                }
+                // The overwrite question decides.
+                Outcome::Conflict => {}
+                Outcome::Failed => self.quit_after = None,
+            }
         }
         fx
     }
@@ -265,7 +301,7 @@ impl Editor {
             .count();
         if modified == 0 {
             if self.documents.values().any(|d| d.is_modified()) {
-                self.quit_after_save = true;
+                self.quit_after = Some(QuitAfter::Saves);
                 return self.notify("waiting for the save to finish before quitting");
             }
             return self.quit_now();
@@ -478,7 +514,10 @@ impl Editor {
             "q" => self.run_named("quit", &cx(None)),
             "q!" => self.run_named("quit-force", &cx(None)),
             "wq" => {
-                self.quit_after_save = true;
+                self.quit_after = self
+                    .focus
+                    .and_then(|v| self.view_doc_id(v).ok())
+                    .map(QuitAfter::Save);
                 self.run_named("save", &cx(arg))
             }
             "o" | "e" => self.run_named("open", &cx(arg)),
@@ -544,7 +583,11 @@ impl Editor {
             PromptKind::Search { .. } => {
                 fx = fx.or(self.search_closed(yes));
             }
-            _ if !yes => {
+            kind if !yes => {
+                // Declining `:wq`'s overwrite or save-as cancels its quit.
+                if let PromptKind::SaveAs(doc) | PromptKind::Overwrite { doc, .. } = kind {
+                    self.cancel_quit_after(doc);
+                }
                 fx.message = self.report(None::<String>);
             }
             PromptKind::Open if !input.is_empty() => {
@@ -565,7 +608,9 @@ impl Editor {
                     fx = fx.or(self.regex_command(view, action, Some(&input)));
                 }
             }
-            PromptKind::Open | PromptKind::SaveAs(_) => {}
+            PromptKind::Open => {}
+            // Enter on an empty save-as: nothing saved, so no quit.
+            PromptKind::SaveAs(doc) => self.cancel_quit_after(doc),
             PromptKind::Overwrite { doc, path } => {
                 // The destination that conflicted, not the document's own
                 // path: a save-as must not turn into a forced save of the
@@ -586,6 +631,15 @@ impl Editor {
             }
         }
         fx
+    }
+
+    /// Cancels a quit waiting for `doc`'s save (or for saves in general).
+    fn cancel_quit_after(&mut self, doc: DocumentId) {
+        if matches!(self.quit_after, Some(QuitAfter::Saves))
+            || self.quit_after == Some(QuitAfter::Save(doc))
+        {
+            self.quit_after = None;
+        }
     }
 
     pub(crate) fn view_doc_id(&self, view: ViewId) -> Result<DocumentId, EditorError> {

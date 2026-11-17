@@ -141,8 +141,9 @@ impl Grid {
     /// Draws `symbol` as [`put`](Self::put) does, as a grapheme terminals
     /// disagree on: one that draws it per char may cover `spill` more
     /// cells than `width`. If those would cross the grid's right edge (a
-    /// terminal would wrap there, and at the bottom right scroll), U+FFFD
-    /// is drawn instead, padded with blanks to `width`.
+    /// terminal would wrap there, and at the bottom right scroll), or
+    /// `spill` exceeds what a cell records (255), U+FFFD is drawn instead,
+    /// padded with blanks to `width`.
     #[allow(clippy::too_many_arguments)]
     pub fn put_disputed(
         &mut self,
@@ -152,14 +153,21 @@ impl Grid {
         symbol: &str,
         width: usize,
         style: Style,
-        spill: u8,
+        spill: usize,
     ) {
-        if usize::from(x) + width + usize::from(spill) > usize::from(self.width) {
+        // Judged by the full width (Stage 7c follow-up review F3): a spill
+        // a cell cannot record, or that would cross the right edge, falls
+        // back to U+FFFD.
+        let fits = usize::from(x)
+            .checked_add(width)
+            .and_then(|end| end.checked_add(spill))
+            .is_some_and(|end| end <= usize::from(self.width));
+        let Some(spill) = u8::try_from(spill).ok().filter(|_| fits) else {
             self.put(x, y, right, "\u{fffd}", 1, style, false);
             let end = (usize::from(x) + width).min(usize::from(u16::MAX)) as u16;
             self.fill(x.saturating_add(1), y, end.min(right), style);
             return;
-        }
+        };
         self.put(x, y, right, symbol, width, style, true);
         let right = right.min(self.width);
         if x < right && y < self.height && usize::from(x) + width <= usize::from(right) {
