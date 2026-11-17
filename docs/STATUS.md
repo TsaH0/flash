@@ -139,14 +139,13 @@ on 2026-11-17). Stage 7 is gated three times (owner decision
 
 ## In progress
 
-- Stages 7b and 7c: complete, awaiting the owner's approval. Not yet
-  committed: the Stage 7 review fixes, the 7c measurements and
-  decisions, and the reports sit in the working tree on top of the 7c
-  snapshot `2a8c37a`.
+- Stages 7b and 7c: complete, awaiting the owner's approval; committed
+  on `main` as `c399783`.
+- Stage 8 (markers and decorations): started on branch `stage-8` at the
+  owner's request (2026-11-17).
 - Owner decision requested (stage-7c.md I): the grid costs 2–3× the 7b
   renderer's CPU per frame (render stage p50 95–106 → 229–264 µs, same
-  day) for 8.6× fewer bytes; keep it, or make the grid cheaper before
-  Stage 8.
+  day) for 8.6× fewer bytes; keep it, or make the grid cheaper.
 
 ## Planned
 
