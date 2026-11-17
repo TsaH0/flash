@@ -216,7 +216,8 @@ impl Editor {
     }
 
     /// Removes everything `owner` registered: modes (their views return to
-    /// normal mode), key layers, commands, options, and hooks. The
+    /// normal mode), key layers, commands, options, hooks, and markers
+    /// (its own, and all in its namespaces, which go too). The
     /// built-in owner cannot be removed (this does nothing).
     pub fn remove_owner(&mut self, owner: Owner) {
         // The built-ins are what every key layer and option ID refers to.
@@ -228,6 +229,7 @@ impl Editor {
         self.commands.remove_owner(owner);
         self.options.remove_owner(owner);
         self.hooks.remove_owner(owner);
+        self.remove_markers_of(owner);
         self.refresh_options();
     }
 }

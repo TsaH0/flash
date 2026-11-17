@@ -46,6 +46,7 @@ mod find;
 mod hooks;
 mod ids;
 mod keymap;
+mod markers;
 mod mode;
 mod options;
 mod owner;
@@ -64,6 +65,7 @@ pub use keymap::{
     Action, Bind, KeyError, KeySeq, Keymap, Resolved, Step, key_name, normalize, parse_key,
     parse_sequence,
 };
+pub use markers::{MARK_NAMESPACE, MARK_SCOPE, MarkerApiError};
 pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};
 pub use options::{
     OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Scope, ViewOptions,
@@ -75,6 +77,8 @@ pub use tiles::{Rect, Separator};
 
 #[cfg(test)]
 mod commands_tests;
+#[cfg(test)]
+mod markers_tests;
 #[cfg(test)]
 pub(crate) mod proptests;
 #[cfg(test)]
@@ -174,6 +178,8 @@ pub struct Effects {
     pub mode: bool,
     /// A key sequence or a count is pending (shown on the status line).
     pub pending: bool,
+    /// Markers were added or removed (decorations may change).
+    pub markers: bool,
 }
 
 impl Effects {
@@ -190,6 +196,7 @@ impl Effects {
             quit: self.quit || other.quit,
             mode: self.mode || other.mode,
             pending: self.pending || other.pending,
+            markers: self.markers || other.markers,
         }
     }
 
@@ -203,6 +210,7 @@ impl Effects {
             || self.prompt
             || self.mode
             || self.pending
+            || self.markers
     }
 }
 
@@ -241,6 +249,10 @@ pub struct Editor {
     config_errors: Vec<ConfigError>,
     /// Wall time of the last commit, for instrumentation only.
     last_commit_ns: u64,
+    /// Marker namespaces by ID (`None`: removed; IDs are not reused).
+    namespaces: Vec<Option<markers::NamespaceEntry>>,
+    /// Interned theme scopes for decorations, by [`ScopeId`].
+    scopes: Vec<String>,
 }
 
 impl Editor {
@@ -274,6 +286,8 @@ impl Editor {
             separators: Vec::new(),
             config_errors: Vec::new(),
             last_commit_ns: 0,
+            namespaces: Vec::new(),
+            scopes: Vec::new(),
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
