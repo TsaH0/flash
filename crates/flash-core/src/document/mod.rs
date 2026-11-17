@@ -24,6 +24,7 @@ use smallvec::SmallVec;
 use crate::changeset::{Assoc, ChangeSet, ChangeSetError};
 use crate::editor::ViewId;
 use crate::file::{DiskState, Loaded};
+use crate::marker::{Marker, MarkerError, MarkerId, MarkerSpec, Markers};
 use crate::selection::Selection;
 use crate::text::Text;
 use crate::transaction::{Transaction, TransactionError};
@@ -107,6 +108,8 @@ pub struct Document {
     saved: NodeId,
     /// The history node a save in progress is writing, if any.
     saving: Option<NodeId>,
+    /// Ranges that follow the text's edits (Stage 8).
+    markers: Markers,
 }
 
 /// What a commit does to history.
@@ -143,6 +146,7 @@ impl Document {
             bom: false,
             saved: NodeId::ROOT,
             saving: None,
+            markers: Markers::default(),
         }
     }
 
@@ -263,6 +267,35 @@ impl Document {
     /// document.
     pub fn selection(&self, view: ViewId) -> Option<&Selection> {
         self.selections.get(view)
+    }
+
+    /// The document's markers.
+    pub fn markers(&self) -> &Markers {
+        &self.markers
+    }
+
+    /// Adds a marker if its range is valid for the text (see
+    /// [`crate::marker`]). It follows every commit from now on.
+    pub fn add_marker(&mut self, spec: MarkerSpec) -> Result<MarkerId, MarkerError> {
+        self.markers.add(&self.text, spec)
+    }
+
+    /// Adds many markers: all, or none if any range is invalid.
+    pub fn add_markers(
+        &mut self,
+        specs: impl IntoIterator<Item = MarkerSpec>,
+    ) -> Result<Vec<MarkerId>, MarkerError> {
+        self.markers.add_all(&self.text, specs)
+    }
+
+    /// Removes a marker; whether it was there.
+    pub fn remove_marker(&mut self, id: MarkerId) -> bool {
+        self.markers.remove(id)
+    }
+
+    /// Removes every marker `remove` says to; how many.
+    pub fn remove_markers_where(&mut self, remove: impl FnMut(&Marker) -> bool) -> usize {
+        self.markers.remove_where(remove)
     }
 
     /// The views showing this document.
@@ -441,6 +474,9 @@ impl Document {
             self.selections[id] = selection;
         }
         if !identity {
+            // Markers were valid for the text before; the change set is
+            // too, so mapping cannot fail (O(markers · log groups)).
+            self.markers.map(&changes);
             self.revision = self.revision.next();
             self.log.push(self.revision, changes);
         }

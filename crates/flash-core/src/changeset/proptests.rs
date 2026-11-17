@@ -261,6 +261,23 @@ proptest! {
 }
 
 proptest! {
+    /// Stage 8: the edit-group mapper markers use maps every position, in
+    /// any order, exactly as `map_pos` does.
+    #[test]
+    fn map_through_groups_matches_map_pos((s, c) in text_and_changeset()) {
+        let mut groups = Vec::new();
+        c.groups_into(&mut groups);
+        for assoc in ASSOCS {
+            for q in (0..=s.len()).rev() {
+                prop_assert_eq!(
+                    map_through(&groups, q, assoc),
+                    c.map_pos(q, assoc).unwrap(),
+                    "{} {:?} {:?}", q, assoc, groups
+                );
+            }
+        }
+    }
+
     #[test]
     fn map_sorted_with_matches_map_pos(
         (c, mut positions, assocs) in text_and_changeset().prop_flat_map(|(s, c)| {
