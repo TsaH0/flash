@@ -1,0 +1,264 @@
+//! A scripted language server for Flash's tests (Stage 10). It keeps the
+//! documents it is sent, applying `didChange` in the encoding it chose,
+//! and answers `flash/text` with what it has, so a test can compare the
+//! server's text with the editor's.
+//!
+//! Flags:
+//! - `--encoding utf-8|utf-16|none`: what to choose (`none`: say nothing,
+//!   which means UTF-16); default `utf-8` if offered.
+//! - `--full-sync`: ask for whole texts (`change: 1`).
+//! - `--diagnose`: after each open or change, one diagnostic (versioned)
+//!   per occurrence of `BAD` in the text.
+//! - `--flood N`: after each open or change, N diagnostic batches.
+//! - `--no-version`: diagnostics without a version.
+//! - `--hang`: answer `initialize`, then nothing.
+//! - `--crash-after N`: exit with status 1 after N messages.
+//! - `--ignore-shutdown`: never answer `shutdown`, ignore `exit`.
+//! - `--delay-ms D`: wait D ms before each answer.
+
+use std::collections::HashMap;
+use std::io::{self, BufReader, Write};
+use std::time::Duration;
+
+use flash_lsp::framing::{MAX_MESSAGE, read_message, write_message};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+struct Flags {
+    encoding: Option<String>,
+    full: bool,
+    diagnose: bool,
+    flood: usize,
+    no_version: bool,
+    hang: bool,
+    crash_after: Option<usize>,
+    ignore_shutdown: bool,
+    delay: Duration,
+}
+
+fn flags() -> Flags {
+    let mut f = Flags::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--encoding" => f.encoding = args.next(),
+            "--full-sync" => f.full = true,
+            "--diagnose" => f.diagnose = true,
+            "--flood" => f.flood = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+            "--no-version" => f.no_version = true,
+            "--hang" => f.hang = true,
+            "--crash-after" => f.crash_after = args.next().and_then(|n| n.parse().ok()),
+            "--ignore-shutdown" => f.ignore_shutdown = true,
+            "--delay-ms" => {
+                f.delay =
+                    Duration::from_millis(args.next().and_then(|n| n.parse().ok()).unwrap_or(0))
+            }
+            _ => {}
+        }
+    }
+    f
+}
+
+fn send(out: &mut impl Write, v: &Value) {
+    let _ = write_message(out, &serde_json::to_vec(v).unwrap());
+}
+
+/// Byte offset of an LSP position in `s` (lines split at `\n`).
+fn offset(s: &str, p: &Value, utf16: bool) -> usize {
+    let line = p["line"].as_u64().unwrap_or(0);
+    let character = p["character"].as_u64().unwrap_or(0) as usize;
+    let mut start = 0;
+    for _ in 0..line {
+        match s[start..].find('\n') {
+            Some(i) => start += i + 1,
+            None => return s.len(),
+        }
+    }
+    let mut units = 0;
+    for (i, c) in s[start..].char_indices() {
+        if c == '\n' || units >= character {
+            return start + i;
+        }
+        units += if utf16 { c.len_utf16() } else { c.len_utf8() };
+    }
+    s.len()
+}
+
+fn position(s: &str, at: usize, utf16: bool) -> Value {
+    let line_start = s[..at].rfind('\n').map_or(0, |i| i + 1);
+    let line = s[..at].matches('\n').count();
+    let prefix = &s[line_start..at];
+    let character = if utf16 {
+        prefix.encode_utf16().count()
+    } else {
+        prefix.len()
+    };
+    json!({ "line": line, "character": character })
+}
+
+fn main() {
+    let f = flags();
+    let stdin = io::stdin();
+    let mut input = BufReader::new(stdin.lock());
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut docs: HashMap<String, String> = HashMap::new();
+    let mut utf16 = true;
+    let mut received = 0;
+    while let Ok(Some(body)) = read_message(&mut input, MAX_MESSAGE) {
+        received += 1;
+        if f.crash_after.is_some_and(|n| received > n) {
+            std::process::exit(1);
+        }
+        let Ok(m) = serde_json::from_slice::<Value>(&body) else {
+            continue;
+        };
+        let method = m["method"].as_str().unwrap_or_default();
+        let id = m.get("id").cloned();
+        let params = &m["params"];
+        if !f.delay.is_zero() && id.is_some() {
+            std::thread::sleep(f.delay);
+        }
+        let mut changed: Option<(String, Value)> = None;
+        match method {
+            "initialize" => {
+                let offered: Vec<&str> = params["capabilities"]["general"]["positionEncodings"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let chosen = match f.encoding.as_deref() {
+                    Some("none") => None,
+                    Some(e) if offered.contains(&e) => Some(e.to_owned()),
+                    None if offered.contains(&"utf-8") => Some("utf-8".to_owned()),
+                    _ => None,
+                };
+                utf16 = chosen.as_deref() != Some("utf-8");
+                let mut caps = json!({
+                    "textDocumentSync": { "openClose": true, "change": if f.full { 1 } else { 2 } },
+                    "hoverProvider": true,
+                    "definitionProvider": true,
+                    "completionProvider": {},
+                });
+                if let Some(e) = chosen {
+                    caps["positionEncoding"] = json!(e);
+                }
+                send(
+                    &mut out,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": { "capabilities": caps } }),
+                );
+                continue;
+            }
+            "shutdown" if f.ignore_shutdown => continue,
+            "exit" if f.ignore_shutdown => continue,
+            "exit" => std::process::exit(0),
+            "textDocument/didOpen" => {
+                let d = &params["textDocument"];
+                let uri = d["uri"].as_str().unwrap_or_default().to_owned();
+                docs.insert(
+                    uri.clone(),
+                    d["text"].as_str().unwrap_or_default().to_owned(),
+                );
+                changed = Some((uri, d["version"].clone()));
+            }
+            "textDocument/didChange" => {
+                let d = &params["textDocument"];
+                let uri = d["uri"].as_str().unwrap_or_default().to_owned();
+                let text = docs.entry(uri.clone()).or_default();
+                for c in params["contentChanges"].as_array().into_iter().flatten() {
+                    match c.get("range") {
+                        Some(r) => {
+                            let a = offset(text, &r["start"], utf16);
+                            let b = offset(text, &r["end"], utf16).max(a);
+                            text.replace_range(a..b, c["text"].as_str().unwrap_or_default());
+                        }
+                        None => *text = c["text"].as_str().unwrap_or_default().to_owned(),
+                    }
+                }
+                changed = Some((uri, d["version"].clone()));
+            }
+            "textDocument/didClose" => {
+                docs.remove(params["textDocument"]["uri"].as_str().unwrap_or_default());
+            }
+            _ => {}
+        }
+        if let Some((uri, version)) = changed {
+            let text = docs.get(&uri).cloned().unwrap_or_default();
+            let mut batch = |items: Vec<Value>| {
+                let mut p = json!({ "uri": uri, "diagnostics": items });
+                if !f.no_version {
+                    p["version"] = version.clone();
+                }
+                send(
+                    &mut out,
+                    &json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": p }),
+                );
+            };
+            if f.diagnose {
+                let items = text
+                    .match_indices("BAD")
+                    .map(|(i, _)| {
+                        json!({
+                            "range": { "start": position(&text, i, utf16), "end": position(&text, i + 3, utf16) },
+                            "severity": 1,
+                            "message": "found BAD",
+                        })
+                    })
+                    .collect();
+                batch(items);
+            }
+            for n in 0..f.flood {
+                batch(vec![json!({
+                    "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
+                    "severity": 2,
+                    "message": format!("flood {n}"),
+                })]);
+            }
+            continue;
+        }
+        let Some(id) = id else {
+            continue;
+        };
+        if f.hang {
+            continue;
+        }
+        let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+        let result = match method {
+            "shutdown" => Value::Null,
+            "flash/text" => json!(docs.get(params["uri"].as_str().unwrap_or_default())),
+            "textDocument/hover" => {
+                let p = &params["position"];
+                json!({ "contents": { "kind": "plaintext", "value": format!("hover {}:{}", p["line"], p["character"]) } })
+            }
+            "textDocument/definition" => json!({
+                "uri": uri,
+                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+            }),
+            "textDocument/completion" => {
+                let text = docs.get(uri).cloned().unwrap_or_default();
+                let at = offset(&text, &params["position"], utf16);
+                let word_start = text[..at]
+                    .rfind(|c: char| !c.is_alphanumeric() && c != '_')
+                    .map_or(0, |i| i + 1);
+                json!([
+                    { "label": "alpha" },
+                    { "label": "beta", "textEdit": {
+                        "range": { "start": position(&text, word_start, utf16), "end": position(&text, at, utf16) },
+                        "newText": "beta_value",
+                    }},
+                ])
+            }
+            _ => Value::Null,
+        };
+        send(
+            &mut out,
+            &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        );
+    }
+    // A server that will not stop even when its input ends (it must be
+    // killed).
+    if f.ignore_shutdown {
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+}

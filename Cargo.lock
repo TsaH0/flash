@@ -443,6 +443,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flash-lsp"
+version = "0.1.0"
+dependencies = [
+ "flash-core",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
 name = "flash-syntax"
 version = "0.1.0"
 dependencies = [

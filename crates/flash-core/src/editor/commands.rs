@@ -66,6 +66,9 @@ pub enum Request {
     /// Close `doc` on its server (closed, its language or path changed,
     /// or `lsp` turned off).
     LspDetach { doc: DocumentId },
+    /// Ask `call.doc`'s server (definition, hover, completion); the answer
+    /// goes to [`Editor::lsp_reply`].
+    LspCall(crate::lsp::Call),
 }
 
 /// What a save off the main thread writes: taken by

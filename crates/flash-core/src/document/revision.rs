@@ -27,6 +27,13 @@ impl Revision {
         self.0
     }
 
+    /// The revision numbered `n`: for numbers that went out and came back
+    /// (an LSP document version), to compare with revisions, never to
+    /// make one up.
+    pub fn from_raw(n: u64) -> Revision {
+        Revision(n)
+    }
+
     /// The revision after this one. Saturates; 2^64 commits do not happen.
     pub(crate) fn next(self) -> Revision {
         Revision(self.0.saturating_add(1))

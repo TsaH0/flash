@@ -1,0 +1,1258 @@
+//! The language servers: one manager thread, and per server process a
+//! writer and a reader thread (PLAN Stage 10).
+//!
+//! The main thread only queues requests ([`Lsp::handle`]: a bounded
+//! queue, never blocking for a sync or a call) and takes results. The
+//! manager owns every server's state: it resolves workspace roots,
+//! starts processes, converts positions (UTF-16 per line, from the
+//! snapshots it keeps), and matches replies. Diagnostics go through a
+//! latest-wins slot per document, so a server flooding them fills no
+//! queue: the main loop is woken once and takes the newest batch.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use flash_core::lsp::{
+    Call, CallKind, CompletionItem, Diagnostic, Diagnostics, Location, MAX_DIAGNOSTICS, Reply,
+    ReplyBody, ServerConfig, Severity, Sync,
+};
+use flash_core::{DocumentId, Request, Revision, Text};
+use serde_json::{Value, json};
+
+use crate::encoding::{Encoding, from_position, to_position};
+use crate::framing::{MAX_MESSAGE, read_message, write_message};
+use crate::sync::{content_changes, full_change};
+
+/// What the main loop is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LspEvent {
+    /// `doc` is open on server session `session` (a start or a restart:
+    /// replies and diagnostics from other sessions are stale).
+    Attached {
+        doc: DocumentId,
+        session: u64,
+    },
+    /// Diagnostics are waiting ([`Lsp::take_diagnostics`]).
+    DiagnosticsReady,
+    Reply(Reply),
+    /// `doc`'s update could not be queued: ask the editor for a full
+    /// resync ([`flash_core::Editor::lsp_resync`]).
+    Resync {
+        doc: DocumentId,
+    },
+    /// Something for the status line (a server started, crashed, gave up).
+    Status(String),
+}
+
+/// Timings, adjustable for tests.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// A call not answered in this time fails.
+    pub timeout: Duration,
+    /// After `shutdown` and `exit`, a server still running is killed.
+    pub kill_after: Duration,
+    /// Restart delays: from `backoff_start`, doubling, at most `backoff_max`.
+    pub backoff_start: Duration,
+    pub backoff_max: Duration,
+    /// More crashes than this within `crash_window`: give up.
+    pub crash_limit: usize,
+    pub crash_window: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            timeout: Duration::from_secs(10),
+            kill_after: Duration::from_secs(1),
+            backoff_start: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(30),
+            crash_limit: 5,
+            crash_window: Duration::from_secs(180),
+        }
+    }
+}
+
+/// Requests queued for the manager, at most.
+const QUEUE: usize = 1024;
+/// Messages queued for one server's writer, at most.
+const OUTBOUND: usize = 1024;
+/// Text snapshots kept per document, to convert late positions.
+const HISTORY: usize = 8;
+
+/// The result of [`Lsp::handle`].
+#[derive(Debug)]
+pub enum Handled {
+    Queued,
+    /// Not a language-server request: run it elsewhere.
+    NotLsp(Request),
+    /// The queue was full: a sync was dropped (ask the editor for a full
+    /// resync of `doc`), or a call failed.
+    Full {
+        doc: DocumentId,
+    },
+}
+
+enum Input {
+    Request(Request),
+    DebugText(DocumentId, Sender<Option<String>>),
+    Shutdown(Sender<()>),
+    /// From a reader thread.
+    Message(u64, Value),
+    Exited(u64),
+    /// Raw diagnostics are waiting in `raw`.
+    RawDiagnostics,
+}
+
+type Deliver = Box<dyn FnMut(LspEvent) -> bool + Send>;
+
+/// Shared between the reader threads, the manager, and the main thread.
+#[derive(Default)]
+struct Shared {
+    /// By session, then URI: the newest raw `publishDiagnostics` params.
+    raw: Mutex<HashMap<u64, HashMap<String, Value>>>,
+    raw_waiting: AtomicBool,
+    /// Converted batches, newest per document.
+    diagnostics: Mutex<HashMap<DocumentId, Diagnostics>>,
+    ready_sent: AtomicBool,
+}
+
+/// The language servers. Dropping it stops the manager without waiting
+/// (call [`Lsp::shutdown`] first to stop the servers cleanly).
+pub struct Lsp {
+    tx: SyncSender<Input>,
+    shared: Arc<Shared>,
+}
+
+impl Lsp {
+    /// Starts the manager; `deliver` gets each event (returning `false`
+    /// stops it).
+    pub fn spawn(
+        deliver: impl FnMut(LspEvent) -> bool + Send + 'static,
+        options: Options,
+    ) -> io::Result<Lsp> {
+        let (tx, rx) = mpsc::sync_channel(QUEUE);
+        let shared = Arc::new(Shared::default());
+        let mut manager = Manager {
+            rx,
+            tx: tx.clone(),
+            deliver: Box::new(deliver),
+            options,
+            shared: Arc::clone(&shared),
+            servers: HashMap::new(),
+            docs: HashMap::new(),
+            next_session: 1,
+        };
+        thread::Builder::new()
+            .name("flash-lsp".to_owned())
+            .spawn(move || manager.run())?;
+        Ok(Lsp { tx, shared })
+    }
+
+    /// Queues a language-server request; hands any other back.
+    pub fn handle(&self, request: Request) -> Handled {
+        match &request {
+            Request::LspAttach { .. } | Request::LspDetach { .. } => {
+                // Rare and small: worth waiting for room.
+                let _ = self.tx.send(Input::Request(request));
+                Handled::Queued
+            }
+            Request::LspSync { doc, .. } | Request::LspCall(Call { doc, .. }) => {
+                let doc = *doc;
+                match self.tx.try_send(Input::Request(request)) {
+                    Ok(()) => Handled::Queued,
+                    Err(_) => Handled::Full { doc },
+                }
+            }
+            _ => Handled::NotLsp(request),
+        }
+    }
+
+    /// The newest diagnostics batch of each document since the last call.
+    pub fn take_diagnostics(&self) -> Vec<Diagnostics> {
+        self.shared.ready_sent.store(false, Ordering::SeqCst);
+        let mut map = lock(&self.shared.diagnostics);
+        map.drain().map(|(_, d)| d).collect()
+    }
+
+    /// Stops every server (`shutdown`, `exit`, then a kill after
+    /// `kill_after`) and waits for that, at most `wait`.
+    pub fn shutdown(&self, wait: Duration) {
+        let (tx, rx) = mpsc::channel();
+        if self.tx.send(Input::Shutdown(tx)).is_ok() {
+            let _ = rx.recv_timeout(wait);
+        }
+    }
+
+    /// The text `doc`'s server has (the fake server's `flash/text`; tests).
+    #[doc(hidden)]
+    pub fn debug_text(&self, doc: DocumentId, wait: Duration) -> Option<String> {
+        let (tx, rx) = mpsc::channel();
+        self.tx.send(Input::DebugText(doc, tx)).ok()?;
+        rx.recv_timeout(wait).ok().flatten()
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A server's process and threads.
+struct Proc {
+    child: Child,
+    writer: SyncSender<Vec<u8>>,
+}
+
+enum State {
+    /// Waiting for the `initialize` answer (request id `init`).
+    Starting { process: Proc, init: i64 },
+    Running {
+        process: Proc,
+        encoding: Encoding,
+        incremental: bool,
+    },
+    /// Crashed; restarts at `at`.
+    Waiting { at: Instant },
+    /// Crashed too often, or could not start.
+    Failed,
+}
+
+/// What a request id is waiting for.
+enum Pending {
+    Call { call: Call, deadline: Instant },
+    Debug(Sender<Option<String>>),
+}
+
+/// A server for one workspace root.
+struct Server {
+    config: ServerConfig,
+    root: PathBuf,
+    session: u64,
+    state: State,
+    docs: HashSet<DocumentId>,
+    next_id: i64,
+    pending: HashMap<i64, Pending>,
+    crashes: VecDeque<Instant>,
+    backoff: Duration,
+}
+
+/// One attached document, as the manager knows it.
+struct Doc {
+    server: (String, PathBuf),
+    uri: String,
+    language: String,
+    /// The newest text and revision, and a few before (for late
+    /// positions).
+    revision: Revision,
+    text: Text,
+    history: VecDeque<(Revision, Text)>,
+    /// The revision the server has (`None`: not open on it).
+    server_revision: Option<Revision>,
+}
+
+impl Doc {
+    fn text_at(&self, revision: Revision) -> Option<&Text> {
+        if revision == self.revision {
+            return Some(&self.text);
+        }
+        self.history
+            .iter()
+            .find(|(r, _)| *r == revision)
+            .map(|(_, t)| t)
+    }
+}
+
+struct Manager {
+    rx: Receiver<Input>,
+    tx: SyncSender<Input>,
+    deliver: Deliver,
+    options: Options,
+    shared: Arc<Shared>,
+    servers: HashMap<(String, PathBuf), Server>,
+    docs: HashMap<DocumentId, Doc>,
+    next_session: u64,
+}
+
+impl Manager {
+    fn run(&mut self) {
+        loop {
+            let wait = self.next_deadline().map_or(Duration::from_secs(3600), |d| {
+                d.saturating_duration_since(Instant::now())
+            });
+            match self.rx.recv_timeout(wait) {
+                Ok(Input::Request(r)) => self.request(r),
+                Ok(Input::DebugText(doc, tx)) => self.debug_text(doc, tx),
+                Ok(Input::Shutdown(done)) => {
+                    self.shutdown();
+                    let _ = done.send(());
+                    return;
+                }
+                Ok(Input::Message(session, m)) => self.message(session, m),
+                Ok(Input::Exited(session)) => self.exited(session),
+                Ok(Input::RawDiagnostics) => self.raw_diagnostics(),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            self.timers();
+        }
+    }
+
+    fn emit(&mut self, event: LspEvent) {
+        let _ = (self.deliver)(event);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        let mut take = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
+        for s in self.servers.values() {
+            if let State::Waiting { at } = s.state {
+                take(at);
+            }
+            for p in s.pending.values() {
+                if let Pending::Call { deadline, .. } = p {
+                    take(*deadline);
+                }
+            }
+        }
+        next
+    }
+
+    /// Restarts that are due; calls that timed out.
+    fn timers(&mut self) {
+        let now = Instant::now();
+        let due: Vec<(String, PathBuf)> = self
+            .servers
+            .iter()
+            .filter(|(_, s)| matches!(s.state, State::Waiting { at } if at <= now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in due {
+            self.start(&key);
+        }
+        let mut failed = Vec::new();
+        for s in self.servers.values_mut() {
+            let expired: Vec<i64> = s
+                .pending
+                .iter()
+                .filter(|(_, p)| matches!(p, Pending::Call { deadline, .. } if *deadline <= now))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in expired {
+                if let Some(Pending::Call { call, .. }) = s.pending.remove(&id) {
+                    failed.push((call, s.session));
+                }
+            }
+        }
+        for (call, session) in failed {
+            self.fail(&call, session, "the language server did not answer in time");
+        }
+    }
+
+    fn fail(&mut self, call: &Call, session: u64, why: &str) {
+        self.emit(LspEvent::Reply(Reply {
+            id: call.id,
+            session,
+            doc: call.doc,
+            revision: call.revision,
+            body: ReplyBody::Failed(why.to_owned()),
+        }));
+    }
+
+    fn request(&mut self, request: Request) {
+        match request {
+            Request::LspAttach {
+                doc,
+                server,
+                path,
+                language,
+                text,
+                revision,
+            } => self.attach(doc, *server, &path, language, text, revision),
+            Request::LspDetach { doc } => self.detach(doc),
+            Request::LspSync {
+                doc,
+                sync,
+                text,
+                revision,
+            } => self.sync(doc, sync, text, revision),
+            Request::LspCall(call) => self.call(call),
+            _ => {}
+        }
+    }
+
+    fn attach(
+        &mut self,
+        doc: DocumentId,
+        config: ServerConfig,
+        path: &Path,
+        language: String,
+        text: Text,
+        revision: Revision,
+    ) {
+        self.detach(doc);
+        let root = workspace_root(path, &config.roots);
+        let key = (config.name.clone(), root.clone());
+        self.docs.insert(
+            doc,
+            Doc {
+                server: key.clone(),
+                uri: file_uri(path),
+                language,
+                revision,
+                text,
+                history: VecDeque::new(),
+                server_revision: None,
+            },
+        );
+        if !self.servers.contains_key(&key) {
+            self.servers.insert(
+                key.clone(),
+                Server {
+                    config,
+                    root,
+                    session: 0,
+                    state: State::Failed,
+                    docs: HashSet::new(),
+                    next_id: 1,
+                    pending: HashMap::new(),
+                    crashes: VecDeque::new(),
+                    backoff: self.options.backoff_start,
+                },
+            );
+            self.servers
+                .get_mut(&key)
+                .expect("inserted")
+                .docs
+                .insert(doc);
+            self.start(&key);
+        } else {
+            let server = self.servers.get_mut(&key).expect("present");
+            server.docs.insert(doc);
+            if matches!(server.state, State::Running { .. }) {
+                self.open(doc);
+            }
+        }
+    }
+
+    fn detach(&mut self, doc: DocumentId) {
+        let Some(d) = self.docs.remove(&doc) else {
+            return;
+        };
+        let Some(server) = self.servers.get_mut(&d.server) else {
+            return;
+        };
+        server.docs.remove(&doc);
+        if d.server_revision.is_some() {
+            send_notification(
+                server,
+                "textDocument/didClose",
+                json!({ "textDocument": { "uri": d.uri } }),
+            );
+        }
+        if server.docs.is_empty() {
+            // Nothing open: stop it.
+            if let Some(server) = self.servers.remove(&d.server) {
+                stop(server, self.options.kill_after);
+            }
+        }
+    }
+
+    /// Starts (or restarts) the server `key`: a new session.
+    fn start(&mut self, key: &(String, PathBuf)) {
+        let session = self.next_session;
+        self.next_session += 1;
+        let tx = self.tx.clone();
+        let shared = Arc::clone(&self.shared);
+        let Some(server) = self.servers.get_mut(key) else {
+            return;
+        };
+        server.session = session;
+        server.pending.clear();
+        let spawned = spawn_process(&server.config, &server.root, session, tx, shared);
+        let message = match spawned {
+            Ok(process) => {
+                let init = server.next_id;
+                server.next_id += 1;
+                let params = initialize_params(&server.root);
+                let body = request_body(init, "initialize", params);
+                let _ = process.writer.try_send(body);
+                server.state = State::Starting { process, init };
+                None
+            }
+            Err(e) => {
+                server.state = State::Failed;
+                Some(format!("{}: could not start: {e}", server.config.name))
+            }
+        };
+        if let Some(m) = message {
+            self.emit(LspEvent::Status(m));
+        }
+        let docs: Vec<DocumentId> = self.servers[key].docs.iter().copied().collect();
+        for doc in docs {
+            if let Some(d) = self.docs.get_mut(&doc) {
+                d.server_revision = None;
+            }
+        }
+    }
+
+    /// Opens `doc` on its running server with its full text.
+    fn open(&mut self, doc: DocumentId) {
+        let Some(d) = self.docs.get_mut(&doc) else {
+            return;
+        };
+        let Some(server) = self.servers.get_mut(&d.server) else {
+            return;
+        };
+        send_notification(
+            server,
+            "textDocument/didOpen",
+            json!({ "textDocument": {
+                "uri": d.uri,
+                "languageId": d.language,
+                "version": version(d.revision),
+                "text": d.text.to_string(),
+            }}),
+        );
+        d.server_revision = Some(d.revision);
+        let session = server.session;
+        self.emit(LspEvent::Attached { doc, session });
+    }
+
+    fn sync(&mut self, doc: DocumentId, sync: Sync, text: Text, revision: Revision) {
+        let Some(d) = self.docs.get_mut(&doc) else {
+            return;
+        };
+        let old = std::mem::replace(&mut d.text, text);
+        d.history.push_front((d.revision, old));
+        d.history.truncate(HISTORY);
+        d.revision = revision;
+        let Some(server) = self.servers.get_mut(&d.server) else {
+            return;
+        };
+        let State::Running {
+            encoding,
+            incremental,
+            ..
+        } = server.state
+        else {
+            // Not running yet: it is opened with the newest text.
+            return;
+        };
+        let Some(had) = d.server_revision else {
+            return;
+        };
+        let messages: Vec<(Revision, Vec<Value>)> = match sync {
+            // Each commit in order, if they follow on from what the server
+            // has; else (a gap) the whole text.
+            Sync::Incremental(changes)
+                if incremental
+                    && changes
+                        .first()
+                        .is_some_and(|c| c.revision.get() == had.get() + 1) =>
+            {
+                changes
+                    .iter()
+                    .map(|c| (c.revision, content_changes(c, encoding)))
+                    .collect()
+            }
+            _ => vec![(revision, full_change(&d.text))],
+        };
+        let uri = d.uri.clone();
+        for (revision, changes) in messages {
+            let ok = send_notification(
+                server,
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": version(revision) },
+                    "contentChanges": changes,
+                }),
+            );
+            if !ok {
+                // The writer is full: the server gets the whole text next.
+                d.server_revision = None;
+                (self.deliver)(LspEvent::Resync { doc });
+                return;
+            }
+            d.server_revision = Some(revision);
+        }
+        // A full sync after a resync reopens the document's version.
+        if d.server_revision.is_none() {
+            d.server_revision = Some(revision);
+        }
+    }
+
+    fn call(&mut self, call: Call) {
+        let Some(d) = self.docs.get(&call.doc) else {
+            return self.fail(&call, 0, "the document is not open on a language server");
+        };
+        let key = d.server.clone();
+        let Some(server) = self.servers.get_mut(&key) else {
+            return self.fail(&call, 0, "no language server");
+        };
+        let session = server.session;
+        let State::Running { encoding, .. } = server.state else {
+            return self.fail(&call, session, "the language server is not running");
+        };
+        if d.revision != call.revision || d.server_revision != Some(call.revision) {
+            return self.fail(&call, session, "stale request");
+        }
+        let (line, character) = to_position(&d.text, call.offset, encoding);
+        let position = json!({
+            "textDocument": { "uri": d.uri },
+            "position": { "line": line, "character": character },
+        });
+        let method = match call.kind {
+            CallKind::Definition => "textDocument/definition",
+            CallKind::Hover => "textDocument/hover",
+            CallKind::Completion => "textDocument/completion",
+        };
+        let id = server.next_id;
+        server.next_id += 1;
+        let deadline = Instant::now() + self.options.timeout;
+        let sent = send_body(server, request_body(id, method, position));
+        if sent {
+            server.pending.insert(id, Pending::Call { call, deadline });
+        } else {
+            self.fail(&call, session, "the language server's queue is full");
+        }
+    }
+
+    fn debug_text(&mut self, doc: DocumentId, reply: Sender<Option<String>>) {
+        let Some(d) = self.docs.get(&doc) else {
+            let _ = reply.send(None);
+            return;
+        };
+        let uri = d.uri.clone();
+        let Some(server) = self.servers.get_mut(&d.server) else {
+            let _ = reply.send(None);
+            return;
+        };
+        let id = server.next_id;
+        server.next_id += 1;
+        if send_body(
+            server,
+            request_body(id, "flash/text", json!({ "uri": uri })),
+        ) {
+            server.pending.insert(id, Pending::Debug(reply));
+        } else {
+            let _ = reply.send(None);
+        }
+    }
+
+    fn server_of_session(&self, session: u64) -> Option<(String, PathBuf)> {
+        self.servers
+            .iter()
+            .find(|(_, s)| s.session == session)
+            .map(|(k, _)| k.clone())
+    }
+
+    /// A message from session `session`'s server.
+    fn message(&mut self, session: u64, m: Value) {
+        let Some(key) = self.server_of_session(session) else {
+            return;
+        };
+        let has_method = m.get("method").is_some();
+        match (m.get("id").cloned(), has_method) {
+            // A request from the server: answer so it does not wait.
+            (Some(id), true) => {
+                let result = if m["method"] == "workspace/configuration" {
+                    let n = m["params"]["items"].as_array().map_or(0, Vec::len);
+                    Value::Array(vec![Value::Null; n])
+                } else {
+                    Value::Null
+                };
+                let body = to_bytes(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+                if let Some(server) = self.servers.get_mut(&key) {
+                    send_body(server, body);
+                }
+            }
+            (Some(id), false) => {
+                if let Some(id) = id.as_i64() {
+                    self.response(&key, id, m);
+                }
+            }
+            // Other notifications (progress, logs) are ignored.
+            (None, _) => {}
+        }
+    }
+
+    fn response(&mut self, key: &(String, PathBuf), id: i64, m: Value) {
+        let Some(server) = self.servers.get_mut(key) else {
+            return;
+        };
+        if let State::Starting { init, .. } = server.state
+            && init == id
+        {
+            return self.initialized(key, m);
+        }
+        let session = server.session;
+        match server.pending.remove(&id) {
+            Some(Pending::Call { call, .. }) => {
+                let body = match m.get("error") {
+                    Some(e) => ReplyBody::Failed(
+                        e["message"]
+                            .as_str()
+                            .unwrap_or("the server failed")
+                            .to_owned(),
+                    ),
+                    None => self.reply_body(&call, &m["result"]),
+                };
+                self.emit(LspEvent::Reply(Reply {
+                    id: call.id,
+                    session,
+                    doc: call.doc,
+                    revision: call.revision,
+                    body,
+                }));
+            }
+            Some(Pending::Debug(reply)) => {
+                let _ = reply.send(m["result"].as_str().map(str::to_owned));
+            }
+            None => {}
+        }
+    }
+
+    /// The `initialize` answer: negotiate, then open the documents.
+    fn initialized(&mut self, key: &(String, PathBuf), m: Value) {
+        let Some(server) = self.servers.get_mut(key) else {
+            return;
+        };
+        let State::Starting { .. } = server.state else {
+            return;
+        };
+        let State::Starting { process, .. } = std::mem::replace(&mut server.state, State::Failed)
+        else {
+            return;
+        };
+        let caps = &m["result"]["capabilities"];
+        let encoding = Encoding::from_name(caps["positionEncoding"].as_str());
+        let change = match &caps["textDocumentSync"] {
+            Value::Number(n) => n.as_u64().unwrap_or(1),
+            Value::Object(o) => o.get("change").and_then(Value::as_u64).unwrap_or(1),
+            _ => 1,
+        };
+        server.state = State::Running {
+            process,
+            encoding,
+            incremental: change == 2,
+        };
+        server.backoff = self.options.backoff_start;
+        send_notification(server, "initialized", json!({}));
+        let name = server.config.name.clone();
+        let docs: Vec<DocumentId> = server.docs.iter().copied().collect();
+        self.emit(LspEvent::Status(format!("{name}: started")));
+        for doc in docs {
+            self.open(doc);
+        }
+    }
+
+    fn reply_body(&self, call: &Call, result: &Value) -> ReplyBody {
+        let Some(d) = self.docs.get(&call.doc) else {
+            return ReplyBody::Failed("the document closed".into());
+        };
+        let Some(server) = self.servers.get(&d.server) else {
+            return ReplyBody::Failed("no language server".into());
+        };
+        let State::Running { encoding, .. } = server.state else {
+            return ReplyBody::Failed("the language server stopped".into());
+        };
+        let Some(text) = d.text_at(call.revision) else {
+            return ReplyBody::Failed("stale reply".into());
+        };
+        match call.kind {
+            CallKind::Hover => ReplyBody::Hover(hover_text(&result["contents"])),
+            CallKind::Definition => {
+                let location = match result {
+                    Value::Array(a) => a.first(),
+                    Value::Null => None,
+                    other => Some(other),
+                };
+                ReplyBody::Definition(location.and_then(|l| self.location(l, encoding)))
+            }
+            CallKind::Completion => {
+                let items = match result {
+                    Value::Array(a) => a.as_slice(),
+                    Value::Object(o) => o
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .map_or(&[][..], Vec::as_slice),
+                    _ => &[],
+                };
+                let items = items
+                    .iter()
+                    .take(500)
+                    .filter_map(|item| completion_item(item, text, encoding))
+                    .collect();
+                ReplyBody::Completion(items)
+            }
+        }
+    }
+
+    /// A `Location` or `LocationLink`.
+    fn location(&self, l: &Value, encoding: Encoding) -> Option<Location> {
+        let uri = l.get("uri").or_else(|| l.get("targetUri"))?.as_str()?;
+        let range = l.get("range").or_else(|| l.get("targetSelectionRange"))?;
+        let line = range["start"]["line"].as_u64()? as u32;
+        let character = range["start"]["character"].as_u64()? as u32;
+        let path = uri_to_path(uri)?;
+        let open = self
+            .docs
+            .iter()
+            .find(|(_, d)| d.uri == uri)
+            .map(|(doc, d)| {
+                (
+                    *doc,
+                    d.revision,
+                    from_position(&d.text, line, character, encoding),
+                )
+            });
+        Some(Location {
+            path,
+            open,
+            line,
+            character,
+            utf16: encoding == Encoding::Utf16,
+        })
+    }
+
+    fn exited(&mut self, session: u64) {
+        let Some(key) = self.server_of_session(session) else {
+            return;
+        };
+        let options = self.options;
+        let server = self.servers.get_mut(&key).expect("found");
+        let pending: Vec<Call> = server
+            .pending
+            .drain()
+            .filter_map(|(_, p)| match p {
+                Pending::Call { call, .. } => Some(call),
+                _ => None,
+            })
+            .collect();
+        if let State::Starting { process, .. } | State::Running { process, .. } =
+            std::mem::replace(&mut server.state, State::Failed)
+        {
+            let mut child = process.child;
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let now = Instant::now();
+        server.crashes.push_back(now);
+        while server
+            .crashes
+            .front()
+            .is_some_and(|&t| now.duration_since(t) > options.crash_window)
+        {
+            server.crashes.pop_front();
+        }
+        let name = server.config.name.clone();
+        let message = if server.crashes.len() > options.crash_limit {
+            server.state = State::Failed;
+            format!("{name}: stopped too often; not restarting")
+        } else {
+            let delay = server.backoff;
+            server.backoff = (server.backoff * 2).min(options.backoff_max);
+            server.state = State::Waiting { at: now + delay };
+            format!("{name}: stopped; restarting in {} s", delay.as_secs_f32())
+        };
+        for call in pending {
+            self.fail(&call, session, "the language server stopped");
+        }
+        self.emit(LspEvent::Status(message));
+    }
+
+    /// Converts the raw diagnostics waiting from the readers.
+    fn raw_diagnostics(&mut self) {
+        self.shared.raw_waiting.store(false, Ordering::SeqCst);
+        let raw: HashMap<u64, HashMap<String, Value>> =
+            std::mem::take(&mut *lock(&self.shared.raw));
+        let mut any = false;
+        for (session, by_uri) in raw {
+            let Some(key) = self.server_of_session(session) else {
+                continue;
+            };
+            let encoding = match self.servers[&key].state {
+                State::Running { encoding, .. } => encoding,
+                _ => continue,
+            };
+            for (uri, params) in by_uri {
+                let Some((&doc, d)) = self
+                    .docs
+                    .iter()
+                    .find(|(_, d)| d.uri == uri && d.server == key)
+                else {
+                    continue;
+                };
+                // Versioned only (owner: unversioned is a later choice);
+                // converted against the text of that version.
+                let Some(revision) = params["version"].as_u64().map(Revision::from_raw) else {
+                    continue;
+                };
+                let Some(text) = d.text_at(revision) else {
+                    continue;
+                };
+                let all = params["diagnostics"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice);
+                let items: Vec<Diagnostic> = all
+                    .iter()
+                    .take(MAX_DIAGNOSTICS)
+                    .filter_map(|v| diagnostic(v, text, encoding))
+                    .collect();
+                let batch = Diagnostics {
+                    doc,
+                    session,
+                    revision,
+                    dropped: all.len().saturating_sub(MAX_DIAGNOSTICS),
+                    items,
+                };
+                lock(&self.shared.diagnostics).insert(doc, batch);
+                any = true;
+            }
+        }
+        if any && !self.shared.ready_sent.swap(true, Ordering::SeqCst) {
+            self.emit(LspEvent::DiagnosticsReady);
+        }
+    }
+
+    fn shutdown(&mut self) {
+        let servers: Vec<Server> = self.servers.drain().map(|(_, s)| s).collect();
+        let kill_after = self.options.kill_after;
+        let handles: Vec<_> = servers
+            .into_iter()
+            .map(|s| thread::spawn(move || stop(s, kill_after)))
+            .collect();
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Sends `shutdown` and `exit` to a server and kills it if it is still
+/// running after `kill_after`.
+fn stop(mut server: Server, kill_after: Duration) {
+    let id = server.next_id;
+    server.next_id += 1;
+    send_body(&mut server, request_body(id, "shutdown", Value::Null));
+    send_notification(&mut server, "exit", Value::Null);
+    let (State::Starting { process, .. } | State::Running { process, .. }) = server.state else {
+        return;
+    };
+    let mut child = process.child;
+    drop(process.writer);
+    let deadline = Instant::now() + kill_after;
+    while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn version(revision: Revision) -> i64 {
+    i64::try_from(revision.get()).unwrap_or(i64::MAX)
+}
+
+fn to_bytes(v: &Value) -> Vec<u8> {
+    serde_json::to_vec(v).unwrap_or_default()
+}
+
+fn request_body(id: i64, method: &str, params: Value) -> Vec<u8> {
+    to_bytes(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+}
+
+/// Queues `body` for the server's writer; `false` if it is full or gone.
+fn send_body(server: &mut Server, body: Vec<u8>) -> bool {
+    match &server.state {
+        State::Starting { process, .. } | State::Running { process, .. } => {
+            match process.writer.try_send(body) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn send_notification(server: &mut Server, method: &str, params: Value) -> bool {
+    send_body(
+        server,
+        to_bytes(&json!({ "jsonrpc": "2.0", "method": method, "params": params })),
+    )
+}
+
+fn initialize_params(root: &Path) -> Value {
+    let uri = file_uri(root);
+    let name = root
+        .file_name()
+        .map_or_else(|| "root".to_owned(), |n| n.to_string_lossy().into_owned());
+    json!({
+        "processId": std::process::id(),
+        "rootUri": uri,
+        "workspaceFolders": [{ "uri": uri, "name": name }],
+        "clientInfo": { "name": "flash" },
+        "capabilities": {
+            "general": { "positionEncodings": ["utf-8", "utf-16"] },
+            "textDocument": {
+                "synchronization": { "dynamicRegistration": false },
+                "publishDiagnostics": { "versionSupport": true },
+                "hover": { "contentFormat": ["plaintext", "markdown"] },
+                "definition": { "linkSupport": false },
+                "completion": { "completionItem": { "snippetSupport": false } },
+            },
+            "workspace": { "configuration": true, "workspaceFolders": true },
+            "window": { "workDoneProgress": false },
+        },
+    })
+}
+
+/// Starts `config`'s process in `root` with a writer and a reader thread.
+fn spawn_process(
+    config: &ServerConfig,
+    root: &Path,
+    session: u64,
+    tx: SyncSender<Input>,
+    shared: Arc<Shared>,
+) -> io::Result<Proc> {
+    let mut child = Command::new(&config.command)
+        .args(&config.args)
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let stdout = child.stdout.take().expect("piped");
+    let (writer, outbound) = mpsc::sync_channel::<Vec<u8>>(OUTBOUND);
+    thread::Builder::new()
+        .name("flash-lsp-write".to_owned())
+        .spawn(move || {
+            for body in outbound {
+                if write_message(&mut stdin, &body).is_err() {
+                    break;
+                }
+            }
+        })?;
+    thread::Builder::new()
+        .name("flash-lsp-read".to_owned())
+        .spawn(move || {
+            let mut r = BufReader::with_capacity(64 << 10, stdout);
+            while let Ok(Some(body)) = read_message(&mut r, MAX_MESSAGE) {
+                let Ok(m) = serde_json::from_slice::<Value>(&body) else {
+                    continue;
+                };
+                if m["method"] == "textDocument/publishDiagnostics" {
+                    let uri = m["params"]["uri"].as_str().unwrap_or_default().to_owned();
+                    lock(&shared.raw)
+                        .entry(session)
+                        .or_default()
+                        .insert(uri, m["params"].clone());
+                    if !shared.raw_waiting.swap(true, Ordering::SeqCst)
+                        && tx.send(Input::RawDiagnostics).is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                if tx.send(Input::Message(session, m)).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send(Input::Exited(session));
+        })?;
+    Ok(Proc { child, writer })
+}
+
+fn diagnostic(v: &Value, text: &Text, enc: Encoding) -> Option<Diagnostic> {
+    let range = v.get("range")?;
+    let at = |p: &Value| -> Option<usize> {
+        Some(from_position(
+            text,
+            p["line"].as_u64()? as u32,
+            p["character"].as_u64()? as u32,
+            enc,
+        ))
+    };
+    let start = at(&range["start"])?;
+    let end = at(&range["end"])?.max(start);
+    let severity = match v["severity"].as_u64() {
+        Some(2) => Severity::Warning,
+        Some(3) => Severity::Info,
+        Some(4) => Severity::Hint,
+        _ => Severity::Error,
+    };
+    let mut message = v["message"].as_str().unwrap_or_default().to_owned();
+    message.truncate(message.floor_char_boundary_compat(1000));
+    Some(Diagnostic {
+        start,
+        end,
+        severity,
+        message,
+    })
+}
+
+/// `char::floor_char_boundary` is newer than the build minimum.
+trait FloorBoundary {
+    fn floor_char_boundary_compat(&self, at: usize) -> usize;
+}
+
+impl FloorBoundary for String {
+    fn floor_char_boundary_compat(&self, at: usize) -> usize {
+        let mut at = at.min(self.len());
+        while !self.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+}
+
+fn hover_text(contents: &Value) -> Option<String> {
+    let text = match contents {
+        Value::String(s) => s.clone(),
+        Value::Object(o) => o.get("value").and_then(Value::as_str)?.to_owned(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|c| match c {
+                Value::String(s) => Some(s.clone()),
+                Value::Object(o) => o.get("value").and_then(Value::as_str).map(str::to_owned),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let text = text.trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn completion_item(item: &Value, text: &Text, enc: Encoding) -> Option<CompletionItem> {
+    let label = item["label"].as_str()?.to_owned();
+    let edit = item.get("textEdit");
+    let insert = edit
+        .and_then(|e| e["newText"].as_str())
+        .or_else(|| item["insertText"].as_str())
+        .unwrap_or(&label)
+        .to_owned();
+    let replace = edit.and_then(|e| {
+        let range = e.get("range").or_else(|| e.get("replace"))?;
+        let at = |p: &Value| -> Option<usize> {
+            Some(from_position(
+                text,
+                p["line"].as_u64()? as u32,
+                p["character"].as_u64()? as u32,
+                enc,
+            ))
+        };
+        Some((at(&range["start"])?, at(&range["end"])?))
+    });
+    Some(CompletionItem {
+        label,
+        insert,
+        replace,
+    })
+}
+
+/// The outermost ancestor directory of `path` holding one of `roots`,
+/// below `$HOME`; else `path`'s directory.
+pub fn workspace_root(path: &Path, roots: &[String]) -> PathBuf {
+    let dir = path
+        .parent()
+        .map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut found = None;
+    for ancestor in dir.ancestors() {
+        if home
+            .as_deref()
+            .is_some_and(|h| ancestor == h || h.starts_with(ancestor))
+        {
+            break;
+        }
+        if roots.iter().any(|m| ancestor.join(m).exists()) {
+            found = Some(ancestor.to_path_buf());
+        }
+    }
+    found.unwrap_or(dir)
+}
+
+/// `file://` URI of an absolute (or made absolute) path, percent-encoded.
+pub fn file_uri(path: &Path) -> String {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |d| d.join(path))
+    };
+    let mut out = String::from("file://");
+    for b in absolute.to_string_lossy().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The path of a `file://` URI.
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uris_round_trip() {
+        let p = Path::new("/tmp/a b/é.rs");
+        let uri = file_uri(p);
+        assert_eq!(uri, "file:///tmp/a%20b/%C3%A9.rs");
+        assert_eq!(uri_to_path(&uri).unwrap(), p);
+        assert_eq!(uri_to_path("http://x"), None);
+        assert_eq!(uri_to_path("file:///a%2"), None);
+    }
+
+    #[test]
+    fn the_outermost_root_below_home() {
+        let base = std::env::temp_dir().join(format!("flash-root-{}", std::process::id()));
+        let member = base.join("ws/crates/one/src");
+        std::fs::create_dir_all(&member).unwrap();
+        std::fs::write(base.join("ws/Cargo.toml"), "").unwrap();
+        std::fs::write(base.join("ws/crates/one/Cargo.toml"), "").unwrap();
+        let roots = vec!["Cargo.toml".to_owned()];
+        assert_eq!(
+            workspace_root(&member.join("lib.rs"), &roots),
+            base.join("ws")
+        );
+        let lone = base.join("lone");
+        std::fs::create_dir_all(&lone).unwrap();
+        assert_eq!(
+            workspace_root(&lone.join("a.rs"), &roots),
+            lone,
+            "no marker: the file's directory"
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
