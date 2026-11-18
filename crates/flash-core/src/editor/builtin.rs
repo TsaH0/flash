@@ -255,6 +255,11 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         },
     ),
     (
+        "language",
+        "Show the document's language, or set it (the argument: a language name, or none).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.language_command(v, cx.arg)),
+    ),
+    (
         "mark-clear",
         "Remove every mark made with `mark`.",
         |ed, _| ed.mark_clear(),

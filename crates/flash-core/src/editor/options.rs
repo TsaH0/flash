@@ -34,6 +34,7 @@ impl OptionId {
     pub const KITTY_KEYBOARD: OptionId = OptionId(6);
     pub const SOFT_WRAP: OptionId = OptionId(7);
     pub const STATUS_LATENCY: OptionId = OptionId(8);
+    pub const SYNTAX: OptionId = OptionId(9);
 }
 
 /// What values an option takes.
@@ -149,7 +150,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 9] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 10] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -212,6 +213,12 @@ impl Options {
                 "Show the last key's latency (read to flush) on the status line.",
                 OptionKind::Bool,
                 OptionValue::Bool(false),
+            ),
+            (
+                "syntax",
+                "Parse documents in their detected language and highlight them (off: no parsing at all).",
+                OptionKind::Bool,
+                OptionValue::Bool(true),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
