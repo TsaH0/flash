@@ -75,21 +75,20 @@ fn deleted_runs(c: &ChangeSet) -> Vec<(usize, usize)> {
 
 /// The model's image of one marker, or `None` if it is invalidated.
 fn model(c: &ChangeSet, m: &Marker) -> Option<(usize, usize)> {
-    if m.on_delete == OnDelete::Invalidate {
-        let whole = deleted_runs(c).iter().any(|&(a, b)| {
-            if m.start == m.end {
-                a < m.start && m.start < b
-            } else {
-                a <= m.start && m.end <= b
-            }
-        });
-        if whole {
-            return None;
+    let whole = deleted_runs(c).iter().any(|&(a, b)| {
+        if m.start == m.end {
+            a < m.start && m.start < b
+        } else {
+            a <= m.start && m.end <= b
         }
+    });
+    if whole && m.on_delete == OnDelete::Invalidate {
+        return None;
     }
     let start = c.map_pos(m.start, m.start_gravity).unwrap();
     let end = c.map_pos(m.end, m.end_gravity).unwrap();
-    Some((start, end.max(start)))
+    // A collapsed marker is empty at its start.
+    Some((start, if whole { start } else { end.max(start) }))
 }
 
 fn query_model(all: &[Marker], a: usize, b: usize) -> Vec<MarkerId> {

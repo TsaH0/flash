@@ -314,6 +314,10 @@ impl Editor {
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
+        // `mark`'s namespace is the built-ins' from the start, so no other
+        // owner can take the name (Stage 8 review F4).
+        let mark = editor.register_namespace(MARK_NAMESPACE, Owner::BUILTIN);
+        debug_assert!(mark.is_ok());
         // The native hook consumer: when a view closes, a key sequence or
         // count typed for it does not carry over to the next view.
         editor.subscribe(EventKinds::VIEW, Owner::BUILTIN, |ed, events| {
