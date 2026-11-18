@@ -1,8 +1,9 @@
 # Stage 8 — Markers and decorations
 
-Status: **complete; awaiting owner approval.** No independent
-fresh-context review of Stage 8 has run yet; the implementer's review is
-section G. Branch `stage-8` (from `main` at the Stage 7c close, with
+Status: **complete; awaiting owner approval.** The independent
+fresh-context review ran on 2026-11-18 (owner-authorized; section G.2);
+its six findings are fixed on `stage-9`. The implementer's review is
+section G.1. Branch `stage-8` (from `main` at the Stage 7c close, with
 `main`'s follow-up fixes merged in). Scope: PLAN revision 3, Stage 8.
 
 ## A. Status
@@ -177,7 +178,7 @@ stays well under 100 µs at 100k markers; event to flush stays under
 
 ## G. Review
 
-Implementer's review of the full Stage 8 diff:
+### G.1 Implementer's review of the full Stage 8 diff
 
 | # | Severity | Finding | Resolution |
 |---|---|---|---|
@@ -188,6 +189,26 @@ Implementer's review of the full Stage 8 diff:
 | 5 | Note | Chunks are never merged; queries walk chunk headers from the start. | Accepted, bounded (DECISIONS 055 trade-off). |
 | 6 | Note | No event when a marker is invalidated; plugins see it gone on lookup. | Deferred to Stage 11 (plugin API). |
 | 7 | Major | Without soft wrap, each drawn line collected every decorated marker from its drawing start to the line's end, not only the visible ones: 20,000 per frame on a 200 KB line with a marker every 10 bytes (found after the stage closed, before Stage 9). | The query covers the visible bytes (`highlight::bytes_of`, as search does); `Renderer::decorations` counts them; test `decoration_work_is_bounded_by_the_visible_text`. |
+
+### G.2 Independent review (2026-11-18)
+
+A fresh-context reviewer given this document and the code, asked for
+failing tests around marker ranges and cleanup across edits. It ran the
+store against a naive per-marker model on 63,000 random cases (no
+failure) and committed six failing tests, all Minor (`4b8ae49` on
+`stage-9`). Fixes in `7ebc59e` (DECISIONS 055, amended):
+
+| # | Finding | Resolution |
+|---|---|---|
+| F1 | A history jump mapped markers through one composed change set: a marker could land elsewhere than undoing each step puts it, or be invalidated where the steps keep it. | Jumps map markers through each step in order. `review_goto_maps_markers_as_undoing_each_step_does`, `review_goto_invalidates_markers_as_undoing_each_step_does`. |
+| F2 | A `Collapse` marker whose whole text was replaced covered the new text instead of being empty. | Empty at its start's image (store and model). `review_a_collapse_marker_replaced_exactly_is_empty`. |
+| F3 | A cloned store kept its tag, so new markers in the copy and the original shared IDs. | A clone takes a new tag (IDs from the original do not resolve in the copy). `review_markers_added_after_a_clone_have_distinct_ids`. |
+| F4 | `mark-clear` cleared any namespace called `mark`, another owner's included; `mark` failed if a plugin took the name. | The built-ins register `mark` at startup; `mark-clear` checks the owner. `review_mark_clear_leaves_another_owners_mark_namespace_alone` (adapted: the plugin can no longer take the name). |
+| F5 | A decoration starting inside a grapheme cluster (on a combining mark) was not drawn. | A grapheme takes every decoration overlapping its bytes. `review_a_decoration_starting_inside_a_cluster_is_drawn`. |
+| Note | With soft wrap, each grapheme scans the decorations on its line that start before it (bounded by the screen, not linear). | Deferred. |
+
+Not a defect by the reviewer's reading, noted: `remove_owner` removes
+other owners' markers inside the removed owner's namespaces (documented).
 
 ## H. Known limitations
 
