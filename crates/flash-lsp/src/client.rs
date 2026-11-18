@@ -42,10 +42,12 @@ pub enum LspEvent {
     /// Diagnostics are waiting ([`Lsp::take_diagnostics`]).
     DiagnosticsReady,
     Reply(Reply),
-    /// `doc`'s update could not be queued: ask the editor for a full
-    /// resync ([`flash_core::Editor::lsp_resync`]).
-    Resync {
+    /// Session `session` ended for `doc` (the server crashed, timed out
+    /// starting, or stopped): its replies and diagnostics are stale from
+    /// now on ([`flash_core::Editor::lsp_stopped`]).
+    Stopped {
         doc: DocumentId,
+        session: u64,
     },
     /// Something for the status line (a server started, crashed, gave up).
     Status(String),
@@ -64,6 +66,11 @@ pub struct Options {
     /// More crashes than this within `crash_window`: give up.
     pub crash_limit: usize,
     pub crash_window: Duration,
+    /// Messages queued for one server's writer, at most.
+    pub outbound: usize,
+    /// A server that has not answered `initialize` in this time is
+    /// stopped and restarted (as a crash).
+    pub start_timeout: Duration,
 }
 
 impl Default for Options {
@@ -75,34 +82,92 @@ impl Default for Options {
             backoff_max: Duration::from_secs(30),
             crash_limit: 5,
             crash_window: Duration::from_secs(180),
+            outbound: OUTBOUND,
+            start_timeout: Duration::from_secs(30),
         }
     }
 }
 
-/// Requests queued for the manager, at most.
+/// Messages from the reader threads queued for the manager, at most; and
+/// attach, detach and call requests waiting in its inbox, at most (only
+/// calls are refused past it).
 const QUEUE: usize = 1024;
-/// Messages queued for one server's writer, at most.
+/// How soon a document that did not fit its server's writer is tried
+/// again.
+const RETRY: Duration = Duration::from_millis(20);
+/// Messages queued for one server's writer, at most (by default).
 const OUTBOUND: usize = 1024;
 /// Text snapshots kept per document, to convert late positions.
 const HISTORY: usize = 8;
 
-/// The result of [`Lsp::handle`].
+/// The result of [`Lsp::handle`]. Never blocks: syncs merge into one
+/// slot per document and are never refused; attach and detach always
+/// queue.
 #[derive(Debug)]
 pub enum Handled {
     Queued,
     /// Not a language-server request: run it elsewhere.
     NotLsp(Request),
-    /// The queue was full: a sync was dropped (ask the editor for a full
-    /// resync of `doc`), or a call failed.
-    Full {
+    /// Too many requests are waiting: this call was not queued.
+    Busy {
         doc: DocumentId,
     },
 }
 
+/// A document's newest sync not yet taken by the manager: consecutive
+/// incremental syncs merge, anything else (or more than
+/// [`flash_core::lsp::MAX_PENDING_CHANGES`] commits) becomes whole text.
+struct QueuedSync {
+    sync: Sync,
+    text: Text,
+    revision: Revision,
+}
+
+/// What the main thread hands the manager, under one lock.
+#[derive(Default)]
+struct Inbox {
+    /// Attach, detach and calls, in order.
+    queue: VecDeque<Request>,
+    syncs: HashMap<DocumentId, QueuedSync>,
+    shutdown: Option<Sender<()>>,
+}
+
+impl Inbox {
+    fn merge_sync(&mut self, doc: DocumentId, sync: Sync, text: Text, revision: Revision) {
+        let sync = match (self.syncs.remove(&doc), sync) {
+            (None, sync) => sync,
+            (
+                Some(QueuedSync {
+                    sync: Sync::Incremental(mut first),
+                    ..
+                }),
+                Sync::Incremental(next),
+            ) if first
+                .last()
+                .zip(next.first())
+                .is_some_and(|(a, b)| b.revision.get() == a.revision.get() + 1)
+                && first.len() + next.len() <= flash_core::lsp::MAX_PENDING_CHANGES =>
+            {
+                first.extend(next);
+                Sync::Incremental(first)
+            }
+            _ => Sync::Full,
+        };
+        self.syncs.insert(
+            doc,
+            QueuedSync {
+                sync,
+                text,
+                revision,
+            },
+        );
+    }
+}
+
 enum Input {
-    Request(Request),
+    /// The inbox has something (see [`Shared::inbox_waiting`]).
+    Inbox,
     DebugText(DocumentId, Sender<Option<String>>),
-    Shutdown(Sender<()>),
     /// From a reader thread.
     Message(u64, Value),
     Exited(u64),
@@ -121,6 +186,10 @@ struct Shared {
     /// Converted batches, newest per document.
     diagnostics: Mutex<HashMap<DocumentId, Diagnostics>>,
     ready_sent: AtomicBool,
+    inbox: Mutex<Inbox>,
+    /// Set when the inbox gets something; the manager clears it before
+    /// taking the inbox, and takes it after every input it receives.
+    inbox_waiting: AtomicBool,
 }
 
 /// The language servers. Dropping it stops the manager without waiting
@@ -148,6 +217,8 @@ impl Lsp {
             servers: HashMap::new(),
             docs: HashMap::new(),
             next_session: 1,
+            retry_at: None,
+            stopping: Vec::new(),
         };
         thread::Builder::new()
             .name("flash-lsp".to_owned())
@@ -155,22 +226,38 @@ impl Lsp {
         Ok(Lsp { tx, shared })
     }
 
-    /// Queues a language-server request; hands any other back.
+    /// Queues a language-server request; hands any other back. Never
+    /// blocks (one short lock); a sync is never lost (it merges into the
+    /// document's slot), attach and detach always queue, and only a call
+    /// can be refused ([`Handled::Busy`]).
     pub fn handle(&self, request: Request) -> Handled {
-        match &request {
-            Request::LspAttach { .. } | Request::LspDetach { .. } => {
-                // Rare and small: worth waiting for room.
-                let _ = self.tx.send(Input::Request(request));
-                Handled::Queued
-            }
-            Request::LspSync { doc, .. } | Request::LspCall(Call { doc, .. }) => {
-                let doc = *doc;
-                match self.tx.try_send(Input::Request(request)) {
-                    Ok(()) => Handled::Queued,
-                    Err(_) => Handled::Full { doc },
+        {
+            let mut inbox = lock(&self.shared.inbox);
+            match request {
+                Request::LspSync {
+                    doc,
+                    sync,
+                    text,
+                    revision,
+                } => inbox.merge_sync(doc, sync, text, revision),
+                Request::LspCall(call) if inbox.queue.len() >= QUEUE => {
+                    return Handled::Busy { doc: call.doc };
                 }
+                r @ (Request::LspAttach { .. }
+                | Request::LspDetach { .. }
+                | Request::LspCall(_)) => inbox.queue.push_back(r),
+                other => return Handled::NotLsp(other),
             }
-            _ => Handled::NotLsp(request),
+        }
+        self.wake();
+        Handled::Queued
+    }
+
+    /// Tells the manager the inbox has something. If its channel is full,
+    /// it is busy with other input and takes the inbox after that.
+    fn wake(&self) {
+        if !self.shared.inbox_waiting.swap(true, Ordering::SeqCst) {
+            let _ = self.tx.try_send(Input::Inbox);
         }
     }
 
@@ -185,9 +272,9 @@ impl Lsp {
     /// `kill_after`) and waits for that, at most `wait`.
     pub fn shutdown(&self, wait: Duration) {
         let (tx, rx) = mpsc::channel();
-        if self.tx.send(Input::Shutdown(tx)).is_ok() {
-            let _ = rx.recv_timeout(wait);
-        }
+        lock(&self.shared.inbox).shutdown = Some(tx);
+        self.wake();
+        let _ = rx.recv_timeout(wait);
     }
 
     /// The text `doc`'s server has (the fake server's `flash/text`; tests).
@@ -210,17 +297,55 @@ struct Proc {
 }
 
 enum State {
-    /// Waiting for the `initialize` answer (request id `init`).
-    Starting { process: Proc, init: i64 },
+    /// Waiting for the `initialize` answer (request id `init`) until
+    /// `deadline`.
+    Starting {
+        process: Proc,
+        init: i64,
+        deadline: Instant,
+    },
     Running {
         process: Proc,
         encoding: Encoding,
-        incremental: bool,
+        sync: SyncKind,
+        /// Whether the server wants `didOpen` and `didClose`.
+        open_close: bool,
     },
     /// Crashed; restarts at `at`.
     Waiting { at: Instant },
-    /// Crashed too often, or could not start.
+    /// Crashed too often, could not start, or refused `initialize`.
     Failed,
+}
+
+/// How the server wants text changes (`textDocumentSync.change`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncKind {
+    /// Not at all.
+    None,
+    /// The whole text each time.
+    Full,
+    /// Ranges.
+    Incremental,
+}
+
+/// The sync kind and `openClose` a server asked for: a number is the
+/// kind (with open and close, as before the object form); in the object
+/// form a missing `change` is `None` and a missing `openClose` false; no
+/// `textDocumentSync` at all is no sync.
+fn sync_capability(v: &Value) -> (SyncKind, bool) {
+    let kind = |n: Option<u64>| match n {
+        Some(1) => SyncKind::Full,
+        Some(2) => SyncKind::Incremental,
+        _ => SyncKind::None,
+    };
+    match v {
+        Value::Number(n) => (kind(n.as_u64()), true),
+        Value::Object(o) => (
+            kind(o.get("change").and_then(Value::as_u64)),
+            o.get("openClose").and_then(Value::as_bool).unwrap_or(false),
+        ),
+        _ => (SyncKind::None, false),
+    }
 }
 
 /// What a request id is waiting for.
@@ -242,18 +367,30 @@ struct Server {
     backoff: Duration,
 }
 
+/// Where a document stands with its server's current session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Synced {
+    /// Not open on this session: the server is not running yet, or the
+    /// `didOpen` did not fit its writer (tried again).
+    Closed,
+    /// Open; the server has, or has queued, this revision.
+    At(Revision),
+    /// Open, but a change did not fit the writer: the whole text is sent
+    /// next (tried again, without waiting for another edit).
+    Behind,
+}
+
 /// One attached document, as the manager knows it.
 struct Doc {
     server: (String, PathBuf),
     uri: String,
     language: String,
-    /// The newest text and revision, and a few before (for late
-    /// positions).
+    /// The editor's newest text and revision (whatever the server has),
+    /// and a few before (for late positions).
     revision: Revision,
     text: Text,
     history: VecDeque<(Revision, Text)>,
-    /// The revision the server has (`None`: not open on it).
-    server_revision: Option<Revision>,
+    synced: Synced,
 }
 
 impl Doc {
@@ -277,6 +414,11 @@ struct Manager {
     servers: HashMap<(String, PathBuf), Server>,
     docs: HashMap<DocumentId, Doc>,
     next_session: u64,
+    /// When documents that did not fit a writer are tried again.
+    retry_at: Option<Instant>,
+    /// Servers being stopped (their last document closed), off this
+    /// thread so they hold up no other server.
+    stopping: Vec<thread::JoinHandle<()>>,
 }
 
 impl Manager {
@@ -285,14 +427,15 @@ impl Manager {
             let wait = self.next_deadline().map_or(Duration::from_secs(3600), |d| {
                 d.saturating_duration_since(Instant::now())
             });
-            match self.rx.recv_timeout(wait) {
-                Ok(Input::Request(r)) => self.request(r),
+            let input = self.rx.recv_timeout(wait);
+            // The inbox first: a debug query or a server's answer is then
+            // handled after the requests sent before it.
+            if self.shared.inbox_waiting.swap(false, Ordering::SeqCst) && self.take_inbox() {
+                return;
+            }
+            match input {
+                Ok(Input::Inbox) => {}
                 Ok(Input::DebugText(doc, tx)) => self.debug_text(doc, tx),
-                Ok(Input::Shutdown(done)) => {
-                    self.shutdown();
-                    let _ = done.send(());
-                    return;
-                }
                 Ok(Input::Message(session, m)) => self.message(session, m),
                 Ok(Input::Exited(session)) => self.exited(session),
                 Ok(Input::RawDiagnostics) => self.raw_diagnostics(),
@@ -303,16 +446,60 @@ impl Manager {
         }
     }
 
+    /// Handles the inbox: attach, detach and calls in order, a document's
+    /// sync before a call for it, the other syncs after. Returns whether
+    /// to stop (shutdown was asked; it is done).
+    fn take_inbox(&mut self) -> bool {
+        let Inbox {
+            queue,
+            mut syncs,
+            shutdown,
+        } = std::mem::take(&mut *lock(&self.shared.inbox));
+        for request in queue {
+            match request {
+                Request::LspAttach {
+                    doc,
+                    server,
+                    path,
+                    language,
+                    text,
+                    revision,
+                } => self.attach(doc, *server, &path, language, text, revision),
+                Request::LspDetach { doc } => self.detach(doc),
+                Request::LspCall(call) => {
+                    if let Some(s) = syncs.remove(&call.doc) {
+                        self.sync(call.doc, s);
+                    }
+                    self.call(call);
+                }
+                _ => {}
+            }
+        }
+        for (doc, s) in syncs {
+            self.sync(doc, s);
+        }
+        match shutdown {
+            Some(done) => {
+                self.shutdown();
+                let _ = done.send(());
+                true
+            }
+            None => false,
+        }
+    }
+
     fn emit(&mut self, event: LspEvent) {
         let _ = (self.deliver)(event);
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        let mut next: Option<Instant> = None;
+        let mut next: Option<Instant> = self.retry_at;
         let mut take = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
         for s in self.servers.values() {
-            if let State::Waiting { at } = s.state {
-                take(at);
+            match s.state {
+                State::Waiting { at } => take(at),
+                State::Starting { deadline, .. } => take(deadline),
+                _ => {}
             }
             for p in s.pending.values() {
                 if let Pending::Call { deadline, .. } = p {
@@ -323,7 +510,8 @@ impl Manager {
         next
     }
 
-    /// Restarts that are due; calls that timed out.
+    /// Restarts that are due, starts that took too long, documents to
+    /// try again, calls that timed out.
     fn timers(&mut self) {
         let now = Instant::now();
         let due: Vec<(String, PathBuf)> = self
@@ -335,6 +523,22 @@ impl Manager {
         for key in due {
             self.start(&key);
         }
+        let slow: Vec<(String, PathBuf)> = self
+            .servers
+            .iter()
+            .filter(|(_, s)| matches!(s.state, State::Starting { deadline, .. } if deadline <= now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in slow {
+            self.crashed(&key, "did not start in time");
+        }
+        if self.retry_at.is_some_and(|t| t <= now) {
+            self.retry_at = None;
+            let docs: Vec<DocumentId> = self.docs.keys().copied().collect();
+            for doc in docs {
+                self.catch_up(doc, None);
+            }
+        }
         let mut failed = Vec::new();
         for s in self.servers.values_mut() {
             let expired: Vec<i64> = s
@@ -345,45 +549,34 @@ impl Manager {
                 .collect();
             for id in expired {
                 if let Some(Pending::Call { call, .. }) = s.pending.remove(&id) {
+                    send_notification(s, "$/cancelRequest", json!({ "id": id }));
                     failed.push((call, s.session));
                 }
             }
         }
         for (call, session) in failed {
-            self.fail(&call, session, "the language server did not answer in time");
+            self.reply(&call, session, ReplyBody::TimedOut);
         }
     }
 
-    fn fail(&mut self, call: &Call, session: u64, why: &str) {
+    fn retry_soon(&mut self) {
+        if self.retry_at.is_none() {
+            self.retry_at = Some(Instant::now() + RETRY);
+        }
+    }
+
+    fn reply(&mut self, call: &Call, session: u64, body: ReplyBody) {
         self.emit(LspEvent::Reply(Reply {
             id: call.id,
             session,
             doc: call.doc,
             revision: call.revision,
-            body: ReplyBody::Failed(why.to_owned()),
+            body,
         }));
     }
 
-    fn request(&mut self, request: Request) {
-        match request {
-            Request::LspAttach {
-                doc,
-                server,
-                path,
-                language,
-                text,
-                revision,
-            } => self.attach(doc, *server, &path, language, text, revision),
-            Request::LspDetach { doc } => self.detach(doc),
-            Request::LspSync {
-                doc,
-                sync,
-                text,
-                revision,
-            } => self.sync(doc, sync, text, revision),
-            Request::LspCall(call) => self.call(call),
-            _ => {}
-        }
+    fn fail(&mut self, call: &Call, session: u64, why: &str) {
+        self.reply(call, session, ReplyBody::Failed(why.to_owned()));
     }
 
     fn attach(
@@ -407,7 +600,7 @@ impl Manager {
                 revision,
                 text,
                 history: VecDeque::new(),
-                server_revision: None,
+                synced: Synced::Closed,
             },
         );
         if !self.servers.contains_key(&key) {
@@ -434,9 +627,7 @@ impl Manager {
         } else {
             let server = self.servers.get_mut(&key).expect("present");
             server.docs.insert(doc);
-            if matches!(server.state, State::Running { .. }) {
-                self.open(doc);
-            }
+            self.catch_up(doc, None);
         }
     }
 
@@ -448,7 +639,16 @@ impl Manager {
             return;
         };
         server.docs.remove(&doc);
-        if d.server_revision.is_some() {
+        let open_close = matches!(
+            server.state,
+            State::Running {
+                open_close: true,
+                ..
+            }
+        );
+        if d.synced != Synced::Closed && open_close {
+            // If it does not fit, the server is backed up; it is closed
+            // for it when the server stops or restarts anyway.
             send_notification(
                 server,
                 "textDocument/didClose",
@@ -456,9 +656,12 @@ impl Manager {
             );
         }
         if server.docs.is_empty() {
-            // Nothing open: stop it.
+            // Nothing open: stop it, off this thread.
             if let Some(server) = self.servers.remove(&d.server) {
-                stop(server, self.options.kill_after);
+                let kill_after = self.options.kill_after;
+                self.stopping.retain(|h| !h.is_finished());
+                self.stopping
+                    .push(thread::spawn(move || stop(server, kill_after)));
             }
         }
     }
@@ -469,20 +672,27 @@ impl Manager {
         self.next_session += 1;
         let tx = self.tx.clone();
         let shared = Arc::clone(&self.shared);
+        let outbound = self.options.outbound;
+        let deadline = Instant::now() + self.options.start_timeout;
         let Some(server) = self.servers.get_mut(key) else {
             return;
         };
         server.session = session;
         server.pending.clear();
-        let spawned = spawn_process(&server.config, &server.root, session, tx, shared);
+        let spawned = spawn_process(&server.config, &server.root, session, outbound, tx, shared);
         let message = match spawned {
             Ok(process) => {
                 let init = server.next_id;
                 server.next_id += 1;
                 let params = initialize_params(&server.root);
                 let body = request_body(init, "initialize", params);
+                // An empty queue: it fits.
                 let _ = process.writer.try_send(body);
-                server.state = State::Starting { process, init };
+                server.state = State::Starting {
+                    process,
+                    init,
+                    deadline,
+                };
                 None
             }
             Err(e) => {
@@ -496,76 +706,83 @@ impl Manager {
         let docs: Vec<DocumentId> = self.servers[key].docs.iter().copied().collect();
         for doc in docs {
             if let Some(d) = self.docs.get_mut(&doc) {
-                d.server_revision = None;
+                d.synced = Synced::Closed;
             }
         }
     }
 
-    /// Opens `doc` on its running server with its full text.
-    fn open(&mut self, doc: DocumentId) {
+    /// Brings `doc`'s server up to the editor's newest revision, if it is
+    /// running: opens it, or sends `changes` (the commits since what the
+    /// server has, if they follow on from it), else the whole text. What
+    /// does not fit the writer is tried again soon.
+    fn catch_up(&mut self, doc: DocumentId, changes: Option<&[flash_core::lsp::Change]>) {
         let Some(d) = self.docs.get_mut(&doc) else {
             return;
         };
-        let Some(server) = self.servers.get_mut(&d.server) else {
-            return;
-        };
-        send_notification(
-            server,
-            "textDocument/didOpen",
-            json!({ "textDocument": {
-                "uri": d.uri,
-                "languageId": d.language,
-                "version": version(d.revision),
-                "text": d.text.to_string(),
-            }}),
-        );
-        d.server_revision = Some(d.revision);
-        let session = server.session;
-        self.emit(LspEvent::Attached { doc, session });
-    }
-
-    fn sync(&mut self, doc: DocumentId, sync: Sync, text: Text, revision: Revision) {
-        let Some(d) = self.docs.get_mut(&doc) else {
-            return;
-        };
-        let old = std::mem::replace(&mut d.text, text);
-        d.history.push_front((d.revision, old));
-        d.history.truncate(HISTORY);
-        d.revision = revision;
         let Some(server) = self.servers.get_mut(&d.server) else {
             return;
         };
         let State::Running {
             encoding,
-            incremental,
+            sync,
+            open_close,
             ..
         } = server.state
         else {
-            // Not running yet: it is opened with the newest text.
+            // Opened with the newest text once it runs.
             return;
         };
-        let Some(had) = d.server_revision else {
-            return;
-        };
-        let messages: Vec<(Revision, Vec<Value>)> = match sync {
-            // Each commit in order, if they follow on from what the server
-            // has; else (a gap) the whole text.
-            Sync::Incremental(changes)
-                if incremental
-                    && changes
-                        .first()
-                        .is_some_and(|c| c.revision.get() == had.get() + 1) =>
-            {
-                changes
-                    .iter()
-                    .map(|c| (c.revision, content_changes(c, encoding)))
-                    .collect()
+        let had = match d.synced {
+            Synced::At(r) if r == d.revision => return,
+            Synced::At(r) => Some(r),
+            Synced::Behind => None,
+            Synced::Closed => {
+                let opened = !open_close
+                    || send_notification(
+                        server,
+                        "textDocument/didOpen",
+                        json!({ "textDocument": {
+                            "uri": d.uri,
+                            "languageId": d.language,
+                            "version": version(d.revision),
+                            "text": d.text.to_string(),
+                        }}),
+                    );
+                if !opened {
+                    return self.retry_soon();
+                }
+                d.synced = Synced::At(d.revision);
+                let session = server.session;
+                return self.emit(LspEvent::Attached { doc, session });
             }
-            _ => vec![(revision, full_change(&d.text))],
+        };
+        let messages: Vec<(Revision, Vec<Value>)> = match (sync, had, changes) {
+            (SyncKind::None, _, _) => {
+                d.synced = Synced::At(d.revision);
+                return;
+            }
+            // The commits the server does not have, if they follow on
+            // from what it has and reach the newest.
+            (SyncKind::Incremental, Some(had), Some(changes)) => {
+                let new: Vec<&flash_core::lsp::Change> =
+                    changes.iter().filter(|c| c.revision > had).collect();
+                let follows = new
+                    .first()
+                    .is_some_and(|c| c.revision.get() == had.get() + 1)
+                    && new.last().is_some_and(|c| c.revision == d.revision);
+                if follows {
+                    new.iter()
+                        .map(|c| (c.revision, content_changes(c, encoding)))
+                        .collect()
+                } else {
+                    vec![(d.revision, full_change(&d.text))]
+                }
+            }
+            _ => vec![(d.revision, full_change(&d.text))],
         };
         let uri = d.uri.clone();
         for (revision, changes) in messages {
-            let ok = send_notification(
+            let sent = send_notification(
                 server,
                 "textDocument/didChange",
                 json!({
@@ -573,48 +790,84 @@ impl Manager {
                     "contentChanges": changes,
                 }),
             );
-            if !ok {
-                // The writer is full: the server gets the whole text next.
-                d.server_revision = None;
-                (self.deliver)(LspEvent::Resync { doc });
-                return;
+            if !sent {
+                // The writer is full: the whole text, as soon as it fits.
+                d.synced = Synced::Behind;
+                return self.retry_soon();
             }
-            d.server_revision = Some(revision);
-        }
-        // A full sync after a resync reopens the document's version.
-        if d.server_revision.is_none() {
-            d.server_revision = Some(revision);
+            d.synced = Synced::At(revision);
         }
     }
 
+    /// The editor's newer text for `doc`; sent if the server can take it.
+    fn sync(&mut self, doc: DocumentId, s: QueuedSync) {
+        let Some(d) = self.docs.get_mut(&doc) else {
+            return;
+        };
+        if s.revision <= d.revision {
+            // Not newer than what was attached (or already taken).
+            return;
+        }
+        let old = std::mem::replace(&mut d.text, s.text);
+        d.history.push_front((d.revision, old));
+        d.history.truncate(HISTORY);
+        d.revision = s.revision;
+        let changes = match &s.sync {
+            Sync::Incremental(c) => Some(c.as_slice()),
+            Sync::Full => None,
+        };
+        self.catch_up(doc, changes);
+    }
+
+    /// Sends `call` if the server has its revision, cancelling the calls
+    /// it replaces (the editor waits for one at a time).
     fn call(&mut self, call: Call) {
         let Some(d) = self.docs.get(&call.doc) else {
             return self.fail(&call, 0, "the document is not open on a language server");
         };
         let key = d.server.clone();
-        let Some(server) = self.servers.get_mut(&key) else {
+        let Some(server) = self.servers.get(&key) else {
             return self.fail(&call, 0, "no language server");
         };
         let session = server.session;
         let State::Running { encoding, .. } = server.state else {
             return self.fail(&call, session, "the language server is not running");
         };
-        if d.revision != call.revision || d.server_revision != Some(call.revision) {
+        if d.revision != call.revision {
             return self.fail(&call, session, "stale request");
+        }
+        if d.synced != Synced::At(call.revision) {
+            return self.fail(&call, session, "the language server is catching up");
         }
         let (line, character) = to_position(&d.text, call.offset, encoding);
         let position = json!({
             "textDocument": { "uri": d.uri },
             "position": { "line": line, "character": character },
         });
+        // The calls this one replaces: cancelled on their servers, never
+        // answered.
+        for s in self.servers.values_mut() {
+            let replaced: Vec<i64> = s
+                .pending
+                .iter()
+                .filter(|(_, p)| matches!(p, Pending::Call { .. }))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in replaced {
+                s.pending.remove(&id);
+                send_notification(s, "$/cancelRequest", json!({ "id": id }));
+            }
+        }
         let method = match call.kind {
             CallKind::Definition => "textDocument/definition",
             CallKind::Hover => "textDocument/hover",
             CallKind::Completion => "textDocument/completion",
         };
+        let server = self.servers.get_mut(&key).expect("present");
         let id = server.next_id;
         server.next_id += 1;
         let deadline = Instant::now() + self.options.timeout;
+        // Behind its document's sync in the same writer queue.
         let sent = send_body(server, request_body(id, method, position));
         if sent {
             server.pending.insert(id, Pending::Call { call, deadline });
@@ -718,12 +971,11 @@ impl Manager {
         }
     }
 
-    /// The `initialize` answer: negotiate, then open the documents.
+    /// The `initialize` answer: refused (an error, or no capabilities)
+    /// stops the server for good; else negotiate, then open the
+    /// documents.
     fn initialized(&mut self, key: &(String, PathBuf), m: Value) {
         let Some(server) = self.servers.get_mut(key) else {
-            return;
-        };
-        let State::Starting { .. } = server.state else {
             return;
         };
         let State::Starting { process, .. } = std::mem::replace(&mut server.state, State::Failed)
@@ -731,24 +983,38 @@ impl Manager {
             return;
         };
         let caps = &m["result"]["capabilities"];
+        let name = server.config.name.clone();
+        if m.get("error").is_some() || !caps.is_object() {
+            let why = m["error"]["message"]
+                .as_str()
+                .unwrap_or("no capabilities in its answer")
+                .to_owned();
+            // Stopped off this thread; the server stays `Failed` (no
+            // restart: it would refuse again).
+            let id = server.next_id;
+            server.next_id += 1;
+            let kill_after = self.options.kill_after;
+            self.stopping.retain(|h| !h.is_finished());
+            self.stopping
+                .push(thread::spawn(move || stop_process(process, id, kill_after)));
+            return self.emit(LspEvent::Status(format!(
+                "{name}: initialization failed: {why}"
+            )));
+        }
         let encoding = Encoding::from_name(caps["positionEncoding"].as_str());
-        let change = match &caps["textDocumentSync"] {
-            Value::Number(n) => n.as_u64().unwrap_or(1),
-            Value::Object(o) => o.get("change").and_then(Value::as_u64).unwrap_or(1),
-            _ => 1,
-        };
+        let (sync, open_close) = sync_capability(&caps["textDocumentSync"]);
         server.state = State::Running {
             process,
             encoding,
-            incremental: change == 2,
+            sync,
+            open_close,
         };
         server.backoff = self.options.backoff_start;
         send_notification(server, "initialized", json!({}));
-        let name = server.config.name.clone();
         let docs: Vec<DocumentId> = server.docs.iter().copied().collect();
         self.emit(LspEvent::Status(format!("{name}: started")));
         for doc in docs {
-            self.open(doc);
+            self.catch_up(doc, None);
         }
     }
 
@@ -821,12 +1087,30 @@ impl Manager {
         })
     }
 
+    /// Session `session`'s process ended (its reader saw the end of its
+    /// output). Ignored if that session already ended (a start that
+    /// timed out, a refused `initialize`).
     fn exited(&mut self, session: u64) {
         let Some(key) = self.server_of_session(session) else {
             return;
         };
+        if matches!(
+            self.servers[&key].state,
+            State::Starting { .. } | State::Running { .. }
+        ) {
+            self.crashed(&key, "stopped");
+        }
+    }
+
+    /// Ends server `key`'s session (`why`: for the status line): its
+    /// process killed, its calls failed, its documents' session ended in
+    /// the editor; then a restart with backoff, or none after too many.
+    fn crashed(&mut self, key: &(String, PathBuf), why: &str) {
         let options = self.options;
-        let server = self.servers.get_mut(&key).expect("found");
+        let Some(server) = self.servers.get_mut(key) else {
+            return;
+        };
+        let session = server.session;
         let pending: Vec<Call> = server
             .pending
             .drain()
@@ -838,6 +1122,7 @@ impl Manager {
         if let State::Starting { process, .. } | State::Running { process, .. } =
             std::mem::replace(&mut server.state, State::Failed)
         {
+            // SIGKILL; the wait reaps it at once.
             let mut child = process.child;
             let _ = child.kill();
             let _ = child.wait();
@@ -854,15 +1139,26 @@ impl Manager {
         let name = server.config.name.clone();
         let message = if server.crashes.len() > options.crash_limit {
             server.state = State::Failed;
-            format!("{name}: stopped too often; not restarting")
+            format!("{name}: {why} too often; not restarting")
         } else {
             let delay = server.backoff;
             server.backoff = (server.backoff * 2).min(options.backoff_max);
             server.state = State::Waiting { at: now + delay };
-            format!("{name}: stopped; restarting in {} s", delay.as_secs_f32())
+            format!("{name}: {why}; restarting in {} s", delay.as_secs_f32())
         };
+        let docs: Vec<DocumentId> = server.docs.iter().copied().collect();
         for call in pending {
             self.fail(&call, session, "the language server stopped");
+        }
+        for doc in docs {
+            let Some(d) = self.docs.get_mut(&doc) else {
+                continue;
+            };
+            let was_open = d.synced != Synced::Closed;
+            d.synced = Synced::Closed;
+            if was_open {
+                self.emit(LspEvent::Stopped { doc, session });
+            }
         }
         self.emit(LspEvent::Status(message));
     }
@@ -921,13 +1217,15 @@ impl Manager {
         }
     }
 
+    /// Stops every server at once, and waits for those already stopping.
     fn shutdown(&mut self) {
         let servers: Vec<Server> = self.servers.drain().map(|(_, s)| s).collect();
         let kill_after = self.options.kill_after;
-        let handles: Vec<_> = servers
+        let mut handles: Vec<_> = servers
             .into_iter()
             .map(|s| thread::spawn(move || stop(s, kill_after)))
             .collect();
+        handles.append(&mut self.stopping);
         for h in handles {
             let _ = h.join();
         }
@@ -936,14 +1234,22 @@ impl Manager {
 
 /// Sends `shutdown` and `exit` to a server and kills it if it is still
 /// running after `kill_after`.
-fn stop(mut server: Server, kill_after: Duration) {
-    let id = server.next_id;
-    server.next_id += 1;
-    send_body(&mut server, request_body(id, "shutdown", Value::Null));
-    send_notification(&mut server, "exit", Value::Null);
-    let (State::Starting { process, .. } | State::Running { process, .. }) = server.state else {
-        return;
-    };
+fn stop(server: Server, kill_after: Duration) {
+    if let State::Starting { process, .. } | State::Running { process, .. } = server.state {
+        stop_process(process, server.next_id, kill_after);
+    }
+}
+
+/// [`stop`] for a process alone (`id`: the `shutdown` request's).
+fn stop_process(process: Proc, id: i64, kill_after: Duration) {
+    // Into the writer's queue if there is room; a backed-up server is
+    // killed after `kill_after` anyway.
+    let _ = process
+        .writer
+        .try_send(request_body(id, "shutdown", Value::Null));
+    let _ = process.writer.try_send(to_bytes(
+        &json!({ "jsonrpc": "2.0", "method": "exit", "params": Value::Null }),
+    ));
     let mut child = process.child;
     drop(process.writer);
     let deadline = Instant::now() + kill_after;
@@ -1019,6 +1325,7 @@ fn spawn_process(
     config: &ServerConfig,
     root: &Path,
     session: u64,
+    outbound: usize,
     tx: SyncSender<Input>,
     shared: Arc<Shared>,
 ) -> io::Result<Proc> {
@@ -1031,7 +1338,7 @@ fn spawn_process(
         .spawn()?;
     let mut stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");
-    let (writer, outbound) = mpsc::sync_channel::<Vec<u8>>(OUTBOUND);
+    let (writer, outbound) = mpsc::sync_channel::<Vec<u8>>(outbound.max(1));
     thread::Builder::new()
         .name("flash-lsp-write".to_owned())
         .spawn(move || {

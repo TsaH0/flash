@@ -17,7 +17,7 @@ use super::{DocumentId, Editor, Effects, OptionId, OptionValue, Owner, Request, 
 use crate::document::Revision;
 use crate::lsp::{
     Call, CallKind, Diagnostics, DocLsp, Location, MAX_DIAGNOSTICS, Popup, PopupContent, Reply,
-    ReplyBody, ServerConfig, Severity, offset_of_position,
+    ReplyBody, ReplyOutcome, ServerConfig, Severity, offset_of_position,
 };
 use crate::marker::{MarkerSpec, OnDelete};
 use crate::{Assoc, ChangeSet, Selection, Transaction};
@@ -143,6 +143,21 @@ impl Editor {
         self.clear_diagnostics(doc)
     }
 
+    /// Session `session` ended for `doc` (its server crashed, stopped, or
+    /// did not start in time): until a new session attaches it, its
+    /// replies and diagnostics are stale, and the old session's
+    /// diagnostics are cleared. Ignored for any other session.
+    pub fn lsp_stopped(&mut self, doc: DocumentId, session: u64) -> Effects {
+        let Some(lsp) = self.documents.get_mut(doc).and_then(|d| d.lsp_state_mut()) else {
+            return Effects::default();
+        };
+        if lsp.session != Some(session) {
+            return Effects::default();
+        }
+        lsp.session = None;
+        self.clear_diagnostics(doc)
+    }
+
     /// Installs a diagnostics batch as markers in the `lsp` namespace,
     /// replacing the document's previous ones, if it is current: the
     /// document is attached, the batch is from its server session, and
@@ -233,14 +248,6 @@ impl Editor {
             .map(|(severity, message)| (*severity, message.as_str()))
     }
 
-    /// Makes `doc`'s next sync send its whole text (the frontend could not
-    /// queue an incremental one, or its server restarted).
-    pub fn lsp_resync(&mut self, doc: DocumentId) {
-        if let Some(lsp) = self.documents.get_mut(doc).and_then(|d| d.lsp_state_mut()) {
-            lsp.request_full();
-        }
-    }
-
     /// Queues a [`Request::LspSync`] for each attached document with
     /// commits since its last one. O(documents).
     pub(crate) fn queue_lsp_syncs(&mut self) {
@@ -326,8 +333,14 @@ impl Editor {
     /// cursor where it was (owner). Anything else is dropped, never
     /// remapped.
     pub fn lsp_reply(&mut self, reply: Reply) -> Effects {
+        self.lsp_reply_outcome(reply).0
+    }
+
+    /// [`Editor::lsp_reply`], also saying what became of the reply.
+    pub fn lsp_reply_outcome(&mut self, reply: Reply) -> (Effects, ReplyOutcome) {
+        let stale = (Effects::default(), ReplyOutcome::Stale);
         let Some(call) = self.lsp_call.take_if(|c| c.id == reply.id) else {
-            return Effects::default();
+            return stale;
         };
         let current = self.documents.get(call.doc).is_some_and(|d| {
             d.revision() == call.revision
@@ -338,23 +351,28 @@ impl Editor {
             || reply.doc != call.doc
             || reply.revision != call.revision
         {
-            return Effects::default();
+            return stale;
         }
         let in_place =
             self.focus == Some(call.view) && self.cursor_position(call.view) == Some(call.at);
+        use ReplyOutcome::{Empty, Failed, TimedOut, Used};
         match reply.body {
-            ReplyBody::Failed(why) => self.notify(format_args!("language server: {why}")),
-            ReplyBody::Definition(None) => self.notify("no definition found"),
-            ReplyBody::Definition(Some(location)) => self.goto_location(location),
-            ReplyBody::Hover(_) | ReplyBody::Completion(_) if !in_place => Effects::default(),
+            ReplyBody::Failed(why) => (self.notify(format_args!("language server: {why}")), Failed),
+            ReplyBody::TimedOut => (self.notify("language server: no answer in time"), TimedOut),
+            ReplyBody::Definition(None) => (self.notify("no definition found"), Empty),
+            ReplyBody::Definition(Some(location)) => (self.goto_location(location), Used),
+            ReplyBody::Hover(_) | ReplyBody::Completion(_) if !in_place => stale,
             ReplyBody::Hover(text) => match text.filter(|t| !t.trim().is_empty()) {
-                Some(text) => self.show_popup(&call, PopupContent::Hover(text)),
-                None => self.notify("no hover information"),
+                Some(text) => (self.show_popup(&call, PopupContent::Hover(text)), Used),
+                None => (self.notify("no hover information"), Empty),
             },
-            ReplyBody::Completion(items) if items.is_empty() => self.notify("no completions"),
+            ReplyBody::Completion(items) if items.is_empty() => {
+                (self.notify("no completions"), Empty)
+            }
             ReplyBody::Completion(items) => {
                 debug_assert_eq!(call.kind, CallKind::Completion);
-                self.show_popup(&call, PopupContent::Completion { items, selected: 0 })
+                let fx = self.show_popup(&call, PopupContent::Completion { items, selected: 0 });
+                (fx, Used)
             }
         }
     }

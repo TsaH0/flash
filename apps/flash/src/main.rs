@@ -523,8 +523,8 @@ fn handle_requests(
             }
             other => other,
         };
-        // Language-server requests: queued, never waited for; a full queue
-        // makes the document's next sync a full one.
+        // Language-server requests: queued, never waited for (syncs merge
+        // per document; only a call can be refused).
         let call = match &request {
             Request::LspCall(c) => Some(c.id),
             _ => None,
@@ -536,11 +536,8 @@ fn handle_requests(
                 }
                 continue;
             }
-            flash_lsp::Handled::Full { doc } => {
-                editor.lsp_resync(doc);
-                if call.is_some() {
-                    handled.redraw |= editor.notify("language server busy").needs_redraw();
-                }
+            flash_lsp::Handled::Busy { .. } => {
+                handled.redraw |= editor.notify("language server busy").needs_redraw();
                 continue;
             }
             flash_lsp::Handled::NotLsp(request) => request,
@@ -698,13 +695,12 @@ fn lsp_event(editor: &mut Editor, lsp: &Lsp, times: &mut LspTimes, event: LspEve
             })
         }
         LspEvent::Reply(reply) => {
-            times.answered(reply.id, Instant::now());
-            editor.lsp_reply(reply)
+            let (id, at) = (reply.id, Instant::now());
+            let (fx, outcome) = editor.lsp_reply_outcome(reply);
+            times.answered(id, at, outcome);
+            fx
         }
-        LspEvent::Resync { doc } => {
-            editor.lsp_resync(doc);
-            Effects::default()
-        }
+        LspEvent::Stopped { doc, session } => editor.lsp_stopped(doc, session),
         LspEvent::Status(message) => editor.notify(message),
     }
 }

@@ -15,6 +15,12 @@
 //! - `--crash-after N`: exit with status 1 after N messages.
 //! - `--ignore-shutdown`: never answer `shutdown`, ignore `exit`.
 //! - `--delay-ms D`: wait D ms before each answer.
+//! - `--reject-init`: answer `initialize` with an error.
+//! - `--no-init`: never answer `initialize`.
+//! - `--sync-none`: ask for no text changes (`change: 0`).
+//! - Hover answers also say how many `$/cancelRequest`s arrived.
+//! - `--stall-ms D`: after the first `didChange`, stop reading for D ms
+//!   (the client's writer backs up).
 
 use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
@@ -34,6 +40,10 @@ struct Flags {
     crash_after: Option<usize>,
     ignore_shutdown: bool,
     delay: Duration,
+    stall: Duration,
+    reject_init: bool,
+    no_init: bool,
+    sync_none: bool,
 }
 
 fn flags() -> Flags {
@@ -51,6 +61,13 @@ fn flags() -> Flags {
             "--ignore-shutdown" => f.ignore_shutdown = true,
             "--delay-ms" => {
                 f.delay =
+                    Duration::from_millis(args.next().and_then(|n| n.parse().ok()).unwrap_or(0))
+            }
+            "--reject-init" => f.reject_init = true,
+            "--no-init" => f.no_init = true,
+            "--sync-none" => f.sync_none = true,
+            "--stall-ms" => {
+                f.stall =
                     Duration::from_millis(args.next().and_then(|n| n.parse().ok()).unwrap_or(0))
             }
             _ => {}
@@ -105,6 +122,8 @@ fn main() {
     let mut docs: HashMap<String, String> = HashMap::new();
     let mut utf16 = true;
     let mut received = 0;
+    let mut stall = f.stall;
+    let mut cancelled = 0;
     while let Ok(Some(body)) = read_message(&mut input, MAX_MESSAGE) {
         received += 1;
         if f.crash_after.is_some_and(|n| received > n) {
@@ -121,6 +140,14 @@ fn main() {
         }
         let mut changed: Option<(String, Value)> = None;
         match method {
+            "initialize" if f.no_init => continue,
+            "initialize" if f.reject_init => {
+                send(
+                    &mut out,
+                    &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": "no workspace for you" } }),
+                );
+                continue;
+            }
             "initialize" => {
                 let offered: Vec<&str> = params["capabilities"]["general"]["positionEncodings"]
                     .as_array()
@@ -134,7 +161,7 @@ fn main() {
                 };
                 utf16 = chosen.as_deref() != Some("utf-8");
                 let mut caps = json!({
-                    "textDocumentSync": { "openClose": true, "change": if f.full { 1 } else { 2 } },
+                    "textDocumentSync": { "openClose": true, "change": if f.sync_none { 0 } else if f.full { 1 } else { 2 } },
                     "hoverProvider": true,
                     "definitionProvider": true,
                     "completionProvider": {},
@@ -161,6 +188,9 @@ fn main() {
                 changed = Some((uri, d["version"].clone()));
             }
             "textDocument/didChange" => {
+                if !std::mem::take(&mut stall).is_zero() {
+                    std::thread::sleep(f.stall);
+                }
                 let d = &params["textDocument"];
                 let uri = d["uri"].as_str().unwrap_or_default().to_owned();
                 let text = docs.entry(uri.clone()).or_default();
@@ -176,6 +206,7 @@ fn main() {
                 }
                 changed = Some((uri, d["version"].clone()));
             }
+            "$/cancelRequest" => cancelled += 1,
             "textDocument/didClose" => {
                 docs.remove(params["textDocument"]["uri"].as_str().unwrap_or_default());
             }
@@ -227,7 +258,7 @@ fn main() {
             "flash/text" => json!(docs.get(params["uri"].as_str().unwrap_or_default())),
             "textDocument/hover" => {
                 let p = &params["position"];
-                json!({ "contents": { "kind": "plaintext", "value": format!("hover {}:{}", p["line"], p["character"]) } })
+                json!({ "contents": { "kind": "plaintext", "value": format!("hover {}:{} cancelled {cancelled}", p["line"], p["character"]) } })
             }
             "textDocument/definition" => json!({
                 "uri": uri,
