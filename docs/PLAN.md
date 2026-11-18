@@ -1,6 +1,6 @@
 # FLASH — Master Engineering Plan (revision 3)
 
-A fast, extensible Rust text editor built on the Crop rope, delivered in 11 gated stages.
+A fast, extensible Rust text editor built on the Crop rope, delivered in 12 gated stages.
 
 Revision 2 replaced the original 10-stage plan
 ([Appendix A](#appendix-a--changes-from-revision-1)). Revision 3 (2026-11-17, after Stage 7a)
@@ -184,7 +184,7 @@ Three tiers:
 |---|---|---|
 | Core and primitives | Rust | Text, transactions, history, markers, rendering, key resolution, and every primitive that works on whole selection sets (motions, text objects, edits, search) |
 | Behaviour | Luau, plus data | Keymaps, modes, options, commands composed from native primitives; user config and most plugins |
-| Isolated extensions (after the 11 stages) | WASM or separate process | Heavy or untrusted work off the main thread, submitting revision-tagged transactions |
+| Isolated extensions (after the 12 stages) | WASM or separate process | Heavy or untrusted work off the main thread, submitting revision-tagged transactions |
 
 **Scripting language (D4, decided 2026-11-12): Luau via `mlua`.** Chosen for latency: among the
 embeddable options it has the fastest interpreter, optional native code generation, an
@@ -226,7 +226,7 @@ transactions.
 - **Behavioural policies are options, not constants**: for example whether normal mode enforces
   the one-grapheme minimum, what counts as a word, and what ends an undo group.
 - **Config sources**: a declarative file (TOML) from Stage 7 for options, keys, and themes,
-  reloadable at runtime without restart; a Luau init script from Stage 11 for anything
+  reloadable at runtime without restart; a Luau init script from Stage 12 for anything
   programmable. A bad config value is reported and skipped; it never prevents startup.
 - **Reading an option on the hot path is a field read**, not a string lookup: options are
   resolved into a per-view struct when they change, not when they are used.
@@ -239,7 +239,7 @@ configuration and plugins safe.
 ### 2.12 Deferred
 
 GUI frontend, separate server process, WASM/out-of-process plugins, file-backed large-file mode,
-crash-recovery journal. Keep boundaries clean; build none of these in the 11 stages.
+crash-recovery journal. Keep boundaries clean; build none of these in the 12 stages.
 
 ---
 
@@ -513,7 +513,7 @@ original scope; the revision 3 additions to 7b and 7c follow it.
   be removed. Commands take a context (editor, view, count, argument) and are invocable without a
   key.
 - **Event hooks**: owned subscriptions for document-changed, selection-changed, mode-changed,
-  view-opened/closed, with batch payloads. Built now, with a native consumer, so Stage 11 only
+  view-opened/closed, with batch payloads. Built now, with a native consumer, so Stage 12 only
   adds a Luau adapter.
 - **Keymaps**: layered (mode → user → plugin → default), multi-key sequences with a pending
   state and timeout policy, compiled trie, zero allocation per key. The default keymap is loaded
@@ -633,7 +633,126 @@ background parsing is recorded and within budget.
   applied.
 - Stress: a fake server that floods diagnostics and answers late; a server that hangs.
 
-### Stage 11 — Luau scripting and plugins
+### Stage 11 — Helix keymap, line numbers, commands and pickers *(gated three times: 11a, 11b, 11c)*
+
+Owner request, 2026-11-19: make the default keymap Helix's, with the owner's exceptions below;
+add line numbers (relative, from the config); fix the keymap bugs a review reproduced on
+`stage-10`; add a run-command (`space x`), a substitute shortcut (`space v`), macros, and the
+pickers. The design for each gate is written and approved before it is built, as for every
+stage; the decisions already made are recorded here.
+
+**Owner decisions (2026-11-19)**
+
+- **Default keymap: Helix's.** The reference is the default keymap of one Helix release,
+  pinned in 11b's design. Every key there is bound to the same behaviour, or listed in a
+  deviation table with its reason. The keymap stays data (`default-config.toml`), so every
+  binding is rebindable.
+- **Exceptions to Helix:**
+  - `mi{char}` / `ma{char}` work like vim's `vi"`: inside a pair, the pair around the cursor;
+    otherwise the next pair after the cursor on the same line (targets.vim's "seek"). Helix
+    needs the cursor inside.
+  - `C-c` in insert mode returns to normal mode (DECISIONS 060).
+  - `X` selects lines upward: the current line, and each repeat adds the line above. It is
+    `x` mirrored.
+  - `V` selects by lines the way `w` selects by words: the first press selects from the cursor
+    through the end of the line, its newline included; each further press selects the whole
+    next line instead (it moves, it does not extend).
+  - `ret` in normal mode is go-to-word: Helix's `g w` jump labels.
+  - `space x` runs a shell command, like Emacs's `compile` or vim's `:!` (11c).
+  - `space v` substitutes: the prompt opens as `s/` on the selections when anything is selected,
+    else as `%s/` on the whole file. A leading `\v` is accepted and dropped: Flash's regex syntax
+    already behaves like vim's very-magic, and in it `\v` means a vertical tab.
+- **Line numbers:** relative numbering shows the cursor's own line as its real number (vim's
+  `number` plus `relativenumber`, choice A of 2026-11-19).
+
+**11a — Keymap correctness and line numbers**
+
+- One grapheme-aware word engine, used by normal and extend mode alike, with explicit targets:
+  next word start, previous word start, next word end (`w`, `b`, `e`, and the WORD forms `W`,
+  `B`, `E`). Normal and extend mode differ only in how they build the selection from the target.
+  Fixes from the review: `w` at the start of a one-character word (`a b`, `a+b`) skipped it, so
+  `w d` deleted the space or the `+`; extend mode used a different motion; `b` swept blank lines
+  and indentation into the selection; `e` did not exist.
+- A real focus change clears the pending key sequence and the count. Today `g` in one pane then
+  `e` in another runs `g e` there.
+- The completion layer honours the same fallback rules as the regular keymap. A chord in the
+  layer (`tab down`) made `tab x` drop the pending accept.
+- Line numbers: option `line-numbers` = `off` | `absolute` | `relative`, default `off`,
+  resolved per view like every option. The column is as wide as the last line's number plus
+  one space. Relative numbers count file lines from the primary cursor, which is what `j` and
+  `k` move by; wrapped continuation rows are blank. The core lays text out in the view's width
+  minus the column (wrapping, horizontal scroll, the cursor's column), so the renderer and the
+  layout agree. Styles `ui.linenr` and `ui.linenr.selected`, as in Helix.
+- Tests: each review case checks both where the cursor is painted and what `d` deletes
+  (one-character words, punctuation, blank lines, line ends, CRLF, wide and combining
+  characters); the focus and completion-chord cases; line numbers with wrap on and off,
+  horizontal scroll, splits, a resize, and a document that grows past 9, 99 or 999 lines.
+
+**11b — Helix's default keymap**
+
+- Goto (`g`), match (`m`), view (`z`, `Z`), window (`C-w`) and space modes as Helix lays them
+  out. Splits move from `space s` / `space v` to `C-w s` / `C-w v`.
+- Motions and edits Flash lacks: `f`/`t`/`F`/`T`, `r`, `~` and the case commands, `>`/`<`, `J`,
+  `C-a`/`C-x`, `&`, `_`, `A-;`, comments, paging (`C-b`, `C-f`, `C-u`, `C-d`).
+- Text objects for `mi`/`ma` (word, WORD, paragraph, the bracket and quote pairs, and the
+  Tree-sitter objects for function, class, argument and comment where the language has them),
+  with the seek rule above; `mm`; surround (add, replace, delete), on the keys the owner settles
+  in 11b's design (below).
+- Registers (`"`) and macros: `Q` records into a register, `q` replays (Helix's keys).
+- The jumplist: `C-o`, `C-i`, `C-s`.
+- Go-to-word labels on `ret` (and `g w`).
+- The owner's exceptions: `X`, `V`, `space v`.
+- Tests: a table test over the pinned reference, checking that every key resolves to the
+  intended command or is listed as a deviation. Behaviour tests per new command, against
+  selections as text and against what `d` deletes. Macro record and replay, undo of a
+  replayed macro, and a macro that edits several cursors. The seek rule (inside, after on the
+  line, no pair on the line, nested pairs, quotes with escapes).
+
+**11c — Shell commands and pickers**
+
+- `space x`: a prompt for a shell command (the last one prefilled), run off the main thread in
+  the document's directory. Its output streams into a read-only output document shown in a
+  split, with the exit status on the status line. Running again replaces the output; a running
+  command can be stopped. Output is bounded (capped, with a note when it is cut). On a
+  `path:line:col` line in the output, `ret` opens that place (a compile command's errors).
+  Helix's `|`, `!`, `A-|`, `A-!` and `$` (pipe the selections through a command, insert or
+  append its output, keep the selections it accepts) on the same runner.
+- A picker component: the popup grown into a filtered list with a preview, fuzzy matching off
+  the main thread for large sets, results bounded. Pickers: files (`space f`, honouring
+  `.gitignore`), buffers (`space b`), document and workspace symbols (`space s`, `space S`,
+  LSP), diagnostics (`space d`, `space D`), the jumplist (`space j`), global search
+  (`space /`), the command palette (`space ?`), references (`g r`, LSP).
+- Tests: a command's output, exit status, stop, the output cap, and `ret` on an error line; a
+  command that hangs or floods output while typing stays responsive (pty). Pickers: matching
+  and ranking, cancellation when the query changes, a 100,000-file tree listed without
+  blocking input (pty), a stale result dropped after the query changed.
+
+**Accept when**: every key in the pinned Helix reference is bound to its behaviour or listed
+as a deviation; the owner's exceptions behave as written; the review's keymap cases pass in
+both modes; line numbers in all three settings with wrap and scroll; the shell runner and the
+pickers never block typing (real-pty p99 still under 2 ms on the 1 MB fixture with a picker
+open and a command streaming output).
+
+**Open for 11a's design**
+
+- Flash's CUA keys clash with Helix: `C-s` save (Helix: save to the jumplist), `C-q` quit,
+  `C-o` open (Helix: jump back), `C-c` copy in normal mode (Helix: toggle comment), `C-x` cut
+  (Helix: decrement), `C-v` paste. "All keys like Helix" says Helix wins. The owner confirms,
+  or names the ones to keep.
+- `mi`/`ma` seek: after the cursor only, or also the last pair before it on the line when
+  nothing follows.
+- `space v`: "anything is selected" taken as some selection longer than one grapheme (in
+  normal mode the cursor itself is a one-grapheme selection).
+- Dependencies for 11c: a fuzzy matcher (Helix uses `nucleo`) and a gitignore-aware walker
+  (`ignore`), or written here; each needs the owner's approval and a check against the 1.85
+  build minimum (DECISIONS 053).
+- LSP rename and code actions (Helix's `space r`, `space a`) were Stage 10 non-goals. They are
+  in this stage only if the owner adds them.
+- Surround keys (owner, 2026-11-19: "replace `msr` and `msd` by just `md` and `ms`"). Helix
+  binds `ms` add, `mr` replace, `md` delete; it has no `msr` or `msd`. To settle: which action
+  `ms` and `md` take, and where the remaining one goes.
+
+### Stage 12 — Luau scripting and plugins
 
 **Build**
 
@@ -672,7 +791,7 @@ stale proposed edit rejected, state cleanup, standing benchmark with plugins ena
 - **Maintainability**: explicit ownership, no `Rc<RefCell>` state graph, no global mutable
   state, documented invariants, traits only where there are two real implementations.
 
-## 7. After the 11 stages
+## 7. After the 12 stages
 
 Native GPU frontend; persistent server with reconnecting clients; WASM or out-of-process plugins;
 file-backed large-file mode; crash-recovery journal; rope and marker-structure research. Replace
@@ -765,3 +884,13 @@ to 7a are not reopened except for the carried fixes in Stage 7b.
 Not changed, and still open for the owner: the stage gate's independent review (section 3,
 step 3) was waived for Stages 3 to 5 and has not run for 6 and 7a. Item 1 was found by a
 fresh reading in minutes; running that review before 7b is recommended.
+
+## Appendix C — Changes from revision 3
+
+Made 2026-11-19 at the owner's request, after Stage 10.
+
+1. **A new Stage 11: Helix's default keymap with the owner's exceptions, line numbers, the
+   keymap fixes a review reproduced, shell commands, and pickers.** It is gated three times
+   (11a, 11b, 11c), like Stage 7.
+2. **Luau scripting and plugins move to Stage 12.** Nothing in them changes. A scripted
+   keymap (Stage 12) builds on the Stage 11 commands.

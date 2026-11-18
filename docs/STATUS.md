@@ -219,7 +219,11 @@ branch `stage-10` (from `stage-9`), awaiting approval.
 
 ## Planned
 
-- Stage 11 as in [PLAN.md](PLAN.md).
+- Stage 11 (owner request 2026-11-19, PLAN.md revision 4): Helix's
+  default keymap with the owner's exceptions, line numbers, the keymap
+  fixes a review reproduced on `stage-10`, shell commands and pickers;
+  gated as 11a, 11b, 11c. Starts after Stage 10 is approved.
+- Stage 12 (was 11): Luau scripting and plugins, as in [PLAN.md](PLAN.md).
 
 ## Deferred
 
