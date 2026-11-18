@@ -111,7 +111,11 @@ pub struct Document {
     saving: Option<NodeId>,
     /// Ranges that follow the text's edits (Stage 8).
     markers: Markers,
-    /// The language and the edits for the parser (Stage 9), if any.
+    /// The document's language (detected or chosen), whether or not it
+    /// is highlighted (Stage 9; LSP keys on it too).
+    language: Option<LanguageId>,
+    /// The highlighting session (edits for the parser, cached spans), if
+    /// the document is highlighted.
     syntax: Option<DocSyntax>,
 }
 
@@ -150,6 +154,7 @@ impl Document {
             saved: NodeId::ROOT,
             saving: None,
             markers: Markers::default(),
+            language: None,
             syntax: None,
         }
     }
@@ -273,16 +278,40 @@ impl Document {
         self.selections.get(view)
     }
 
-    /// The document's language, if it is parsed (Stage 9).
+    /// The document's language (detected or chosen), highlighted or not.
     pub fn language(&self) -> Option<LanguageId> {
-        self.syntax.as_ref().map(|s| s.language)
+        self.language
     }
 
-    /// Sets the language (`None`: not parsed). A change of language makes
-    /// the next job parse from scratch.
-    pub(crate) fn set_syntax(&mut self, language: Option<LanguageId>) {
-        if self.language() != language {
-            self.syntax = language.map(DocSyntax::new);
+    /// Whether the document is highlighted (parsed): it has a language,
+    /// the `syntax` option is on, and it is within `syntax-max-bytes`.
+    pub fn is_highlighted(&self) -> bool {
+        self.syntax.is_some()
+    }
+
+    /// Sets the language. A change ends the highlighting session (the
+    /// editor starts a new one if the document is to be highlighted).
+    pub(crate) fn set_language(&mut self, language: Option<LanguageId>) {
+        if self.language != language {
+            self.language = language;
+            self.syntax = None;
+        }
+    }
+
+    /// Starts a highlighting session (accepting results of jobs from
+    /// `first_job` on) if `on` and there is a language and none is
+    /// running; ends it if not `on`. Whether it changed.
+    pub(crate) fn set_highlighted(&mut self, on: bool, first_job: u64) -> bool {
+        match (on, self.language, self.syntax.is_some()) {
+            (true, Some(language), false) => {
+                self.syntax = Some(DocSyntax::new(language, first_job));
+                true
+            }
+            (false, _, true) => {
+                self.syntax = None;
+                true
+            }
+            _ => false,
         }
     }
 

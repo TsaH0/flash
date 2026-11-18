@@ -404,7 +404,7 @@ fn syntax_case(json: &mut Option<std::fs::File>, idle: &str, fx: &Fixture, mode:
     let worker = flash_syntax::SyntaxWorker::spawn(move |done| tx.send(done).is_ok()).unwrap();
     let opened = Instant::now();
     let doc = editor.open(Text::from(fx.content.as_str()), Some("bench.rs".into()));
-    let parsed = editor.language_name(doc).is_some();
+    let parsed = editor.document(doc).is_some_and(|d| d.is_highlighted());
     let view = editor.open_view(doc).unwrap();
     let text = editor.document(doc).unwrap().text().snapshot();
     let middle = text.line_start(text.line_count() / 2).unwrap();

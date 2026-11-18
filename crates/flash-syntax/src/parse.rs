@@ -135,6 +135,7 @@ impl Syntax {
         });
         Some(SyntaxDone {
             doc: job.doc,
+            job: job.job,
             revision: job.revision,
             language: job.language,
             windows: job.windows,

@@ -1364,6 +1364,7 @@ fn highlighted(s: &str, w: u16, h: u16) -> Editor {
         .collect();
     let fx = ed.syntax_done(SyntaxDone {
         doc,
+        job: job.job,
         revision: job.revision,
         language: job.language,
         windows: job.windows,

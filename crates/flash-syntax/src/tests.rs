@@ -292,6 +292,7 @@ fn jobs_before_a_parse_finishes_are_coalesced() {
     let mut state = None;
     let mut job = job_of(&mut ed).unwrap_or_else(|| SyntaxJob {
         doc,
+        job: u64::MAX,
         revision: second.revision,
         language: second.language.clone(),
         edits: Edits::Reset,
@@ -455,6 +456,7 @@ fn typing_while_a_large_document_parses() {
             &mut None,
             SyntaxJob {
                 doc,
+                job: u64::MAX,
                 revision: last,
                 language: Arc::from("rust"),
                 edits: Edits::Reset,
