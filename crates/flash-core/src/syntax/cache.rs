@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::Edits;
-use crate::changeset::{Assoc, ChangeSet, Group, map_through};
+use crate::changeset::{Assoc, Group, map_through};
 use crate::document::Revision;
 use crate::editor::DocumentId;
 use crate::marker::ScopeId;
@@ -99,7 +99,6 @@ pub(crate) struct SpanCache {
     spans: Vec<SyntaxSpan>,
     /// The revision the installed spans were computed at.
     computed: Option<Revision>,
-    groups: Vec<Group>,
 }
 
 impl SpanCache {
@@ -114,15 +113,14 @@ impl SpanCache {
         self.computed = Some(revision);
     }
 
-    /// Maps every span through `changes`: starts move past text inserted
-    /// at them, ends stay before it, so a span never grows at its edges;
-    /// a span whose text was deleted is dropped. O(spans · log groups).
-    pub(crate) fn map(&mut self, changes: &ChangeSet) {
-        if self.spans.is_empty() {
+    /// Maps every span through a change's edit groups (`groups_into`):
+    /// starts move past text inserted at them, ends stay before it, so a
+    /// span never grows at its edges; a span whose text was deleted is
+    /// dropped. O(spans · log groups).
+    pub(crate) fn map(&mut self, groups: &[Group]) {
+        if self.spans.is_empty() || groups.is_empty() {
             return;
         }
-        changes.groups_into(&mut self.groups);
-        let groups = &self.groups;
         self.spans.retain_mut(|s| {
             s.start = map_through(groups, s.start, Assoc::After);
             s.end = map_through(groups, s.end, Assoc::Before);

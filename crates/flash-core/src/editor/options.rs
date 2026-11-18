@@ -35,6 +35,7 @@ impl OptionId {
     pub const SOFT_WRAP: OptionId = OptionId(7);
     pub const STATUS_LATENCY: OptionId = OptionId(8);
     pub const SYNTAX: OptionId = OptionId(9);
+    pub const SYNTAX_MAX_BYTES: OptionId = OptionId(10);
 }
 
 /// What values an option takes.
@@ -150,7 +151,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 10] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 11] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -219,6 +220,15 @@ impl Options {
                 "Parse documents in their detected language and highlight them (off: no parsing at all).",
                 OptionKind::Bool,
                 OptionValue::Bool(true),
+            ),
+            (
+                "syntax-max-bytes",
+                "Documents larger than this many bytes are not parsed (a syntax tree takes about 35 bytes per byte of text).",
+                OptionKind::Int {
+                    min: 0,
+                    max: i64::MAX,
+                },
+                OptionValue::Int(8 << 20),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {

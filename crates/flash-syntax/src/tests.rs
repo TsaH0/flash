@@ -208,7 +208,11 @@ fn rust_piece() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    // 64 cases by default (each parses twice per step); PROPTEST_CASES
+    // raises it for the stage gate.
+    #![proptest_config(ProptestConfig::with_cases(
+        std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(64)
+    ))]
     #[test]
     fn incremental_parse_equals_a_fresh_parse(
         base in prop::collection::vec(rust_piece(), 0..30).prop_map(|v| v.concat()),
@@ -382,4 +386,107 @@ fn merged_jobs_keep_every_edit() {
         ..last
     };
     assert_eq!(merge(merged, stale).edits, Edits::Reset);
+}
+
+/// Stress (PLAN Stage 9): 2,000 commits typed into a 2 MB Rust document
+/// while the worker parses it, results installed as they arrive. Every
+/// installed result is newer than the one before; none is installed
+/// for an older revision; once the worker catches up, the highlights
+/// equal a fresh parse's of the final text.
+#[test]
+fn typing_while_a_large_document_parses() {
+    let big = "fn a(x: u32) -> u32 { let y = x + 1; y }\n".repeat(50_000);
+    let (mut ed, doc, view) = editor_with(&big, "big.rs");
+    let (tx, rx) = mpsc::channel();
+    let worker = SyntaxWorker::spawn(move |done| tx.send(done).is_ok()).unwrap();
+    // Installed results' revisions and windows.
+    let mut installed: Vec<(flash_core::Revision, Vec<std::ops::Range<usize>>)> = Vec::new();
+    type Installed = Vec<(flash_core::Revision, Vec<std::ops::Range<usize>>)>;
+    let route = |ed: &mut Editor, installed: &mut Installed| {
+        for r in ed.take_requests() {
+            match r {
+                Request::Syntax(job) => worker.submit(job),
+                Request::SyntaxClose(d) => worker.close(d),
+                _ => {}
+            }
+        }
+        while let Ok(done) = rx.try_recv() {
+            let seen = (done.revision, done.windows.clone());
+            if ed.syntax_done(done).syntax {
+                installed.push(seen);
+            }
+        }
+    };
+    route(&mut ed, &mut installed);
+    let middle = big.len() / 2;
+    let middle = middle - middle % 42;
+    for i in 0..2_000 {
+        let len = ed.document(doc).unwrap().text().byte_len();
+        let at = (middle + i).min(len);
+        let c = ChangeSet::from_edits(len, [(at..at, "x")]).unwrap();
+        ed.commit(view, Transaction::new(c, None)).unwrap();
+        route(&mut ed, &mut installed);
+    }
+    // Wait for the result of the final revision.
+    let last = ed.document(doc).unwrap().revision();
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while installed.last().map(|i| i.0) != Some(last) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "worker never caught up"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        route(&mut ed, &mut installed);
+    }
+    assert!(
+        installed.windows(2).all(|w| w[0].0 < w[1].0),
+        "{:?}",
+        installed.iter().map(|i| i.0).collect::<Vec<_>>()
+    );
+    // Fewer results than commits: jobs were coalesced while parsing.
+    assert!(installed.len() < 2_000, "{} results", installed.len());
+    // The installed highlights equal a fresh parse's.
+    let text = ed.document(doc).unwrap().text().clone();
+    // The windows the last result covered (what the cache holds).
+    let windows = installed.last().unwrap().1.clone();
+    assert!(!windows.is_empty());
+    let fresh = Syntax::new()
+        .run(
+            &mut None,
+            SyntaxJob {
+                doc,
+                revision: last,
+                language: Arc::from("rust"),
+                edits: Edits::Reset,
+                text,
+                windows: windows.clone(),
+            },
+            &not_cancelled(),
+        )
+        .unwrap();
+    let document = ed.document(doc).unwrap();
+    let got: Vec<(usize, usize, Option<&str>)> = document
+        .syntax_spans(windows[0].clone())
+        .iter()
+        .filter(|s| s.end <= windows[0].end)
+        .map(|s| (s.start, s.end, ed.scope_name(s.scope)))
+        .collect();
+    let want: Vec<(usize, usize, Option<String>)> = fresh
+        .spans
+        .iter()
+        .filter(|s| s.end <= windows[0].end)
+        .map(|s| {
+            (
+                s.start,
+                s.end,
+                Some(format!("syntax.{}", fresh.captures[s.capture as usize])),
+            )
+        })
+        .collect();
+    let got: Vec<(usize, usize, Option<String>)> = got
+        .into_iter()
+        .map(|(a, b, n)| (a, b, n.map(str::to_owned)))
+        .collect();
+    assert_eq!(got.len(), want.len());
+    assert_eq!(got, want);
 }

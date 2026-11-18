@@ -326,8 +326,261 @@ fn markers_case(json: &mut Option<std::fs::File>, idle: &str, n: usize) {
     }
 }
 
+/// Resident memory of this process, in KiB (Linux `/proc`; 0 elsewhere).
+fn rss_kib() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// How the Stage 9 cases parse.
+#[derive(Clone, Copy, PartialEq)]
+enum SyntaxMode {
+    /// No languages registered.
+    Off,
+    /// The defaults (`syntax-max-bytes` 8 MiB).
+    Default,
+    /// The size cap lifted (PLAN Stage 9 stress: edit while `large`
+    /// reparses).
+    Uncapped,
+}
+
+/// This repository's Rust sources concatenated: real code, for parse
+/// time and tree size (the generated fixtures are token soup, which
+/// Tree-sitter's error recovery makes far slower to parse).
+fn rust_sources() -> Fixture {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    let mut dirs = vec![root.join("crates"), root.join("apps")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() && !path.ends_with("target") && !path.ends_with("fuzz") {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let content = files
+        .iter()
+        .map(|f| std::fs::read_to_string(f).unwrap())
+        .collect::<String>();
+    Fixture {
+        name: "rust-src",
+        content,
+    }
+}
+
+/// Stage 9: `fx` opened as a Rust file at 80×24 with the syntax worker
+/// running, the key pattern typed in insert mode in the middle from the
+/// moment the file opens (so the first keys land while the first parse
+/// runs), then again once a result is in (keys while incremental
+/// reparses run). Each key's event, request routing, installing what
+/// arrived, and frame are timed; also the time to the first result, the
+/// time from the last key to its result, and the process RSS growth.
+fn syntax_case(json: &mut Option<std::fs::File>, idle: &str, fx: &Fixture, mode: SyntaxMode) {
+    use flash_core::Request;
+    let rss_before = rss_kib();
+    let mut editor = flash_core::Editor::new(80, 24);
+    if mode != SyntaxMode::Off {
+        for info in flash_syntax::languages() {
+            editor.register_language(info, flash_core::Owner::BUILTIN);
+        }
+    }
+    if mode == SyntaxMode::Uncapped {
+        editor.load_config(
+            "bench",
+            Some("[options]\n\"syntax-max-bytes\" = 1000000000000\n"),
+        );
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = flash_syntax::SyntaxWorker::spawn(move |done| tx.send(done).is_ok()).unwrap();
+    let opened = Instant::now();
+    let doc = editor.open(Text::from(fx.content.as_str()), Some("bench.rs".into()));
+    let parsed = editor.language_name(doc).is_some();
+    let view = editor.open_view(doc).unwrap();
+    let text = editor.document(doc).unwrap().text().snapshot();
+    let middle = text.line_start(text.line_count() / 2).unwrap();
+    editor
+        .set_selection(view, flash_core::Selection::point(middle))
+        .unwrap();
+    // Installed results' revisions.
+    let mut installed: Vec<flash_core::Revision> = Vec::new();
+    let route = |editor: &mut flash_core::Editor, installed: &mut Vec<flash_core::Revision>| {
+        for r in editor.take_requests() {
+            match r {
+                Request::Syntax(job) => worker.submit(job),
+                Request::SyntaxClose(d) => worker.close(d),
+                _ => {}
+            }
+        }
+        while let Ok(done) = rx.try_recv() {
+            let revision = done.revision;
+            if editor.syntax_done(done).syntax {
+                installed.push(revision);
+            }
+        }
+    };
+    let mut t = 0u64;
+    editor.handle_at(
+        &Event::Key(KeyEvent::plain(KeyCode::Char('i'))),
+        Timestamp::from_nanos(t),
+    );
+    route(&mut editor, &mut installed);
+    let mut renderer = Renderer::new();
+    let mut sink: Vec<u8> = Vec::with_capacity(1 << 16);
+    renderer.render(&editor, 0, &mut sink).unwrap();
+    let idle_pause = common::idle();
+    // Phase 1 from the open; phase 2 after the first result.
+    let mut phases: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+    // Per phase: the event, routing requests and results, the frame.
+    let mut parts: [[Vec<u64>; 3]; 2] = Default::default();
+    let mut first_result = None;
+    let mut catch_up = None;
+    for (phase, (events, parts)) in phases.iter_mut().zip(parts.iter_mut()).enumerate() {
+        if phase == 1 && parsed {
+            while installed.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                route(&mut editor, &mut installed);
+            }
+        }
+        for _ in 0..REPEATS {
+            for event in pattern() {
+                t += 100_000_000;
+                sink.clear();
+                if let Some(pause) = idle_pause {
+                    std::thread::sleep(pause);
+                }
+                let start = Instant::now();
+                editor.handle_at(&event, Timestamp::from_nanos(t));
+                let handled = Instant::now();
+                route(&mut editor, &mut installed);
+                let routed = Instant::now();
+                renderer.render(&editor, 0, &mut sink).unwrap();
+                let end = Instant::now();
+                events.push((end - start).as_nanos() as u64);
+                parts[0].push((handled - start).as_nanos() as u64);
+                parts[1].push((routed - handled).as_nanos() as u64);
+                parts[2].push((end - routed).as_nanos() as u64);
+                black_box(&sink);
+                if first_result.is_none() && !installed.is_empty() {
+                    first_result = Some(opened.elapsed());
+                }
+            }
+        }
+        if phase == 0 && parsed {
+            while installed.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                route(&mut editor, &mut installed);
+            }
+            first_result.get_or_insert(opened.elapsed());
+        }
+        if phase == 1 && parsed {
+            // From the last key to the result for its revision.
+            let last = editor.document(doc).unwrap().revision();
+            let waiting = Instant::now();
+            while installed.last() != Some(&last) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                route(&mut editor, &mut installed);
+            }
+            catch_up = Some(waiting.elapsed());
+        }
+    }
+    let rss_after = rss_kib();
+    let mode_name = match mode {
+        SyntaxMode::Off => "no syntax",
+        SyntaxMode::Default => "syntax, default cap",
+        SyntaxMode::Uncapped => "syntax, no cap",
+    };
+    let first_ms = first_result.map_or(0, |d| d.as_millis());
+    let catch_up_ms = catch_up.map_or(0, |d| d.as_millis());
+    let rss_mib = rss_after.saturating_sub(rss_before) / 1024;
+    for (phase, events) in phases.iter().enumerate() {
+        let Some(s) = summarize(events) else {
+            continue;
+        };
+        // Phase 2 also runs unparsed: same cursors and history, no
+        // highlights (the like-for-like baseline).
+        let when = if phase == 0 {
+            "from open"
+        } else {
+            "after first result (2nd run)"
+        };
+        let op = format!("key pattern {when}, {mode_name}");
+        let part = |i: usize| summarize(&parts[phase][i]).map_or((0, 0), |p| (p.p50, p.p99));
+        let (event, route_ns, frame) = (part(0), part(1), part(2));
+        println!(
+            "           p50/p99 ns: event {}/{}, requests and results {}/{}, frame {}/{}",
+            event.0, event.1, route_ns.0, route_ns.1, frame.0, frame.1
+        );
+        println!(
+            "{:<10} {:<9} {:<6} {:>8} {:>8} {:>8} {:>10}  ({op}; parsed {parsed}, first result {first_ms} ms, \
+             catch-up {catch_up_ms} ms, {} results, RSS +{rss_mib} MiB)",
+            fx.name,
+            "80x24",
+            "cells",
+            s.p50,
+            s.p95,
+            s.p99,
+            s.max,
+            installed.len()
+        );
+        if let Some(f) = json.as_mut() {
+            let fields = format!(
+                r#""fixture":"{}","viewport":"80x24","op":"{op}","strategy":"cells","parsed":{parsed},"event_p50":{},"event_p99":{},"route_p50":{},"route_p99":{},"frame_p50":{},"frame_p99":{},"first_result_ms":{first_ms},"catch_up_ms":{catch_up_ms},"results":{},"rss_delta_mib":{rss_mib}{idle}"#,
+                fx.name,
+                event.0,
+                event.1,
+                route_ns.0,
+                route_ns.1,
+                frame.0,
+                frame.1,
+                installed.len()
+            );
+            writeln!(f, "{}", s.to_json(&fields)).unwrap();
+        }
+    }
+}
+
+/// The Stage 9 cases: real code and the generated fixtures, with and
+/// without the worker; `large` also uncapped (the stress case).
+fn syntax_cases(json: &mut Option<std::fs::File>, idle: &str, with_large: bool) {
+    for fx in [rust_sources(), common::medium()] {
+        syntax_case(json, idle, &fx, SyntaxMode::Off);
+        syntax_case(json, idle, &fx, SyntaxMode::Default);
+    }
+    if with_large {
+        let large = common::large();
+        syntax_case(json, idle, &large, SyntaxMode::Off);
+        syntax_case(json, idle, &large, SyntaxMode::Default);
+        syntax_case(json, idle, &large, SyntaxMode::Uncapped);
+    }
+}
+
 fn main() {
     // `cargo bench` passes `--bench`; ignore arguments.
+    let idle = common::idle_json();
+    let mut json = std::env::var_os("FLASH_BENCH_JSON")
+        .map(|p| std::fs::File::create(p).expect("create JSON output"));
+    // `FLASH_BENCH_ONLY=syntax`: only the Stage 9 cases.
+    // `FLASH_BENCH_ONLY=syntax-src`: only real code (quick).
+    if std::env::var("FLASH_BENCH_ONLY").is_ok_and(|v| v == "syntax-src") {
+        let fx = rust_sources();
+        syntax_case(&mut json, &idle, &fx, SyntaxMode::Off);
+        syntax_case(&mut json, &idle, &fx, SyntaxMode::Default);
+        return;
+    }
+    if std::env::var("FLASH_BENCH_ONLY").is_ok_and(|v| v == "syntax") {
+        syntax_cases(&mut json, &idle, true);
+        return;
+    }
     let fixtures = [
         common::small(),
         common::medium(),
@@ -348,9 +601,6 @@ fn main() {
         "p50 c",
         "p99 c"
     );
-    let idle = common::idle_json();
-    let mut json = std::env::var_os("FLASH_BENCH_JSON")
-        .map(|p| std::fs::File::create(p).expect("create JSON output"));
     for fx in &fixtures {
         for (w, h) in [(80, 24), (200, 60)] {
             for (name, strategy) in [
@@ -390,4 +640,5 @@ fn main() {
     for n in [0, 1_000, 10_000, 100_000] {
         markers_case(&mut json, &idle, n);
     }
+    syntax_cases(&mut json, &idle, false);
 }
