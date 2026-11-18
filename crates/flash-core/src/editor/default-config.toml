@@ -249,6 +249,11 @@ esc = "prompt-no"
 "ui.cursor" = "reverse"
 "ui.search" = "underline"
 "ui.mark" = "underline"
+# Language-server diagnostics (Stage 10).
+"diagnostic.error" = { fg = "red", modifiers = ["underline"] }
+"diagnostic.warning" = { fg = "yellow", modifiers = ["underline"] }
+"diagnostic.info" = { fg = "blue", modifiers = ["underline"] }
+"diagnostic.hint" = "underline"
 "ui.statusline" = "reverse"
 "ui.prompt" = {}
 "ui.separator" = "reverse"

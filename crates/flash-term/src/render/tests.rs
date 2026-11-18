@@ -1464,3 +1464,55 @@ fn syntax_spans_on_scrolled_and_wrapped_lines() {
     let s = screen(&ed);
     assert_eq!(underlined(&s, 5, 10), "uu........");
 }
+
+/// Stage 10: with no message to show, the status line shows the
+/// diagnostic under the cursor.
+#[test]
+fn the_status_line_shows_the_diagnostic_at_the_cursor() {
+    use flash_core::lsp::{Diagnostic, Diagnostics, Severity};
+    use flash_core::syntax::LanguageInfo;
+    let mut ed = Editor::new(80, 3);
+    ed.register_language(
+        LanguageInfo {
+            name: "rust".into(),
+            extensions: vec!["rs".into()],
+            first_lines: vec![],
+        },
+        flash_core::Owner::BUILTIN,
+    );
+    ed.load_config("test", Some("[options]\nlsp = true\n"));
+    let doc = ed.open(Text::from("let a = b;\n"), Some("a.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    ed.take_requests();
+    ed.lsp_attached(doc, 1);
+    let revision = ed.document(doc).unwrap().revision();
+    ed.lsp_diagnostics(Diagnostics {
+        doc,
+        session: 1,
+        revision,
+        items: vec![Diagnostic {
+            start: 8,
+            end: 9,
+            severity: Severity::Error,
+            message: "cannot find value `b`".into(),
+        }],
+        dropped: 0,
+    });
+    // A motion clears the config's message, so the diagnostic shows.
+    for _ in 0..8 {
+        ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Right)));
+    }
+    assert_eq!(ed.cursor_position(view), Some(8));
+    let status = screen(&ed).row(2);
+    assert!(status.ends_with("error: cannot find value `b`"), "{status}");
+    // Another message takes precedence.
+    ed.notify("saved");
+    let status = screen(&ed).row(2);
+    assert!(
+        status.ends_with("saved") && !status.contains("cannot find"),
+        "{status}"
+    );
+    ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Left)));
+    let status = screen(&ed).row(2);
+    assert!(!status.contains("cannot find"), "{status}");
+}

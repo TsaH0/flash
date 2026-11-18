@@ -83,6 +83,11 @@ pub(crate) struct DocLsp {
     pub(crate) path: std::path::PathBuf,
     pending: Vec<Change>,
     full: bool,
+    /// The server session the document is open on (`None`: not yet).
+    pub(crate) session: Option<u64>,
+    /// The installed diagnostics' severities and messages, by the index
+    /// their markers carry as data.
+    pub(crate) messages: Vec<(Severity, String)>,
 }
 
 impl DocLsp {
@@ -92,6 +97,8 @@ impl DocLsp {
             path,
             pending: Vec::new(),
             full: false,
+            session: None,
+            messages: Vec::new(),
         }
     }
 
@@ -143,6 +150,16 @@ impl Severity {
             Severity::Warning => "diagnostic.warning",
             Severity::Info => "diagnostic.info",
             Severity::Hint => "diagnostic.hint",
+        }
+    }
+
+    /// Its name on the status line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info => "info",
+            Severity::Hint => "hint",
         }
     }
 }

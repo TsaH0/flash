@@ -11,8 +11,14 @@
 //! path (save-as), of the option, or of the configuration detaches it
 //! and attaches it again as it should be.
 
-use super::{DocumentId, Editor, OptionId, OptionValue, Request};
-use crate::lsp::{DocLsp, ServerConfig};
+use super::{DocumentId, Editor, Effects, OptionId, OptionValue, Owner, Request, ViewId};
+use crate::Assoc;
+use crate::lsp::{Diagnostics, DocLsp, MAX_DIAGNOSTICS, ServerConfig, Severity};
+use crate::marker::{MarkerSpec, OnDelete};
+
+/// The namespace of language servers' diagnostic markers (the built-ins'
+/// from startup, like `mark`).
+pub const LSP_NAMESPACE: &str = "lsp";
 
 impl Editor {
     /// The servers configured for `language`, in order: the user's
@@ -71,6 +77,7 @@ impl Editor {
         }
         if current.is_some() {
             self.requests.push(Request::LspDetach { doc });
+            self.clear_diagnostics(doc);
         }
         let Some(document) = self.documents.get_mut(doc) else {
             return;
@@ -89,6 +96,111 @@ impl Editor {
             }
             None => document.set_lsp(None),
         }
+    }
+
+    /// `doc` is open on server session `session` (a start or a restart):
+    /// replies and diagnostics from any other session are stale, and the
+    /// previous session's diagnostics are cleared. Ignored if `doc` is not
+    /// attached.
+    pub fn lsp_attached(&mut self, doc: DocumentId, session: u64) -> Effects {
+        let Some(lsp) = self.documents.get_mut(doc).and_then(|d| d.lsp_state_mut()) else {
+            return Effects::default();
+        };
+        if lsp.session == Some(session) {
+            return Effects::default();
+        }
+        lsp.session = Some(session);
+        self.clear_diagnostics(doc)
+    }
+
+    /// Installs a diagnostics batch as markers in the `lsp` namespace,
+    /// replacing the document's previous ones, if it is current: the
+    /// document is attached, the batch is from its server session, and
+    /// for its current revision (owner decision: version-matched only).
+    /// Each marker does not grow at its edges and is removed when its text
+    /// is deleted; it is drawn in `diagnostic.<severity>`. At most
+    /// [`MAX_DIAGNOSTICS`] are kept (the transport caps them too).
+    pub fn lsp_diagnostics(&mut self, batch: Diagnostics) -> Effects {
+        let Some(document) = self.documents.get(batch.doc) else {
+            return Effects::default();
+        };
+        let current = document
+            .lsp_state()
+            .is_some_and(|l| l.session == Some(batch.session))
+            && document.revision() == batch.revision;
+        if !current {
+            return Effects::default();
+        }
+        let len = document.text().byte_len();
+        let Some(ns) = self.namespace(LSP_NAMESPACE) else {
+            return Effects::default();
+        };
+        let n = batch.items.len().min(MAX_DIAGNOSTICS);
+        let mut specs = Vec::with_capacity(n);
+        let mut messages = Vec::with_capacity(n);
+        for (i, d) in batch.items.into_iter().take(n).enumerate() {
+            let decoration = Some(self.scope(d.severity.scope()));
+            let start = d.start.min(len);
+            specs.push(MarkerSpec {
+                start_gravity: Assoc::After,
+                end_gravity: Assoc::Before,
+                on_delete: OnDelete::Invalidate,
+                data: i as u64,
+                decoration,
+                ..MarkerSpec::new(start, d.end.clamp(start, len), ns, Owner::BUILTIN)
+            });
+            messages.push((d.severity, d.message));
+        }
+        let mut fx = self.clear_diagnostics(batch.doc);
+        let Some(document) = self.documents.get_mut(batch.doc) else {
+            return fx;
+        };
+        // All or none: positions off a char boundary (a server's bad
+        // range) refuse the batch.
+        if document.add_markers(specs).is_ok() {
+            if let Some(lsp) = document.lsp_state_mut() {
+                lsp.messages = messages;
+            }
+            fx.markers = true;
+        }
+        fx
+    }
+
+    /// Removes `doc`'s diagnostic markers.
+    fn clear_diagnostics(&mut self, doc: DocumentId) -> Effects {
+        let Some(ns) = self.namespace(LSP_NAMESPACE) else {
+            return Effects::default();
+        };
+        let Some(document) = self.documents.get_mut(doc) else {
+            return Effects::default();
+        };
+        let removed = document.remove_markers_where(|m| m.namespace == ns);
+        if let Some(lsp) = document.lsp_state_mut() {
+            lsp.messages.clear();
+        }
+        Effects {
+            markers: removed > 0,
+            ..Effects::default()
+        }
+    }
+
+    /// The diagnostic under `view`'s primary cursor (the first, by
+    /// start), for the status line. O(log markers + hits).
+    pub fn diagnostic_at(&self, view: ViewId) -> Option<(Severity, &str)> {
+        let ns = self.namespace(LSP_NAMESPACE)?;
+        let (_, document) = self.view_document(view)?;
+        let head = self.cursor_position(view)?;
+        let lsp = document.lsp_state()?;
+        let mut found = None;
+        document.markers().for_each_in(head..=head, |m| {
+            let inside = m.start <= head && (head < m.end || m.start == m.end);
+            if found.is_none() && m.namespace == ns && inside {
+                found = Some(m.data as usize);
+            }
+        });
+        lsp.messages
+            .get(found?)
+            .map(|(severity, message)| (*severity, message.as_str()))
     }
 
     /// Makes `doc`'s next sync send its whole text (the frontend could not

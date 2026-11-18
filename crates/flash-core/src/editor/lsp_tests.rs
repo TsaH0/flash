@@ -305,3 +305,197 @@ fn turning_lsp_off_detaches_everything() {
     // Typing then syncs nothing.
     let _ = key('x');
 }
+
+// ---- Stage 10.3: diagnostics ----
+
+use crate::lsp::{Diagnostic, Diagnostics, Severity};
+
+fn attached_editor(text: &str) -> (Editor, DocumentId, ViewId) {
+    let mut ed = lsp_editor(true);
+    let doc = ed.open(Text::from(text), Some("a.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    lsp_requests(&mut ed);
+    ed.lsp_attached(doc, 7);
+    (ed, doc, view)
+}
+
+fn batch(
+    ed: &Editor,
+    doc: DocumentId,
+    session: u64,
+    items: &[(usize, usize, Severity, &str)],
+) -> Diagnostics {
+    Diagnostics {
+        doc,
+        session,
+        revision: ed.document(doc).unwrap().revision(),
+        items: items
+            .iter()
+            .map(|&(start, end, severity, message)| Diagnostic {
+                start,
+                end,
+                severity,
+                message: message.into(),
+            })
+            .collect(),
+        dropped: 0,
+    }
+}
+
+fn diagnostic_ranges(ed: &Editor, doc: DocumentId) -> Vec<(usize, usize, Option<String>)> {
+    let ns = ed.namespace(crate::editor::LSP_NAMESPACE).unwrap();
+    ed.document(doc)
+        .unwrap()
+        .markers()
+        .iter()
+        .filter(|m| m.namespace == ns)
+        .map(|m| {
+            (
+                m.start,
+                m.end,
+                m.decoration
+                    .and_then(|s| ed.scope_name(s).map(str::to_owned)),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn current_diagnostics_are_installed_as_decorated_markers() {
+    let (mut ed, doc, _) = attached_editor("let x: u8 = \"s\";\n");
+    let fx = ed.lsp_diagnostics(batch(
+        &ed,
+        doc,
+        7,
+        &[
+            (12, 15, Severity::Error, "mismatched types"),
+            (4, 5, Severity::Hint, "unused"),
+        ],
+    ));
+    assert!(fx.markers && fx.needs_redraw());
+    assert_eq!(
+        diagnostic_ranges(&ed, doc),
+        [
+            (4, 5, Some("diagnostic.hint".into())),
+            (12, 15, Some("diagnostic.error".into()))
+        ]
+    );
+    // A new batch replaces them.
+    ed.lsp_diagnostics(batch(&ed, doc, 7, &[(0, 3, Severity::Warning, "w")]));
+    assert_eq!(
+        diagnostic_ranges(&ed, doc),
+        [(0, 3, Some("diagnostic.warning".into()))]
+    );
+    // An empty batch clears them.
+    ed.lsp_diagnostics(batch(&ed, doc, 7, &[]));
+    assert!(diagnostic_ranges(&ed, doc).is_empty());
+}
+
+#[test]
+fn stale_diagnostics_are_dropped() {
+    let (mut ed, doc, view) = attached_editor("abc\n");
+    let old = batch(&ed, doc, 7, &[(0, 1, Severity::Error, "old")]);
+    commit_insert(&mut ed, view, 0, "x");
+    assert!(!ed.lsp_diagnostics(old).markers, "an older revision");
+    let other = batch(&ed, doc, 6, &[(0, 1, Severity::Error, "other session")]);
+    assert!(!ed.lsp_diagnostics(other).markers, "another session");
+    assert!(diagnostic_ranges(&ed, doc).is_empty());
+    // Not attached: dropped.
+    let scratch = ed.open(Text::from("x"), None);
+    let b = batch(&ed, scratch, 7, &[(0, 1, Severity::Error, "e")]);
+    assert!(!ed.lsp_diagnostics(b).markers);
+    // A future revision (cannot happen) too.
+    let mut future = batch(&ed, doc, 7, &[(0, 1, Severity::Error, "e")]);
+    future.revision = crate::Revision::from_raw(future.revision.get() + 5);
+    assert!(!ed.lsp_diagnostics(future).markers);
+}
+
+#[test]
+fn diagnostics_follow_edits_and_show_on_the_status_line() {
+    let (mut ed, doc, view) = attached_editor("let a = b;\n");
+    ed.lsp_diagnostics(batch(
+        &ed,
+        doc,
+        7,
+        &[(8, 9, Severity::Error, "cannot find value `b`")],
+    ));
+    ed.set_selection(view, Selection::point(8)).unwrap();
+    assert_eq!(
+        ed.diagnostic_at(view),
+        Some((Severity::Error, "cannot find value `b`"))
+    );
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    assert_eq!(ed.diagnostic_at(view), None);
+    commit_insert(&mut ed, view, 0, "// x\n");
+    assert_eq!(
+        diagnostic_ranges(&ed, doc)[0].0..diagnostic_ranges(&ed, doc)[0].1,
+        13..14
+    );
+    // Deleting its text removes it.
+    let len = ed.document(doc).unwrap().text().byte_len();
+    let c = ChangeSet::from_edits(len, [(13..14, "")]).unwrap();
+    ed.commit(view, Transaction::new(c, None)).unwrap();
+    assert!(diagnostic_ranges(&ed, doc).is_empty());
+}
+
+#[test]
+fn detaching_or_a_new_session_clears_diagnostics() {
+    let (mut ed, doc, _) = attached_editor("abc\n");
+    ed.lsp_diagnostics(batch(&ed, doc, 7, &[(0, 1, Severity::Error, "e")]));
+    ed.lsp_attached(doc, 8);
+    assert!(
+        diagnostic_ranges(&ed, doc).is_empty(),
+        "a restart clears the old session's"
+    );
+    ed.lsp_diagnostics(batch(&ed, doc, 8, &[(0, 1, Severity::Error, "e")]));
+    ed.command_line("language none");
+    assert!(diagnostic_ranges(&ed, doc).is_empty(), "detached");
+    // `attached` for a document no longer attached is ignored.
+    ed.lsp_attached(doc, 9);
+    let b = batch(&ed, doc, 9, &[(0, 1, Severity::Error, "e")]);
+    assert!(!ed.lsp_diagnostics(b).markers);
+}
+
+#[test]
+fn diagnostics_are_drawn_with_theme_defaults() {
+    let ed = Editor::new(10, 10);
+    for scope in [
+        "diagnostic.error",
+        "diagnostic.warning",
+        "diagnostic.info",
+        "diagnostic.hint",
+    ] {
+        let style = ed.theme().get(scope).unwrap_or_default();
+        assert!(
+            style
+                .attributes
+                .contains(crate::theme::Attributes::UNDERLINE),
+            "{scope}: {style:?}"
+        );
+    }
+}
+
+#[test]
+fn a_batch_is_capped_at_max_diagnostics() {
+    let (mut ed, doc, _) = attached_editor(&"x".repeat(20_001));
+    let items: Vec<_> = (0..crate::lsp::MAX_DIAGNOSTICS + 1)
+        .map(|i| (2 * i, 2 * i + 1, Severity::Warning, "w"))
+        .collect();
+    assert!(ed.lsp_diagnostics(batch(&ed, doc, 7, &items)).markers);
+    assert_eq!(
+        diagnostic_ranges(&ed, doc).len(),
+        crate::lsp::MAX_DIAGNOSTICS
+    );
+}
+
+/// Like `mark` (Stage 8 review F4): the built-ins hold the `lsp`
+/// namespace from startup, so no plugin can take it.
+#[test]
+fn the_lsp_namespace_is_reserved_at_startup() {
+    let mut ed = Editor::new(10, 10);
+    assert!(ed.namespace(crate::editor::LSP_NAMESPACE).is_some());
+    assert!(
+        ed.register_namespace(crate::editor::LSP_NAMESPACE, crate::Owner(10))
+            .is_err()
+    );
+}
