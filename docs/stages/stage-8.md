@@ -27,7 +27,8 @@ section G. Branch `stage-8` (from `main` at the Stage 7c close, with
 | `fb10f88` | 8.3 Decorations drawn by the renderer |
 | `2049854` | 8.4 Phase B chunked store; marker benchmarks |
 | `99a29c8` | Clear an owner's markers without removing its registrations |
-| (this report) | 8.5 Report, decisions, status |
+| `8d9afc6` | 8.5 Report, decisions, status |
+| (next) | Decorations queried over the visible bytes only (finding G.7) |
 
 No new dependencies.
 
@@ -186,6 +187,7 @@ Implementer's review of the full Stage 8 diff:
 | 4 | Minor | Phase B's first draft reindexed every chunk with a zero offset after an edit (O(n) when typing near the end). | Only touched chunks; a per-chunk flag for the boundary check. |
 | 5 | Note | Chunks are never merged; queries walk chunk headers from the start. | Accepted, bounded (DECISIONS 055 trade-off). |
 | 6 | Note | No event when a marker is invalidated; plugins see it gone on lookup. | Deferred to Stage 11 (plugin API). |
+| 7 | Major | Without soft wrap, each drawn line collected every decorated marker from its drawing start to the line's end, not only the visible ones: 20,000 per frame on a 200 KB line with a marker every 10 bytes (found after the stage closed, before Stage 9). | The query covers the visible bytes (`highlight::bytes_of`, as search does); `Renderer::decorations` counts them; test `decoration_work_is_bounded_by_the_visible_text`. |
 
 ## H. Known limitations
 

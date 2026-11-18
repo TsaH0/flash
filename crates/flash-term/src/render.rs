@@ -68,6 +68,8 @@ struct Scratch {
     highlights: Highlights,
     /// Decorated marker ranges of the span being drawn.
     decorations: Vec<Decoration>,
+    /// Decorations collected this frame, over all spans.
+    decorated: usize,
 }
 
 /// A decorated byte range and the style it is drawn in (Stage 8).
@@ -113,6 +115,12 @@ impl Renderer {
         self.scratch.highlights.bytes()
     }
 
+    /// Decorations the last frame collected over all the spans it drew
+    /// (markers touching what is visible).
+    pub fn decorations(&self) -> usize {
+        self.scratch.decorated
+    }
+
     /// What the last frame wrote.
     pub fn stats(&self) -> Stats {
         self.stats
@@ -133,6 +141,7 @@ impl Renderer {
         let rows = (MAX_CELLS / usize::from(width)).clamp(1, usize::from(u16::MAX));
         let height = height.min(rows as u16);
         self.scratch.highlights.begin(editor.search_highlight());
+        self.scratch.decorated = 0;
         let cursor = compose(
             &mut self.next,
             &mut self.scratch,
@@ -279,6 +288,7 @@ fn draw_view(
         rows,
         highlights,
         decorations,
+        decorated: collected,
     } = scratch;
     let (view, doc) = editor.view_document(id)?;
     let selection = doc.selection(id)?;
@@ -328,6 +338,7 @@ fn draw_view(
             let matches = highlights.matches(highlight, text, view.doc(), doc.revision(), window);
             if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
                 decorated(editor, doc, a.start..b.end, decorations);
+                *collected += decorations.len();
             }
             for r in rows.iter() {
                 if let Some(c) = cursor_at.filter(|c| c.line == line && c.row == r.index) {
@@ -361,7 +372,15 @@ fn draw_view(
                 tab,
             };
             let matches = highlights.matches(highlight, text, view.doc(), doc.revision(), window);
-            decorated(editor, doc, from.0..content.end, decorations);
+            // Only the markers touching the visible bytes: a long line's
+            // rest is not drawn (O(visible columns) to find its end).
+            let visible = if doc.markers().is_empty() {
+                from.0..from.0
+            } else {
+                highlight::bytes_of(text, window)
+            };
+            decorated(editor, doc, visible, decorations);
+            *collected += decorations.len();
             let s = span(content, true, row, view.left(), from);
             draw_span(grid, text, selection, matches, decorations, &s, ui);
         }
