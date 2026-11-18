@@ -83,6 +83,8 @@ mod markers_tests;
 #[cfg(test)]
 pub(crate) mod proptests;
 #[cfg(test)]
+mod syntax_tests;
+#[cfg(test)]
 mod tests;
 
 /// A window onto one document. Its selection lives in the document
@@ -262,6 +264,11 @@ pub struct Editor {
     languages: Vec<Option<syntax::LanguageEntry>>,
     /// Languages set with `set_language` instead of detected.
     chosen_language: slotmap::SecondaryMap<DocumentId, Option<crate::syntax::LanguageId>>,
+    /// Each language's capture scopes, by language name.
+    capture_scopes: std::collections::HashMap<String, syntax::CaptureScopes>,
+    /// The theme's style for each interned scope (prefix fallback), by
+    /// [`ScopeId`]: rebuilt when the theme changes or a scope is added.
+    scope_styles: Vec<crate::theme::Style>,
 }
 
 impl Editor {
@@ -299,6 +306,8 @@ impl Editor {
             scopes: Vec::new(),
             languages: Vec::new(),
             chosen_language: slotmap::SecondaryMap::new(),
+            capture_scopes: std::collections::HashMap::new(),
+            scope_styles: Vec::new(),
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -439,6 +448,9 @@ impl Editor {
             .documents
             .remove(doc)
             .ok_or(EditorError::NoSuchDocument(doc))?;
+        if removed.language().is_some() {
+            self.requests.push(Request::SyntaxClose(doc));
+        }
         for view in removed.views() {
             self.views.remove(view);
             self.tiling.remove(view);

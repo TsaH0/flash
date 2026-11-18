@@ -26,7 +26,7 @@ use crate::editor::ViewId;
 use crate::file::{DiskState, Loaded};
 use crate::marker::{Marker, MarkerError, MarkerId, MarkerSpec, Markers};
 use crate::selection::Selection;
-use crate::syntax::{DocSyntax, Edits, LanguageId};
+use crate::syntax::{DocSyntax, Edits, LanguageId, SyntaxSpan};
 use crate::text::Text;
 use crate::transaction::{Transaction, TransactionError};
 
@@ -288,12 +288,27 @@ impl Document {
 
     /// The edits since the last parse job, for a job at the current
     /// revision ([`Edits::Reset`] without a language or a tree).
-    #[cfg_attr(not(test), allow(dead_code))] // Called by syntax requests (Stage 9.2).
     pub(crate) fn take_pending_edits(&mut self) -> Edits {
         let revision = self.revision;
         self.syntax
             .as_mut()
             .map_or(Edits::Reset, |s| s.take(revision))
+    }
+
+    /// The cached highlights overlapping `range`, sorted and disjoint
+    /// (empty without a language or a result yet). O(log spans).
+    pub fn syntax_spans(&self, range: std::ops::Range<usize>) -> &[SyntaxSpan] {
+        self.syntax
+            .as_ref()
+            .map_or(&[], |s| s.cache.spans_in(range))
+    }
+
+    pub(crate) fn syntax_state(&self) -> Option<&DocSyntax> {
+        self.syntax.as_ref()
+    }
+
+    pub(crate) fn syntax_state_mut(&mut self) -> Option<&mut DocSyntax> {
+        self.syntax.as_mut()
     }
 
     /// The document's markers.

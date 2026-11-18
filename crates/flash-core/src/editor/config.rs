@@ -121,6 +121,7 @@ impl Editor {
             self.keymap.set_layer(owner, mode, binds);
         }
         self.theme.set_layer(owner == Owner::CONFIG, checked.theme);
+        self.refresh_scope_styles();
         self.refresh_options();
         errors
     }

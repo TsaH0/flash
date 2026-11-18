@@ -2,14 +2,30 @@
 //! languages, detection when a document is created, the `syntax` option
 //! and the `language` command.
 
+use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
-use super::{DocumentId, Editor, Effects, OptionId, OptionValue, Owner, ViewId};
-use crate::syntax::{LanguageId, LanguageInfo};
+use super::{DocumentId, Editor, Effects, OptionId, OptionValue, Owner, Request, ViewId};
+use crate::Assoc;
+use crate::marker::ScopeId;
+use crate::syntax::{LanguageId, LanguageInfo, SyntaxDone, SyntaxJob, SyntaxSpan};
 use crate::text::Text;
 
 /// Bytes of the first line read for detection.
 const FIRST_LINE_BYTES: usize = 256;
+
+/// Bytes a window reaches before and after the first visible byte, so a
+/// long line does not ask for its whole length.
+const WINDOW_BEFORE: usize = 32 << 10;
+const WINDOW_AFTER: usize = 64 << 10;
+
+/// The theme scopes of one language's captures, by capture index.
+#[derive(Debug, Clone)]
+pub(crate) struct CaptureScopes {
+    captures: Arc<[String]>,
+    scopes: Vec<ScopeId>,
+}
 
 /// A registered language.
 #[derive(Debug, Clone)]
@@ -139,6 +155,11 @@ impl Editor {
                 None => self.detect_language(document.path(), document.text()),
             }
         };
+        let had = document.language();
+        if had.is_some() && had != wanted {
+            // The worker's tree is for the old language.
+            self.requests.push(Request::SyntaxClose(doc));
+        }
         if let Some(document) = self.documents.get_mut(doc) {
             document.set_syntax(wanted);
         }
@@ -201,4 +222,201 @@ impl Editor {
             }
         }
     }
+}
+
+impl Editor {
+    /// Queues a [`Request::Syntax`] for each document with a language
+    /// whose highlights are out of date: its revision changed since the
+    /// last job, or a view of it shows bytes the last job did not ask for.
+    /// O(documents + views · log n).
+    pub(crate) fn queue_syntax_jobs(&mut self) {
+        let docs: Vec<DocumentId> = self
+            .documents
+            .iter()
+            .filter(|(_, d)| d.language().is_some())
+            .map(|(id, _)| id)
+            .collect();
+        for doc in docs {
+            let windows = self.syntax_windows(doc);
+            if windows.is_empty() {
+                continue;
+            }
+            let Some(document) = self.documents.get(doc) else {
+                continue;
+            };
+            let revision = document.revision();
+            let Some(state) = document.syntax_state() else {
+                continue;
+            };
+            let covered = state.requested.as_ref().is_some_and(|(r, asked)| {
+                *r == revision
+                    && windows
+                        .iter()
+                        .all(|w| asked.iter().any(|a| a.start <= w.start && w.end <= a.end))
+            });
+            if covered {
+                continue;
+            }
+            let Some(language) = self
+                .language_info(state.language)
+                .map(|i| Arc::<str>::from(i.name.as_str()))
+            else {
+                continue;
+            };
+            let Some(document) = self.documents.get_mut(doc) else {
+                continue;
+            };
+            let edits = document.take_pending_edits();
+            let text = document.text().clone();
+            if let Some(state) = document.syntax_state_mut() {
+                state.requested = Some((revision, windows.clone()));
+            }
+            self.requests.push(Request::Syntax(SyntaxJob {
+                doc,
+                revision,
+                language,
+                edits,
+                text,
+                windows,
+            }));
+        }
+    }
+
+    /// The byte ranges `doc`'s views on screen need highlighted: each
+    /// view's lines from one view height above its top to two below,
+    /// clamped to [`WINDOW_BEFORE`] before and [`WINDOW_AFTER`] after its
+    /// first visible byte; sorted and merged.
+    fn syntax_windows(&self, doc: DocumentId) -> Vec<Range<usize>> {
+        let Some(document) = self.documents.get(doc) else {
+            return Vec::new();
+        };
+        let text = document.text();
+        let last_line = text.line_count() - 1;
+        let mut windows: Vec<Range<usize>> = Vec::new();
+        for &(id, rect) in &self.tiles {
+            let Some(view) = self.views.get(id).filter(|v| v.doc == doc) else {
+                continue;
+            };
+            let h = usize::from(rect.height).max(1);
+            let top = view.top().min(last_line);
+            let first = top.saturating_sub(h);
+            let last = top.saturating_add(2 * h).min(last_line);
+            let (Ok(lo), Ok(hi)) = (
+                text.line_start(first),
+                text.line_range_with_terminator(last),
+            ) else {
+                continue;
+            };
+            let anchor = if view.options.soft_wrap {
+                view.layout()
+                    .rows(document, top, view.top_row())
+                    .next()
+                    .map_or(lo, |r| r.start)
+            } else {
+                view.layout().start_before(document, top, view.left()).0
+            };
+            let lo = floor_boundary(text, lo.max(anchor.saturating_sub(WINDOW_BEFORE)));
+            let hi = floor_boundary(text, hi.end.min(anchor.saturating_add(WINDOW_AFTER)));
+            windows.push(lo..hi.max(lo));
+        }
+        windows.sort_by_key(|w| w.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(windows.len());
+        for w in windows {
+            match merged.last_mut() {
+                Some(last) if w.start <= last.end => last.end = last.end.max(w.end),
+                _ => merged.push(w),
+            }
+        }
+        merged
+    }
+
+    /// Installs a syntax worker's result, unless it is stale: its document
+    /// is gone or in another language now, a result at least as new is
+    /// installed, or its revision has left the revision log. A result for
+    /// an older revision than the current one is mapped forward through
+    /// the log (highlights are positions only). `Effects::syntax` says
+    /// whether it was installed.
+    pub fn syntax_done(&mut self, done: SyntaxDone) -> Effects {
+        let Some(document) = self.documents.get(done.doc) else {
+            return Effects::default();
+        };
+        let Some(state) = document.syntax_state() else {
+            return Effects::default();
+        };
+        let same_language = self
+            .language_info(state.language)
+            .is_some_and(|i| *i.name == *done.language);
+        let newer = state.cache.computed().is_none_or(|c| c < done.revision);
+        if !same_language || !newer || done.revision > document.revision() {
+            return Effects::default();
+        }
+        let mut starts: Vec<usize> = done.spans.iter().map(|s| s.start).collect();
+        let mut ends: Vec<usize> = done.spans.iter().map(|s| s.end).collect();
+        if document
+            .map_from(done.revision, &mut starts, Assoc::After)
+            .is_err()
+            || document
+                .map_from(done.revision, &mut ends, Assoc::Before)
+                .is_err()
+        {
+            return Effects::default();
+        }
+        let scopes = self.capture_scopes(&done.language, &done.captures);
+        let spans: Vec<SyntaxSpan> = done
+            .spans
+            .iter()
+            .zip(starts.into_iter().zip(ends))
+            .filter(|(_, (start, end))| start < end)
+            .filter_map(|(s, (start, end))| {
+                Some(SyntaxSpan {
+                    start,
+                    end,
+                    scope: *scopes.get(s.capture as usize)?,
+                })
+            })
+            .collect();
+        let Some(state) = self
+            .documents
+            .get_mut(done.doc)
+            .and_then(|d| d.syntax_state_mut())
+        else {
+            return Effects::default();
+        };
+        state.cache.install(done.revision, spans);
+        Effects {
+            syntax: true,
+            ..Effects::default()
+        }
+    }
+
+    /// The scopes of `language`'s captures (`syntax.<capture>`), interned
+    /// once per capture list.
+    fn capture_scopes(&mut self, language: &str, captures: &Arc<[String]>) -> Vec<ScopeId> {
+        if let Some(c) = self.capture_scopes.get(language)
+            && Arc::ptr_eq(&c.captures, captures)
+        {
+            return c.scopes.clone();
+        }
+        let scopes: Vec<ScopeId> = captures
+            .iter()
+            .map(|c| self.scope(&format!("syntax.{c}")))
+            .collect();
+        self.capture_scopes.insert(
+            language.to_owned(),
+            CaptureScopes {
+                captures: Arc::clone(captures),
+                scopes: scopes.clone(),
+            },
+        );
+        scopes
+    }
+}
+
+/// The largest char boundary of `text` at or before `offset`.
+fn floor_boundary(text: &Text, offset: usize) -> usize {
+    let mut at = offset.min(text.byte_len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
 }

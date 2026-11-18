@@ -39,6 +39,12 @@ pub enum Request {
     /// Run this search (any thread: [`SearchJob::run`](super::SearchJob::run))
     /// and pass the result to [`Editor::search_done`].
     Search(super::SearchJob),
+    /// Parse and highlight on the syntax worker, then pass the result to
+    /// [`Editor::syntax_done`] (Stage 9).
+    Syntax(crate::syntax::SyntaxJob),
+    /// Forget the syntax worker's tree for this document (closed, or its
+    /// language changed).
+    SyntaxClose(DocumentId),
 }
 
 /// What a save off the main thread writes: taken by
@@ -83,7 +89,10 @@ pub(crate) enum QuitAfter {
 
 impl Editor {
     /// Takes the requests queued since the last call.
+    /// Syntax jobs for the documents whose highlights are out of date are
+    /// queued first ([`Editor::queue_syntax_jobs`]).
     pub fn take_requests(&mut self) -> Vec<Request> {
+        self.queue_syntax_jobs();
         std::mem::take(&mut self.requests)
     }
 

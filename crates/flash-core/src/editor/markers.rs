@@ -100,6 +100,8 @@ impl Editor {
             Some(i) => ScopeId(i as u32),
             None => {
                 self.scopes.push(name.to_owned());
+                let style = self.resolve_scope_style(name);
+                self.scope_styles.push(style);
                 ScopeId((self.scopes.len() - 1) as u32)
             }
         }
@@ -110,12 +112,39 @@ impl Editor {
         self.scopes.get(id.0 as usize).map(String::as_str)
     }
 
-    /// The theme's style for scope `id` (plain if the theme has none), so
-    /// a decoration follows theme reloads.
+    /// The theme's style for scope `id`: its own entry, else that of the
+    /// nearest prefix (`syntax.function.method`, then `syntax.function`,
+    /// then `syntax`), else plain. A field read: the table is rebuilt when
+    /// the theme changes, so decorations and highlights follow reloads.
     pub fn scope_style(&self, id: ScopeId) -> Style {
-        self.scope_name(id)
-            .and_then(|name| self.theme.get(name))
+        self.scope_styles
+            .get(id.0 as usize)
+            .copied()
             .unwrap_or_default()
+    }
+
+    /// `name`'s style with prefix fallback (see [`Editor::scope_style`]).
+    fn resolve_scope_style(&self, name: &str) -> Style {
+        let mut name = name;
+        loop {
+            if let Some(style) = self.theme.get(name) {
+                return style;
+            }
+            match name.rfind('.') {
+                Some(dot) => name = &name[..dot],
+                None => return Style::default(),
+            }
+        }
+    }
+
+    /// Re-resolves every interned scope's style (the theme changed).
+    pub(crate) fn refresh_scope_styles(&mut self) {
+        let styles: Vec<Style> = self
+            .scopes
+            .iter()
+            .map(|n| self.resolve_scope_style(n))
+            .collect();
+        self.scope_styles = styles;
     }
 
     /// Adds a marker to `doc` (see [`crate::marker`]); its namespace must
