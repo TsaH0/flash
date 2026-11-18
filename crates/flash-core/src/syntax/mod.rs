@@ -173,15 +173,22 @@ pub(crate) struct DocSyntax {
     overflow: bool,
     /// The last job's revision and windows.
     pub(crate) requested: Option<(Revision, Vec<std::ops::Range<usize>>)>,
+    /// Results of jobs before this one belong to an earlier session (the
+    /// language, the `syntax` option or the size cap changed since).
+    pub(crate) first_job: u64,
+    /// The job whose result is installed (0: none).
+    pub(crate) installed_job: u64,
     pub(crate) cache: SpanCache,
     /// Scratch: the edit groups of the commit being followed.
     groups: Vec<Group>,
 }
 
 impl DocSyntax {
-    pub(crate) fn new(language: LanguageId) -> DocSyntax {
+    pub(crate) fn new(language: LanguageId, first_job: u64) -> DocSyntax {
         DocSyntax {
             language,
+            first_job,
+            installed_job: 0,
             base: None,
             pending: Vec::new(),
             overflow: false,

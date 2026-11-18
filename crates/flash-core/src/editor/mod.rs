@@ -264,6 +264,8 @@ pub struct Editor {
     languages: Vec<Option<syntax::LanguageEntry>>,
     /// Languages set with `set_language` instead of detected.
     chosen_language: slotmap::SecondaryMap<DocumentId, Option<crate::syntax::LanguageId>>,
+    /// The number of the next syntax job (editor-wide, from 1).
+    next_syntax_job: u64,
     /// Each language's capture scopes, by language name.
     capture_scopes: std::collections::HashMap<String, syntax::CaptureScopes>,
     /// The theme's style for each interned scope (prefix fallback), by
@@ -306,6 +308,7 @@ impl Editor {
             scopes: Vec::new(),
             languages: Vec::new(),
             chosen_language: slotmap::SecondaryMap::new(),
+            next_syntax_job: 1,
             capture_scopes: std::collections::HashMap::new(),
             scope_styles: Vec::new(),
         };

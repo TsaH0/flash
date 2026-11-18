@@ -15,8 +15,9 @@ use crate::text::Text;
 /// Bytes of the first line read for detection.
 const FIRST_LINE_BYTES: usize = 256;
 
-/// Bytes a window reaches before and after the first visible byte, so a
-/// long line does not ask for its whole length.
+/// A view's window is its lines around the screen while they span at
+/// most these two together; past that (long lines), each visible line is
+/// asked for only around what is drawn of it.
 const WINDOW_BEFORE: usize = 32 << 10;
 const WINDOW_AFTER: usize = 64 << 10;
 
@@ -136,8 +137,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Whether `doc` is parsed at all: the `syntax` option, and its size
-    /// within `syntax-max-bytes`.
+    /// Whether `doc` is to be highlighted: the `syntax` option, and its
+    /// size within `syntax-max-bytes` (its language aside).
     fn syntax_enabled(&self, doc: DocumentId) -> bool {
         let on =
             self.options.get(OptionId::SYNTAX, None, Some(doc)) != Some(OptionValue::Bool(false));
@@ -158,27 +159,44 @@ impl Editor {
             .is_some_and(|d| d.text().byte_len() > max)
     }
 
-    /// Gives `doc` the language it should have: none with `syntax` off,
-    /// else the one chosen with [`Editor::set_language`], else detected.
+    /// Gives `doc` the language it should have (the one chosen with
+    /// [`Editor::set_language`], else detected), whatever its
+    /// highlighting, then starts or ends its highlighting session
+    /// ([`Editor::apply_highlighting`]).
     pub(crate) fn apply_language(&mut self, doc: DocumentId) {
         let Some(document) = self.documents.get(doc) else {
             return;
         };
-        let wanted = if !self.syntax_enabled(doc) {
-            None
-        } else {
-            match self.chosen_language.get(doc) {
-                Some(&chosen) => chosen,
-                None => self.detect_language(document.path(), document.text()),
-            }
+        let wanted = match self.chosen_language.get(doc) {
+            Some(&chosen) => chosen,
+            None => self.detect_language(document.path(), document.text()),
         };
-        let had = document.language();
-        if had.is_some() && had != wanted {
-            // The worker's tree is for the old language.
-            self.requests.push(Request::SyntaxClose(doc));
+        if document.language() != wanted {
+            if document.is_highlighted() {
+                // The worker's tree is for the old language.
+                self.requests.push(Request::SyntaxClose(doc));
+            }
+            if let Some(document) = self.documents.get_mut(doc) {
+                document.set_language(wanted);
+            }
         }
-        if let Some(document) = self.documents.get_mut(doc) {
-            document.set_syntax(wanted);
+        self.apply_highlighting(doc);
+    }
+
+    /// Starts `doc`'s highlighting session if it has a language and is to
+    /// be highlighted ([`Editor::syntax_enabled`]), or ends it (the worker
+    /// forgets the tree) if not. A new session accepts only results of
+    /// jobs made from now on, so a result from before (the `syntax` option
+    /// off and on, the size cap crossed and back) is dropped. O(1).
+    pub(crate) fn apply_highlighting(&mut self, doc: DocumentId) {
+        let on = self.syntax_enabled(doc);
+        let first_job = self.next_syntax_job;
+        let Some(document) = self.documents.get_mut(doc) else {
+            return;
+        };
+        let was = document.is_highlighted();
+        if document.set_highlighted(on, first_job) && was {
+            self.requests.push(Request::SyntaxClose(doc));
         }
     }
 
@@ -223,10 +241,13 @@ impl Editor {
         match arg.map(str::trim).filter(|a| !a.is_empty()) {
             None => {
                 let name = self.language_name(doc).unwrap_or("none").to_owned();
-                let why = if self.over_syntax_cap(doc) {
-                    " (larger than syntax-max-bytes)"
-                } else {
+                let highlighted = self.documents.get(doc).is_some_and(|d| d.is_highlighted());
+                let why = if self.language_name(doc).is_none() || highlighted {
                     ""
+                } else if self.over_syntax_cap(doc) {
+                    " (not highlighted: larger than syntax-max-bytes)"
+                } else {
+                    " (not highlighted: syntax is off)"
                 };
                 self.notify(format_args!("language: {name}{why}"))
             }
@@ -247,10 +268,13 @@ impl Editor {
 }
 
 impl Editor {
-    /// Queues a [`Request::Syntax`] for each document with a language
-    /// whose highlights are out of date: its revision changed since the
-    /// last job, or a view of it shows bytes the last job did not ask for.
-    /// O(documents + views · log n).
+    /// Queues a [`Request::Syntax`] for each highlighted document whose
+    /// highlights are out of date: its revision changed since the last
+    /// job, or a view of it shows bytes the last job did not ask for.
+    /// First re-checks every document with a language for highlighting,
+    /// so one that grew past `syntax-max-bytes` stops and one that came
+    /// back under it (an undo) starts again. O(documents + views · lines
+    /// shown · log n).
     pub(crate) fn queue_syntax_jobs(&mut self) {
         let docs: Vec<DocumentId> = self
             .documents
@@ -259,11 +283,7 @@ impl Editor {
             .map(|(id, _)| id)
             .collect();
         for doc in docs {
-            if self.over_syntax_cap(doc) {
-                // Grew past the cap: stop parsing it.
-                self.apply_language(doc);
-                continue;
-            }
+            self.apply_highlighting(doc);
             let windows = self.syntax_windows(doc);
             if windows.is_empty() {
                 continue;
@@ -290,6 +310,8 @@ impl Editor {
             else {
                 continue;
             };
+            let job = self.next_syntax_job;
+            self.next_syntax_job += 1;
             let Some(document) = self.documents.get_mut(doc) else {
                 continue;
             };
@@ -300,6 +322,7 @@ impl Editor {
             }
             self.requests.push(Request::Syntax(SyntaxJob {
                 doc,
+                job,
                 revision,
                 language,
                 edits,
@@ -309,10 +332,15 @@ impl Editor {
         }
     }
 
-    /// The byte ranges `doc`'s views on screen need highlighted: each
-    /// view's lines from one view height above its top to two below,
-    /// clamped to [`WINDOW_BEFORE`] before and [`WINDOW_AFTER`] after its
-    /// first visible byte; sorted and merged.
+    /// The byte ranges `doc`'s views on screen need highlighted, sorted
+    /// and merged. For each view: its lines from one view height above
+    /// its top to two below, if they span at most [`WINDOW_BEFORE`] +
+    /// [`WINDOW_AFTER`] bytes (the usual case: one window). Otherwise
+    /// (long lines in view), only what the screen can show of each line
+    /// on it: without wrapping, a piece around each visible line's first
+    /// drawn byte, so a 100 KB line does not use up the request and hide
+    /// the lines below it; with wrapping, the rows' bytes, as many as the
+    /// screen holds. O(views · lines in the window · log n).
     fn syntax_windows(&self, doc: DocumentId) -> Vec<Range<usize>> {
         let Some(document) = self.documents.get(doc) else {
             return Vec::new();
@@ -334,17 +362,45 @@ impl Editor {
             ) else {
                 continue;
             };
-            let anchor = if view.options.soft_wrap {
-                view.layout()
-                    .rows(document, top, view.top_row())
-                    .next()
-                    .map_or(lo, |r| r.start)
-            } else {
-                view.layout().start_before(document, top, view.left()).0
-            };
-            let lo = floor_boundary(text, lo.max(anchor.saturating_sub(WINDOW_BEFORE)));
-            let hi = floor_boundary(text, hi.end.min(anchor.saturating_add(WINDOW_AFTER)));
-            windows.push(lo..hi.max(lo));
+            if hi.end - lo <= WINDOW_BEFORE + WINDOW_AFTER {
+                windows.push(lo..hi.end);
+                continue;
+            }
+            let cols = usize::from(rect.width).max(1);
+            // Bytes one line's visible part can take (tabs, wide and
+            // multi-byte characters), past a layout mark before it.
+            let per_line = (cols * 16).max(4096);
+            // With wrapping: the bytes a screen of rows can show.
+            let mut rows_left = (cols * h * 4).max(per_line);
+            let wrap = view.options.soft_wrap;
+            for line in top..=top.saturating_add(h - 1).min(last_line) {
+                let Ok(range) = text.line_range_with_terminator(line) else {
+                    break;
+                };
+                let anchor = if !wrap {
+                    view.layout().start_before(document, line, view.left()).0
+                } else if line == top {
+                    view.layout()
+                        .rows(document, top, view.top_row())
+                        .next()
+                        .map_or(range.start, |r| r.start)
+                } else {
+                    range.start
+                };
+                let reach = if wrap { rows_left } else { per_line };
+                let a = range.start.max(anchor.saturating_sub(per_line / 4));
+                let b = range.end.min(anchor.saturating_add(reach));
+                let piece = floor_boundary(text, a)..floor_boundary(text, b);
+                if !piece.is_empty() {
+                    windows.push(piece);
+                }
+                if wrap {
+                    rows_left = rows_left.saturating_sub(b.saturating_sub(anchor));
+                    if rows_left == 0 {
+                        break;
+                    }
+                }
+            }
         }
         windows.sort_by_key(|w| w.start);
         let mut merged: Vec<Range<usize>> = Vec::with_capacity(windows.len());
@@ -358,11 +414,16 @@ impl Editor {
     }
 
     /// Installs a syntax worker's result, unless it is stale: its document
-    /// is gone or in another language now, a result at least as new is
-    /// installed, or its revision has left the revision log. A result for
-    /// an older revision than the current one is mapped forward through
-    /// the log (highlights are positions only). `Effects::syntax` says
-    /// whether it was installed.
+    /// is gone, not highlighted, or in another language now; its job
+    /// belongs to an earlier highlighting session (made before the
+    /// language, the `syntax` option or the size cap last started one);
+    /// the installed result is from a job as new or newer; or its
+    /// revision has left the revision log. Jobs are numbered in the order
+    /// they are made, so a newer job's result replaces an older one's
+    /// even at the same revision (a scroll to new lines). A result for an
+    /// older revision than the current one is mapped forward through the
+    /// log (highlights are positions only). `Effects::syntax` says whether
+    /// it was installed.
     pub fn syntax_done(&mut self, done: SyntaxDone) -> Effects {
         let Some(document) = self.documents.get(done.doc) else {
             return Effects::default();
@@ -373,8 +434,9 @@ impl Editor {
         let same_language = self
             .language_info(state.language)
             .is_some_and(|i| *i.name == *done.language);
-        let newer = state.cache.computed().is_none_or(|c| c < done.revision);
-        if !same_language || !newer || done.revision > document.revision() {
+        let current_session = done.job >= state.first_job;
+        let newer = done.job > state.installed_job;
+        if !same_language || !current_session || !newer || done.revision > document.revision() {
             return Effects::default();
         }
         let mut starts: Vec<usize> = done.spans.iter().map(|s| s.start).collect();
@@ -409,7 +471,8 @@ impl Editor {
         else {
             return Effects::default();
         };
-        state.cache.install(done.revision, spans);
+        state.cache.install(spans);
+        state.installed_job = done.job;
         Effects {
             syntax: true,
             ..Effects::default()

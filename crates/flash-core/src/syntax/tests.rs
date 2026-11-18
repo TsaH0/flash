@@ -107,7 +107,8 @@ fn doc_with_language(s: &str) -> (Document, ViewId) {
     let mut views: slotmap::SlotMap<ViewId, ()> = slotmap::SlotMap::with_key();
     let v = views.insert(());
     doc.add_view(v);
-    doc.set_syntax(Some(LanguageId(0)));
+    doc.set_language(Some(LanguageId(0)));
+    doc.set_highlighted(true, 1);
     (doc, v)
 }
 
@@ -150,7 +151,7 @@ fn documents_record_edits_only_with_a_language() {
         }
     );
     // Clearing the language stops recording.
-    doc.set_syntax(None);
+    doc.set_language(None);
     insert_at(&mut doc, v, &[0], "y");
     assert_eq!(doc.take_pending_edits(), Edits::Reset);
 }
@@ -233,15 +234,20 @@ fn opened_documents_get_their_language_and_the_command_changes_it() {
     assert_eq!(ed.language_name(doc), None);
 }
 
+/// The `syntax` option turns highlighting off and on; the document keeps
+/// its language throughout (owner decision 2026-11-18).
 #[test]
-fn the_syntax_option_turns_languages_off_and_on() {
+fn the_syntax_option_turns_highlighting_off_and_on() {
     use crate::editor::{OptionId, OptionValue, Scope};
     let mut ed = editor_with_languages();
     let doc = ed.open(Text::from(""), Some("main.rs".into()));
+    assert!(ed.document(doc).unwrap().is_highlighted());
     ed.set_option(Scope::Global, OptionId::SYNTAX, OptionValue::Bool(false))
         .unwrap();
-    assert_eq!(ed.language_name(doc), None);
+    assert!(!ed.document(doc).unwrap().is_highlighted());
+    assert_eq!(ed.language_name(doc), Some("rust"));
     ed.set_option(Scope::Global, OptionId::SYNTAX, OptionValue::Bool(true))
         .unwrap();
-    assert_eq!(ed.language_name(doc), Some("rust"), "detected again");
+    assert!(ed.document(doc).unwrap().is_highlighted());
+    assert_eq!(ed.language_name(doc), Some("rust"));
 }

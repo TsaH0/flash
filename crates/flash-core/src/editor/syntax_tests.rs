@@ -51,6 +51,7 @@ fn one_job(ed: &mut Editor) -> SyntaxJob {
 fn done(job: &SyntaxJob, spans: &[(usize, usize)]) -> SyntaxDone {
     SyntaxDone {
         doc: job.doc,
+        job: job.job,
         revision: job.revision,
         language: job.language.clone(),
         windows: job.windows.clone(),
@@ -290,15 +291,17 @@ fn spans_in_a_range_are_the_overlapping_ones() {
 }
 
 /// A document over `syntax-max-bytes` is not parsed (its tree would be
-/// about 35 bytes per byte of text: DECISIONS 057); one that grows past
-/// it stops being parsed and the worker forgets its tree.
+/// about 35 bytes per byte of text: DECISIONS 059); one that grows past
+/// it stops being parsed and the worker forgets its tree. Either way it
+/// keeps its language (owner decision 2026-11-18: LSP keys on it).
 #[test]
 fn documents_over_the_size_cap_are_not_parsed() {
     let (mut ed, _, _) = rust_editor("");
     ed.load_config("test", Some("[options]\n\"syntax-max-bytes\" = 100\n"));
     assert_eq!(ed.config_errors(), []);
     let big = ed.open(Text::from("x".repeat(200).as_str()), Some("big.rs".into()));
-    assert_eq!(ed.language_name(big), None);
+    assert_eq!(ed.language_name(big), Some("rust"));
+    assert!(!ed.document(big).unwrap().is_highlighted());
     let small = ed.open(Text::from("fn a() {}\n"), Some("small.rs".into()));
     assert_eq!(ed.language_name(small), Some("rust"));
     let view = ed.open_view(small).unwrap();
@@ -315,10 +318,112 @@ fn documents_over_the_size_cap_are_not_parsed() {
         "{requests:?}"
     );
     assert!(!requests.iter().any(|r| matches!(r, Request::Syntax(_))));
-    assert_eq!(ed.language_name(small), None);
+    assert!(!ed.document(small).unwrap().is_highlighted());
+    assert_eq!(ed.language_name(small), Some("rust"));
     // The default cap is 8 MiB.
     assert_eq!(
         Editor::new(10, 10).option(OptionId::SYNTAX_MAX_BYTES, None),
         Some(OptionValue::Int(8 << 20))
     );
+}
+
+/// Owner report 2026-11-18 (1): after the first highlights, scrolling
+/// well past them without editing asks for the new window, and its
+/// result (same revision) is installed.
+#[test]
+fn scrolling_past_the_highlights_installs_the_new_window() {
+    let text = lines(500);
+    let (mut ed, doc, view) = rust_editor(&text);
+    let first = one_job(&mut ed);
+    assert!(ed.syntax_done(done(&first, &[(0, 3)])).syntax);
+    let far = Text::from(text.as_str()).line_start(300).unwrap();
+    ed.set_selection(view, Selection::point(far)).unwrap();
+    let second = one_job(&mut ed);
+    assert_eq!(second.revision, first.revision, "no edit");
+    assert!(second.windows.iter().any(|w| w.contains(&far)));
+    let fx = ed.syntax_done(done(&second, &[(far, far + 3)]));
+    assert!(fx.syntax, "the new window's result is installed");
+    assert_eq!(spans(&ed, doc, far..far + 10), [(far, far + 3)]);
+    // The first result arriving again is still dropped.
+    assert!(!ed.syntax_done(done(&first, &[(0, 3)])).syntax);
+}
+
+/// Owner report 2026-11-18 (2): growing past `syntax-max-bytes` turns
+/// highlighting off without forgetting the language; undoing back under
+/// the cap turns it on again (a fresh parse).
+#[test]
+fn highlighting_returns_when_undo_brings_a_file_under_the_cap() {
+    let (mut ed, _, _) = rust_editor("");
+    ed.load_config("test", Some("[options]\n\"syntax-max-bytes\" = 100\n"));
+    let doc = ed.open(Text::from("fn a() {}\n"), Some("small.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    ed.take_requests();
+    let c = ChangeSet::from_edits(10, [(0..0, "y".repeat(100))]).unwrap();
+    ed.commit(view, Transaction::new(c, None)).unwrap();
+    let requests = ed.take_requests();
+    assert!(
+        requests
+            .iter()
+            .any(|r| matches!(r, Request::SyntaxClose(d) if *d == doc))
+    );
+    assert!(!ed.document(doc).unwrap().is_highlighted());
+    assert_eq!(ed.language_name(doc), Some("rust"), "the language stays");
+    ed.command_line("undo");
+    assert_eq!(ed.document(doc).unwrap().text().byte_len(), 10);
+    let job = jobs(&mut ed).into_iter().find(|j| j.doc == doc);
+    assert!(
+        matches!(&job, Some(j) if j.edits == Edits::Reset),
+        "highlighting resumes with a fresh parse: {job:?}"
+    );
+    assert!(ed.document(doc).unwrap().is_highlighted());
+}
+
+/// Owner report 2026-11-18 (3): a result for a job made before the
+/// `syntax` option was turned off and on again belongs to the old
+/// highlighting session and is dropped, even at the same revision.
+#[test]
+fn a_result_from_before_syntax_off_and_on_is_dropped() {
+    let (mut ed, doc, _) = rust_editor("let a = 1;\n");
+    let old = one_job(&mut ed);
+    ed.set_option(Scope::Global, OptionId::SYNTAX, OptionValue::Bool(false))
+        .unwrap();
+    ed.set_option(Scope::Global, OptionId::SYNTAX, OptionValue::Bool(true))
+        .unwrap();
+    let new = one_job(&mut ed);
+    assert_eq!(new.edits, Edits::Reset);
+    assert_eq!(old.revision, new.revision);
+    assert!(!ed.syntax_done(done(&old, &[(0, 3)])).syntax, "old session");
+    assert_eq!(spans(&ed, doc, 0..20), [] as [(usize, usize); 0]);
+    assert!(ed.syntax_done(done(&new, &[(0, 3)])).syntax);
+}
+
+/// Owner report 2026-11-18 (4): with wrapping off, a 100 KB first line
+/// does not use up the request so the short visible lines below it go
+/// unrequested.
+#[test]
+fn lines_after_a_long_line_are_requested() {
+    let text = format!("{}\nfn b() {{}}\nfn c() {{}}\n", "x".repeat(100_000));
+    let (mut ed, _, _) = rust_editor(&text);
+    let job = one_job(&mut ed);
+    for line_start in [100_001, 100_011] {
+        assert!(
+            job.windows
+                .iter()
+                .any(|w| w.start <= line_start && line_start + 9 <= w.end),
+            "line at {line_start} not requested: {:?}",
+            job.windows
+        );
+    }
+    let total: usize = job.windows.iter().map(|w| w.len()).sum();
+    assert!(total <= 96 << 10, "{total} bytes requested");
+}
+
+/// An empty document is still parsed (its window is empty, not absent).
+#[test]
+fn an_empty_document_gets_a_job() {
+    let (mut ed, doc, _) = rust_editor("");
+    let job = one_job(&mut ed);
+    assert_eq!(job.doc, doc);
+    assert_eq!(job.windows.first(), Some(&(0..0)));
+    assert_eq!(job.windows.len(), 1);
 }

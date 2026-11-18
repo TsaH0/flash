@@ -35,6 +35,9 @@ pub struct SyntaxSpan {
 #[derive(Clone)]
 pub struct SyntaxJob {
     pub doc: DocumentId,
+    /// The job's number: editor-wide, in the order jobs are made. Its
+    /// result carries it back ([`SyntaxDone::job`]).
+    pub job: u64,
     pub revision: Revision,
     pub language: Arc<str>,
     pub edits: Edits,
@@ -47,6 +50,7 @@ impl fmt::Debug for SyntaxJob {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SyntaxJob")
             .field("doc", &self.doc)
+            .field("job", &self.job)
             .field("revision", &self.revision)
             .field("language", &self.language)
             .field("edits", &self.edits)
@@ -61,12 +65,14 @@ impl PartialEq for SyntaxJob {
     fn eq(&self, other: &Self) -> bool {
         (
             self.doc,
+            self.job,
             self.revision,
             &self.language,
             &self.edits,
             &self.windows,
         ) == (
             other.doc,
+            other.job,
             other.revision,
             &other.language,
             &other.edits,
@@ -83,6 +89,8 @@ impl Eq for SyntaxJob {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxDone {
     pub doc: DocumentId,
+    /// The job this answers ([`SyntaxJob::job`]).
+    pub job: u64,
     pub revision: Revision,
     pub language: Arc<str>,
     pub windows: Vec<Range<usize>>,
@@ -97,20 +105,13 @@ pub struct SyntaxDone {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SpanCache {
     spans: Vec<SyntaxSpan>,
-    /// The revision the installed spans were computed at.
-    computed: Option<Revision>,
 }
 
 impl SpanCache {
-    pub(crate) fn computed(&self) -> Option<Revision> {
-        self.computed
-    }
-
-    /// Replaces the spans with a result computed at `revision` (already
-    /// mapped to the current text).
-    pub(crate) fn install(&mut self, revision: Revision, spans: Vec<SyntaxSpan>) {
+    /// Replaces the spans with a result's (already mapped to the current
+    /// text).
+    pub(crate) fn install(&mut self, spans: Vec<SyntaxSpan>) {
         self.spans = spans;
-        self.computed = Some(revision);
     }
 
     /// Maps every span through a change's edit groups (`groups_into`):
