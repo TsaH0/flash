@@ -1516,3 +1516,133 @@ fn the_status_line_shows_the_diagnostic_at_the_cursor() {
     let status = screen(&ed).row(2);
     assert!(!status.contains("cannot find"), "{status}");
 }
+
+/// Stage 10: an editor with `text` open as `a.rs`, attached to language
+/// server session 1, its cursor at `at`.
+fn lsp_editor(text: &str, width: u16, height: u16, at: usize) -> (Editor, flash_core::ViewId) {
+    use flash_core::syntax::LanguageInfo;
+    let mut ed = Editor::new(width, height);
+    ed.register_language(
+        LanguageInfo {
+            name: "rust".into(),
+            extensions: vec!["rs".into()],
+            first_lines: vec![],
+        },
+        flash_core::Owner::BUILTIN,
+    );
+    ed.load_config("test", Some("[options]\nlsp = true\n"));
+    let doc = ed.open(Text::from(text), Some("a.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    ed.take_requests();
+    ed.lsp_attached(doc, 1);
+    ed.set_selection(view, Selection::point(at)).unwrap();
+    (ed, view)
+}
+
+/// Asks `command` at the cursor and answers it with `body`.
+fn answer(ed: &mut Editor, command: &str, body: flash_core::lsp::ReplyBody) {
+    ed.run_named(
+        command,
+        &flash_core::Context {
+            view: None,
+            count: None,
+            arg: None,
+        },
+    );
+    let call = ed
+        .take_requests()
+        .into_iter()
+        .find_map(|r| match r {
+            flash_core::Request::LspCall(c) => Some(c),
+            _ => None,
+        })
+        .expect("a call");
+    ed.lsp_reply(flash_core::lsp::Reply {
+        id: call.id,
+        session: 1,
+        doc: call.doc,
+        revision: call.revision,
+        body,
+    });
+    assert!(ed.popup().is_some());
+}
+
+#[test]
+fn hover_is_drawn_below_the_cursor_in_a_reversed_box() {
+    let (mut ed, _) = lsp_editor("let a = 1;\nx\n", 30, 6, 4);
+    answer(
+        &mut ed,
+        "hover",
+        flash_core::lsp::ReplyBody::Hover(Some("a: i32\nlocal".into())),
+    );
+    let s = screen(&ed);
+    assert_eq!(s.cursor, Some((4, 0)), "the cursor stays in the text");
+    // Rows 1 and 2 at column 4: " a: i32 " and " local  " (the box is as
+    // wide as the longest line plus a cell each side).
+    assert_eq!(&s.row(1)[4..], " a: i32");
+    assert_eq!(&s.row(2)[4..], " local");
+    assert!((4..12).all(|x| s.reversed[1][x] && s.reversed[2][x]));
+    assert!(!s.reversed[1][12] && !s.reversed[1][3]);
+    assert!(!s.reversed[3][4], "two rows only");
+    // The next key dismisses it.
+    ed.handle(&plain(KeyCode::Esc));
+    let s = screen(&ed);
+    assert_eq!(s.row(1), "x");
+}
+
+#[test]
+fn the_popup_stays_inside_the_screen() {
+    // The cursor on the last text row, near the right edge: the box goes
+    // above it and moves left.
+    let text = "\n\n\n\n0123456789012345678x\n";
+    let (mut ed, _) = lsp_editor(text, 20, 6, 4 + 19);
+    answer(
+        &mut ed,
+        "hover",
+        flash_core::lsp::ReplyBody::Hover(Some("abcdefgh".into())),
+    );
+    let s = screen(&ed);
+    assert_eq!(s.cursor, Some((19, 4)));
+    assert_eq!(s.row(3), format!("{}abcdefgh", " ".repeat(11)), "padded");
+    assert!((10..20).all(|x| s.reversed[3][x]));
+    assert!(!s.reversed[4][10], "not over the cursor's row");
+    // Wider than the screen: cut at its edge.
+    answer(
+        &mut ed,
+        "hover",
+        flash_core::lsp::ReplyBody::Hover(Some("x".repeat(40))),
+    );
+    let s = screen(&ed);
+    assert_eq!(s.row(3), format!(" {}", "x".repeat(18)));
+}
+
+#[test]
+fn the_completion_list_keeps_its_selected_item_in_view() {
+    use flash_core::lsp::{CompletionItem, ReplyBody};
+    let (mut ed, view) = lsp_editor("\n", 30, 14, 0);
+    ed.set_mode(view, flash_core::ModeId::INSERT);
+    let items = (0..12)
+        .map(|i| CompletionItem {
+            label: format!("item{i:02}"),
+            insert: format!("item{i:02}"),
+            replace: None,
+        })
+        .collect();
+    answer(&mut ed, "complete", ReplyBody::Completion(items));
+    let s = screen(&ed);
+    assert_eq!(s.row(1), " item00");
+    assert_eq!(s.row(10), " item09");
+    assert_eq!(s.row(11), "", "ten rows at most");
+    assert!(!s.reversed[1][1], "the selected item is not reversed");
+    assert!(s.reversed[2][1]);
+    for _ in 0..11 {
+        ed.handle(&Event::Key(KeyEvent::new(
+            KeyCode::Char('n'),
+            Modifiers::CTRL,
+        )));
+    }
+    let s = screen(&ed);
+    assert_eq!(s.row(10), " item11", "scrolled to the selected item");
+    assert_eq!(s.row(1), " item02");
+    assert!(!s.reversed[10][1] && s.reversed[9][1]);
+}

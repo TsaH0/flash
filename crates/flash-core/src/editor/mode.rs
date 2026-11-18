@@ -41,6 +41,9 @@ impl ModeId {
     pub const PROMPT: ModeId = ModeId(3);
     /// A yes/no question in the prompt line.
     pub const QUESTION: ModeId = ModeId(4);
+    /// The completion list (Stage 10): a key layer only, resolved before
+    /// the view's mode while the list is open; no view is ever in it.
+    pub const COMPLETION: ModeId = ModeId(5);
 }
 
 /// How a mode treats keys and selections.
@@ -243,6 +246,7 @@ impl Editor {
                 CursorShape::Bar,
             ),
             ("question", ModeFlags::default(), CursorShape::Block),
+            ("completion", ModeFlags::default(), CursorShape::Bar),
         ];
         for (i, (name, flags, cursor)) in modes.into_iter().enumerate() {
             let id = self.register_mode(name, Owner::BUILTIN, flags, cursor);

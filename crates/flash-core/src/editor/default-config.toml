@@ -30,6 +30,7 @@ b = "select-previous-word"
 "g e" = "move-document-end"
 "g j" = "move-row-down"
 "g k" = "move-row-up"
+"g d" = "goto-definition"
 # The owner's bindings (DECISIONS 060): vim's `^` and `$`.
 H = "move-line-first-nonblank"
 L = "move-line-last-char"
@@ -75,6 +76,7 @@ N = "search-previous"
 "space w" = "next-tile"
 "space W" = "previous-tile"
 "space q" = "close-view"
+"space k" = "hover"
 "A-K" = "remove-matching"
 "(" = "rotate-primary-backward"
 ")" = "rotate-primary-forward"
@@ -177,6 +179,7 @@ esc = "normal-mode"
 "C-f" = "search"
 ret = "insert-newline"
 tab = "insert-tab"
+"C-space" = "complete"
 backspace = "delete-backward"
 del = "delete-forward"
 left = "move-left"
@@ -219,6 +222,17 @@ pagedown = "move-page-down"
 "C-pageup" = "previous-view"
 "C-pagedown" = "next-view"
 
+# The completion list (language servers), while it is open: it resolves
+# before the view's mode; any other key closes it and acts as usual.
+[keys.completion]
+up = "completion-previous"
+down = "completion-next"
+"C-p" = "completion-previous"
+"C-n" = "completion-next"
+tab = "completion-accept"
+ret = "completion-accept"
+esc = "completion-dismiss"
+
 # The one-line prompt (file names, the command line): unbound printable
 # keys are typed into it.
 [keys.prompt]
@@ -257,6 +271,10 @@ esc = "prompt-no"
 "ui.statusline" = "reverse"
 "ui.prompt" = {}
 "ui.separator" = "reverse"
+# The popup over the text (hover, completion; Stage 10): reversed, its
+# selected item not, so it stands out on any terminal.
+"ui.popup" = "reverse"
+"ui.popup.selected" = { modifiers = ["bold"] }
 # Syntax highlighting (Stage 9): `syntax.<capture>` for each highlight
 # query capture; a capture without its own entry uses its nearest prefix
 # (`syntax.function.method` → `syntax.function`), else plain text.

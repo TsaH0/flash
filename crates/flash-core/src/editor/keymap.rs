@@ -427,6 +427,11 @@ impl Keymap {
         self.pending.as_ref().map_or(&[], |p| &p.keys)
     }
 
+    /// The mode the pending sequence is being resolved in, if any.
+    pub fn pending_mode(&self) -> Option<ModeId> {
+        self.pending.as_ref().map(|p| p.mode)
+    }
+
     /// Drops the pending sequence (a mode change, a prompt).
     pub fn cancel(&mut self) {
         self.pending = None;

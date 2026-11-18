@@ -11,10 +11,40 @@
 //! path (save-as), of the option, or of the configuration detaches it
 //! and attaches it again as it should be.
 
+use std::path::PathBuf;
+
 use super::{DocumentId, Editor, Effects, OptionId, OptionValue, Owner, Request, ViewId};
-use crate::Assoc;
-use crate::lsp::{Diagnostics, DocLsp, MAX_DIAGNOSTICS, ServerConfig, Severity};
+use crate::document::Revision;
+use crate::lsp::{
+    Call, CallKind, Diagnostics, DocLsp, Location, MAX_DIAGNOSTICS, Popup, PopupContent, Reply,
+    ReplyBody, ServerConfig, Severity, offset_of_position,
+};
 use crate::marker::{MarkerSpec, OnDelete};
+use crate::{Assoc, ChangeSet, Selection, Transaction};
+
+/// The call waiting for its reply: what it was asked for, so the reply
+/// can be checked against what is current (session, revision, view,
+/// cursor) before it is used.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingCall {
+    id: u64,
+    kind: CallKind,
+    view: ViewId,
+    doc: DocumentId,
+    revision: Revision,
+    at: usize,
+    session: u64,
+}
+
+/// A definition in a file being loaded: where to put the cursor once it
+/// is open.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingGoto {
+    path: PathBuf,
+    line: u32,
+    character: u32,
+    utf16: bool,
+}
 
 /// The namespace of language servers' diagnostic markers (the built-ins'
 /// from startup, like `mark`).
@@ -225,4 +255,358 @@ impl Editor {
             }
         }
     }
+}
+
+// ---- calls, replies, the popup (Stage 10.4) ----
+
+impl Editor {
+    /// Asks `view`'s document's server `kind` at the primary cursor. The
+    /// document's pending changes are queued first, so the server has the
+    /// call's revision when the call arrives. A new call replaces the
+    /// outstanding one (its reply is then dropped). Completion is refused
+    /// for several cursors (owner).
+    pub(crate) fn lsp_request(&mut self, view: ViewId, kind: CallKind) -> Effects {
+        let Some(doc) = self.views.get(view).map(|v| v.doc) else {
+            return Effects::default();
+        };
+        let Some(at) = self.cursor_position(view) else {
+            return Effects::default();
+        };
+        let Some(document) = self.documents.get_mut(doc) else {
+            return Effects::default();
+        };
+        let cursors = document.selection(view).map_or(0, |s| s.ranges().len());
+        if kind == CallKind::Completion && cursors > 1 {
+            return self.notify("completion works with one cursor");
+        }
+        let revision = document.revision();
+        let text = document.text().clone();
+        let Some(lsp) = document.lsp_state_mut() else {
+            return self.notify("no language server for this document");
+        };
+        let Some(session) = lsp.session else {
+            let message = format!("{}: starting", lsp.server);
+            return self.notify(message);
+        };
+        if let Some(sync) = lsp.take() {
+            self.requests.push(Request::LspSync {
+                doc,
+                sync,
+                text,
+                revision,
+            });
+        }
+        let id = self.next_lsp_call;
+        self.next_lsp_call += 1;
+        self.requests.push(Request::LspCall(Call {
+            id,
+            doc,
+            revision,
+            offset: at,
+            kind,
+        }));
+        self.lsp_call = Some(PendingCall {
+            id,
+            kind,
+            view,
+            doc,
+            revision,
+            at,
+            session,
+        });
+        Effects {
+            requests: true,
+            ..Effects::default()
+        }
+    }
+
+    /// Uses the answer to the outstanding call if it is still current: the
+    /// same server session, and the document at the call's revision; hover
+    /// and completion also need the call's view focused and its primary
+    /// cursor where it was (owner). Anything else is dropped, never
+    /// remapped.
+    pub fn lsp_reply(&mut self, reply: Reply) -> Effects {
+        let Some(call) = self.lsp_call.take_if(|c| c.id == reply.id) else {
+            return Effects::default();
+        };
+        let current = self.documents.get(call.doc).is_some_and(|d| {
+            d.revision() == call.revision
+                && d.lsp_state().and_then(|l| l.session) == Some(call.session)
+        });
+        if !current
+            || reply.session != call.session
+            || reply.doc != call.doc
+            || reply.revision != call.revision
+        {
+            return Effects::default();
+        }
+        let in_place =
+            self.focus == Some(call.view) && self.cursor_position(call.view) == Some(call.at);
+        match reply.body {
+            ReplyBody::Failed(why) => self.notify(format_args!("language server: {why}")),
+            ReplyBody::Definition(None) => self.notify("no definition found"),
+            ReplyBody::Definition(Some(location)) => self.goto_location(location),
+            ReplyBody::Hover(_) | ReplyBody::Completion(_) if !in_place => Effects::default(),
+            ReplyBody::Hover(text) => match text.filter(|t| !t.trim().is_empty()) {
+                Some(text) => self.show_popup(&call, PopupContent::Hover(text)),
+                None => self.notify("no hover information"),
+            },
+            ReplyBody::Completion(items) if items.is_empty() => self.notify("no completions"),
+            ReplyBody::Completion(items) => {
+                debug_assert_eq!(call.kind, CallKind::Completion);
+                self.show_popup(&call, PopupContent::Completion { items, selected: 0 })
+            }
+        }
+    }
+
+    fn show_popup(&mut self, call: &PendingCall, content: PopupContent) -> Effects {
+        self.popup = Some(Popup {
+            view: call.view,
+            doc: call.doc,
+            revision: call.revision,
+            at: call.at,
+            content,
+        });
+        Effects {
+            popup: true,
+            ..Effects::default()
+        }
+    }
+
+    /// The popup, if it is still current: its view focused, showing its
+    /// document at the same revision, the primary cursor where it was.
+    pub fn popup(&self) -> Option<&Popup> {
+        let p = self.popup.as_ref()?;
+        let current = self.focus == Some(p.view)
+            && self.views.get(p.view).is_some_and(|v| v.doc == p.doc)
+            && self
+                .documents
+                .get(p.doc)
+                .is_some_and(|d| d.revision() == p.revision)
+            && self.cursor_position(p.view) == Some(p.at);
+        current.then_some(p)
+    }
+
+    /// Drops the popup if it is no longer current. Returns whether it did.
+    pub(crate) fn drop_stale_popup(&mut self) -> bool {
+        if self.popup.is_some() && self.popup().is_none() {
+            self.popup = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Closes the popup. Returns whether one was open.
+    pub(crate) fn close_popup(&mut self) -> bool {
+        self.popup.take().is_some()
+    }
+
+    /// Whether the completion list is open (its key layer resolves first).
+    pub(crate) fn completion_open(&self) -> bool {
+        self.popup()
+            .is_some_and(|p| matches!(p.content, PopupContent::Completion { .. }))
+    }
+
+    /// Whether hover text is shown (the next key dismisses it).
+    pub(crate) fn hover_open(&self) -> bool {
+        self.popup
+            .as_ref()
+            .is_some_and(|p| matches!(p.content, PopupContent::Hover(_)))
+    }
+
+    /// Selects the next (`forward`) or previous completion item, wrapping.
+    pub(crate) fn completion_select(&mut self, forward: bool) -> Effects {
+        if !self.completion_open() {
+            return Effects::default();
+        }
+        if let Some(Popup {
+            content: PopupContent::Completion { items, selected },
+            ..
+        }) = self.popup.as_mut()
+        {
+            let n = items.len().max(1);
+            *selected = if forward {
+                (*selected + 1) % n
+            } else {
+                (*selected + n - 1) % n
+            };
+        }
+        Effects {
+            popup: true,
+            ..Effects::default()
+        }
+    }
+
+    /// Inserts the selected completion item: it replaces its edit range,
+    /// or the word before the cursor, as one transaction with checkpoints
+    /// on both sides, so one undo removes it (owner). The list closes.
+    pub(crate) fn completion_accept(&mut self) -> Effects {
+        let Some(popup) = self.popup().cloned() else {
+            return Effects::default();
+        };
+        self.popup = None;
+        let fx = Effects {
+            popup: true,
+            ..Effects::default()
+        };
+        let PopupContent::Completion { items, selected } = popup.content else {
+            return fx;
+        };
+        let Some(item) = items.get(selected) else {
+            return fx;
+        };
+        let view = popup.view;
+        let Some(document) = self.documents.get(popup.doc) else {
+            return fx;
+        };
+        let text = document.text();
+        if document
+            .selection(view)
+            .is_none_or(|s| s.ranges().len() != 1)
+        {
+            return fx.or(self.notify("completion works with one cursor"));
+        }
+        let (start, end) = item
+            .replace
+            .unwrap_or_else(|| (word_start(text, popup.at), popup.at));
+        let valid = start <= end
+            && end <= text.byte_len()
+            && text.is_char_boundary(start)
+            && text.is_char_boundary(end);
+        if !valid {
+            return fx.or(self.notify("the completion's range is outside the text"));
+        }
+        let len = text.byte_len();
+        let Ok(changes) = ChangeSet::from_edits(len, [(start..end, item.insert.as_str())]) else {
+            return fx.or(self.notify("the completion's range is outside the text"));
+        };
+        let cursor = Selection::point(start + item.insert.len());
+        let _ = self.checkpoint(view);
+        let result = self.commit(view, Transaction::new(changes, Some(cursor)));
+        let _ = self.checkpoint(view);
+        match result {
+            Ok(_) => fx.or(Effects {
+                text: true,
+                selection: true,
+                ..Effects::default()
+            }),
+            Err(e) => fx.or(self.notify(e)),
+        }
+    }
+
+    /// Moves to a definition: in a document open in the editor, now; else
+    /// once its file has loaded ([`Editor::opened`]).
+    fn goto_location(&mut self, location: Location) -> Effects {
+        let open = location.open.and_then(|(doc, revision, offset)| {
+            let document = self.documents.get(doc)?;
+            Some(if document.revision() == revision {
+                (doc, offset)
+            } else {
+                let text = document.text();
+                let at =
+                    offset_of_position(text, location.line, location.character, location.utf16);
+                (doc, at)
+            })
+        });
+        let open = open.or_else(|| {
+            let (doc, document) = self
+                .documents
+                .iter()
+                .find(|(_, d)| d.path() == Some(location.path.as_path()))?;
+            let at = offset_of_position(
+                document.text(),
+                location.line,
+                location.character,
+                location.utf16,
+            );
+            Some((doc, at))
+        });
+        if let Some((doc, at)) = open {
+            return self.move_to(doc, at);
+        }
+        self.lsp_goto = Some(PendingGoto {
+            path: location.path.clone(),
+            line: location.line,
+            character: location.character,
+            utf16: location.utf16,
+        });
+        self.request(Request::Open {
+            path: location.path,
+        });
+        Effects {
+            requests: true,
+            ..Effects::default()
+        }
+    }
+
+    /// A file just opened in `view`: if a definition was waiting for it,
+    /// moves the cursor there (one line converted).
+    pub(crate) fn lsp_opened(&mut self, path: &std::path::Path, view: Option<ViewId>) -> Effects {
+        let Some(goto) = self.lsp_goto.take_if(|g| g.path == path) else {
+            return Effects::default();
+        };
+        let Some((doc, at)) = view.and_then(|v| {
+            let (v, d) = self.view_document(v)?;
+            let at = offset_of_position(d.text(), goto.line, goto.character, goto.utf16);
+            Some((v.doc, at))
+        }) else {
+            return Effects::default();
+        };
+        self.move_to(doc, at)
+    }
+
+    /// Puts the primary cursor of a view of `doc` at `at` (the focused
+    /// view if it shows `doc`, else one on screen, else a new view), and
+    /// focuses that view.
+    fn move_to(&mut self, doc: DocumentId, at: usize) -> Effects {
+        let shown = |v: ViewId| self.views.get(v).is_some_and(|view| view.doc == doc);
+        let view = self
+            .focus
+            .filter(|&v| shown(v))
+            .or_else(|| self.tiles.iter().map(|&(v, _)| v).find(|&v| shown(v)))
+            .or_else(|| {
+                self.views
+                    .iter()
+                    .find(|(_, view)| view.doc == doc)
+                    .map(|(v, _)| v)
+            });
+        let view = match view {
+            Some(v) => v,
+            None => match self.open_view(doc) {
+                Ok(v) => v,
+                Err(e) => return self.notify(e),
+            },
+        };
+        let _ = self.set_focus(view);
+        let Some(text) = self.documents.get(doc).map(|d| d.text().clone()) else {
+            return Effects::default();
+        };
+        let mut at = at.min(text.byte_len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let mut fx = self.reselect(view, |_, _| Ok::<_, String>(Selection::point(at)));
+        fx = fx.or(self.enforce_min(view));
+        fx.selection = true;
+        fx.scroll |= self.scroll(view);
+        fx
+    }
+}
+
+/// The start of the word (letters, digits, `_`) that ends at `at`.
+fn word_start(text: &crate::Text, at: usize) -> usize {
+    let line = text.line_of_offset(at).unwrap_or(0);
+    let start = text.line_start(line).unwrap_or(0).min(at);
+    let Ok(before) = text.slice(start..at) else {
+        return at;
+    };
+    let before = before.to_string();
+    let word: usize = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .map(char::len_utf8)
+        .sum();
+    at - word
 }
