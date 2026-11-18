@@ -427,3 +427,117 @@ fn an_empty_document_gets_a_job() {
     assert_eq!(job.windows.first(), Some(&(0..0)));
     assert_eq!(job.windows.len(), 1);
 }
+
+// ---- Stage 9 independent review (2026-11-18): its failing tests ----
+
+/// Scrolling without editing asks for new windows at the same revision;
+/// the worker's answer must be installed, or the newly visible lines stay
+/// unhighlighted until the next edit.
+#[test]
+fn review_result_for_scrolled_windows_at_the_same_revision_is_installed() {
+    let text = lines(2000);
+    let (mut ed, doc, view) = rust_editor(&text);
+    let first = one_job(&mut ed);
+    assert!(ed.syntax_done(done(&first, &[(0, 3)])).syntax);
+    // Scroll far down: a new job, same revision, other windows.
+    let t = Text::from(text.as_str());
+    let far = t.line_start(1500).unwrap();
+    ed.set_selection(view, Selection::point(far)).unwrap();
+    let second = one_job(&mut ed);
+    assert_eq!(second.revision, first.revision);
+    assert!(second.windows[0].contains(&far), "{:?}", second.windows);
+    let fx = ed.syntax_done(done(&second, &[(far, far + 3)]));
+    assert!(
+        fx.syntax,
+        "the result for the scrolled-to windows (same revision {:?}, windows {:?}) was dropped",
+        second.revision, second.windows
+    );
+    assert_eq!(spans(&ed, doc, far..far + 10), [(far, far + 3)]);
+}
+
+/// A second view of the document (a split) asks for its windows at the
+/// same revision; its result must be installed.
+#[test]
+fn review_result_for_a_split_view_at_the_same_revision_is_installed() {
+    let text = lines(2000);
+    let (mut ed, doc, _view) = rust_editor(&text);
+    let first = one_job(&mut ed);
+    assert!(ed.syntax_done(done(&first, &[(0, 3)])).syntax);
+    let t = Text::from(text.as_str());
+    let far = t.line_start(1500).unwrap();
+    let second_view = ed.open_view(doc).unwrap();
+    ed.set_selection(second_view, Selection::point(far))
+        .unwrap();
+    let second = one_job(&mut ed);
+    assert_eq!(second.revision, first.revision);
+    let fx = ed.syntax_done(done(&second, &[(0, 3), (far, far + 3)]));
+    assert!(
+        fx.syntax,
+        "split view's result at the same revision was dropped"
+    );
+    assert_eq!(spans(&ed, doc, far..far + 10), [(far, far + 3)]);
+}
+
+/// A line longer than the window clamp at the top of the view: the lines
+/// drawn below it on the same screen are never requested.
+#[test]
+fn review_lines_below_a_long_top_line_are_requested() {
+    let text = format!("//{}\nfn main() {{}}\n", "x".repeat(200_000));
+    let (mut ed, _, _) = rust_editor(&text);
+    let job = one_job(&mut ed);
+    let second_line = 200_003;
+    assert!(
+        job.windows.iter().any(|w| w.contains(&second_line)),
+        "visible line 1 (byte {second_line}) is in no window: {:?}",
+        job.windows
+    );
+}
+
+/// The same with horizontal scrolling: a short top line, then a long line
+/// scrolled far to the right.
+#[test]
+fn review_horizontally_scrolled_long_line_below_the_top_is_requested() {
+    let text = format!("fn a() {{}}\n{}\n", "x".repeat(300_000));
+    let (mut ed, _, view) = rust_editor(&text);
+    one_job(&mut ed);
+    // The cursor far into line 1 scrolls the view right; line 0 stays on top.
+    let target = 11 + 250_000;
+    ed.set_selection(view, Selection::point(target)).unwrap();
+    assert_eq!(ed.view(view).unwrap().top(), 0);
+    assert!(ed.view(view).unwrap().left() > 200_000);
+    let asked = jobs(&mut ed);
+    assert!(
+        asked
+            .iter()
+            .any(|j| j.windows.iter().any(|w| w.contains(&target))),
+        "visible byte {target} of line 1 is in no requested window: {:?}",
+        asked.iter().map(|j| &j.windows).collect::<Vec<_>>()
+    );
+}
+
+/// A document that grew past `syntax-max-bytes` and shrank back is
+/// parsed again (only an unrelated option change brings it back today).
+#[test]
+fn review_document_shrinking_below_the_cap_is_parsed_again() {
+    let (mut ed, doc, view) = rust_editor("fn a() {}\n");
+    ed.load_config("test", Some("[options]\n\"syntax-max-bytes\" = 100\n"));
+    ed.take_requests();
+    let len = ed.document(doc).unwrap().text().byte_len();
+    let grow = ChangeSet::from_edits(len, [(0..0, "y".repeat(100))]).unwrap();
+    ed.commit(view, Transaction::new(grow, None)).unwrap();
+    ed.take_requests();
+    // Adapted (owner decision 2026-11-18): the language stays; only the
+    // highlighting stops.
+    assert!(!ed.document(doc).unwrap().is_highlighted());
+    let len = ed.document(doc).unwrap().text().byte_len();
+    let shrink = ChangeSet::from_edits(len, [(0..100, "")]).unwrap();
+    ed.commit(view, Transaction::new(shrink, None)).unwrap();
+    let requests = ed.take_requests();
+    assert!(
+        ed.document(doc).unwrap().is_highlighted()
+            && requests
+                .iter()
+                .any(|r| matches!(r, Request::Syntax(j) if j.doc == doc)),
+        "back under the cap, still not parsed; requests {requests:?}"
+    );
+}

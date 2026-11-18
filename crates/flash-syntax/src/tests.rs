@@ -492,3 +492,40 @@ fn typing_while_a_large_document_parses() {
     assert_eq!(got.len(), want.len());
     assert_eq!(got, want);
 }
+
+// ---- Stage 9 review (independent): failing tests ----
+
+/// The worker's slot must stay bounded like the document's pending list
+/// (`MAX_PENDING_EDITS`, DECISIONS 058): while a long parse runs, every
+/// job for the document merges into the unstarted one, and the merged
+/// edits are concatenated without limit.
+#[test]
+fn review_merged_edits_stay_bounded() {
+    use flash_core::syntax::MAX_PENDING_EDITS;
+    let text = "x\n".repeat(4_000);
+    let (mut ed, doc, view) = editor_with(&text, "a.rs");
+    job_of(&mut ed).unwrap();
+    let mut jobs = Vec::new();
+    for _ in 0..2 {
+        // 3,000 cursors type one character each: 3,000 groups, under
+        // the per-document limit.
+        let len = ed.document(doc).unwrap().text().byte_len();
+        let edits: Vec<(std::ops::Range<usize>, &str)> =
+            (0..3_000).map(|i| (i * 2..i * 2, "y")).collect();
+        let c = ChangeSet::from_edits(len, edits).unwrap();
+        ed.commit(view, Transaction::new(c, None)).unwrap();
+        let job = job_of(&mut ed).unwrap();
+        assert!(matches!(job.edits, Edits::Incremental { .. }));
+        jobs.push(job);
+    }
+    let second = jobs.pop().unwrap();
+    let first = jobs.pop().unwrap();
+    let merged = merge(first, second);
+    if let Edits::Incremental { edits, .. } = &merged.edits {
+        assert!(
+            edits.len() <= MAX_PENDING_EDITS,
+            "merged job holds {} edits, above MAX_PENDING_EDITS ({MAX_PENDING_EDITS})",
+            edits.len()
+        );
+    }
+}

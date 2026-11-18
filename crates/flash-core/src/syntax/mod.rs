@@ -79,12 +79,14 @@ pub enum Edits {
 impl Edits {
     /// `self`, then `later`: concatenated if `later` starts where `self`
     /// ends (`later_base_matches`: `later`'s base is the revision `self`
-    /// leads to), else [`Edits::Reset`]. Used when a newer job replaces one
-    /// the worker has not started, so no edit is lost.
+    /// leads to) and the two hold at most [`MAX_PENDING_EDITS`] together,
+    /// else [`Edits::Reset`]. Used when a newer job replaces one the
+    /// worker has not started, so no edit is lost and a job waiting behind
+    /// a long parse stays bounded.
     pub fn then(self, later: Edits, later_base_matches: bool) -> Edits {
         match (self, later) {
             (Edits::Incremental { base, mut edits }, Edits::Incremental { edits: more, .. })
-                if later_base_matches =>
+                if later_base_matches && edits.len() + more.len() <= MAX_PENDING_EDITS =>
             {
                 edits.extend(more);
                 Edits::Incremental { base, edits }
