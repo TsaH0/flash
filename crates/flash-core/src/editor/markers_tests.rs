@@ -194,3 +194,32 @@ fn clearing_an_owners_markers_keeps_its_namespaces() {
     assert_eq!(ranges(&ed, a), [(2, 3)]);
     assert_eq!(ed.namespace("lsp"), Some(ns));
 }
+
+/// Review (Stage 8): the `mark` namespace is registered by the built-ins
+/// only on the first `mark`, so another owner can register the name
+/// first. `mark-clear` then clears that owner's markers (it clears
+/// whatever namespace is called "mark"), and `mark` stops working.
+#[test]
+fn review_mark_clear_leaves_another_owners_mark_namespace_alone() {
+    let (mut ed, doc, view) = editor("one two three");
+    let plugin = Owner(10);
+    let theirs = ed.register_namespace(MARK_NAMESPACE, plugin).unwrap();
+    ed.add_marker(doc, MarkerSpec::new(4, 7, theirs, plugin))
+        .unwrap();
+    ed.set_selection(view, Selection::single(Range::new(0, 3)))
+        .unwrap();
+    ed.command_line("mark");
+    ed.command_line("mark-clear");
+    let left: Vec<(usize, usize, Owner)> = ed
+        .document(doc)
+        .unwrap()
+        .markers()
+        .iter()
+        .map(|m| (m.start, m.end, m.owner))
+        .collect();
+    assert_eq!(
+        left,
+        [(4, 7, plugin)],
+        "mark-clear removed another owner's marker (and `mark` added none)"
+    );
+}

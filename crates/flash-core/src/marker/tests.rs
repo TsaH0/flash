@@ -227,3 +227,31 @@ fn the_identity_changes_nothing() {
     m.map(&ChangeSet::identity(3));
     assert_eq!(range(&m, id), Some((1, 2)));
 }
+
+/// Review (Stage 8): `OnDelete::Collapse` says a marker whose text the
+/// change deletes "stays, empty, where the text was", and
+/// `a_replacement_counts_as_deleting_the_text` says a replacement deletes
+/// it. A Collapse marker replaced exactly must then be empty, as the same
+/// marker strictly inside the replacement is.
+#[test]
+fn review_a_collapse_marker_replaced_exactly_is_empty() {
+    let t = text("abcdefgh");
+    let mut m = Markers::default();
+    let exact = m.add(&t, spec(2, 6)).unwrap();
+    let inside = m.add(&t, spec(3, 5)).unwrap();
+    let invalid = m
+        .add(
+            &t,
+            with(2, 6, Assoc::After, Assoc::Before, OnDelete::Invalidate),
+        )
+        .unwrap();
+    m.map(&change(8, &[(2..6, "XY")]));
+    assert_eq!(range(&m, invalid), None, "the change deleted all its text");
+    let inside = range(&m, inside).unwrap();
+    assert_eq!(inside.0, inside.1, "strictly inside: collapsed");
+    let exact = range(&m, exact).unwrap();
+    assert_eq!(
+        exact.0, exact.1,
+        "a Collapse marker whose whole text was replaced should be empty, got {exact:?}"
+    );
+}

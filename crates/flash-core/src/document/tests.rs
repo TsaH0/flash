@@ -401,3 +401,112 @@ fn markers_follow_commits_and_history() {
     assert!(doc.remove_marker(world));
     assert!(doc.markers().is_empty());
 }
+
+/// Review (Stage 8): commits `edits` in turn on a document of `s`, each
+/// its own history node.
+fn review_history(s: &str, edits: &[(std::ops::Range<usize>, &str)]) -> (Document, ViewId) {
+    let (mut doc, views) = doc_with_views(s, 1);
+    for (r, ins) in edits {
+        doc.checkpoint();
+        let len = doc.text().byte_len();
+        let txn = Transaction::new(
+            ChangeSet::from_edits(len, [(r.clone(), *ins)]).unwrap(),
+            None,
+        );
+        doc.commit(views[0], txn).unwrap();
+        doc.checkpoint();
+    }
+    (doc, views[0])
+}
+
+/// Review (Stage 8): a history jump maps markers through one composed
+/// change set, while the changeset module says position trackers
+/// (selections, markers) map "through each change set in order, never
+/// through a composition". Jumping to the root must leave a marker where
+/// undoing each step does. "aQb": delete "Q", then insert "Z" there; a
+/// non-growing Collapse marker on "Z".
+#[test]
+fn review_goto_maps_markers_as_undoing_each_step_does() {
+    use crate::Owner;
+    use crate::marker::{MarkerSpec, Namespace};
+    let (mut stepped, v) = review_history("aQb", &[(1..2, ""), (1..1, "Z")]);
+    assert_eq!(stepped.text().to_string(), "aZb");
+    let id = stepped
+        .add_marker(MarkerSpec::new(1, 2, Namespace(1), Owner::CONFIG))
+        .unwrap();
+    // A clone keeps the store's tag: the same ID resolves in it.
+    let mut jumped = stepped.clone();
+    stepped.undo(v).unwrap();
+    stepped.undo(v).unwrap();
+    jumped.goto(v, NodeId::ROOT).unwrap();
+    assert_eq!(stepped.text().to_string(), "aQb");
+    assert_eq!(jumped.text().to_string(), "aQb");
+    let range = |d: &Document| d.markers().get(id).map(|m| (m.start, m.end));
+    assert_eq!(
+        range(&jumped),
+        range(&stepped),
+        "goto(root) (left) vs undo twice (right)"
+    );
+}
+
+/// Review (Stage 8): the same through deletions only. "ad": insert "b",
+/// then "c" after it; an empty Invalidate marker between "b" and "c".
+/// Undoing twice keeps it (each deletion only touches it); the jump's
+/// composed deletion of "bc" holds it strictly inside and removes it.
+#[test]
+fn review_goto_invalidates_markers_as_undoing_each_step_does() {
+    use crate::marker::{MarkerSpec, Namespace, OnDelete};
+    use crate::{Assoc, Owner};
+    let (mut stepped, v) = review_history("ad", &[(1..1, "b"), (2..2, "c")]);
+    assert_eq!(stepped.text().to_string(), "abcd");
+    let id = stepped
+        .add_marker(MarkerSpec {
+            start_gravity: Assoc::Before,
+            end_gravity: Assoc::Before,
+            on_delete: OnDelete::Invalidate,
+            ..MarkerSpec::new(2, 2, Namespace(1), Owner::CONFIG)
+        })
+        .unwrap();
+    let mut jumped = stepped.clone();
+    stepped.undo(v).unwrap();
+    stepped.undo(v).unwrap();
+    jumped.goto(v, NodeId::ROOT).unwrap();
+    assert_eq!(jumped.text().to_string(), stepped.text().to_string());
+    let range = |d: &Document| d.markers().get(id).map(|m| (m.start, m.end));
+    assert_eq!(
+        range(&jumped),
+        range(&stepped),
+        "goto(root) (left) vs undo twice (right)"
+    );
+}
+
+/// Review (Stage 8): "an ID from one document never resolves in another".
+/// A cloned document keeps its store's tag (documented: existing IDs
+/// resolve in the copy), but markers added afterwards to the original and
+/// to the copy get the same ID, so each copy's new handle resolves in the
+/// other, to a different marker.
+#[test]
+fn review_markers_added_after_a_clone_have_distinct_ids() {
+    use crate::Owner;
+    use crate::marker::{MarkerSpec, Namespace};
+    let (mut doc, _) = doc_with_views("abcdef", 1);
+    let ns = Namespace(1);
+    doc.add_marker(MarkerSpec::new(0, 1, ns, Owner::CONFIG))
+        .unwrap();
+    let mut copy = doc.clone();
+    let in_doc = doc
+        .add_marker(MarkerSpec::new(2, 3, ns, Owner::CONFIG))
+        .unwrap();
+    let in_copy = copy
+        .add_marker(MarkerSpec::new(4, 6, ns, Owner::CONFIG))
+        .unwrap();
+    assert_ne!(
+        in_doc, in_copy,
+        "two different markers in two documents got the same ID"
+    );
+    assert_eq!(
+        copy.markers().get(in_doc).map(|m| (m.start, m.end)),
+        None,
+        "the original's new marker resolves in the copy"
+    );
+}

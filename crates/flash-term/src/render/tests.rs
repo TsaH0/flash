@@ -1280,6 +1280,29 @@ fn decorations_on_scrolled_and_wrapped_lines() {
     assert_eq!(underlined(&s, 6, 10), "uu........");
 }
 
+/// Review (Stage 8): a decoration is drawn over every grapheme its bytes
+/// touch. A marker on only the combining accent of "e\u{301}" (bytes
+/// 1..3, char boundaries; e.g. a diagnostic on that code point) is drawn
+/// nowhere: each grapheme takes the decorations covering its first byte,
+/// so a marker starting inside a cluster is skipped, while one ending
+/// inside it (0..1) is drawn.
+#[test]
+fn review_a_decoration_starting_inside_a_cluster_is_drawn() {
+    let mut ed = themed("e\u{301}x", 20, 3);
+    decorate(&mut ed, 0, 1, "diagnostic.hint");
+    decorate(&mut ed, 1, 3, "diagnostic.error");
+    let s = screen(&ed);
+    assert!(
+        s.reversed[0][0],
+        "the marker ending inside the cluster draws"
+    );
+    assert_eq!(
+        underlined(&s, 0, 3),
+        "u..",
+        "the marker on bytes 1..3 (inside the first cluster) is not drawn"
+    );
+}
+
 /// Decorations follow the theme: a reloaded style is drawn at once.
 #[test]
 fn decorations_follow_theme_reloads() {
