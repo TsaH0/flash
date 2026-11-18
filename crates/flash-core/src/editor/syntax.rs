@@ -181,6 +181,7 @@ impl Editor {
             }
         }
         self.apply_highlighting(doc);
+        self.apply_lsp(doc);
     }
 
     /// Starts `doc`'s highlighting session if it has a language and is to

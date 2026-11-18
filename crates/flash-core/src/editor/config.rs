@@ -66,6 +66,10 @@ struct Checked {
     options: Vec<(OptionId, OptionValue)>,
     keys: Vec<(ModeId, Vec<(KeySeq, Bind)>)>,
     theme: BTreeMap<String, Style>,
+    /// `[language-server.<name>]` (Stage 10).
+    servers: BTreeMap<String, crate::lsp::ServerConfig>,
+    /// `[languages.<name>] language-servers`.
+    languages: BTreeMap<String, Vec<String>>,
 }
 
 impl Editor {
@@ -121,6 +125,9 @@ impl Editor {
             self.keymap.set_layer(owner, mode, binds);
         }
         self.theme.set_layer(owner == Owner::CONFIG, checked.theme);
+        let layer = usize::from(owner == Owner::CONFIG);
+        self.lsp_servers[layer] = checked.servers;
+        self.lsp_languages[layer] = checked.languages;
         self.refresh_scope_styles();
         self.refresh_options();
         errors
@@ -131,6 +138,8 @@ impl Editor {
             options: Vec::new(),
             keys: Vec::new(),
             theme: BTreeMap::new(),
+            servers: BTreeMap::new(),
+            languages: BTreeMap::new(),
         };
         let error = |entry: String, reason: String| ConfigError {
             source: source.to_owned(),
@@ -217,9 +226,43 @@ impl Editor {
                         }
                     }
                 }
+                ("language-server", toml::Value::Table(servers)) => {
+                    for (name, value) in servers {
+                        let entry = format!("language-server.{name}");
+                        match check_server(name, value) {
+                            Ok(server) => {
+                                checked.servers.insert(name.clone(), server);
+                            }
+                            Err(reason) => errors.push(error(entry, reason)),
+                        }
+                    }
+                }
+                ("languages", toml::Value::Table(languages)) => {
+                    for (name, value) in languages {
+                        let entry = format!("languages.{name}");
+                        let servers = value
+                            .as_table()
+                            .and_then(|t| t.get("language-servers"))
+                            .and_then(toml::Value::as_array)
+                            .and_then(|a| {
+                                a.iter()
+                                    .map(|v| v.as_str().map(str::to_owned))
+                                    .collect::<Option<Vec<String>>>()
+                            });
+                        match servers {
+                            Some(servers) => {
+                                checked.languages.insert(name.clone(), servers);
+                            }
+                            None => errors.push(error(
+                                entry,
+                                "expected language-servers = [\"name\", ...]".into(),
+                            )),
+                        }
+                    }
+                }
                 (name, _) => errors.push(error(
                     name.to_owned(),
-                    "unknown section (expected [options], [keys.<mode>], or [theme])".into(),
+                    "unknown section (expected [options], [keys.<mode>], [theme], [language-server.<name>], or [languages.<name>])".into(),
                 )),
             }
         }
@@ -250,4 +293,42 @@ impl Editor {
             )),
         }
     }
+}
+
+/// `[language-server.<name>]`: `command` (required), `args`, `roots`
+/// (lists of strings). Other keys are refused, so a typo is reported.
+fn check_server(name: &str, value: &toml::Value) -> Result<crate::lsp::ServerConfig, String> {
+    let table = value.as_table().ok_or("expected a table")?;
+    let strings = |key: &str| -> Result<Vec<String>, String> {
+        match table.get(key) {
+            None => Ok(Vec::new()),
+            Some(v) => v
+                .as_array()
+                .and_then(|a| {
+                    a.iter()
+                        .map(|v| v.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<String>>>()
+                })
+                .ok_or_else(|| format!("{key}: expected a list of strings")),
+        }
+    };
+    if let Some(key) = table
+        .keys()
+        .find(|k| !matches!(k.as_str(), "command" | "args" | "roots"))
+    {
+        return Err(format!(
+            "unknown key {key:?} (expected command, args, roots)"
+        ));
+    }
+    let command = table
+        .get("command")
+        .and_then(toml::Value::as_str)
+        .filter(|c| !c.is_empty())
+        .ok_or("command: expected a non-empty string")?;
+    Ok(crate::lsp::ServerConfig {
+        name: name.to_owned(),
+        command: command.to_owned(),
+        args: strings("args")?,
+        roots: strings("roots")?,
+    })
 }

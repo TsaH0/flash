@@ -46,6 +46,7 @@ mod find;
 mod hooks;
 mod ids;
 mod keymap;
+mod lsp;
 mod markers;
 mod mode;
 mod options;
@@ -78,6 +79,8 @@ pub use tiles::{Rect, Separator};
 
 #[cfg(test)]
 mod commands_tests;
+#[cfg(test)]
+mod lsp_tests;
 #[cfg(test)]
 mod markers_tests;
 #[cfg(test)]
@@ -264,6 +267,10 @@ pub struct Editor {
     languages: Vec<Option<syntax::LanguageEntry>>,
     /// Languages set with `set_language` instead of detected.
     chosen_language: slotmap::SecondaryMap<DocumentId, Option<crate::syntax::LanguageId>>,
+    /// `[language-server.<name>]` and `[languages.<name>]`, per config
+    /// layer: 0 the defaults, 1 the user's (Stage 10).
+    lsp_servers: [std::collections::BTreeMap<String, crate::lsp::ServerConfig>; 2],
+    lsp_languages: [std::collections::BTreeMap<String, Vec<String>>; 2],
     /// The number of the next syntax job (editor-wide, from 1).
     next_syntax_job: u64,
     /// Each language's capture scopes, by language name.
@@ -309,6 +316,8 @@ impl Editor {
             languages: Vec::new(),
             chosen_language: slotmap::SecondaryMap::new(),
             next_syntax_job: 1,
+            lsp_servers: Default::default(),
+            lsp_languages: Default::default(),
             capture_scopes: std::collections::HashMap::new(),
             scope_styles: Vec::new(),
         };
@@ -455,8 +464,11 @@ impl Editor {
             .documents
             .remove(doc)
             .ok_or(EditorError::NoSuchDocument(doc))?;
-        if removed.language().is_some() {
+        if removed.is_highlighted() {
             self.requests.push(Request::SyntaxClose(doc));
+        }
+        if removed.lsp_server().is_some() {
+            self.requests.push(Request::LspDetach { doc });
         }
         for view in removed.views() {
             self.views.remove(view);
