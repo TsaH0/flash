@@ -26,6 +26,7 @@ use crate::editor::ViewId;
 use crate::file::{DiskState, Loaded};
 use crate::marker::{Marker, MarkerError, MarkerId, MarkerSpec, Markers};
 use crate::selection::Selection;
+use crate::syntax::{DocSyntax, Edits, LanguageId};
 use crate::text::Text;
 use crate::transaction::{Transaction, TransactionError};
 
@@ -110,6 +111,8 @@ pub struct Document {
     saving: Option<NodeId>,
     /// Ranges that follow the text's edits (Stage 8).
     markers: Markers,
+    /// The language and the edits for the parser (Stage 9), if any.
+    syntax: Option<DocSyntax>,
 }
 
 /// What a commit does to history.
@@ -147,6 +150,7 @@ impl Document {
             saved: NodeId::ROOT,
             saving: None,
             markers: Markers::default(),
+            syntax: None,
         }
     }
 
@@ -267,6 +271,29 @@ impl Document {
     /// document.
     pub fn selection(&self, view: ViewId) -> Option<&Selection> {
         self.selections.get(view)
+    }
+
+    /// The document's language, if it is parsed (Stage 9).
+    pub fn language(&self) -> Option<LanguageId> {
+        self.syntax.as_ref().map(|s| s.language)
+    }
+
+    /// Sets the language (`None`: not parsed). A change of language makes
+    /// the next job parse from scratch.
+    pub(crate) fn set_syntax(&mut self, language: Option<LanguageId>) {
+        if self.language() != language {
+            self.syntax = language.map(DocSyntax::new);
+        }
+    }
+
+    /// The edits since the last parse job, for a job at the current
+    /// revision ([`Edits::Reset`] without a language or a tree).
+    #[cfg_attr(not(test), allow(dead_code))] // Called by syntax requests (Stage 9.2).
+    pub(crate) fn take_pending_edits(&mut self) -> Edits {
+        let revision = self.revision;
+        self.syntax
+            .as_mut()
+            .map_or(Edits::Reset, |s| s.take(revision))
     }
 
     /// The document's markers.
@@ -465,6 +492,8 @@ impl Document {
             },
             Step::Record(record) => self.plan_record(view, current, &origin, &changes, record)?,
         };
+        // The text before, for the parser's edit points (O(1) snapshot).
+        let before = self.syntax.as_ref().map(|_| self.text.clone());
         if let Err(e) = changes.apply(&mut self.text) {
             debug_assert!(false, "change set failed after validation: {e}");
             return Err(TransactionError::from(e).into());
@@ -477,6 +506,9 @@ impl Document {
             // Markers were valid for the text before; the change set is
             // too, so mapping cannot fail (O(markers · log groups)).
             self.markers.map(&changes);
+            if let (Some(syntax), Some(before)) = (&mut self.syntax, &before) {
+                syntax.record(before, &changes, &self.text);
+            }
             self.revision = self.revision.next();
             self.log.push(self.revision, changes);
         }

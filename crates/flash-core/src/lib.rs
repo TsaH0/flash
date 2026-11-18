@@ -15,6 +15,7 @@ pub mod marker;
 pub mod motion;
 pub mod search;
 pub mod selection;
+pub mod syntax;
 pub mod text;
 pub mod theme;
 pub mod trace;

@@ -52,6 +52,7 @@ mod options;
 mod owner;
 mod prompt;
 mod select;
+mod syntax;
 mod tiles;
 
 pub use command::{CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
@@ -180,6 +181,8 @@ pub struct Effects {
     pub pending: bool,
     /// Markers were added or removed (decorations may change).
     pub markers: bool,
+    /// Syntax highlights changed (a parse result, or the language).
+    pub syntax: bool,
 }
 
 impl Effects {
@@ -197,6 +200,7 @@ impl Effects {
             mode: self.mode || other.mode,
             pending: self.pending || other.pending,
             markers: self.markers || other.markers,
+            syntax: self.syntax || other.syntax,
         }
     }
 
@@ -211,6 +215,7 @@ impl Effects {
             || self.mode
             || self.pending
             || self.markers
+            || self.syntax
     }
 }
 
@@ -253,6 +258,10 @@ pub struct Editor {
     namespaces: Vec<Option<markers::NamespaceEntry>>,
     /// Interned theme scopes for decorations, by [`ScopeId`].
     scopes: Vec<String>,
+    /// Registered languages by ID (`None`: removed; IDs are not reused).
+    languages: Vec<Option<syntax::LanguageEntry>>,
+    /// Languages set with `set_language` instead of detected.
+    chosen_language: slotmap::SecondaryMap<DocumentId, Option<crate::syntax::LanguageId>>,
 }
 
 impl Editor {
@@ -288,6 +297,8 @@ impl Editor {
             last_commit_ns: 0,
             namespaces: Vec::new(),
             scopes: Vec::new(),
+            languages: Vec::new(),
+            chosen_language: slotmap::SecondaryMap::new(),
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -347,7 +358,9 @@ impl Editor {
     pub(crate) fn insert_document(&mut self, mut document: Document) -> DocumentId {
         document.set_group_pause(self.group_pause(None));
         document.set_group_max_bytes(self.group_max_bytes(None));
-        self.documents.insert(document)
+        let doc = self.documents.insert(document);
+        self.apply_language(doc);
+        doc
     }
 
     fn default_line_ending(&self) -> LineEnding {
@@ -433,6 +446,7 @@ impl Editor {
             self.emit(EditorEvent::ViewClosed { view });
         }
         self.options.forget_document(doc);
+        self.chosen_language.remove(doc);
         self.refocus();
         Ok(())
     }
@@ -790,6 +804,8 @@ impl Editor {
                 doc.set_group_max_bytes(max_bytes);
             }
         }
+        // The `syntax` option turns parsing off and on.
+        self.apply_languages();
         for i in 0..self.tiles.len() {
             let view = self.tiles[i].0;
             self.scroll(view);

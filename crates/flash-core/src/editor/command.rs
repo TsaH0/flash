@@ -230,6 +230,7 @@ impl Editor {
         self.options.remove_owner(owner);
         self.hooks.remove_owner(owner);
         self.remove_markers_of(owner);
+        self.remove_languages_of(owner);
         self.refresh_options();
     }
 }
