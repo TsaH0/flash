@@ -124,7 +124,13 @@ enum Step {
     /// Record the commit (an ordinary edit).
     Record(Record),
     /// Move the head along a path (undo, redo, jump); record nothing.
-    Move(HistoryPath),
+    /// `steps`: for a jump of more than one step, each step's change set,
+    /// which markers are mapped through in order (a composition can merge
+    /// separate edits and map positions differently: changeset docs).
+    Move {
+        path: HistoryPath,
+        steps: Vec<ChangeSet>,
+    },
 }
 
 impl Document {
@@ -437,7 +443,15 @@ impl Document {
             down: Vec::new(),
             target: parent,
         };
-        self.commit_step(view, txn, Step::Move(path)).map(Some)
+        self.commit_step(
+            view,
+            txn,
+            Step::Move {
+                path,
+                steps: Vec::new(),
+            },
+        )
+        .map(Some)
     }
 
     /// Redoes the head's last child (the branch last created or visited) on
@@ -455,7 +469,15 @@ impl Document {
             down: vec![child],
             target: child,
         };
-        self.commit_step(view, txn, Step::Move(path)).map(Some)
+        self.commit_step(
+            view,
+            txn,
+            Step::Move {
+                path,
+                steps: Vec::new(),
+            },
+        )
+        .map(Some)
     }
 
     /// Moves to node `target` on behalf of `view`: the inverses up to the
@@ -478,8 +500,9 @@ impl Document {
             .iter()
             .map(|u| nodes[u.index()].inverse())
             .chain(path.down.iter().map(|d| nodes[d.index()].forward()));
+        let steps: Vec<ChangeSet> = steps.cloned().collect();
         let mut composed: Option<ChangeSet> = None;
-        for c in steps {
+        for c in &steps {
             composed = Some(match composed {
                 None => c.clone(),
                 Some(acc) => acc.compose(c).map_err(unreachable_algebra)?,
@@ -495,7 +518,15 @@ impl Document {
             return Ok(None);
         };
         let txn = Transaction::new(changes, Some(selection));
-        self.commit_step(view, txn, Step::Move(path)).map(Some)
+        self.commit_step(
+            view,
+            txn,
+            Step::Move {
+                path,
+                steps: if steps.len() > 1 { steps } else { Vec::new() },
+            },
+        )
+        .map(Some)
     }
 
     /// The commit machinery shared by edits and history moves.
@@ -503,8 +534,12 @@ impl Document {
         &mut self,
         view: ViewId,
         txn: Transaction,
-        step: Step,
+        mut step: Step,
     ) -> Result<Revision, CommitError> {
+        let marker_steps = match &mut step {
+            Step::Move { steps, .. } => std::mem::take(steps),
+            Step::Record(_) => Vec::new(),
+        };
         let current = self
             .selections
             .get(view)
@@ -530,7 +565,7 @@ impl Document {
             }
         }
         let plan = match step {
-            Step::Move(path) => Plan::Move(path),
+            Step::Move { path, .. } => Plan::Move(path),
             Step::Record(record) if identity => Plan::Nothing {
                 keep_open: record.group,
             },
@@ -548,8 +583,15 @@ impl Document {
         }
         if !identity {
             // Markers were valid for the text before; the change set is
-            // too, so mapping cannot fail (O(markers · log groups)).
-            self.markers.map(&changes);
+            // too, so mapping cannot fail (O(markers · log groups)). A
+            // jump maps them through each step, in order.
+            if marker_steps.is_empty() {
+                self.markers.map(&changes);
+            } else {
+                for step in &marker_steps {
+                    self.markers.map(step);
+                }
+            }
             if let (Some(syntax), Some(before)) = (&mut self.syntax, &before) {
                 syntax.record(before, &changes, &self.text);
             }

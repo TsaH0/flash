@@ -269,10 +269,15 @@ impl Editor {
         }
     }
 
-    /// `mark-clear`: removes every `mark` marker from every document.
+    /// `mark-clear`: removes every `mark` marker from every document (the
+    /// built-ins' namespace only, never another owner's markers).
     pub(crate) fn mark_clear(&mut self) -> Effects {
         let n = self
             .namespace(MARK_NAMESPACE)
+            .filter(|&ns| {
+                self.namespace_info(ns)
+                    .is_some_and(|(_, o)| o == Owner::BUILTIN)
+            })
             .map_or(0, |ns| self.clear_namespace(ns));
         let mut fx = self.notify(format_args!(
             "cleared {n} mark{}",

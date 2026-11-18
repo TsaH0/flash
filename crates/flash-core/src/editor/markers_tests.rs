@@ -203,7 +203,16 @@ fn clearing_an_owners_markers_keeps_its_namespaces() {
 fn review_mark_clear_leaves_another_owners_mark_namespace_alone() {
     let (mut ed, doc, view) = editor("one two three");
     let plugin = Owner(10);
-    let theirs = ed.register_namespace(MARK_NAMESPACE, plugin).unwrap();
+    // Adapted with the fix: the built-ins own "mark" from the start, so
+    // another owner cannot take it, and uses its own namespace.
+    assert!(matches!(
+        ed.register_namespace(MARK_NAMESPACE, plugin),
+        Err(MarkerApiError::NamespaceTaken {
+            owner: Owner::BUILTIN,
+            ..
+        })
+    ));
+    let theirs = ed.register_namespace("plugin-marks", plugin).unwrap();
     ed.add_marker(doc, MarkerSpec::new(4, 7, theirs, plugin))
         .unwrap();
     ed.set_selection(view, Selection::single(Range::new(0, 3)))

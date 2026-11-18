@@ -23,7 +23,8 @@
 //!   deletes all of its text: a non-empty marker whose range lies inside
 //!   one deleted run, or an empty one strictly inside one (the characters
 //!   on both sides of it deleted). [`OnDelete::Collapse`] markers stay,
-//!   empty, where the deletion was.
+//!   empty, at the image of their start, even when new text replaces the
+//!   deleted text (Stage 8 review F2).
 //! - Undo maps markers through the inverse change like any other commit;
 //!   it does not bring back removed markers or restore earlier ranges.
 //!
@@ -65,8 +66,9 @@ new_key_type! {
 /// takes a process-unique tag when its first marker is added, and an ID
 /// resolves only in the store whose tag it carries, so a handle from one
 /// document never finds a marker of another. IDs are not reused while
-/// the store lives. A cloned store (a cloned document) keeps its tag:
-/// the same IDs resolve in the copy.
+/// the store lives. A cloned store (a cloned document) takes a new tag,
+/// so markers added to the copy and to the original never share an ID;
+/// IDs from the original do not resolve in the copy (Stage 8 review F3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MarkerId {
     store: u64,
@@ -95,7 +97,8 @@ pub struct ScopeId(pub(crate) u32);
 /// What happens to a marker when the change deletes all of its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OnDelete {
-    /// It stays, empty, where the text was.
+    /// It stays, empty, at its start's image (also when the deleted text
+    /// is replaced).
     #[default]
     Collapse,
     /// It is removed.
@@ -274,7 +277,7 @@ struct Entry {
 }
 
 /// The markers of one document.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Markers {
     /// The chunks in order: every marker of one sorts at or before every
     /// marker of the next.
@@ -289,6 +292,25 @@ pub struct Markers {
     groups: Vec<Group>,
     /// Scratch: the chunks an edit touched.
     touched: Vec<ChunkKey>,
+}
+
+impl Clone for Markers {
+    /// The same markers under a new store tag (see [`MarkerId`]).
+    fn clone(&self) -> Markers {
+        Markers {
+            order: self.order.clone(),
+            chunks: self.chunks.clone(),
+            entries: self.entries.clone(),
+            tag: if self.tag == 0 {
+                0
+            } else {
+                NEXT_STORE.fetch_add(1, Ordering::Relaxed)
+            },
+            chunk_max: self.chunk_max,
+            groups: Vec::new(),
+            touched: Vec::new(),
+        }
+    }
 }
 
 impl Markers {
@@ -498,14 +520,17 @@ impl Markers {
             let mut prev: Option<(usize, usize, Key)> = None;
             let entries = &mut self.entries;
             chunk.slots.retain_mut(|slot| {
-                if slot.flags & INVALIDATE != 0 && deleted_whole(&groups, slot.start, slot.end) {
+                let whole = deleted_whole(&groups, slot.start, slot.end);
+                if whole && slot.flags & INVALIDATE != 0 {
                     entries.remove(slot.id);
                     return false;
                 }
                 let start = map_through(&groups, slot.start, slot.assoc(START_AFTER));
                 let end = map_through(&groups, slot.end, slot.assoc(END_AFTER));
                 slot.start = start;
-                slot.end = end.max(start);
+                // Collapse: all its text deleted, it is empty at its start
+                // (even when the deletion is replaced by new text).
+                slot.end = if whole { start } else { end.max(start) };
                 let key = slot.key();
                 if prev.is_some_and(|p| p > key) {
                     sorted = false;

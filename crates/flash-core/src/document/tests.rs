@@ -394,7 +394,8 @@ fn markers_follow_commits_and_history() {
     doc.undo(v).unwrap();
     assert_eq!(range(&doc, hello), None);
     assert_eq!(range(&doc, world), Some((10, 15)));
-    // A jump to the root maps through the composed change.
+    // A jump to the root maps markers through each step in turn (Stage 8
+    // review F1), as undoing them one by one does.
     doc.goto(v, NodeId::ROOT).unwrap();
     assert_eq!(range(&doc, world), Some((6, 11)));
     // Removal.
@@ -429,22 +430,27 @@ fn review_history(s: &str, edits: &[(std::ops::Range<usize>, &str)]) -> (Documen
 fn review_goto_maps_markers_as_undoing_each_step_does() {
     use crate::Owner;
     use crate::marker::{MarkerSpec, Namespace};
-    let (mut stepped, v) = review_history("aQb", &[(1..2, ""), (1..1, "Z")]);
-    assert_eq!(stepped.text().to_string(), "aZb");
-    let id = stepped
-        .add_marker(MarkerSpec::new(1, 2, Namespace(1), Owner::CONFIG))
-        .unwrap();
-    // A clone keeps the store's tag: the same ID resolves in it.
-    let mut jumped = stepped.clone();
+    // Two documents with the same history and marker (built twice: a
+    // clone takes a new marker tag, Stage 8 review F3).
+    let make = || {
+        let (mut doc, v) = review_history("aQb", &[(1..2, ""), (1..1, "Z")]);
+        assert_eq!(doc.text().to_string(), "aZb");
+        let id = doc
+            .add_marker(MarkerSpec::new(1, 2, Namespace(1), Owner::CONFIG))
+            .unwrap();
+        (doc, v, id)
+    };
+    let (mut stepped, v, stepped_id) = make();
+    let (mut jumped, w, jumped_id) = make();
     stepped.undo(v).unwrap();
     stepped.undo(v).unwrap();
-    jumped.goto(v, NodeId::ROOT).unwrap();
+    jumped.goto(w, NodeId::ROOT).unwrap();
     assert_eq!(stepped.text().to_string(), "aQb");
     assert_eq!(jumped.text().to_string(), "aQb");
-    let range = |d: &Document| d.markers().get(id).map(|m| (m.start, m.end));
+    let range = |d: &Document, id| d.markers().get(id).map(|m| (m.start, m.end));
     assert_eq!(
-        range(&jumped),
-        range(&stepped),
+        range(&jumped, jumped_id),
+        range(&stepped, stepped_id),
         "goto(root) (left) vs undo twice (right)"
     );
 }
@@ -457,25 +463,29 @@ fn review_goto_maps_markers_as_undoing_each_step_does() {
 fn review_goto_invalidates_markers_as_undoing_each_step_does() {
     use crate::marker::{MarkerSpec, Namespace, OnDelete};
     use crate::{Assoc, Owner};
-    let (mut stepped, v) = review_history("ad", &[(1..1, "b"), (2..2, "c")]);
-    assert_eq!(stepped.text().to_string(), "abcd");
-    let id = stepped
-        .add_marker(MarkerSpec {
-            start_gravity: Assoc::Before,
-            end_gravity: Assoc::Before,
-            on_delete: OnDelete::Invalidate,
-            ..MarkerSpec::new(2, 2, Namespace(1), Owner::CONFIG)
-        })
-        .unwrap();
-    let mut jumped = stepped.clone();
+    let make = || {
+        let (mut doc, v) = review_history("ad", &[(1..1, "b"), (2..2, "c")]);
+        assert_eq!(doc.text().to_string(), "abcd");
+        let id = doc
+            .add_marker(MarkerSpec {
+                start_gravity: Assoc::Before,
+                end_gravity: Assoc::Before,
+                on_delete: OnDelete::Invalidate,
+                ..MarkerSpec::new(2, 2, Namespace(1), Owner::CONFIG)
+            })
+            .unwrap();
+        (doc, v, id)
+    };
+    let (mut stepped, v, stepped_id) = make();
+    let (mut jumped, w, jumped_id) = make();
     stepped.undo(v).unwrap();
     stepped.undo(v).unwrap();
-    jumped.goto(v, NodeId::ROOT).unwrap();
+    jumped.goto(w, NodeId::ROOT).unwrap();
     assert_eq!(jumped.text().to_string(), stepped.text().to_string());
-    let range = |d: &Document| d.markers().get(id).map(|m| (m.start, m.end));
+    let range = |d: &Document, id| d.markers().get(id).map(|m| (m.start, m.end));
     assert_eq!(
-        range(&jumped),
-        range(&stepped),
+        range(&jumped, jumped_id),
+        range(&stepped, stepped_id),
         "goto(root) (left) vs undo twice (right)"
     );
 }

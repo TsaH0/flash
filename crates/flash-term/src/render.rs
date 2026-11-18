@@ -530,12 +530,16 @@ fn draw_span(
     };
     // Text, then its syntax highlight, then decorations (in order of
     // start), then the search highlight, then the selection or cursor.
-    let style_at = |m: Mark, matched: bool, pos: usize, highlight: Option<Style>| {
+    // A decoration styles a grapheme if it covers any of its `len` bytes
+    // (one that starts inside a cluster, on a combining mark, is drawn:
+    // Stage 8 review F5).
+    let style_at = |m: Mark, matched: bool, pos: usize, len: usize, highlight: Option<Style>| {
         let mut base = ui.text;
         if let Some(h) = highlight {
             base = base.patch(h);
         }
-        for (r, style) in decorations.iter().take_while(|(r, _)| r.start <= pos) {
+        let end = pos + len.max(1);
+        for (r, style) in decorations.iter().take_while(|(r, _)| r.start < end) {
             if pos < r.end {
                 base = base.patch(*style);
             }
@@ -565,7 +569,7 @@ fn draw_span(
             pos += g.len();
             continue;
         }
-        let style = style_at(mark(pos), in_match(pos), pos, syntax_at(pos));
+        let style = style_at(mark(pos), in_match(pos), pos, g.len(), syntax_at(pos));
         let x = x0 + (column.max(left) - left) as u16;
         let visible = end.min(right) - column.max(left);
         if g == "\t" || column < left || end > right {
@@ -589,7 +593,7 @@ fn draw_span(
                 x_right,
                 " ",
                 1,
-                style_at(m, false, content.end, None),
+                style_at(m, false, content.end, 1, None),
                 false,
             );
         }
