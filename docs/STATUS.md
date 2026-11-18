@@ -142,14 +142,22 @@ branch `stage-10` (from `stage-9`), awaiting approval.
   dependency) runs servers on a manager thread with reader and writer
   threads per process: framing, JSON-RPC, UTF-8/UTF-16 converted per
   line off the main thread, each commit sent as `contentChanges` last
-  first, bounded queues with whole-text resync, timeouts, restart with
-  backoff as a new session, shutdown with a kill. In the core:
+  first. After the owner's review (stage-10.md G.2) the manager owns
+  backpressure and session state: the main thread never blocks (an
+  inbox; syncs merge per document), anything that did not fit a writer
+  is resent by itself, `initialize` is validated and has a deadline, a
+  session's end reaches the editor at once, sync None/Full/Incremental
+  is honoured, and replaced or timed-out calls are cancelled. Timeouts,
+  restart with backoff as a new session, shutdown with a kill. In the
+  core:
   diagnostics as markers (`diagnostic.<severity>`, the message on the
   status line), `g d` definition, `space k` hover and insert `C-space`
-  completion in a popup, every reply dropped unless its session,
-  revision (and for hover and completion, focus and cursor) still match.
-  pty p99 with a server attached 0.24–0.32 ms; a rust-analyzer smoke
-  test runs here.
+  completion in a popup (filtered by the typed word), every reply
+  dropped unless its session, revision (and for hover and completion,
+  focus and cursor) still match. pty p99 with a server attached
+  0.26–0.36 ms; a rust-analyzer pty test (diagnostic, hover, definition,
+  completion accepted and saved) runs here; on this workspace
+  rust-analyzer answers in 0–76 ms.
 
 ## Implemented but not fully verified
 
@@ -177,11 +185,16 @@ branch `stage-10` (from `stage-9`), awaiting approval.
 - Stage 9's idle-mode and pty comparisons are confounded by CPU power
   states (a busy worker keeps the core awake, so highlighted runs measure
   faster); absolute numbers are within budget (stage-9.md F).
-- Stage 10 has no independent review. Through the app, the pty tests
-  cover a diagnostics flood and a hung server at quit; crashes, restarts
-  and late answers are tested against the transport only
-  (stage-10.md G.1 #8). rust-analyzer answered none of the completions
-  asked while typing into the 1 MB fixture (stage-10.md F).
+- Stage 10: the owner's review (stage-10.md G.2) is fixed; no
+  fresh-context review has re-checked the fixes. Through the app, the
+  pty tests cover a diagnostics flood, a hung server at quit, and
+  completion; crashes, restarts and late answers are tested against
+  the transport only (stage-10.md G.1 #8). On the 1 MB fixture
+  rust-analyzer itself takes 30–100 s per hover and then exits; the
+  editor's 10 s timeout fires first (stage-10.md F).
+- The 1.85 build minimum is not compiled here: the let-chains that broke
+  it (Stages 9 and 10) are removed, and no 1.85 toolchain or CI exists
+  (DECISIONS 053, amended).
 - Save durability is argued from operation order, not tested by crash
   or power-loss experiments (DECISIONS 052).
 - File ownership preservation (`fchown`) is tested only by simulation
@@ -197,8 +210,9 @@ branch `stage-10` (from `stage-9`), awaiting approval.
   The owner kept the 8 MiB cap and deferred new grammars. Fixes are on
   `stage-9`. Awaiting the owner's approval of Stages 8 and 9.
 - Owner keymap change landed separately (`3045755`, DECISIONS 060).
-- Stage 10 (LSP): complete on `stage-10`, awaiting the owner's
-  approval and a decision on an independent review.
+- Stage 10 (LSP): the owner's review (2026-11-19) held approval; all
+  its findings are fixed on `stage-10` (stage-10.md G.2). Awaiting the
+  owner's approval.
 - Owner decision requested (stage-7c.md I): the grid costs 2–3× the 7b
   renderer's CPU per frame (render stage p50 95–106 → 229–264 µs, same
   day) for 8.6× fewer bytes; keep it, or make the grid cheaper.
