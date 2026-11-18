@@ -199,13 +199,24 @@ impl Stages {
 }
 
 /// Language-server answer times (Stage 10), kept apart from key latency:
-/// from a call being queued to its reply reaching the main loop, plus how
-/// many diagnostics batches were taken. Bounded: at most `capacity`
-/// answers, and calls never answered are forgotten past 1,024.
+/// from a call being queued to its reply reaching the main loop, by what
+/// the editor made of the reply (used, empty, stale, failed, timed out),
+/// plus calls replaced before an answer (cancelled on the server), calls
+/// still unanswered, and how many diagnostics batches were taken.
+/// Bounded: at most `capacity` times per kind; unanswered calls are
+/// forgotten past 1,024.
 #[derive(Debug, Default)]
 pub struct LspTimes {
     sent: std::collections::HashMap<u64, Instant>,
-    answers: Vec<u64>,
+    /// The editor waits for one call at a time: the newest.
+    outstanding: Option<u64>,
+    calls: u64,
+    used: Vec<u64>,
+    empty: Vec<u64>,
+    stale: u64,
+    failed: u64,
+    timed_out: u64,
+    replaced: u64,
     capacity: usize,
     batches: u64,
 }
@@ -218,21 +229,37 @@ impl LspTimes {
         }
     }
 
-    /// Call `id` was queued at `at`.
+    /// Call `id` was queued at `at` (replacing the outstanding one).
     pub fn sent(&mut self, id: u64, at: Instant) {
+        if let Some(previous) = self.outstanding.replace(id) {
+            if self.sent.remove(&previous).is_some() {
+                self.replaced += 1;
+            }
+        }
         if self.sent.len() >= 1024 {
             self.sent.clear();
         }
+        self.calls += 1;
         self.sent.insert(id, at);
     }
 
-    /// The reply to call `id` arrived at `at` (an unknown id is ignored).
-    pub fn answered(&mut self, id: u64, at: Instant) {
-        if let Some(sent) = self.sent.remove(&id) {
-            if self.answers.len() < self.capacity {
-                let ns = at.saturating_duration_since(sent).as_nanos();
-                self.answers.push(u64::try_from(ns).unwrap_or(u64::MAX));
-            }
+    /// The reply to call `id` arrived at `at`, and the editor made
+    /// `outcome` of it (an unknown id is ignored).
+    pub fn answered(&mut self, id: u64, at: Instant, outcome: flash_core::lsp::ReplyOutcome) {
+        use flash_core::lsp::ReplyOutcome;
+        let Some(sent) = self.sent.remove(&id) else {
+            return;
+        };
+        let ns = u64::try_from(at.saturating_duration_since(sent).as_nanos()).unwrap_or(u64::MAX);
+        let times = match outcome {
+            ReplyOutcome::Used => &mut self.used,
+            ReplyOutcome::Empty => &mut self.empty,
+            ReplyOutcome::Stale => return self.stale += 1,
+            ReplyOutcome::Failed => return self.failed += 1,
+            ReplyOutcome::TimedOut => return self.timed_out += 1,
+        };
+        if times.len() < self.capacity {
+            times.push(ns);
         }
     }
 
@@ -241,21 +268,32 @@ impl LspTimes {
         self.batches += n as u64;
     }
 
-    /// One JSON object: `fields`, the batch count, and the answers'
-    /// percentiles (zeros if there were none).
+    /// One JSON object: `fields`, the counts, and the percentiles of the
+    /// used and the empty answers (zeros if none).
     pub fn to_json(&self, fields: &str) -> String {
-        let s = summarize(&self.answers).unwrap_or(Summary {
-            events: 0,
-            p50: 0,
-            p95: 0,
-            p99: 0,
-            max: 0,
-        });
+        let summary = |v: &[u64]| {
+            summarize(v)
+                .unwrap_or(Summary {
+                    events: 0,
+                    p50: 0,
+                    p95: 0,
+                    p99: 0,
+                    max: 0,
+                })
+                .to_json("")
+        };
         let sep = if fields.is_empty() { "" } else { "," };
         format!(
-            r#"{{{fields}{sep}"diagnostic_batches":{},"answers":{}}}"#,
+            r#"{{{fields}{sep}"diagnostic_batches":{},"calls":{},"used":{},"empty":{},"stale":{},"failed":{},"timed_out":{},"replaced":{},"unanswered":{}}}"#,
             self.batches,
-            s.to_json("")
+            self.calls,
+            summary(&self.used),
+            summary(&self.empty),
+            self.stale,
+            self.failed,
+            self.timed_out,
+            self.replaced,
+            self.sent.len(),
         )
     }
 }
@@ -265,25 +303,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lsp_times_are_from_queue_to_reply() {
+    fn lsp_times_are_by_outcome() {
+        use flash_core::lsp::ReplyOutcome::{Empty, Failed, Stale, TimedOut, Used};
         use std::time::Duration;
         let t = Instant::now();
-        let mut times = LspTimes::new(2);
+        let ms = |n| t + Duration::from_millis(n);
+        let mut times = LspTimes::new(8);
+        // 1 is replaced by 2 before an answer; 1's late answer is ignored.
         times.sent(1, t);
         times.sent(2, t);
+        times.answered(1, ms(1), Used);
+        times.answered(2, ms(5), Used);
+        times.answered(2, ms(9), Used);
         times.sent(3, t);
-        times.answered(1, t + Duration::from_millis(3));
-        times.answered(1, t + Duration::from_millis(9));
-        times.answered(7, t);
-        times.answered(2, t + Duration::from_millis(5));
-        times.answered(3, t + Duration::from_millis(7));
+        times.answered(3, ms(7), Empty);
+        times.sent(4, t);
+        times.answered(4, ms(1), Stale);
+        times.sent(5, t);
+        times.answered(5, ms(1), Failed);
+        times.sent(6, t);
+        times.answered(6, ms(1), TimedOut);
+        times.sent(7, t);
         times.diagnostics(4);
         assert_eq!(
             times.to_json(r#""source":"lsp""#),
-            r#"{"source":"lsp","diagnostic_batches":4,"answers":{"events":2,"p50_ns":5000000,"p95_ns":5000000,"p99_ns":5000000,"max_ns":5000000}}"#,
-            "one answer per call, unknown ids ignored, at most the capacity"
+            concat!(
+                r#"{"source":"lsp","diagnostic_batches":4,"calls":7,"#,
+                r#""used":{"events":1,"p50_ns":5000000,"p95_ns":5000000,"p99_ns":5000000,"max_ns":5000000},"#,
+                r#""empty":{"events":1,"p50_ns":7000000,"p95_ns":7000000,"p99_ns":7000000,"max_ns":7000000},"#,
+                r#""stale":1,"failed":1,"timed_out":1,"replaced":1,"unanswered":1}"#
+            )
         );
-        assert!(LspTimes::new(8).to_json("").contains(r#""events":0"#));
+        assert!(
+            LspTimes::new(8)
+                .to_json("")
+                .contains(r#""used":{"events":0"#)
+        );
     }
 
     #[test]

@@ -201,23 +201,6 @@ fn too_many_pending_changes_resync_in_full() {
 }
 
 #[test]
-fn the_app_can_ask_for_a_full_resync() {
-    let mut ed = lsp_editor(true);
-    let doc = ed.open(Text::from("a"), Some("a.rs".into()));
-    ed.open_view(doc).unwrap();
-    lsp_requests(&mut ed);
-    ed.lsp_resync(doc);
-    let requests = lsp_requests(&mut ed);
-    assert!(matches!(
-        &requests[..],
-        [Request::LspSync {
-            sync: Sync::Full,
-            ..
-        }]
-    ));
-}
-
-#[test]
 fn language_changes_detach_and_reattach() {
     let mut ed = lsp_editor(true);
     ed.load_config(

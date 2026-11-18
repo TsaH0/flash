@@ -44,6 +44,10 @@ fn options() -> Options {
 
 impl Harness {
     fn new(name: &str, args: &[&str], text: &str) -> Harness {
+        Harness::new_with(name, args, text, options())
+    }
+
+    fn new_with(name: &str, args: &[&str], text: &str, options: Options) -> Harness {
         let mut ed = Editor::new(80, 24);
         ed.register_language(
             LanguageInfo {
@@ -65,7 +69,7 @@ impl Harness {
         let doc = ed.open(Text::from(text), Some(path));
         let view = ed.open_view(doc).unwrap();
         let (tx, events) = mpsc::channel();
-        let lsp = Lsp::spawn(move |e| tx.send(e).is_ok(), options()).unwrap();
+        let lsp = Lsp::spawn(move |e| tx.send(e).is_ok(), options).unwrap();
         let mut h = Harness {
             ed,
             lsp,
@@ -77,11 +81,12 @@ impl Harness {
         h
     }
 
+    /// Hands the editor's requests over; they are never refused (syncs
+    /// merge, attach and detach queue), so no resync is ever asked for.
     fn route(&mut self) {
         for r in self.ed.take_requests() {
-            if let Handled::Full { doc } = self.lsp.handle(r) {
-                self.ed.lsp_resync(doc);
-            }
+            let handled = self.lsp.handle(r);
+            assert!(!matches!(handled, Handled::Busy { .. }), "{handled:?}");
         }
     }
 
@@ -92,10 +97,6 @@ impl Harness {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.events.recv_timeout(left) {
                 Ok(e) if want(&e) => return e,
-                Ok(LspEvent::Resync { doc }) => {
-                    self.ed.lsp_resync(doc);
-                    self.route();
-                }
                 Ok(_) => {}
                 Err(_) => panic!("timed out waiting for {what}"),
             }
@@ -272,10 +273,7 @@ fn a_hung_server_times_requests_out() {
     let started = Instant::now();
     h.call(1, 0, CallKind::Hover);
     let body = h.reply(1);
-    assert!(
-        matches!(&body, ReplyBody::Failed(m) if m.contains("in time")),
-        "{body:?}"
-    );
+    assert_eq!(body, ReplyBody::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(3));
 }
 
@@ -344,7 +342,10 @@ fn replies_convert_positions() {
     h.attached();
     // Hover at byte 5 (after the emoji and a space): UTF-16 column 3.
     h.call(1, 5, CallKind::Hover);
-    assert_eq!(h.reply(1), ReplyBody::Hover(Some("hover 0:3".into())));
+    assert_eq!(
+        h.reply(1),
+        ReplyBody::Hover(Some("hover 0:3 cancelled 0".into()))
+    );
     h.call(2, 0, CallKind::Definition);
     match h.reply(2) {
         ReplyBody::Definition(Some(l)) => {
@@ -374,4 +375,222 @@ fn replies_convert_positions() {
     };
     h.lsp.handle(Request::LspCall(call));
     assert!(matches!(h.reply(4), ReplyBody::Failed(m) if m.contains("stale")));
+}
+
+// ---- Review (2026-11-19): backpressure, initialization, sync kinds ----
+
+fn harness_with(name: &str, args: &[&str], text: &str, options: Options) -> Harness {
+    Harness::new_with(name, args, text, options)
+}
+
+/// Polls `server_text` until it equals the editor's text, or fails after
+/// `WAIT` with both.
+fn converges(h: &mut Harness, what: &str) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let server = h.server_text();
+        if server.as_deref() == Some(h.text().as_str()) {
+            return;
+        }
+        if Instant::now() > deadline {
+            panic!(
+                "{what}: the server's text never caught up\n server: {server:?}\n editor: {:?}",
+                h.text()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Review blocker: a `didChange` that did not fit the writer's queue left
+/// the document out of sync for good. The client now resends the newest
+/// text by itself once the writer has room, with no further edit.
+#[test]
+fn a_full_writer_queue_recovers_without_another_edit() {
+    let options = Options {
+        outbound: 2,
+        ..options()
+    };
+    let mut h = harness_with("overflow", &["--stall-ms", "3000"], "start\n", options);
+    h.attached();
+    // The first change stalls the server; the rest back up the pipe and
+    // the two-message writer queue (1 KiB lines: the pipe fills too). All
+    // of them while it is stalled, so only the client's own retry can
+    // bring it up to date.
+    let chunk = format!("{}\n", "x".repeat(1023));
+    let start = Instant::now();
+    for _ in 0..200 {
+        h.commit(&[(0..0, chunk.as_str())]);
+    }
+    assert!(
+        start.elapsed() < Duration::from_millis(2000),
+        "the edits must end during the stall: {:?}",
+        start.elapsed()
+    );
+    // No more edits: the server must still end with the editor's text.
+    converges(&mut h, "after the stall");
+    // And calls at the current revision work again.
+    let at = h.text().len();
+    h.call(1, at, CallKind::Hover);
+    assert!(
+        matches!(h.reply(1), ReplyBody::Hover(_)),
+        "a call after catching up is answered"
+    );
+}
+
+/// Review: a server that refuses `initialize` is not reported as started
+/// and gets no documents; it is not restarted.
+#[test]
+fn a_refused_initialize_is_a_failure_not_a_start() {
+    let mut h = Harness::new("reject", &["--reject-init"], "x\n");
+    let status = h.wait_for("a status", |e| matches!(e, LspEvent::Status(_)));
+    let LspEvent::Status(status) = status else {
+        unreachable!()
+    };
+    assert!(
+        status.contains("initialization failed") && status.contains("no workspace for you"),
+        "{status}"
+    );
+    let later: Vec<LspEvent> = h.events.try_iter().collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let later: Vec<LspEvent> = later.into_iter().chain(h.events.try_iter()).collect();
+    assert!(
+        !later
+            .iter()
+            .any(|e| matches!(e, LspEvent::Attached { .. } | LspEvent::Status(_))),
+        "no attach, no restart: {later:?}"
+    );
+    h.call(1, 0, CallKind::Hover);
+    assert!(matches!(h.reply(1), ReplyBody::Failed(m) if m.contains("not running")));
+}
+
+/// Review: a server that never answers `initialize` is stopped after the
+/// start timeout and restarted (as a crash), not left "starting".
+#[test]
+fn a_start_that_never_answers_times_out_and_restarts() {
+    let options = Options {
+        start_timeout: Duration::from_millis(300),
+        ..options()
+    };
+    let mut h = harness_with("noinit", &["--no-init"], "x\n", options);
+    let started = Instant::now();
+    h.wait_for(
+        "the start timeout",
+        |e| matches!(e, LspEvent::Status(s) if s.contains("did not start in time; restarting")),
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    // The next attempt times out too (a new process each time).
+    h.wait_for(
+        "the second timeout",
+        |e| matches!(e, LspEvent::Status(s) if s.contains("did not start in time")),
+    );
+}
+
+/// Review: `change: 0` (None) means no `didChange` at all; the server
+/// keeps what it was opened with.
+#[test]
+fn sync_none_sends_no_changes() {
+    let mut h = Harness::new("syncnone", &["--sync-none"], "one\n");
+    h.attached();
+    h.commit(&[(0..0, "x")]);
+    h.commit(&[(0..0, "y")]);
+    assert_eq!(h.server_text().as_deref(), Some("one\n"));
+    // Calls are not held back waiting for a sync that never comes.
+    let at = h.text().len();
+    h.call(1, at, CallKind::Hover);
+    assert!(matches!(h.reply(1), ReplyBody::Hover(_)));
+}
+
+/// Review: a call replaced by a newer one is cancelled on the server
+/// (`$/cancelRequest`) and never answered.
+#[test]
+fn a_replaced_call_is_cancelled_and_not_answered() {
+    let options = Options {
+        timeout: Duration::from_secs(2),
+        ..options()
+    };
+    let mut h = harness_with("cancel", &["--delay-ms", "200"], "abc\n", options);
+    h.attached();
+    h.call(1, 0, CallKind::Hover);
+    h.call(2, 1, CallKind::Hover);
+    let body = h.reply(2);
+    assert_eq!(body, ReplyBody::Hover(Some("hover 0:1 cancelled 1".into())));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !h.events
+            .try_iter()
+            .any(|e| matches!(e, LspEvent::Reply(r) if r.id == 1)),
+        "the replaced call got no reply"
+    );
+}
+
+/// Review: a crash ends the session in the editor at once (`Stopped`),
+/// before the restart attaches a new one.
+#[test]
+fn a_crash_ends_the_session_before_the_restart() {
+    let mut h = Harness::new("stopped", &["--crash-after", "4"], "one\n");
+    let first = h.attached();
+    h.commit(&[(0..0, "x")]);
+    h.commit(&[(0..0, "y")]);
+    let stopped = h.wait_for("stopped", |e| matches!(e, LspEvent::Stopped { .. }));
+    assert_eq!(
+        stopped,
+        LspEvent::Stopped {
+            doc: h.doc,
+            session: first
+        }
+    );
+    let second = h.attached();
+    assert!(second > first);
+}
+
+/// Review: closing the last document of a server that will not stop does
+/// not hold up another server (the stop runs off the manager thread), and
+/// `handle` returns at once throughout.
+#[test]
+fn stopping_a_slow_server_does_not_hold_up_another() {
+    let options = Options {
+        kill_after: Duration::from_secs(2),
+        ..options()
+    };
+    let mut h = harness_with("slow-a", &["--ignore-shutdown"], "a\n", options);
+    h.attached();
+    // A second document in another directory: another server.
+    let other =
+        h.ed.open(Text::from("bcd\n"), Some(dir("slow-b").join("b.rs")));
+    let other_view = h.ed.open_view(other).unwrap();
+    h.route();
+    h.wait_for(
+        "the second attach",
+        |e| matches!(e, LspEvent::Attached { doc, .. } if *doc == other),
+    );
+    // Close the first: its server is told to stop and ignores it.
+    h.ed.set_focus(h.view).unwrap();
+    let start = Instant::now();
+    h.ed.close_document(h.doc).unwrap();
+    h.route();
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "handle blocked"
+    );
+    let revision = h.ed.document(other).unwrap().revision();
+    let call = Call {
+        id: 9,
+        doc: other,
+        revision,
+        offset: 1,
+        kind: CallKind::Hover,
+    };
+    assert!(matches!(
+        h.lsp.handle(Request::LspCall(call)),
+        Handled::Queued
+    ));
+    let body = h.reply(9);
+    assert!(matches!(body, ReplyBody::Hover(_)), "{body:?}");
+    assert!(
+        start.elapsed() < Duration::from_millis(1000),
+        "the other server waited for the stop: {:?}",
+        start.elapsed()
+    );
+    let _ = other_view;
 }

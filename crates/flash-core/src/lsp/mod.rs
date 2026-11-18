@@ -115,12 +115,6 @@ impl DocLsp {
         }
     }
 
-    /// The next sync sends the whole text.
-    pub(crate) fn request_full(&mut self) {
-        self.pending = Vec::new();
-        self.full = true;
-    }
-
     /// What to send, if anything.
     pub(crate) fn take(&mut self) -> Option<Sync> {
         if std::mem::take(&mut self.full) {
@@ -242,8 +236,27 @@ pub enum ReplyBody {
     /// Plain text (Markdown shown as written).
     Hover(Option<String>),
     Completion(Vec<CompletionItem>),
-    /// The server failed, timed out, restarted, or the call was stale.
+    /// The server failed or restarted, or the call was stale or could
+    /// not be sent.
     Failed(String),
+    /// No answer in time (the request was cancelled on the server).
+    TimedOut,
+}
+
+/// What became of a reply ([`crate::Editor::lsp_reply_outcome`]), for
+/// measuring the servers apart from what the editor shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyOutcome {
+    /// Current, with something to show or a cursor moved.
+    Used,
+    /// Current, but nothing in it (no definition, hover, or completions).
+    Empty,
+    /// Not the outstanding call, another session, older text, or the
+    /// cursor or focus moved: dropped.
+    Stale,
+    /// The server answered with an error, or the call failed.
+    Failed,
+    TimedOut,
 }
 
 /// The answer to [`Call`] `id`, from server session `session`.

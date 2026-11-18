@@ -516,3 +516,75 @@ fn the_new_keys_are_rebindable_defaults() {
         Some("completion-dismiss")
     );
 }
+
+// ---- Review (2026-11-19): session end, outcomes ----
+
+#[test]
+fn a_stopped_session_drops_its_replies_and_diagnostics_at_once() {
+    use crate::lsp::{Diagnostic, Diagnostics, Severity};
+    let (mut ed, doc, _) = attached_editor("let a = 1;\n");
+    let revision = ed.document(doc).unwrap().revision();
+    ed.lsp_diagnostics(Diagnostics {
+        doc,
+        session: 7,
+        revision,
+        items: vec![Diagnostic {
+            start: 0,
+            end: 3,
+            severity: Severity::Error,
+            message: "e".into(),
+        }],
+        dropped: 0,
+    });
+    press(&mut ed, "space k");
+    let call = one_call(&mut ed);
+    // Another session's end changes nothing.
+    assert!(!ed.lsp_stopped(doc, 6).markers);
+    let fx = ed.lsp_stopped(doc, 7);
+    assert!(fx.markers, "diagnostics cleared");
+    let ns = ed.namespace(LSP_NAMESPACE).unwrap();
+    assert_eq!(
+        ed.document(doc)
+            .unwrap()
+            .markers()
+            .iter()
+            .filter(|m| m.namespace == ns)
+            .count(),
+        0
+    );
+    let (fx, outcome) = ed.lsp_reply_outcome(reply(&call, ReplyBody::Hover(Some("x".into()))));
+    assert_eq!(outcome, crate::lsp::ReplyOutcome::Stale);
+    assert!(!fx.popup);
+    // New calls wait for the next session.
+    press(&mut ed, "space k");
+    assert!(calls(&mut ed).is_empty());
+    assert!(ed.message().contains("starting"), "{}", ed.message());
+}
+
+#[test]
+fn reply_outcomes_say_what_became_of_each_reply() {
+    use crate::lsp::ReplyOutcome::{Empty, Failed, Stale, TimedOut, Used};
+    let (mut ed, _, view) = attached_editor("let a = 1;\n");
+    let ask = |ed: &mut Editor, body: ReplyBody| {
+        press(ed, "space k");
+        let call = one_call(ed);
+        ed.lsp_reply_outcome(reply(&call, body)).1
+    };
+    assert_eq!(ask(&mut ed, ReplyBody::Hover(Some("a".into()))), Used);
+    assert_eq!(ask(&mut ed, ReplyBody::Hover(None)), Empty);
+    assert_eq!(ask(&mut ed, ReplyBody::Failed("x".into())), Failed);
+    assert_eq!(ask(&mut ed, ReplyBody::TimedOut), TimedOut);
+    assert!(
+        ed.message().contains("no answer in time"),
+        "{}",
+        ed.message()
+    );
+    press(&mut ed, "space k");
+    let call = one_call(&mut ed);
+    ed.set_selection(view, Selection::point(3)).unwrap();
+    assert_eq!(
+        ed.lsp_reply_outcome(reply(&call, ReplyBody::Hover(Some("a".into()))))
+            .1,
+        Stale
+    );
+}
