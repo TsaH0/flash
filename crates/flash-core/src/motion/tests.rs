@@ -104,6 +104,37 @@ fn line_start_and_end() {
     assert_eq!(go("a\n", 2, Motion::LineEnd), 2);
 }
 
+/// Vim's `^`: the first character of the line that is not a space or a
+/// tab; on a blank line, the end of its content.
+#[test]
+fn line_first_nonblank() {
+    let m = Motion::LineFirstNonblank;
+    assert_eq!(go("  \tab\n", 5, m), 3);
+    assert_eq!(go("  \tab\n", 0, m), 3);
+    assert_eq!(go("ab\n  cd", 7, m), 5, "second line");
+    assert_eq!(go("x", 1, m), 0, "no indent");
+    assert_eq!(go("   \nx", 1, m), 3, "blank line: its end");
+    assert_eq!(go("  \r\nx", 0, m), 2, "CRLF: before the terminator");
+    assert_eq!(go("\u{3000}a", 4, m), 0, "only spaces and tabs are blank");
+    assert_eq!(go("", 0, m), 0);
+}
+
+/// Vim's `$`: the last character of the line (a whole grapheme), the
+/// line start on an empty line.
+#[test]
+fn line_last_char() {
+    let m = Motion::LineLastChar;
+    assert_eq!(go("abc\n", 0, m), 2);
+    assert_eq!(go("abc\r\nd", 1, m), 2, "CRLF");
+    assert_eq!(
+        go("ab\ne\u{301}", 3, m),
+        3,
+        "a combining sequence is one character"
+    );
+    assert_eq!(go("ab\n\nx", 3, m), 3, "empty line: its start");
+    assert_eq!(go("", 0, m), 0);
+}
+
 #[test]
 fn document_start_and_end() {
     assert_eq!(go("ab\ncd", 3, Motion::DocumentStart), 0);

@@ -14,7 +14,9 @@ const T4: NonZeroU8 = NonZeroU8::new(4).unwrap();
 fn every_motion(count: usize) -> Vec<Motion> {
     let mut v = vec![
         Motion::LineStart,
+        Motion::LineFirstNonblank,
         Motion::LineEnd,
+        Motion::LineLastChar,
         Motion::DocumentStart,
         Motion::DocumentEnd,
     ];

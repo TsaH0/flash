@@ -1672,3 +1672,27 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   the option.
 - **Reopen if:** trees become cheaper (a newer Tree-sitter), or users
   edit large generated sources and want them highlighted.
+
+## 060 — Owner keymap: Ctrl+C leaves Insert mode; `H` and `L` are vim's `^` and `$`
+
+- **Date:** 2026-11-18 (owner decision, landed apart from any stage)
+- **Decision:** in the default keymap (`default-config.toml`), Ctrl+C in
+  insert mode runs `normal-mode` instead of `copy`; Ctrl+C in normal
+  (and extend) mode still copies, and `y` copies. In normal mode `H`
+  runs `move-line-first-nonblank` (new motion `LineFirstNonblank`: the
+  first character of the line that is not a space or a tab, the end of
+  the content on a blank line) and `L` runs `move-line-last-char` (new
+  motion `LineLastChar`: the start of the line's last grapheme, so the
+  block sits on the last character as vim's `$` does; the line start
+  when empty). Both motions also get `extend-…` commands. `Home`/`End`
+  and `g h`/`g l` are unchanged (column 0, and the position before the
+  terminator).
+- **Alternatives:** `L` = `move-line-end` (the block would sit on the
+  terminator, past the last character: not `$`); `H` = `move-line-start`
+  (column 0: vim's `0`, not `^`); binding them in extend mode too (not
+  asked for).
+- **Evidence:** `motion/tests.rs` (`line_first_nonblank`,
+  `line_last_char`), both motions in the motion property tests,
+  `editor/tests.rs` (`h_l_and_ctrl_c_defaults`); three copy tests moved
+  off insert-mode Ctrl+C.
+- **Reopen if:** the owner wants copy on a Ctrl key in insert mode again.

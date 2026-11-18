@@ -77,7 +77,9 @@ fn motion_of(ed: &Editor, v: ViewId, name: &str, count: usize) -> Option<Motion>
             direction: Forward,
         },
         "line-start" => Motion::LineStart,
+        "line-first-nonblank" => Motion::LineFirstNonblank,
         "line-end" => Motion::LineEnd,
+        "line-last-char" => Motion::LineLastChar,
         "document-start" => Motion::DocumentStart,
         "document-end" => Motion::DocumentEnd,
         "page-up" => Motion::Vertical {
@@ -104,7 +106,7 @@ fn motion_of(ed: &Editor, v: ViewId, name: &str, count: usize) -> Option<Motion>
     })
 }
 
-const MOTIONS: [&str; 14] = [
+const MOTIONS: [&str; 16] = [
     "left",
     "right",
     "up",
@@ -112,7 +114,9 @@ const MOTIONS: [&str; 14] = [
     "word-left",
     "word-right",
     "line-start",
+    "line-first-nonblank",
     "line-end",
+    "line-last-char",
     "document-start",
     "document-end",
     "page-up",
