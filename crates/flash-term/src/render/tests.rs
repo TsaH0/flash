@@ -1624,6 +1624,7 @@ fn the_completion_list_keeps_its_selected_item_in_view() {
     let items = (0..12)
         .map(|i| CompletionItem {
             label: format!("item{i:02}"),
+            filter: format!("item{i:02}"),
             insert: format!("item{i:02}"),
             replace: None,
         })

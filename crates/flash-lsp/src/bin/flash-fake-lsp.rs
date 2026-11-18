@@ -270,12 +270,16 @@ fn main() {
                 let word_start = text[..at]
                     .rfind(|c: char| !c.is_alphanumeric() && c != '_')
                     .map_or(0, |i| i + 1);
+                // Out of order by `sortText`, one not matching the typed
+                // word (unless it is empty): the client sorts and filters.
+                let word = &text[word_start..at];
                 json!([
-                    { "label": "alpha" },
-                    { "label": "beta", "textEdit": {
+                    { "label": "unrelated", "sortText": "0" },
+                    { "label": format!("{word}beta"), "sortText": "2", "textEdit": {
                         "range": { "start": position(&text, word_start, utf16), "end": position(&text, at, utf16) },
                         "newText": "beta_value",
                     }},
+                    { "label": format!("{word}alpha"), "sortText": "1" },
                 ])
             }
             _ => Value::Null,
