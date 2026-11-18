@@ -284,10 +284,16 @@ fn status_shows_path_modified_cursors_and_message() {
         Selection::new([Range::point(0), Range::point(2)], 0).unwrap(),
     )
     .unwrap();
-    ed.handle(&Event::Key(KeyEvent::new(
-        KeyCode::Char('c'),
-        Modifiers::CTRL,
-    )));
+    // `copy` with nothing selected (in insert mode Ctrl+C now leaves the
+    // mode: DECISIONS 060).
+    ed.run_named(
+        "copy",
+        &flash_core::Context {
+            view: None,
+            count: None,
+            arg: None,
+        },
+    );
     let status = screen(&ed).row(2);
     assert!(
         status.starts_with("INSERT  dir/a.txt [+]  2 cursors  1:1"),

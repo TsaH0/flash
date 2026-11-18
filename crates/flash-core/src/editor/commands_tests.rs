@@ -480,7 +480,11 @@ fn copy_cut_and_paste_with_several_cursors() {
     let (mut ed, doc, view) = editor_with("ab cd ef", None);
     let sel = Selection::new([Range::new(0, 2), Range::new(3, 5)], 0).unwrap();
     ed.set_selection(view, sel).unwrap();
+    // Ctrl+C copies in normal mode (in insert mode it leaves the mode:
+    // DECISIONS 060).
+    ed.set_mode(view, ModeId::NORMAL);
     let fx = ed.handle(&ctrl('c'));
+    ed.set_mode(view, ModeId::INSERT);
     assert!(fx.requests && fx.message);
     assert_eq!(ed.register(), ["ab", "cd"]);
     assert_eq!(
@@ -516,7 +520,7 @@ fn copy_with_nothing_selected_and_paste_with_nothing_copied() {
     let (mut ed, doc, _) = editor_with("abc", None);
     ed.handle(&ctrl('v'));
     assert_eq!(ed.message(), "nothing to paste");
-    ed.handle(&ctrl('c'));
+    ed.command_line("copy");
     assert_eq!(ed.message(), "nothing selected");
     assert!(ed.register().is_empty());
     assert!(ed.take_requests().is_empty());

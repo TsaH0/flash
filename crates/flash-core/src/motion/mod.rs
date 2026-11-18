@@ -63,8 +63,16 @@ pub enum Motion {
     Word { count: usize, direction: Direction },
     /// Start of the head's line.
     LineStart,
+    /// The first character of the head's line that is not a space or a
+    /// tab (vim's `^`); the end of the content on a blank line.
+    /// O(indentation).
+    LineFirstNonblank,
     /// End of the head's line content, before its terminator.
     LineEnd,
+    /// The start of the last grapheme of the head's line content (vim's
+    /// `$`, where a block cursor sits on the last character); the line
+    /// start on an empty line. O(log n).
+    LineLastChar,
     /// `count` lines up or down, keeping a goal display column.
     Vertical {
         count: usize,
@@ -211,7 +219,27 @@ impl Motion {
             }
             Motion::Word { count, direction } => (word(text, head, count, direction)?, None),
             Motion::LineStart => (text.line_start(text.line_of_offset(head)?)?, None),
+            Motion::LineFirstNonblank => {
+                let line = text.line_range(text.line_of_offset(head)?)?;
+                let mut pos = line.start;
+                for g in text.graphemes(line.start, Direction::Forward)? {
+                    if pos >= line.end || (g != " " && g != "\t") {
+                        break;
+                    }
+                    pos += g.len();
+                }
+                (pos.min(line.end), None)
+            }
             Motion::LineEnd => (text.line_range(text.line_of_offset(head)?)?.end, None),
+            Motion::LineLastChar => {
+                let line = text.line_range(text.line_of_offset(head)?)?;
+                if line.is_empty() {
+                    (line.start, None)
+                } else {
+                    let last = text.move_graphemes(line.end, 1, Direction::Backward)?;
+                    (last.max(line.start), None)
+                }
+            }
             Motion::Vertical {
                 count,
                 direction,

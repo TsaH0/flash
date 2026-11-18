@@ -928,3 +928,32 @@ fn a_hook_edit_after_a_key_keeps_every_visible_view_current() {
     assert!(fired.get());
     assert_visible_views_current(&ed);
 }
+
+/// The owner's default keys (2026-11-18): in normal mode `H` goes to the
+/// first non-blank character (vim `^`) and `L` to the line's end (`$`);
+/// Ctrl+C leaves insert mode, and still copies in normal mode.
+#[test]
+fn h_l_and_ctrl_c_defaults() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("    let x = 1;\nnext\n"), None);
+    let view = ed.open_view(doc).unwrap();
+    assert_eq!(ed.view(view).unwrap().mode(), ModeId::NORMAL);
+    ed.set_selection(view, Selection::point(8)).unwrap();
+    ed.handle(&plain(KeyCode::Char('H')));
+    assert_eq!(ed.cursor_position(view), Some(4), "H: first non-blank");
+    ed.handle(&plain(KeyCode::Char('L')));
+    // Normal mode's block covers the last character before the newline.
+    assert_eq!(ed.cursor_position(view), Some(13), "L: line end");
+    // Ctrl+C in normal mode copies the selection.
+    ed.set_selection(view, Selection::single(Range::new(4, 7)))
+        .unwrap();
+    ed.handle(&ctrl(KeyCode::Char('c')));
+    assert_eq!(ed.register(), ["let"]);
+    // In insert mode it returns to normal mode, typing nothing.
+    ed.handle(&plain(KeyCode::Char('i')));
+    assert_eq!(ed.view(view).unwrap().mode(), ModeId::INSERT);
+    let before = ed.document(doc).unwrap().text().to_string();
+    ed.handle(&ctrl(KeyCode::Char('c')));
+    assert_eq!(ed.view(view).unwrap().mode(), ModeId::NORMAL);
+    assert_eq!(ed.document(doc).unwrap().text().to_string(), before);
+}
