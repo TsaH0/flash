@@ -649,8 +649,8 @@ stage; the decisions already made are recorded here.
   binding is rebindable.
 - **Exceptions to Helix:**
   - `mi{char}` / `ma{char}` work like vim's `vi"`: inside a pair, the pair around the cursor;
-    otherwise the next pair after the cursor on the same line (targets.vim's "seek"). Helix
-    needs the cursor inside.
+    otherwise the next pair after the cursor on the same line (targets.vim's "seek"), never one
+    before it. Helix needs the cursor inside.
   - `C-c` in insert mode returns to normal mode (DECISIONS 060).
   - `X` selects lines upward: the current line, and each repeat adds the line above. It is
     `x` mirrored.
@@ -664,6 +664,11 @@ stage; the decisions already made are recorded here.
     already behaves like vim's very-magic, and in it `\v` means a vertical tab.
 - **Line numbers:** relative numbering shows the cursor's own line as its real number (vim's
   `number` plus `relativenumber`, choice A of 2026-11-19).
+- **Helix wins everywhere else** (2026-11-19), the CUA keys included: `C-s` saves to the
+  jumplist, `C-o` jumps back, `C-c` in normal mode toggles comments, `C-x` decrements, and so on.
+  Saving and quitting are `:w`, `:q` and their forms. Surround stays Helix's: `ms` add, `mr`
+  replace, `md` delete.
+- **Fuzzy matching: `frizbee`** (2026-11-19), not `nucleo`.
 
 **11a — Keymap correctness and line numbers**
 
@@ -696,8 +701,7 @@ stage; the decisions already made are recorded here.
   `C-a`/`C-x`, `&`, `_`, `A-;`, comments, paging (`C-b`, `C-f`, `C-u`, `C-d`).
 - Text objects for `mi`/`ma` (word, WORD, paragraph, the bracket and quote pairs, and the
   Tree-sitter objects for function, class, argument and comment where the language has them),
-  with the seek rule above; `mm`; surround (add, replace, delete), on the keys the owner settles
-  in 11b's design (below).
+  with the seek rule above; `mm`; surround (`ms`, `mr`, `md`).
 - Registers (`"`) and macros: `Q` records into a register, `q` replays (Helix's keys).
 - The jumplist: `C-o`, `C-i`, `C-s`.
 - Go-to-word labels on `ret` (and `g w`).
@@ -717,8 +721,8 @@ stage; the decisions already made are recorded here.
   `path:line:col` line in the output, `ret` opens that place (a compile command's errors).
   Helix's `|`, `!`, `A-|`, `A-!` and `$` (pipe the selections through a command, insert or
   append its output, keep the selections it accepts) on the same runner.
-- A picker component: the popup grown into a filtered list with a preview, fuzzy matching off
-  the main thread for large sets, results bounded. Pickers: files (`space f`, honouring
+- A picker component: the popup grown into a filtered list with a preview, fuzzy matching with
+  `frizbee` off the main thread for large sets, results bounded. Pickers: files (`space f`, honouring
   `.gitignore`), buffers (`space b`), document and workspace symbols (`space s`, `space S`,
   LSP), diagnostics (`space d`, `space D`), the jumplist (`space j`), global search
   (`space /`), the command palette (`space ?`), references (`g r`, LSP).
@@ -733,24 +737,18 @@ both modes; line numbers in all three settings with wrap and scroll; the shell r
 pickers never block typing (real-pty p99 still under 2 ms on the 1 MB fixture with a picker
 open and a command streaming output).
 
-**Open for 11a's design**
+**Open**
 
-- Flash's CUA keys clash with Helix: `C-s` save (Helix: save to the jumplist), `C-q` quit,
-  `C-o` open (Helix: jump back), `C-c` copy in normal mode (Helix: toggle comment), `C-x` cut
-  (Helix: decrement), `C-v` paste. "All keys like Helix" says Helix wins. The owner confirms,
-  or names the ones to keep.
-- `mi`/`ma` seek: after the cursor only, or also the last pair before it on the line when
-  nothing follows.
-- `space v`: "anything is selected" taken as some selection longer than one grapheme (in
-  normal mode the cursor itself is a one-grapheme selection).
-- Dependencies for 11c: a fuzzy matcher (Helix uses `nucleo`) and a gitignore-aware walker
-  (`ignore`), or written here; each needs the owner's approval and a check against the 1.85
-  build minimum (DECISIONS 053).
+- `space v`: "anything is selected" taken as some selection longer than one grapheme (in normal
+  mode the cursor itself is a one-grapheme selection). 11b's design confirms it.
+- `frizbee` 0.13.0 (the version in the local cache) declares Rust 1.89. Flash's libraries and
+  binary build on 1.85 (DECISIONS 053), so using it raises that minimum to 1.89, unless an older
+  release builds on 1.85 (11c's design checks). Its only runtime dependency is optional
+  (`serde`); it uses `unsafe` for SIMD (allowed outside `flash-core`).
+- The file picker's walk: the `ignore` crate (in the local cache) for `.gitignore`, or written
+  here. Needs the owner's approval as a dependency.
 - LSP rename and code actions (Helix's `space r`, `space a`) were Stage 10 non-goals. They are
   in this stage only if the owner adds them.
-- Surround keys (owner, 2026-11-19: "replace `msr` and `msd` by just `md` and `ms`"). Helix
-  binds `ms` add, `mr` replace, `md` delete; it has no `msr` or `msd`. To settle: which action
-  `ms` and `md` take, and where the remaining one goes.
 
 ### Stage 12 — Luau scripting and plugins
 
