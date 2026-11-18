@@ -753,8 +753,8 @@ fn interactive_latency() {
     let render = std::env::var("FLASH_PTY_RENDER").unwrap_or_else(|_| "cells".to_owned());
     // `FLASH_PTY_LSP=none|fake|rust-analyzer` (Stage 10): the fixture as
     // valid Rust, with a language server attached (`fake` floods 100
-    // diagnostics batches after each change) and a completion asked every
-    // 25 keys, or none (the baseline). The server's answer times are
+    // diagnostics batches after each change), a completion asked every 25
+    // keys and one after a pause, or none (the baseline). The server's answer times are
     // the log's second line (`"source":"lsp"`), apart from key latency.
     let config = lsp.as_deref().filter(|&l| l != "none").map(|server| {
         let (command, args): (std::path::PathBuf, &[&str]) = match server {
@@ -799,6 +799,22 @@ fn interactive_latency() {
             s.send(keys[i % keys.len()]);
         }
         thread::sleep(Duration::from_millis(5));
+    }
+    if server {
+        // Review: then a pause, one completion, and time for its answer
+        // (`FLASH_PTY_ANSWER_S`, default 30), so the log shows whether a
+        // completion is answered once typing stops, apart from the ones
+        // replaced while typing.
+        let answer = std::env::var("FLASH_PTY_ANSWER_S")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(30);
+        thread::sleep(Duration::from_secs(1));
+        s.send(b"\x00");
+        thread::sleep(Duration::from_secs(answer));
+        // Esc closes the list (if any) and stays in insert mode.
+        s.send(b"\x1b");
+        thread::sleep(Duration::from_millis(100));
     }
     // Quit without saving: Ctrl+Q, then confirm (the output may hold only
     // the changed cells of the question, so it is not looked for).
