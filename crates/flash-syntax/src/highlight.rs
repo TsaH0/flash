@@ -1,0 +1,129 @@
+//! Highlight captures over rope chunks, flattened into disjoint spans.
+
+use std::ops::Range;
+
+use flash_core::Text;
+use flash_core::syntax::Span;
+use streaming_iterator::StreamingIterator;
+use tree_sitter::{Node, Query, QueryCursor, Tree};
+
+/// In-progress matches a query cursor keeps (Tree-sitter drops the oldest
+/// beyond it; highlighting a window needs few at once).
+const MATCH_LIMIT: u32 = 256;
+
+/// The bytes of `range` of `text`, chunk by chunk, without allocating
+/// (each step is one O(log n) chunk lookup).
+pub(crate) struct Chunks<'a> {
+    text: &'a Text,
+    at: usize,
+    end: usize,
+}
+
+impl<'a> Chunks<'a> {
+    pub(crate) fn new(text: &'a Text, range: Range<usize>) -> Chunks<'a> {
+        Chunks {
+            text,
+            at: range.start,
+            end: range.end.min(text.byte_len()),
+        }
+    }
+}
+
+impl<'a> Iterator for Chunks<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        if self.at >= self.end {
+            return None;
+        }
+        let (chunk, start) = self.text.chunk_containing(self.at)?;
+        let bytes = chunk.as_bytes();
+        let slice = &bytes[self.at - start..bytes.len().min(self.end - start)];
+        self.at += slice.len();
+        Some(slice)
+    }
+}
+
+/// The highlights of `windows` (sorted, disjoint) of `tree` over `text`:
+/// sorted, disjoint spans, each inside its window.
+pub(crate) fn highlight(
+    cursor: &mut QueryCursor,
+    query: &Query,
+    tree: &Tree,
+    text: &Text,
+    windows: &[Range<usize>],
+) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut captures: Vec<(usize, usize, u32, u32)> = Vec::new();
+    cursor.set_match_limit(MATCH_LIMIT);
+    for window in windows {
+        captures.clear();
+        cursor.set_byte_range(window.clone());
+        let provider = |node: Node| Chunks::new(text, node.byte_range());
+        let mut matches = cursor.captures(query, tree.root_node(), provider);
+        while let Some((m, i)) = matches.next() {
+            let c = m.captures[*i];
+            let (start, end) = (c.node.start_byte(), c.node.end_byte());
+            captures.push((start, end, m.pattern_index as u32, c.index));
+        }
+        for mut span in flatten(&mut captures) {
+            span.start = span.start.max(window.start);
+            span.end = span.end.min(window.end);
+            if span.start < span.end {
+                out.push(span);
+            }
+        }
+    }
+    out
+}
+
+/// Flattens captures `(start, end, pattern, capture)` (nested or disjoint,
+/// as a tree's nodes are) into disjoint spans in order: inside a node,
+/// an inner node's capture wins; for one node captured by several
+/// patterns, the first pattern wins (Tree-sitter's highlight convention).
+/// Adjacent spans of one capture merge; empty captures are dropped.
+/// O(c log c).
+pub fn flatten(captures: &mut Vec<(usize, usize, u32, u32)>) -> Vec<Span> {
+    captures.retain(|c| c.0 < c.1);
+    captures.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    captures.dedup_by(|later, earlier| (later.0, later.1) == (earlier.0, earlier.1));
+    let mut out: Vec<Span> = Vec::with_capacity(captures.len());
+    let mut emit = |start: usize, end: usize, capture: u32| {
+        if start >= end {
+            return;
+        }
+        match out.last_mut() {
+            Some(last) if last.end == start && last.capture == capture => last.end = end,
+            _ => out.push(Span {
+                start,
+                end,
+                capture,
+            }),
+        }
+    };
+    // Open captures (end, capture), innermost last; `pos`: drawn up to.
+    let mut stack: Vec<(usize, u32)> = Vec::new();
+    let mut pos = 0;
+    for &(start, end, _, capture) in captures.iter() {
+        while let Some(&(e, c)) = stack.last() {
+            if e > start {
+                break;
+            }
+            emit(pos, e, c);
+            pos = pos.max(e);
+            stack.pop();
+        }
+        if let Some(&(_, c)) = stack.last() {
+            emit(pos, start, c);
+        }
+        pos = pos.max(start);
+        // Nodes nest; clamp a capture that would outlive its parent.
+        let end = stack.last().map_or(end, |&(e, _)| end.min(e));
+        stack.push((end, capture));
+    }
+    while let Some((e, c)) = stack.pop() {
+        emit(pos, e, c);
+        pos = pos.max(e);
+    }
+    out
+}

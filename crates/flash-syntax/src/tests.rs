@@ -1,0 +1,385 @@
+//! Parsing, highlighting, and the worker (Stage 9).
+
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use flash_core::syntax::{Edits, Span, SyntaxDone, SyntaxJob};
+use flash_core::{ChangeSet, DocumentId, Editor, Owner, Request, Text, Transaction, ViewId};
+use proptest::prelude::*;
+
+use crate::worker::merge;
+use crate::{DocState, Syntax, SyntaxWorker, flatten, languages};
+
+fn editor_with(text: &str, path: &str) -> (Editor, DocumentId, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    for info in languages() {
+        ed.register_language(info, Owner::BUILTIN);
+    }
+    let doc = ed.open(Text::from(text), Some(path.into()));
+    let view = ed.open_view(doc).unwrap();
+    (ed, doc, view)
+}
+
+fn job_of(ed: &mut Editor) -> Option<SyntaxJob> {
+    ed.take_requests().into_iter().find_map(|r| match r {
+        Request::Syntax(job) => Some(job),
+        _ => None,
+    })
+}
+
+fn not_cancelled() -> AtomicBool {
+    AtomicBool::new(false)
+}
+
+#[test]
+fn every_grammar_parses_and_its_query_compiles() {
+    let mut syntax = Syntax::new();
+    let samples = [
+        ("rust", "fn main() { let x = 1; }\n"),
+        ("toml", "[a]\nb = \"c\"\n"),
+        ("json", "{\"a\": [1, true, null]}\n"),
+        ("c", "int main(void) { return 0; }\n"),
+        ("python", "def f(x):\n    return x + 1\n"),
+    ];
+    assert_eq!(languages().len(), samples.len());
+    for (name, source) in samples {
+        let tree = syntax.parse_fresh(name, &Text::from(source)).unwrap();
+        assert!(
+            !tree.root_node().has_error(),
+            "{name}: {}",
+            tree.root_node().to_sexp()
+        );
+        let captures = syntax.capture_names(name).unwrap();
+        assert!(!captures.is_empty(), "{name}");
+    }
+    assert!(syntax.capture_names("cobol").is_none());
+}
+
+#[test]
+fn flatten_innermost_wins_and_first_pattern_wins() {
+    const A: u32 = 7;
+    const B: u32 = 8;
+    const C: u32 = 9;
+    let mut captures = vec![(0, 10, 0, A), (2, 4, 1, B), (2, 4, 0, C)];
+    let s = |start, end, capture| Span {
+        start,
+        end,
+        capture,
+    };
+    assert_eq!(
+        flatten(&mut captures),
+        [s(0, 2, A), s(2, 4, C), s(4, 10, A)]
+    );
+    // Siblings, a gap, and nesting two deep.
+    let mut captures = vec![(0, 3, 0, A), (5, 20, 0, B), (6, 12, 0, C), (8, 9, 0, A)];
+    assert_eq!(
+        flatten(&mut captures),
+        [
+            s(0, 3, A),
+            s(5, 6, B),
+            s(6, 8, C),
+            s(8, 9, A),
+            s(9, 12, C),
+            s(12, 20, B)
+        ]
+    );
+    // Empty captures are dropped; adjacent equal captures merge.
+    let mut captures = vec![(0, 0, 0, A), (1, 2, 0, A), (2, 3, 0, A)];
+    assert_eq!(flatten(&mut captures), [s(1, 3, A)]);
+}
+
+#[test]
+fn keywords_are_captured() {
+    let (mut ed, doc, _) = editor_with("fn main() {}\n", "main.rs");
+    let job = job_of(&mut ed).unwrap();
+    let mut syntax = Syntax::new();
+    let mut state = None;
+    let done = syntax.run(&mut state, job, &not_cancelled()).unwrap();
+    assert_eq!(done.doc, doc);
+    let fn_span = done.spans.iter().find(|s| s.start == 0).unwrap();
+    assert_eq!(fn_span.end, 2);
+    assert_eq!(done.captures[fn_span.capture as usize], "keyword");
+    let main = done.spans.iter().find(|s| s.start == 3).unwrap();
+    assert!(done.captures[main.capture as usize].starts_with("function"));
+    // Spans are sorted, disjoint, and inside the window.
+    assert!(done.spans.windows(2).all(|w| w[0].end <= w[1].start));
+    assert!(done.spans.iter().all(|s| s.end <= done.windows[0].end));
+}
+
+/// The tree after random edits, parsed incrementally with the editor's
+/// recorded edits, equals a fresh parse of the same text.
+fn incremental_matches_fresh(base: &str, steps: &[Vec<(usize, usize, String)>]) {
+    let (mut ed, doc, view) = editor_with(base, "a.rs");
+    let mut syntax = Syntax::new();
+    let mut state: Option<DocState> = None;
+    let job = job_of(&mut ed).unwrap();
+    syntax.run(&mut state, job, &not_cancelled()).unwrap();
+    for step in steps {
+        let text = ed.document(doc).unwrap().text().clone();
+        let len = text.byte_len();
+        let s = text.to_string();
+        let mut edits: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+        let mut at = 0;
+        for (a, b, insert) in step {
+            let a = floor(&s, at.max(*a % (len + 1)));
+            let b = floor(&s, a.max(*b % (len + 1)));
+            if a < at {
+                continue;
+            }
+            edits.push((a..b, insert.as_str()));
+            at = b + 1;
+        }
+        let edits: Vec<_> = edits.into_iter().filter(|(r, _)| r.end <= len).collect();
+        let changes = ChangeSet::from_edits(len, edits).unwrap();
+        ed.commit(view, Transaction::new(changes, None)).unwrap();
+        if let Some(job) = job_of(&mut ed) {
+            assert!(
+                matches!(job.edits, Edits::Incremental { .. }),
+                "{:?}",
+                job.edits
+            );
+            syntax.run(&mut state, job, &not_cancelled()).unwrap();
+        }
+        let current = ed.document(doc).unwrap().text().clone();
+        let fresh = syntax.parse_fresh("rust", &current).unwrap();
+        let incremental = state.as_ref().unwrap().tree();
+        assert_eq!(nodes(incremental), nodes(&fresh), "after {step:?} on {s:?}");
+    }
+}
+
+/// A node: kind, byte range, start and end points.
+type NodeInfo = (
+    String,
+    std::ops::Range<usize>,
+    (usize, usize),
+    (usize, usize),
+);
+
+/// Every node: kind, byte range, and start and end points (the shape
+/// alone, `to_sexp`, would not see wrong points).
+fn nodes(tree: &tree_sitter::Tree) -> Vec<NodeInfo> {
+    let mut out = Vec::new();
+    let mut cursor = tree.walk();
+    'walk: loop {
+        let n = cursor.node();
+        out.push((
+            n.kind().to_owned(),
+            n.byte_range(),
+            (n.start_position().row, n.start_position().column),
+            (n.end_position().row, n.end_position().column),
+        ));
+        if cursor.goto_first_child() || cursor.goto_next_sibling() {
+            continue;
+        }
+        loop {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+            if cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn floor(s: &str, mut at: usize) -> usize {
+    at = at.min(s.len());
+    while !s.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+fn rust_piece() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just("fn ".to_owned()),
+        Just("let x = 1;".to_owned()),
+        Just("{".to_owned()),
+        Just("}".to_owned()),
+        Just("\n".to_owned()),
+        Just("\"s\"".to_owned()),
+        Just("// é 老\n".to_owned()),
+        Just("(a, b)".to_owned()),
+        Just("".to_owned()),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn incremental_parse_equals_a_fresh_parse(
+        base in prop::collection::vec(rust_piece(), 0..30).prop_map(|v| v.concat()),
+        steps in prop::collection::vec(
+            prop::collection::vec((any::<usize>(), any::<usize>(), rust_piece()), 1..4),
+            1..6,
+        ),
+    ) {
+        incremental_matches_fresh(&base, &steps);
+    }
+}
+
+#[test]
+fn chunked_input_matches_contiguous() {
+    let source = "fn main() {\n    let s = \"老虎\";\n}\n".repeat(2_000);
+    let text = Text::from(source.as_str());
+    assert!(text.chunks().count() > 1, "the text spans several chunks");
+    let mut syntax = Syntax::new();
+    let chunked = syntax.parse_fresh("rust", &text).unwrap();
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .unwrap();
+    let contiguous = parser.parse(&source, None).unwrap();
+    assert_eq!(
+        chunked.root_node().to_sexp(),
+        contiguous.root_node().to_sexp()
+    );
+}
+
+/// A worker whose deliveries go to a channel, and can be held: while the
+/// test holds the gate, the worker blocks after finishing a job.
+fn gated_worker() -> (SyntaxWorker, mpsc::Receiver<SyntaxDone>, Arc<Mutex<()>>) {
+    let (tx, rx) = mpsc::channel();
+    let gate = Arc::new(Mutex::new(()));
+    let held = Arc::clone(&gate);
+    let worker = SyntaxWorker::spawn(move |done| {
+        let _wait = held.lock().unwrap();
+        tx.send(done).is_ok()
+    })
+    .unwrap();
+    (worker, rx, gate)
+}
+
+#[test]
+fn jobs_before_a_parse_finishes_are_coalesced() {
+    let (mut ed, _, view) = editor_with(&"fn a() {}\n".repeat(50), "a.rs");
+    let (worker, rx, gate) = gated_worker();
+    let hold = gate.lock().unwrap();
+    worker.submit(job_of(&mut ed).unwrap());
+    // The worker has the first job and is blocked delivering it; four more
+    // edits each queue a job into the same slot.
+    std::thread::sleep(Duration::from_millis(50));
+    for i in 0..4 {
+        let len = ed
+            .document(ed.view(view).unwrap().doc())
+            .unwrap()
+            .text()
+            .byte_len();
+        let c = ChangeSet::from_edits(len, [(i..i, "x")]).unwrap();
+        ed.commit(view, Transaction::new(c, None)).unwrap();
+        worker.submit(job_of(&mut ed).unwrap());
+    }
+    drop(hold);
+    let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let second = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let doc = ed.view(view).unwrap().doc();
+    assert_eq!(second.revision, ed.document(doc).unwrap().revision());
+    assert!(first.revision < second.revision);
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "one result, not four"
+    );
+    // The coalesced edits brought the tree to the final text: highlights
+    // of the shifted `fn`s match a fresh run.
+    let mut fresh = Syntax::new();
+    let mut state = None;
+    let mut job = job_of(&mut ed).unwrap_or_else(|| SyntaxJob {
+        doc,
+        revision: second.revision,
+        language: second.language.clone(),
+        edits: Edits::Reset,
+        text: ed.document(doc).unwrap().text().clone(),
+        windows: second.windows.clone(),
+    });
+    job.edits = Edits::Reset;
+    let want = fresh.run(&mut state, job, &not_cancelled()).unwrap();
+    assert_eq!(second.spans, want.spans);
+}
+
+#[test]
+fn close_cancels_and_forgets() {
+    let big = "fn a() { let x = (1, 2); }\n".repeat(60_000);
+    let (mut ed, doc, _) = editor_with(&big, "big.rs");
+    let big_job = job_of(&mut ed).unwrap();
+    // How long the big parse takes here (debug or release).
+    let started = std::time::Instant::now();
+    Syntax::new().parse_fresh("rust", &big_job.text).unwrap();
+    let full = started.elapsed();
+    let (worker, rx, _gate) = gated_worker();
+    worker.submit(big_job);
+    std::thread::sleep(full / 10);
+    worker.close(doc);
+    // A later job for it parses from scratch (no stale tree): a small
+    // document under the same ID highlights, and arrives long before the
+    // big parse could have finished (it was cancelled, not run out).
+    let (mut small, _, _) = editor_with("fn b() {}\n", "b.rs");
+    let mut job = job_of(&mut small).unwrap();
+    job.doc = doc;
+    job.edits = Edits::Incremental {
+        base: flash_core::Revision::ZERO,
+        edits: vec![],
+    };
+    let closed_at = std::time::Instant::now();
+    worker.submit(job);
+    let done = rx.recv_timeout(full * 4).unwrap();
+    assert!(
+        closed_at.elapsed() < full / 2,
+        "small job after {:?}; a full parse takes {full:?}",
+        closed_at.elapsed()
+    );
+    assert_eq!(done.windows.first(), Some(&(0..10)));
+    assert!(done.spans.iter().any(|s| s.start == 0 && s.end == 2));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "nothing for the closed parse"
+    );
+}
+
+#[test]
+fn a_job_for_an_unknown_language_delivers_nothing() {
+    let (mut ed, _, _) = editor_with("fn b() {}\n", "b.rs");
+    let mut job = job_of(&mut ed).unwrap();
+    job.language = Arc::from("cobol");
+    let mut syntax = Syntax::new();
+    assert!(syntax.run(&mut None, job, &not_cancelled()).is_none());
+}
+
+#[test]
+fn merged_jobs_keep_every_edit() {
+    let (mut ed, _, view) = editor_with("fn a() {}\n", "a.rs");
+    let first = job_of(&mut ed).unwrap();
+    let mut jobs = Vec::new();
+    for i in 0..3 {
+        let len = ed.document(first.doc).unwrap().text().byte_len();
+        let c = ChangeSet::from_edits(len, [(i..i, "x")]).unwrap();
+        ed.commit(view, Transaction::new(c, None)).unwrap();
+        jobs.push(job_of(&mut ed).unwrap());
+    }
+    let last = jobs.last().unwrap().clone();
+    let mut jobs = jobs.into_iter();
+    let mut merged = jobs.next().unwrap();
+    for job in jobs {
+        merged = merge(merged, job);
+    }
+    assert_eq!(merged.revision, last.revision);
+    match &merged.edits {
+        Edits::Incremental { base, edits } => {
+            assert_eq!(*base, first.revision);
+            let starts: Vec<usize> = edits.iter().map(|e| e.start_byte).collect();
+            assert_eq!(starts, [0, 1, 2]);
+        }
+        Edits::Reset => panic!("expected the edits concatenated"),
+    }
+    // A job that does not start where the merged one ends resets.
+    let stale = SyntaxJob {
+        edits: Edits::Incremental {
+            base: first.revision,
+            edits: vec![],
+        },
+        ..last
+    };
+    assert_eq!(merge(merged, stale).edits, Edits::Reset);
+}
