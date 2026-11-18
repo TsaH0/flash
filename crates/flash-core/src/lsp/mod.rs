@@ -223,6 +223,9 @@ pub struct Location {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionItem {
     pub label: String,
+    /// What the typed word is matched against (`filterText`, else the
+    /// label).
+    pub filter: String,
     pub insert: String,
     /// Bytes of the call's text the insertion replaces (the item's
     /// `textEdit` range), if the server gave one.
@@ -358,6 +361,52 @@ impl Popup {
             PopupContent::Hover(_) => None,
         }
     }
+}
+
+/// The items whose filter text matches `word` (the word before the
+/// cursor; empty keeps all): those starting with it, then those starting
+/// with it in any case, then those holding its letters in order (any
+/// case); each group in the server's order. O(items · filter length).
+pub fn matching(items: Vec<CompletionItem>, word: &str) -> Vec<CompletionItem> {
+    if word.is_empty() {
+        return items;
+    }
+    let lower = word.to_lowercase();
+    let rank = |filter: &str| -> Option<u8> {
+        if filter.starts_with(word) {
+            return Some(0);
+        }
+        let f = filter.to_lowercase();
+        if f.starts_with(&lower) {
+            return Some(1);
+        }
+        let mut letters = f.chars();
+        lower.chars().all(|c| letters.any(|l| l == c)).then_some(2)
+    };
+    let mut ranked: Vec<(u8, CompletionItem)> = items
+        .into_iter()
+        .filter_map(|i| Some((rank(&i.filter)?, i)))
+        .collect();
+    // Stable: the server's order within a group.
+    ranked.sort_by_key(|(r, _)| *r);
+    ranked.into_iter().map(|(_, i)| i).collect()
+}
+
+/// The start of the word (letters, digits, `_`) that ends at `at`.
+pub fn word_start(text: &Text, at: usize) -> usize {
+    let line = text.line_of_offset(at).unwrap_or(0);
+    let start = text.line_start(line).unwrap_or(0).min(at);
+    let Ok(before) = text.slice(start..at) else {
+        return at;
+    };
+    let before = before.to_string();
+    let word: usize = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .map(char::len_utf8)
+        .sum();
+    at - word
 }
 
 #[cfg(test)]

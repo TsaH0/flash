@@ -65,6 +65,7 @@ fn loaded(s: &str) -> Loaded {
 fn item(label: &str, replace: Option<(usize, usize)>) -> CompletionItem {
     CompletionItem {
         label: label.into(),
+        filter: label.into(),
         insert: label.into(),
         replace,
     }
@@ -483,7 +484,7 @@ fn a_bad_edit_range_is_refused_without_changing_the_text() {
     let (mut ed, doc, _, call) = completing();
     ed.lsp_reply(reply(
         &call,
-        ReplyBody::Completion(vec![item("x", Some((8, 99)))]),
+        ReplyBody::Completion(vec![item("vex", Some((8, 99)))]),
     ));
     press(&mut ed, "tab");
     assert_eq!(text(&ed, doc), "let x = ve\n");
@@ -587,4 +588,61 @@ fn reply_outcomes_say_what_became_of_each_reply() {
             .1,
         Stale
     );
+}
+
+/// Review follow-up: servers send every candidate in scope (rust-analyzer
+/// does) and leave filtering to the client. The list keeps the items that
+/// match the word before the cursor: exact-case prefix first, then any
+/// case, then the word's letters in order, each group in the server's
+/// order.
+#[test]
+fn completion_keeps_the_items_matching_the_word_before_the_cursor() {
+    let (mut ed, _, _) = attached_editor("let x = \n");
+    let (mut ed, call) = {
+        ed.set_selection(ed.focus().unwrap(), Selection::point(8))
+            .unwrap();
+        press(&mut ed, "i m a t c");
+        press(&mut ed, "C-space");
+        let call = one_call(&mut ed);
+        (ed, call)
+    };
+    let labels = |ed: &Editor| -> Vec<String> {
+        match ed.popup().map(|p| p.content()) {
+            Some(PopupContent::Completion { items, .. }) => {
+                items.iter().map(|i| i.label.clone()).collect()
+            }
+            _ => vec![],
+        }
+    };
+    let mut filtered = item("FilteredAs", None);
+    filtered.filter = "matchbox".into();
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![
+            item("self::", None),
+            item("my_attach", None),
+            item("MATCHES", None),
+            item("match", None),
+            item("x", None),
+            filtered,
+            item("matches!", None),
+        ]),
+    ));
+    assert_eq!(
+        labels(&ed),
+        ["match", "FilteredAs", "matches!", "MATCHES", "my_attach"]
+    );
+    // Nothing matches: no list, a message.
+    press(&mut ed, "z");
+    press(&mut ed, "C-space");
+    let call = one_call(&mut ed);
+    let outcome = ed
+        .lsp_reply_outcome(reply(
+            &call,
+            ReplyBody::Completion(vec![item("self::", None)]),
+        ))
+        .1;
+    assert_eq!(outcome, crate::lsp::ReplyOutcome::Empty);
+    assert!(ed.popup().is_none());
+    assert!(ed.message().contains("no completions"), "{}", ed.message());
 }

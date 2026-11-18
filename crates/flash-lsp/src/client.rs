@@ -1050,11 +1050,21 @@ impl Manager {
                         .map_or(&[][..], Vec::as_slice),
                     _ => &[],
                 };
-                let items = items
-                    .iter()
-                    .take(500)
+                // In the server's order (`sortText`, else the label),
+                // matched against the word before the cursor here, off the
+                // main thread, then capped.
+                let mut sorted: Vec<&Value> = items.iter().collect();
+                sorted.sort_by(|a, b| sort_key(a).cmp(sort_key(b)));
+                let all: Vec<CompletionItem> = sorted
+                    .into_iter()
                     .filter_map(|item| completion_item(item, text, encoding))
                     .collect();
+                let word = text
+                    .slice(flash_core::lsp::word_start(text, call.offset)..call.offset)
+                    .map(|w| w.to_string())
+                    .unwrap_or_default();
+                let mut items = flash_core::lsp::matching(all, &word);
+                items.truncate(MAX_COMPLETIONS);
                 ReplyBody::Completion(items)
             }
         }
@@ -1440,8 +1450,20 @@ fn hover_text(contents: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Completion items kept from one answer, at most (after matching).
+const MAX_COMPLETIONS: usize = 500;
+
+/// How the server orders an item: its `sortText`, else its label.
+fn sort_key(item: &Value) -> &str {
+    item["sortText"]
+        .as_str()
+        .or_else(|| item["label"].as_str())
+        .unwrap_or("")
+}
+
 fn completion_item(item: &Value, text: &Text, enc: Encoding) -> Option<CompletionItem> {
     let label = item["label"].as_str()?.to_owned();
+    let filter = item["filterText"].as_str().unwrap_or(&label).to_owned();
     let edit = item.get("textEdit");
     let insert = edit
         .and_then(|e| e["newText"].as_str())
@@ -1462,6 +1484,7 @@ fn completion_item(item: &Value, text: &Text, enc: Encoding) -> Option<Completio
     });
     Some(CompletionItem {
         label,
+        filter,
         insert,
         replace,
     })

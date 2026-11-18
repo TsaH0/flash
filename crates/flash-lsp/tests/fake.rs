@@ -357,8 +357,10 @@ fn replies_convert_positions() {
     h.call(3, 10, CallKind::Completion);
     match h.reply(3) {
         ReplyBody::Completion(items) => {
-            assert_eq!(items[0].label, "alpha");
-            assert_eq!(items[0].insert, "alpha");
+            // Sorted by `sortText`; "unrelated" does not match "cd".
+            let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+            assert_eq!(labels, ["cdalpha", "cdbeta"]);
+            assert_eq!(items[0].insert, "cdalpha");
             assert_eq!(items[1].insert, "beta_value");
             assert_eq!(items[1].replace, Some((8, 10)));
         }

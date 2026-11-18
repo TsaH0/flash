@@ -1097,6 +1097,66 @@ fn rust_analyzer_diagnostics_hover_and_definition() {
         &move |t| unstyled(&t[before..]).contains("  1:4  "),
         b"gd",
     );
+    // Completion after a pause: a new line in `main` (line 8), `matc`,
+    // then Ctrl+Space. `match` is nowhere in the crate, so seeing it means
+    // the list is up; Tab accepts it, and the saved file has it.
+    s.send(b"6jo    let _y = matc");
+    s.wait_until("the typed line", |s| {
+        unstyled(&s.text()).contains("let _y = matc")
+    });
+    thread::sleep(Duration::from_millis(1000));
+    let before = s.text().len();
+    wait(
+        &mut s,
+        "completion",
+        &move |t| unstyled(&t[before..]).contains("match"),
+        b"\x00",
+    );
+    s.send(b"\t\x13");
+    s.wait_until("the save", |s| s.text().contains("saved "));
+    let saved = fs::read_to_string(&doc).unwrap();
+    assert!(saved.contains("    let _y = match"), "{saved}");
+    let before = s.text().len();
+    s.send(b"\x1b");
+    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
+/// Review: completion after a pause, through the app with the fake
+/// server: the list shows, Tab accepts the selected item, the saved file
+/// has it, and one undo removes it.
+#[test]
+fn completion_after_a_pause_is_shown_and_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("a.rs");
+    fs::write(&doc, "fn main() {}\n").unwrap();
+    let config = lsp_config(dir.path(), &fake_server(), &[]);
+    let mut s = Session::start(&[Path::new("--config"), &config, &doc], &[]);
+    s.wait_ready();
+    s.wait_until("the server", |s| s.text().contains("test: started"));
+    s.send(b"Ozz");
+    s.wait_until("the typed text", |s| unstyled(&s.text()).contains("zz"));
+    thread::sleep(Duration::from_millis(300));
+    let before = s.text().len();
+    s.send(b"\x00");
+    s.wait_until("the list", |s| {
+        let t = unstyled(&s.text()[before..]);
+        t.contains("alpha") && t.contains("beta")
+    });
+    // Down to `beta` (its edit replaces `zz` with `beta_value`), accept,
+    // save.
+    s.send(b"\x1b[B\t\x13");
+    s.wait_until("the save", |s| s.text().contains("saved "));
+    assert_eq!(
+        fs::read_to_string(&doc).unwrap(),
+        "beta_value\nfn main() {}\n"
+    );
+    let before = s.text().len();
+    s.send(b"\x1b");
+    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
     s.send(b":q!\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());

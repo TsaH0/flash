@@ -366,10 +366,22 @@ impl Editor {
                 Some(text) => (self.show_popup(&call, PopupContent::Hover(text)), Used),
                 None => (self.notify("no hover information"), Empty),
             },
-            ReplyBody::Completion(items) if items.is_empty() => {
-                (self.notify("no completions"), Empty)
-            }
             ReplyBody::Completion(items) => {
+                let word = self
+                    .documents
+                    .get(call.doc)
+                    .map(|d| {
+                        let text = d.text();
+                        let start = crate::lsp::word_start(text, call.at);
+                        text.slice(start..call.at)
+                            .map(|w| w.to_string())
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                let items = crate::lsp::matching(items, &word);
+                if items.is_empty() {
+                    return (self.notify("no completions"), Empty);
+                }
                 debug_assert_eq!(call.kind, CallKind::Completion);
                 let fx = self.show_popup(&call, PopupContent::Completion { items, selected: 0 });
                 (fx, Used)
@@ -487,7 +499,7 @@ impl Editor {
         }
         let (start, end) = item
             .replace
-            .unwrap_or_else(|| (word_start(text, popup.at), popup.at));
+            .unwrap_or_else(|| (crate::lsp::word_start(text, popup.at), popup.at));
         let valid = start <= end
             && end <= text.byte_len()
             && text.is_char_boundary(start)
@@ -610,21 +622,4 @@ impl Editor {
         fx.scroll |= self.scroll(view);
         fx
     }
-}
-
-/// The start of the word (letters, digits, `_`) that ends at `at`.
-fn word_start(text: &crate::Text, at: usize) -> usize {
-    let line = text.line_of_offset(at).unwrap_or(0);
-    let start = text.line_start(line).unwrap_or(0).min(at);
-    let Ok(before) = text.slice(start..at) else {
-        return at;
-    };
-    let before = before.to_string();
-    let word: usize = before
-        .chars()
-        .rev()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .map(char::len_utf8)
-        .sum();
-    at - word
 }
