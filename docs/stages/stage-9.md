@@ -1,9 +1,9 @@
 # Stage 9 — Background services, Tree-sitter, highlighting
 
-Status: **complete; awaiting owner approval.** No independent
-fresh-context review has run (the owner's global instructions ask for
-none without an explicit request); the implementer's review is section
-G. Branch `stage-9`, from `stage-8` at `c39ae35` (Stage 8 plus its
+Status: **complete; awaiting owner approval.** The owner reproduced
+four highlighting bugs and authorized an independent review (2026-11-18);
+both are in section G.2 and fixed. The implementer's review is section
+G.1. Branch `stage-9`, from `stage-8` at `c39ae35` (Stage 8 plus its
 review fix G.7). Design: `docs/superpowers/specs/2026-11-18-stage-9-design.md`
 (approved 2026-11-18); plan: `docs/superpowers/plans/2026-11-18-stage-9-syntax.md`.
 
@@ -209,8 +209,7 @@ key 3.1 ms (uncapped `large`, second run).
 
 ## G. Review
 
-Implementer's review of the full Stage 9 diff (self-review; no
-independent reviewer ran):
+### G.1 Implementer's review of the full Stage 9 diff
 
 | # | Severity | Finding | Resolution |
 |---|---|---|---|
@@ -222,11 +221,34 @@ independent reviewer ran):
 | 6 | Note | On a horizontally scrolled long line, drawing walks the line's cached spans from the window start (bounded by the 96 KiB window). | Deferred: a binary search for the first visible span. |
 | 7 | Note | Save-as under a new extension does not re-detect the language; `--replay` registers no languages, so replayed latency excludes syntax costs. | Deferred; `:language` sets it by hand. |
 
+### G.2 Owner report and independent review (2026-11-18)
+
+The owner reproduced four bugs; an independent fresh-context reviewer,
+asked for failing tests around late results after a close or a language
+change, found three of the same and one more (its tests: `5de959d`).
+
+| # | Finding | Resolution (`5230c66`, `5de959d`; DECISIONS 058 amended) |
+|---|---|---|
+| 1 (owner; review F1) | Medium. A result for new windows at the same revision (a scroll, a split) was dropped as "not newer", and the new lines stayed plain until an edit. | Jobs carry an editor-wide number; a result is installed when its job is newer than the installed one's. `scrolling_past_the_highlights_installs_the_new_window`, `review_result_for_scrolled_windows_…`, `review_result_for_a_split_view_…`. |
+| 2 (owner; review F3) | Medium. Crossing `syntax-max-bytes` cleared the language and nothing re-checked it, so an undo back under the cap stayed plain. | The language is kept apart from highlighting (the owner's Stage 10 decision); highlighting is a session started or ended at every job queueing. `highlighting_returns_when_undo_brings_a_file_under_the_cap`, `review_document_shrinking_below_the_cap_is_parsed_again` (adapted: the language stays). |
+| 3 (owner) | Medium. A result from before `syntax` off and on was accepted. The reviewer judged it harmless (its spans are right for that text); the owner asked for it fixed. | A session accepts only jobs made since it started. `a_result_from_before_syntax_off_and_on_is_dropped`. |
+| 4 (owner; review F2) | Low. Without wrapping, a long line used up the request window, so visible lines below it (or a long line scrolled right below a short top line) were never asked for. | Past the window budget, each visible line gets a piece around its first drawn byte (with wrapping: the bytes a screen of rows holds). `lines_after_a_long_line_are_requested`, `review_lines_below_a_long_top_line_…`, `review_horizontally_scrolled_long_line_…`. |
+| review F4 | Minor. A job waiting behind a long parse merged edits without bound. | `Edits::then` resets past `MAX_PENDING_EDITS`. `review_merged_edits_stay_bounded`. |
+| (found fixing 4) | An empty document lost its (empty) window and was never parsed. | Empty windows kept; `an_empty_document_gets_a_job`. |
+
+Checked by the reviewer with no defect: results after close, language
+changes, `syntax` off, the cap, `remove_owner`, re-registration,
+generational document IDs, results past the log; mapping forward; the
+worker's merging, close, cancel, FIFO, shutdown; edit points (CRLF,
+multi-byte, undo, jumps); the span cache; drawing on tabs, wide
+characters, horizontal scroll and wrap.
+
 ## H. Known limitations
 
 - No injections: Markdown and languages embedded in others are not
   highlighted; no locals queries.
-- Files over `syntax-max-bytes` (8 MiB) are not highlighted.
+- Files over `syntax-max-bytes` (8 MiB) are not highlighted (the
+  owner kept the default, 2026-11-18). They keep their language.
 - Highlights of lines outside the requested windows appear only after
   the next result (they are drawn plain meanwhile).
 - Token soup and badly broken files can take seconds to reparse; typing

@@ -1548,6 +1548,15 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   phases are O(markers) then), or a profile shows the chunk walk in
   frames.
 
+- **Amended 2026-11-18 (independent review, stage-8.md G.2):** a
+  history jump maps markers through each step's change set in order,
+  not through their composition (text and history still take the
+  composition: one revision); a `Collapse` marker whose whole text is
+  deleted is empty at its start's image even when new text replaces it;
+  a cloned store takes a new tag, so IDs never collide between a
+  document and its copy (and the original's IDs do not resolve in the
+  copy); the `mark` namespace is the built-ins' from startup.
+
 ## 056 — Decorations are markers with a theme scope, drawn under search and selection
 
 - **Date:** 2026-11-17 (Stage 8)
@@ -1651,6 +1660,19 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Reopen if:** many-cursor edits on highlighted files measure over
   budget, or the revision log is shortened enough that results are
   routinely dropped.
+- **Amended 2026-11-18 (owner report and independent review):** the
+  "newer" rule compared revisions, so a scrolled-to window's result at
+  the same revision was dropped. Jobs now carry an editor-wide number
+  (`SyntaxJob::job`, echoed in `SyntaxDone::job`), and a result is
+  installed when its job is newer than the installed one's and belongs
+  to the current highlighting session. A document's language is kept
+  apart from its highlighting: `syntax` off or the size cap end the
+  session but keep the language (`Document::language`,
+  `Document::is_highlighted`); the session is re-checked whenever jobs
+  are queued, so coming back under the cap resumes it, and a new
+  session accepts only jobs made since it started. When the lines
+  around the screen span more than the window budget, each visible line
+  gets its own piece. A merged job resets past `MAX_PENDING_EDITS`.
 
 ## 059 — `syntax-max-bytes`: documents over 8 MiB are not parsed
 

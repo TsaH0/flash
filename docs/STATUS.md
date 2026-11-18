@@ -170,11 +170,14 @@ branch `stage-9` (from `stage-8`), awaiting approval.
 
 - Stages 7b and 7c: complete, awaiting the owner's approval; committed
   on `main` as `c399783`.
-- Stage 8 (markers and decorations): complete on branch `stage-8`,
-  awaiting the owner's approval and an independent review.
-- Stage 9 (Tree-sitter, highlighting): complete on branch `stage-9`,
-  awaiting the owner's approval and an independent review. Questions in
-  stage-9.md I (the 8 MiB cap, more grammars).
+- Stages 8 and 9: independent reviews ran 2026-11-18 (owner-authorized);
+  every finding is fixed with its failing test (stage-8.md G.2,
+  stage-9.md G.2), as are four highlighting bugs the owner reproduced.
+  The owner kept the 8 MiB cap and deferred new grammars. Fixes are on
+  `stage-9`. Awaiting the owner's approval of Stages 8 and 9.
+- Owner keymap change landed separately (`3045755`, DECISIONS 060).
+- Stage 10 (LSP): owner decisions 2026-11-18; design to be approved
+  before building.
 - Owner decision requested (stage-7c.md I): the grid costs 2–3× the 7b
   renderer's CPU per frame (render stage p50 95–106 → 229–264 µs, same
   day) for 8.6× fewer bytes; keep it, or make the grid cheaper.
