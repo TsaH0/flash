@@ -249,3 +249,20 @@ esc = "prompt-no"
 "ui.statusline" = "reverse"
 "ui.prompt" = {}
 "ui.separator" = "reverse"
+# Syntax highlighting (Stage 9): `syntax.<capture>` for each highlight
+# query capture; a capture without its own entry uses its nearest prefix
+# (`syntax.function.method` → `syntax.function`), else plain text.
+"syntax.keyword" = { fg = "magenta" }
+"syntax.string" = { fg = "green" }
+"syntax.string.special.key" = { fg = "blue" }
+"syntax.escape" = { fg = "cyan" }
+"syntax.comment" = { fg = "gray", modifiers = ["italic"] }
+"syntax.function" = { fg = "blue" }
+"syntax.function.macro" = { fg = "cyan" }
+"syntax.type" = { fg = "yellow" }
+"syntax.constructor" = { fg = "yellow" }
+"syntax.constant" = { fg = "cyan" }
+"syntax.number" = { fg = "cyan" }
+"syntax.boolean" = { fg = "cyan" }
+"syntax.attribute" = { fg = "yellow" }
+"syntax.label" = { fg = "cyan" }

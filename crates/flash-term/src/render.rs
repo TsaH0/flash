@@ -20,6 +20,7 @@ use std::io::{self, Write};
 use std::num::NonZeroU8;
 use std::ops::Range as Span;
 
+use flash_core::syntax::SyntaxSpan;
 use flash_core::theme::{Style, UiStyles};
 use flash_core::width::grapheme_width;
 use flash_core::{
@@ -340,6 +341,10 @@ fn draw_view(
                 decorated(editor, doc, a.start..b.end, decorations);
                 *collected += decorations.len();
             }
+            let syntax = match (rows.first(), rows.last()) {
+                (Some(a), Some(b)) => doc.syntax_spans(a.start..b.end),
+                _ => &[],
+            };
             for r in rows.iter() {
                 if let Some(c) = cursor_at.filter(|c| c.line == line && c.row == r.index) {
                     let x = c.visual_column();
@@ -348,7 +353,13 @@ fn draw_view(
                     }
                 }
                 let s = span(r.start..r.end, r.last, y, r.column, (r.start, r.column));
-                draw_span(grid, text, selection, matches, decorations, &s, ui);
+                let paint = Paint {
+                    matches,
+                    decorations,
+                    syntax,
+                    editor,
+                };
+                draw_span(grid, text, selection, &paint, &s, ui);
                 y += 1;
             }
             line += 1;
@@ -381,8 +392,15 @@ fn draw_view(
             };
             decorated(editor, doc, visible, decorations);
             *collected += decorations.len();
+            let syntax = doc.syntax_spans(from.0..content.end);
             let s = span(content, true, row, view.left(), from);
-            draw_span(grid, text, selection, matches, decorations, &s, ui);
+            let paint = Paint {
+                matches,
+                decorations,
+                syntax,
+                editor,
+            };
+            draw_span(grid, text, selection, &paint, &s, ui);
         }
         if let Some(c) = cursor_at {
             let x = c.column.checked_sub(view.left()).filter(|&x| x < cols);
@@ -434,18 +452,28 @@ fn decorated(editor: &Editor, doc: &Document, range: Span<usize>, out: &mut Vec<
     });
 }
 
+/// What a span is styled with besides the text and selection: search
+/// matches, decorations, and syntax highlights (Stage 9), all sorted.
+struct Paint<'a> {
+    matches: &'a [Span<usize>],
+    decorations: &'a [Decoration],
+    syntax: &'a [SyntaxSpan],
+    /// For the highlights' scope styles (a table read each).
+    editor: &'a Editor,
+}
+
 /// Draws `s`: the cells from logical column `s.left`, `s.width` wide.
 /// O(log n + log k + columns from `s.from` to `left + width`, times the
-/// decorations on the span).
+/// decorations on the span, plus the highlights before the left edge).
 fn draw_span(
     grid: &mut Grid,
     text: &Text,
     selection: &Selection,
-    matches: &[Span<usize>],
-    decorations: &[Decoration],
+    paint: &Paint<'_>,
     s: &Span_,
     ui: &UiStyles,
 ) {
+    let (matches, decorations) = (paint.matches, paint.decorations);
     let (x0, y) = s.at;
     let content = s.content.clone();
     let (from, from_column) = if content.contains(&s.from.0) || s.from.0 == content.end {
@@ -487,10 +515,26 @@ fn draw_span(
             .get(next_match)
             .is_some_and(|m| m.start <= pos && pos < m.end)
     };
-    // Text, then decorations (in order of start), then the search
-    // highlight, then the selection or cursor.
-    let style_at = |m: Mark, matched: bool, pos: usize| {
+    // The highlight containing a position, walking forward (positions
+    // only grow).
+    let mut next_syntax = 0;
+    let syntax = paint.syntax;
+    let mut syntax_at = |pos: usize| {
+        while next_syntax < syntax.len() && syntax[next_syntax].end <= pos {
+            next_syntax += 1;
+        }
+        syntax
+            .get(next_syntax)
+            .filter(|h| h.start <= pos)
+            .map(|h| paint.editor.scope_style(h.scope))
+    };
+    // Text, then its syntax highlight, then decorations (in order of
+    // start), then the search highlight, then the selection or cursor.
+    let style_at = |m: Mark, matched: bool, pos: usize, highlight: Option<Style>| {
         let mut base = ui.text;
+        if let Some(h) = highlight {
+            base = base.patch(h);
+        }
         for (r, style) in decorations.iter().take_while(|(r, _)| r.start <= pos) {
             if pos < r.end {
                 base = base.patch(*style);
@@ -521,7 +565,7 @@ fn draw_span(
             pos += g.len();
             continue;
         }
-        let style = style_at(mark(pos), in_match(pos), pos);
+        let style = style_at(mark(pos), in_match(pos), pos, syntax_at(pos));
         let x = x0 + (column.max(left) - left) as u16;
         let visible = end.min(right) - column.max(left);
         if g == "\t" || column < left || end > right {
@@ -545,7 +589,7 @@ fn draw_span(
                 x_right,
                 " ",
                 1,
-                style_at(m, false, content.end),
+                style_at(m, false, content.end, None),
                 false,
             );
         }

@@ -50,7 +50,8 @@ use flash_core::trace::{
     self, DEFAULT_MAX_LINE, TRACE_VERSION, TraceEntry, TraceHeader, TraceReader, TraceSource,
     TraceWriter,
 };
-use flash_core::{Document, Editor, Request, Text, Timestamp, file};
+use flash_core::{Document, Editor, Owner, Request, Text, Timestamp, file};
+use flash_syntax::SyntaxWorker;
 use flash_term::{Renderer, Strategy, convert, terminal as term};
 use signal_hook::consts::signal::{SIGCONT, SIGHUP, SIGINT, SIGSTOP, SIGTERM, SIGTSTP, SIGWINCH};
 use signal_hook::iterator::Signals;
@@ -169,6 +170,8 @@ enum Msg {
     Io(Done),
     /// A search finished on the search worker.
     Search(flash_core::SearchDone),
+    /// A parse and highlight finished on the syntax worker (Stage 9).
+    Syntax(flash_core::syntax::SyntaxDone),
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -224,6 +227,10 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     // The config first: options such as the default line ending apply to
     // the document as it opens.
     let mut editor = Editor::new(width, height);
+    // Languages parsed on the syntax worker (Stage 9).
+    for info in flash_syntax::languages() {
+        editor.register_language(info, Owner::BUILTIN);
+    }
     let (_, config_hash) = requests::load_config(&mut editor, settings);
     let document = match initial {
         Initial::Loaded(document) => *document,
@@ -282,6 +289,12 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         let send = sender(&tx);
         Searcher::spawn(move |done| send(Msg::Search(done)))
             .map_err(|e| format!("search thread: {e}"))?
+    };
+    // Parsing and highlight queries run here, never on the main thread.
+    let syntax = {
+        let send = sender(&tx);
+        SyntaxWorker::spawn(move |done| send(Msg::Syntax(done)))
+            .map_err(|e| format!("syntax thread: {e}"))?
     };
     // Saves and opens run here, off the main loop (PLAN 2.8).
     let mut io_worker = {
@@ -343,8 +356,11 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     let result = event_loop(
         &mut editor,
         &mut *source,
-        &mut io_worker,
-        &searcher,
+        Workers {
+            io: &mut io_worker,
+            searcher: &searcher,
+            syntax: &syntax,
+        },
         &mut stages,
         &mut recording,
         settings,
@@ -416,8 +432,7 @@ fn record(entries: &mut Vec<TraceEntry>, recording: &mut Recording) {
 fn event_loop(
     editor: &mut Editor,
     source: &mut dyn Source<Msg>,
-    io_worker: &mut Io,
-    searcher: &Searcher,
+    workers: Workers<'_>,
     stages: &mut Stages,
     recording: &mut Recording,
     settings: &Settings,
@@ -426,10 +441,7 @@ fn event_loop(
     let result = run_loop(
         editor,
         source,
-        Workers {
-            io: io_worker,
-            searcher,
-        },
+        workers,
         stages,
         &mut entries,
         recording,
@@ -443,12 +455,64 @@ fn event_loop(
 struct Workers<'a> {
     io: &'a mut Io,
     searcher: &'a Searcher,
+    syntax: &'a SyntaxWorker,
+}
+
+/// What handling the editor's requests did.
+#[derive(Default)]
+struct Handled {
+    redraw: bool,
+    /// The process was suspended: the next frame redraws everything.
+    suspended: bool,
+}
+
+/// Hands the editor's requests to the workers, or runs them here.
+fn handle_requests(
+    editor: &mut Editor,
+    workers: &mut Workers<'_>,
+    out: &mut impl Write,
+    settings: &Settings,
+) -> io::Result<Handled> {
+    let mut handled = Handled::default();
+    for request in editor.take_requests() {
+        let request = match request {
+            Request::Search(job) => {
+                workers.searcher.submit(job);
+                continue;
+            }
+            Request::Syntax(job) => {
+                workers.syntax.submit(job);
+                continue;
+            }
+            Request::SyntaxClose(doc) => {
+                workers.syntax.close(doc);
+                continue;
+            }
+            other => other,
+        };
+        let request = match workers.io.submit(editor, request) {
+            Ok(fx) => {
+                handled.redraw |= fx.needs_redraw();
+                continue;
+            }
+            Err(request) => request,
+        };
+        match requests::execute(editor, request, out, settings)? {
+            Outcome::Done(fx) => handled.redraw |= fx.needs_redraw(),
+            Outcome::Suspend => {
+                out.flush()?;
+                suspend()?;
+                handled.suspended = true;
+            }
+        }
+    }
+    Ok(handled)
 }
 
 fn run_loop(
     editor: &mut Editor,
     source: &mut dyn Source<Msg>,
-    workers: Workers<'_>,
+    mut workers: Workers<'_>,
     stages: &mut Stages,
     entries: &mut Vec<TraceEntry>,
     recording: &mut Recording,
@@ -458,6 +522,8 @@ fn run_loop(
     let mut out = BufWriter::with_capacity(1 << 16, io::stdout());
     let mut renderer = Renderer::new();
     renderer.set_strategy(strategy_from_env());
+    // The first document's syntax job, before any key.
+    handle_requests(editor, &mut workers, &mut out, settings)?;
     renderer.render(editor, 0, &mut out)?;
     out.flush()?;
     #[cfg(debug_assertions)]
@@ -505,28 +571,11 @@ fn run_loop(
                 Msg::Signal(sig) => return Ok(Exit::Signal(sig)),
                 Msg::Io(done) => redraw |= workers.io.complete(editor, done).needs_redraw(),
                 Msg::Search(done) => redraw |= editor.search_done(done).needs_redraw(),
+                Msg::Syntax(done) => redraw |= editor.syntax_done(done).needs_redraw(),
             }
-            for request in editor.take_requests() {
-                if let Request::Search(job) = request {
-                    workers.searcher.submit(job);
-                    continue;
-                }
-                let request = match workers.io.submit(editor, request) {
-                    Ok(fx) => {
-                        redraw |= fx.needs_redraw();
-                        continue;
-                    }
-                    Err(request) => request,
-                };
-                match requests::execute(editor, request, &mut out, settings)? {
-                    Outcome::Done(fx) => redraw |= fx.needs_redraw(),
-                    Outcome::Suspend => {
-                        out.flush()?;
-                        suspend()?;
-                        full_redraw = true;
-                    }
-                }
-            }
+            let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+            redraw |= handled.redraw;
+            full_redraw |= handled.suspended;
             if editor.should_quit() {
                 out.flush()?;
                 return Ok(Exit::Quit);
