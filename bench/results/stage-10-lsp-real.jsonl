@@ -1,0 +1,2 @@
+{"source":"lsp-real","case":"normal project (flash workspace)","bytes":13159,"attach_ms":6,"warm_ms":5614,"Hover":{"ms":[1,0,1],"last":"hover"},"Definition":{"ms":[2,0,0],"last":"definition"},"Completion":{"ms":[76,7,5],"last":"1 items"}}
+{"source":"lsp-real","case":"1 MB fixture","bytes":1327840,"attach_ms":13,"warm_ms":8243,"Hover":{"ms":[31702,101247,48613],"last":"failed: the language server stopped"},"Definition":{"ms":[0,0,0],"last":"failed: the language server is not running"},"Completion":{"ms":[0,0,0],"last":"failed: the language server is not running"}}
