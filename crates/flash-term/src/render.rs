@@ -230,6 +230,10 @@ fn compose(
             );
         }
     }
+    // The popup over the text, near the focused view's cursor (Stage 10).
+    if let Some(at) = cursor {
+        draw_popup(grid, editor, at, (width, height.saturating_sub(1)), &ui);
+    }
     // The last row: the prompt, or the focused view's status line.
     let bottom = height - 1;
     if let Some(prompt) = editor.prompt() {
@@ -710,6 +714,63 @@ fn status_line(
         line + 1,
         column + 1,
     )
+}
+
+/// Most rows and text columns the popup takes.
+const POPUP_ROWS: usize = 10;
+const POPUP_COLUMNS: usize = 80;
+
+/// Draws [`Editor::popup`] (hover text, or the completion list with its
+/// selected item kept in view) in a box of `ui.popup` cells inside the
+/// `width` × `rows` text area: below the cursor's row if it fits there,
+/// else on the side with more room; left-aligned with the cursor, moved
+/// left to stay on screen. O(popup lines).
+fn draw_popup(
+    grid: &mut Grid,
+    editor: &Editor,
+    (cx, cy): (u16, u16),
+    (width, rows): (u16, u16),
+    ui: &UiStyles,
+) {
+    let Some(popup) = editor.popup() else {
+        return;
+    };
+    let lines = popup.lines();
+    if lines.is_empty() || width < 3 || cy >= rows {
+        return;
+    }
+    let want = lines.len().min(POPUP_ROWS);
+    let below = usize::from(rows - cy - 1);
+    let above = usize::from(cy);
+    let (top, shown) = if below >= want || below >= above {
+        (cy + 1, want.min(below))
+    } else {
+        let shown = want.min(above);
+        (cy - shown as u16, shown)
+    };
+    if shown == 0 {
+        return;
+    }
+    let inner = lines
+        .iter()
+        .map(|l| text_width(l))
+        .max()
+        .unwrap_or(0)
+        .clamp(1, POPUP_COLUMNS);
+    let w = (inner + 2).min(usize::from(width)) as u16;
+    let x = cx.min(width - w);
+    let selected = popup.selected();
+    let first = selected.map_or(0, |s| s.saturating_sub(shown - 1));
+    for (i, line) in lines.iter().skip(first).take(shown).enumerate() {
+        let y = top + i as u16;
+        let style = if selected == Some(first + i) {
+            ui.popup_selected
+        } else {
+            ui.popup
+        };
+        grid.fill(x, y, x + w, style);
+        put_text(grid, x + 1, y, w - 2, line, 0, style);
+    }
 }
 
 /// A message's first line: a multi-line diagnostic shows its headline on

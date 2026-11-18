@@ -1,0 +1,518 @@
+//! Stage 10.4: definition, hover and completion through the editor, and
+//! the popup (no transport: requests in, replies built by hand).
+
+use super::lsp_tests::{attached_editor, commit_insert, key};
+use super::*;
+use crate::file::{DiskState, Loaded};
+use crate::lsp::{Call, CallKind, CompletionItem, Location, PopupContent, Reply, ReplyBody};
+use crate::{LineEnding, Range};
+
+/// Feeds a key sequence in the keymap's notation (`"g d"`, `"C-space"`).
+fn press(ed: &mut Editor, keys: &str) -> Effects {
+    let mut fx = Effects::default();
+    for k in parse_sequence(keys).unwrap() {
+        fx = fx.or(ed.handle(&Event::Key(k)));
+    }
+    fx
+}
+
+/// The requests queued, split into the calls and the rest.
+fn calls(ed: &mut Editor) -> Vec<Call> {
+    ed.take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::LspCall(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+fn one_call(ed: &mut Editor) -> Call {
+    let mut c = calls(ed);
+    assert_eq!(c.len(), 1, "{c:?}");
+    c.pop().unwrap()
+}
+
+/// The answer to `call` from session 7 (the session `attached_editor`
+/// opens on).
+fn reply(call: &Call, body: ReplyBody) -> Reply {
+    Reply {
+        id: call.id,
+        session: 7,
+        doc: call.doc,
+        revision: call.revision,
+        body,
+    }
+}
+
+fn text(ed: &Editor, doc: DocumentId) -> String {
+    ed.document(doc).unwrap().text().to_string()
+}
+
+fn loaded(s: &str) -> Loaded {
+    Loaded {
+        text: Text::from(s),
+        bom: false,
+        line_ending: LineEnding::Lf,
+        disk: DiskState {
+            size: s.len() as u64,
+            modified: None,
+            hash: 1,
+        },
+    }
+}
+
+fn item(label: &str, replace: Option<(usize, usize)>) -> CompletionItem {
+    CompletionItem {
+        label: label.into(),
+        insert: label.into(),
+        replace,
+    }
+}
+
+fn hover_text(ed: &Editor) -> Option<&str> {
+    match ed.popup()?.content() {
+        PopupContent::Hover(t) => Some(t),
+        PopupContent::Completion { .. } => None,
+    }
+}
+
+fn completion_selected(ed: &Editor) -> Option<usize> {
+    match ed.popup()?.content() {
+        PopupContent::Completion { selected, .. } => Some(*selected),
+        PopupContent::Hover(_) => None,
+    }
+}
+
+// ---- definition ----
+
+#[test]
+fn g_d_syncs_then_requests_definition_at_the_cursor() {
+    let (mut ed, doc, view) = attached_editor("fn a() {}\nfn b() { a() }\n");
+    commit_insert(&mut ed, view, 0, "// x\n");
+    ed.set_selection(view, Selection::point(24)).unwrap();
+    press(&mut ed, "g d");
+    let requests = ed.take_requests();
+    let sync = requests
+        .iter()
+        .position(|r| matches!(r, Request::LspSync { doc: d, .. } if *d == doc));
+    let call = requests
+        .iter()
+        .position(|r| matches!(r, Request::LspCall(_)));
+    assert!(
+        sync.is_some() && sync < call,
+        "the server has the call's revision first: {requests:?}"
+    );
+    let Request::LspCall(call) = &requests[call.unwrap()] else {
+        unreachable!()
+    };
+    assert_eq!(call.kind, CallKind::Definition);
+    assert_eq!(call.doc, doc);
+    assert_eq!(call.offset, 24);
+    assert_eq!(call.revision, ed.document(doc).unwrap().revision());
+}
+
+#[test]
+fn a_definition_in_the_same_document_moves_the_cursor() {
+    let (mut ed, doc, view) = attached_editor("fn a() {}\nfn b() { a() }\n");
+    ed.set_selection(view, Selection::point(19)).unwrap();
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    let revision = ed.document(doc).unwrap().revision();
+    let fx = ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Definition(Some(Location {
+            path: "a.rs".into(),
+            open: Some((doc, revision, 3)),
+            line: 0,
+            character: 3,
+            utf16: true,
+        })),
+    ));
+    assert!(fx.selection);
+    assert_eq!(ed.cursor_position(view), Some(3));
+    // No definition: a message, the cursor stays.
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(&call, ReplyBody::Definition(None)));
+    assert_eq!(ed.cursor_position(view), Some(3));
+    assert!(ed.message().contains("no definition"), "{}", ed.message());
+}
+
+#[test]
+fn a_definition_in_a_file_not_open_moves_the_cursor_once_it_loads() {
+    let (mut ed, _, view) = attached_editor("use b::f;\n");
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    // UTF-16 character 3 on line 1: after the astral char (2 units) and `a`.
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Definition(Some(Location {
+            path: "b.rs".into(),
+            open: None,
+            line: 1,
+            character: 3,
+            utf16: true,
+        })),
+    ));
+    assert_eq!(
+        ed.take_requests()
+            .into_iter()
+            .filter(|r| matches!(r, Request::Open { .. }))
+            .collect::<Vec<_>>(),
+        [Request::Open {
+            path: "b.rs".into()
+        }]
+    );
+    assert_eq!(ed.focus(), Some(view), "nothing moves before the load");
+    ed.opened("b.rs".into(), Ok(loaded("x\n😀ab\r\n")));
+    let focus = ed.focus().unwrap();
+    assert_ne!(focus, view);
+    let (_, document) = ed.view_document(focus).unwrap();
+    assert_eq!(document.path(), Some(std::path::Path::new("b.rs")));
+    assert_eq!(ed.cursor_position(focus), Some(7));
+    // Another file opened later is not moved.
+    ed.opened("c.rs".into(), Ok(loaded("one\ntwo\n")));
+    assert_eq!(ed.cursor_position(ed.focus().unwrap()), Some(0));
+}
+
+#[test]
+fn a_definition_past_the_line_end_or_the_last_line_is_clamped() {
+    let (mut ed, _, _) = attached_editor("x\n");
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Definition(Some(Location {
+            path: "b.rs".into(),
+            open: None,
+            line: 0,
+            character: 99,
+            utf16: false,
+        })),
+    ));
+    ed.opened("b.rs".into(), Ok(loaded("ab\r\ncd\n")));
+    assert_eq!(
+        ed.cursor_position(ed.focus().unwrap()),
+        Some(2),
+        "before CRLF"
+    );
+}
+
+#[test]
+fn a_definition_in_another_open_document_focuses_its_view() {
+    let (mut ed, a_view_doc, a_view) = attached_editor("use b::f;\n");
+    let b = ed.open(Text::from("fn f() {}\n"), Some("b.rs".into()));
+    let b_view = ed.open_view(b).unwrap();
+    ed.set_focus(a_view).unwrap();
+    let _ = a_view_doc;
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Definition(Some(Location {
+            path: "b.rs".into(),
+            open: None,
+            line: 0,
+            character: 3,
+            utf16: true,
+        })),
+    ));
+    assert_eq!(ed.focus(), Some(b_view));
+    assert_eq!(ed.cursor_position(b_view), Some(3));
+    assert!(
+        !ed.take_requests()
+            .iter()
+            .any(|r| matches!(r, Request::Open { .. })),
+        "already open: not loaded again"
+    );
+}
+
+#[test]
+fn calls_need_an_attached_document_on_a_running_session() {
+    let mut ed = super::lsp_tests::lsp_editor(true);
+    let doc = ed.open(Text::from("x"), None);
+    ed.open_view(doc).unwrap();
+    press(&mut ed, "g d");
+    assert!(calls(&mut ed).is_empty());
+    assert!(ed.message().contains("language server"), "{}", ed.message());
+}
+
+// ---- hover ----
+
+#[test]
+fn space_k_shows_hover_until_the_next_key_which_acts_as_usual() {
+    let (mut ed, doc, view) = attached_editor("let a = 1;\n");
+    ed.set_selection(view, Selection::point(4)).unwrap();
+    press(&mut ed, "space k");
+    let call = one_call(&mut ed);
+    assert_eq!(
+        (call.kind, call.offset, call.doc),
+        (CallKind::Hover, 4, doc)
+    );
+    let fx = ed.lsp_reply(reply(&call, ReplyBody::Hover(Some("a: i32".into()))));
+    assert!(fx.popup && fx.needs_redraw());
+    assert_eq!(hover_text(&ed), Some("a: i32"));
+    assert_eq!(ed.popup().unwrap().view(), view);
+    let fx = ed.handle(&key('l'));
+    assert!(fx.popup);
+    assert_eq!(ed.popup().map(|p| p.view()), None);
+    assert_eq!(ed.cursor_position(view), Some(5), "the key still moved");
+    // Nothing to show: a message, no popup.
+    press(&mut ed, "space k");
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(&call, ReplyBody::Hover(None)));
+    assert!(ed.popup().is_none());
+    assert!(ed.message().contains("no hover"), "{}", ed.message());
+}
+
+#[test]
+fn hover_is_dismissed_by_a_cursor_move_an_edit_or_focus() {
+    let (mut ed, doc, view) = attached_editor("let a = 1;\n");
+    let show = |ed: &mut Editor| {
+        press(ed, "space k");
+        let call = one_call(ed);
+        ed.lsp_reply(reply(&call, ReplyBody::Hover(Some("a: i32".into()))));
+        assert!(ed.popup().is_some());
+    };
+    show(&mut ed);
+    ed.set_selection(view, Selection::point(2)).unwrap();
+    assert!(ed.popup().is_none(), "cursor moved");
+    show(&mut ed);
+    let len = ed.document(doc).unwrap().text().byte_len();
+    commit_insert(&mut ed, view, len, "x");
+    assert!(ed.popup().is_none(), "text changed");
+    show(&mut ed);
+    let other = ed.open_view(doc).unwrap();
+    assert_eq!(ed.focus(), Some(other));
+    assert!(ed.popup().is_none(), "focus moved");
+}
+
+// ---- stale replies, one rule each ----
+
+#[test]
+fn a_reply_after_the_cursor_moved_is_dropped() {
+    let (mut ed, _, view) = attached_editor("let a = 1;\n");
+    press(&mut ed, "space k");
+    let call = one_call(&mut ed);
+    ed.set_selection(view, Selection::point(4)).unwrap();
+    let fx = ed.lsp_reply(reply(&call, ReplyBody::Hover(Some("x".into()))));
+    assert!(!fx.popup && ed.popup().is_none());
+}
+
+#[test]
+fn a_reply_after_the_text_changed_is_dropped() {
+    let (mut ed, _, view) = attached_editor("fn a() {}\n");
+    ed.set_selection(view, Selection::point(9)).unwrap();
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    commit_insert(&mut ed, view, 0, "x");
+    let before = ed.cursor_position(view);
+    assert_eq!(before, Some(10));
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Definition(Some(Location {
+            path: "a.rs".into(),
+            open: None,
+            line: 0,
+            character: 0,
+            utf16: true,
+        })),
+    ));
+    assert_eq!(
+        ed.cursor_position(view),
+        before,
+        "not moved: the reply was for older text (stale edits are never remapped)"
+    );
+}
+
+#[test]
+fn a_reply_from_another_session_is_dropped() {
+    // Session 7's reply after the server restarted as session 8.
+    let (mut ed, doc, _) = attached_editor("let a = 1;\n");
+    press(&mut ed, "space k");
+    let call = one_call(&mut ed);
+    ed.lsp_attached(doc, 8);
+    let fx = ed.lsp_reply(reply(&call, ReplyBody::Hover(Some("x".into()))));
+    assert!(!fx.popup, "session 7's reply after the restart");
+    // A reply claiming another session than the call went to.
+    let (mut ed, _, _) = attached_editor("let a = 1;\n");
+    press(&mut ed, "space k");
+    let call = one_call(&mut ed);
+    let fx = ed.lsp_reply(Reply {
+        session: 8,
+        ..reply(&call, ReplyBody::Hover(Some("x".into())))
+    });
+    assert!(!fx.popup, "the call went to session 7");
+}
+
+#[test]
+fn a_superseded_call_and_a_view_that_lost_focus_drop_their_replies() {
+    let (mut ed, doc, view) = attached_editor("let a = 1;\n");
+    press(&mut ed, "space k");
+    let first = one_call(&mut ed);
+    press(&mut ed, "space k");
+    let second = one_call(&mut ed);
+    assert!(second.id > first.id);
+    assert!(
+        !ed.lsp_reply(reply(&first, ReplyBody::Hover(Some("old".into()))))
+            .popup
+    );
+    let other = ed.open_view(doc).unwrap();
+    assert!(
+        !ed.lsp_reply(reply(&second, ReplyBody::Hover(Some("x".into()))))
+            .popup
+    );
+    ed.set_focus(view).unwrap();
+    let _ = other;
+    // Failures are reported, not shown as a popup.
+    press(&mut ed, "space k");
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(&call, ReplyBody::Failed("timed out".into())));
+    assert!(ed.message().contains("timed out"), "{}", ed.message());
+}
+
+// ---- completion ----
+
+/// "let x = ve" typed in insert mode, completion asked for at its end.
+fn completing() -> (Editor, DocumentId, ViewId, Call) {
+    let (mut ed, doc, view) = attached_editor("let x = \n");
+    ed.set_selection(view, Selection::point(8)).unwrap();
+    press(&mut ed, "i v e");
+    assert_eq!(text(&ed, doc), "let x = ve\n");
+    press(&mut ed, "C-space");
+    let call = one_call(&mut ed);
+    assert_eq!((call.kind, call.offset), (CallKind::Completion, 10));
+    (ed, doc, view, call)
+}
+
+#[test]
+fn completion_with_several_cursors_is_refused() {
+    let (mut ed, _, view) = attached_editor("ab\nab\n");
+    press(&mut ed, "i");
+    ed.set_selection(
+        view,
+        Selection::new([Range::point(2), Range::point(5)], 0).unwrap(),
+    )
+    .unwrap();
+    press(&mut ed, "C-space");
+    assert!(calls(&mut ed).is_empty());
+    assert!(ed.message().contains("one cursor"), "{}", ed.message());
+}
+
+#[test]
+fn completion_selects_and_accepts_as_one_undo_step() {
+    let (mut ed, doc, view, call) = completing();
+    let fx = ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("vec!", Some((8, 10))), item("version", None)]),
+    ));
+    assert!(fx.popup);
+    assert_eq!(completion_selected(&ed), Some(0));
+    press(&mut ed, "C-n");
+    assert_eq!(completion_selected(&ed), Some(1));
+    press(&mut ed, "C-p");
+    assert_eq!(completion_selected(&ed), Some(0));
+    press(&mut ed, "down");
+    assert_eq!(completion_selected(&ed), Some(1));
+    press(&mut ed, "down");
+    assert_eq!(completion_selected(&ed), Some(0), "wraps");
+    press(&mut ed, "up");
+    assert_eq!(completion_selected(&ed), Some(1));
+    // Accept "version": no edit range, so it replaces the word before the
+    // cursor.
+    press(&mut ed, "tab");
+    assert_eq!(text(&ed, doc), "let x = version\n");
+    assert_eq!(ed.cursor_position(view), Some(15));
+    assert!(ed.popup().is_none());
+    assert_eq!(ed.input_mode(), ModeId::INSERT);
+    // One undo removes the completion alone, not the typing before it.
+    ed.undo(view).unwrap();
+    assert_eq!(text(&ed, doc), "let x = ve\n");
+    // Typing after it starts a new undo step.
+    ed.redo(view).unwrap();
+    press(&mut ed, "z");
+    ed.undo(view).unwrap();
+    assert_eq!(text(&ed, doc), "let x = version\n");
+}
+
+#[test]
+fn accepting_uses_the_items_edit_range() {
+    let (mut ed, doc, view, call) = completing();
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("vec!", Some((8, 10)))]),
+    ));
+    press(&mut ed, "ret");
+    assert_eq!(text(&ed, doc), "let x = vec!\n");
+    assert_eq!(ed.cursor_position(view), Some(12));
+}
+
+#[test]
+fn esc_dismisses_completion_and_other_keys_close_it_and_act() {
+    let (mut ed, doc, _, call) = completing();
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("vec!", None)]),
+    ));
+    press(&mut ed, "esc");
+    assert!(ed.popup().is_none());
+    assert_eq!(ed.input_mode(), ModeId::INSERT, "esc only closed the list");
+    press(&mut ed, "C-space");
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("vec!", None)]),
+    ));
+    assert!(ed.popup().is_some());
+    press(&mut ed, "c");
+    assert!(ed.popup().is_none());
+    assert_eq!(text(&ed, doc), "let x = vec\n", "the key was typed");
+}
+
+#[test]
+fn an_empty_completion_shows_a_message() {
+    let (mut ed, _, _, call) = completing();
+    ed.lsp_reply(reply(&call, ReplyBody::Completion(vec![])));
+    assert!(ed.popup().is_none());
+    assert!(ed.message().contains("no completions"), "{}", ed.message());
+}
+
+#[test]
+fn a_bad_edit_range_is_refused_without_changing_the_text() {
+    let (mut ed, doc, _, call) = completing();
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("x", Some((8, 99)))]),
+    ));
+    press(&mut ed, "tab");
+    assert_eq!(text(&ed, doc), "let x = ve\n");
+    assert!(ed.popup().is_none());
+}
+
+#[test]
+fn the_new_keys_are_rebindable_defaults() {
+    let ed = Editor::new(10, 10);
+    let find = |mode: ModeId, keys: &str| {
+        let seq = parse_sequence(keys).unwrap();
+        ed.keymap()
+            .bindings(mode)
+            .into_iter()
+            .find(|(k, _)| *k == seq)
+            .and_then(|(_, a)| ed.commands().info(a.command).map(|i| i.name.to_owned()))
+    };
+    assert_eq!(
+        find(ModeId::NORMAL, "g d").as_deref(),
+        Some("goto-definition")
+    );
+    assert_eq!(find(ModeId::NORMAL, "space k").as_deref(), Some("hover"));
+    assert_eq!(find(ModeId::INSERT, "C-space").as_deref(), Some("complete"));
+    assert_eq!(
+        find(ModeId::COMPLETION, "tab").as_deref(),
+        Some("completion-accept")
+    );
+    assert_eq!(
+        find(ModeId::COMPLETION, "esc").as_deref(),
+        Some("completion-dismiss")
+    );
+}

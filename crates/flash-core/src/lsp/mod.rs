@@ -255,3 +255,97 @@ pub struct Reply {
     pub revision: Revision,
     pub body: ReplyBody,
 }
+
+/// The byte offset of LSP position (`line`, `character`) in `text`:
+/// `character` counts UTF-16 units if `utf16`, else bytes. A line past the
+/// last is the end of the text; a character past the line's content is
+/// its end (before its terminator); one inside a char rounds down to the
+/// char's start. Converts that one line only (a definition in a file that
+/// was not open on the server, once it has loaded).
+pub fn offset_of_position(text: &Text, line: u32, character: u32, utf16: bool) -> usize {
+    let line = line as usize;
+    if line >= text.line_count() {
+        return text.byte_len();
+    }
+    let Ok(range) = text.line_range(line) else {
+        return text.byte_len();
+    };
+    let Ok(content) = text.slice(range.clone()) else {
+        return range.start;
+    };
+    let mut units = 0usize;
+    let mut offset = range.start;
+    for chunk in content.chunks() {
+        for c in chunk.chars() {
+            let width = if utf16 { c.len_utf16() } else { c.len_utf8() };
+            if units + width > character as usize {
+                return offset;
+            }
+            units += width;
+            offset += c.len_utf8();
+        }
+    }
+    offset
+}
+
+/// What the popup shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PopupContent {
+    /// Hover text, shown as written (Markdown is not rendered).
+    Hover(String),
+    /// Completion items and the selected one.
+    Completion {
+        items: Vec<CompletionItem>,
+        selected: usize,
+    },
+}
+
+/// The popup (one at a time): its content, and what it was shown for. It
+/// is shown only while its view has focus, the document is at the same
+/// revision, and the primary cursor is where it was
+/// ([`crate::Editor::popup`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Popup {
+    pub(crate) view: crate::editor::ViewId,
+    pub(crate) doc: crate::editor::DocumentId,
+    pub(crate) revision: Revision,
+    /// The primary cursor's offset it was asked at (the anchor).
+    pub(crate) at: usize,
+    pub(crate) content: PopupContent,
+}
+
+impl Popup {
+    pub fn view(&self) -> crate::editor::ViewId {
+        self.view
+    }
+
+    /// The byte offset it belongs to (the cursor's when it was asked).
+    pub fn anchor(&self) -> usize {
+        self.at
+    }
+
+    pub fn content(&self) -> &PopupContent {
+        &self.content
+    }
+
+    /// The lines it shows: hover text by line, or each item's label.
+    pub fn lines(&self) -> Vec<&str> {
+        match &self.content {
+            PopupContent::Hover(text) => text.lines().collect(),
+            PopupContent::Completion { items, .. } => {
+                items.iter().map(|i| i.label.as_str()).collect()
+            }
+        }
+    }
+
+    /// The selected line, for a completion list.
+    pub fn selected(&self) -> Option<usize> {
+        match &self.content {
+            PopupContent::Completion { selected, .. } => Some(*selected),
+            PopupContent::Hover(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

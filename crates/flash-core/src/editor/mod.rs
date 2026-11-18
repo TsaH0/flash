@@ -81,6 +81,8 @@ pub use tiles::{Rect, Separator};
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod lsp_calls_tests;
+#[cfg(test)]
 mod lsp_tests;
 #[cfg(test)]
 mod markers_tests;
@@ -189,6 +191,8 @@ pub struct Effects {
     pub markers: bool,
     /// Syntax highlights changed (a parse result, or the language).
     pub syntax: bool,
+    /// The popup opened, changed, or closed (Stage 10).
+    pub popup: bool,
 }
 
 impl Effects {
@@ -207,6 +211,7 @@ impl Effects {
             pending: self.pending || other.pending,
             markers: self.markers || other.markers,
             syntax: self.syntax || other.syntax,
+            popup: self.popup || other.popup,
         }
     }
 
@@ -222,6 +227,7 @@ impl Effects {
             || self.pending
             || self.markers
             || self.syntax
+            || self.popup
     }
 }
 
@@ -279,6 +285,13 @@ pub struct Editor {
     /// The theme's style for each interned scope (prefix fallback), by
     /// [`ScopeId`]: rebuilt when the theme changes or a scope is added.
     scope_styles: Vec<crate::theme::Style>,
+    /// LSP calls (Stage 10): the next call's number, the one outstanding
+    /// (a new call replaces it), the popup, and a definition waiting for
+    /// its file to load.
+    next_lsp_call: u64,
+    lsp_call: Option<lsp::PendingCall>,
+    popup: Option<crate::lsp::Popup>,
+    lsp_goto: Option<lsp::PendingGoto>,
 }
 
 impl Editor {
@@ -321,6 +334,10 @@ impl Editor {
             lsp_languages: Default::default(),
             capture_scopes: std::collections::HashMap::new(),
             scope_styles: Vec::new(),
+            next_lsp_call: 1,
+            lsp_call: None,
+            popup: None,
+            lsp_goto: None,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -940,6 +957,8 @@ impl Editor {
             fx.scroll |= self.scroll(view);
         }
         fx.scroll |= self.sync_visible();
+        // A popup whose cursor, text, or view changed is gone.
+        fx.popup |= self.drop_stale_popup();
         fx.requests = !self.requests.is_empty();
         fx
     }
@@ -956,8 +975,32 @@ impl Editor {
                 v.options.sequence_timeout_ms
             });
         let timeout_ns = timeout_ms.saturating_mul(1_000_000);
-        let mut resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
         let mut fx = Effects::default();
+        // Hover text is dismissed by the next key, which then acts as
+        // usual (Stage 10).
+        if self.hover_open() {
+            fx.popup = self.close_popup();
+        }
+        // The completion list's layer resolves first; a key it does not
+        // bind closes the list and acts as usual. With a sequence pending
+        // in the view's mode the list just closes (the sequence goes on).
+        if self.completion_open() {
+            if matches!(self.keymap.pending_mode(), None | Some(ModeId::COMPLETION)) {
+                let resolved = self
+                    .keymap
+                    .feed(ModeId::COMPLETION, key, self.now, timeout_ns);
+                match resolved.step {
+                    Step::Run(action) => return fx.or(self.run_action(&action)),
+                    Step::Pending => {
+                        fx.pending = true;
+                        return fx;
+                    }
+                    Step::Unbound => {}
+                }
+            }
+            fx.popup |= self.close_popup();
+        }
+        let mut resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
         let mut mode = mode;
         if let Some(action) = resolved.first.take() {
             fx = fx.or(self.run_action(&action));

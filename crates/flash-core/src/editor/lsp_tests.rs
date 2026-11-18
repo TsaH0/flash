@@ -6,12 +6,12 @@ use crate::lsp::{MAX_PENDING_CHANGES, Sync};
 use crate::syntax::LanguageInfo;
 use crate::{ChangeSet, Transaction};
 
-fn key(c: char) -> Event {
+pub(super) fn key(c: char) -> Event {
     Event::Key(KeyEvent::plain(KeyCode::Char(c)))
 }
 
 /// An editor with Rust and TOML registered, and `lsp` as given.
-fn lsp_editor(lsp: bool) -> Editor {
+pub(super) fn lsp_editor(lsp: bool) -> Editor {
     let mut ed = Editor::new(80, 24);
     for (name, ext) in [("rust", "rs"), ("toml", "toml")] {
         ed.register_language(
@@ -30,7 +30,7 @@ fn lsp_editor(lsp: bool) -> Editor {
     ed
 }
 
-fn lsp_requests(ed: &mut Editor) -> Vec<Request> {
+pub(super) fn lsp_requests(ed: &mut Editor) -> Vec<Request> {
     ed.take_requests()
         .into_iter()
         .filter(|r| {
@@ -56,7 +56,7 @@ fn saved() -> crate::file::Saved {
     }
 }
 
-fn commit_insert(ed: &mut Editor, view: ViewId, at: usize, s: &str) {
+pub(super) fn commit_insert(ed: &mut Editor, view: ViewId, at: usize, s: &str) {
     let doc = ed.view(view).unwrap().doc();
     let len = ed.document(doc).unwrap().text().byte_len();
     let c = ChangeSet::from_edits(len, [(at..at, s)]).unwrap();
@@ -310,7 +310,7 @@ fn turning_lsp_off_detaches_everything() {
 
 use crate::lsp::{Diagnostic, Diagnostics, Severity};
 
-fn attached_editor(text: &str) -> (Editor, DocumentId, ViewId) {
+pub(super) fn attached_editor(text: &str) -> (Editor, DocumentId, ViewId) {
     let mut ed = lsp_editor(true);
     let doc = ed.open(Text::from(text), Some("a.rs".into()));
     let view = ed.open_view(doc).unwrap();

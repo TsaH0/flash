@@ -266,17 +266,17 @@ impl Editor {
     /// file in a new focused view, a missing file as a new empty document,
     /// or shows the error.
     pub fn opened(&mut self, path: PathBuf, result: Result<Loaded, LoadError>) -> Effects {
-        let message = match result {
+        let (view, message) = match result {
             Ok(loaded) => {
-                self.open_document(Document::from_loaded(loaded, path));
-                None
+                let view = self.open_document(Document::from_loaded(loaded, path.clone()));
+                (Some(view), None)
             }
             Err(LoadError::NotFound) => {
                 let message = format!("{}: new file", display(&path));
-                self.open_document(self.new_document(Some(path)));
-                Some(message)
+                let view = self.open_document(self.new_document(Some(path.clone())));
+                (Some(view), Some(message))
             }
-            Err(e) => Some(format!("{}: {e}", display(&path))),
+            Err(e) => (None, Some(format!("{}: {e}", display(&path)))),
         };
         let mut fx = Effects {
             text: true,
@@ -285,6 +285,9 @@ impl Editor {
             message: self.report(message),
             ..Effects::default()
         };
+        // A definition waiting for this file (Stage 10); a failed load
+        // drops it.
+        fx = fx.or(self.lsp_opened(&path, view));
         if let Some(view) = self.focus {
             fx.scroll |= self.scroll(view);
         }

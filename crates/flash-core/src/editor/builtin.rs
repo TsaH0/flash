@@ -11,6 +11,7 @@ use super::command::{CommandFn, Context};
 use super::mode::{self, ModeId};
 use super::owner::Owner;
 use super::{Editor, Effects, Prompt, PromptKind, RegexAction, Request, ViewId};
+use crate::lsp::CallKind;
 use crate::{Direction, Motion, Movement, Range, Selection, Transaction};
 
 type Body = fn(&mut Editor, &Context<'_>) -> Effects;
@@ -353,6 +354,43 @@ static COMMANDS: &[(&str, &str, Body)] = &[
 
 /// Commands of modes, selections, the prompt, and the command line.
 static MODAL: &[(&str, &str, Body)] = &[
+    // Language servers (Stage 10).
+    (
+        "goto-definition",
+        "Go to the definition under the cursor (language server).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.lsp_request(v, CallKind::Definition)),
+    ),
+    (
+        "hover",
+        "Show what the language server says about the cursor's symbol.",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.lsp_request(v, CallKind::Hover)),
+    ),
+    (
+        "complete",
+        "List the language server's completions at the cursor (one cursor).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.lsp_request(v, CallKind::Completion)),
+    ),
+    ("completion-next", "Select the next completion.", |ed, _| {
+        ed.completion_select(true)
+    }),
+    (
+        "completion-previous",
+        "Select the previous completion.",
+        |ed, _| ed.completion_select(false),
+    ),
+    (
+        "completion-accept",
+        "Insert the selected completion (one undo step).",
+        |ed, _| ed.completion_accept(),
+    ),
+    (
+        "completion-dismiss",
+        "Close the completion list.",
+        |ed, _| Effects {
+            popup: ed.close_popup(),
+            ..Effects::default()
+        },
+    ),
     ("normal-mode", "Enter normal mode.", |ed, cx| {
         on_view(ed, cx, |ed, v| ed.set_mode(v, ModeId::NORMAL))
     }),
