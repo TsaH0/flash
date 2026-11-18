@@ -36,6 +36,7 @@ impl OptionId {
     pub const STATUS_LATENCY: OptionId = OptionId(8);
     pub const SYNTAX: OptionId = OptionId(9);
     pub const SYNTAX_MAX_BYTES: OptionId = OptionId(10);
+    pub const LSP: OptionId = OptionId(11);
 }
 
 /// What values an option takes.
@@ -151,7 +152,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 11] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 12] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -229,6 +230,12 @@ impl Options {
                     max: i64::MAX,
                 },
                 OptionValue::Int(8 << 20),
+            ),
+            (
+                "lsp",
+                "Start the language servers configured for documents' languages ([language-server.<name>], [languages.<name>]).",
+                OptionKind::Bool,
+                OptionValue::Bool(false),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {

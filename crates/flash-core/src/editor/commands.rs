@@ -45,6 +45,27 @@ pub enum Request {
     /// Forget the syntax worker's tree for this document (closed, or its
     /// language changed).
     SyntaxClose(DocumentId),
+    /// Open `doc` (at `path`, in `language`, its text at `revision`) on
+    /// `server`, starting the server for the file's workspace root if
+    /// needed (Stage 10).
+    LspAttach {
+        doc: DocumentId,
+        server: Box<crate::lsp::ServerConfig>,
+        path: PathBuf,
+        language: String,
+        text: Text,
+        revision: crate::document::Revision,
+    },
+    /// Bring `doc`'s server up to `revision` (`text` is the text there).
+    LspSync {
+        doc: DocumentId,
+        sync: crate::lsp::Sync,
+        text: Text,
+        revision: crate::document::Revision,
+    },
+    /// Close `doc` on its server (closed, its language or path changed,
+    /// or `lsp` turned off).
+    LspDetach { doc: DocumentId },
 }
 
 /// What a save off the main thread writes: taken by
@@ -93,6 +114,7 @@ impl Editor {
     /// queued first ([`Editor::queue_syntax_jobs`]).
     pub fn take_requests(&mut self) -> Vec<Request> {
         self.queue_syntax_jobs();
+        self.queue_lsp_syncs();
         std::mem::take(&mut self.requests)
     }
 
@@ -169,9 +191,13 @@ impl Editor {
             Err(SaveError::Conflict) => Outcome::Conflict,
             Err(_) => Outcome::Failed,
         };
+        // A save under another path (save-as) re-detects the language
+        // and reattaches the language server (Stage 10).
+        let mut relocated = false;
         let message = match result {
             Ok(saved) => {
                 document.mark_saved_node(path.clone(), saved.disk, node);
+                relocated = true;
                 let how = match saved.method {
                     SaveMethod::Atomic => String::new(),
                     SaveMethod::InPlaceHardLinks(n) => {
@@ -203,6 +229,9 @@ impl Editor {
             }
             Err(e) => format!("{}: {e}", display(&path)),
         };
+        if relocated {
+            self.apply_language(doc);
+        }
         let fx = Effects {
             message: self.report(Some(message).filter(|m| !m.is_empty())),
             prompt: true,

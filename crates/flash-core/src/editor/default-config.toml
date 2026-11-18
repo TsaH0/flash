@@ -269,3 +269,14 @@ esc = "prompt-no"
 "syntax.boolean" = { fg = "cyan" }
 "syntax.attribute" = { fg = "yellow" }
 "syntax.label" = { fg = "cyan" }
+
+# Language servers (Stage 10, DECISIONS 061). Nothing starts unless the
+# user's config sets `lsp = true` in [options]. `roots`: files that mark
+# a workspace root (the outermost directory above the file holding one).
+[language-server.rust-analyzer]
+command = "rust-analyzer"
+args = []
+roots = ["Cargo.toml"]
+
+[languages.rust]
+language-servers = ["rust-analyzer"]

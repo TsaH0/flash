@@ -24,6 +24,7 @@ use smallvec::SmallVec;
 use crate::changeset::{Assoc, ChangeSet, ChangeSetError};
 use crate::editor::ViewId;
 use crate::file::{DiskState, Loaded};
+use crate::lsp::{Change, DocLsp};
 use crate::marker::{Marker, MarkerError, MarkerId, MarkerSpec, Markers};
 use crate::selection::Selection;
 use crate::syntax::{DocSyntax, Edits, LanguageId, SyntaxSpan};
@@ -117,6 +118,8 @@ pub struct Document {
     /// The highlighting session (edits for the parser, cached spans), if
     /// the document is highlighted.
     syntax: Option<DocSyntax>,
+    /// The language server attachment and its change log (Stage 10).
+    lsp: Option<DocLsp>,
 }
 
 /// What a commit does to history.
@@ -162,6 +165,7 @@ impl Document {
             markers: Markers::default(),
             language: None,
             syntax: None,
+            lsp: None,
         }
     }
 
@@ -336,6 +340,23 @@ impl Document {
         self.syntax
             .as_ref()
             .map_or(&[], |s| s.cache.spans_in(range))
+    }
+
+    /// The name of the server the document is attached to, if any.
+    pub fn lsp_server(&self) -> Option<&str> {
+        self.lsp.as_ref().map(|l| l.server.as_str())
+    }
+
+    pub(crate) fn lsp_state(&self) -> Option<&DocLsp> {
+        self.lsp.as_ref()
+    }
+
+    pub(crate) fn lsp_state_mut(&mut self) -> Option<&mut DocLsp> {
+        self.lsp.as_mut()
+    }
+
+    pub(crate) fn set_lsp(&mut self, lsp: Option<DocLsp>) {
+        self.lsp = lsp;
     }
 
     pub(crate) fn syntax_state(&self) -> Option<&DocSyntax> {
@@ -572,7 +593,7 @@ impl Document {
             Step::Record(record) => self.plan_record(view, current, &origin, &changes, record)?,
         };
         // The text before, for the parser's edit points (O(1) snapshot).
-        let before = self.syntax.as_ref().map(|_| self.text.clone());
+        let before = (self.syntax.is_some() || self.lsp.is_some()).then(|| self.text.clone());
         if let Err(e) = changes.apply(&mut self.text) {
             debug_assert!(false, "change set failed after validation: {e}");
             return Err(TransactionError::from(e).into());
@@ -596,6 +617,13 @@ impl Document {
                 syntax.record(before, &changes, &self.text);
             }
             self.revision = self.revision.next();
+            if let (Some(lsp), Some(before)) = (&mut self.lsp, &before) {
+                lsp.record(Change {
+                    revision: self.revision,
+                    before: before.clone(),
+                    changes: changes.clone(),
+                });
+            }
             self.log.push(self.revision, changes);
         }
         self.history.apply(plan);

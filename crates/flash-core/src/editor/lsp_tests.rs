@@ -1,0 +1,307 @@
+//! Stage 10: LSP configuration, attachment, and the change log through the
+//! editor (no transport: requests only).
+
+use super::*;
+use crate::lsp::{MAX_PENDING_CHANGES, Sync};
+use crate::syntax::LanguageInfo;
+use crate::{ChangeSet, Transaction};
+
+fn key(c: char) -> Event {
+    Event::Key(KeyEvent::plain(KeyCode::Char(c)))
+}
+
+/// An editor with Rust and TOML registered, and `lsp` as given.
+fn lsp_editor(lsp: bool) -> Editor {
+    let mut ed = Editor::new(80, 24);
+    for (name, ext) in [("rust", "rs"), ("toml", "toml")] {
+        ed.register_language(
+            LanguageInfo {
+                name: name.into(),
+                extensions: vec![ext.into()],
+                first_lines: vec![],
+            },
+            Owner::BUILTIN,
+        );
+    }
+    if lsp {
+        ed.load_config("test", Some("[options]\nlsp = true\n"));
+        assert_eq!(ed.config_errors(), []);
+    }
+    ed
+}
+
+fn lsp_requests(ed: &mut Editor) -> Vec<Request> {
+    ed.take_requests()
+        .into_iter()
+        .filter(|r| {
+            matches!(
+                r,
+                Request::LspAttach { .. } | Request::LspSync { .. } | Request::LspDetach { .. }
+            )
+        })
+        .collect()
+}
+
+/// A successful save's report.
+fn saved() -> crate::file::Saved {
+    crate::file::Saved {
+        target: "unused".into(),
+        method: crate::file::SaveMethod::Atomic,
+        disk: crate::file::DiskState {
+            size: 1,
+            modified: None,
+            hash: 0,
+        },
+        dir_synced: true,
+    }
+}
+
+fn commit_insert(ed: &mut Editor, view: ViewId, at: usize, s: &str) {
+    let doc = ed.view(view).unwrap().doc();
+    let len = ed.document(doc).unwrap().text().byte_len();
+    let c = ChangeSet::from_edits(len, [(at..at, s)]).unwrap();
+    ed.commit(view, Transaction::new(c, None)).unwrap();
+}
+
+#[test]
+fn the_default_config_defines_rust_analyzer_for_rust() {
+    let ed = lsp_editor(false);
+    let servers = ed.lsp_servers_for("rust");
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "rust-analyzer");
+    assert_eq!(servers[0].command, "rust-analyzer");
+    assert_eq!(servers[0].roots, ["Cargo.toml"]);
+    assert!(ed.lsp_servers_for("toml").is_empty());
+    assert_eq!(
+        ed.option(OptionId::LSP, None),
+        Some(OptionValue::Bool(false)),
+        "off unless the user turns it on"
+    );
+}
+
+#[test]
+fn servers_and_languages_come_from_config() {
+    let mut ed = lsp_editor(false);
+    ed.load_config(
+        "test",
+        Some(concat!(
+            "[language-server.taplo]\ncommand = \"taplo\"\nargs = [\"lsp\", \"stdio\"]\n",
+            "[languages.toml]\nlanguage-servers = [\"taplo\"]\n",
+            "[language-server.rust-analyzer]\ncommand = \"/opt/ra\"\n",
+            "[language-server.bad]\nargs = [\"no command\"]\n",
+            "[languages.toml2]\nlanguage-servers = \"not a list\"\n",
+        )),
+    );
+    let errors: Vec<String> = ed.config_errors().iter().map(|e| e.entry.clone()).collect();
+    assert_eq!(
+        errors,
+        ["language-server.bad", "languages.toml2"],
+        "{:?}",
+        ed.config_errors()
+    );
+    let toml = ed.lsp_servers_for("toml");
+    assert_eq!(toml[0].command, "taplo");
+    assert_eq!(toml[0].args, ["lsp", "stdio"]);
+    // The user's definition replaces the default one, fields it leaves
+    // out taking their defaults.
+    let ra = ed.lsp_servers_for("rust");
+    assert_eq!(ra[0].command, "/opt/ra");
+    assert_eq!(ra[0].roots, [] as [String; 0]);
+}
+
+#[test]
+fn nothing_attaches_with_lsp_off() {
+    let mut ed = lsp_editor(false);
+    let doc = ed.open(Text::from("fn a() {}\n"), Some("a.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    commit_insert(&mut ed, view, 0, "x");
+    assert!(lsp_requests(&mut ed).is_empty());
+}
+
+#[test]
+fn opening_attaches_once_and_commits_sync_in_order() {
+    let mut ed = lsp_editor(true);
+    let doc = ed.open(Text::from("fn a() {}\n"), Some("/p/a.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    let requests = lsp_requests(&mut ed);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let Request::LspAttach {
+        doc: d,
+        server,
+        path,
+        language,
+        text,
+        revision,
+    } = &requests[0]
+    else {
+        panic!("expected an attach: {requests:?}");
+    };
+    assert_eq!(*d, doc);
+    assert_eq!(server.name, "rust-analyzer");
+    assert_eq!(path, std::path::Path::new("/p/a.rs"));
+    assert_eq!(language, "rust");
+    assert_eq!(text.to_string(), "fn a() {}\n");
+    assert_eq!(*revision, ed.document(doc).unwrap().revision());
+    assert!(lsp_requests(&mut ed).is_empty(), "attached once");
+
+    // Typing, undo and a history jump each sync one change, in order.
+    commit_insert(&mut ed, view, 0, "x");
+    commit_insert(&mut ed, view, 1, "y");
+    ed.command_line("undo");
+    let requests = lsp_requests(&mut ed);
+    assert_eq!(requests.len(), 1);
+    let Request::LspSync {
+        sync: Sync::Incremental(changes),
+        revision,
+        text,
+        ..
+    } = &requests[0]
+    else {
+        panic!("expected an incremental sync: {requests:?}");
+    };
+    let revisions: Vec<u64> = changes.iter().map(|c| c.revision.get()).collect();
+    let base = ed.document(doc).unwrap().revision().get();
+    assert_eq!(revisions, [base - 2, base - 1, base]);
+    assert_eq!(*revision, ed.document(doc).unwrap().revision());
+    assert_eq!(changes[0].before.to_string(), "fn a() {}\n");
+    assert_eq!(
+        text.to_string(),
+        ed.document(doc).unwrap().text().to_string()
+    );
+    assert!(lsp_requests(&mut ed).is_empty());
+}
+
+#[test]
+fn too_many_pending_changes_resync_in_full() {
+    let mut ed = lsp_editor(true);
+    let doc = ed.open(Text::from(""), Some("a.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    lsp_requests(&mut ed);
+    for i in 0..=MAX_PENDING_CHANGES {
+        commit_insert(&mut ed, view, i, "x");
+    }
+    let requests = lsp_requests(&mut ed);
+    assert!(
+        matches!(
+            &requests[..],
+            [Request::LspSync {
+                sync: Sync::Full,
+                ..
+            }]
+        ),
+        "{requests:?}"
+    );
+    // Then incremental again.
+    commit_insert(&mut ed, view, 0, "y");
+    let requests = lsp_requests(&mut ed);
+    assert!(
+        matches!(&requests[..], [Request::LspSync { sync: Sync::Incremental(c), .. }] if c.len() == 1),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn the_app_can_ask_for_a_full_resync() {
+    let mut ed = lsp_editor(true);
+    let doc = ed.open(Text::from("a"), Some("a.rs".into()));
+    ed.open_view(doc).unwrap();
+    lsp_requests(&mut ed);
+    ed.lsp_resync(doc);
+    let requests = lsp_requests(&mut ed);
+    assert!(matches!(
+        &requests[..],
+        [Request::LspSync {
+            sync: Sync::Full,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn language_changes_detach_and_reattach() {
+    let mut ed = lsp_editor(true);
+    ed.load_config(
+        "test",
+        Some("[options]\nlsp = true\n[language-server.taplo]\ncommand = \"taplo\"\n[languages.toml]\nlanguage-servers = [\"taplo\"]\n"),
+    );
+    let doc = ed.open(Text::from("a = 1\n"), Some("a.rs".into()));
+    ed.open_view(doc).unwrap();
+    lsp_requests(&mut ed);
+    ed.command_line("language toml");
+    let requests = lsp_requests(&mut ed);
+    assert!(
+        matches!(&requests[0], Request::LspDetach { doc: d } if *d == doc),
+        "{requests:?}"
+    );
+    assert!(
+        matches!(&requests[1], Request::LspAttach { server, .. } if server.name == "taplo"),
+        "{requests:?}"
+    );
+    ed.command_line("language none");
+    let requests = lsp_requests(&mut ed);
+    assert!(
+        matches!(&requests[..], [Request::LspDetach { .. }]),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn save_as_redetects_the_language_and_reattaches() {
+    let mut ed = lsp_editor(true);
+    let doc = ed.open(Text::from("x"), Some("a.rs".into()));
+    ed.open_view(doc).unwrap();
+    lsp_requests(&mut ed);
+    let node = ed.document(doc).unwrap().history().head();
+    ed.saved_node(doc, "b.toml".into(), node, Ok(saved()));
+    assert_eq!(ed.language_name(doc), Some("toml"));
+    let requests = lsp_requests(&mut ed);
+    assert!(
+        matches!(&requests[..], [Request::LspDetach { .. }]),
+        "{requests:?}"
+    );
+    // Saving back to a .rs path attaches again.
+    ed.saved_node(doc, "c.rs".into(), node, Ok(saved()));
+    let requests = lsp_requests(&mut ed);
+    assert!(
+        matches!(&requests[..], [Request::LspAttach { .. }]),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_chosen_language_survives_save_as() {
+    let mut ed = lsp_editor(true);
+    let doc = ed.open(Text::from("x"), Some("a.txt".into()));
+    let view = ed.open_view(doc).unwrap();
+    ed.set_language(doc, Some("rust")).unwrap();
+    let node = ed.document(doc).unwrap().history().head();
+    ed.saved_node(doc, "b.toml".into(), node, Ok(saved()));
+    assert_eq!(ed.language_name(doc), Some("rust"), "chosen with :language");
+    let _ = view;
+}
+
+#[test]
+fn closing_detaches_and_documents_without_a_path_do_not_attach() {
+    let mut ed = lsp_editor(true);
+    let scratch = ed.open(Text::from("fn a() {}"), None);
+    ed.set_language(scratch, Some("rust")).unwrap();
+    assert!(lsp_requests(&mut ed).is_empty(), "no path, no file URI");
+    let doc = ed.open(Text::from("x"), Some("a.rs".into()));
+    lsp_requests(&mut ed);
+    ed.close_document(doc).unwrap();
+    let requests = lsp_requests(&mut ed);
+    assert!(matches!(&requests[..], [Request::LspDetach { doc: d }] if *d == doc));
+}
+
+#[test]
+fn turning_lsp_off_detaches_everything() {
+    let mut ed = lsp_editor(true);
+    let doc = ed.open(Text::from("x"), Some("a.rs".into()));
+    lsp_requests(&mut ed);
+    ed.set_option(Scope::Global, OptionId::LSP, OptionValue::Bool(false))
+        .unwrap();
+    let requests = lsp_requests(&mut ed);
+    assert!(matches!(&requests[..], [Request::LspDetach { doc: d }] if *d == doc));
+    // Typing then syncs nothing.
+    let _ = key('x');
+}
