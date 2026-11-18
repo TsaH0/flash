@@ -443,6 +443,30 @@ fn mark_underlines_the_selection() {
     s.assert_restored();
 }
 
+/// Stage 9: a Rust file is highlighted by the syntax worker without a key
+/// pressed: the `n` of `fn` (the block cursor covers the `f`) is drawn
+/// in the default theme's keyword color, magenta. Typing keeps working
+/// and the edit is highlighted again.
+#[test]
+fn rust_files_open_highlighted() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("main.rs");
+    fs::write(&doc, "fn main() {}\n").unwrap();
+    let mut s = Session::start(&[&doc], &[]);
+    s.wait_ready();
+    let keyword =
+        |s: &mut Session| String::from_utf8_lossy(&s.output.lock().unwrap()).contains(";35mn");
+    s.wait_until("the keyword's color", keyword);
+    let before = s.output.lock().unwrap().len();
+    s.send(b"ifn x() {}\n\x1b");
+    s.wait_until("the second keyword", |s| {
+        String::from_utf8_lossy(&s.output.lock().unwrap()[before..]).contains(";35mfn")
+    });
+    s.send(b":q!\r");
+    assert!(s.wait_exit().success());
+    s.assert_restored();
+}
+
 #[test]
 fn quitting_with_unsaved_changes_asks() {
     let dir = tempfile::tempdir().unwrap();

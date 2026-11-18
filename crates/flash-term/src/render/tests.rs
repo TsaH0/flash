@@ -1319,3 +1319,118 @@ fn decoration_work_is_bounded_by_the_visible_text() {
     assert_eq!(underlined(&s, 0, 20), want, "left {left}");
     assert!(r.decorations() <= 64, "{} decorations", r.decorations());
 }
+
+/// Stage 9: an editor with a Rust document whose `fn` keywords are
+/// highlighted (installed by hand, as the worker would), keywords
+/// underlined by the theme.
+fn highlighted(s: &str, w: u16, h: u16) -> Editor {
+    use flash_core::syntax::{LanguageInfo, Span, SyntaxDone};
+    let mut ed = Editor::new(w, h);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"syntax.keyword\" = \"underline\"\n\"diagnostic.hint\" = \"reverse\"\n"),
+    );
+    ed.register_language(
+        LanguageInfo {
+            name: "rust".into(),
+            extensions: vec!["rs".into()],
+            first_lines: vec![],
+        },
+        flash_core::Owner::BUILTIN,
+    );
+    let doc = ed.open(Text::from(s), Some("a.rs".into()));
+    ed.open_view(doc).unwrap();
+    let job = ed
+        .take_requests()
+        .into_iter()
+        .find_map(|r| match r {
+            flash_core::Request::Syntax(job) => Some(job),
+            _ => None,
+        })
+        .unwrap();
+    let spans = s
+        .match_indices("fn")
+        .map(|(i, _)| Span {
+            start: i,
+            end: i + 2,
+            capture: 0,
+        })
+        .collect();
+    let fx = ed.syntax_done(SyntaxDone {
+        doc,
+        revision: job.revision,
+        language: job.language,
+        windows: job.windows,
+        spans,
+        captures: std::sync::Arc::from(vec!["keyword".to_owned()]),
+    });
+    assert!(fx.syntax);
+    ed
+}
+
+/// Highlights are drawn in their scope's style, under decorations, the
+/// search highlight and the selection.
+#[test]
+fn syntax_spans_are_drawn_under_decorations() {
+    let mut ed = highlighted("fn a() {}\nfn b() {}\n", 20, 4);
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 0, 10), "uu........");
+    assert_eq!(underlined(&s, 1, 10), "uu........");
+    // A decoration over 1..3 reverses on top; the underline stays (the
+    // cursor, itself reversed, is moved off the first line).
+    let view = ed.focus().unwrap();
+    ed.set_selection(view, Selection::point(15)).unwrap();
+    decorate(&mut ed, 1, 3, "diagnostic.hint");
+    let s = screen(&ed);
+    let rev: String = (0..10)
+        .map(|x| if s.reversed[0][x] { 'r' } else { '.' })
+        .collect();
+    assert_eq!(rev, ".rr.......");
+    assert_eq!(underlined(&s, 0, 10), "uu........");
+}
+
+/// An edit keeps the highlights it did not touch, shifted, until the
+/// next result: typing before `fn` moves its underline.
+#[test]
+fn edited_lines_keep_provisional_styles() {
+    let mut ed = highlighted("fn a() {}\n", 20, 3);
+    let view = ed.focus().unwrap();
+    ed.handle(&plain_key(KeyCode::Char('i')));
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    ed.handle(&plain_key(KeyCode::Char(' ')));
+    ed.handle(&plain_key(KeyCode::Char(' ')));
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "  fn a() {}");
+    assert_eq!(underlined(&s, 0, 10), "..uu......");
+}
+
+/// Highlights are drawn on a horizontally scrolled line and on wrapped
+/// rows.
+#[test]
+fn syntax_spans_on_scrolled_and_wrapped_lines() {
+    let line = format!("{}fn{}\n", "x".repeat(50), "y".repeat(50));
+    let mut ed = highlighted(&line, 10, 3);
+    let view = ed.focus().unwrap();
+    ed.set_selection(view, Selection::point(52)).unwrap();
+    let left = ed.view(view).unwrap().left();
+    let s = screen(&ed);
+    let want: String = (0..10)
+        .map(|x| {
+            if (50..52).contains(&(left + x)) {
+                'u'
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    assert_eq!(underlined(&s, 0, 10), want, "left {left}");
+    let mut ed = highlighted(&line, 10, 14);
+    ed.set_option(
+        flash_core::Scope::Global,
+        flash_core::OptionId::SOFT_WRAP,
+        flash_core::OptionValue::Bool(true),
+    )
+    .unwrap();
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 5, 10), "uu........");
+}
