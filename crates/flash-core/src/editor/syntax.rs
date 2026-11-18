@@ -136,9 +136,26 @@ impl Editor {
         Ok(())
     }
 
-    /// Whether `doc` is parsed at all (the `syntax` option).
+    /// Whether `doc` is parsed at all: the `syntax` option, and its size
+    /// within `syntax-max-bytes`.
     fn syntax_enabled(&self, doc: DocumentId) -> bool {
-        self.options.get(OptionId::SYNTAX, None, Some(doc)) != Some(OptionValue::Bool(false))
+        let on =
+            self.options.get(OptionId::SYNTAX, None, Some(doc)) != Some(OptionValue::Bool(false));
+        on && !self.over_syntax_cap(doc)
+    }
+
+    /// Whether `doc` is larger than `syntax-max-bytes`.
+    fn over_syntax_cap(&self, doc: DocumentId) -> bool {
+        let max = match self
+            .options
+            .get(OptionId::SYNTAX_MAX_BYTES, None, Some(doc))
+        {
+            Some(OptionValue::Int(n)) => usize::try_from(n).unwrap_or(usize::MAX),
+            _ => usize::MAX,
+        };
+        self.documents
+            .get(doc)
+            .is_some_and(|d| d.text().byte_len() > max)
     }
 
     /// Gives `doc` the language it should have: none with `syntax` off,
@@ -206,7 +223,12 @@ impl Editor {
         match arg.map(str::trim).filter(|a| !a.is_empty()) {
             None => {
                 let name = self.language_name(doc).unwrap_or("none").to_owned();
-                self.notify(format_args!("language: {name}"))
+                let why = if self.over_syntax_cap(doc) {
+                    " (larger than syntax-max-bytes)"
+                } else {
+                    ""
+                };
+                self.notify(format_args!("language: {name}{why}"))
             }
             Some(name) => {
                 let name = (name != "none").then_some(name);
@@ -237,6 +259,11 @@ impl Editor {
             .map(|(id, _)| id)
             .collect();
         for doc in docs {
+            if self.over_syntax_cap(doc) {
+                // Grew past the cap: stop parsing it.
+                self.apply_language(doc);
+                continue;
+            }
             let windows = self.syntax_windows(doc);
             if windows.is_empty() {
                 continue;

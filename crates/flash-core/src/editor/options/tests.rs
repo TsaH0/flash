@@ -23,6 +23,7 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::SOFT_WRAP, "soft-wrap"),
             (OptionId::STATUS_LATENCY, "status-latency"),
             (OptionId::SYNTAX, "syntax"),
+            (OptionId::SYNTAX_MAX_BYTES, "syntax-max-bytes"),
         ]
     );
     assert!(
@@ -94,7 +95,7 @@ fn registering_removing_and_owners() {
     o.remove_owner(plugin);
     assert_eq!((o.id("a"), o.id("b")), (None, None));
     assert!(o.info(b).is_none());
-    assert_eq!(o.iter().count(), 10, "built-ins stay");
+    assert_eq!(o.iter().count(), 11, "built-ins stay");
 }
 
 #[test]

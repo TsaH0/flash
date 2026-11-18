@@ -101,21 +101,27 @@ pub const MAX_PENDING_EDITS: usize = 4096;
 
 /// The edits of `changes` (valid for `old`, giving `new`) in Tree-sitter's
 /// order and coordinates (module docs), appended to `out`.
-/// O(groups · log n + bytes deleted).
+/// O(groups · log n + bytes deleted and inserted).
 pub fn edits_for(old: &Text, changes: &ChangeSet, new: &Text, out: &mut Vec<SyntaxEdit>) {
     let mut groups: Vec<Group> = Vec::new();
     changes.groups_into(&mut groups);
+    edits_for_groups(old, &groups, new, out);
+}
+
+/// [`edits_for`] over a change's groups (from `groups_into`): per group,
+/// two descents for the start point and a chunk walk over the deleted
+/// and inserted bytes for the end points.
+fn edits_for_groups(old: &Text, groups: &[Group], new: &Text, out: &mut Vec<SyntaxEdit>) {
     out.reserve(groups.len());
     for g in groups {
         let start = point_of(new, g.new);
-        let old_end = advance(start, old, g.old..g.old + g.deleted);
         out.push(SyntaxEdit {
             start_byte: g.new,
             old_end_byte: g.new + g.deleted,
             new_end_byte: g.new + g.inserted,
             start,
-            old_end,
-            new_end: point_of(new, g.new + g.inserted),
+            old_end: advance(start, old, g.old..g.old + g.deleted),
+            new_end: advance(start, new, g.new..g.new + g.inserted),
         });
     }
 }
@@ -130,14 +136,18 @@ fn point_of(text: &Text, offset: usize) -> Point {
     }
 }
 
-/// `from` moved over `text`'s bytes in `range`.
+/// `from` moved over `text`'s bytes in `range`: one chunk lookup per
+/// chunk the range touches, nothing for an empty range.
 fn advance(from: Point, text: &Text, range: std::ops::Range<usize>) -> Point {
-    let Ok(slice) = text.slice(range.clone()) else {
-        return from;
-    };
     let mut point = from;
-    for chunk in slice.chunks() {
-        let bytes = chunk.as_bytes();
+    let mut at = range.start;
+    while at < range.end {
+        let Some((chunk, chunk_start)) = text.chunk_containing(at) else {
+            break;
+        };
+        let chunk = chunk.as_bytes();
+        let bytes = &chunk[at - chunk_start..chunk.len().min(range.end - chunk_start)];
+        at += bytes.len();
         match bytes.iter().rposition(|&b| b == b'\n') {
             Some(last) => {
                 point.row += bytes.iter().filter(|&&b| b == b'\n').count();
@@ -164,6 +174,8 @@ pub(crate) struct DocSyntax {
     /// The last job's revision and windows.
     pub(crate) requested: Option<(Revision, Vec<std::ops::Range<usize>>)>,
     pub(crate) cache: SpanCache,
+    /// Scratch: the edit groups of the commit being followed.
+    groups: Vec<Group>,
 }
 
 impl DocSyntax {
@@ -175,21 +187,26 @@ impl DocSyntax {
             overflow: false,
             requested: None,
             cache: SpanCache::default(),
+            groups: Vec::new(),
         }
     }
 
     /// Follows one commit: maps the cached spans, and records the edits
     /// for the worker's tree if it has one.
+    /// O(groups · log n + spans · log groups); a commit that would pass
+    /// [`MAX_PENDING_EDITS`] computes no points.
     pub(crate) fn record(&mut self, old: &Text, changes: &ChangeSet, new: &Text) {
-        self.cache.map(changes);
+        changes.groups_into(&mut self.groups);
+        self.cache.map(&self.groups);
         if self.base.is_none() || self.overflow {
             return;
         }
-        edits_for(old, changes, new, &mut self.pending);
-        if self.pending.len() > MAX_PENDING_EDITS {
+        if self.pending.len() + self.groups.len() > MAX_PENDING_EDITS {
             self.pending = Vec::new();
             self.overflow = true;
+            return;
         }
+        edits_for_groups(old, &self.groups, new, &mut self.pending);
     }
 
     /// The edits since the last job, for a job at `revision`.

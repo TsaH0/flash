@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::*;
 use crate::syntax::{Edits, LanguageInfo, Span, SyntaxDone, SyntaxJob, SyntaxSpan};
 use crate::theme::Attributes;
+use crate::{ChangeSet, Transaction};
 
 fn key(c: char) -> Event {
     Event::Key(KeyEvent::plain(KeyCode::Char(c)))
@@ -286,4 +287,38 @@ fn spans_in_a_range_are_the_overlapping_ones() {
     assert_eq!(spans(&ed, doc, 3..8), [] as [(usize, usize); 0]);
     assert_eq!(spans(&ed, doc, 20..22), [] as [(usize, usize); 0]);
     let _: &[SyntaxSpan] = ed.document(doc).unwrap().syntax_spans(0..0);
+}
+
+/// A document over `syntax-max-bytes` is not parsed (its tree would be
+/// about 35 bytes per byte of text: DECISIONS 057); one that grows past
+/// it stops being parsed and the worker forgets its tree.
+#[test]
+fn documents_over_the_size_cap_are_not_parsed() {
+    let (mut ed, _, _) = rust_editor("");
+    ed.load_config("test", Some("[options]\n\"syntax-max-bytes\" = 100\n"));
+    assert_eq!(ed.config_errors(), []);
+    let big = ed.open(Text::from("x".repeat(200).as_str()), Some("big.rs".into()));
+    assert_eq!(ed.language_name(big), None);
+    let small = ed.open(Text::from("fn a() {}\n"), Some("small.rs".into()));
+    assert_eq!(ed.language_name(small), Some("rust"));
+    let view = ed.open_view(small).unwrap();
+    ed.take_requests();
+    // Grows past the cap.
+    let len = ed.document(small).unwrap().text().byte_len();
+    let c = ChangeSet::from_edits(len, [(0..0, "y".repeat(100))]).unwrap();
+    ed.commit(view, Transaction::new(c, None)).unwrap();
+    let requests = ed.take_requests();
+    assert!(
+        requests
+            .iter()
+            .any(|r| matches!(r, Request::SyntaxClose(d) if *d == small)),
+        "{requests:?}"
+    );
+    assert!(!requests.iter().any(|r| matches!(r, Request::Syntax(_))));
+    assert_eq!(ed.language_name(small), None);
+    // The default cap is 8 MiB.
+    assert_eq!(
+        Editor::new(10, 10).option(OptionId::SYNTAX_MAX_BYTES, None),
+        Some(OptionValue::Int(8 << 20))
+    );
 }

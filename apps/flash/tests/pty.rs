@@ -734,7 +734,10 @@ fn a_config_file_binds_keys_and_reloads_at_runtime() {
 fn interactive_latency() {
     let out = std::env::var("FLASH_PTY_LATENCY_OUT").expect("set FLASH_PTY_LATENCY_OUT");
     let dir = tempfile::tempdir().unwrap();
-    let doc = dir.path().join("medium.txt");
+    // `FLASH_PTY_EXT=rs`: the same text as a Rust file, highlighted by the
+    // syntax worker (Stage 9).
+    let ext = std::env::var("FLASH_PTY_EXT").unwrap_or_else(|_| "txt".to_owned());
+    let doc = dir.path().join(format!("medium.{ext}"));
     let content: String = (0..25_000)
         .map(|i| format!("    let value_{i} = compute({i}, \"text\"); // note\n"))
         .collect();
