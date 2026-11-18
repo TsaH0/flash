@@ -1,9 +1,10 @@
 # Flash status
 
-Updated: 2026-11-17. Stages 1–6 and 7a approved by the owner (6 and 7a
+Updated: 2026-11-18. Stages 1–6 and 7a approved by the owner (6 and 7a
 on 2026-11-17). Stage 7 is gated three times (owner decision
 2026-11-17): 7a done, 7b done, 7c done; 7b and 7c await approval.
-Stage 8 done on branch `stage-8`, awaiting approval.
+Stage 8 done on branch `stage-8`, awaiting approval. Stage 9 done on
+branch `stage-9` (from `stage-8`), awaiting approval.
 
 ## Completed and tested
 
@@ -119,7 +120,20 @@ Stage 8 done on branch `stage-8`, awaiting approval.
   gravity, collapse or invalidate, namespaces, owners, opaque data, and
   bulk clear, mapped on every commit by a chunked store with per-chunk
   offsets (Phase B; 27 µs per commit at 100k markers, Phase A 1.7 ms);
-  decorations drawn in a theme scope; `mark`, `mark-clear`.
+  decorations drawn in a theme scope; `mark`, `mark-clear`. Review
+  finding G.7 (decorations collected to a long line's end every frame)
+  fixed on `stage-8` (`c39ae35`).
+
+- **Stage 9** (2026-11-18, [stage-9.md](stages/stage-9.md), DECISIONS
+  057–059, branch `stage-9`): Tree-sitter highlighting off the main
+  thread. `flash-syntax` (new crate; Rust, TOML, JSON, C, Python, pinned
+  for Rust 1.85) parses from rope chunks incrementally and runs highlight
+  queries per window on a worker with one latest-wins slot per
+  document; edit points are recorded at commit; a per-document span
+  cache is mapped through every commit; stale results are mapped
+  forward through the revision log or dropped; detection by extension
+  and first line, `syntax` and `syntax-max-bytes` (8 MiB) options,
+  `:language`. pty p99 with highlighting 240–270 µs.
 
 ## Implemented but not fully verified
 
@@ -144,6 +158,9 @@ Stage 8 done on branch `stage-8`, awaiting approval.
   [stage-7c.md](stages/stage-7c.md) section G.
 - Declared toolchain minimums (1.85 build, 1.88 tests) are not built
   here; 1.90.0 builds every target (DECISIONS 053). No CI.
+- Stage 9's idle-mode and pty comparisons are confounded by CPU power
+  states (a busy worker keeps the core awake, so highlighted runs measure
+  faster); absolute numbers are within budget (stage-9.md F).
 - Save durability is argued from operation order, not tested by crash
   or power-loss experiments (DECISIONS 052).
 - File ownership preservation (`fchown`) is tested only by simulation
@@ -155,13 +172,16 @@ Stage 8 done on branch `stage-8`, awaiting approval.
   on `main` as `c399783`.
 - Stage 8 (markers and decorations): complete on branch `stage-8`,
   awaiting the owner's approval and an independent review.
+- Stage 9 (Tree-sitter, highlighting): complete on branch `stage-9`,
+  awaiting the owner's approval and an independent review. Questions in
+  stage-9.md I (the 8 MiB cap, more grammars).
 - Owner decision requested (stage-7c.md I): the grid costs 2–3× the 7b
   renderer's CPU per frame (render stage p50 95–106 → 229–264 µs, same
   day) for 8.6× fewer bytes; keep it, or make the grid cheaper.
 
 ## Planned
 
-- Stages 9–11 as in [PLAN.md](PLAN.md).
+- Stages 10–11 as in [PLAN.md](PLAN.md).
 
 ## Deferred
 
@@ -174,3 +194,32 @@ Stage 8 done on branch `stage-8`, awaiting approval.
   1 MB (DECISIONS 040). Up/down on long lines use the layout's marks.
 - A cheaper grid (`Copy` cells, composing only changed rows): pending
   the owner's answer (DECISIONS 044).
+
+## Known bugs (audit 2026-11-18)
+
+Found by a line-by-line audit of the committed tree; the full test suite and
+clippy pass, so none is covered by a regression test. None is fixed yet.
+
+- **Medium — false save conflict for an equivalent path spelling**
+  (`editor/commands.rs:125`, `save_snapshot`). The expected disk state is
+  chosen with exact `PathBuf` equality (`d.path() == Some(path)`), but
+  `file::save::check` (`file/save.rs:214`) treats `expected = None` plus an
+  existing file as a `Conflict`. Editing `foo.txt` and running `:w ./foo.txt`
+  (or `dir/../foo.txt`, absolute vs. relative, a symlink) therefore asks to
+  overwrite the file that was open; declining loses the save. Fix: compare
+  resolved paths (`file::save::resolve`) rather than the literal strings.
+- **Low/medium — a late save conflict can replace an open prompt**
+  (`editor/commands.rs:195`, `saved_node`). On `SaveError::Conflict` the
+  Overwrite question is installed unconditionally; a conflict reported by the
+  I/O worker while the user has a command-line or search prompt open clobbers
+  that prompt and discards the typed input. Fix: defer the question until no
+  prompt is open.
+- **Low — kitty keyboard flag desync on a write error**
+  (`flash-term/src/terminal.rs:65`, `set_kitty_keyboard`). `KITTY_PUSHED` is
+  swapped before `execute!(...)?`, so a failed write records a push/pop that
+  never happened and `restore()` later emits an unmatched pop. Cosmetic
+  terminal state only. Fix: update the atomic only after the write succeeds.
+- **Test reliability — time-based syntax tests** (`flash-syntax/src/tests.rs`):
+  `close_cancels_and_forgets` and `jobs_before_a_parse_finishes_are_coalesced`
+  assert on wall-clock durations and a 50 ms sleep. They can be flaky under
+  load; not a bug in shipped code.

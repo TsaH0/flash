@@ -1570,3 +1570,105 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `decorations_on_scrolled_and_wrapped_lines`,
   `decorations_follow_theme_reloads`); pty
   `mark_underlines_the_selection`; `editor/markers_tests.rs`.
+
+## 057 — Tree-sitter in its own crate, pinned for Rust 1.85; queries over rope chunks; no cancel on newer revisions
+
+- **Date:** 2026-11-18 (Stage 9)
+- **Decision:** Tree-sitter and its C grammars (Rust, TOML, JSON, C,
+  Python) live in a new crate, `flash-syntax`, with the worker thread.
+  `flash-core` gains only plain data (`crate::syntax`): languages, edit
+  points, jobs, results, a span cache. Pinned exactly: tree-sitter
+  0.26.8 and tree-sitter-language 0.1.7 (both declare Rust 1.77; 0.27 and
+  0.1.8 declare 1.90), tree-sitter-rust 0.24.2, -toml-ng 0.7.0, -json
+  0.24.8, -c 0.24.2, -python 0.25.0, streaming-iterator 0.1.9. The parser
+  reads the rope through `Text::chunk_containing` (made public); highlight
+  queries run in the worker over each requested window with a
+  `QueryCursor`, `set_byte_range`, and a `TextProvider` over rope chunks,
+  and captures are flattened into disjoint spans (innermost node wins;
+  for one node, the first pattern). Queries compile lazily in the worker
+  (25 ms for Rust). One latest-wins slot per document: a newer job
+  replaces an unstarted one and concatenates its edits. A running parse
+  is cancelled (progress callback) only when its document closes or the
+  worker stops.
+- **Alternatives:** Tree-sitter in `flash-core` (C and FFI in the core;
+  every core test builds grammars); `tree-sitter-highlight` (needs the
+  whole source as one `&[u8]`: a copy of the document per query);
+  cancelling the running parse for each newer revision (a document whose
+  parse takes longer than the gap between keys would never be
+  highlighted).
+- **Evidence:** spike 2026-11-18 (offline resolution and build; parse
+  1 MB of Rust 139 ms; 4 KB window query 0.5 ms); `flash-syntax` tests
+  (`incremental_parse_equals_a_fresh_parse` comparing every node's
+  bytes and points, `chunked_input_matches_contiguous`,
+  `jobs_before_a_parse_finishes_are_coalesced`, `merged_jobs_keep_every_edit`,
+  `close_cancels_and_forgets` timed against a full parse,
+  `typing_while_a_large_document_parses`); `cargo +1.90.0 test --no-run`.
+- **Trade-off:** grammars are compiled C (a C compiler is needed to
+  build); no injections, so Markdown and embedded languages are not
+  highlighted.
+- **Reopen if:** a grammar needs a tree-sitter newer than 0.26 (then the
+  build minimum moves to 1.90), or injections are wanted.
+
+## 058 — Highlights: edit points at commit, a span cache mapped per commit, stale results mapped or dropped
+
+- **Date:** 2026-11-18 (Stage 9)
+- **Decision:** each commit of a document with a language records the
+  change's edits as Tree-sitter applies them (group *i* at its new
+  offset; rows count `\n`, columns are bytes), from the text before and
+  after the commit (an O(1) snapshot), two rope descents per group plus a
+  chunk walk over the deleted and inserted bytes. Above 4,096 pending
+  edits, or with no tree yet, the next job parses from scratch (and a
+  commit that would overflow computes nothing). The document keeps a span
+  cache, mapped through every commit (start `After`, end `Before`;
+  deleted spans dropped), so edited lines keep provisional styles. The
+  editor queues a job from `take_requests` when a document's revision
+  changed or a view shows bytes the last job did not ask for; windows are
+  the visible lines from one view height above to two below, clamped to
+  32 KiB before and 64 KiB after the first visible byte. A result is
+  dropped if its document is gone or in another language, if one at least
+  as new is installed, or if its revision left the revision log;
+  otherwise its spans are mapped forward through the log and installed.
+  Scope styles became a table by `ScopeId` with prefix fallback
+  (`syntax.function.method` → `syntax.function` → plain), rebuilt on
+  theme changes (decorations use it too; DECISIONS 056 looked styles up
+  each frame). The renderer draws highlights under decorations, search,
+  and selection. The app routes requests once before the first frame,
+  so a file is highlighted before any key.
+- **Alternatives:** computing edit points in the worker from change sets
+  and its own text (the PLAN puts it at commit, where both texts are at
+  hand); dropping every result older than the current revision (a large
+  file being typed into would never show highlights); requesting whole
+  lines (a 1 MB line would ask for 1 MB).
+- **Evidence:** `syntax/proptests.rs` (points against a naive model);
+  `editor/syntax_tests.rs` (14 cases: windows, coalescing, stale and
+  mapped results, closed documents, other language, long lines, prefix
+  fallback); renderer and pty tests. Per-key cost of recording at about
+  150 cursors (`rust-src`, second run): event p50 128 µs before the
+  chunk walk and shared groups, 99 µs after, against 67 µs without
+  syntax.
+- **Trade-off:** about 0.2 µs per cursor per commit on the main thread;
+  highlights of off-window lines appear only after the next result.
+- **Reopen if:** many-cursor edits on highlighted files measure over
+  budget, or the revision log is shortened enough that results are
+  routinely dropped.
+
+## 059 — `syntax-max-bytes`: documents over 8 MiB are not parsed
+
+- **Date:** 2026-11-18 (Stage 9)
+- **Decision:** an Int option `syntax-max-bytes`, default 8 MiB.
+  A larger document is not parsed; one that grows past it stops being
+  parsed (the worker forgets its tree). `:language` says why.
+- **Alternatives:** no cap (PLAN Stage 5's rule: add a cap only if a
+  measurement asks; this one does); a parse time budget (a slow parse is
+  off the main thread and only delays highlights, while memory is the
+  cost that hurts).
+- **Evidence:** this repository's Rust sources, repeated: 1 MB parses in
+  153 ms with a 50 MiB tree, 10 MB in 1.26 s with 399 MiB, 51 MB in
+  5.8 s with 1.6 GiB (32–42 bytes of tree per byte). The generated
+  `large` fixture (100 MB, token soup) uncapped: RSS +6.8 GB, first
+  result after 24 s. Typing stayed in budget even then (p99 403 µs,
+  max 1.7 ms, hot loop), so the cap is for memory, not latency.
+- **Trade-off:** files over 8 MiB are plain text unless the user raises
+  the option.
+- **Reopen if:** trees become cheaper (a newer Tree-sitter), or users
+  edit large generated sources and want them highlighted.
