@@ -67,6 +67,7 @@ pub use keymap::{
     Action, Bind, KeyError, KeySeq, Keymap, Resolved, Step, key_name, normalize, parse_key,
     parse_sequence,
 };
+pub use lsp::LSP_NAMESPACE;
 pub use markers::{MARK_NAMESPACE, MARK_SCOPE, MarkerApiError};
 pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};
 pub use options::{
@@ -327,6 +328,8 @@ impl Editor {
         // owner can take the name (Stage 8 review F4).
         let mark = editor.register_namespace(MARK_NAMESPACE, Owner::BUILTIN);
         debug_assert!(mark.is_ok());
+        let lsp = editor.register_namespace(lsp::LSP_NAMESPACE, Owner::BUILTIN);
+        debug_assert!(lsp.is_ok());
         // The native hook consumer: when a view closes, a key sequence or
         // count typed for it does not carry over to the next view.
         editor.subscribe(EventKinds::VIEW, Owner::BUILTIN, |ed, events| {

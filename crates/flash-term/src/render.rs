@@ -259,6 +259,7 @@ fn compose(
         editor.option(OptionId::STATUS_LATENCY, None) == Some(OptionValue::Bool(true));
     let status = status_line(
         editor,
+        focus,
         doc,
         selection,
         line,
@@ -667,6 +668,7 @@ fn document_name(doc: &Document) -> String {
 
 fn status_line(
     editor: &Editor,
+    view: ViewId,
     doc: &Document,
     selection: &Selection,
     line: usize,
@@ -693,13 +695,27 @@ fn status_line(
         pending.push_str(&key_name(key));
     }
     let latency = latency_ns.map_or_else(String::new, |ns| format!("  {} µs", ns / 1_000));
+    // With no other message, the diagnostic under the cursor (Stage 10).
+    let message = match editor.message() {
+        "" => editor
+            .diagnostic_at(view)
+            .map_or_else(String::new, |(severity, message)| {
+                format!("{}: {}", severity.name(), first_line(message))
+            }),
+        message => message.to_owned(),
+    };
     format!(
-        "{mode}{pending}  {}{cursors}  {}:{}{latency}  {}",
+        "{mode}{pending}  {}{cursors}  {}:{}{latency}  {message}",
         document_name(doc),
         line + 1,
         column + 1,
-        editor.message()
     )
+}
+
+/// A message's first line: a multi-line diagnostic shows its headline on
+/// the one-row status line.
+fn first_line(message: &str) -> &str {
+    message.lines().next().unwrap_or("")
 }
 
 /// The prompt's text and the display column of its cursor.

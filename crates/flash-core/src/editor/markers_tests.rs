@@ -26,18 +26,22 @@ fn ranges(ed: &Editor, doc: DocumentId) -> Vec<(usize, usize)> {
 #[test]
 fn namespaces_are_named_and_owned() {
     let (mut ed, _, _) = editor("");
-    let lsp = ed.register_namespace("lsp", Owner(10)).unwrap();
-    assert_eq!(ed.register_namespace("lsp", Owner(10)), Ok(lsp), "the same");
+    let spell = ed.register_namespace("spell", Owner(10)).unwrap();
     assert_eq!(
-        ed.register_namespace("lsp", Owner(11)),
+        ed.register_namespace("spell", Owner(10)),
+        Ok(spell),
+        "the same"
+    );
+    assert_eq!(
+        ed.register_namespace("spell", Owner(11)),
         Err(MarkerApiError::NamespaceTaken {
-            name: "lsp".into(),
+            name: "spell".into(),
             owner: Owner(10)
         })
     );
     let other = ed.register_namespace("git", Owner(11)).unwrap();
-    assert_ne!(lsp, other);
-    assert_eq!(ed.namespace("lsp"), Some(lsp));
+    assert_ne!(spell, other);
+    assert_eq!(ed.namespace("spell"), Some(spell));
     assert_eq!(ed.namespace_info(other), Some(("git", Owner(11))));
 }
 
@@ -85,10 +89,10 @@ fn clearing_by_namespace_or_owner_reaches_every_document() {
     let mut ed = Editor::new(40, 10);
     let a = ed.open(Text::from("aaaa"), None);
     let b = ed.open(Text::from("bbbb"), None);
-    let lsp = ed.register_namespace("lsp", Owner(10)).unwrap();
+    let spell = ed.register_namespace("spell", Owner(10)).unwrap();
     let git = ed.register_namespace("git", Owner(11)).unwrap();
     for doc in [a, b] {
-        ed.add_marker(doc, MarkerSpec::new(0, 1, lsp, Owner(10)))
+        ed.add_marker(doc, MarkerSpec::new(0, 1, spell, Owner(10)))
             .unwrap();
         ed.add_marker(doc, MarkerSpec::new(1, 2, git, Owner(11)))
             .unwrap();
@@ -96,18 +100,18 @@ fn clearing_by_namespace_or_owner_reaches_every_document() {
         ed.add_marker(doc, MarkerSpec::new(2, 3, git, Owner(10)))
             .unwrap();
     }
-    assert_eq!(ed.clear_namespace(lsp), 2);
+    assert_eq!(ed.clear_namespace(spell), 2);
     assert_eq!(ranges(&ed, a), [(1, 2), (2, 3)]);
     // Removing owner 10 removes its markers in any namespace, and its
     // namespaces (none left registered for it after this).
     ed.remove_owner(Owner(10));
     assert_eq!(ranges(&ed, a), [(1, 2)]);
     assert_eq!(ranges(&ed, b), [(1, 2)]);
-    assert_eq!(ed.namespace("lsp"), None);
+    assert_eq!(ed.namespace("spell"), None);
     assert_eq!(ed.namespace("git"), Some(git));
     // A removed namespace's ID is not reused.
-    let again = ed.register_namespace("lsp", Owner(12)).unwrap();
-    assert_ne!(again, lsp);
+    let again = ed.register_namespace("spell", Owner(12)).unwrap();
+    assert_ne!(again, spell);
 }
 
 #[test]
@@ -115,9 +119,9 @@ fn scopes_are_interned_and_styled_by_the_theme() {
     let (mut ed, _, _) = editor("");
     let a = ed.scope("ui.search");
     assert_eq!(ed.scope("ui.search"), a);
-    let b = ed.scope("diagnostic.error");
+    let b = ed.scope("spell.typo");
     assert_ne!(a, b);
-    assert_eq!(ed.scope_name(b), Some("diagnostic.error"));
+    assert_eq!(ed.scope_name(b), Some("spell.typo"));
     assert_eq!(ed.scope_style(a), ed.theme().get("ui.search").unwrap());
     // A scope the theme does not style draws as plain text.
     assert_eq!(ed.scope_style(b), crate::theme::Style::default());
@@ -182,7 +186,7 @@ fn a_marker_id_does_not_resolve_in_another_document() {
 fn clearing_an_owners_markers_keeps_its_namespaces() {
     let mut ed = Editor::new(40, 10);
     let a = ed.open(Text::from("aaaa"), None);
-    let ns = ed.register_namespace("lsp", Owner(10)).unwrap();
+    let ns = ed.register_namespace("spell", Owner(10)).unwrap();
     let other = ed.register_namespace("git", Owner(11)).unwrap();
     ed.add_marker(a, MarkerSpec::new(0, 1, ns, Owner(10)))
         .unwrap();
@@ -192,7 +196,7 @@ fn clearing_an_owners_markers_keeps_its_namespaces() {
         .unwrap();
     assert_eq!(ed.clear_owner_markers(Owner(10)), 2);
     assert_eq!(ranges(&ed, a), [(2, 3)]);
-    assert_eq!(ed.namespace("lsp"), Some(ns));
+    assert_eq!(ed.namespace("spell"), Some(ns));
 }
 
 /// Review (Stage 8): the `mark` namespace is registered by the built-ins
