@@ -738,23 +738,66 @@ fn interactive_latency() {
     // syntax worker (Stage 9).
     let ext = std::env::var("FLASH_PTY_EXT").unwrap_or_else(|_| "txt".to_owned());
     let doc = dir.path().join(format!("medium.{ext}"));
-    let content: String = (0..25_000)
+    let mut content: String = (0..25_000)
         .map(|i| format!("    let value_{i} = compute({i}, \"text\"); // note\n"))
         .collect();
+    // With `FLASH_PTY_LSP` (`none` too, for the baseline): the same lines
+    // as valid Rust, so a server analyses them.
+    let lsp = std::env::var("FLASH_PTY_LSP").ok();
+    if lsp.is_some() {
+        content = format!(
+            "fn compute(_: u32, _: &str) -> u32 {{\n    0\n}}\n\nfn main() {{\n{content}}}\n"
+        );
+    }
     fs::write(&doc, &content).unwrap();
     let render = std::env::var("FLASH_PTY_RENDER").unwrap_or_else(|_| "cells".to_owned());
+    // `FLASH_PTY_LSP=none|fake|rust-analyzer` (Stage 10): the fixture as
+    // valid Rust, with a language server attached (`fake` floods 100
+    // diagnostics batches after each change) and a completion asked every
+    // 25 keys, or none (the baseline). The server's answer times are
+    // the log's second line (`"source":"lsp"`), apart from key latency.
+    let config = lsp.as_deref().filter(|&l| l != "none").map(|server| {
+        let (command, args): (std::path::PathBuf, &[&str]) = match server {
+            "fake" => (fake_server(), &["--diagnose", "--flood", "100"]),
+            "rust-analyzer" => (which("rust-analyzer").expect("rust-analyzer installed"), &[]),
+            other => panic!("FLASH_PTY_LSP={other}: expected fake or rust-analyzer"),
+        };
+        assert_eq!(ext, "rs", "a language server needs FLASH_PTY_EXT=rs");
+        fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"medium\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[[bin]]\nname = \"medium\"\npath = \"medium.rs\"\n").unwrap();
+        lsp_config(dir.path(), &command, args)
+    });
+    let mut args: Vec<&Path> = Vec::new();
+    if let Some(config) = &config {
+        args.extend([Path::new("--config"), config.as_path()]);
+    }
+    args.push(&doc);
     let mut s = Session::start(
-        &[&doc],
+        &args,
         &[("FLASH_LATENCY_LOG", &out), ("FLASH_RENDER", &render)],
     );
     s.wait_ready();
+    let server = config.is_some();
+    if server {
+        s.wait_until("the server", |s| s.text().contains("test: started"));
+    }
+    // `FLASH_PTY_SETTLE_S`: let the server index first.
+    let settle = std::env::var("FLASH_PTY_SETTLE_S")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    thread::sleep(Duration::from_secs(settle));
     // Typing is measured in insert mode.
     s.send(b"i");
     let keys: &[&[u8]] = &[
         b"x", b"y", b"\x7f", b"\x1b[B", b"\x1b[C", b"z", b"\r", b"\x1b[A",
     ];
     for i in 0..500 {
-        s.send(keys[i % keys.len()]);
+        if server && i % 25 == 24 {
+            // Ctrl+Space: a completion (the next key closes the list).
+            s.send(b"\x00");
+        } else {
+            s.send(keys[i % keys.len()]);
+        }
         thread::sleep(Duration::from_millis(5));
     }
     // Quit without saving: Ctrl+Q, then confirm (the output may hold only
@@ -873,4 +916,218 @@ fn input_and_output_paths() {
     for l in lines {
         writeln!(f, "{l}").unwrap();
     }
+}
+
+// ---- Stage 10: language servers ----
+
+/// The scripted fake server (a `flash-lsp` binary), built if needed: it
+/// is another package's binary, so cargo does not build it for these
+/// tests by itself.
+fn fake_server() -> std::path::PathBuf {
+    let exe = Path::new(env!("CARGO_BIN_EXE_flash"));
+    let fake = exe.with_file_name("flash-fake-lsp");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let mut build = Command::new(cargo);
+    build.args(["build", "-q", "-p", "flash-lsp", "--bin", "flash-fake-lsp"]);
+    if !cfg!(debug_assertions) {
+        build.arg("--release");
+    }
+    let status = build.status().expect("cargo runs");
+    assert!(status.success() && fake.exists(), "{}", fake.display());
+    fake
+}
+
+/// A config turning `lsp` on with `command args` as the Rust server.
+fn lsp_config(dir: &Path, command: &Path, args: &[&str]) -> std::path::PathBuf {
+    let config = dir.join("config.toml");
+    let args: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
+    fs::write(
+        &config,
+        format!(
+            "[options]\nlsp = true\n[language-server.test]\ncommand = {:?}\nargs = [{}]\n[languages.rust]\nlanguage-servers = [\"test\"]\n",
+            command.display().to_string(),
+            args.join(", ")
+        ),
+    )
+    .unwrap();
+    config
+}
+
+/// A server flooding diagnostics (1,000 batches after each change) does
+/// not hold up typing: every key is drawn within a bound, and the newest
+/// batch is the one shown.
+#[test]
+fn a_server_flooding_diagnostics_does_not_hold_up_typing() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("a.rs");
+    fs::write(&doc, "BAD\n").unwrap();
+    let config = lsp_config(
+        dir.path(),
+        &fake_server(),
+        &["--diagnose", "--flood", "1000"],
+    );
+    let mut s = Session::start(&[Path::new("--config"), &config, &doc], &[]);
+    s.wait_ready();
+    s.wait_until("the server", |s| s.text().contains("test: started"));
+    // On the diagnostic: its message, once a key has cleared the last one.
+    // The flood's batches each replace the last (latest wins): the one
+    // installed is the newest.
+    s.send(b"lh");
+    s.wait_until("the newest batch", |s| {
+        s.text().contains("warning: flood 999")
+    });
+    // Typing during the flood: each key drawn (the typed text so far,
+    // before `BAD` on the first line) within a bound.
+    s.send(b"i");
+    let mut typed = String::new();
+    for c in 'a'..='z' {
+        let before = s.text().len();
+        let start = Instant::now();
+        s.send(c.to_string().as_bytes());
+        typed.push(c);
+        let line = format!("{typed}BAD");
+        s.wait_until("the key", |s| unstyled(&s.text()[before..]).contains(&line));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "key {c} took {:?}",
+            start.elapsed()
+        );
+    }
+    // Esc, then (as its own read, or it is Alt+:) the quit.
+    let before = s.text().len();
+    s.send(b"\x1b");
+    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
+/// Quitting with a server that never answers `shutdown` and ignores
+/// `exit` still exits promptly (the server is killed), terminal restored.
+#[test]
+fn quitting_with_a_hung_server_exits_promptly() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("a.rs");
+    fs::write(&doc, "fn main() {}\n").unwrap();
+    let config = lsp_config(dir.path(), &fake_server(), &["--ignore-shutdown"]);
+    let mut s = Session::start(&[Path::new("--config"), &config, &doc], &[]);
+    s.wait_ready();
+    s.wait_until("the server", |s| s.text().contains("test: started"));
+    let start = Instant::now();
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+    s.assert_restored();
+}
+
+/// The real rust-analyzer (skipped when it is not installed): a crate
+/// with a type error shows the diagnostic on the status line; hover and
+/// go to definition answer.
+#[test]
+fn rust_analyzer_diagnostics_hover_and_definition() {
+    let Ok(ra) = which("rust-analyzer") else {
+        eprintln!("skipped: rust-analyzer is not installed");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"smoke\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    let doc = dir.path().join("src/main.rs");
+    fs::write(
+        &doc,
+        "fn helper() -> u8 {\n    1\n}\n\nfn main() {\n    let x: u8 = \"s\";\n    let _ = (x, helper());\n}\n",
+    )
+    .unwrap();
+    let config = lsp_config(dir.path(), &ra, &[]);
+    let mut s = Session::start(&[Path::new("--config"), &config, &doc], &[]);
+    s.wait_ready();
+    let long = Duration::from_secs(120);
+    let wait = |s: &mut Session, what: &str, ok: &dyn Fn(&str) -> bool, retry: &[u8]| {
+        let start = Instant::now();
+        let mut last = Instant::now();
+        loop {
+            if ok(&s.text()) {
+                return;
+            }
+            if start.elapsed() > long {
+                let _ = s.child.kill();
+                panic!("timed out waiting for {what}; output: {:?}", s.text());
+            }
+            if !retry.is_empty() && last.elapsed() > Duration::from_secs(2) {
+                s.send(retry);
+                last = Instant::now();
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait(&mut s, "the server", &|t| t.contains("test: started"), b"");
+    // Line 6, column 17: the string literal. Moving clears the message.
+    s.send(b"5j16l");
+    wait(
+        &mut s,
+        "the type error",
+        &|t| t.contains("mismatched types") || t.contains("expected u8"),
+        b"lh",
+    );
+    // Line 7, column 17: `helper`. Its hover names the crate (`smoke`),
+    // which nothing else on screen does; its definition is at line 1,
+    // column 4.
+    s.send(b"j");
+    let before = s.text().len();
+    wait(
+        &mut s,
+        "hover",
+        &move |t| unstyled(&t[before..]).contains("smoke"),
+        b" k",
+    );
+    let before = s.text().len();
+    wait(
+        &mut s,
+        "the definition",
+        &move |t| unstyled(&t[before..]).contains("  1:4  "),
+        b"gd",
+    );
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
+/// `text` without its CSI escape sequences (styles split drawn text).
+fn unstyled(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            // Parameters and intermediates, then one final byte.
+            for c in chars.by_ref() {
+                if ('\x40'..='\x7e').contains(&c) {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `name` on `PATH`.
+fn which(name: &str) -> Result<std::path::PathBuf, ()> {
+    let path = std::env::var_os("PATH").ok_or(())?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+        .ok_or(())
 }

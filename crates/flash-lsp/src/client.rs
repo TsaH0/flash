@@ -1160,9 +1160,17 @@ fn completion_item(item: &Value, text: &Text, enc: Encoding) -> Option<Completio
     })
 }
 
+/// `path` made absolute against the working directory (no file system
+/// access; `..` kept).
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// The outermost ancestor directory of `path` holding one of `roots`,
-/// below `$HOME`; else `path`'s directory.
+/// below `$HOME`; else `path`'s directory. A relative `path` is taken
+/// from the working directory.
 pub fn workspace_root(path: &Path, roots: &[String]) -> PathBuf {
+    let path = absolute(path);
     let dir = path
         .parent()
         .map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
@@ -1184,11 +1192,7 @@ pub fn workspace_root(path: &Path, roots: &[String]) -> PathBuf {
 
 /// `file://` URI of an absolute (or made absolute) path, percent-encoded.
 pub fn file_uri(path: &Path) -> String {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |d| d.join(path))
-    };
+    let absolute = absolute(path);
     let mut out = String::from("file://");
     for b in absolute.to_string_lossy().bytes() {
         match b {
@@ -1254,5 +1258,25 @@ mod tests {
             "no marker: the file's directory"
         );
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A file named relative to the working directory (`flash main.rs`):
+    /// the root is found above the working directory too, and is never an
+    /// empty path (a server cannot start in "").
+    #[test]
+    fn a_relative_path_is_resolved_from_the_working_directory() {
+        // Tests run in the crate's directory, inside the workspace.
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .unwrap();
+        let roots = vec!["Cargo.toml".to_owned()];
+        assert_eq!(workspace_root(Path::new("src/lib.rs"), &roots), workspace);
+        assert_eq!(workspace_root(Path::new("lib.rs"), &roots), workspace);
+        let uri = file_uri(Path::new("src/lib.rs"));
+        assert!(
+            uri.starts_with("file:///") && uri.ends_with("/crates/flash-lsp/src/lib.rs"),
+            "{uri}"
+        );
     }
 }

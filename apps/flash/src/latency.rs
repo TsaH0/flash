@@ -198,9 +198,93 @@ impl Stages {
     }
 }
 
+/// Language-server answer times (Stage 10), kept apart from key latency:
+/// from a call being queued to its reply reaching the main loop, plus how
+/// many diagnostics batches were taken. Bounded: at most `capacity`
+/// answers, and calls never answered are forgotten past 1,024.
+#[derive(Debug, Default)]
+pub struct LspTimes {
+    sent: std::collections::HashMap<u64, Instant>,
+    answers: Vec<u64>,
+    capacity: usize,
+    batches: u64,
+}
+
+impl LspTimes {
+    pub fn new(capacity: usize) -> LspTimes {
+        LspTimes {
+            capacity,
+            ..LspTimes::default()
+        }
+    }
+
+    /// Call `id` was queued at `at`.
+    pub fn sent(&mut self, id: u64, at: Instant) {
+        if self.sent.len() >= 1024 {
+            self.sent.clear();
+        }
+        self.sent.insert(id, at);
+    }
+
+    /// The reply to call `id` arrived at `at` (an unknown id is ignored).
+    pub fn answered(&mut self, id: u64, at: Instant) {
+        if let Some(sent) = self.sent.remove(&id) {
+            if self.answers.len() < self.capacity {
+                let ns = at.saturating_duration_since(sent).as_nanos();
+                self.answers.push(u64::try_from(ns).unwrap_or(u64::MAX));
+            }
+        }
+    }
+
+    /// `n` diagnostics batches were taken.
+    pub fn diagnostics(&mut self, n: usize) {
+        self.batches += n as u64;
+    }
+
+    /// One JSON object: `fields`, the batch count, and the answers'
+    /// percentiles (zeros if there were none).
+    pub fn to_json(&self, fields: &str) -> String {
+        let s = summarize(&self.answers).unwrap_or(Summary {
+            events: 0,
+            p50: 0,
+            p95: 0,
+            p99: 0,
+            max: 0,
+        });
+        let sep = if fields.is_empty() { "" } else { "," };
+        format!(
+            r#"{{{fields}{sep}"diagnostic_batches":{},"answers":{}}}"#,
+            self.batches,
+            s.to_json("")
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lsp_times_are_from_queue_to_reply() {
+        use std::time::Duration;
+        let t = Instant::now();
+        let mut times = LspTimes::new(2);
+        times.sent(1, t);
+        times.sent(2, t);
+        times.sent(3, t);
+        times.answered(1, t + Duration::from_millis(3));
+        times.answered(1, t + Duration::from_millis(9));
+        times.answered(7, t);
+        times.answered(2, t + Duration::from_millis(5));
+        times.answered(3, t + Duration::from_millis(7));
+        times.diagnostics(4);
+        assert_eq!(
+            times.to_json(r#""source":"lsp""#),
+            r#"{"source":"lsp","diagnostic_batches":4,"answers":{"events":2,"p50_ns":5000000,"p95_ns":5000000,"p99_ns":5000000,"max_ns":5000000}}"#,
+            "one answer per call, unknown ids ignored, at most the capacity"
+        );
+        assert!(LspTimes::new(8).to_json("").contains(r#""events":0"#));
+    }
 
     #[test]
     fn event_time_is_read_time_not_now() {
