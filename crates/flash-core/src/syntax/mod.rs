@@ -17,10 +17,14 @@
 //! are bytes from the row's start (a lone `'\r'` is a column byte, as in
 //! [`Text`]'s line model).
 
+pub(crate) use cache::SpanCache;
+pub use cache::{Span, SyntaxDone, SyntaxJob, SyntaxSpan};
+
 use crate::changeset::{ChangeSet, Group};
 use crate::document::Revision;
 use crate::text::Text;
 
+mod cache;
 #[cfg(test)]
 mod proptests;
 #[cfg(test)]
@@ -145,8 +149,9 @@ fn advance(from: Point, text: &Text, range: std::ops::Range<usize>) -> Point {
     point
 }
 
-/// A document's syntax state: its language and the edits since the last
-/// job handed to the worker.
+/// A document's syntax state: its language, the edits since the last
+/// job handed to the worker, what that job asked for, and the cached
+/// highlights.
 #[derive(Debug, Clone)]
 pub(crate) struct DocSyntax {
     pub(crate) language: LanguageId,
@@ -156,6 +161,9 @@ pub(crate) struct DocSyntax {
     pending: Vec<SyntaxEdit>,
     /// Too many edits: the next job parses from scratch.
     overflow: bool,
+    /// The last job's revision and windows.
+    pub(crate) requested: Option<(Revision, Vec<std::ops::Range<usize>>)>,
+    pub(crate) cache: SpanCache,
 }
 
 impl DocSyntax {
@@ -165,11 +173,15 @@ impl DocSyntax {
             base: None,
             pending: Vec::new(),
             overflow: false,
+            requested: None,
+            cache: SpanCache::default(),
         }
     }
 
-    /// Records the edits of one commit.
+    /// Follows one commit: maps the cached spans, and records the edits
+    /// for the worker's tree if it has one.
     pub(crate) fn record(&mut self, old: &Text, changes: &ChangeSet, new: &Text) {
+        self.cache.map(changes);
         if self.base.is_none() || self.overflow {
             return;
         }
@@ -181,7 +193,6 @@ impl DocSyntax {
     }
 
     /// The edits since the last job, for a job at `revision`.
-    #[cfg_attr(not(test), allow(dead_code))] // Called by syntax requests (Stage 9.2).
     pub(crate) fn take(&mut self, revision: Revision) -> Edits {
         let edits = match self.base {
             Some(base) if !self.overflow => Edits::Incremental {

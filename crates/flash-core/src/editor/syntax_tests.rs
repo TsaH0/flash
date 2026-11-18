@@ -1,0 +1,289 @@
+//! Stage 9: syntax jobs, results, the span cache, and scope styles
+//! through the editor.
+
+use std::sync::Arc;
+
+use super::*;
+use crate::syntax::{Edits, LanguageInfo, Span, SyntaxDone, SyntaxJob, SyntaxSpan};
+use crate::theme::Attributes;
+
+fn key(c: char) -> Event {
+    Event::Key(KeyEvent::plain(KeyCode::Char(c)))
+}
+
+fn rust_editor(text: &str) -> (Editor, DocumentId, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    ed.register_language(
+        LanguageInfo {
+            name: "rust".into(),
+            extensions: vec!["rs".into()],
+            first_lines: vec![],
+        },
+        Owner::BUILTIN,
+    );
+    let doc = ed.open(Text::from(text), Some("main.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    (ed, doc, view)
+}
+
+fn lines(n: usize) -> String {
+    (0..n).map(|i| format!("let x{i} = {i};\n")).collect()
+}
+
+fn jobs(ed: &mut Editor) -> Vec<SyntaxJob> {
+    ed.take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Syntax(job) => Some(job),
+            _ => None,
+        })
+        .collect()
+}
+
+fn one_job(ed: &mut Editor) -> SyntaxJob {
+    let mut all = jobs(ed);
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.pop().unwrap()
+}
+
+/// The worker's answer to `job`: `spans` with capture 0 = `keyword`.
+fn done(job: &SyntaxJob, spans: &[(usize, usize)]) -> SyntaxDone {
+    SyntaxDone {
+        doc: job.doc,
+        revision: job.revision,
+        language: job.language.clone(),
+        windows: job.windows.clone(),
+        spans: spans
+            .iter()
+            .map(|&(start, end)| Span {
+                start,
+                end,
+                capture: 0,
+            })
+            .collect(),
+        captures: Arc::from(vec!["keyword".to_owned()]),
+    }
+}
+
+fn spans(ed: &Editor, doc: DocumentId, range: std::ops::Range<usize>) -> Vec<(usize, usize)> {
+    ed.document(doc)
+        .unwrap()
+        .syntax_spans(range)
+        .iter()
+        .map(|s| (s.start, s.end))
+        .collect()
+}
+
+fn type_at_start(ed: &mut Editor, view: ViewId, s: &str) {
+    ed.handle(&key('i'));
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    for c in s.chars() {
+        ed.handle(&key(c));
+    }
+}
+
+#[test]
+fn opening_a_highlighted_document_requests_its_visible_windows() {
+    let text = lines(200);
+    let (mut ed, doc, view) = rust_editor(&text);
+    let height = ed.tiles()[0].1.height as usize;
+    let job = one_job(&mut ed);
+    assert_eq!(job.doc, doc);
+    assert_eq!(&*job.language, "rust");
+    assert_eq!(job.edits, Edits::Reset);
+    assert_eq!(job.revision, ed.document(doc).unwrap().revision());
+    let t = Text::from(text.as_str());
+    let end = t.line_range_with_terminator(2 * height).unwrap().end;
+    assert_eq!(job.windows.len(), 1);
+    assert_eq!(job.windows[0], 0..end);
+    assert_eq!(job.text.to_string(), text);
+    let _ = view;
+}
+
+#[test]
+fn unchanged_state_requests_nothing() {
+    let (mut ed, _, _) = rust_editor(&lines(50));
+    one_job(&mut ed);
+    assert!(jobs(&mut ed).is_empty());
+    // A motion inside the requested windows asks for nothing either.
+    ed.handle(&key('j'));
+    assert!(jobs(&mut ed).is_empty());
+}
+
+#[test]
+fn typing_requests_incremental_edits() {
+    let (mut ed, _, view) = rust_editor(&lines(50));
+    let first = one_job(&mut ed);
+    type_at_start(&mut ed, view, "x");
+    let job = one_job(&mut ed);
+    match &job.edits {
+        Edits::Incremental { base, edits } => {
+            assert_eq!(*base, first.revision);
+            assert_eq!(edits.len(), 1);
+            assert_eq!((edits[0].start_byte, edits[0].new_end_byte), (0, 1));
+        }
+        Edits::Reset => panic!("expected incremental edits"),
+    }
+}
+
+#[test]
+fn results_are_installed_and_drawn_spans_follow_edits() {
+    let (mut ed, doc, view) = rust_editor("let a = 1;\n");
+    let job = one_job(&mut ed);
+    let fx = ed.syntax_done(done(&job, &[(0, 3), (8, 9)]));
+    assert!(fx.syntax && fx.needs_redraw());
+    assert_eq!(spans(&ed, doc, 0..20), [(0, 3), (8, 9)]);
+    let scope = ed.document(doc).unwrap().syntax_spans(0..3)[0].scope;
+    assert_eq!(ed.scope_name(scope), Some("syntax.keyword"));
+    assert_eq!(spans(&ed, doc, 4..8), [] as [(usize, usize); 0]);
+    // Typing at the start shifts them (provisional until the next result).
+    type_at_start(&mut ed, view, "x");
+    assert_eq!(spans(&ed, doc, 0..20), [(1, 4), (9, 10)]);
+    // Typing inside the keyword keeps it around the insertion.
+    ed.set_selection(view, Selection::point(2)).unwrap();
+    ed.handle(&key('y'));
+    assert_eq!(spans(&ed, doc, 0..20), [(1, 5), (10, 11)]);
+}
+
+#[test]
+fn older_results_are_dropped() {
+    let (mut ed, doc, view) = rust_editor("let a = 1;\n");
+    let old = one_job(&mut ed);
+    type_at_start(&mut ed, view, "x");
+    let new = one_job(&mut ed);
+    assert!(ed.syntax_done(done(&new, &[(1, 4)])).syntax);
+    // The older result arrives late: dropped.
+    assert!(!ed.syntax_done(done(&old, &[(0, 1)])).syntax);
+    assert_eq!(spans(&ed, doc, 0..20), [(1, 4)]);
+    // So is a repeat of the installed one.
+    assert!(!ed.syntax_done(done(&new, &[(0, 1)])).syntax);
+}
+
+#[test]
+fn results_mapped_forward_through_the_log() {
+    let (mut ed, doc, view) = rust_editor("let a = 1;\n");
+    let job = one_job(&mut ed);
+    type_at_start(&mut ed, view, "abc");
+    assert!(ed.syntax_done(done(&job, &[(0, 3), (8, 9)])).syntax);
+    assert_eq!(spans(&ed, doc, 0..20), [(3, 6), (11, 12)]);
+}
+
+#[test]
+fn results_past_the_log_are_dropped() {
+    let (mut ed, _, _) = rust_editor("");
+    // A document whose log keeps only the last change.
+    let short = crate::document::RevisionLog::with_limits(std::num::NonZeroUsize::MIN, 1 << 20);
+    let document = Document::new(Text::from("let a = 1;\n"), Some("b.rs".into())).with_log(short);
+    let view = ed.open_document(document);
+    let doc = ed.view(view).unwrap().doc();
+    let job = jobs(&mut ed).into_iter().find(|j| j.doc == doc).unwrap();
+    type_at_start(&mut ed, view, "xyz");
+    assert!(!ed.syntax_done(done(&job, &[(0, 3)])).syntax);
+    assert_eq!(spans(&ed, doc, 0..20), [] as [(usize, usize); 0]);
+}
+
+#[test]
+fn results_for_another_language_are_dropped() {
+    let (mut ed, doc, _) = rust_editor("let a = 1;\n");
+    let job = one_job(&mut ed);
+    ed.register_language(
+        LanguageInfo {
+            name: "toml".into(),
+            extensions: vec!["toml".into()],
+            first_lines: vec![],
+        },
+        Owner::BUILTIN,
+    );
+    ed.set_language(doc, Some("toml")).unwrap();
+    assert!(!ed.syntax_done(done(&job, &[(0, 3)])).syntax);
+    ed.set_language(doc, None).unwrap();
+    assert!(!ed.syntax_done(done(&job, &[(0, 3)])).syntax);
+    // Switching language tells the worker to forget the old tree.
+    assert!(
+        ed.take_requests()
+            .iter()
+            .any(|r| matches!(r, Request::SyntaxClose(d) if *d == doc))
+    );
+}
+
+#[test]
+fn results_for_closed_documents_are_dropped() {
+    let (mut ed, doc, _) = rust_editor("let a = 1;\n");
+    let job = one_job(&mut ed);
+    ed.close_document(doc).unwrap();
+    assert!(!ed.syntax_done(done(&job, &[(0, 3)])).syntax);
+}
+
+#[test]
+fn closing_a_document_requests_close() {
+    let (mut ed, doc, _) = rust_editor("let a = 1;\n");
+    one_job(&mut ed);
+    ed.close_document(doc).unwrap();
+    let requests = ed.take_requests();
+    assert!(
+        requests
+            .iter()
+            .any(|r| matches!(r, Request::SyntaxClose(d) if *d == doc)),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn windows_are_clamped_on_long_lines() {
+    let line = "x".repeat(1 << 20);
+    let (mut ed, _, view) = rust_editor(&line);
+    let job = one_job(&mut ed);
+    assert!(
+        job.windows.iter().all(|w| w.len() <= 96 << 10),
+        "{:?}",
+        job.windows
+    );
+    assert!(job.windows[0].contains(&0));
+    // Scrolled to the middle: the window follows the visible bytes.
+    ed.set_selection(view, Selection::point(500_000)).unwrap();
+    let job = one_job(&mut ed);
+    let w = &job.windows[0];
+    assert!(w.len() <= 96 << 10, "{w:?}");
+    assert!(w.contains(&499_990), "{w:?}");
+}
+
+#[test]
+fn scope_styles_fall_back_by_prefix() {
+    let (mut ed, _, _) = rust_editor("");
+    ed.load_config("test", Some("[theme]\n\"syntax.function\" = \"bold\"\n"));
+    assert_eq!(ed.config_errors(), []);
+    let method = ed.scope("syntax.function.method");
+    let keyword = ed.scope("syntax.keyword.unknown");
+    assert!(ed.scope_style(method).attributes.contains(Attributes::BOLD));
+    assert_eq!(
+        ed.scope_style(keyword),
+        ed.theme().get("syntax.keyword").unwrap_or_default()
+    );
+    // A reload restyles at once.
+    ed.load_config("test", Some("[theme]\n\"syntax.function\" = \"italic\"\n"));
+    assert!(
+        ed.scope_style(method)
+            .attributes
+            .contains(Attributes::ITALIC)
+    );
+    assert!(!ed.scope_style(method).attributes.contains(Attributes::BOLD));
+}
+
+#[test]
+fn syntax_off_requests_nothing() {
+    let (mut ed, _, _) = rust_editor(&lines(5));
+    ed.set_option(Scope::Global, OptionId::SYNTAX, OptionValue::Bool(false))
+        .unwrap();
+    assert!(jobs(&mut ed).is_empty());
+}
+
+#[test]
+fn spans_in_a_range_are_the_overlapping_ones() {
+    let (mut ed, doc, _) = rust_editor("let a = 1;\nlet b = 2;\n");
+    let job = one_job(&mut ed);
+    ed.syntax_done(done(&job, &[(0, 3), (8, 9), (11, 14), (19, 20)]));
+    assert_eq!(spans(&ed, doc, 2..12), [(0, 3), (8, 9), (11, 14)]);
+    assert_eq!(spans(&ed, doc, 3..8), [] as [(usize, usize); 0]);
+    assert_eq!(spans(&ed, doc, 20..22), [] as [(usize, usize); 0]);
+    let _: &[SyntaxSpan] = ed.document(doc).unwrap().syntax_spans(0..0);
+}
