@@ -110,7 +110,7 @@ impl Highlights {
 /// The bytes `window` covers: for a line, from its start byte to the end
 /// of the last grapheme at least partly visible. O(columns from `from` to
 /// the right edge).
-fn bytes_of(text: &Text, window: Window) -> Span<usize> {
+pub(super) fn bytes_of(text: &Text, window: Window) -> Span<usize> {
     match window {
         Window::Rows { start, end } => start..end,
         Window::Line {

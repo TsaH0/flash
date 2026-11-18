@@ -1283,3 +1283,39 @@ fn decorations_follow_theme_reloads() {
     ed.load_config("test", Some("[theme]\n\"diagnostic.error\" = {}\n"));
     assert_eq!(underlined(&screen(&ed), 0, 3), "...");
 }
+
+/// The decorations a frame collects follow what is visible, not the
+/// line's length: a 200,000-byte line with a marker every 10 bytes,
+/// drawn 20 columns wide, collects the few markers on screen (review
+/// finding, Stage 8: every marker to the end of the line, every frame).
+#[test]
+fn decoration_work_is_bounded_by_the_visible_text() {
+    use flash_core::marker::MarkerSpec;
+    let line = "x".repeat(200_000);
+    let mut ed = themed(&line, 20, 3);
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    let ns = ed
+        .register_namespace("test", flash_core::Owner::CONFIG)
+        .unwrap();
+    let decoration = Some(ed.scope("diagnostic.error"));
+    let specs = (0..20_000).map(|i| MarkerSpec {
+        decoration,
+        ..MarkerSpec::new(i * 10, i * 10 + 3, ns, flash_core::Owner::CONFIG)
+    });
+    ed.add_markers(doc, specs).unwrap();
+    let mut r = Renderer::new();
+    r.frame(&ed, 0);
+    assert_eq!(underlined(&screen(&ed), 0, 20), "uuu.......uuu.......");
+    assert!(r.decorations() <= 4, "{} decorations", r.decorations());
+    // Scrolled to the middle of the line: still only what shows.
+    let view = ed.focus().unwrap();
+    ed.set_selection(view, Selection::point(100_005)).unwrap();
+    r.frame(&ed, 0);
+    let s = screen(&ed);
+    let left = ed.view(view).unwrap().left();
+    let want: String = (0..20)
+        .map(|x| if (left + x) % 10 < 3 { 'u' } else { '.' })
+        .collect();
+    assert_eq!(underlined(&s, 0, 20), want, "left {left}");
+    assert!(r.decorations() <= 64, "{} decorations", r.decorations());
+}
