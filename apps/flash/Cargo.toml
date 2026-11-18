@@ -16,6 +16,8 @@ flash-core.workspace = true
 flash-term.workspace = true
 # Tree-sitter parsing and highlighting on a worker thread (Stage 9).
 flash-syntax.workspace = true
+# Language servers, on their own threads (Stage 10).
+flash-lsp.workspace = true
 crossterm.workspace = true
 # SIGTSTP/SIGCONT/SIGTERM/SIGHUP/SIGINT handling (already in the tree
 # through crossterm).

@@ -415,6 +415,7 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "flash-core",
+ "flash-lsp",
  "flash-syntax",
  "flash-term",
  "rustix",

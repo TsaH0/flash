@@ -1718,3 +1718,105 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `editor/tests.rs` (`h_l_and_ctrl_c_defaults`); three copy tests moved
   off insert-mode Ctrl+C.
 - **Reopen if:** the owner wants copy on a Ctrl key in insert mode again.
+
+## 061 — LSP: transport in `flash-lsp`, plain data in the core, a change log per document, positions converted per line off the main thread
+
+- **Date:** 2026-11-19 (Stage 10; design approved by the owner 2026-11-18)
+- **Decision:** a new crate, `flash-lsp`, owns server processes, the
+  base protocol's framing (64 MiB cap), JSON-RPC, position encodings and
+  sync: one manager thread, a reader and a writer thread per process,
+  one server per (server, workspace root), the root being the outermost
+  ancestor holding a root marker, below `$HOME` (a relative path is made
+  absolute first). `flash-core` holds plain data only (`crate::lsp`):
+  server configs, a per-document change log (each commit's revision,
+  text before, change set; past 256 the next sync is whole), calls,
+  replies, diagnostics, the popup. The main thread queues with
+  `try_send` (1,024 requests; 1,024 messages per server's writer); a
+  full queue makes the next sync whole. Positions are converted on the
+  manager thread, one line at a time, from snapshots it keeps (8 per
+  document), offering `["utf-8", "utf-16"]` and defaulting to UTF-16.
+  Changes are sent last first, each range in the text before the change.
+  The `lsp` option (off) and `[language-server.<name>]` /
+  `[languages.<name>]` decide attachment; rust-analyzer is defined in
+  the defaults. No configuration is read from the project.
+- **Alternatives:** a UTF-16 metric in the rope (Stage 1 measured its
+  overhead; converting one line per position on the LSP thread costs the
+  main thread nothing, so the metric stays off: this closes the Stage 1
+  deferral); the transport in the core (owner anti-goal); ascending
+  changes with shifted ranges (correct only with the shifts; descending
+  needs none); a thread per server without a manager (state shared by
+  every thread).
+- **Evidence:** `sync.rs` property test (4,096 and 100,000 cases, both
+  encodings); `fake.rs` (sync equality after random multi-cursor edits,
+  undo and redo in UTF-8, UTF-16, no encoding, and whole-text sync;
+  restart; hang; shutdown; flood; unversioned diagnostics; replies);
+  `a_relative_path_is_resolved_from_the_working_directory`; pty latency
+  (stage-10.md F).
+- **Trade-off:** each conversion walks one line (a position on a very
+  long line costs that line's length, on the LSP thread); 8 snapshots
+  per document bound how late a reply can be converted.
+- **Reopen if:** servers that only speak UTF-16 become slow on long
+  lines, or several servers per language are wanted.
+
+## 062 — LSP replies: one outstanding call; session, revision, focus and cursor must still match; nothing is remapped
+
+- **Date:** 2026-11-19 (Stage 10; the rules are the owner's)
+- **Decision:** a call (`goto-definition`, `hover`, `complete`) carries
+  an editor-wide id, the document, its revision, the view, the primary
+  cursor and the server session; the document's pending sync is queued
+  before it. One call is outstanding: a new one replaces it. A reply is
+  used only if it answers the outstanding call, from the call's session,
+  which is still the document's, with the document at the call's
+  revision; hover and completion also need the call's view focused and
+  the primary cursor where it was. The popup is shown only while the
+  same holds (checked on every read). A definition into an open document
+  moves its cursor (the line converted again if that document changed);
+  into another file, once the file loads. Completion is refused with
+  several cursors and is accepted as its own undo step, its range
+  checked against the text. Keys: `g d`, `space k`, insert `C-space`;
+  `[keys.completion]` (up/down, C-n/C-p, tab/enter, esc) resolves first
+  while the list is open, any other key closes it and acts as usual.
+- **Alternatives:** several outstanding calls (a hover and a definition
+  racing each other's results); remapping a stale completion edit
+  through the revision log (owner anti-goal); dismissing the popup only
+  from key handling (an edit or focus change made through the API would
+  leave it drawn).
+- **Evidence:** `editor/lsp_calls_tests.rs` (one test per rule:
+  cursor moved, text changed, another session, a superseded call, lost
+  focus), mutation checks (stage-10.md D), renderer popup tests.
+- **Trade-off:** a slow server's answer is lost if the user moves before
+  it arrives; nothing retries.
+- **Reopen if:** automatic completion is wanted (it would need filtering
+  as the user types instead of closing).
+
+## 063 — Diagnostics: version-matched batches as markers in one built-in `lsp` namespace
+
+- **Date:** 2026-11-19 (Stage 10)
+- **Decision:** the transport keeps the newest batch per document
+  (latest wins; at most 10,000 diagnostics, the rest counted) and drops
+  unversioned ones (owner decision). The editor installs a batch only
+  for the document's current session and revision, replacing the last
+  as markers in the namespace `lsp`, which the built-ins register at
+  startup like `mark`: start `After`, end `Before`, `Invalidate`,
+  decorated `diagnostic.error|warning|info|hint` (theme defaults:
+  underline, red/yellow/blue, and plain underline for hints); a range
+  off a char boundary refuses the batch. A new session or a detach
+  clears them. The status line shows the first line of the diagnostic
+  under the primary cursor when no other message is shown.
+- **Alternatives:** the design's `lsp.<server>` namespace per server (a
+  document has at most one server in this stage, so it carried
+  nothing); accepting unversioned diagnostics mapped from the last sync
+  (a separate later choice, owner); dropping only the bad items of a
+  batch (a server sending one bad range is likely wrong about the rest).
+- **Evidence:** `editor/lsp_tests.rs` (installed, replaced, stale
+  dropped, follow edits, cleared on detach or restart, capped,
+  namespace reserved); renderer status-line test;
+  `a_server_flooding_diagnostics_does_not_hold_up_typing` (1,000 batches
+  per change; the newest is the one shown).
+- **Trade-off:** while typing faster than the server answers, every
+  batch arrives for an older revision and is dropped; the shown
+  diagnostics are the last accepted batch, its markers following the
+  edits since, until a batch for the current revision arrives.
+- **Reopen if:** several servers per document arrive (then one namespace
+  per server), or the lag while typing matters to users (then batches
+  mapped from their revision, as Stage 9 maps highlights).

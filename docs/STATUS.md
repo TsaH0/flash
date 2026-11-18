@@ -1,10 +1,11 @@
 # Flash status
 
-Updated: 2026-11-18. Stages 1–6 and 7a approved by the owner (6 and 7a
+Updated: 2026-11-19. Stages 1–6 and 7a approved by the owner (6 and 7a
 on 2026-11-17). Stage 7 is gated three times (owner decision
 2026-11-17): 7a done, 7b done, 7c done; 7b and 7c await approval.
 Stage 8 done on branch `stage-8`, awaiting approval. Stage 9 done on
-branch `stage-9` (from `stage-8`), awaiting approval.
+branch `stage-9` (from `stage-8`), awaiting approval. Stage 10 done on
+branch `stage-10` (from `stage-9`), awaiting approval.
 
 ## Completed and tested
 
@@ -135,6 +136,21 @@ branch `stage-9` (from `stage-8`), awaiting approval.
   and first line, `syntax` and `syntax-max-bytes` (8 MiB) options,
   `:language`. pty p99 with highlighting 240–270 µs.
 
+- **Stage 10** (2026-11-19, [stage-10.md](stages/stage-10.md), DECISIONS
+  061–063, branch `stage-10`): an opt-in LSP client (`lsp = true`;
+  rust-analyzer defined in the defaults). `flash-lsp` (new crate, no new
+  dependency) runs servers on a manager thread with reader and writer
+  threads per process: framing, JSON-RPC, UTF-8/UTF-16 converted per
+  line off the main thread, each commit sent as `contentChanges` last
+  first, bounded queues with whole-text resync, timeouts, restart with
+  backoff as a new session, shutdown with a kill. In the core:
+  diagnostics as markers (`diagnostic.<severity>`, the message on the
+  status line), `g d` definition, `space k` hover and insert `C-space`
+  completion in a popup, every reply dropped unless its session,
+  revision (and for hover and completion, focus and cursor) still match.
+  pty p99 with a server attached 0.24–0.32 ms; a rust-analyzer smoke
+  test runs here.
+
 ## Implemented but not fully verified
 
 - Stage 3 had no independent fresh-context review; the owner approved it
@@ -161,6 +177,11 @@ branch `stage-9` (from `stage-8`), awaiting approval.
 - Stage 9's idle-mode and pty comparisons are confounded by CPU power
   states (a busy worker keeps the core awake, so highlighted runs measure
   faster); absolute numbers are within budget (stage-9.md F).
+- Stage 10 has no independent review. Through the app, the pty tests
+  cover a diagnostics flood and a hung server at quit; crashes, restarts
+  and late answers are tested against the transport only
+  (stage-10.md G.1 #8). rust-analyzer answered none of the completions
+  asked while typing into the 1 MB fixture (stage-10.md F).
 - Save durability is argued from operation order, not tested by crash
   or power-loss experiments (DECISIONS 052).
 - File ownership preservation (`fchown`) is tested only by simulation
@@ -176,20 +197,20 @@ branch `stage-9` (from `stage-8`), awaiting approval.
   The owner kept the 8 MiB cap and deferred new grammars. Fixes are on
   `stage-9`. Awaiting the owner's approval of Stages 8 and 9.
 - Owner keymap change landed separately (`3045755`, DECISIONS 060).
-- Stage 10 (LSP): owner decisions 2026-11-18; design to be approved
-  before building.
+- Stage 10 (LSP): complete on `stage-10`, awaiting the owner's
+  approval and a decision on an independent review.
 - Owner decision requested (stage-7c.md I): the grid costs 2–3× the 7b
   renderer's CPU per frame (render stage p50 95–106 → 229–264 µs, same
   day) for 8.6× fewer bytes; keep it, or make the grid cheaper.
 
 ## Planned
 
-- Stages 10–11 as in [PLAN.md](PLAN.md).
+- Stage 11 as in [PLAN.md](PLAN.md).
 
 ## Deferred
 
-- UTF-16 metric: overhead measured in Stage 1; enabling it is decided in
-  Stage 10 (LSP).
+- UTF-16 metric: decided in Stage 10, not enabled: positions are
+  converted one line at a time on the LSP thread (DECISIONS 061).
 - History cap: none until measurements or the Stage 7 option registry
   ask for one (DECISIONS 019).
 - A jump along a huge single line (End after an edit split or shortened

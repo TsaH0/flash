@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use crossterm::event as ct;
 use crossterm::terminal;
 use flash_app::io::{Done, Io};
-use flash_app::latency::{Frame, MAX_SAMPLES, Stages, Timing, event_time};
+use flash_app::latency::{Frame, LspTimes, MAX_SAMPLES, Stages, Timing, event_time};
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::searcher::Searcher;
 use flash_app::source::{Polled, Source, Threaded, Waker};
@@ -50,7 +50,8 @@ use flash_core::trace::{
     self, DEFAULT_MAX_LINE, TRACE_VERSION, TraceEntry, TraceHeader, TraceReader, TraceSource,
     TraceWriter,
 };
-use flash_core::{Document, Editor, Owner, Request, Text, Timestamp, file};
+use flash_core::{Document, Editor, Effects, Owner, Request, Text, Timestamp, file};
+use flash_lsp::{Lsp, LspEvent};
 use flash_syntax::SyntaxWorker;
 use flash_term::{Renderer, Strategy, convert, terminal as term};
 use signal_hook::consts::signal::{SIGCONT, SIGHUP, SIGINT, SIGSTOP, SIGTERM, SIGTSTP, SIGWINCH};
@@ -64,6 +65,9 @@ const DRAIN_BUDGET: Duration = Duration::from_millis(8);
 
 /// How long exit waits for a save still being written.
 const IO_EXIT_WAIT: Duration = Duration::from_secs(30);
+/// How long quitting waits for the language servers to stop (each is
+/// killed a second after `exit`).
+const LSP_EXIT_WAIT: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
@@ -172,6 +176,8 @@ enum Msg {
     Search(flash_core::SearchDone),
     /// A parse and highlight finished on the syntax worker (Stage 9).
     Syntax(flash_core::syntax::SyntaxDone),
+    /// From the language servers (Stage 10).
+    Lsp(LspEvent),
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -296,6 +302,16 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         SyntaxWorker::spawn(move |done| send(Msg::Syntax(done)))
             .map_err(|e| format!("syntax thread: {e}"))?
     };
+    // Language servers: a manager thread, and threads per server process,
+    // started only for documents attached with `lsp` on (Stage 10).
+    let lsp = {
+        let send = sender(&tx);
+        Lsp::spawn(
+            move |event| send(Msg::Lsp(event)),
+            flash_lsp::Options::default(),
+        )
+        .map_err(|e| format!("language server thread: {e}"))?
+    };
     // Saves and opens run here, off the main loop (PLAN 2.8).
     let mut io_worker = {
         let send = sender(&tx);
@@ -353,6 +369,12 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         writer: recorder,
         error: None,
     };
+    // Language-server answer times, logged apart from key latency.
+    let mut lsp_times = LspTimes::new(if env::var_os("FLASH_LATENCY_LOG").is_some() {
+        MAX_SAMPLES
+    } else {
+        0
+    });
     let result = event_loop(
         &mut editor,
         &mut *source,
@@ -360,6 +382,8 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             io: &mut io_worker,
             searcher: &searcher,
             syntax: &syntax,
+            lsp: &lsp,
+            lsp_times: &mut lsp_times,
         },
         &mut stages,
         &mut recording,
@@ -376,6 +400,9 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     if busy && !finished {
         eprintln!("flash: a save was still running after {IO_EXIT_WAIT:?}; it may be incomplete");
     }
+    // After the terminal is restored: `shutdown` and `exit` to each
+    // server, a kill after a second.
+    lsp.shutdown(LSP_EXIT_WAIT);
     signal_handle.close();
 
     if let Some(writer) = recorder {
@@ -388,6 +415,10 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     }
     if let Some(log) = env::var_os("FLASH_LATENCY_LOG") {
         if let Some(line) = stages.to_json(r#""source":"interactive""#) {
+            if let Err(e) = append_line(Path::new(&log), &line) {
+                eprintln!("flash: could not write latency log: {e}");
+            }
+            let line = lsp_times.to_json(r#""source":"lsp""#);
             if let Err(e) = append_line(Path::new(&log), &line) {
                 eprintln!("flash: could not write latency log: {e}");
             }
@@ -456,6 +487,8 @@ struct Workers<'a> {
     io: &'a mut Io,
     searcher: &'a Searcher,
     syntax: &'a SyntaxWorker,
+    lsp: &'a Lsp,
+    lsp_times: &'a mut LspTimes,
 }
 
 /// What handling the editor's requests did.
@@ -489,6 +522,28 @@ fn handle_requests(
                 continue;
             }
             other => other,
+        };
+        // Language-server requests: queued, never waited for; a full queue
+        // makes the document's next sync a full one.
+        let call = match &request {
+            Request::LspCall(c) => Some(c.id),
+            _ => None,
+        };
+        let request = match workers.lsp.handle(request) {
+            flash_lsp::Handled::Queued => {
+                if let Some(id) = call {
+                    workers.lsp_times.sent(id, Instant::now());
+                }
+                continue;
+            }
+            flash_lsp::Handled::Full { doc } => {
+                editor.lsp_resync(doc);
+                if call.is_some() {
+                    handled.redraw |= editor.notify("language server busy").needs_redraw();
+                }
+                continue;
+            }
+            flash_lsp::Handled::NotLsp(request) => request,
         };
         let request = match workers.io.submit(editor, request) {
             Ok(fx) => {
@@ -572,6 +627,10 @@ fn run_loop(
                 Msg::Io(done) => redraw |= workers.io.complete(editor, done).needs_redraw(),
                 Msg::Search(done) => redraw |= editor.search_done(done).needs_redraw(),
                 Msg::Syntax(done) => redraw |= editor.syntax_done(done).needs_redraw(),
+                Msg::Lsp(event) => {
+                    let fx = lsp_event(editor, workers.lsp, workers.lsp_times, event);
+                    redraw |= fx.needs_redraw();
+                }
             }
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
             redraw |= handled.redraw;
@@ -623,6 +682,30 @@ fn run_loop(
             });
         }
         record(entries, recording);
+    }
+}
+
+/// Hands a language-server event to the editor (which drops anything
+/// stale).
+fn lsp_event(editor: &mut Editor, lsp: &Lsp, times: &mut LspTimes, event: LspEvent) -> Effects {
+    match event {
+        LspEvent::Attached { doc, session } => editor.lsp_attached(doc, session),
+        LspEvent::DiagnosticsReady => {
+            let batches = lsp.take_diagnostics();
+            times.diagnostics(batches.len());
+            batches.into_iter().fold(Effects::default(), |fx, batch| {
+                fx.or(editor.lsp_diagnostics(batch))
+            })
+        }
+        LspEvent::Reply(reply) => {
+            times.answered(reply.id, Instant::now());
+            editor.lsp_reply(reply)
+        }
+        LspEvent::Resync { doc } => {
+            editor.lsp_resync(doc);
+            Effects::default()
+        }
+        LspEvent::Status(message) => editor.notify(message),
     }
 }
 
