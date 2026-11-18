@@ -1439,6 +1439,14 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `cargo +1.90.0 test --offline --workspace --no-run` builds every target.
   Not verified: a build on 1.85 or 1.88 (neither is installed); no CI job
   exists.
+- **Amended 2026-11-19 (owner's review of Stage 10, stage-10.md G.2):**
+  "the code has no let-chains" stopped being true in Stage 9 (two) and
+  Stage 10 (one): edition 2024 on a 1.88+ compiler accepts them, and
+  clippy's `incompatible_msrv` checks library APIs, not syntax, so
+  nothing here caught it. They are nested `if`s again (`9ba6511`). The
+  guard remains a 1.85 compile, which is still not run here (no 1.85
+  toolchain; the sandbox cannot install one). A CI job on 1.85 would
+  be the guard.
 
 ## 054 — Follow-up review: one preparation boundary, a typed `:wq`, true cluster widths, frames counted apart
 
@@ -1757,6 +1765,26 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   per document bound how late a reply can be converted.
 - **Reopen if:** servers that only speak UTF-16 become slow on long
   lines, or several servers per language are wanted.
+- **Amended 2026-11-19 (owner's review, stage-10.md G.2):** the
+  manager owns backpressure and session state. The main thread hands
+  requests to an inbox under one short lock and never blocks: a
+  document's syncs merge into one slot (consecutive incremental ones up
+  to 256 commits, else whole text) and are never refused; attach,
+  detach and calls keep their order, a document's sync applied before a
+  call for it; only calls can be refused (`Handled::Busy`). Each document
+  is `Closed`, `At(revision)` or `Behind` with its server's current
+  session, apart from the editor's newest revision. What does not fit a
+  server's writer is resent from the newest snapshot by a 20 ms retry.
+  The editor is no longer asked to resync (`Handled::Full`,
+  `LspEvent::Resync` and `Editor::lsp_resync` removed). `initialize` is
+  validated: an error, or no capabilities, stops the server for good.
+  A start has a deadline (`start_timeout`, 30 s; then a crash and a
+  restart). A session's end is sent to the editor at once
+  (`LspEvent::Stopped`). Servers stop on their own threads.
+  `textDocumentSync` is None, Full or Incremental plus `openClose`.
+  Evidence: `fake.rs` (writer overflow recovers without another edit,
+  refused and silent starts, sync None, a crash ends the session, a
+  slow stop holds up no other server).
 
 ## 062 — LSP replies: one outstanding call; session, revision, focus and cursor must still match; nothing is remapped
 
@@ -1788,6 +1816,22 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   it arrives; nothing retries.
 - **Reopen if:** automatic completion is wanted (it would need filtering
   as the user types instead of closing).
+- **Amended 2026-11-19 (owner's review, stage-10.md G.2):** cancellation
+  is kept apart from validation. A new call cancels the calls it
+  replaces (`$/cancelRequest`; they are never answered), and a call
+  that times out is cancelled and answered `ReplyBody::TimedOut`.
+  `Editor::lsp_reply_outcome` says what became of each reply (used,
+  empty, stale, failed, timed out), and the app logs answer times by
+  outcome. Completion lists are filtered by the word before the cursor
+  (`lsp::matching`: exact-case prefix, any-case prefix, then the word's
+  letters in order; `filterText`, else the label; the server's
+  `sortText` order within each group), in the transport before its
+  500-item cap and in the editor. Servers such as rust-analyzer send
+  every candidate in scope and leave filtering to the client. Evidence:
+  `a_replaced_call_is_cancelled_and_not_answered`,
+  `completion_keeps_the_items_matching_the_word_before_the_cursor`, the
+  rust-analyzer pty test (`matc` → `match`, accepted and saved),
+  `real.rs`.
 
 ## 063 — Diagnostics: version-matched batches as markers in one built-in `lsp` namespace
 
