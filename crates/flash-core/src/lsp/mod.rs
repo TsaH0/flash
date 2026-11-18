@@ -125,3 +125,116 @@ impl DocLsp {
         Some(Sync::Incremental(std::mem::take(&mut self.pending)))
     }
 }
+
+/// How bad a diagnostic is (LSP `DiagnosticSeverity`; absent: error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
+impl Severity {
+    /// The theme scope its marker is drawn in.
+    pub fn scope(self) -> &'static str {
+        match self {
+            Severity::Error => "diagnostic.error",
+            Severity::Warning => "diagnostic.warning",
+            Severity::Info => "diagnostic.info",
+            Severity::Hint => "diagnostic.hint",
+        }
+    }
+}
+
+/// One diagnostic, in bytes of the text at its batch's revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub start: usize,
+    pub end: usize,
+    pub severity: Severity,
+    pub message: String,
+}
+
+/// Most diagnostics kept from one batch (the rest are dropped, and
+/// counted).
+pub const MAX_DIAGNOSTICS: usize = 10_000;
+
+/// A server's diagnostics for a document: all of them, replacing the
+/// last batch. Only a batch for the document's current revision and
+/// server session is installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostics {
+    pub doc: crate::editor::DocumentId,
+    /// The server process the batch came from ([`crate::Editor::lsp_attached`]).
+    pub session: u64,
+    pub revision: Revision,
+    pub items: Vec<Diagnostic>,
+    /// Items past [`MAX_DIAGNOSTICS`], dropped.
+    pub dropped: usize,
+}
+
+/// What a call asks the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallKind {
+    Definition,
+    Hover,
+    Completion,
+}
+
+/// A request to a document's server about the byte `offset` of its text
+/// at `revision` (the frontend syncs the document first).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    /// Editor-wide, increasing: replies are matched to it.
+    pub id: u64,
+    pub doc: crate::editor::DocumentId,
+    pub revision: Revision,
+    pub offset: usize,
+    pub kind: CallKind,
+}
+
+/// Where a definition is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub path: std::path::PathBuf,
+    /// The byte offset in a document open on the server, converted against
+    /// its text at `revision`; `None` for a file not open (convert `line`
+    /// and `character` once it is loaded).
+    pub open: Option<(crate::editor::DocumentId, Revision, usize)>,
+    pub line: u32,
+    pub character: u32,
+    /// Whether `character` counts UTF-16 units (else bytes).
+    pub utf16: bool,
+}
+
+/// A completion item, plain text (no snippets are asked for).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionItem {
+    pub label: String,
+    pub insert: String,
+    /// Bytes of the call's text the insertion replaces (the item's
+    /// `textEdit` range), if the server gave one.
+    pub replace: Option<(usize, usize)>,
+}
+
+/// A call's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyBody {
+    Definition(Option<Location>),
+    /// Plain text (Markdown shown as written).
+    Hover(Option<String>),
+    Completion(Vec<CompletionItem>),
+    /// The server failed, timed out, restarted, or the call was stale.
+    Failed(String),
+}
+
+/// The answer to [`Call`] `id`, from server session `session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub id: u64,
+    pub session: u64,
+    pub doc: crate::editor::DocumentId,
+    pub revision: Revision,
+    pub body: ReplyBody,
+}
