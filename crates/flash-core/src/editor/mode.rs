@@ -391,7 +391,9 @@ impl Editor {
 
     /// Whether `view`'s cursor is a grapheme (a `min_grapheme` mode with
     /// the option on).
-    pub(crate) fn block_cursor(&self, view: ViewId) -> bool {
+    /// Whether `view` draws its cursors as a block over the cursor
+    /// grapheme (normal mode's one-grapheme minimum), not at the head.
+    pub fn block_cursor(&self, view: ViewId) -> bool {
         self.views
             .get(view)
             .is_some_and(|v| self.modes.flags(v.mode).min_grapheme && v.options.normal_min_grapheme)

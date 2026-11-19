@@ -317,6 +317,7 @@ fn draw_view(
         None => Layout::locate_from_start(layout.config(), text, head),
     };
     let highlight = editor.search_highlight();
+    let block = editor.block_cursor(id);
     let span = |content, eol, row: usize, left, from| Span_ {
         content,
         eol,
@@ -363,6 +364,7 @@ fn draw_view(
                     decorations,
                     syntax,
                     editor,
+                    block,
                 };
                 draw_span(grid, text, selection, &paint, &s, ui);
                 y += 1;
@@ -404,6 +406,7 @@ fn draw_view(
                 decorations,
                 syntax,
                 editor,
+                block,
             };
             draw_span(grid, text, selection, &paint, &s, ui);
         }
@@ -465,6 +468,9 @@ struct Paint<'a> {
     syntax: &'a [SyntaxSpan],
     /// For the highlights' scope styles (a table read each).
     editor: &'a Editor,
+    /// Whether cursors are blocks over their cursor grapheme (normal
+    /// mode), else at the head.
+    block: bool,
 }
 
 /// Draws `s`: the cells from logical column `s.left`, `s.width` wide.
@@ -493,20 +499,39 @@ fn draw_span(
     let primary = selection.primary_index();
     // First range that can touch this span.
     let mut next = ranges.partition_point(|r| r.end() < content.start);
+    // Where a secondary range's cursor is drawn, as the primary's is
+    // (`Editor::cursor_position`): with a block, the cursor grapheme (a
+    // forward range's last grapheme), else the head (Stage 10b #11). One
+    // slot per range `mark` looks at, so each is found once: O(log n).
+    let block = paint.block;
+    let mut cursors = [(usize::MAX, 0usize); 2];
+    let mut cursor_of = |i: usize, r: flash_core::Range| -> usize {
+        let slot = i % 2;
+        if cursors[slot].0 != i {
+            let at = if block && r.head() > r.anchor() {
+                text.move_graphemes(r.head(), 1, Direction::Backward)
+                    .map_or(r.head(), |p| p.max(r.anchor()))
+            } else {
+                r.head()
+            };
+            cursors[slot] = (i, at);
+        }
+        cursors[slot].1
+    };
     let mut mark = |pos: usize| {
         while next < ranges.len() && ranges[next].end() < pos {
             next += 1;
         }
         // At most two ranges involve `pos`: one ending there, one starting
-        // there.
+        // there. A secondary cursor is drawn over its own selection.
         for (i, &r) in ranges.iter().enumerate().skip(next).take(2) {
+            if i != primary && cursor_of(i, r) == pos {
+                return Mark::Cursor;
+            }
             if !r.is_empty() && r.start() <= pos && pos < r.end() {
                 return Mark::Selection {
                     primary: i == primary,
                 };
-            }
-            if i != primary && r.head() == pos {
-                return Mark::Cursor;
             }
         }
         Mark::None

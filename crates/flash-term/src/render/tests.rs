@@ -1672,3 +1672,37 @@ fn the_completion_list_keeps_its_selected_item_in_view() {
     assert_eq!(s.row(2), "│ item02 │");
     assert!(s.reversed[11][1] && !s.reversed[10][1]);
 }
+
+/// Stage 10b #11: in normal mode a secondary cursor is drawn on its
+/// cursor grapheme, as the primary is: the selection's last grapheme for a
+/// forward range, the first for a backward one. It was drawn one cell past
+/// a forward range, and not at all inside a backward one. In insert mode
+/// it stays at the head.
+#[test]
+fn secondary_cursors_are_drawn_on_their_cursor_grapheme() {
+    let mut ed = Editor::new(20, 3);
+    ed.load_config(
+        "t.toml",
+        Some("[theme]\n\"ui.cursor\" = \"underline\"\n\"ui.selection\" = \"reverse\"\n"),
+    );
+    let doc = ed.open(Text::from("abc def ghi"), None);
+    let view = ed.open_view(doc).unwrap();
+    // Primary 0..1; a forward one-grapheme range on `d`; a backward
+    // two-grapheme range over `gh` with its head on `g`.
+    let sel = Selection::new([Range::new(0, 1), Range::new(4, 5), Range::new(10, 8)], 0).unwrap();
+    ed.set_selection(view, sel.clone()).unwrap();
+    let s = screen(&ed);
+    let under: Vec<usize> = (0..11).filter(|&x| s.underlined[0][x]).collect();
+    assert_eq!(under, [4, 8], "on `d` and on `g`");
+    assert!(
+        s.reversed[0][9],
+        "the rest of the backward range is selected"
+    );
+    // Insert mode: at the head (after a forward range, on a backward
+    // range's first grapheme).
+    ed.set_mode(view, flash_core::ModeId::INSERT);
+    ed.set_selection(view, sel).unwrap();
+    let s = screen(&ed);
+    let under: Vec<usize> = (0..11).filter(|&x| s.underlined[0][x]).collect();
+    assert_eq!(under, [5, 8]);
+}
