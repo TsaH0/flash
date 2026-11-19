@@ -271,10 +271,12 @@ esc = "prompt-no"
 "ui.statusline" = "reverse"
 "ui.prompt" = {}
 "ui.separator" = "reverse"
-# The popup over the text (hover, completion; Stage 10): reversed, its
-# selected item not, so it stands out on any terminal.
-"ui.popup" = "reverse"
-"ui.popup.selected" = { modifiers = ["bold"] }
+# The popup over the text (hover, completion; Stage 10) in a rounded
+# border, which sets it apart from the text; the selected item reversed,
+# so it stands out on any terminal.
+"ui.popup" = {}
+"ui.popup.selected" = "reverse"
+"ui.popup.border" = {}
 # Syntax highlighting (Stage 9): `syntax.<capture>` for each highlight
 # query capture; a capture without its own entry uses its nearest prefix
 # (`syntax.function.method` → `syntax.function`), else plain text.

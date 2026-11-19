@@ -212,10 +212,12 @@ pub struct UiStyles {
     pub prompt: Style,
     /// Lines between split views (`ui.separator`).
     pub separator: Style,
-    /// The popup (`ui.popup`: hover text, completion), and its selected
-    /// item (`ui.popup.selected`, else `ui.popup`).
+    /// The popup (`ui.popup`: hover text, completion), its selected item
+    /// (`ui.popup.selected`, else `ui.popup`), and its rounded border
+    /// (`ui.popup.border`, else `ui.popup`).
     pub popup: Style,
     pub popup_selected: Style,
+    pub popup_border: Style,
 }
 
 /// The theme: the default and user layers, resolved.
@@ -228,7 +230,7 @@ pub struct Theme {
 
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// `ui.mark`.
-pub const UI_SCOPES: [&str; 11] = [
+pub const UI_SCOPES: [&str; 12] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -241,6 +243,7 @@ pub const UI_SCOPES: [&str; 11] = [
     "ui.separator",
     "ui.popup",
     "ui.popup.selected",
+    "ui.popup.border",
 ];
 
 impl Theme {
@@ -282,6 +285,9 @@ impl Theme {
             popup: get("ui.popup"),
             popup_selected: self
                 .get("ui.popup.selected")
+                .unwrap_or_else(|| get("ui.popup")),
+            popup_border: self
+                .get("ui.popup.border")
                 .unwrap_or_else(|| get("ui.popup")),
         };
     }

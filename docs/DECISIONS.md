@@ -1864,3 +1864,30 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Reopen if:** several servers per document arrive (then one namespace
   per server), or the lag while typing matters to users (then batches
   mapped from their revision, as Stage 9 maps highlights).
+
+## 064 — The popup in a rounded border; its selected item reversed
+
+- **Date:** 2026-11-19 (owner request, made during Stage 10b)
+- **Decision:** the popup (hover, completion; Stage 10) is drawn inside
+  a rounded border (`╭─╮`, `│`, `╰─╯`) in the new style
+  `ui.popup.border` (else `ui.popup`), with a space each side of the
+  text. The border now sets the box apart from the text, so the default
+  `ui.popup` is plain and `ui.popup.selected` is reverse (it was the
+  other way round: a reversed box with a bold, unreversed item). Without
+  room for a border and one line (fewer than three rows on either side
+  of the cursor, or fewer than five columns) the box is drawn as before,
+  without one. Stage 11c's pickers grow out of this component and keep
+  the border.
+- **Alternatives:** a border inside the reversed box (two strong cues
+  where one does); an option to turn the border off (nothing asks for
+  it yet; a theme can already make it invisible).
+- **Evidence:** `flash-term` renderer tests
+  (`hover_is_drawn_below_the_cursor_in_a_rounded_box`,
+  `the_popup_stays_inside_the_screen`,
+  `a_popup_without_room_for_a_border_is_drawn_without_one`,
+  `the_completion_list_keeps_its_selected_item_in_view`).
+- **Trade-off:** the border takes two rows and two columns, so on a
+  short screen one item fewer fits each side; box-drawing characters
+  need a font that has them (every common terminal font does).
+- **Reopen if:** a terminal or font draws the corners wrong, or users
+  want borderless popups (then an option).
