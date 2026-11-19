@@ -7,9 +7,13 @@ use flash_core::syntax::Span;
 use streaming_iterator::StreamingIterator;
 use tree_sitter::{Node, Query, QueryCursor, Tree};
 
-/// In-progress matches a query cursor keeps (Tree-sitter drops the oldest
-/// beyond it; highlighting a window needs few at once).
+/// In-progress matches a query cursor keeps at first (Tree-sitter drops
+/// the oldest beyond it; highlighting a window usually needs few at once).
 const MATCH_LIMIT: u32 = 256;
+/// The largest limit a window is retried with (Stage 10b): each retry
+/// multiplies the limit by [`LIMIT_STEP`]. Past it, what was found is kept.
+const MAX_MATCH_LIMIT: u32 = 1 << 17;
+const LIMIT_STEP: u32 = 8;
 
 /// The bytes of `range` of `text`, chunk by chunk, without allocating
 /// (each step is one O(log n) chunk lookup).
@@ -55,16 +59,26 @@ pub(crate) fn highlight(
 ) -> Vec<Span> {
     let mut out = Vec::new();
     let mut captures: Vec<(usize, usize, u32, u32)> = Vec::new();
-    cursor.set_match_limit(MATCH_LIMIT);
     for window in windows {
-        captures.clear();
-        cursor.set_byte_range(window.clone());
-        let provider = |node: Node| Chunks::new(text, node.byte_range());
-        let mut matches = cursor.captures(query, tree.root_node(), provider);
-        while let Some((m, i)) = matches.next() {
-            let c = m.captures[*i];
-            let (start, end) = (c.node.start_byte(), c.node.end_byte());
-            captures.push((start, end, m.pattern_index as u32, c.index));
+        // A window with more matches in progress at once than the limit
+        // (deeply nested code) would silently lose some: it is run again
+        // with a larger limit (Stage 10b).
+        let mut limit = MATCH_LIMIT;
+        loop {
+            captures.clear();
+            cursor.set_match_limit(limit);
+            cursor.set_byte_range(window.clone());
+            let provider = |node: Node| Chunks::new(text, node.byte_range());
+            let mut matches = cursor.captures(query, tree.root_node(), provider);
+            while let Some((m, i)) = matches.next() {
+                let c = m.captures[*i];
+                let (start, end) = (c.node.start_byte(), c.node.end_byte());
+                captures.push((start, end, m.pattern_index as u32, c.index));
+            }
+            if !cursor.did_exceed_match_limit() || limit >= MAX_MATCH_LIMIT {
+                break;
+            }
+            limit = limit.saturating_mul(LIMIT_STEP);
         }
         for mut span in flatten(&mut captures) {
             span.start = span.start.max(window.start);
