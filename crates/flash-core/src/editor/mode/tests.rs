@@ -397,3 +397,19 @@ fn closing_a_view_drops_pending_keys_and_count() {
     assert!(ed.keymap().pending().is_empty());
     assert_eq!(ed.focus(), Some(other));
 }
+
+/// Stage 10b #2: `x` when the selection ends in a multi-byte character
+/// (the block cursor on `é`, or a selection ending in `中`) selects the
+/// line instead of failing on a byte inside the character.
+#[test]
+fn select_line_over_a_selection_ending_in_a_multibyte_character() {
+    let (mut ed, v) = editor("é\nb");
+    keys(&mut ed, "x");
+    assert_eq!(ranges(&ed, v), [(0, 3)]);
+    assert_eq!(ed.message(), "", "no error");
+    keys(&mut ed, "x");
+    assert_eq!(ranges(&ed, v), [(0, 4)], "again: the next line too");
+    let (mut ed, v) = editor("a中\nb");
+    keys(&mut ed, "l x");
+    assert_eq!(ranges(&ed, v), [(0, 5)]);
+}
