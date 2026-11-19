@@ -13,6 +13,17 @@
 //!   thread. Resizes reach crossterm through its own `SIGWINCH` pipe, which
 //!   this `poll` does not watch, so the signal thread also forwards
 //!   `SIGWINCH` as a wake-up.
+//!
+//! A terminal that hangs up (its emulator quits, an ssh connection drops)
+//! reads as end of file or EIO forever, and crossterm 0.29 retries such a
+//! read in a loop inside `poll`, never returning (Stage 10b #1). So
+//! [`Polled`] asks the kernel whether the terminal has hung up before each
+//! call into crossterm, and reports a hang-up as a read error instead.
+//! A hang-up in the microseconds between that check and crossterm's read
+//! still spins, and no signal can end it then; closing that window needs
+//! crossterm changed. [`Threaded`]'s input thread waits inside crossterm's
+//! read and cannot check first: it spins too, but the main loop serves the
+//! `SIGHUP` a controlling terminal sends and exits.
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -74,6 +85,25 @@ fn next_fairly<M>(
     }
     *run = 0;
     Ok(channel())
+}
+
+/// Whether the terminal on standard input has hung up: `poll` reports
+/// `POLLHUP` (or an error) for it. One `poll(2)` with no wait.
+fn terminal_hung_up() -> bool {
+    let stdin = io::stdin();
+    let stdin = stdin.as_fd();
+    let mut fds = [PollFd::new(&stdin, PollFlags::empty())];
+    match poll(&mut fds, Some(&rustix::event::Timespec::default())) {
+        Ok(_) => fds[0]
+            .revents()
+            .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL),
+        Err(_) => false,
+    }
+}
+
+/// The error a hang-up is reported as.
+fn hung_up_error() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "the terminal hung up")
 }
 
 /// Wakes a [`Polled`] source: after sending a message, write a byte.
@@ -157,13 +187,20 @@ impl<M> Source<M> for Polled<M> {
         let rx = &self.rx;
         next_fairly(
             &mut self.run,
-            || match ct::poll(Duration::ZERO) {
-                Ok(true) => Ok(Some(match ct::read() {
-                    Ok(event) => input(event, Instant::now()),
-                    Err(e) => error(e),
-                })),
-                Ok(false) => Ok(None),
-                Err(e) => Ok(Some(error(e))),
+            || {
+                // Never into crossterm on a hung-up terminal: it would
+                // spin there (module docs).
+                if terminal_hung_up() {
+                    return Ok(Some(error(hung_up_error())));
+                }
+                match ct::poll(Duration::ZERO) {
+                    Ok(true) => Ok(Some(match ct::read() {
+                        Ok(event) => input(event, Instant::now()),
+                        Err(e) => error(e),
+                    })),
+                    Ok(false) => Ok(None),
+                    Err(e) => Ok(Some(error(e))),
+                }
             },
             || rx.try_recv().ok(),
         )
