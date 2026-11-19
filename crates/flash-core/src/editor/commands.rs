@@ -197,6 +197,8 @@ impl Editor {
         // A save under another path (save-as) re-detects the language
         // and reattaches the language server (Stage 10).
         let mut relocated = false;
+        // What closing a prompt the conflict question replaced did.
+        let mut closed = Effects::default();
         let message = match result {
             Ok(saved) => {
                 document.mark_saved_node(path.clone(), saved.disk, node);
@@ -226,11 +228,12 @@ impl Editor {
             }
             Err(SaveError::Conflict) => {
                 let label = format!("{} changed on disk; overwrite it? (y/n) ", display(&path));
-                self.prompt = Some(Prompt::new(
-                    PromptKind::Overwrite { doc, path },
-                    label,
-                    String::new(),
-                ));
+                let kind = PromptKind::Overwrite { doc, path };
+                // The same question already open stays (and the `:wq`
+                // waiting on it).
+                if self.prompt.as_ref().map(Prompt::kind) != Some(&kind) {
+                    closed = self.show_prompt(Prompt::new(kind, label, String::new()));
+                }
                 String::new()
             }
             Err(e) => format!("{}: {e}", display(&path)),
@@ -238,12 +241,12 @@ impl Editor {
         if relocated {
             self.apply_language(doc);
         }
-        let fx = Effects {
+        let fx = closed.or(Effects {
             message: self.report(Some(message).filter(|m| !m.is_empty())),
             prompt: true,
             text: true,
             ..Effects::default()
-        };
+        });
         // `:wq` (or a quit waiting for saves): quit once the save it waits
         // for went through, asking if anything is still unsaved.
         let waiting = match self.quit_after {
@@ -304,12 +307,26 @@ impl Editor {
     }
 
     pub(crate) fn open_prompt(&mut self, kind: PromptKind, label: impl Into<String>) -> Effects {
-        self.prompt = Some(Prompt::new(kind, label, String::new()));
-        Effects {
+        let closed = self.show_prompt(Prompt::new(kind, label, String::new()));
+        closed.or(Effects {
             prompt: true,
             message: self.report(None::<String>),
             ..Effects::default()
-        }
+        })
+    }
+
+    /// Shows `prompt`. A prompt already open is first closed as Esc closes
+    /// it, so what it stood for ends with it: a search puts the selection
+    /// back, a declined save-as or overwrite drops the `:wq` waiting on it
+    /// (Stage 10b #5). Returns what closing it did.
+    fn show_prompt(&mut self, prompt: Prompt) -> Effects {
+        let closed = if self.prompt.is_some() {
+            self.answer(false)
+        } else {
+            Effects::default()
+        };
+        self.prompt = Some(prompt);
+        closed
     }
 
     /// Saves `view`'s document to its path, or asks for one.

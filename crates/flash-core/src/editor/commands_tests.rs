@@ -776,3 +776,82 @@ fn a_quit_waiting_for_a_save_is_cancelled_by_a_declined_overwrite() {
     ed.saved(doc, path, ok_saved(4));
     assert!(!ed.should_quit());
 }
+
+/// Stage 10b #5: a save conflict that arrives while a `/` search prompt
+/// is open closes that prompt through its close path (the selection from
+/// before the search comes back, its state is cleared) before asking.
+#[test]
+fn a_conflict_closes_an_open_search_prompt_first() {
+    let (mut ed, doc, view) = editor_with("one two one", Some("a.txt"));
+    typed(&mut ed, "x");
+    ed.handle(&ctrl('s'));
+    ed.take_requests();
+    ed.handle(&plain(KeyCode::Esc));
+    let before = ed.selection(view).unwrap().clone();
+    ed.handle(&plain(KeyCode::Char('/')));
+    typed(&mut ed, "two");
+    assert_ne!(ed.selection(view).unwrap(), &before, "the search moved it");
+    ed.saved(doc, PathBuf::from("a.txt"), Err(SaveError::Conflict));
+    assert!(matches!(
+        ed.prompt().unwrap().kind(),
+        PromptKind::Overwrite { .. }
+    ));
+    assert_eq!(ed.selection(view).unwrap(), &before, "search cancelled");
+    typed(&mut ed, "n");
+    assert!(ed.prompt().is_none());
+    assert_eq!(ed.selection(view).unwrap(), &before);
+    // The pattern typed into the cancelled prompt is not kept.
+    typed(&mut ed, "n");
+    assert_eq!(ed.message(), "no search pattern");
+    assert_eq!(ed.selection(view).unwrap(), &before);
+}
+
+/// Stage 10b #5: `:wq` on a scratch document asks for a path; a conflict
+/// from another document's save replaces that question. The abandoned
+/// `:wq` must not quit the editor when that document is saved later.
+#[test]
+fn a_conflict_replacing_a_save_as_prompt_drops_its_quit() {
+    let (mut ed, a, _) = editor_with("abc", Some("a.txt"));
+    typed(&mut ed, "x");
+    ed.handle(&ctrl('s'));
+    ed.take_requests();
+    let b = ed.open(Text::from("scratch"), None);
+    let vb = ed.open_view(b).unwrap();
+    ed.set_focus(vb).unwrap();
+    ed.command_line("wq");
+    assert_eq!(ed.prompt().unwrap().kind(), &PromptKind::SaveAs(b));
+    ed.saved(a, PathBuf::from("a.txt"), Err(SaveError::Conflict));
+    assert!(matches!(
+        ed.prompt().unwrap().kind(),
+        PromptKind::Overwrite { doc, .. } if *doc == a
+    ));
+    typed(&mut ed, "n");
+    // Later, b is saved some other way: the editor keeps running, and
+    // does not ask to quit either (`a` is still modified).
+    let fx = ed.saved(b, PathBuf::from("/abs/b.txt"), ok_saved(7));
+    assert!(!fx.quit && !ed.should_quit());
+    assert_eq!(ed.prompt().map(Prompt::kind), None, "no quit question");
+}
+
+/// Two conflicts of the same save in a row keep the one question (and
+/// the `:wq` waiting on it).
+#[test]
+fn a_repeated_conflict_keeps_its_question() {
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    typed(&mut ed, "x");
+    ed.command_line("wq");
+    ed.take_requests();
+    let path = PathBuf::from("a.txt");
+    ed.saved(doc, path.clone(), Err(SaveError::Conflict));
+    ed.saved(doc, path.clone(), Err(SaveError::Conflict));
+    typed(&mut ed, "y");
+    assert_eq!(
+        ed.take_requests(),
+        [Request::Save {
+            doc,
+            path: path.clone(),
+            force: true
+        }]
+    );
+    assert!(ed.saved(doc, path, ok_saved(4)).quit, "the :wq still quits");
+}
