@@ -612,10 +612,7 @@ impl Editor {
         let Some(text) = self.documents.get(doc).map(|d| d.text().clone()) else {
             return Effects::default();
         };
-        let mut at = at.min(text.byte_len());
-        while !text.is_char_boundary(at) {
-            at -= 1;
-        }
+        let at = text.floor_char_boundary(at);
         let mut fx = self.reselect(view, |_, _| Ok::<_, String>(Selection::point(at)));
         fx = fx.or(self.enforce_min(view));
         fx.selection = true;
