@@ -319,7 +319,18 @@ impl Editor {
             .map(|(id, _)| id)
             .collect();
         for doc in docs {
+            // Nothing that decides the windows changed since the last
+            // message (the usual case while a server streams progress, or
+            // keys only move a cursor that does not scroll): skipped, so
+            // the idle path is O(documents + views) (Stage 10b D3).
+            let key = self.syntax_key(doc);
+            if self.syntax_keys.get(doc) == Some(&key) {
+                continue;
+            }
             self.apply_highlighting(doc);
+            // After a session start: the key the next message will see.
+            let key = self.syntax_key(doc);
+            self.syntax_keys.insert(doc, key);
             let windows = self.syntax_windows(doc);
             if windows.is_empty() {
                 continue;
@@ -366,6 +377,33 @@ impl Editor {
                 windows,
             }));
         }
+    }
+
+    /// A hash of what [`syntax_windows`](Self::syntax_windows) and the
+    /// size cap depend on for `doc`: its revision, its highlighting session,
+    /// and where each of its views on screen is and shows. O(views on
+    /// screen), no allocation.
+    fn syntax_key(&self, doc: DocumentId) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if let Some(document) = self.documents.get(doc) {
+            document.revision().hash(&mut h);
+            document.syntax_state().map(|s| s.first_job).hash(&mut h);
+        }
+        for &(id, rect) in &self.tiles {
+            if let Some(view) = self.views.get(id).filter(|v| v.doc == doc) {
+                id.hash(&mut h);
+                (rect.x, rect.y, rect.width, rect.height).hash(&mut h);
+                (
+                    view.top(),
+                    view.top_row(),
+                    view.left(),
+                    view.options.soft_wrap,
+                )
+                    .hash(&mut h);
+            }
+        }
+        h.finish()
     }
 
     /// The byte ranges `doc`'s views on screen need highlighted, sorted

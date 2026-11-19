@@ -274,6 +274,9 @@ pub struct Editor {
     languages: Vec<Option<syntax::LanguageEntry>>,
     /// Languages set with `set_language` instead of detected.
     chosen_language: slotmap::SecondaryMap<DocumentId, Option<crate::syntax::LanguageId>>,
+    /// Per highlighted document, a hash of what decided its last syntax
+    /// windows ([`Editor::queue_syntax_jobs`]): unchanged, it is skipped.
+    syntax_keys: slotmap::SecondaryMap<DocumentId, u64>,
     /// `[language-server.<name>]` and `[languages.<name>]`, per config
     /// layer: 0 the defaults, 1 the user's (Stage 10).
     lsp_servers: [std::collections::BTreeMap<String, crate::lsp::ServerConfig>; 2],
@@ -329,6 +332,7 @@ impl Editor {
             scopes: Vec::new(),
             languages: Vec::new(),
             chosen_language: slotmap::SecondaryMap::new(),
+            syntax_keys: slotmap::SecondaryMap::new(),
             next_syntax_job: 1,
             lsp_servers: Default::default(),
             lsp_languages: Default::default(),
