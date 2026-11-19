@@ -583,3 +583,25 @@ fn extreme_ids_steps_and_times_do_not_panic() {
     );
     assert_eq!(text(&doc), "xyzwabc");
 }
+
+/// Stage 10b (C): a typing group that cancels out (`x`, then Backspace)
+/// leaves the document unmodified: its text is the saved text, although
+/// the group stays an undo step. Undoing back past it, or redoing it, is
+/// unmodified too; a real change is modified.
+#[test]
+fn a_group_that_cancels_out_is_not_a_modification() {
+    let (mut doc, v) = doc_with_views("abc", 1);
+    assert!(!doc.is_modified());
+    type_str(&mut doc, v[0], "x", ms(0));
+    assert!(doc.is_modified());
+    let txn = Transaction::backspace(doc.text(), doc.selection(v[0]).unwrap()).unwrap();
+    doc.commit_with(v[0], txn, Record::typing(ms(1))).unwrap();
+    assert_eq!(text(&doc), "abc");
+    assert!(!doc.is_modified(), "the text is the saved text");
+    doc.undo(v[0]).unwrap();
+    assert!(!doc.is_modified());
+    doc.redo(v[0]).unwrap();
+    assert!(!doc.is_modified());
+    type_str(&mut doc, v[0], "y", ms(10_000));
+    assert!(doc.is_modified());
+}
