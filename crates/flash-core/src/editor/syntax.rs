@@ -483,31 +483,51 @@ impl Editor {
                 done.language
             ));
         }
-        let mut starts: Vec<usize> = done.spans.iter().map(|s| s.start).collect();
-        let mut ends: Vec<usize> = done.spans.iter().map(|s| s.end).collect();
-        if document
-            .map_from(done.revision, &mut starts, Assoc::After)
-            .is_err()
-            || document
-                .map_from(done.revision, &mut ends, Assoc::Before)
+        let current = done.revision == document.revision();
+        let mut starts: Vec<usize> = Vec::new();
+        let mut ends: Vec<usize> = Vec::new();
+        if !current {
+            starts = done.spans.iter().map(|s| s.start).collect();
+            ends = done.spans.iter().map(|s| s.end).collect();
+            if document
+                .map_from(done.revision, &mut starts, Assoc::After)
                 .is_err()
-        {
-            return Effects::default();
+                || document
+                    .map_from(done.revision, &mut ends, Assoc::Before)
+                    .is_err()
+            {
+                return Effects::default();
+            }
         }
         let scopes = self.capture_scopes(&done.language, &done.captures);
-        let spans: Vec<SyntaxSpan> = done
-            .spans
-            .iter()
-            .zip(starts.into_iter().zip(ends))
-            .filter(|(_, (start, end))| start < end)
-            .filter_map(|(s, (start, end))| {
-                Some(SyntaxSpan {
-                    start,
-                    end,
-                    scope: *scopes.get(s.capture as usize)?,
+        let spans: Vec<SyntaxSpan> = if current {
+            // For the current text (the usual case): nothing to map
+            // (Stage 10b D15).
+            done.spans
+                .iter()
+                .filter(|s| s.start < s.end)
+                .filter_map(|s| {
+                    Some(SyntaxSpan {
+                        start: s.start,
+                        end: s.end,
+                        scope: *scopes.get(s.capture as usize)?,
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        } else {
+            done.spans
+                .iter()
+                .zip(starts.into_iter().zip(ends))
+                .filter(|(_, (start, end))| start < end)
+                .filter_map(|(s, (start, end))| {
+                    Some(SyntaxSpan {
+                        start,
+                        end,
+                        scope: *scopes.get(s.capture as usize)?,
+                    })
+                })
+                .collect()
+        };
         let Some(state) = self
             .documents
             .get_mut(done.doc)
