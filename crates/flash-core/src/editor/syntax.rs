@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use super::{DocumentId, Editor, Effects, OptionId, OptionValue, Owner, Request, ViewId};
 use crate::Assoc;
+use crate::changeset::Op;
+use crate::document::Revision;
 use crate::marker::ScopeId;
 use crate::syntax::{LanguageId, LanguageInfo, SyntaxDone, SyntaxJob, SyntaxSpan};
 use crate::text::Text;
@@ -202,6 +204,42 @@ impl Editor {
     }
 
     /// [`Editor::apply_language`] for every document.
+    /// Re-detects `doc`'s language if the changes from revision `from` to
+    /// `to` may have changed what detection reads: the first
+    /// [`FIRST_LINE_BYTES`] bytes. A change set that starts by keeping at
+    /// least that many cannot have. O(changes in between); detection
+    /// itself only when the start changed and no language was chosen.
+    pub(crate) fn redetect_after(&mut self, doc: DocumentId, from: Revision, to: Revision) {
+        if self.chosen_language.contains_key(doc) || self.languages.iter().all(Option::is_none) {
+            return;
+        }
+        let Some(document) = self.documents.get(doc) else {
+            return;
+        };
+        let log = document.log();
+        // Changes no longer in the log (an undo past it): assume touched.
+        let complete = log.oldest(to) <= from;
+        let touched = !complete
+            || log.since(from).any(|changes| {
+                !matches!(changes.ops().first(), Some(&Op::Retain(n)) if n >= FIRST_LINE_BYTES)
+            });
+        if touched {
+            self.apply_language(doc);
+        }
+    }
+
+    /// Starts or ends every document's highlighting session and language
+    /// server attachment for the options now in force, without detecting
+    /// languages again (an option change does not change a language;
+    /// Stage 10b).
+    pub(crate) fn apply_options_to_documents(&mut self) {
+        let docs: Vec<DocumentId> = self.documents.keys().collect();
+        for doc in docs {
+            self.apply_highlighting(doc);
+            self.apply_lsp(doc);
+        }
+    }
+
     pub(crate) fn apply_languages(&mut self) {
         let docs: Vec<DocumentId> = self.documents.keys().collect();
         for doc in docs {

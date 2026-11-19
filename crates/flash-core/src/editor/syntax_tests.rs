@@ -570,3 +570,52 @@ fn a_second_view_far_along_a_long_line_keeps_its_window() {
         "b's visible bytes asked for: {windows:?}"
     );
 }
+
+/// Stage 10b (C): typing a first line that names a language (a shebang)
+/// detects it at once, and deleting it undetects it, in a document with
+/// no extension to go by. An unrelated `:set` does not change anything:
+/// detection follows the text, not option changes.
+#[test]
+fn typing_a_shebang_detects_the_language() {
+    let mut ed = Editor::new(80, 24);
+    ed.register_language(
+        LanguageInfo {
+            name: "python".into(),
+            extensions: vec!["py".into()],
+            first_lines: vec!["#!/usr/bin/env python".into()],
+        },
+        Owner::BUILTIN,
+    );
+    let doc = ed.open(Text::from("print(1)\n"), None);
+    let view = ed.open_view(doc).unwrap();
+    assert_eq!(ed.language_name(doc), None);
+    ed.handle(&key('i'));
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    for c in "#!/usr/bin/env python\n".chars() {
+        let event = if c == '\n' {
+            Event::Key(KeyEvent::plain(KeyCode::Enter))
+        } else {
+            key(c)
+        };
+        ed.handle(&event);
+    }
+    assert_eq!(ed.language_name(doc), Some("python"), "detected as typed");
+    ed.command_line("set tab-width 2");
+    assert_eq!(ed.language_name(doc), Some("python"));
+    // Undo it all: the shebang is gone, and so is the language.
+    for _ in 0..30 {
+        ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Esc)));
+        ed.handle(&key('u'));
+    }
+    assert_eq!(ed.document(doc).unwrap().text().to_string(), "print(1)\n");
+    assert_eq!(ed.language_name(doc), None, "undetected");
+    // An edit past the first line leaves the language alone.
+    let doc = ed.open(Text::from("#!/usr/bin/env python\nx\n"), None);
+    let v2 = ed.open_view(doc).unwrap();
+    ed.set_focus(v2).unwrap();
+    assert_eq!(ed.language_name(doc), Some("python"));
+    ed.handle(&key('i'));
+    ed.set_selection(v2, Selection::point(23)).unwrap();
+    ed.handle(&key('y'));
+    assert_eq!(ed.language_name(doc), Some("python"));
+}

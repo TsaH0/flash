@@ -114,6 +114,17 @@ impl RevisionLog {
         self.entries.is_empty()
     }
 
+    /// The change sets after revision `from`, newest first: every one if
+    /// `from` is at least [`oldest`](Self::oldest), else only those still
+    /// held. O(entries returned).
+    pub(crate) fn since(&self, from: Revision) -> impl Iterator<Item = &ChangeSet> {
+        self.entries
+            .iter()
+            .rev()
+            .take_while(move |(r, _)| *r > from)
+            .map(|(_, c)| c)
+    }
+
     /// The logged entries, oldest first (for tests).
     #[cfg(test)]
     pub(crate) fn entries(&self) -> impl Iterator<Item = &(Revision, ChangeSet)> {
