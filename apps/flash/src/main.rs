@@ -582,8 +582,18 @@ fn run_loop(
     if env::var_os("FLASH_DEBUG_PANIC").is_some() {
         panic!("FLASH_DEBUG_PANIC: testing terminal restore");
     }
+    // A background thread that panics, as a worker might (Stage 10b #7).
+    #[cfg(debug_assertions)]
+    if env::var_os("FLASH_DEBUG_WORKER_PANIC").is_some() {
+        let worker = thread::Builder::new()
+            .name("flash-debug".to_owned())
+            .spawn(|| panic!("FLASH_DEBUG_WORKER_PANIC: testing a worker panic"))?;
+        let _ = worker.join();
+    }
     // Per batch: (read, dequeued, command done, commit ns) per event.
     let mut batch: Vec<(Instant, Instant, Instant, u64)> = Vec::new();
+    // Whether a worker's panic has been reported (Stage 10b #7).
+    let mut panic_reported = false;
     loop {
         let Some(first) = source.wait()? else {
             return Ok(Exit::Quit);
@@ -639,6 +649,12 @@ fn run_loop(
             if start.elapsed() < DRAIN_BUDGET {
                 next = source.try_next()?;
             }
+        }
+        if !panic_reported && term::worker_panicked() {
+            panic_reported = true;
+            redraw |= editor
+                .notify("a background thread stopped; its message is printed on exit")
+                .needs_redraw();
         }
         if full_redraw {
             // After a suspend the screen is the shell's: the next frame

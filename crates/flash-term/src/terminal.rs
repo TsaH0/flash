@@ -6,6 +6,13 @@
 //! [`install_panic_hook`] restores before the default panic message, so
 //! the message is readable and the shell is usable.
 //!
+//! Only a panic on the thread that installed the hook (the main loop's)
+//! restores the terminal. A panic on another thread (a worker) leaves the
+//! editor running and drawing, so the terminal stays as it is; its message
+//! is held instead of written over the screen, [`worker_panicked`] says
+//! one happened, and it is printed once the terminal is restored (Stage
+//! 10b #7).
+//!
 //! # Keyboard protocol
 //!
 //! Without the kitty protocol an escape sequence split across reads (a
@@ -21,6 +28,8 @@
 use std::io::{self, Write};
 use std::panic;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::thread::{self, ThreadId};
 
 use crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
@@ -123,16 +132,74 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         restore();
+        print_held_panics();
     }
 }
 
-/// Chains a panic hook that restores the terminal first.
+/// The thread whose panic restores the terminal (the one that installed
+/// the hook).
+static MAIN: OnceLock<ThreadId> = OnceLock::new();
+/// Messages of panics on other threads, not yet printed.
+static HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Whether a thread other than [`MAIN`] has panicked.
+static WORKER_PANICKED: AtomicBool = AtomicBool::new(false);
+
+/// Most held panic messages; later ones are counted only.
+const MAX_HELD: usize = 16;
+
+/// Chains a panic hook: on the calling thread (the main loop's) it
+/// restores the terminal, prints any held messages, then the default
+/// message; on any other thread it only holds the message (module docs).
 pub fn install_panic_hook() {
+    let _ = MAIN.set(thread::current().id());
     let default = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
-        restore();
-        default(info);
+        if MAIN.get() == Some(&thread::current().id()) {
+            restore();
+            print_held_panics();
+            default(info);
+            return;
+        }
+        WORKER_PANICKED.store(true, Ordering::Relaxed);
+        let current = thread::current();
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "Box<dyn Any>".to_owned());
+        let location = info
+            .location()
+            .map_or_else(String::new, |l| format!(" at {l}"));
+        let message = format!(
+            "thread '{}' panicked{location}:\n{payload}",
+            current.name().unwrap_or("<unnamed>")
+        );
+        if let Ok(mut held) = HELD.lock() {
+            if held.len() < MAX_HELD {
+                held.push(message);
+            }
+        }
     }));
+}
+
+/// Whether a thread other than the main loop's has panicked since the hook
+/// was installed (one atomic load).
+pub fn worker_panicked() -> bool {
+    WORKER_PANICKED.load(Ordering::Relaxed)
+}
+
+/// Prints the held panic messages to standard error and forgets them. Call
+/// it only once the terminal is restored ([`Guard`] does).
+pub fn print_held_panics() {
+    let held = match HELD.lock() {
+        Ok(mut held) => std::mem::take(&mut *held),
+        Err(_) => return,
+    };
+    let mut err = io::stderr().lock();
+    for message in held {
+        let _ = writeln!(err, "{message}");
+    }
 }
 
 #[cfg(test)]

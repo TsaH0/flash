@@ -589,6 +589,47 @@ fn a_terminal_that_hangs_up_ends_the_editor() {
     }
 }
 
+/// Stage 10b #7: a panic on a background thread (a worker) leaves the
+/// terminal as the editor set it: raw, on the alternate screen, nothing
+/// printed over the frame. The editor keeps working and says so; the panic
+/// message is printed once the terminal is restored at exit.
+#[test]
+fn a_worker_panic_keeps_the_terminal_and_the_editor() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let mut s = Session::start(&[&doc], &[("FLASH_DEBUG_WORKER_PANIC", "1")]);
+    s.wait_ready();
+    s.send(b"ix");
+    s.wait_until("the typed key drawn", |s| s.text().contains("[+]  1:2"));
+    assert!(s.raw(), "still in raw mode after the worker panic");
+    let out = s.text();
+    assert!(
+        !out.contains("FLASH_DEBUG_WORKER_PANIC"),
+        "no panic message over the screen: {out:?}"
+    );
+    assert!(
+        !out[out.find("\u{1b}[?1049h").unwrap()..].contains("\u{1b}[?1049l"),
+        "never left the alternate screen"
+    );
+    s.wait_until("the status line says so", |s| {
+        s.text().contains("background thread")
+    });
+    s.send(b"\x13");
+    s.wait_until("saved", |_| {
+        fs::read_to_string(&doc).is_ok_and(|t| t == "xabc\n")
+    });
+    thread::sleep(Duration::from_millis(200));
+    s.send(b"\x11");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}");
+    s.assert_restored();
+    assert!(
+        s.stderr().contains("FLASH_DEBUG_WORKER_PANIC"),
+        "printed at exit"
+    );
+}
+
 #[test]
 fn sigterm_restores_the_terminal() {
     let dir = tempfile::tempdir().unwrap();
