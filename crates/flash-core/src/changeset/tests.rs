@@ -423,3 +423,15 @@ fn map_untouched_keeps_a_prefix_only_if_nothing_touched_it() {
     assert_eq!(c(&[]).map_untouched(3, 8), None);
     assert_eq!(c(&[]).map_untouched(5, 3), None);
 }
+
+/// Stage 10b D14: a text edit that fails after validation (a bug) is
+/// reported as what it is, not as a length mismatch with unrelated
+/// numbers.
+#[test]
+fn an_internal_error_says_what_failed() {
+    let e = ChangeSetError::Internal(crate::TextError::InvertedRange { start: 7, end: 3 });
+    let shown = e.to_string();
+    assert!(shown.starts_with("internal error"), "{shown}");
+    assert!(shown.contains('7') && shown.contains('3'), "{shown}");
+    assert!(!shown.contains("length mismatch"));
+}
