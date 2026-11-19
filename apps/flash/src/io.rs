@@ -196,6 +196,14 @@ fn run(job: Job) -> Done {
             snapshot,
             force,
         } => {
+            // A slow disk, for the exit tests (Stage 10b).
+            #[cfg(debug_assertions)]
+            if let Some(ms) = std::env::var("FLASH_DEBUG_SLOW_SAVE_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
             let result = file::save(
                 &path,
                 &snapshot.text,

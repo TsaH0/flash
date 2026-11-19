@@ -654,6 +654,38 @@ fn a_resize_back_to_the_same_size_redraws_everything() {
     assert!(s.wait_exit().success());
 }
 
+/// Stage 10b (C): exiting while a save is still being written restores
+/// the terminal first and says what it is waiting for, instead of leaving
+/// the last frame frozen on screen for up to 30 s; the save still finishes.
+#[test]
+fn exiting_during_a_slow_save_restores_the_terminal_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let mut s = Session::start(&[&doc], &[("FLASH_DEBUG_SLOW_SAVE_MS", "3000")]);
+    s.wait_ready();
+    s.send(b"ix\x13");
+    s.wait_until("the save started", |s| s.text().contains("saving"));
+    kill("TERM", s.child.id());
+    let start = Instant::now();
+    s.wait_until("the terminal restored", |s| !s.raw());
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "restored after {:?}, before the save ended",
+        start.elapsed()
+    );
+    assert!(s.child.try_wait().unwrap().is_none(), "still saving");
+    let status = s.wait_exit();
+    assert_eq!(status.code(), Some(128 + 15));
+    assert_eq!(
+        fs::read_to_string(&doc).unwrap(),
+        "xabc\n",
+        "the save finished"
+    );
+    s.assert_restored();
+    assert!(s.stderr().contains("waiting for a save"), "said so");
+}
+
 #[test]
 fn sigterm_restores_the_terminal() {
     let dir = tempfile::tempdir().unwrap();
