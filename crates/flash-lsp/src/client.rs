@@ -192,8 +192,8 @@ struct Shared {
     inbox_waiting: AtomicBool,
 }
 
-/// The language servers. Dropping it stops the manager without waiting
-/// (call [`Lsp::shutdown`] first to stop the servers cleanly).
+/// The language servers. Dropping it stops the manager and its servers
+/// without waiting for them (call [`Lsp::shutdown`] to wait).
 pub struct Lsp {
     tx: SyncSender<Input>,
     shared: Arc<Shared>,
@@ -219,6 +219,7 @@ impl Lsp {
             next_session: 1,
             retry_at: None,
             stopping: Vec::new(),
+            refused: false,
         };
         thread::Builder::new()
             .name("flash-lsp".to_owned())
@@ -277,12 +278,30 @@ impl Lsp {
         let _ = rx.recv_timeout(wait);
     }
 
+    /// Asks the manager to stop its servers and end, without waiting (the
+    /// manager keeps a sender of its own for the server threads, so the
+    /// channel alone never tells it; Stage 10b).
+    fn stop_without_waiting(&self) {
+        lock(&self.shared.inbox)
+            .shutdown
+            .get_or_insert_with(|| mpsc::channel().0);
+        self.wake();
+    }
+
     /// The text `doc`'s server has (the fake server's `flash/text`; tests).
     #[doc(hidden)]
     pub fn debug_text(&self, doc: DocumentId, wait: Duration) -> Option<String> {
         let (tx, rx) = mpsc::channel();
         self.tx.send(Input::DebugText(doc, tx)).ok()?;
         rx.recv_timeout(wait).ok().flatten()
+    }
+}
+
+/// Dropping stops the manager and its servers (in the background: nothing
+/// waits for them; [`Lsp::shutdown`] waits).
+impl Drop for Lsp {
+    fn drop(&mut self) {
+        self.stop_without_waiting();
     }
 }
 
@@ -422,6 +441,8 @@ struct Manager {
     /// Servers being stopped (their last document closed), off this
     /// thread so they hold up no other server.
     stopping: Vec<thread::JoinHandle<()>>,
+    /// `deliver` refused an event: stop.
+    refused: bool,
 }
 
 impl Manager {
@@ -446,6 +467,10 @@ impl Manager {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.timers();
+            if self.refused {
+                self.shutdown();
+                return;
+            }
         }
     }
 
@@ -491,8 +516,12 @@ impl Manager {
         }
     }
 
+    /// Hands `event` over; a refusal (`deliver` returning false: nobody
+    /// listens any more) stops the manager after the current input.
     fn emit(&mut self, event: LspEvent) {
-        let _ = (self.deliver)(event);
+        if !(self.deliver)(event) {
+            self.refused = true;
+        }
     }
 
     fn next_deadline(&self) -> Option<Instant> {

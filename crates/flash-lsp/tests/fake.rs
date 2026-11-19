@@ -668,3 +668,74 @@ fn a_save_as_keeps_the_running_server() {
     // And it still answers for the document.
     assert_eq!(h.server_text().as_deref(), Some("fn main() {}\n"));
 }
+
+/// Stage 10b (Stage 10 review): dropping `Lsp` without `shutdown` stops
+/// the manager (and its servers), as its docs say; so does `deliver`
+/// returning false. The manager owns the `deliver` closure, so its end is
+/// seen when the closure's sender disconnects.
+#[test]
+fn dropping_lsp_or_refusing_events_stops_the_manager() {
+    /// An editor with the fake server configured and `name`'s document.
+    fn editor(name: &str) -> Editor {
+        let mut ed = Editor::new(80, 24);
+        ed.register_language(
+            LanguageInfo {
+                name: "rust".into(),
+                extensions: vec!["rs".into()],
+                first_lines: vec![],
+            },
+            Owner::BUILTIN,
+        );
+        let config = format!(
+            "[options]\nlsp = true\n[language-server.fake]\ncommand = {:?}\n[languages.rust]\nlanguage-servers = [\"fake\"]\n",
+            fake()
+        );
+        ed.load_config("test", Some(&config));
+        let doc = ed.open(Text::from("x\n"), Some(dir(name).join("a.rs")));
+        ed.open_view(doc).unwrap();
+        ed
+    }
+    fn gone(rx: &Receiver<()>, what: &str) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                _ if Instant::now() > deadline => panic!("{what}: the manager is still running"),
+                _ => {}
+            }
+        }
+    }
+    // Dropped after the document is attached.
+    let mut ed = editor("dropped");
+    let (tx, events) = mpsc::channel::<()>();
+    let lsp = Lsp::spawn(
+        move |_| {
+            let _ = tx.send(());
+            true
+        },
+        options(),
+    )
+    .unwrap();
+    for r in ed.take_requests() {
+        lsp.handle(r);
+    }
+    events.recv_timeout(WAIT).expect("attached");
+    drop(lsp);
+    gone(&events, "dropped");
+    // `deliver` refusing: the manager stops after the event it refused.
+    let mut ed = editor("refused");
+    let (tx, refused) = mpsc::channel::<()>();
+    let lsp = Lsp::spawn(
+        move |_| {
+            let _ = tx.send(());
+            false
+        },
+        options(),
+    )
+    .unwrap();
+    for r in ed.take_requests() {
+        lsp.handle(r);
+    }
+    gone(&refused, "refused");
+    drop(lsp);
+}
