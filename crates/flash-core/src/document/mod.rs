@@ -481,62 +481,32 @@ impl Document {
     /// Undoes the head node on behalf of `view`: commits its inverse, with
     /// `view` getting the selection stored before the node; other views are
     /// mapped through the inverse. Returns the revision afterwards, or
-    /// `None` at the root (nothing changes).
+    /// `None` at the root (nothing changes). A one-step [`goto`](Self::goto).
     pub fn undo(&mut self, view: ViewId) -> Result<Option<Revision>, CommitError> {
         self.check_view(view)?;
-        let head = self.history.head();
-        let node = self.history.head_node();
-        let Some(parent) = node.parent() else {
-            return Ok(None);
-        };
-        let txn = Transaction::new(node.inverse().clone(), Some(node.before().clone()));
-        let path = HistoryPath {
-            up: vec![head],
-            down: Vec::new(),
-            target: parent,
-        };
-        self.commit_step(
-            view,
-            txn,
-            Step::Move {
-                path,
-                steps: Vec::new(),
-            },
-        )
-        .map(Some)
+        match self.history.head_node().parent() {
+            Some(parent) => self.goto(view, parent),
+            None => Ok(None),
+        }
     }
 
     /// Redoes the head's last child (the branch last created or visited) on
     /// behalf of `view`, which gets the selection stored after it. `None`
-    /// if the head has no children.
+    /// if the head has no children. A one-step [`goto`](Self::goto).
     pub fn redo(&mut self, view: ViewId) -> Result<Option<Revision>, CommitError> {
         self.check_view(view)?;
-        let Some(child) = self.history.head_node().last_child() else {
-            return Ok(None);
-        };
-        let node = &self.history.node_store()[child.index()];
-        let txn = Transaction::new(node.forward().clone(), Some(node.after().clone()));
-        let path = HistoryPath {
-            up: Vec::new(),
-            down: vec![child],
-            target: child,
-        };
-        self.commit_step(
-            view,
-            txn,
-            Step::Move {
-                path,
-                steps: Vec::new(),
-            },
-        )
-        .map(Some)
+        match self.history.head_node().last_child() {
+            Some(child) => self.goto(view, child),
+            None => Ok(None),
+        }
     }
 
     /// Moves to node `target` on behalf of `view`: the inverses up to the
     /// common ancestor and the forwards down to `target`, composed into one
     /// change set and committed once (one revision; atomic). `view` gets
     /// the selection undo or redo of the last step would give it. `None` if
-    /// `target` is the head.
+    /// `target` is the head. The steps are composed by reference; they are
+    /// copied only when markers must be mapped through each in turn.
     pub fn goto(&mut self, view: ViewId, target: NodeId) -> Result<Option<Revision>, CommitError> {
         self.check_view(view)?;
         if self.history.node(target).is_none() {
@@ -547,38 +517,37 @@ impl Document {
         }
         let path = self.history.path_to(target);
         let nodes = self.history.node_store();
-        let steps = path
+        let mut steps = path
             .up
             .iter()
             .map(|u| nodes[u.index()].inverse())
             .chain(path.down.iter().map(|d| nodes[d.index()].forward()));
-        let steps: Vec<ChangeSet> = steps.cloned().collect();
-        let mut composed: Option<ChangeSet> = None;
-        for c in &steps {
-            composed = Some(match composed {
-                None => c.clone(),
-                Some(acc) => acc.compose(c).map_err(unreachable_algebra)?,
-            });
-        }
-        let selection = match (path.down.last(), path.up.last()) {
-            (Some(d), _) => nodes[d.index()].after(),
-            (None, Some(u)) => nodes[u.index()].before(),
-            (None, None) => return Ok(None),
-        }
-        .clone();
-        let Some(changes) = composed else {
+        // `target` is not the head, so the path has a step and an end.
+        let (Some(first), Some(selection)) = (
+            steps.next(),
+            path.down
+                .last()
+                .map(|d| nodes[d.index()].after())
+                .or_else(|| path.up.last().map(|u| nodes[u.index()].before())),
+        ) else {
             return Ok(None);
         };
-        let txn = Transaction::new(changes, Some(selection));
-        self.commit_step(
-            view,
-            txn,
-            Step::Move {
-                path,
-                steps: if steps.len() > 1 { steps } else { Vec::new() },
-            },
-        )
-        .map(Some)
+        let several = path.up.len() + path.down.len() > 1;
+        let keep = several && !self.markers.is_empty();
+        let mut kept: Vec<ChangeSet> = Vec::new();
+        if keep {
+            kept.push(first.clone());
+        }
+        let mut changes = first.clone();
+        for c in steps {
+            changes = changes.compose(c).map_err(unreachable_algebra)?;
+            if keep {
+                kept.push(c.clone());
+            }
+        }
+        let txn = Transaction::new(changes, Some(selection.clone()));
+        self.commit_step(view, txn, Step::Move { path, steps: kept })
+            .map(Some)
     }
 
     /// The commit machinery shared by edits and history moves.
