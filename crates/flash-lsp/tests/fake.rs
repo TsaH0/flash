@@ -641,3 +641,30 @@ fn a_reload_with_new_server_args_runs_the_new_command() {
     }
     assert_eq!(docs.len(), 2, "both documents on the new server");
 }
+
+/// Stage 10b (Stage 10 review): a save-as of the only document open on a
+/// server moves it on the running server (didClose, didOpen) instead of
+/// stopping the server and starting another (which re-indexes the whole
+/// project): the session stays the same.
+#[test]
+fn a_save_as_keeps_the_running_server() {
+    let mut h = Harness::new("saveas", &[], "fn main() {}\n");
+    let first = h.attached();
+    let path = dir("saveas").join("renamed.rs");
+    let saved = flash_core::file::Saved {
+        target: path.clone(),
+        method: flash_core::file::SaveMethod::Atomic,
+        disk: flash_core::file::DiskState {
+            size: 13,
+            modified: None,
+            hash: 0,
+        },
+        dir_synced: true,
+    };
+    h.ed.saved(h.doc, path, Ok(saved));
+    h.route();
+    let again = h.attached();
+    assert_eq!(again, first, "the same server session");
+    // And it still answers for the document.
+    assert_eq!(h.server_text().as_deref(), Some("fn main() {}\n"));
+}
