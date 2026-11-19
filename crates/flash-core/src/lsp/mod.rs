@@ -26,7 +26,7 @@ use crate::text::Text;
 
 /// A language server: how to run it, and which files mark a workspace
 /// root (searched upwards from a document's file; the outermost match).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ServerConfig {
     pub name: String,
     pub command: String,
@@ -80,6 +80,9 @@ pub const MAX_PENDING_CHANGES: usize = 256;
 #[derive(Debug, Clone)]
 pub(crate) struct DocLsp {
     pub(crate) server: String,
+    /// The server's whole configuration when attached: a reload that
+    /// changes any of it reattaches (Stage 10b).
+    pub(crate) config: ServerConfig,
     pub(crate) path: std::path::PathBuf,
     pending: Vec<Change>,
     full: bool,
@@ -91,9 +94,10 @@ pub(crate) struct DocLsp {
 }
 
 impl DocLsp {
-    pub(crate) fn new(server: String, path: std::path::PathBuf) -> DocLsp {
+    pub(crate) fn new(config: ServerConfig, path: std::path::PathBuf) -> DocLsp {
         DocLsp {
-            server,
+            server: config.name.clone(),
+            config,
             path,
             pending: Vec::new(),
             full: false,

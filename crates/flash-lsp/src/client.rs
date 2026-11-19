@@ -593,7 +593,7 @@ impl Manager {
     ) {
         self.detach(doc);
         let root = workspace_root(path, &config.roots);
-        let key = (config.name.clone(), root.clone());
+        let key = (server_key(&config), root.clone());
         self.docs.insert(
             doc,
             Doc {
@@ -1525,6 +1525,18 @@ pub fn workspace_root(path: &Path, roots: &[String]) -> PathBuf {
         }
     }
     found.unwrap_or(dir)
+}
+
+/// The name part of a server's key: its name and a fingerprint of its
+/// whole configuration, so a document attached with a changed command,
+/// args or roots starts a server of its own instead of joining the one
+/// running the old configuration (which stops when its last document
+/// leaves; Stage 10b).
+fn server_key(config: &ServerConfig) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    config.hash(&mut h);
+    format!("{}#{:016x}", config.name, h.finish())
 }
 
 /// `file://` URI of an absolute (or made absolute) path, percent-encoded.

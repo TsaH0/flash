@@ -610,3 +610,34 @@ fn diagnostics_under_a_differently_encoded_uri_reach_the_document() {
     assert_eq!(batches[0].doc, h.doc);
     assert_eq!(batches[0].items.len(), 1);
 }
+
+/// Stage 10b (Stage 10 review): reloading the config with a changed
+/// server command line starts that server anew, even while another
+/// document keeps the old one running: here the new arguments turn
+/// diagnostics on, and they arrive for both documents.
+#[test]
+fn a_reload_with_new_server_args_runs_the_new_command() {
+    let mut h = Harness::new("reconfig", &[], "BAD\n");
+    h.attached();
+    let other =
+        h.ed.open(Text::from("BAD BAD\n"), Some(dir("reconfig").join("b.rs")));
+    h.ed.open_view(other).unwrap();
+    h.route();
+    h.attached();
+    let config = format!(
+        "[options]\nlsp = true\n[language-server.fake]\ncommand = {:?}\nargs = [\"--diagnose\"]\n[languages.rust]\nlanguage-servers = [\"fake\"]\n",
+        fake()
+    );
+    h.ed.load_config("test", Some(&config));
+    h.route();
+    let mut docs = std::collections::HashSet::new();
+    let deadline = Instant::now() + WAIT;
+    while docs.len() < 2 && Instant::now() < deadline {
+        if let Ok(LspEvent::DiagnosticsReady) = h.events.recv_timeout(Duration::from_millis(100)) {
+            for b in h.lsp.take_diagnostics() {
+                docs.insert(b.doc);
+            }
+        }
+    }
+    assert_eq!(docs.len(), 2, "both documents on the new server");
+}
