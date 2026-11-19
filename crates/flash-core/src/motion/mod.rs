@@ -300,9 +300,27 @@ fn word(text: &Text, head: usize, count: usize, direction: Direction) -> Result<
     match direction {
         Direction::Forward => {
             let mut graphemes = text.graphemes(head, Direction::Forward)?.peekable();
+            // A head inside a cluster (between a base and its combining
+            // mark): the rest of the cluster is taken first, as part of
+            // its cluster's run, not as a run of its own class (Stage 10b
+            // #15).
+            let mut inside = None;
+            if count > 0 && !text.is_grapheme_boundary(head) {
+                let start = text.move_graphemes(head, 1, Direction::Backward)?;
+                let cluster = text.graphemes(start, Direction::Forward)?.next();
+                inside = cluster.map(|g| class(&g));
+                if let Some(rest) = graphemes.next() {
+                    pos += rest.len();
+                }
+            }
             for _ in 0..count {
-                let Some(first) = graphemes.peek() else { break };
-                let first = class(first);
+                let first = match inside.take() {
+                    Some(first) => first,
+                    None => {
+                        let Some(first) = graphemes.peek() else { break };
+                        class(first)
+                    }
+                };
                 if first != Class::Whitespace {
                     pos += skip_class(&mut graphemes, first);
                 }
