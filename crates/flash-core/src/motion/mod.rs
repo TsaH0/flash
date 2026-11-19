@@ -252,7 +252,11 @@ impl Motion {
                 count,
                 direction,
                 tab_width,
-            } => match columns.row(text, head, count, direction, range.goal_column()) {
+            } => match columns
+                .row(text, head, count, direction, range.goal_column())
+                // A stale answer (not a boundary of this text) is ignored.
+                .filter(|&(head, _)| text.is_grapheme_boundary(head))
+            {
                 Some((head, goal)) => (head, Some(goal)),
                 None => {
                     let (head, goal) = vertical(text, range, count, direction, tab_width, columns)?;
@@ -369,7 +373,12 @@ fn vertical(
     // column is at most `goal`: the scan may start at one.
     let (mut column, mut pos) = columns
         .before(text, target, goal)
-        .filter(|&(o, c)| c <= goal && (content.start..=content.end).contains(&o))
+        // A hint is only an optimisation: one that is not a grapheme
+        // boundary of this line (stale, from an older text) is ignored, not
+        // an error (Stage 10b #15).
+        .filter(|&(o, c)| {
+            c <= goal && (content.start..=content.end).contains(&o) && text.is_grapheme_boundary(o)
+        })
         .map_or((0, content.start), |(o, c)| (c, o));
     for g in text.graphemes(pos, Direction::Forward)? {
         if pos >= content.end {
