@@ -384,8 +384,7 @@ impl Text {
     /// The chunk containing byte `byte`, or `None` if `byte >= byte_len()`.
     /// O(log n), no allocation.
     fn chunk_at(&self, byte: usize) -> Option<Chunk<'_>> {
-        self.rope
-            .chunk_at_byte(byte)
+        self.chunk_containing(byte)
             .map(|(text, start)| Chunk { text, start })
     }
 
