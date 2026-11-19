@@ -85,7 +85,9 @@ impl Eq for SyntaxJob {}
 
 /// A finished [`SyntaxJob`]: the highlights of its windows at its
 /// revision, sorted and disjoint, and the query's capture names (`Span`'s
-/// `capture` indexes them).
+/// `capture` indexes them). With `error`, the language cannot be
+/// highlighted at all (its query or grammar failed to load; reported once
+/// per language, with no spans; Stage 10b).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxDone {
     pub doc: DocumentId,
@@ -96,6 +98,7 @@ pub struct SyntaxDone {
     pub windows: Vec<Range<usize>>,
     pub spans: Vec<Span>,
     pub captures: Arc<[String]>,
+    pub error: Option<String>,
 }
 
 /// The highlights a document draws: sorted, disjoint spans over the

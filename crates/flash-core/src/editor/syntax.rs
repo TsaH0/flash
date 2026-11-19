@@ -478,6 +478,14 @@ impl Editor {
         if !same_language || !current_session || !newer || done.revision > document.revision() {
             return Effects::default();
         }
+        // The language cannot be highlighted at all: say why, once (the
+        // worker reports it once per language; Stage 10b).
+        if let Some(error) = &done.error {
+            return self.notify(format_args!(
+                "syntax: {}: {error}; it is not highlighted",
+                done.language
+            ));
+        }
         let mut starts: Vec<usize> = done.spans.iter().map(|s| s.start).collect();
         let mut ends: Vec<usize> = done.spans.iter().map(|s| s.end).collect();
         if document

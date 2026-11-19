@@ -551,3 +551,27 @@ fn a_window_past_the_match_limit_is_fully_highlighted() {
         .count();
     assert_eq!(highlighted, n, "every `Vec` has a highlight");
 }
+
+/// Stage 10b (C): a highlight query that does not compile is reported,
+/// once per language, with the reason, instead of the language silently
+/// going plain; later jobs are dropped quietly.
+#[test]
+fn a_broken_query_is_reported_once() {
+    let (mut ed, doc, _) = editor_with("fn main() {}\n", "main.rs");
+    let job = job_of(&mut ed).unwrap();
+    let mut syntax = Syntax::new();
+    let rust = crate::grammars::grammar("rust").unwrap();
+    syntax.use_query("rust", (rust.language)(), "(no_such_node) @keyword");
+    let mut state = None;
+    let done = syntax.run(&mut state, job.clone(), &not_cancelled()).unwrap();
+    assert!(done.spans.is_empty());
+    let error = done.error.clone().expect("an error");
+    assert!(error.contains("does not compile"), "{error}");
+    // The editor says so.
+    ed.syntax_done(done);
+    assert!(ed.message().contains("rust") && ed.message().contains("not highlighted"));
+    assert!(ed.message().contains("does not compile"), "{}", ed.message());
+    let _ = doc;
+    // Once: the next job gets nothing back.
+    assert!(syntax.run(&mut state, job, &not_cancelled()).is_none());
+}

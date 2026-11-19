@@ -64,6 +64,7 @@ fn done(job: &SyntaxJob, spans: &[(usize, usize)]) -> SyntaxDone {
             })
             .collect(),
         captures: Arc::from(vec!["keyword".to_owned()]),
+        error: None,
     }
 }
 
