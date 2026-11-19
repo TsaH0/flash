@@ -71,13 +71,12 @@ pub struct TraceEntry {
 
 /// FNV-1a (64-bit) of the text's bytes. O(n).
 pub fn content_hash(text: &Text) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    // The file module's FNV-1a, so trace, config and disk hashes agree.
+    let mut hash = crate::file::Fnv::new();
     for chunk in text.chunks() {
-        for &b in chunk.as_bytes() {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-        }
+        hash.update(chunk.as_bytes());
     }
-    hash
+    hash.finish()
 }
 
 /// Writes a trace: the header on creation, then one line per entry.
