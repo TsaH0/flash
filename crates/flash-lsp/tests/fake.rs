@@ -596,3 +596,17 @@ fn stopping_a_slow_server_does_not_hold_up_another() {
     );
     let _ = other_view;
 }
+
+/// Stage 10b (Stage 10 review): a server that spells the document's URI
+/// differently (`c++` where the client sent `c%2B%2B`) still has its
+/// diagnostics matched to the document: URIs are compared as paths.
+#[test]
+fn diagnostics_under_a_differently_encoded_uri_reach_the_document() {
+    let mut h = Harness::new("c++ (copy)", &["--diagnose", "--decode-uris"], "BAD\n");
+    h.attached();
+    h.wait_for("diagnostics", |e| matches!(e, LspEvent::DiagnosticsReady));
+    let batches = h.lsp.take_diagnostics();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].doc, h.doc);
+    assert_eq!(batches[0].items.len(), 1);
+}

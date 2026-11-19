@@ -384,6 +384,9 @@ enum Synced {
 struct Doc {
     server: (String, PathBuf),
     uri: String,
+    /// `uri`'s path: what a server's URI is compared with, decoded, since
+    /// servers spell URIs differently (`c++` for `c%2B%2B`; Stage 10b).
+    path: PathBuf,
     language: String,
     /// The editor's newest text and revision (whatever the server has),
     /// and a few before (for late positions).
@@ -596,6 +599,7 @@ impl Manager {
             Doc {
                 server: key.clone(),
                 uri: file_uri(path),
+                path: uri_to_path(&file_uri(path)).unwrap_or_else(|| path.to_path_buf()),
                 language,
                 revision,
                 text,
@@ -1080,7 +1084,7 @@ impl Manager {
         let open = self
             .docs
             .iter()
-            .find(|(_, d)| d.uri == uri)
+            .find(|(_, d)| d.path == path)
             .map(|(doc, d)| {
                 (
                     *doc,
@@ -1188,10 +1192,13 @@ impl Manager {
                 _ => continue,
             };
             for (uri, params) in by_uri {
+                let Some(path) = uri_to_path(&uri) else {
+                    continue;
+                };
                 let Some((&doc, d)) = self
                     .docs
                     .iter()
-                    .find(|(_, d)| d.uri == uri && d.server == key)
+                    .find(|(_, d)| d.path == path && d.server == key)
                 else {
                     continue;
                 };

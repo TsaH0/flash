@@ -21,6 +21,9 @@
 //! - Hover answers also say how many `$/cancelRequest`s arrived.
 //! - `--stall-ms D`: after the first `didChange`, stop reading for D ms
 //!   (the client's writer backs up).
+//! - `--decode-uris`: publish diagnostics under the URI rebuilt from the
+//!   path without percent-encoding `+`, `(`, `)` and the like, as servers
+//!   that build URIs from paths do (`c++` for the client's `c%2B%2B`).
 
 use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
@@ -44,6 +47,7 @@ struct Flags {
     reject_init: bool,
     no_init: bool,
     sync_none: bool,
+    decode_uris: bool,
 }
 
 fn flags() -> Flags {
@@ -57,6 +61,7 @@ fn flags() -> Flags {
             "--flood" => f.flood = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             "--no-version" => f.no_version = true,
             "--hang" => f.hang = true,
+            "--decode-uris" => f.decode_uris = true,
             "--crash-after" => f.crash_after = args.next().and_then(|n| n.parse().ok()),
             "--ignore-shutdown" => f.ignore_shutdown = true,
             "--delay-ms" => {
@@ -214,8 +219,13 @@ fn main() {
         }
         if let Some((uri, version)) = changed {
             let text = docs.get(&uri).cloned().unwrap_or_default();
+            let published = if f.decode_uris {
+                loose_uri(&uri)
+            } else {
+                uri.clone()
+            };
             let mut batch = |items: Vec<Value>| {
-                let mut p = json!({ "uri": uri, "diagnostics": items });
+                let mut p = json!({ "uri": published, "diagnostics": items });
                 if !f.no_version {
                     p["version"] = version.clone();
                 }
@@ -296,4 +306,30 @@ fn main() {
             std::thread::sleep(Duration::from_secs(60));
         }
     }
+}
+
+/// `uri` with every percent-escape decoded except those a path needs kept
+/// (`%20` and `%25`): how a server that rebuilds a URI from a path tends to
+/// spell it (`--decode-uris`).
+fn loose_uri(uri: &str) -> String {
+    let b = uri.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%')
+            .then(|| std::str::from_utf8(b.get(i + 1..i + 3)?).ok())
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(c) if c != b' ' && c != b'%' && c.is_ascii_graphic() => {
+                out.push(c);
+                i += 3;
+            }
+            _ => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| uri.to_owned())
 }
