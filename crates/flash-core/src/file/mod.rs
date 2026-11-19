@@ -22,7 +22,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::document::LineEnding;
+use crate::document::{EndingCount, LineEnding};
 use crate::text::{Text, TextBuilder};
 
 mod save;
@@ -162,7 +162,7 @@ pub(crate) fn load_from(mut input: impl Read, chunk: usize) -> Result<Loaded, Lo
     let mut builder = TextBuilder::new();
     let mut bom = false;
     let mut at_start = true;
-    let (mut lf, mut crlf, mut last) = (0usize, 0usize, 0u8);
+    let mut endings = EndingCount::default();
 
     loop {
         let n = match input.read(&mut buf[carry..carry + chunk]) {
@@ -201,21 +201,7 @@ pub(crate) fn load_from(mut input: impl Read, chunk: usize) -> Result<Loaded, Lo
                 (s, data.len() - good)
             }
         };
-        for (i, _) in valid.match_indices('\n') {
-            let before = if i == 0 {
-                last
-            } else {
-                valid.as_bytes()[i - 1]
-            };
-            if before == b'\r' {
-                crlf += 1;
-            } else {
-                lf += 1;
-            }
-        }
-        if let Some(&b) = valid.as_bytes().last() {
-            last = b;
-        }
+        endings.add(valid);
         builder.append(valid);
         if eof {
             break;
@@ -229,11 +215,7 @@ pub(crate) fn load_from(mut input: impl Read, chunk: usize) -> Result<Loaded, Lo
     Ok(Loaded {
         text: builder.build(),
         bom,
-        line_ending: if crlf > lf {
-            LineEnding::Crlf
-        } else {
-            LineEnding::Lf
-        },
+        line_ending: endings.dominant(),
         disk: DiskState {
             size,
             modified: None,

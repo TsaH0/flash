@@ -741,3 +741,26 @@ fn load_records_the_state_of_the_file_it_read() {
     // So saving it is not a conflict.
     save(&p, &text("mine\n"), false, Some(&loaded.disk), false).unwrap();
 }
+
+/// Stage 10b D8: loading and `LineEnding::detect` share one counter, so
+/// they agree, including a CRLF split across reads.
+#[test]
+fn load_and_detect_agree_on_the_line_ending() {
+    for s in [
+        "",
+        "a",
+        "a\n",
+        "a\r\n",
+        "a\r\nb\n",
+        "a\r\nb\r\nc\n",
+        "\r\n\n\r\n",
+        "x\r",
+        "\r\r\n",
+    ] {
+        let expected = LineEnding::detect(&Text::from(s));
+        for chunk in 1..6 {
+            let loaded = super::load_from(Cursor::new(s.as_bytes()), chunk).unwrap();
+            assert_eq!(loaded.line_ending, expected, "{s:?} in reads of {chunk}");
+        }
+    }
+}
