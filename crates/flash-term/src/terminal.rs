@@ -76,12 +76,23 @@ pub fn set_kitty_keyboard(on: bool) -> io::Result<()> {
     if !ENTERED.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let mut out = io::stdout();
-    if on && !KITTY_PUSHED.swap(true, Ordering::Relaxed) {
+    switch_kitty(&KITTY_PUSHED, on, &mut io::stdout())
+}
+
+/// Pushes or pops the flag on `out` if `pushed` says it is not already in
+/// that state, and records the new state only once the write went through
+/// (Stage 10b): a push that failed is not popped on restore, and a pop
+/// that failed is tried again there.
+fn switch_kitty(pushed: &AtomicBool, on: bool, out: &mut impl Write) -> io::Result<()> {
+    if on == pushed.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    if on {
         execute!(out, push_flags())?;
-    } else if !on && KITTY_PUSHED.swap(false, Ordering::Relaxed) {
+    } else {
         execute!(out, PopKeyboardEnhancementFlags)?;
     }
+    pushed.store(on, Ordering::Relaxed);
     Ok(())
 }
 
@@ -229,5 +240,47 @@ mod tests {
         let pop = on.find(POP).expect("popped");
         assert!(pop < on.find("\u{1b}[?1049l").unwrap(), "{on:?}");
         assert!(!text(|o| write_restore(o, false)).contains(POP));
+    }
+
+    /// A writer that refuses everything (a terminal gone).
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("gone"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("gone"))
+        }
+    }
+
+    /// Stage 10b (C, latent): the flag counts as pushed only once the
+    /// push was written, and as popped only once the pop was, so restore
+    /// never pops a flag that was not pushed (and retries one that was).
+    #[test]
+    fn the_flag_state_follows_what_was_written() {
+        let pushed = AtomicBool::new(false);
+        assert!(switch_kitty(&pushed, true, &mut Broken).is_err());
+        assert!(
+            !pushed.load(Ordering::Relaxed),
+            "a failed push is not pushed"
+        );
+        let mut out = Vec::new();
+        switch_kitty(&pushed, true, &mut out).unwrap();
+        assert!(pushed.load(Ordering::Relaxed));
+        assert!(String::from_utf8(out).unwrap().contains(PUSH));
+        assert!(switch_kitty(&pushed, false, &mut Broken).is_err());
+        assert!(
+            pushed.load(Ordering::Relaxed),
+            "a failed pop is still pushed"
+        );
+        let mut out = Vec::new();
+        switch_kitty(&pushed, false, &mut out).unwrap();
+        assert!(!pushed.load(Ordering::Relaxed));
+        assert!(String::from_utf8(out).unwrap().contains(POP));
+        // Already in that state: nothing written.
+        let mut out = Vec::new();
+        switch_kitty(&pushed, false, &mut out).unwrap();
+        assert!(out.is_empty());
     }
 }
