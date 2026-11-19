@@ -38,8 +38,19 @@ impl ChangeSet {
     /// One rope edit per `(Delete, Insert)` group, back to front:
     /// O(groups · log n). Rebuilding the rope instead was slower at every
     /// measured edit count (DECISIONS 010).
+    /// Checked by tests, fuzzing and benchmarks; the editor's commit path
+    /// uses [`apply_validated`](Self::apply_validated).
+    #[cfg(any(test, feature = "fuzzing", feature = "internals"))]
     pub(crate) fn apply(&self, text: &mut Text) -> Result<(), ChangeSetError> {
         self.validate(text)?;
+        self.edit_back_to_front(text)
+    }
+
+    /// [`apply`](Self::apply) for a change set already validated against
+    /// `text` (the commit path validates once, in `Transaction::prepare`;
+    /// Stage 10b D1). Checked again in debug builds.
+    pub(crate) fn apply_validated(&self, text: &mut Text) -> Result<(), ChangeSetError> {
+        debug_assert_eq!(self.validate(text), Ok(()), "validated");
         self.edit_back_to_front(text)
     }
 
@@ -80,6 +91,13 @@ impl ChangeSet {
     /// Fails if `self` is not valid for `original`. O(ops · log n + deleted).
     pub fn invert(&self, original: &Text) -> Result<ChangeSet, ChangeSetError> {
         self.validate(original)?;
+        self.invert_validated(original)
+    }
+
+    /// [`invert`](Self::invert) for a change set already validated against
+    /// `original` (Stage 10b D1). Checked again in debug builds.
+    pub(crate) fn invert_validated(&self, original: &Text) -> Result<ChangeSet, ChangeSetError> {
+        debug_assert_eq!(self.validate(original), Ok(()), "validated");
         let mut builder = ChangeSetBuilder::with_capacity(self.len_after, self.ops.len());
         let mut pos = 0;
         for op in &self.ops {

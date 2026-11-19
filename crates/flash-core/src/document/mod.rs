@@ -617,7 +617,8 @@ impl Document {
         };
         // The text before, for the parser's edit points (O(1) snapshot).
         let before = (self.syntax.is_some() || self.lsp.is_some()).then(|| self.text.clone());
-        if let Err(e) = changes.apply(&mut self.text) {
+        // Validated by `prepare` above: once per commit, not three times.
+        if let Err(e) = changes.apply_validated(&mut self.text) {
             debug_assert!(false, "change set failed after validation: {e}");
             return Err(TransactionError::from(e).into());
         }
@@ -665,7 +666,10 @@ impl Document {
         changes: &ChangeSet,
         record: Record,
     ) -> Result<Plan, CommitError> {
-        let inverse = changes.invert(&self.text).map_err(unreachable_algebra)?;
+        // Validated by `Transaction::prepare` in `commit_step`.
+        let inverse = changes
+            .invert_validated(&self.text)
+            .map_err(unreachable_algebra)?;
         let time = self.history.clamp(record.time);
         let bytes = edit_bytes(changes);
         if self.history.merges(view, record, bytes) {
