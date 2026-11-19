@@ -10,10 +10,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 
@@ -27,6 +29,10 @@ struct Session {
     /// When each chunk of output was read from the master side.
     arrivals: Arc<Mutex<Vec<Instant>>>,
     original: LocalModes,
+    /// Set to stop the reader thread, which then closes its copy of the
+    /// master side ([`Session::hang_up`]).
+    stop_reading: Arc<AtomicBool>,
+    reader: Option<thread::JoinHandle<()>>,
 }
 
 impl Session {
@@ -42,7 +48,21 @@ impl Session {
         env: &[(&str, &str)],
         throttle: Option<(usize, Duration)>,
     ) -> Session {
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        Session::start_full(args, env, throttle, false)
+    }
+
+    /// With `ctty`, the pty becomes the editor's controlling terminal, as
+    /// in a shell: a hang-up then also sends it `SIGHUP`.
+    fn start_full(
+        args: &[&Path],
+        env: &[(&str, &str)],
+        throttle: Option<(usize, Duration)>,
+        ctty: bool,
+    ) -> Session {
+        // Close-on-exec: the editor must not inherit the master side, or
+        // closing it here would not hang its terminal up.
+        let master =
+            openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
         grantpt(&master).unwrap();
         unlockpt(&master).unwrap();
         let name = ptsname(&master, Vec::new()).unwrap();
@@ -64,6 +84,9 @@ impl Session {
         let original = tcgetattr(&slave).unwrap().local_modes;
         assert!(original.contains(LocalModes::ICANON | LocalModes::ECHO));
         let mut cmd = Command::new("setsid");
+        if ctty {
+            cmd.arg("--ctty");
+        }
         cmd.arg(env!("CARGO_BIN_EXE_flash"))
             .args(args)
             .stdin(slave.try_clone().unwrap())
@@ -85,14 +108,33 @@ impl Session {
         let master = File::from(master);
         let output = Arc::new(Mutex::new(Vec::new()));
         let arrivals = Arc::new(Mutex::new(Vec::new()));
-        {
+        let stop_reading = Arc::new(AtomicBool::new(false));
+        let reader = {
             let mut reader = master.try_clone().unwrap();
             let output = Arc::clone(&output);
             let arrivals = Arc::clone(&arrivals);
+            let stop = Arc::clone(&stop_reading);
             thread::spawn(move || {
                 let mut buf = [0; 4096];
                 let chunk = throttle.map_or(buf.len(), |(n, _)| n.min(buf.len()));
-                while let Ok(n) = reader.read(&mut buf[..chunk]) {
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    // Waits a little at a time, so a stop is seen.
+                    let mut fds = [PollFd::new(&reader, PollFlags::IN)];
+                    let wait = Timespec {
+                        tv_sec: 0,
+                        tv_nsec: 20_000_000,
+                    };
+                    match poll(&mut fds, Some(&wait)) {
+                        Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                    let Ok(n) = reader.read(&mut buf[..chunk]) else {
+                        break;
+                    };
                     if n == 0 {
                         break;
                     }
@@ -102,8 +144,8 @@ impl Session {
                         thread::sleep(pause);
                     }
                 }
-            });
-        }
+            })
+        };
         Session {
             child,
             master,
@@ -111,7 +153,22 @@ impl Session {
             output,
             arrivals,
             original,
+            stop_reading,
+            reader: Some(reader),
         }
+    }
+
+    /// Closes every copy of the master side, as a terminal emulator that
+    /// quits (or an ssh connection that drops) does: the editor's terminal
+    /// hangs up. Returns the child, which is all that is left to watch.
+    fn hang_up(mut self) -> Child {
+        self.stop_reading.store(true, Ordering::Relaxed);
+        if let Some(reader) = self.reader.take() {
+            reader.join().unwrap();
+        }
+        drop(self.master);
+        drop(self.slave);
+        self.child
     }
 
     fn modes(&self) -> LocalModes {
@@ -493,6 +550,43 @@ fn a_panic_restores_the_terminal() {
     assert_eq!(status.code(), Some(101));
     assert!(s.stderr().contains("FLASH_DEBUG_PANIC"));
     s.assert_restored();
+}
+
+/// Stage 10b #1: when the terminal goes away (its emulator quits, an ssh
+/// connection drops), the editor exits promptly instead of spinning on a
+/// terminal that reads as end of file or EIO forever. As in a shell (the
+/// pty is the controlling terminal, so `SIGHUP` arrives too) in both input
+/// designs, and with no controlling terminal (no signal: only the hang-up
+/// itself tells) in the polled one, the default. The threaded design
+/// relies on the signal: its input thread is inside crossterm's read.
+#[test]
+fn a_terminal_that_hangs_up_ends_the_editor() {
+    for (input, ctty) in [("main", true), ("thread", true), ("main", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("doc.txt");
+        fs::write(&doc, "abc\n").unwrap();
+        let mut s = Session::start_full(&[&doc], &[("FLASH_INPUT", input)], None, ctty);
+        s.wait_ready();
+        let mut child = s.hang_up();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let exited = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() > deadline {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        if exited.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let what = format!("{input}, controlling terminal: {ctty}");
+        let status = exited.unwrap_or_else(|| panic!("{what}: still running 5 s after hang-up"));
+        assert!(!status.success(), "{what}: {status:?}");
+        assert_eq!(fs::read_to_string(&doc).unwrap(), "abc\n", "{what}");
+    }
 }
 
 #[test]
