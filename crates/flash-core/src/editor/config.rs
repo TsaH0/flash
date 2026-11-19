@@ -102,15 +102,17 @@ impl Editor {
     pub fn apply_config(&mut self, owner: Owner, source: &str, text: &str) -> Vec<ConfigError> {
         let mut errors = Vec::new();
         let checked = self.check_config(source, text, &mut errors);
-        // Replace the owner's previous values and layers as a whole.
+        // Replace the owner's previous values and layers as a whole (only
+        // the values the config set: `:set` values stay unless this config
+        // sets them too).
         if owner == Owner::CONFIG {
-            self.options.unset_globals();
+            self.options.unset_config_globals();
         }
         for (id, value) in checked.options {
             let set = if owner == Owner::DEFAULTS {
                 self.options.set_default(id, value)
             } else {
-                self.options.set(super::Scope::Global, id, value)
+                self.options.set_from_config(id, value)
             };
             if let Err(e) = set {
                 errors.push(ConfigError {
