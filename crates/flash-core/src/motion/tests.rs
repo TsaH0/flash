@@ -300,3 +300,59 @@ fn word_forward_from_inside_a_combining_cluster() {
     let s = "-\u{301}-ab";
     assert_eq!(go(s, 1, word), s.find('a').unwrap());
 }
+
+/// Hints that are stale: offsets inside a character, columns from an
+/// older text.
+struct Stale;
+
+impl Columns for Stale {
+    fn column(&mut self, _: &Text, _: usize) -> Option<usize> {
+        None
+    }
+    fn before(&mut self, _: &Text, line: usize, goal: usize) -> Option<(usize, usize)> {
+        let _ = (line, goal);
+        // Inside the `é` of the second line (bytes 5..7): not a char
+        // boundary.
+        Some((6, 0))
+    }
+    fn row(
+        &mut self,
+        _: &Text,
+        _: usize,
+        _: usize,
+        _: Direction,
+        _: Option<usize>,
+    ) -> Option<(usize, usize)> {
+        Some((6, 0))
+    }
+}
+
+/// Stage 10b #15b: a stale hint (an offset that is not a boundary of the
+/// text any more) is ignored, as any wrong hint is: the motion walks from
+/// the line start and gives the same answer, not an error.
+#[test]
+fn vertical_motion_ignores_a_stale_hint() {
+    let text = Text::from("abcd\n\u{e9}fgh\n");
+    let down = Motion::Vertical {
+        count: 1,
+        direction: Direction::Forward,
+        tab_width: T4,
+    };
+    let from = Selection::point(2);
+    let walked = down.apply(&text, &from, Movement::Move).unwrap();
+    let hinted = down
+        .apply_with(&text, &from, Movement::Move, &mut Stale)
+        .unwrap();
+    assert_eq!(hinted, walked);
+    assert_eq!(walked.primary().head(), 8, "column 2 of the second line");
+    // A stale row answer too: rows are taken as lines.
+    let row = Motion::Row {
+        count: 1,
+        direction: Direction::Forward,
+        tab_width: T4,
+    };
+    let rowed = row
+        .apply_with(&text, &from, Movement::Move, &mut Stale)
+        .unwrap();
+    assert_eq!(rowed.primary().head(), 8);
+}
