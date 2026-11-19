@@ -714,3 +714,30 @@ fn permissions_are_set_before_the_flush() {
     assert!(at(Phase::Permissions) < at(Phase::Sync), "{phases:?}");
     assert!(at(Phase::Sync) < at(Phase::Rename), "{phases:?}");
 }
+
+/// Stage 10b #9: a file replaced between `load`'s check of the path and
+/// its open: the disk state recorded is the file actually read, so the
+/// next save's conflict check compares against the right file.
+#[test]
+fn load_records_the_state_of_the_file_it_read() {
+    let d = dir();
+    let p = d.path().join("f.txt");
+    fs::write(&p, "old\n").unwrap();
+    let old = File::options().write(true).open(&p).unwrap();
+    old.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000))
+        .unwrap();
+    drop(old);
+    let replacement = d.path().join("new.txt");
+    let loaded = super::load_with(&p, &mut || {
+        // Another program replaces the file (a new inode, a new mtime).
+        fs::write(&replacement, "replaced\n").unwrap();
+        fs::rename(&replacement, &p).unwrap();
+    })
+    .unwrap();
+    assert_eq!(loaded.text.to_string(), "replaced\n");
+    let now = fs::metadata(&p).unwrap();
+    assert_eq!(loaded.disk.size, now.len());
+    assert_eq!(loaded.disk.modified, now.modified().ok(), "the file read");
+    // So saving it is not a conflict.
+    save(&p, &text("mine\n"), false, Some(&loaded.disk), false).unwrap();
+}

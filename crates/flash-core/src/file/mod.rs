@@ -123,14 +123,28 @@ impl Fnv {
 
 /// Loads `path`. O(n); reads the file once.
 pub fn load(path: &Path) -> Result<Loaded, LoadError> {
-    let meta = fs::metadata(path)?;
+    load_with(path, &mut || {})
+}
+
+/// [`load`], calling `between` after the path is checked and before it is
+/// opened (tests replace the file there).
+pub(crate) fn load_with(path: &Path, between: &mut dyn FnMut()) -> Result<Loaded, LoadError> {
+    // By path first, so a FIFO or device already there is refused without
+    // opening it (an open of a FIFO waits for a writer).
+    if !fs::metadata(path)?.is_file() {
+        return Err(LoadError::NotAFile);
+    }
+    between();
+    let file = File::open(path)?;
+    // Then from the open file: if another program replaced the path in
+    // between, this is the file read, and the one the next save's conflict
+    // check must compare against (Stage 10b #9). A writer racing with the
+    // read is caught at save time by the hash.
+    let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(LoadError::NotAFile);
     }
-    let file = File::open(path)?;
     let mut loaded = load_from(file, CHUNK)?;
-    // Size and mtime from the open file's metadata as read; a writer racing
-    // with the read is caught at save time by the hash.
     loaded.disk.modified = meta.modified().ok();
     Ok(loaded)
 }
