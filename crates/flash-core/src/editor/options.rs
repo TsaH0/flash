@@ -124,6 +124,9 @@ struct Def {
     kind: OptionKind,
     default: OptionValue,
     global: Option<OptionValue>,
+    /// Whether `global` was set by the user config (a reload replaces it)
+    /// rather than at runtime (`:set`, a plugin: kept; Stage 10b #8).
+    global_from_config: bool,
 }
 
 /// One option as listed by [`Options::iter`].
@@ -272,6 +275,7 @@ impl Options {
             kind,
             default,
             global: None,
+            global_from_config: false,
         }));
         self.by_name.insert(name.to_owned(), id);
         Ok(id)
@@ -375,6 +379,7 @@ impl Options {
             Scope::Global => {
                 if let Some(Some(d)) = self.defs.get_mut(id.0 as usize) {
                     d.global = Some(value);
+                    d.global_from_config = false;
                 }
                 return Ok(());
             }
@@ -396,6 +401,7 @@ impl Options {
             Scope::Global => {
                 if let Some(Some(d)) = self.defs.get_mut(id.0 as usize) {
                     d.global = None;
+                    d.global_from_config = false;
                 }
             }
             Scope::View(v) => {
@@ -426,10 +432,29 @@ impl Options {
         Ok(())
     }
 
-    /// Clears every global value (a user config reload replaces them).
-    pub(crate) fn unset_globals(&mut self) {
+    /// Sets the global value of `id` from the user config: like
+    /// [`set`](Self::set) at [`Scope::Global`], but the next reload
+    /// replaces it ([`unset_config_globals`](Self::unset_config_globals)).
+    pub(crate) fn set_from_config(
+        &mut self,
+        id: OptionId,
+        value: OptionValue,
+    ) -> Result<(), OptionError> {
+        self.set(Scope::Global, id, value)?;
+        if let Some(Some(d)) = self.defs.get_mut(id.0 as usize) {
+            d.global_from_config = true;
+        }
+        Ok(())
+    }
+
+    /// Clears the global values the user config set (a reload replaces
+    /// them); values set at runtime stay.
+    pub(crate) fn unset_config_globals(&mut self) {
         for d in self.defs.iter_mut().flatten() {
-            d.global = None;
+            if d.global_from_config {
+                d.global = None;
+                d.global_from_config = false;
+            }
         }
     }
 

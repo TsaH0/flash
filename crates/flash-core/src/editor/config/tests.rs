@@ -374,3 +374,39 @@ fn hostile_patterns_counts_and_command_lines() {
     assert!(!ed.should_quit() || ed.documents().count() > 0);
     let _ = Selection::point(0);
 }
+
+/// Stage 10b #8: a reload replaces what the last config set, not global
+/// values set at runtime with `:set`. An option the new config does not
+/// mention keeps its `:set` value; one it sets takes the config's value
+/// (as vim's `:source` does); one only the old config set goes back to
+/// its default.
+#[test]
+fn reloading_keeps_set_values_the_config_does_not_set() {
+    use crate::{OptionId, OptionValue};
+    let (mut ed, _) = editor("abc");
+    ed.load_config("a.toml", Some("[options]\ntab-width = 8\n"));
+    ed.command_line("set soft-wrap true");
+    ed.command_line("set sequence-timeout-ms 200");
+    assert_eq!(
+        ed.option(OptionId::SOFT_WRAP, None),
+        Some(OptionValue::Bool(true))
+    );
+    ed.load_config("a.toml", Some("[options]\nsequence-timeout-ms = 500\n"));
+    assert_eq!(
+        ed.option(OptionId::SOFT_WRAP, None),
+        Some(OptionValue::Bool(true)),
+        "a :set value the config does not set is kept"
+    );
+    assert_eq!(ed.tab_width().get(), 4, "the old config's value is gone");
+    let timeout = ed.options().id("sequence-timeout-ms").unwrap();
+    assert_eq!(
+        ed.option(timeout, None),
+        Some(OptionValue::Int(500)),
+        "the config's value replaces the :set one"
+    );
+    // A :set after the reload, then a reload that drops the option from
+    // the config: the :set value stays.
+    ed.command_line("set sequence-timeout-ms 100");
+    ed.load_config("a.toml", Some(""));
+    assert_eq!(ed.option(timeout, None), Some(OptionValue::Int(100)));
+}
