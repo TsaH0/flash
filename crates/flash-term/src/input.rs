@@ -3,10 +3,19 @@
 use crossterm::event::{self as ct, KeyEventKind, KeyModifiers};
 use flash_core::{Event, KeyCode, KeyEvent, Modifiers};
 
-/// Converts a crossterm event to a core event. `None` for key releases and
-/// for events the editor does not use (mouse, focus, unmapped keys).
+/// Modifiers a key can carry that the core has no name for (kitty
+/// reports them): such a chord is dropped, never delivered as the bare key
+/// (Stage 10b #12).
+const UNNAMED: KeyModifiers = KeyModifiers::SUPER
+    .union(KeyModifiers::HYPER)
+    .union(KeyModifiers::META);
+
+/// Converts a crossterm event to a core event. `None` for key releases,
+/// for chords with Super, Hyper or Meta, and for events the editor does
+/// not use (mouse, focus, unmapped keys).
 pub fn convert(event: &ct::Event) -> Option<Event> {
     match event {
+        ct::Event::Key(key) if key.modifiers.intersects(UNNAMED) => None,
         ct::Event::Key(key) if key.kind != KeyEventKind::Release => {
             let mut modifiers = Modifiers {
                 shift: key.modifiers.contains(KeyModifiers::SHIFT),
@@ -114,5 +123,22 @@ mod tests {
                 height: 4
             })
         );
+    }
+
+    /// Stage 10b #12: a chord with a modifier the editor has no name for
+    /// (Super, Hyper, Meta: kitty's `Cmd` chords) is not delivered, rather
+    /// than arriving as the bare key, which would type it or run its
+    /// command.
+    #[test]
+    fn chords_with_modifiers_the_editor_cannot_name_are_dropped() {
+        for m in [KeyModifiers::SUPER, KeyModifiers::HYPER, KeyModifiers::META] {
+            assert_eq!(convert(&ct_key(CtKey::Char('s'), m)), None, "{m:?}");
+            assert_eq!(
+                convert(&ct_key(CtKey::Char('s'), m | KeyModifiers::CONTROL)),
+                None,
+                "{m:?}"
+            );
+            assert_eq!(convert(&ct_key(CtKey::Enter, m)), None, "{m:?}");
+        }
     }
 }
