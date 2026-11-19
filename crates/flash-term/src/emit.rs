@@ -109,17 +109,22 @@ impl Emitter {
             pen: Pen::default(),
             cells: 0,
         };
-        let changed = match prev {
-            None => true,
-            Some(p) => (0..next.height()).any(|y| p.row(y) != next.row(y)),
+        // The first row that differs (0 with no previous frame): rows
+        // before it are equal, so they are compared once here and not again
+        // below (Stage 10b D4). `Full` rewrites every row of a changed frame.
+        let first = match prev {
+            None => Some(0),
+            Some(p) => (0..next.height()).find(|&y| p.row(y) != next.row(y)),
         };
-        if changed {
+        let changed = first.is_some();
+        if let Some(first) = first {
             w.raw(b"\x1b[?2026h\x1b[?25l");
             if prev.is_none() {
                 w.raw(b"\x1b[0m\x1b[2J");
                 w.pen.style = Some(Style::default());
             }
-            for y in 0..next.height() {
+            let from = if strategy == Strategy::Full { 0 } else { first };
+            for y in from..next.height() {
                 let row = next.row(y);
                 let old = prev.map(|p| p.row(y));
                 match (strategy, old) {
