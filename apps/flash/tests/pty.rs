@@ -630,6 +630,30 @@ fn a_worker_panic_keeps_the_terminal_and_the_editor() {
     );
 }
 
+/// Stage 10b #10: a resize the editor is told about redraws the whole
+/// screen even when the size ends where it was (a shrink and a grow back
+/// within one batch): the terminal may have cut or reflowed what it
+/// showed in between, so a frame of only the differences would leave
+/// those columns blank or stale.
+#[test]
+fn a_resize_back_to_the_same_size_redraws_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let mut s = Session::start(&[&doc], &[]);
+    s.wait_ready();
+    let before = s.output.lock().unwrap().len();
+    // The terminal reports a resize; by the time it is read the size is
+    // back where it was (24 x 80).
+    kill("WINCH", s.child.id());
+    s.wait_until("a full redraw after the resize", |s| {
+        let out = s.output.lock().unwrap();
+        String::from_utf8_lossy(&out[before..]).contains("\u{1b}[2J")
+    });
+    s.send(b"\x11");
+    assert!(s.wait_exit().success());
+}
+
 #[test]
 fn sigterm_restores_the_terminal() {
     let dir = tempfile::tempdir().unwrap();

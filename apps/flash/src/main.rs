@@ -618,6 +618,11 @@ fn run_loop(
                         };
                         batch.push((read_at, dequeued, Instant::now(), commit));
                         redraw |= fx.needs_redraw();
+                        // The terminal may have cut or reflowed what it
+                        // showed, even if the size ends where it was (a
+                        // shrink and a grow back in one batch): everything
+                        // is written again (Stage 10b #10).
+                        full_redraw |= fx.resize;
                         entries.push(TraceEntry { t_ns, event });
                     }
                 }
@@ -776,6 +781,10 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
         sink.clear();
         let t0 = Instant::now();
         let mut fx = editor.handle_at(&entry.event, Timestamp::from_nanos(entry.t_ns));
+        if fx.resize {
+            // As the interactive loop does after a resize.
+            renderer.invalidate();
+        }
         // Searches run here, synchronously, so the replay is exact; every
         // other request is dropped (a replay never touches a file).
         for request in editor.take_requests() {
