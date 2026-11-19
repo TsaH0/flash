@@ -855,3 +855,44 @@ fn a_repeated_conflict_keeps_its_question() {
     );
     assert!(ed.saved(doc, path, ok_saved(4)).quit, "the :wq still quits");
 }
+
+/// Stage 10b #6: two saves in flight at once each hold their own mark.
+/// The first to finish does not clear the second's, so a quit still
+/// waits for the save of the current text instead of asking.
+#[test]
+fn overlapping_saves_keep_each_others_saving_mark() {
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    let path = PathBuf::from("a.txt");
+    typed(&mut ed, "x");
+    let first = ed.save_snapshot(doc, &path).unwrap();
+    typed(&mut ed, "y");
+    let second = ed.save_snapshot(doc, &path).unwrap();
+    assert_ne!(first.node, second.node);
+    ed.saved_node(doc, path.clone(), first.node, ok_saved(4));
+    let d = ed.document(doc).unwrap();
+    assert!(d.is_modified(), "only the older text is on disk");
+    assert!(
+        d.is_being_saved(),
+        "the second save is still writing the head"
+    );
+    ed.handle(&ctrl('q'));
+    assert!(ed.prompt().is_none(), "no question: the save covers it");
+    assert!(!ed.should_quit());
+    ed.saved_node(doc, path.clone(), second.node, ok_saved(5));
+    assert!(!ed.document(doc).unwrap().is_being_saved());
+    assert!(ed.should_quit());
+    // Two saves of the same node: the mark stays until both finish.
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    typed(&mut ed, "x");
+    let a = ed.save_snapshot(doc, &path).unwrap();
+    let b = ed.save_snapshot(doc, &path).unwrap();
+    assert_eq!(a.node, b.node);
+    ed.saved_node(doc, path.clone(), a.node, Err(SaveError::Conflict));
+    assert!(
+        ed.document(doc).unwrap().is_being_saved(),
+        "b still writing"
+    );
+    ed.handle(&plain(KeyCode::Esc));
+    ed.saved_node(doc, path, b.node, ok_saved(4));
+    assert!(!ed.document(doc).unwrap().is_being_saved());
+}

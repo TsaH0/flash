@@ -143,7 +143,7 @@ impl Editor {
     pub fn save_snapshot(&mut self, doc: DocumentId, path: &Path) -> Option<SaveSnapshot> {
         let d = self.documents.get_mut(doc)?;
         d.checkpoint();
-        d.set_saving(Some(d.history().head()));
+        d.save_started(d.history().head());
         Some(SaveSnapshot {
             text: d.text().clone(),
             bom: d.bom(),
@@ -188,7 +188,7 @@ impl Editor {
             // Closed while saving: the file is written, nothing to record.
             return Effects::default();
         };
-        document.set_saving(None);
+        document.save_finished(node);
         let outcome = match &result {
             Ok(_) => Outcome::Saved,
             Err(SaveError::Conflict) => Outcome::Conflict,
