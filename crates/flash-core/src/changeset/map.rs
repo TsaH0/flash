@@ -91,39 +91,25 @@ impl ChangeSet {
 
     /// `positions` must be sorted and at most `len_before`.
     fn map_sorted_unchecked(&self, positions: &mut [usize], assoc: impl Fn(usize) -> Assoc) {
-        // `old`/`new`: where the op being visited starts in the old and the
-        // new text.
-        let (mut old, mut new) = (0, 0);
+        // Where the last group seen ends in the old and the new text.
+        let (mut old_end, mut new_end) = (0, 0);
         let mut pending = positions.iter_mut().enumerate().peekable();
-        let mut ops = self.ops.iter().peekable();
-        while let Some(op) = ops.next() {
-            let (deleted, inserted) = match op {
-                Op::Retain(k) => {
-                    // Strictly inside the run; its end belongs to whatever
-                    // follows (an edit group or the end of the text).
-                    while let Some((_, p)) = pending.next_if(|(_, p)| **p < old + k) {
-                        *p = new + (*p - old);
-                    }
-                    old += k;
-                    new += k;
-                    continue;
-                }
-                Op::Delete(d) => match ops.next_if(|op| matches!(op, Op::Insert(_))) {
-                    Some(Op::Insert(s)) => (*d, s.len()),
-                    _ => (*d, 0),
-                },
-                Op::Insert(s) => (0, s.len()),
-            };
-            // An edit group covers the closed range [old, old + deleted].
-            while let Some((i, p)) = pending.next_if(|(_, p)| **p <= old + deleted) {
-                *p = group_image(*p - old, deleted, new, inserted, assoc(i));
+        for g in self.groups() {
+            // Strictly inside the retained run before the group; its end
+            // belongs to the group.
+            while let Some((_, p)) = pending.next_if(|(_, p)| **p < g.old) {
+                *p = new_end + (*p - old_end);
             }
-            old += deleted;
-            new += inserted;
+            // An edit group covers the closed range [old, old + deleted].
+            while let Some((i, p)) = pending.next_if(|(_, p)| **p <= g.old + g.deleted) {
+                *p = group_image(*p - g.old, g.deleted, g.new, g.inserted, assoc(i));
+            }
+            old_end = g.old + g.deleted;
+            new_end = g.new + g.inserted;
         }
-        // Only `len_before` itself can remain, with no edit at the end.
+        // In the retained run after the last group, or at its end.
         for (_, p) in pending {
-            *p = new;
+            *p = new_end + (*p - old_end);
         }
     }
 }
@@ -164,30 +150,40 @@ impl ChangeSet {
     /// first). O(ops); no allocation once `out` has the capacity.
     pub(crate) fn groups_into(&self, out: &mut Vec<Group>) {
         out.clear();
+        out.extend(self.groups());
+    }
+
+    /// This change set's edit groups, in order: the one decoding of the
+    /// canonical form's `Retain` runs and `(Delete?, Insert?)` groups for
+    /// the forward walks (Stage 10b D9). O(ops), no allocation.
+    pub(crate) fn groups(&self) -> impl Iterator<Item = Group> + '_ {
         let (mut old, mut new) = (0, 0);
         let mut ops = self.ops.iter().peekable();
-        while let Some(op) = ops.next() {
-            let (deleted, inserted) = match op {
-                Op::Retain(k) => {
-                    old += k;
-                    new += k;
-                    continue;
-                }
-                Op::Delete(d) => match ops.next_if(|op| matches!(op, Op::Insert(_))) {
-                    Some(Op::Insert(s)) => (*d, s.len()),
-                    _ => (*d, 0),
-                },
-                Op::Insert(s) => (0, s.len()),
-            };
-            out.push(Group {
-                old,
-                deleted,
-                new,
-                inserted,
-            });
-            old += deleted;
-            new += inserted;
-        }
+        std::iter::from_fn(move || {
+            loop {
+                let (deleted, inserted) = match ops.next()? {
+                    Op::Retain(k) => {
+                        old += k;
+                        new += k;
+                        continue;
+                    }
+                    Op::Delete(d) => match ops.next_if(|op| matches!(op, Op::Insert(_))) {
+                        Some(Op::Insert(s)) => (*d, s.len()),
+                        _ => (*d, 0),
+                    },
+                    Op::Insert(s) => (0, s.len()),
+                };
+                let group = Group {
+                    old,
+                    deleted,
+                    new,
+                    inserted,
+                };
+                old += deleted;
+                new += inserted;
+                return Some(group);
+            }
+        })
     }
 }
 
