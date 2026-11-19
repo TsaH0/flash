@@ -721,10 +721,12 @@ const POPUP_ROWS: usize = 10;
 const POPUP_COLUMNS: usize = 80;
 
 /// Draws [`Editor::popup`] (hover text, or the completion list with its
-/// selected item kept in view) in a box of `ui.popup` cells inside the
-/// `width` × `rows` text area: below the cursor's row if it fits there,
-/// else on the side with more room; left-aligned with the cursor, moved
-/// left to stay on screen. O(popup lines).
+/// selected item kept in view) in a box of `ui.popup` cells with a rounded
+/// `ui.popup.border` border, inside the `width` × `rows` text area: below
+/// the cursor's row if it fits there, else on the side with more room;
+/// left-aligned with the cursor, moved left to stay on screen. Without
+/// room for a border and one line (three rows on neither side, or fewer
+/// than five columns), the box is drawn without one. O(popup lines).
 fn draw_popup(
     grid: &mut Grid,
     editor: &Editor,
@@ -739,37 +741,62 @@ fn draw_popup(
     if lines.is_empty() || width < 3 || cy >= rows {
         return;
     }
-    let want = lines.len().min(POPUP_ROWS);
     let below = usize::from(rows - cy - 1);
     let above = usize::from(cy);
-    let (top, shown) = if below >= want || below >= above {
+    let bordered = width >= 5 && below.max(above) >= 3;
+    // Rows and columns the frame takes: the border, and a space each side.
+    let (frame_rows, pad) = if bordered { (2, 2) } else { (0, 1) };
+    let want = lines.len().min(POPUP_ROWS) + frame_rows;
+    let (top, height) = if below >= want || below >= above {
         (cy + 1, want.min(below))
     } else {
-        let shown = want.min(above);
-        (cy - shown as u16, shown)
+        let height = want.min(above);
+        (cy - height as u16, height)
     };
-    if shown == 0 {
+    if height <= frame_rows {
         return;
     }
+    let shown = height - frame_rows;
     let inner = lines
         .iter()
         .map(|l| text_width(l))
         .max()
         .unwrap_or(0)
         .clamp(1, POPUP_COLUMNS);
-    let w = (inner + 2).min(usize::from(width)) as u16;
+    let w = (inner + 2 * pad).min(usize::from(width)) as u16;
     let x = cx.min(width - w);
+    let right = x + w;
     let selected = popup.selected();
     let first = selected.map_or(0, |s| s.saturating_sub(shown - 1));
+    let body = if bordered { top + 1 } else { top };
     for (i, line) in lines.iter().skip(first).take(shown).enumerate() {
-        let y = top + i as u16;
+        let y = body + i as u16;
         let style = if selected == Some(first + i) {
             ui.popup_selected
         } else {
             ui.popup
         };
-        grid.fill(x, y, x + w, style);
-        put_text(grid, x + 1, y, w - 2, line, 0, style);
+        let (left, end) = if bordered {
+            (x + 1, right - 1)
+        } else {
+            (x, right)
+        };
+        grid.fill(left, y, end, style);
+        put_text(grid, x + pad as u16, y, w - 2 * pad as u16, line, 0, style);
+        if bordered {
+            grid.put(x, y, right, "│", 1, ui.popup_border, false);
+            grid.put(right - 1, y, right, "│", 1, ui.popup_border, false);
+        }
+    }
+    if bordered {
+        let bottom = top + height as u16 - 1;
+        for (y, (l, r)) in [(top, ("╭", "╮")), (bottom, ("╰", "╯"))] {
+            grid.put(x, y, right, l, 1, ui.popup_border, false);
+            for bx in x + 1..right - 1 {
+                grid.put(bx, y, right, "─", 1, ui.popup_border, false);
+            }
+            grid.put(right - 1, y, right, r, 1, ui.popup_border, false);
+        }
     }
 }
 

@@ -1568,7 +1568,7 @@ fn answer(ed: &mut Editor, command: &str, body: flash_core::lsp::ReplyBody) {
 }
 
 #[test]
-fn hover_is_drawn_below_the_cursor_in_a_reversed_box() {
+fn hover_is_drawn_below_the_cursor_in_a_rounded_box() {
     let (mut ed, _) = lsp_editor("let a = 1;\nx\n", 30, 6, 4);
     answer(
         &mut ed,
@@ -1577,17 +1577,18 @@ fn hover_is_drawn_below_the_cursor_in_a_reversed_box() {
     );
     let s = screen(&ed);
     assert_eq!(s.cursor, Some((4, 0)), "the cursor stays in the text");
-    // Rows 1 and 2 at column 4: " a: i32 " and " local  " (the box is as
-    // wide as the longest line plus a cell each side).
-    assert_eq!(&s.row(1)[4..], " a: i32");
-    assert_eq!(&s.row(2)[4..], " local");
-    assert!((4..12).all(|x| s.reversed[1][x] && s.reversed[2][x]));
-    assert!(!s.reversed[1][12] && !s.reversed[1][3]);
-    assert!(!s.reversed[3][4], "two rows only");
+    // At column 4, from row 1: the border round the text, a space each
+    // side of the longest line; over the text below the cursor.
+    assert_eq!(s.row(1), "x   ╭────────╮");
+    assert_eq!(&s.row(2)[4..], "│ a: i32 │");
+    assert_eq!(&s.row(3)[4..], "│ local  │");
+    assert_eq!(&s.row(4)[4..], "╰────────╯", "two lines only");
+    assert!((4..14).all(|x| !s.reversed[2][x]), "no item is selected");
     // The next key dismisses it.
     ed.handle(&plain(KeyCode::Esc));
     let s = screen(&ed);
     assert_eq!(s.row(1), "x");
+    assert_eq!(s.row(2), "");
 }
 
 #[test]
@@ -1603,17 +1604,38 @@ fn the_popup_stays_inside_the_screen() {
     );
     let s = screen(&ed);
     assert_eq!(s.cursor, Some((19, 4)));
-    assert_eq!(s.row(3), format!("{}abcdefgh", " ".repeat(11)), "padded");
-    assert!((10..20).all(|x| s.reversed[3][x]));
-    assert!(!s.reversed[4][10], "not over the cursor's row");
-    // Wider than the screen: cut at its edge.
+    assert_eq!(s.row(1), format!("{}╭──────────╮", " ".repeat(8)));
+    assert_eq!(s.row(2), format!("{}│ abcdefgh │", " ".repeat(8)));
+    assert_eq!(s.row(3), format!("{}╰──────────╯", " ".repeat(8)));
+    assert_eq!(
+        s.row(4),
+        "0123456789012345678x",
+        "not over the cursor's row"
+    );
+    // Wider than the screen: cut at its edge, border included.
     answer(
         &mut ed,
         "hover",
         flash_core::lsp::ReplyBody::Hover(Some("x".repeat(40))),
     );
     let s = screen(&ed);
-    assert_eq!(s.row(3), format!(" {}", "x".repeat(18)));
+    assert_eq!(s.row(1), format!("╭{}╮", "─".repeat(18)));
+    assert_eq!(s.row(2), format!("│ {} │", "x".repeat(16)));
+}
+
+/// With no room for a border and a line (fewer than three rows on either
+/// side of the cursor), the popup is drawn without one.
+#[test]
+fn a_popup_without_room_for_a_border_is_drawn_without_one() {
+    let (mut ed, _) = lsp_editor("a\nb\n", 20, 3, 0);
+    answer(
+        &mut ed,
+        "hover",
+        flash_core::lsp::ReplyBody::Hover(Some("info\nmore".into())),
+    );
+    let s = screen(&ed);
+    assert_eq!(s.row(1), " info", "one line, on the one row below");
+    assert!(!s.row(0).contains('╭') && !s.row(1).contains('│'));
 }
 
 #[test]
@@ -1631,11 +1653,14 @@ fn the_completion_list_keeps_its_selected_item_in_view() {
         .collect();
     answer(&mut ed, "complete", ReplyBody::Completion(items));
     let s = screen(&ed);
-    assert_eq!(s.row(1), " item00");
-    assert_eq!(s.row(10), " item09");
-    assert_eq!(s.row(11), "", "ten rows at most");
-    assert!(!s.reversed[1][1], "the selected item is not reversed");
-    assert!(s.reversed[2][1]);
+    assert_eq!(s.row(1), "╭────────╮");
+    assert_eq!(s.row(2), "│ item00 │");
+    assert_eq!(s.row(11), "│ item09 │");
+    assert_eq!(s.row(12), "╰────────╯", "ten items at most");
+    // The selected item is reversed inside the border; the border is not.
+    assert!((1..9).all(|x| s.reversed[2][x]), "the selected item");
+    assert!(!s.reversed[2][0] && !s.reversed[2][9], "the border");
+    assert!(!s.reversed[3][1]);
     for _ in 0..11 {
         ed.handle(&Event::Key(KeyEvent::new(
             KeyCode::Char('n'),
@@ -1643,7 +1668,7 @@ fn the_completion_list_keeps_its_selected_item_in_view() {
         )));
     }
     let s = screen(&ed);
-    assert_eq!(s.row(10), " item11", "scrolled to the selected item");
-    assert_eq!(s.row(1), " item02");
-    assert!(!s.reversed[10][1] && s.reversed[9][1]);
+    assert_eq!(s.row(11), "│ item11 │", "scrolled to the selected item");
+    assert_eq!(s.row(2), "│ item02 │");
+    assert!(s.reversed[11][1] && !s.reversed[10][1]);
 }
