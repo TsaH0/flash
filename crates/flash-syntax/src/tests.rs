@@ -563,14 +563,20 @@ fn a_broken_query_is_reported_once() {
     let rust = crate::grammars::grammar("rust").unwrap();
     syntax.use_query("rust", (rust.language)(), "(no_such_node) @keyword");
     let mut state = None;
-    let done = syntax.run(&mut state, job.clone(), &not_cancelled()).unwrap();
+    let done = syntax
+        .run(&mut state, job.clone(), &not_cancelled())
+        .unwrap();
     assert!(done.spans.is_empty());
     let error = done.error.clone().expect("an error");
     assert!(error.contains("does not compile"), "{error}");
     // The editor says so.
     ed.syntax_done(done);
     assert!(ed.message().contains("rust") && ed.message().contains("not highlighted"));
-    assert!(ed.message().contains("does not compile"), "{}", ed.message());
+    assert!(
+        ed.message().contains("does not compile"),
+        "{}",
+        ed.message()
+    );
     let _ = doc;
     // Once: the next job gets nothing back.
     assert!(syntax.run(&mut state, job, &not_cancelled()).is_none());
