@@ -57,6 +57,14 @@ use flash_term::{Renderer, Strategy, convert, terminal as term};
 use signal_hook::consts::signal::{SIGCONT, SIGHUP, SIGINT, SIGSTOP, SIGTERM, SIGTSTP, SIGWINCH};
 use signal_hook::iterator::Signals;
 
+/// A line on standard error that never panics: after the terminal hangs
+/// up, standard error may be gone, and a failed `eprintln!` panics.
+macro_rules! warn {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(io::stderr(), $($arg)*);
+    }};
+}
+
 const USAGE: &str = "usage: flash [--config <file>] [--tab-width N] [file]\n       \
                      flash --replay <trace> [--config <file>]\n       flash --help";
 
@@ -89,7 +97,7 @@ fn main() -> ExitCode {
             },
         ),
         Err(message) => {
-            eprintln!("flash: {message}\n{USAGE}");
+            warn!("flash: {message}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -97,7 +105,7 @@ fn main() -> ExitCode {
         Ok(Exit::Quit) => ExitCode::SUCCESS,
         Ok(Exit::Signal(sig)) => ExitCode::from(128u8.saturating_add(sig as u8)),
         Err(message) => {
-            eprintln!("flash: {message}");
+            warn!("flash: {message}");
             ExitCode::FAILURE
         }
     }
@@ -393,12 +401,20 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         writer: recorder,
         error: mut trace_error,
     } = recording;
-    // A save still being written finishes before the process exits.
-    let busy = io_worker.busy();
-    let finished = io_worker.finish(IO_EXIT_WAIT);
+    // The terminal first, so the screen is the shell's again at once; then
+    // a save still being written finishes before the process exits, with
+    // a line saying so (Stage 10b).
     drop(guard);
+    let busy = io_worker.busy();
+    if busy {
+        warn!(
+            "flash: waiting for a save to finish (up to {} s)…",
+            IO_EXIT_WAIT.as_secs()
+        );
+    }
+    let finished = io_worker.finish(IO_EXIT_WAIT);
     if busy && !finished {
-        eprintln!("flash: a save was still running after {IO_EXIT_WAIT:?}; it may be incomplete");
+        warn!("flash: a save was still running after {IO_EXIT_WAIT:?}; it may be incomplete");
     }
     // After the terminal is restored: `shutdown` and `exit` to each
     // server, a kill after a second.
@@ -411,16 +427,16 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         }
     }
     if let Some(e) = trace_error {
-        eprintln!("flash: trace recording stopped: {e}");
+        warn!("flash: trace recording stopped: {e}");
     }
     if let Some(log) = env::var_os("FLASH_LATENCY_LOG") {
         if let Some(line) = stages.to_json(r#""source":"interactive""#) {
             if let Err(e) = append_line(Path::new(&log), &line) {
-                eprintln!("flash: could not write latency log: {e}");
+                warn!("flash: could not write latency log: {e}");
             }
             let line = lsp_times.to_json(r#""source":"lsp""#);
             if let Err(e) = append_line(Path::new(&log), &line) {
-                eprintln!("flash: could not write latency log: {e}");
+                warn!("flash: could not write latency log: {e}");
             }
         }
     }
@@ -763,7 +779,7 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
             .config
             .map_or("none".to_owned(), |h| format!("{h:x}"));
         let given = hash.map_or("none".to_owned(), |h| format!("{h:x}"));
-        eprintln!(
+        warn!(
             "flash: warning: the trace was recorded with config {recorded}, replaying with {given}{}",
             if editor.config_errors().is_empty() {
                 ""
