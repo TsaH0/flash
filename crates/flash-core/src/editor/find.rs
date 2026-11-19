@@ -516,7 +516,8 @@ fn from_of(selection: &Selection, backward: bool) -> usize {
 ///
 /// A literal delimiter keeps its meaning in each part: in the pattern, a
 /// regex meta character stays escaped (`|a\|b|` matches the text `a|b`,
-/// not `a` or `b`); in the replacement, a `$` becomes `$$`.
+/// not `a` or `b`); in the replacement, a `$` becomes `$$`. In the
+/// replacement `\\` is one backslash; other escapes are kept as written.
 fn parse_substitution(spec: &str) -> Option<(String, String)> {
     let mut chars = spec.chars();
     let delim = chars
@@ -534,7 +535,12 @@ fn parse_substitution(spec: &str) -> Option<(String, String)> {
     let mut escaped = false;
     for c in chars {
         if escaped {
-            if c != delim {
+            if c == '\\' && parts.len() == 2 {
+                // In the replacement, `\\` is one backslash: the regex
+                // crate's replacement syntax takes `\` literally (Stage 10b
+                // #14). In the pattern it stays the regex escape.
+                parts.last_mut()?.push('\\');
+            } else if c != delim {
                 parts.last_mut()?.push('\\');
                 parts.last_mut()?.push(c);
             } else {
