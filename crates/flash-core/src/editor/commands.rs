@@ -669,6 +669,9 @@ impl Editor {
             PromptKind::Command => {
                 fx = fx.or(self.command_line(&input));
             }
+            // Enter on an empty pattern closes the prompt, as in every
+            // other prompt (it used to reopen it; Stage 10b).
+            PromptKind::Regex(_) if input.is_empty() => {}
             PromptKind::Regex(action) => {
                 if let Some(view) = self.focus {
                     fx = fx.or(self.regex_command(view, action, Some(&input)));

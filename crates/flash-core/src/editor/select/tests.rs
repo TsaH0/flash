@@ -104,6 +104,21 @@ fn keys_and_the_pattern_prompt() {
     assert_eq!(ranges(&ed, v), (vec![(4, 6)], 0));
 }
 
+/// Stage 10b (C): Enter on an empty select (or split, keep, remove)
+/// prompt closes it and changes nothing, as an empty Enter does in every
+/// other prompt. It used to reopen it, so only Esc closed it.
+#[test]
+fn enter_on_an_empty_pattern_prompt_closes_it() {
+    let (mut ed, v) = editor("x1 y22", &[(0, 6)], 0);
+    for key in ['s', 'S', 'K'] {
+        ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Char(key))));
+        assert!(ed.prompt().is_some(), "{key}");
+        ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Enter)));
+        assert!(ed.prompt().is_none(), "{key}: closed");
+        assert_eq!(ranges(&ed, v).0, [(0, 6)], "{key}: unchanged");
+    }
+}
+
 proptest! {
     /// Every result is valid, inside some original selection, and the
     /// selection stays normalised; refusals change nothing.
