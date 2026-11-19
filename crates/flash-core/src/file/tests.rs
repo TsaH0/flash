@@ -277,24 +277,78 @@ fn save_with_hard_links_writes_in_place() {
     );
 }
 
+/// Stage 10b #3: a writable file in a directory that cannot take a new
+/// file is written in place (its backup in the system temp directory),
+/// instead of failing.
 #[cfg(unix)]
 #[test]
-fn save_into_a_read_only_directory_fails_and_changes_nothing() {
+fn save_into_a_read_only_directory_writes_in_place() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let d = dir();
+    let (p, loaded) = existing(&d, "f.txt", "original\n");
+    let inode = fs::metadata(&p).unwrap().ino();
+    fs::set_permissions(d.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let result = save(&p, &text("new\n"), false, Some(&loaded.disk), false);
+    fs::set_permissions(d.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let saved = result.unwrap();
+    assert_eq!(saved.method, SaveMethod::InPlaceDirectory);
+    assert_eq!(fs::read_to_string(&p).unwrap(), "new\n");
+    assert_eq!(fs::metadata(&p).unwrap().ino(), inode, "the same file");
+    assert_eq!(saved.disk, load(&p).unwrap().disk, "the next check matches");
+    assert!(leftovers(&d, &["f.txt"]).is_empty());
+}
+
+/// A read-only file in a read-only directory: refused, nothing changed,
+/// no backup made.
+#[cfg(unix)]
+#[test]
+fn save_of_a_read_only_file_in_a_read_only_directory_changes_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let d = dir();
     let (p, loaded) = existing(&d, "f.txt", "original\n");
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o444)).unwrap();
     fs::set_permissions(d.path(), fs::Permissions::from_mode(0o555)).unwrap();
     let result = save(&p, &text("new\n"), false, Some(&loaded.disk), false);
     fs::set_permissions(d.path(), fs::Permissions::from_mode(0o755)).unwrap();
     match result {
         Err(SaveError::Io { phase, kind, .. }) => {
-            assert_eq!(phase, Phase::CreateTemp);
+            assert_eq!(phase, Phase::OpenInPlace);
             assert_eq!(kind, io::ErrorKind::PermissionDenied);
         }
         other => panic!("{other:?}"),
     }
     assert_eq!(fs::read_to_string(&p).unwrap(), "original\n");
     assert!(leftovers(&d, &["f.txt"]).is_empty());
+}
+
+/// Stage 10b #3: a rename the file system refuses (a bind-mounted single
+/// file, as Docker mounts `/etc/hosts`, gives EBUSY; EXDEV likewise)
+/// falls back to writing in place, with no temp file left.
+#[test]
+fn a_refused_rename_falls_back_to_in_place() {
+    for kind in [io::ErrorKind::ResourceBusy, io::ErrorKind::CrossesDevices] {
+        let d = dir();
+        let (p, loaded) = existing(&d, "f.txt", "original\n");
+        let mut hook = |at: Phase| {
+            if at == Phase::Rename {
+                Err(io::Error::from(kind))
+            } else {
+                Ok(())
+            }
+        };
+        let saved = save_with(
+            &p,
+            &text("new\n"),
+            false,
+            Some(&loaded.disk),
+            false,
+            &mut hook,
+        )
+        .unwrap();
+        assert_eq!(saved.method, SaveMethod::InPlaceDirectory, "{kind:?}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "new\n", "{kind:?}");
+        assert!(leftovers(&d, &["f.txt"]).is_empty(), "{kind:?}");
+    }
 }
 
 /// Stage 10b #4: a name near the 255-byte limit still saves: the temp and

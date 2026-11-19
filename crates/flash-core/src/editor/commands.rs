@@ -209,6 +209,9 @@ impl Editor {
                     SaveMethod::InPlaceOwnership => {
                         " in place (to keep the file's owner)".to_owned()
                     }
+                    SaveMethod::InPlaceDirectory => {
+                        " in place (the directory does not allow replacing it)".to_owned()
+                    }
                 };
                 let sync = if saved.dir_synced {
                     ""
