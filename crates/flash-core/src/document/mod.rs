@@ -56,32 +56,55 @@ pub enum LineEnding {
     Crlf,
 }
 
+/// Counts `"\n"` and `"\r\n"` terminators over text fed in pieces (a
+/// terminator split across two pieces counts once, as `"\r\n"`): the one
+/// rule for the dominant line ending, used by [`LineEnding::detect`] and
+/// by loading a file.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EndingCount {
+    lf: usize,
+    crlf: usize,
+    /// The last byte fed so far (0 before any).
+    last: u8,
+}
+
+impl EndingCount {
+    /// Counts the terminators in `piece`, the next part of the text.
+    pub(crate) fn add(&mut self, piece: &str) {
+        let bytes = piece.as_bytes();
+        for (i, _) in piece.match_indices('\n') {
+            let before = if i == 0 { self.last } else { bytes[i - 1] };
+            if before == b'\r' {
+                self.crlf += 1;
+            } else {
+                self.lf += 1;
+            }
+        }
+        if let Some(&b) = bytes.last() {
+            self.last = b;
+        }
+    }
+
+    /// `Crlf` if there were more `"\r\n"` than lone `"\n"`, else `Lf`.
+    pub(crate) fn dominant(&self) -> LineEnding {
+        if self.crlf > self.lf {
+            LineEnding::Crlf
+        } else {
+            LineEnding::Lf
+        }
+    }
+}
+
 impl LineEnding {
     /// The dominant terminator of `text`: `Crlf` if it has more `"\r\n"`
     /// than lone `"\n"`, otherwise `Lf` (also for text with no newline).
     /// One pass over the chunks; O(n).
     pub fn detect(text: &Text) -> LineEnding {
-        let (mut lf, mut crlf) = (0usize, 0usize);
-        let mut last = 0u8;
+        let mut count = EndingCount::default();
         for chunk in text.chunks() {
-            let bytes = chunk.as_bytes();
-            for (i, _) in chunk.match_indices('\n') {
-                let before = if i == 0 { last } else { bytes[i - 1] };
-                if before == b'\r' {
-                    crlf += 1;
-                } else {
-                    lf += 1;
-                }
-            }
-            if let Some(&b) = bytes.last() {
-                last = b;
-            }
+            count.add(chunk);
         }
-        if crlf > lf {
-            LineEnding::Crlf
-        } else {
-            LineEnding::Lf
-        }
+        count.dominant()
     }
 
     pub fn as_str(self) -> &'static str {
