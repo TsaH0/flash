@@ -47,7 +47,9 @@ pub enum Request {
     SyntaxClose(DocumentId),
     /// Open `doc` (at `path`, in `language`, its text at `revision`) on
     /// `server`, starting the server for the file's workspace root if
-    /// needed (Stage 10).
+    /// needed (Stage 10). A document already attached is moved: closed on
+    /// its server and opened again there if it is the same one (a
+    /// save-as), else detached from the old one first (Stage 10b).
     LspAttach {
         doc: DocumentId,
         server: Box<crate::lsp::ServerConfig>,

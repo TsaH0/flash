@@ -108,7 +108,12 @@ impl Editor {
             return;
         }
         if current.is_some() {
-            self.requests.push(Request::LspDetach { doc });
+            // A reattach moves the document itself (on the same server if
+            // it can, so a save-as does not restart it; Stage 10b): only
+            // a document leaving its server is detached.
+            if wanted.is_none() {
+                self.requests.push(Request::LspDetach { doc });
+            }
             self.clear_diagnostics(doc);
         }
         let Some(document) = self.documents.get_mut(doc) else {

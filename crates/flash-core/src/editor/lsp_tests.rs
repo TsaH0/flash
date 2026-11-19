@@ -211,13 +211,11 @@ fn language_changes_detach_and_reattach() {
     ed.open_view(doc).unwrap();
     lsp_requests(&mut ed);
     ed.command_line("language toml");
+    // One attach: it moves the document off its old server (Stage 10b:
+    // a detach first would stop a server it is the only document of).
     let requests = lsp_requests(&mut ed);
     assert!(
-        matches!(&requests[0], Request::LspDetach { doc: d } if *d == doc),
-        "{requests:?}"
-    );
-    assert!(
-        matches!(&requests[1], Request::LspAttach { server, .. } if server.name == "taplo"),
+        matches!(&requests[..], [Request::LspAttach { doc: d, server, .. }] if *d == doc && server.name == "taplo"),
         "{requests:?}"
     );
     ed.command_line("language none");
@@ -510,8 +508,7 @@ fn a_changed_server_config_reattaches() {
     assert!(
         matches!(
             again.as_slice(),
-            [Request::LspDetach { .. }, Request::LspAttach { server, .. }]
-                if server.command == "/opt/ra-nightly"
+            [Request::LspAttach { server, .. }] if server.command == "/opt/ra-nightly"
         ),
         "{again:?}"
     );

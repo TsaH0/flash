@@ -591,9 +591,16 @@ impl Manager {
         text: Text,
         revision: Revision,
     ) {
-        self.detach(doc);
         let root = workspace_root(path, &config.roots);
         let key = (server_key(&config), root.clone());
+        // Moving on the same server (a save-as): closed and opened again
+        // on it, not detached, which would stop a server with no other
+        // document and start another (Stage 10b).
+        if self.docs.get(&doc).is_some_and(|d| d.server == key) {
+            self.close(doc);
+        } else {
+            self.detach(doc);
+        }
         self.docs.insert(
             doc,
             Doc {
@@ -632,6 +639,32 @@ impl Manager {
             let server = self.servers.get_mut(&key).expect("present");
             server.docs.insert(doc);
             self.catch_up(doc, None);
+        }
+    }
+
+    /// Sends `didClose` for `doc` if the server has it open, and forgets
+    /// it, but keeps it among the server's documents (it is opened again
+    /// right after). O(1).
+    fn close(&mut self, doc: DocumentId) {
+        let Some(d) = self.docs.remove(&doc) else {
+            return;
+        };
+        let Some(server) = self.servers.get_mut(&d.server) else {
+            return;
+        };
+        let open_close = matches!(
+            server.state,
+            State::Running {
+                open_close: true,
+                ..
+            }
+        );
+        if d.synced != Synced::Closed && open_close {
+            send_notification(
+                server,
+                "textDocument/didClose",
+                json!({ "textDocument": { "uri": d.uri } }),
+            );
         }
     }
 
