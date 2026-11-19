@@ -185,9 +185,14 @@ impl Grid {
             let style = self.cells[i - 1].style;
             self.cells[i - 1] = Cell::blank(style);
         }
-        // Overwriting the left half: blank its right (unless this cell
-        // is itself a continuation being written).
-        if !cell.is_continuation() && x + 1 < self.width && self.cells[i + 1].is_continuation() {
+        // Overwriting the left half: blank its right, whatever is written
+        // here (a wide grapheme's own right half too: Stage 10b). A
+        // grapheme is at most two cells, so a continuation after a
+        // continuation cannot belong to this cell.
+        if !self.cells[i].is_continuation()
+            && x + 1 < self.width
+            && self.cells[i + 1].is_continuation()
+        {
             let style = self.cells[i + 1].style;
             self.cells[i + 1] = Cell::blank(style);
         }
@@ -234,5 +239,23 @@ mod tests {
         g.put(9, 0, 4, "z", 1, Style::default(), false);
         g.put(0, 3, 4, "z", 1, Style::default(), false);
         assert_eq!(text(&g, 0), "acb ");
+    }
+
+    /// Stage 10b (C, latent): a wide grapheme written one cell left of
+    /// another overwrites that one's left half with its own right half;
+    /// the other's right half is blanked, not left as a continuation of
+    /// nothing.
+    #[test]
+    fn a_wide_grapheme_over_half_of_another_leaves_no_orphan() {
+        let mut g = Grid::new(4, 1);
+        g.put(1, 0, 4, "老", 2, Style::default(), false);
+        g.put(0, 0, 4, "虎", 2, Style::default(), false);
+        assert_eq!(text(&g, 0), "虎  ");
+        assert!(g.cell(1, 0).is_continuation(), "虎's right half");
+        assert!(!g.cell(2, 0).is_continuation(), "老's right half blanked");
+        assert_eq!(g.cell(2, 0).symbol.as_str(), " ");
+        // Writing at 2 later leaves 虎 whole.
+        g.put(2, 0, 4, "x", 1, Style::default(), false);
+        assert_eq!(text(&g, 0), "虎x ");
     }
 }
