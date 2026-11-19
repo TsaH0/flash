@@ -169,9 +169,15 @@ impl ChangeSet {
     }
 
     /// Whether this change set leaves every text unchanged (no deletes or
-    /// inserts).
+    /// inserts). O(1): in canonical form (no empty ops, no two adjacent of
+    /// one kind) that is at most one op, a `Retain`.
     pub fn is_identity(&self) -> bool {
-        self.ops.iter().all(|op| matches!(op, Op::Retain(_)))
+        debug_assert_eq!(
+            matches!(self.ops.as_slice(), [] | [Op::Retain(_)]),
+            self.ops.iter().all(|op| matches!(op, Op::Retain(_))),
+            "canonical form"
+        );
+        matches!(self.ops.as_slice(), [] | [Op::Retain(_)])
     }
 
     /// Allocated op slots (for memory accounting).
