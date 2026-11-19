@@ -142,14 +142,7 @@ fn point_of(text: &Text, offset: usize) -> Point {
 /// chunk the range touches, nothing for an empty range.
 fn advance(from: Point, text: &Text, range: std::ops::Range<usize>) -> Point {
     let mut point = from;
-    let mut at = range.start;
-    while at < range.end {
-        let Some((chunk, chunk_start)) = text.chunk_containing(at) else {
-            break;
-        };
-        let chunk = chunk.as_bytes();
-        let bytes = &chunk[at - chunk_start..chunk.len().min(range.end - chunk_start)];
-        at += bytes.len();
+    for bytes in text.byte_chunks(range) {
         match bytes.iter().rposition(|&b| b == b'\n') {
             Some(last) => {
                 point.row += bytes.iter().filter(|&&b| b == b'\n').count();

@@ -15,39 +15,6 @@ const MATCH_LIMIT: u32 = 256;
 const MAX_MATCH_LIMIT: u32 = 1 << 17;
 const LIMIT_STEP: u32 = 8;
 
-/// The bytes of `range` of `text`, chunk by chunk, without allocating
-/// (each step is one O(log n) chunk lookup).
-pub(crate) struct Chunks<'a> {
-    text: &'a Text,
-    at: usize,
-    end: usize,
-}
-
-impl<'a> Chunks<'a> {
-    pub(crate) fn new(text: &'a Text, range: Range<usize>) -> Chunks<'a> {
-        Chunks {
-            text,
-            at: range.start,
-            end: range.end.min(text.byte_len()),
-        }
-    }
-}
-
-impl<'a> Iterator for Chunks<'a> {
-    type Item = &'a [u8];
-
-    fn next(&mut self) -> Option<&'a [u8]> {
-        if self.at >= self.end {
-            return None;
-        }
-        let (chunk, start) = self.text.chunk_containing(self.at)?;
-        let bytes = chunk.as_bytes();
-        let slice = &bytes[self.at - start..bytes.len().min(self.end - start)];
-        self.at += slice.len();
-        Some(slice)
-    }
-}
-
 /// The highlights of `windows` (sorted, disjoint) of `tree` over `text`:
 /// sorted, disjoint spans, each inside its window.
 pub(crate) fn highlight(
@@ -68,7 +35,7 @@ pub(crate) fn highlight(
             captures.clear();
             cursor.set_match_limit(limit);
             cursor.set_byte_range(window.clone());
-            let provider = |node: Node| Chunks::new(text, node.byte_range());
+            let provider = |node: Node| text.byte_chunks(node.byte_range());
             let mut matches = cursor.captures(query, tree.root_node(), provider);
             while let Some((m, i)) = matches.next() {
                 let c = m.captures[*i];

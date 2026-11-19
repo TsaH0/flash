@@ -49,5 +49,5 @@ pub use editor::{
 pub use layout::{Layout, LayoutConfig, Location, Row};
 pub use motion::{Columns, Motion, Movement, NoColumns};
 pub use selection::{Range, Selection, SelectionError};
-pub use text::{Direction, Text, TextBuilder, TextError, TextSlice};
+pub use text::{ByteChunks, Direction, Text, TextBuilder, TextError, TextSlice};
 pub use transaction::{Transaction, TransactionError};

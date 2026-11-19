@@ -564,3 +564,27 @@ fn floor_char_boundary_steps_back_into_no_character() {
     }
     assert_eq!(Text::default().floor_char_boundary(5), 0);
 }
+
+#[test]
+fn byte_chunks_are_the_bytes_of_any_range() {
+    let s: String = (0..2000)
+        .map(|i| if i % 7 == 0 { 'é' } else { 'a' })
+        .collect();
+    let t = Text::from(s.as_str());
+    let b = s.as_bytes();
+    for (start, end) in [
+        (0, 0),
+        (0, b.len()),
+        (1, 2),
+        (5, 1500),
+        (b.len() - 3, b.len() + 9),
+    ] {
+        let got: Vec<u8> = t.byte_chunks(start..end).flatten().copied().collect();
+        assert_eq!(
+            got,
+            &b[start.min(b.len())..end.min(b.len())],
+            "{start}..{end}"
+        );
+    }
+    assert!(t.byte_chunks(0..b.len()).all(|c| !c.is_empty()));
+}
