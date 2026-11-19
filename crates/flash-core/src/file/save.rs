@@ -33,6 +33,9 @@ pub enum Phase {
     Rename,
     /// Flushing the directory entry.
     SyncDir,
+    /// Opening the target for writing in place, before anything is
+    /// copied or changed.
+    OpenInPlace,
     /// Copying the target to a backup before writing in place.
     Backup,
     /// Flushing the directory entry of that backup, before the target is
@@ -53,6 +56,10 @@ pub enum SaveMethod {
     /// Written in place (behind a backup) because a new file could not get
     /// the target's owner and group.
     InPlaceOwnership,
+    /// Written in place (behind a backup) because the directory refused a
+    /// new file next to the target (it is not writable) or refused the
+    /// rename (a bind-mounted single file: EBUSY, or EXDEV).
+    InPlaceDirectory,
 }
 
 /// A successful save.
@@ -365,12 +372,20 @@ fn atomic(
     existing: Option<&fs::Metadata>,
     hook: &mut dyn FnMut(Phase) -> io::Result<()>,
 ) -> Result<Saved, SaveError> {
-    hook(Phase::CreateTemp).map_err(io_error(Phase::CreateTemp))?;
     // A new file gets the default permissions (0o666 less the umask); a
     // replacement starts private and gets the target's below.
     let mode = if existing.is_some() { 0o600 } else { 0o666 };
-    let (temp, file) =
-        create_sibling(target, None, "tmp", mode).map_err(io_error(Phase::CreateTemp))?;
+    let created = hook(Phase::CreateTemp).and_then(|()| create_sibling(target, None, "tmp", mode));
+    let (temp, file) = match created {
+        Ok(created) => created,
+        // A directory that takes no new file (not writable) cannot replace
+        // the target either; an existing target can still be written in
+        // place (Stage 10b #3).
+        Err(e) if existing.is_some() && e.kind() == io::ErrorKind::PermissionDenied => {
+            return in_place(target, text, bom, SaveMethod::InPlaceDirectory, hook);
+        }
+        Err(e) => return Err(io_error(Phase::CreateTemp)(e)),
+    };
     // From here on, any failure removes the temp file.
     let fail = |phase: Phase, e: io::Error| {
         let _ = fs::remove_file(&temp);
@@ -401,9 +416,23 @@ fn atomic(
         .and_then(|()| file.sync_all())
         .map_err(|e| fail(Phase::Sync, e))?;
     drop(file);
-    hook(Phase::Rename)
-        .and_then(|()| fs::rename(&temp, target))
-        .map_err(|e| fail(Phase::Rename, e))?;
+    match hook(Phase::Rename).and_then(|()| fs::rename(&temp, target)) {
+        Ok(()) => {}
+        // The file system will not replace the target (a bind-mounted
+        // single file: EBUSY, or EXDEV): written in place instead (Stage
+        // 10b #3).
+        Err(e)
+            if existing.is_some()
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::ResourceBusy | io::ErrorKind::CrossesDevices
+                ) =>
+        {
+            let _ = fs::remove_file(&temp);
+            return in_place(target, text, bom, SaveMethod::InPlaceDirectory, hook);
+        }
+        Err(e) => return Err(fail(Phase::Rename, e)),
+    }
     // The new content is in place; flushing the directory entry is best
     // effort (some file systems refuse it).
     let dir_synced = hook(Phase::SyncDir).and_then(|()| sync_dir(target)).is_ok();
@@ -422,10 +451,22 @@ fn in_place(
     method: SaveMethod,
     hook: &mut dyn FnMut(Phase) -> io::Result<()>,
 ) -> Result<Saved, SaveError> {
-    // 1. A flushed copy of the original next to it.
+    // 0. The target opened for writing (not truncated) first: if it cannot
+    //    be written, nothing is copied or changed.
+    let file = hook(Phase::OpenInPlace)
+        .and_then(|()| OpenOptions::new().write(true).open(target))
+        .map_err(io_error(Phase::OpenInPlace))?;
+    // 1. A flushed copy of the original next to it, or, when the directory
+    //    takes no new file, in the system temp directory (Stage 10b #3).
     hook(Phase::Backup).map_err(io_error(Phase::Backup))?;
-    let (backup, mut copy) =
-        create_sibling(target, None, "bak", 0o600).map_err(io_error(Phase::Backup))?;
+    let (backup, mut copy) = match create_sibling(target, None, "bak", 0o600) {
+        Ok(made) => made,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            create_sibling(target, Some(&std::env::temp_dir()), "bak", 0o600)
+                .map_err(io_error(Phase::Backup))?
+        }
+        Err(e) => return Err(io_error(Phase::Backup)(e)),
+    };
     let made = File::open(target)
         .and_then(|mut original| io::copy(&mut original, &mut copy))
         .and_then(|_| copy.sync_all());
@@ -444,12 +485,14 @@ fn in_place(
     }
     // 2. Truncate and write the target itself (same inode: every hard link
     //    sees it; owner and permissions unchanged).
-    let written = hook(Phase::WriteInPlace).and_then(|()| {
-        let file = OpenOptions::new().write(true).truncate(true).open(target)?;
-        let sizes = write_content(&file, text, bom)?;
-        file.sync_all()?;
-        Ok(sizes)
-    });
+    let written = hook(Phase::WriteInPlace)
+        .and_then(|()| file.set_len(0))
+        .and_then(|()| {
+            let sizes = write_content(&file, text, bom)?;
+            file.sync_all()?;
+            Ok(sizes)
+        });
+    drop(file);
     let (size, hash) = match written {
         Ok(s) => s,
         Err(e) => {
