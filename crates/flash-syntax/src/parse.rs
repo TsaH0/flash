@@ -31,6 +31,13 @@ impl DocState {
     }
 }
 
+/// Why a language cannot be highlighted.
+struct Failed {
+    /// `None`: no grammar of that name (nothing to report).
+    message: Option<String>,
+    reported: bool,
+}
+
 /// A grammar ready to use: its language, compiled highlight query, and
 /// the query's capture names.
 struct Compiled {
@@ -45,8 +52,10 @@ struct Compiled {
 pub struct Syntax {
     parser: Parser,
     cursor: QueryCursor,
-    /// By language name; `None`: unknown or its query does not compile.
-    compiled: HashMap<String, Option<Compiled>>,
+    /// By language name: compiled, or why not (unknown, its query does
+    /// not compile, the parser refuses the grammar) and whether that was
+    /// reported yet.
+    compiled: HashMap<String, Result<Compiled, Failed>>,
 }
 
 impl Default for Syntax {
@@ -66,12 +75,17 @@ impl Syntax {
 
     /// The highlight query's capture names of `language`.
     pub fn capture_names(&mut self, language: &str) -> Option<Arc<[String]>> {
-        compiled(&mut self.compiled, language).map(|c| Arc::clone(&c.captures))
+        compiled(&mut self.compiled, language)
+            .ok()
+            .map(|c| Arc::clone(&c.captures))
     }
 
     /// A fresh parse of `text` in `language` (not cancellable).
     pub fn parse_fresh(&mut self, language: &str, text: &Text) -> Option<Tree> {
-        let lang = compiled(&mut self.compiled, language)?.language.clone();
+        let lang = compiled(&mut self.compiled, language)
+            .ok()?
+            .language
+            .clone();
         parse(&mut self.parser, &lang, text, None, &AtomicBool::new(false))
     }
 
@@ -88,9 +102,24 @@ impl Syntax {
         job: SyntaxJob,
         cancel: &AtomicBool,
     ) -> Option<SyntaxDone> {
-        let Some(compiled) = compiled(&mut self.compiled, &job.language) else {
-            *state = None;
-            return None;
+        let compiled = match compiled(&mut self.compiled, &job.language) {
+            Ok(compiled) => compiled,
+            Err(failed) => {
+                *state = None;
+                // Said once per language; later jobs are dropped quietly.
+                let message = failed.message.clone().filter(|_| !failed.reported)?;
+                failed.reported = true;
+                return Some(SyntaxDone {
+                    doc: job.doc,
+                    job: job.job,
+                    revision: job.revision,
+                    language: job.language,
+                    windows: job.windows,
+                    spans: Vec::new(),
+                    captures: Arc::from(Vec::new()),
+                    error: Some(message),
+                });
+            }
         };
         let reusable = state
             .take()
@@ -141,33 +170,59 @@ impl Syntax {
             windows: job.windows,
             spans,
             captures: Arc::clone(&compiled.captures),
+            error: None,
         })
+    }
+
+    /// Compiles `highlights` for `language` under its name, as if the
+    /// grammar shipped it (tests of a broken query).
+    #[cfg(test)]
+    pub(crate) fn use_query(&mut self, name: &str, language: Language, highlights: &str) {
+        self.compiled
+            .insert(name.to_owned(), compile(language, highlights));
     }
 }
 
 /// `language` compiled, compiling it on first use.
 fn compiled<'a>(
-    cache: &'a mut HashMap<String, Option<Compiled>>,
+    cache: &'a mut HashMap<String, Result<Compiled, Failed>>,
     language: &str,
-) -> Option<&'a Compiled> {
-    if !cache.contains_key(language) {
-        let entry = grammar(language).and_then(|g| {
-            let language = (g.language)();
-            let query = Query::new(&language, g.highlights).ok()?;
-            let captures: Arc<[String]> = query
-                .capture_names()
-                .iter()
-                .map(|&n| n.to_owned())
-                .collect();
-            Some(Compiled {
-                language,
-                query,
-                captures,
-            })
+) -> Result<&'a mut Compiled, &'a mut Failed> {
+    let entry = cache
+        .entry(language.to_owned())
+        .or_insert_with(|| match grammar(language) {
+            Some(g) => compile((g.language)(), g.highlights),
+            None => Err(Failed {
+                message: None,
+                reported: false,
+            }),
         });
-        cache.insert(language.to_owned(), entry);
-    }
-    cache.get(language)?.as_ref()
+    entry.as_mut()
+}
+
+/// `highlights` compiled for `language`, which the parser must accept; the
+/// error says which failed (a grammar crate bump can break either; Stage
+/// 10b).
+fn compile(language: Language, highlights: &str) -> Result<Compiled, Failed> {
+    let failed = |message: String| Failed {
+        message: Some(message),
+        reported: false,
+    };
+    Parser::new()
+        .set_language(&language)
+        .map_err(|e| failed(format!("the grammar cannot be used: {e}")))?;
+    let query = Query::new(&language, highlights)
+        .map_err(|e| failed(format!("the highlight query does not compile: {e}")))?;
+    let captures: Arc<[String]> = query
+        .capture_names()
+        .iter()
+        .map(|&n| n.to_owned())
+        .collect();
+    Ok(Compiled {
+        language,
+        query,
+        captures,
+    })
 }
 
 /// Parses `text` from its rope chunks, reusing `old` (already edited to
