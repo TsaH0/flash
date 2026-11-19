@@ -541,3 +541,32 @@ fn review_document_shrinking_below_the_cap_is_parsed_again() {
         "back under the cap, still not parsed; requests {requests:?}"
     );
 }
+
+/// Stage 10b (C), recorded as not a bug: two views of one long line, the
+/// second scrolled far right. Typing in the first, inside the line's
+/// prefix (which drops the second view's later layout marks), still asks
+/// for the bytes the second view shows, not the line's start: after the
+/// edit, `sync_visible` (Stage 7c review R2) brings every view on screen
+/// up to date before the windows are worked out.
+#[test]
+fn a_second_view_far_along_a_long_line_keeps_its_window() {
+    let line = "x".repeat(300_000) + "\n";
+    let (mut ed, _, a) = rust_editor(&line);
+    jobs(&mut ed);
+    ed.command_line("vsplit");
+    let b = ed.focus().unwrap();
+    assert_ne!(a, b);
+    ed.set_selection(b, Selection::point(200_000)).unwrap();
+    jobs(&mut ed);
+    assert!(ed.view(b).unwrap().left() > 190_000, "b scrolled right");
+    ed.set_focus(a).unwrap();
+    // Inside the line's prefix, before b's marks: they depend on it.
+    ed.handle(&key('i'));
+    ed.set_selection(a, Selection::point(10)).unwrap();
+    ed.handle(&key('y'));
+    let windows: Vec<_> = jobs(&mut ed).into_iter().flat_map(|j| j.windows).collect();
+    assert!(
+        windows.iter().any(|w| w.contains(&200_001)),
+        "b's visible bytes asked for: {windows:?}"
+    );
+}
