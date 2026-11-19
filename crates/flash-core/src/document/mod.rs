@@ -221,10 +221,30 @@ impl Document {
     }
 
     /// Whether the text differs from the saved (or opened) state: the
-    /// history head is not the saved node. Undoing back to the saved state
-    /// makes the document unmodified again.
+    /// history head is not the saved node, nor joined to it by nodes whose
+    /// change is the identity (a typing group that cancelled out: `x`, then
+    /// Backspace; Stage 10b). Undoing back to the saved state makes the
+    /// document unmodified again. O(identity nodes between the two),
+    /// usually none.
     pub fn is_modified(&self) -> bool {
-        self.history.head() != self.saved
+        let (head, saved) = (self.history.head(), self.saved);
+        head != saved && !self.identity_above(head, saved) && !self.identity_above(saved, head)
+    }
+
+    /// Whether walking up from `from` through nodes whose forward change
+    /// is the identity reaches `to`.
+    fn identity_above(&self, mut from: NodeId, to: NodeId) -> bool {
+        while let Some(node) = self.history.node(from) {
+            if !node.forward().is_identity() {
+                return false;
+            }
+            match node.parent() {
+                Some(parent) if parent == to => return true,
+                Some(parent) => from = parent,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The history node the most recently started save still in progress
