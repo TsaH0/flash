@@ -896,3 +896,18 @@ fn overlapping_saves_keep_each_others_saving_mark() {
     ed.saved_node(doc, path, b.node, ok_saved(4));
     assert!(!ed.document(doc).unwrap().is_being_saved());
 }
+
+/// Stage 10b #13: cut says what it cut, as copy says what it copied (the
+/// delete after it cleared the message).
+#[test]
+fn cut_reports_what_it_cut() {
+    let (mut ed, doc, view) = editor_with("abc def", None);
+    ed.set_selection(view, Selection::new([Range::new(0, 3)], 0).unwrap())
+        .unwrap();
+    ed.run_named("copy", &crate::Context::default());
+    assert_eq!(ed.message(), "copied 1 selection");
+    let fx = ed.run_named("cut", &crate::Context::default());
+    assert_eq!(text(&ed, doc), " def");
+    assert_eq!(ed.message(), "cut 1 selection");
+    assert!(fx.message);
+}
