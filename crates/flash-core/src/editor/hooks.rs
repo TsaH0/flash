@@ -196,6 +196,9 @@ impl Editor {
         selection: bool,
     ) {
         if from != to {
+            // A first line that names a language (a shebang) is detected
+            // as it is typed (Stage 10b).
+            self.redetect_after(doc, from, to);
             self.emit(EditorEvent::DocumentChanged { doc, from, to });
         }
         if selection || from != to {

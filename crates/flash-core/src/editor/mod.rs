@@ -855,8 +855,9 @@ impl Editor {
                 doc.set_group_max_bytes(max_bytes);
             }
         }
-        // The `syntax` option turns parsing off and on.
-        self.apply_languages();
+        // The `syntax` options turn parsing off and on, `lsp` the servers;
+        // no option changes a document's language.
+        self.apply_options_to_documents();
         for i in 0..self.tiles.len() {
             let view = self.tiles[i].0;
             self.scroll(view);
