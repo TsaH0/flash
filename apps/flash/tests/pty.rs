@@ -51,6 +51,12 @@ impl Session {
         Session::start_full(args, env, throttle, false)
     }
 
+    /// Started in `dir`, so a relative path names a file there (and a
+    /// short name fits a narrow status line).
+    fn start_in(dir: &Path, args: &[&Path], env: &[(&str, &str)]) -> Session {
+        Session::spawn(args, env, None, false, Some(dir))
+    }
+
     /// With `ctty`, the pty becomes the editor's controlling terminal, as
     /// in a shell: a hang-up then also sends it `SIGHUP`.
     fn start_full(
@@ -58,6 +64,16 @@ impl Session {
         env: &[(&str, &str)],
         throttle: Option<(usize, Duration)>,
         ctty: bool,
+    ) -> Session {
+        Session::spawn(args, env, throttle, ctty, None)
+    }
+
+    fn spawn(
+        args: &[&Path],
+        env: &[(&str, &str)],
+        throttle: Option<(usize, Duration)>,
+        ctty: bool,
+        cwd: Option<&Path>,
     ) -> Session {
         // Close-on-exec: the editor must not inherit the master side, or
         // closing it here would not hang its terminal up.
@@ -103,6 +119,9 @@ impl Session {
             .env("XDG_CONFIG_HOME", "/nonexistent/flash-test-config");
         for (k, v) in env {
             cmd.env(k, v);
+        }
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
         }
         let child = cmd.spawn().unwrap();
         let master = File::from(master);
@@ -160,15 +179,28 @@ impl Session {
 
     /// Closes every copy of the master side, as a terminal emulator that
     /// quits (or an ssh connection that drops) does: the editor's terminal
-    /// hangs up. Returns the child, which is all that is left to watch.
-    fn hang_up(mut self) -> Child {
+    /// hangs up. The session's own copies are swapped for `/dev/null`.
+    fn hang_up(&mut self) {
         self.stop_reading.store(true, Ordering::Relaxed);
         if let Some(reader) = self.reader.take() {
             reader.join().unwrap();
         }
-        drop(self.master);
-        drop(self.slave);
-        self.child
+        let null = || {
+            File::options()
+                .read(true)
+                .write(true)
+                .open("/dev/null")
+                .unwrap()
+        };
+        self.master = null();
+        self.slave = null();
+    }
+
+    /// Waits until the editor reports a save on its status line ("saved
+    /// <path>, N bytes", after the status line's two-space separator, so
+    /// never "unsaved"), instead of sleeping and hoping (Stage 10b).
+    fn wait_saved(&mut self) {
+        self.wait_until("the save reported", |s| s.text().contains("  saved "));
     }
 
     fn modes(&self) -> LocalModes {
@@ -283,6 +315,16 @@ impl Session {
     }
 }
 
+/// A test that fails leaves no editor running (Stage 10b).
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 const KITTY_PUSH: &str = "\u{1b}[>1u";
 const KITTY_POP: &str = "\u{1b}[<1u";
 
@@ -338,7 +380,11 @@ fn types_resizes_and_saves(input: &str) {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("doc.txt");
     fs::write(&doc, "abc\n").unwrap();
-    let mut s = Session::start(&[&doc], &[("FLASH_INPUT", input)]);
+    let mut s = Session::start_in(
+        dir.path(),
+        &[Path::new("doc.txt")],
+        &[("FLASH_INPUT", input)],
+    );
     s.wait_ready();
     s.send(b"ix");
     s.wait_until("the typed key drawn", |s| s.text().contains("[+]  1:2"));
@@ -362,10 +408,10 @@ fn types_resizes_and_saves(input: &str) {
     // Ctrl+S: the save runs on the I/O thread; its report must wake the
     // loop, or the quit below would ask about unsaved changes.
     s.send(b"\x13");
-    s.wait_until("the save reported", |_| {
+    s.wait_until("the save written", |_| {
         fs::read_to_string(&doc).is_ok_and(|t| t == "xabc\n")
     });
-    thread::sleep(Duration::from_millis(200));
+    s.wait_saved();
     s.send(b"\x11");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
@@ -385,7 +431,7 @@ fn a_new_file_takes_the_configured_line_ending() {
     s.wait_ready();
     s.send(b"iX\r\x13");
     s.wait_until("the save", |_| doc.exists());
-    thread::sleep(Duration::from_millis(200));
+    s.wait_saved();
     s.send(b"\x11");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
@@ -418,7 +464,7 @@ fn confirming_an_overwrite_writes_the_file_asked_for() {
     s.wait_until("the destination written", |_| {
         fs::read_to_string(&destination).is_ok_and(|t| t == "NEWoriginal\n")
     });
-    thread::sleep(Duration::from_millis(200));
+    s.wait_saved();
     s.send(b"\x11");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
@@ -567,10 +613,10 @@ fn a_terminal_that_hangs_up_ends_the_editor() {
         fs::write(&doc, "abc\n").unwrap();
         let mut s = Session::start_full(&[&doc], &[("FLASH_INPUT", input)], None, ctty);
         s.wait_ready();
-        let mut child = s.hang_up();
+        s.hang_up();
         let deadline = Instant::now() + Duration::from_secs(5);
         let exited = loop {
-            if let Some(status) = child.try_wait().unwrap() {
+            if let Some(status) = s.child.try_wait().unwrap() {
                 break Some(status);
             }
             if Instant::now() > deadline {
@@ -578,10 +624,6 @@ fn a_terminal_that_hangs_up_ends_the_editor() {
             }
             thread::sleep(Duration::from_millis(10));
         };
-        if exited.is_none() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
         let what = format!("{input}, controlling terminal: {ctty}");
         let status = exited.unwrap_or_else(|| panic!("{what}: still running 5 s after hang-up"));
         assert!(!status.success(), "{what}: {status:?}");
@@ -619,7 +661,7 @@ fn a_worker_panic_keeps_the_terminal_and_the_editor() {
     s.wait_until("saved", |_| {
         fs::read_to_string(&doc).is_ok_and(|t| t == "xabc\n")
     });
-    thread::sleep(Duration::from_millis(200));
+    s.wait_saved();
     s.send(b"\x11");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}");
