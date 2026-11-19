@@ -744,11 +744,11 @@ fn lsp_event(editor: &mut Editor, lsp: &Lsp, times: &mut LspTimes, event: LspEve
 
 /// Replays a trace headless: every event through the editor at its
 /// recorded time, each frame rendered into a memory sink; prints one JSON
-/// latency summary line. Requests are dropped: a replay never touches a
-/// file or the terminal.
-/// Replays a trace headless and prints latency. Keys mean what a config
-/// binds them to: `config` (or the default keymap) is applied, and a
-/// mismatch with the recorded config is reported on stderr.
+/// latency summary line. Searches run synchronously; every other request
+/// is dropped: a replay never touches a file or the terminal. Keys mean
+/// what a config binds them to: `config` (or the default keymap) is
+/// applied, and a mismatch with the recorded config is reported on
+/// stderr.
 fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
     let file = File::open(trace_path).map_err(|e| format!("{}: {e}", trace_path.display()))?;
     let at = |e: trace::TraceError| format!("{}: {e}", trace_path.display());
