@@ -1,11 +1,13 @@
-# FLASH — Master Engineering Plan (revision 3)
+# FLASH — Master Engineering Plan (revision 4)
 
 A fast, extensible Rust text editor built on the Crop rope, delivered in 12 gated stages.
 
 Revision 2 replaced the original 10-stage plan
 ([Appendix A](#appendix-a--changes-from-revision-1)). Revision 3 (2026-11-17, after Stage 7a)
 folds in a review of the measured latency and the code so far; it changes Stage 7b onward and
-is listed in [Appendix B](#appendix-b--changes-from-revision-2).
+is listed in [Appendix B](#appendix-b--changes-from-revision-2). Revision 4 (2026-11-19, after
+Stage 10) adds Stage 10b (review fixes) and Stage 11, and moves plugins to Stage 12
+([Appendix C](#appendix-c--changes-from-revision-3)).
 
 ---
 
@@ -633,6 +635,94 @@ background parsing is recorded and within budget.
   applied.
 - Stress: a fake server that floods diagnostics and answers late; a server that hangs.
 
+### Stage 10b — Fixes from the code review of Stages 1–9 *(before Stage 11)*
+
+A `/code-review high` of all code outside Stage 10, as it stands on `stage-10` (2026-11-19),
+in five parts by stage area. It found 43 issues and fixed none. Five were reproduced with
+scratch tests. The rest come from reading the code. No test suites ran in that review.
+
+Only a summary reached this plan, with parts of several entries cut off. Text in *[brackets]*
+was filled in from reading the cited code here. "Read here" means the defect was confirmed by
+reading the code on `stage-10`, not by running it. Anything still missing comes from the
+reviewer's full list. The reviewer's 10 findings on Stage 10 are not in the summary. They are
+added to this stage when the full list is recorded.
+
+**Rules.** One fix per commit, each with a regression test that fails before the fix
+(section 3). An unconfirmed finding is first reproduced or disproved. One that does not hold
+is recorded as such, not fixed. The stage gate (section 3) runs as for any stage. The report
+is `docs/stages/stage-10b.md`, with one row per finding: fixed (commit and test), not a bug
+(evidence), or deferred (reason).
+
+**Group A: hangs, lost saves, a broken terminal, a broken common key. Fixed first.**
+
+| # | Stages | Where | Problem | Checked |
+|---|---|---|---|---|
+| 1 | 6–7c | `apps/flash/src/source.rs` (`Polled`) | When the terminal closes or ssh drops, Flash spins at 100% CPU and never exits. The read loop retries a 0-byte or EIO read, so the SIGHUP that arrives is never handled and shutdown never runs. | Reviewer confirmed the read-loop behaviour |
+| 2 | 6–7 | `editor/builtin.rs:682` (`select_lines`) | `x` fails when the selection ends in a non-ASCII character ("offset 1 is not on a UTF-8 character boundary" for `é`). *[`r.end() - 1` steps into the character instead of back to its start.]* | Reproduced; read here |
+| 3 | 4–5 | `file/save.rs:327` (`atomic`) | A save fails when the file is writable but its directory is not, and for bind-mounted single files (Docker's `/etc/…`). There is no in-place fallback in these cases. *[Only the ownership check falls back to `in_place`.]* | Read here |
+| 4 | 4–5 | `file/save.rs:251` (`sibling`) | A file whose name is near the 255-byte `NAME_MAX` cannot be saved at all. The temp and backup names add `.` and `.flash-<pid>-<nanos>-<i>.<ext>` (about 30 bytes) and go over the limit. | Read here |
+| 5 | 6–7 | `editor/commands.rs:226` | A save conflict replaces whatever prompt is open by assigning `self.prompt` without the close path. The replaced prompt's intent stays in place, so the editor later quits unexpectedly. It also leaves a `/` search's state behind. | Read here (the assignment); the consequences are the reviewer's |
+| 6 | 4–5 | `document/mod.rs:112` (`saving`) | Two overlapping saves overwrite each other's "saving" mark (one `Option<NodeId>`). The first to finish clears it while the second is still in flight, so the document is treated as unsaved, and its modified flag follows whichever save finished last. | Read here |
+| 7 | 6–7c | `flash-term/src/terminal.rs:131` (panic hook) | A panic in a worker thread (LSP or syntax) restores the terminal. The main loop keeps running in cooked mode and draws over the shell's scrollback. | Read here (the hook is process-wide) |
+| 9 | 4–5 | `file/mod.rs:126` (`load`) | `load` reads metadata by path before opening the file. If another program replaces the file in between, the next save's conflict check compares against the wrong file's state. A FIFO swapped in could block the open. | Read here |
+| 10 | 6–7c | `apps/flash/src/main.rs:597` | A resize and a resize back to the same size within one batch leave stale or blank columns (`Emitter::resize` …, cut off in the summary). | Unconfirmed |
+
+**Group B: wrong behaviour without data loss.**
+
+| # | Stages | Where | Problem | Checked |
+|---|---|---|---|---|
+| 8 | 6–7 | `editor/config.rs:107` (`apply_config`) | Reloading the config drops global options set with `:set` (`soft-wrap`, for example): `unset_globals` clears them with the config's own values. | Read here |
+| 11 | 6–7c | render | Secondary cursors are drawn one cell past their selection (or, in a case cut off in the summary, not at all). Multi-cursor edits then look as if they will act one character off. | Unconfirmed |
+| 12 | 6–7c | `flash-term/src/input.rs` | The Super, Hyper and Meta modifiers are dropped. A kitty `Cmd`/`Super` chord arrives as the bare key, which runs a command or types the letter. | Unconfirmed |
+| 13 | 6–7 | `editor/commands.rs:480` | Cut shows no status message, because a later step clears it. Yank does show "copied 1 selection". | Unconfirmed |
+| 14 | 6–7 | `editor/find.rs` | In `:s` replacements, `\\` gives two backslashes instead of one. | Unconfirmed |
+| 15 | 1–3 | `motion/` | `w` stops mid-word when the cursor sits inside a combining mark. A stale layout hint makes vertical motion return an error instead of falling back. | Unconfirmed (two defects; one commit each) |
+
+**Group C: smaller behaviour issues.** Each is reproduced or disproved before it is fixed.
+Entries marked "cut off" were truncated in the summary and need the full list.
+
+- `is_modified` *(cut off)*: typing `x` and then Backspace leaves the file marked modified.
+- Pressing Enter *(cut off)*: a prompt that should stay open reopens, so only Esc closes it.
+- Quitting during *(cut off)*: the screen stays for up to 30 s with no message.
+- A second view of a very long line goes unhighlighted for a while.
+- The Tree-sitter match limit of 256 can silently drop highlights.
+- Language detection reruns only on an option change or save-as. A file typed into stays
+  undetected until an unrelated `:set`, which then switches the language.
+- A highlight *(cut off; query or grammar)* failure silently disables that language, with no
+  message.
+- A search match *(cut off)* in the visible window isn't underlined.
+- A CRLF trace *(cut off)* limit is rejected.
+- The pty tests *(cut off)* leave child processes behind when they fail.
+- Two latent issues with no trigger yet: an orphaned half of a wide character in the grid, and
+  a kitty keyboard pop *(cut off)* after its push failed.
+
+**Group D: performance and cleanup (about 15 items, 11 legible).** Hot-path items are
+measured before and after the fix. Each cleanup lands as its own commit with no change in
+behaviour, covered by the existing tests.
+
+- Repeated work on hot paths:
+  - Each commit *(cut off)* three times.
+  - Every option change re-detects the language of every open document.
+  - Every message reruns the syntax-window calculation for every document.
+  - Each changed frame scans the full screen twice.
+  - `goto` and `:t` *(cut off)* along the path.
+- Duplicated code:
+  - The step back to a character boundary is copied 4–5 times (`strategies.rs:33`,
+    `editor/syntax.rs:506`, …). The `x` fix (#2) uses the shared helper.
+  - The FNV hash is written out twice.
+  - Line-ending *(cut off)*.
+  - The change-set group parsing is hand-written three times.
+  - Undo and redo repeat `goto`'s logic.
+  - Code that redoes what the chunk API already provides *(cut off)*.
+
+Housekeeping: the review left scratch build output in `target/tmp/probe` (untracked). The
+owner may delete it.
+
+**Accept when**: groups A and B are each fixed with a test that failed first, or recorded as
+not a bug with evidence; groups C and D are fixed, disproved, or deferred with a reason in the
+report; the cut-off entries and the Stage 10 findings are recovered from the full list and
+handled the same way; the stage gate passes.
+
 ### Stage 11 — Helix keymap, line numbers, commands and pickers *(gated three times: 11a, 11b, 11c)*
 
 Owner request, 2026-11-19: make the default keymap Helix's, with the owner's exceptions below;
@@ -659,7 +749,8 @@ stage; the decisions already made are recorded here.
     next line instead (it moves, it does not extend).
   - `ret` in normal mode is go-to-word: Helix's `g w` jump labels.
   - `space x` runs a shell command, like Emacs's `compile` or vim's `:!` (11c).
-  - `space v` substitutes: the prompt opens as `s/` on the selections when anything is selected,
+  - `space v` substitutes: the prompt opens as `s/` on the selections when anything is selected
+    ("selected" is defined under Open, below),
     else as `%s/` on the whole file. A leading `\v` is accepted and dropped: Flash's regex syntax
     already behaves like vim's very-magic, and in it `\v` means a vertical tab.
 - **Line numbers:** relative numbering shows the cursor's own line as its real number (vim's
@@ -684,19 +775,46 @@ stage; the decisions already made are recorded here.
   layer (`tab down`) made `tab x` drop the pending accept.
 - Line numbers: option `line-numbers` = `off` | `absolute` | `relative`, default `off`,
   resolved per view like every option. The column is as wide as the last line's number plus
-  one space. Relative numbers count file lines from the primary cursor, which is what `j` and
-  `k` move by; wrapped continuation rows are blank. The core lays text out in the view's width
-  minus the column (wrapping, horizontal scroll, the cursor's column), so the renderer and the
-  layout agree. Styles `ui.linenr` and `ui.linenr.selected`, as in Helix.
+  one space. Relative numbers count **file lines** from the primary cursor's line, whatever the
+  vertical motions move by; wrapped continuation rows are blank. Numbers and motions are
+  separate rules: today `j`/`k` move by file lines and `g j`/`g k` by rows (vim's convention);
+  11b gives them Helix's meaning (`j`/`k` by visual rows, `g j`/`g k` by file lines). With wrap
+  on, the line labelled *n* is then `n g j` away, not `n j`. With wrap off the two agree. The
+  core lays text out in the view's width minus the column (wrapping, horizontal scroll, the
+  cursor's column), so the renderer and the layout agree. Styles `ui.linenr` and
+  `ui.linenr.selected`, as in Helix.
+- A view too narrow for the column: when the view's width minus the column would leave less
+  than a minimum text width (at least one double-width grapheme; the number is fixed in 11a's
+  design), the column is not drawn in that view and the text gets the full width. The rule is
+  per view and re-evaluated on resize and split. The text never gets zero or negative width.
 - Tests: each review case checks both where the cursor is painted and what `d` deletes
   (one-character words, punctuation, blank lines, line ends, CRLF, wide and combining
   characters); the focus and completion-chord cases; line numbers with wrap on and off,
-  horizontal scroll, splits, a resize, and a document that grows past 9, 99 or 999 lines.
+  horizontal scroll, splits, a resize, and a document that grows past 9, 99 or 999 lines;
+  relative numbers on a wrapped line (the label counts file lines while row motion moves by
+  rows); a split resized across the narrow-view threshold in both directions.
 
 **11b — Helix's default keymap**
 
+- **First deliverable: the parity table, which sets 11b's scope.** Before any 11b binding work,
+  pin the reference: a Helix release tag and the commit of its default keymap source, both
+  recorded in the table's header. Every key in that keymap gets one row and one class:
+  - **same**: the same behaviour as Helix. Being bound to a command with the same name is not
+    enough.
+  - **owner exception**: listed above, with its rule.
+  - **deferred**: with the missing feature named and the stage or decision that would add it.
+    This covers bindings that need LSP methods the client does not send. Today it sends only
+    definition, hover and completion (`flash-lsp` `client.rs`), so `=` (formatting), `g y`,
+    `g i`, `space h`, `space r`, `space a` and signature help are deferred unless the owner adds
+    them. It also covers bindings that need a subsystem no gate builds (DAP's `space g`).
+  The table is reviewed with 11b's design. A key moves from deferred to same only with a
+  behaviour test.
+- `C-i` and `tab`: without the kitty keyboard protocol, a terminal sends `C-i` as Tab. Normal
+  mode binds `tab` to the same command as `C-i` (jump forward), so `C-i` works on every
+  terminal. Insert mode's `tab` stays `insert-tab` / `completion-accept`.
 - Goto (`g`), match (`m`), view (`z`, `Z`), window (`C-w`) and space modes as Helix lays them
-  out. Splits move from `space s` / `space v` to `C-w s` / `C-w v`.
+  out. Splits move from `space s` / `space v` to `C-w s` / `C-w v`. Vertical motions take
+  Helix's meaning (11a): `j`/`k`/`down`/`up` by visual rows, `g j`/`g k` by file lines.
 - Motions and edits Flash lacks: `f`/`t`/`F`/`T`, `r`, `~` and the case commands, `>`/`<`, `J`,
   `C-a`/`C-x`, `&`, `_`, `A-;`, comments, paging (`C-b`, `C-f`, `C-u`, `C-d`).
 - Text objects for `mi`/`ma` (word, WORD, paragraph, the bracket and quote pairs, and the
@@ -707,10 +825,15 @@ stage; the decisions already made are recorded here.
 - Go-to-word labels on `ret` (and `g w`).
 - The owner's exceptions: `X`, `V`, `space v`.
 - Tests: a table test over the pinned reference, checking that every key resolves to the
-  intended command or is listed as a deviation. Behaviour tests per new command, against
-  selections as text and against what `d` deletes. Macro record and replay, undo of a
-  replayed macro, and a macro that edits several cursors. The seek rule (inside, after on the
-  line, no pair on the line, nested pairs, quotes with escapes).
+  command its row names and that no key is missing a row. That only checks wiring, so
+  behaviour tests carry the weight. One per new command, and one for each high-use binding
+  that already existed and is kept (`w`/`b`/`e` and the WORD forms, `x`, `d`, `c`, `y`/`p`,
+  `u`/`U`, `j`/`k` with wrap on and off, `/`, `n`/`N`, `s`, `;`, `,`), checked against
+  selections as text and what `d` deletes. The list is fixed in 11b's design. Macro record and
+  replay, undo of a replayed macro, and a macro that edits several cursors. The seek rule
+  (inside, after on the line, no pair on the line, nested pairs, quotes with escapes).
+  `space v`'s prefilled prompt text for each case in the open item below, as well as the
+  substitution result. `C-i` sent as Tab.
 
 **11c — Shell commands and pickers**
 
@@ -720,31 +843,88 @@ stage; the decisions already made are recorded here.
   command can be stopped. Output is bounded (capped, with a note when it is cut). On a
   `path:line:col` line in the output, `ret` opens that place (a compile command's errors).
   Helix's `|`, `!`, `A-|`, `A-!` and `$` (pipe the selections through a command, insert or
-  append its output, keep the selections it accepts) on the same runner.
+  append its output, keep the selections it accepts) on the same runner. The stop key is named
+  in 11c's design, because `C-c` in normal mode is Helix's comment toggle.
+- **Selection filters finish late, so their edits follow Stage 10's stale-edit rule.** A
+  filter captures its document, view, revision and ranges when it starts. When it finishes:
+  - If the document is closed or its revision has moved, nothing is applied and the status line
+    says so. The edit is never retargeted to the current selection.
+  - Otherwise every selection's result is applied as one transaction (one undo step), and the
+    originating view's selections are updated if that view still exists.
+  - If one selection's command fails (spawn error, non-zero exit for `|`, `!`, `A-|`, `A-!`),
+    nothing is applied and the status line names the failure. For `$`, an exit status is the
+    answer, not a failure. Only a spawn error or a stop leaves the selections unchanged.
+  - Stopping the command applies nothing.
+  - Output past the cap is never applied. A truncated filter result is a failure, unlike the
+    `space x` output document, which shows the cut with a note.
+  - Starting a filter while one runs on the same document stops the old one first.
 - A picker component: the popup grown into a filtered list with a preview, fuzzy matching with
   `frizbee` off the main thread for large sets, results bounded. Pickers: files (`space f`, honouring
   `.gitignore`), buffers (`space b`), document and workspace symbols (`space s`, `space S`,
   LSP), diagnostics (`space d`, `space D`), the jumplist (`space j`), global search
   (`space /`), the command palette (`space ?`), references (`g r`, LSP).
-- Tests: a command's output, exit status, stop, the output cap, and `ret` on an error line; a
-  command that hangs or floods output while typing stays responsive (pty). Pickers: matching
-  and ranking, cancellation when the query changes, a 100,000-file tree listed without
-  blocking input (pty), a stale result dropped after the query changed.
+- **Bounds at every step, not just on what is shown.** The app's channel is an unbounded
+  `mpsc::channel()` (`apps/flash/src/main.rs`), and a dropped stale message still costs a
+  dequeue, so the runner and the pickers are bounded at the source:
+  - Producer work: a picker's walk and match stop on cancellation, and the runner reads output
+    into a capped buffer it owns.
+  - Queued updates: each producer has at most one wake message in the channel at a time. Output
+    chunks are coalesced in the runner's buffer, and picker results go in a latest-wins slot,
+    like Stage 9's workers.
+  - UI work per frame: the main thread takes at most a fixed amount of output and one result
+    set per frame. The amounts are set in 11c's design.
+  The flood tests check that the number of queued messages per producer stays within its
+  bound.
+- **Latency is measured from outside the app.** `Polled` (`apps/flash/src/source.rs`) stamps a
+  key when it reads it, so bytes waiting unread in the pty are invisible to the app's own log.
+  11c's stress test also times from the harness writing a key to the pty master until that
+  key's effect appears in the output read back. Both numbers are reported.
+- Tests: see the two acceptance lists below.
 
-**Accept when**: every key in the pinned Helix reference is bound to its behaviour or listed
-as a deviation; the owner's exceptions behave as written; the review's keymap cases pass in
-both modes; line numbers in all three settings with wrap and scroll; the shell runner and the
-pickers never block typing (real-pty p99 still under 2 ms on the 1 MB fixture with a picker
-open and a command streaming output).
+**Accept when (11a)**: the review's keymap cases pass in both modes; line numbers in all three
+settings with wrap on and off, horizontal scroll, splits, and the narrow-view rule.
+
+**Accept when (11b)**: the parity table covers every key in the pinned reference, each
+classified as same, owner exception, or deferred with its reason; the table test passes; the
+behaviour tests for new and kept high-use bindings pass; the owner's exceptions behave as
+written.
+
+**Accept when (11c, runner)**: output, exit status, stop, the output cap and `ret` on an error
+line; each filter rule above (stale revision rejected, closed document, one undo step, one
+failing selection, stop, truncation, a second filter on the same document); a command that hangs
+or floods output while typing stays responsive. Real pty: p99 under 2 ms on the 1 MB fixture
+from the app's log, with the write-to-output p99 reported next to it.
+
+**Accept when (11c, pickers)**: matching and ranking; cancellation when the query changes; a
+stale result dropped after the query changed; a 100,000-file tree listed without blocking
+input; queued messages within bound. Real pty: the same two latency numbers with a picker open
+and a command streaming output at once.
 
 **Open**
 
-- `space v`: "anything is selected" taken as some selection longer than one grapheme (in normal
-  mode the cursor itself is a one-grapheme selection). 11b's design confirms it.
-- `frizbee` 0.13.0 (the version in the local cache) declares Rust 1.89. Flash's libraries and
-  binary build on 1.85 (DECISIONS 053), so using it raises that minimum to 1.89, unless an older
-  release builds on 1.85 (11c's design checks). Its only runtime dependency is optional
-  (`serde`); it uses `unsafe` for SIMD (allowed outside `flash-core`).
+- `space v`, **owner's decision needed before 11b's design**. In normal mode every range is at
+  least one grapheme (`min_grapheme`, `editor/mode.rs`), so length cannot tell a cursor from a
+  deliberate one-grapheme selection. Counterexample: `x` on a blank line selects one grapheme
+  (its newline), and a "longer than one grapheme" rule would open `%s/` on the whole file.
+  Several one-grapheme cursors are ambiguous the same way. Whatever the rule, the scope is part
+  of the prompt text and is read from it on Enter (`s/` on the selections, `%s/` on the whole
+  file). The prefill is therefore visible and editable, and it is what the tests check.
+  - (A, recommended) The owner's rule, defined exactly: `s/` when there is more than one range
+    or any range longer than one grapheme, otherwise `%s/`. The cases it misreads show `%s/`
+    before Enter, and the edit is one undo step.
+  - (B, the review's) `s/` whenever it is ambiguous, so `%s/` is always typed. That reverses the
+    owner's choice for the plain cursor, the common case.
+  - (C) `s/` always. The whole file is `%` (Helix's select-all) then `space v`.
+- `frizbee` and the Rust minimum, **decided before 11c is built**. 0.13.0 (the version in the
+  local cache) declares Rust 1.89. Flash's libraries and binary build on 1.85 (DECISIONS 053).
+  Older releases are not checked here, and one that declares no minimum is not shown to build
+  on 1.85. Either:
+  - the owner approves raising the build minimum to 1.89, as an amendment to DECISIONS 053; or
+  - the chosen version passes `cargo +1.85 build --locked` for the libraries and the binary,
+    and that becomes a gate. No 1.85 toolchain is installed here and the sandbox cannot
+    install one (DECISIONS 053), so the owner runs this check or provides the toolchain.
+  Its only runtime dependency is optional (`serde`); it uses `unsafe` for SIMD (allowed outside
+  `flash-core`).
 - The file picker's walk: the `ignore` crate (in the local cache) for `.gitignore`, or written
   here. Needs the owner's approval as a dependency.
 - LSP rename and code actions (Helix's `space r`, `space a`) were Stage 10 non-goals. They are
@@ -892,3 +1072,23 @@ Made 2026-11-19 at the owner's request, after Stage 10.
    (11a, 11b, 11c), like Stage 7.
 2. **Luau scripting and plugins move to Stage 12.** Nothing in them changes. A scripted
    keymap (Stage 12) builds on the Stage 11 commands.
+3. **Stage 11 corrected after a review of the plan (2026-11-19).** The review's claims were
+   checked against `stage-10`.
+   - Relative numbers and vertical motions are separate rules, since Helix's `j`/`k` move by
+     rows. There is a rule for views too narrow for the line-number column.
+   - The parity table, with each key classed as same, owner exception or deferred, is 11b's
+     first deliverable and scopes it. LSP-backed keys the client cannot send are deferred.
+     Behaviour tests cover kept high-use bindings. There is a fallback for `C-i` arriving as
+     Tab.
+   - `space v`'s scope is shown in the prompt, with a counterexample to the length rule and
+     options for the owner.
+   - Selection filters follow the stale-edit rule: captured revision, one undo step, nothing
+     applied on failure, stop or truncation.
+   - Producers, queued messages and per-frame work are bounded separately. Latency is also
+     measured from the pty master.
+   - The `frizbee` version waits on a decision about the Rust minimum.
+   - Each gate has its own acceptance list.
+4. **Stage 10b: fixes from a code review of Stages 1–9, before Stage 11 (2026-11-19).** It
+   has 43 findings in four groups, one commit and one regression test per fix. Several entries
+   reached the plan cut off, and they and the reviewer's 10 Stage 10 findings come from the
+   full list.
