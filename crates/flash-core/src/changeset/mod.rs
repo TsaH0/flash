@@ -63,6 +63,8 @@ use std::fmt;
 
 use compact_str::CompactString;
 
+use crate::text::TextError;
+
 mod apply;
 mod builder;
 mod compose;
@@ -206,6 +208,9 @@ pub enum ChangeSetError {
     /// Positions passed for sorted mapping are not sorted: element `index`
     /// is smaller than the one before it.
     UnsortedPositions { index: usize },
+    /// A text edit failed after the change set was validated for the text:
+    /// a bug in Flash, reported as what it is (Stage 10b D14).
+    Internal(TextError),
 }
 
 impl fmt::Display for ChangeSetError {
@@ -239,6 +244,7 @@ impl fmt::Display for ChangeSetError {
                     "position at index {index} is smaller than the one before it"
                 )
             }
+            Self::Internal(e) => write!(f, "internal error: a validated edit failed: {e}"),
         }
     }
 }

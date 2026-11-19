@@ -126,19 +126,5 @@ impl ChangeSet {
 /// out. Reaching this is a bug, caught in debug builds.
 fn after_validation(e: TextError) -> ChangeSetError {
     debug_assert!(false, "text edit failed after validation: {e}");
-    match e {
-        TextError::NotCharBoundary { offset } => ChangeSetError::NotCharBoundary { offset },
-        TextError::OffsetOutOfBounds { offset, len } => ChangeSetError::LengthMismatch {
-            expected: offset,
-            actual: len,
-        },
-        TextError::InvertedRange { start, end } => ChangeSetError::LengthMismatch {
-            expected: start,
-            actual: end,
-        },
-        TextError::LineOutOfBounds { line, line_count } => ChangeSetError::LengthMismatch {
-            expected: line,
-            actual: line_count,
-        },
-    }
+    ChangeSetError::Internal(e)
 }
