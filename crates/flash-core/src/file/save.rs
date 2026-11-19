@@ -1,6 +1,6 @@
 //! Saving: atomic replace, or in place behind a backup.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -240,23 +240,68 @@ fn link_count(_: &fs::Metadata) -> u64 {
     1
 }
 
-/// A fresh name next to `target`: `.<name>.flash-<pid>-<nanos>-<i>.<ext>`.
-fn sibling(target: &Path, ext: &str, i: u32) -> PathBuf {
+/// The longest file name most file systems take, in bytes (`NAME_MAX`).
+const NAME_MAX: usize = 255;
+
+/// A fresh name for a file about `target`, in `dir` (`None`: next to
+/// `target`): `.<name>.flash-<pid>-<nanos>-<i>.<ext>`, with `<name>` cut so
+/// the whole stays within [`NAME_MAX`] bytes (Stage 10b #4).
+fn sibling(target: &Path, dir: Option<&Path>, ext: &str, i: u32) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
+    let suffix = format!(".flash-{}-{nanos}-{i}.{ext}", std::process::id());
+    let room = NAME_MAX.saturating_sub(1 + suffix.len());
     let mut name = OsString::from(".");
-    name.push(target.file_name().unwrap_or_default());
-    name.push(format!(".flash-{}-{nanos}-{i}.{ext}", std::process::id()));
-    target.with_file_name(name)
+    name.push(cut_name(target.file_name().unwrap_or_default(), room));
+    name.push(suffix);
+    match dir {
+        Some(dir) => dir.join(name),
+        None => target.with_file_name(name),
+    }
 }
 
-/// Creates a new file next to `target` that did not exist before.
-fn create_sibling(target: &Path, ext: &str, mode: u32) -> io::Result<(PathBuf, File)> {
+/// `name`'s first `max` bytes at most: on a character boundary when it is
+/// UTF-8, else (Unix) by bytes.
+fn cut_name(name: &OsStr, max: usize) -> OsString {
+    if name.len() <= max {
+        return name.to_owned();
+    }
+    if let Some(s) = name.to_str() {
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        return OsString::from(&s[..end]);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        OsStr::from_bytes(&name.as_bytes()[..max]).to_owned()
+    }
+    #[cfg(not(unix))]
+    {
+        let lossy = name.to_string_lossy();
+        let mut end = max.min(lossy.len());
+        while !lossy.is_char_boundary(end) {
+            end -= 1;
+        }
+        OsString::from(&lossy[..end])
+    }
+}
+
+/// Creates a new file about `target` (in `dir`, else next to it) that did
+/// not exist before.
+fn create_sibling(
+    target: &Path,
+    dir: Option<&Path>,
+    ext: &str,
+    mode: u32,
+) -> io::Result<(PathBuf, File)> {
     let mut last = None;
     for i in 0..100 {
-        let path = sibling(target, ext, i);
+        let path = sibling(target, dir, ext, i);
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -324,7 +369,8 @@ fn atomic(
     // A new file gets the default permissions (0o666 less the umask); a
     // replacement starts private and gets the target's below.
     let mode = if existing.is_some() { 0o600 } else { 0o666 };
-    let (temp, file) = create_sibling(target, "tmp", mode).map_err(io_error(Phase::CreateTemp))?;
+    let (temp, file) =
+        create_sibling(target, None, "tmp", mode).map_err(io_error(Phase::CreateTemp))?;
     // From here on, any failure removes the temp file.
     let fail = |phase: Phase, e: io::Error| {
         let _ = fs::remove_file(&temp);
@@ -379,7 +425,7 @@ fn in_place(
     // 1. A flushed copy of the original next to it.
     hook(Phase::Backup).map_err(io_error(Phase::Backup))?;
     let (backup, mut copy) =
-        create_sibling(target, "bak", 0o600).map_err(io_error(Phase::Backup))?;
+        create_sibling(target, None, "bak", 0o600).map_err(io_error(Phase::Backup))?;
     let made = File::open(target)
         .and_then(|mut original| io::copy(&mut original, &mut copy))
         .and_then(|_| copy.sync_all());

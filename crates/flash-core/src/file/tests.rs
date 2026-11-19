@@ -297,6 +297,41 @@ fn save_into_a_read_only_directory_fails_and_changes_nothing() {
     assert!(leftovers(&d, &["f.txt"]).is_empty());
 }
 
+/// Stage 10b #4: a name near the 255-byte limit still saves: the temp and
+/// backup names are cut to fit. New file, replacement, and in place.
+#[test]
+fn a_name_near_the_length_limit_saves() {
+    for len in [200, 240, 255] {
+        let d = dir();
+        let name = "n".repeat(len - 4) + ".txt";
+        let p = d.path().join(&name);
+        save(&p, &text("one\n"), false, None, false).unwrap();
+        let loaded = load(&p).unwrap();
+        save(&p, &text("two\n"), false, Some(&loaded.disk), false).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "two\n", "{len}");
+        let link = d.path().join("link");
+        fs::hard_link(&p, &link).unwrap();
+        let loaded = load(&p).unwrap();
+        let saved = save(&p, &text("three\n"), false, Some(&loaded.disk), false).unwrap();
+        assert!(matches!(saved.method, SaveMethod::InPlaceHardLinks(2)));
+        assert_eq!(fs::read_to_string(&link).unwrap(), "three\n", "{len}");
+        assert!(leftovers(&d, &[&name, "link"]).is_empty(), "{len}");
+    }
+    // A name that is not UTF-8 is cut by bytes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let d = dir();
+        let mut bytes = vec![0xff; 250];
+        bytes.extend_from_slice(b".txt");
+        let p = d.path().join(std::ffi::OsStr::from_bytes(&bytes));
+        save(&p, &text("x\n"), false, None, false).unwrap();
+        let loaded = load(&p).unwrap();
+        save(&p, &text("y\n"), false, Some(&loaded.disk), false).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"y\n");
+    }
+}
+
 #[test]
 fn changed_on_disk_is_a_conflict_until_forced() {
     let d = dir();
