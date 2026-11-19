@@ -65,10 +65,7 @@ impl Matcher {
         text.check_offset(window.start)?;
         text.check_offset(window.end)?;
         let total = text.byte_len();
-        let mut end = window.end.saturating_add(overrun).min(total);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = text.floor_char_boundary(window.end.saturating_add(overrun).min(total));
         let mut found = Vec::new();
         let mut pos = window.start;
         while pos < window.end {
@@ -334,24 +331,24 @@ impl Matcher {
 /// leading byte.
 fn char_len_at(chunks: &[&str], starts: &[usize], pos: usize) -> usize {
     let index = starts.partition_point(|&s| s <= pos) - 1;
-    match chunks[index].as_bytes()[pos - starts[index]] {
-        b if b < 0x80 => 1,
-        b if b < 0xE0 => 2,
-        b if b < 0xF0 => 3,
-        _ => 4,
-    }
+    utf8_len(chunks[index].as_bytes()[pos - starts[index]])
 }
 
 /// The length of the char at `pos` (< the text's length).
 fn char_len(text: &Text, pos: usize) -> usize {
     match text.chunk_containing(pos) {
-        Some((chunk, start)) => match chunk.as_bytes()[pos - start] {
-            b if b < 0x80 => 1,
-            b if b < 0xE0 => 2,
-            b if b < 0xF0 => 3,
-            _ => 4,
-        },
+        Some((chunk, start)) => utf8_len(chunk.as_bytes()[pos - start]),
         None => 1,
+    }
+}
+
+/// The length of the UTF-8 sequence a leading byte starts.
+fn utf8_len(lead: u8) -> usize {
+    match lead {
+        b if b < 0x80 => 1,
+        b if b < 0xE0 => 2,
+        b if b < 0xF0 => 3,
+        _ => 4,
     }
 }
 

@@ -94,14 +94,11 @@ impl Editor {
                 return Some(id);
             }
         }
-        let end = text
-            .line_range(0)
-            .map_or(0, |r| r.end)
-            .min(FIRST_LINE_BYTES);
-        let mut end = end;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = text.floor_char_boundary(
+            text.line_range(0)
+                .map_or(0, |r| r.end)
+                .min(FIRST_LINE_BYTES),
+        );
         let first = text
             .slice(0..end)
             .map(|s| s.to_string())
@@ -429,7 +426,7 @@ impl Editor {
                 let reach = if wrap { rows_left } else { per_line };
                 let a = range.start.max(anchor.saturating_sub(per_line / 4));
                 let b = range.end.min(anchor.saturating_add(reach));
-                let piece = floor_boundary(text, a)..floor_boundary(text, b);
+                let piece = text.floor_char_boundary(a)..text.floor_char_boundary(b);
                 if !piece.is_empty() {
                     windows.push(piece);
                 }
@@ -547,13 +544,4 @@ impl Editor {
         );
         scopes
     }
-}
-
-/// The largest char boundary of `text` at or before `offset`.
-fn floor_boundary(text: &Text, offset: usize) -> usize {
-    let mut at = offset.min(text.byte_len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    at
 }
