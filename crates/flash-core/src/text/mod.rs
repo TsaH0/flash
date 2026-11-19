@@ -234,6 +234,18 @@ impl Text {
         offset <= self.byte_len() && self.rope.is_char_boundary(offset)
     }
 
+    /// The largest valid position at or before `offset` (clamped to the
+    /// length): `offset` itself on a char boundary, else the start of the
+    /// character it falls inside. Never panics. O(log n); at most three
+    /// steps back, since a UTF-8 character is at most four bytes.
+    pub fn floor_char_boundary(&self, offset: usize) -> usize {
+        let mut at = offset.min(self.byte_len());
+        while !self.rope.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+
     /// Returns `Ok(())` if `offset` is a valid position. O(log n).
     pub fn check_offset(&self, offset: usize) -> Result<(), TextError> {
         let len = self.byte_len();

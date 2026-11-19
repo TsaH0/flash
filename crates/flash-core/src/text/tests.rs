@@ -550,3 +550,17 @@ fn graphemes_match_reference_boundaries() {
         Some(TextError::NotCharBoundary { offset: 1 })
     );
 }
+
+#[test]
+fn floor_char_boundary_steps_back_into_no_character() {
+    let s = "aé中😀";
+    let t = Text::from(s);
+    for offset in 0..=s.len() + 2 {
+        let expected = (0..=offset.min(s.len()))
+            .rev()
+            .find(|&o| s.is_char_boundary(o))
+            .unwrap();
+        assert_eq!(t.floor_char_boundary(offset), expected, "{offset}");
+    }
+    assert_eq!(Text::default().floor_char_boundary(5), 0);
+}

@@ -678,8 +678,10 @@ static MODAL: &[(&str, &str, Body)] = &[
 /// more line.
 fn select_lines(text: &crate::Text, r: Range) -> Result<Range, crate::TextError> {
     let start = text.line_start(text.line_of_offset(r.start())?)?;
+    // The start of the selection's last character (not the byte before
+    // the end, which may be inside it).
     let last = if r.end() > r.start() {
-        r.end() - 1
+        text.floor_char_boundary(r.end() - 1)
     } else {
         r.end()
     };
