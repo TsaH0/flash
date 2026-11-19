@@ -384,3 +384,28 @@ fn an_invalid_pattern_drops_a_pending_search() {
     ed.search_done(job.run());
     assert_eq!(primary(&ed, v), (0, 1), "the old result is not applied");
 }
+
+/// Stage 10b #14: in a replacement, `\\` is one backslash (the regex
+/// crate's replacement syntax takes `\` literally, so it was written
+/// twice). In the pattern it stays the regex escape for a backslash.
+#[test]
+fn a_doubled_backslash_in_a_replacement_is_one_backslash() {
+    assert_eq!(
+        parse_substitution(r"/a/x\\y/"),
+        Some(("a".to_owned(), r"x\y".to_owned()))
+    );
+    assert_eq!(
+        parse_substitution(r"/\\/\\\\/"),
+        Some((r"\\".to_owned(), r"\\".to_owned())),
+        "a backslash in the pattern, two in the replacement"
+    );
+    // Through the command: `C:\dir` becomes `C:/dir` and back.
+    let mut ed = Editor::new(40, 5);
+    let doc = ed.open(Text::from(r"C:\dir"), None);
+    let view = ed.open_view(doc).unwrap();
+    let _ = view;
+    ed.command_line(r"%s/\\/\//");
+    assert_eq!(ed.document(doc).unwrap().text().to_string(), "C:/dir");
+    ed.command_line(r"%s|/|\\|");
+    assert_eq!(ed.document(doc).unwrap().text().to_string(), r"C:\dir");
+}
