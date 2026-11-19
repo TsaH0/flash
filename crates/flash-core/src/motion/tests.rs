@@ -282,3 +282,21 @@ fn width_rules() {
         Err(TextError::OffsetOutOfBounds { offset: 3, len: 2 })
     );
 }
+
+/// Stage 10b #15a: `w` from a head inside a cluster (between `e` and its
+/// combining acute) moves as it does from the cluster's start: the rest
+/// of the cluster belongs to its word, not a punctuation run of its own.
+#[test]
+fn word_forward_from_inside_a_combining_cluster() {
+    let s = "e\u{301}xy z";
+    let word = Motion::Word {
+        count: 1,
+        direction: Direction::Forward,
+    };
+    let z = s.find('z').unwrap();
+    assert_eq!(go(s, 0, word), z);
+    assert_eq!(go(s, 1, word), z, "from inside the cluster");
+    // A cluster that is punctuation: the mark stays with it.
+    let s = "-\u{301}-ab";
+    assert_eq!(go(s, 1, word), s.find('a').unwrap());
+}
