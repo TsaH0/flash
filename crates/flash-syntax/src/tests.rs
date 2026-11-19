@@ -529,3 +529,25 @@ fn review_merged_edits_stay_bounded() {
         );
     }
 }
+
+/// Stage 10b (C): a window with more matches in progress at once than the
+/// query cursor's limit (deeply nested generics) still gets every
+/// highlight: the window is run again with a larger limit, instead of
+/// Tree-sitter silently dropping matches.
+#[test]
+fn a_window_past_the_match_limit_is_fully_highlighted() {
+    let n = 1000;
+    let text = format!("type T = {}u8{};\n", "Vec<".repeat(n), ">".repeat(n));
+    let (mut ed, _, _) = editor_with(&text, "main.rs");
+    let job = job_of(&mut ed).unwrap();
+    let mut syntax = Syntax::new();
+    let mut state = None;
+    let done = syntax.run(&mut state, job, &not_cancelled()).unwrap();
+    let vec_starts: Vec<usize> = text.match_indices("Vec").map(|(i, _)| i).collect();
+    assert_eq!(vec_starts.len(), n);
+    let highlighted = vec_starts
+        .iter()
+        .filter(|&&i| done.spans.iter().any(|s| s.start <= i && i < s.end))
+        .count();
+    assert_eq!(highlighted, n, "every `Vec` has a highlight");
+}
