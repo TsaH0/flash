@@ -163,9 +163,12 @@ impl<R: BufRead> TraceReader<R> {
     fn next_line(&mut self) -> Result<bool, TraceError> {
         loop {
             self.buf.clear();
+            // The limit is on the content: room for it and a CRLF
+            // terminator, so a CRLF line of exactly the limit is read as
+            // an LF one is (Stage 10b).
             let limit = u64::try_from(self.max_line)
                 .unwrap_or(u64::MAX)
-                .saturating_add(1);
+                .saturating_add(2);
             let n = (&mut self.input)
                 .take(limit)
                 .read_until(b'\n', &mut self.buf)?;
@@ -178,7 +181,8 @@ impl<R: BufRead> TraceReader<R> {
                 if self.buf.last() == Some(&b'\r') {
                     self.buf.pop();
                 }
-            } else if self.buf.len() > self.max_line {
+            }
+            if self.buf.len() > self.max_line {
                 return Err(TraceError::LineTooLong {
                     line: self.line,
                     max: self.max_line,

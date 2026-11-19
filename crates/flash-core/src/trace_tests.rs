@@ -307,3 +307,40 @@ proptest! {
         prop_assert_eq!(live.should_quit(), replayed.should_quit());
     }
 }
+
+/// Stage 10b (C): the line limit excludes the terminator, CRLF as well as
+/// LF: a line of exactly the limit is read either way, one byte more is
+/// refused either way.
+#[test]
+fn the_line_limit_excludes_a_crlf_terminator() {
+    let text = Text::from("ab");
+    let header = header_for(&text);
+    let entry = TraceEntry {
+        t_ns: 0,
+        event: Event::Paste {
+            text: "x".repeat(40),
+        },
+    };
+    let lf = write_trace(&header, std::slice::from_ref(&entry));
+    let crlf: Vec<u8> = String::from_utf8(lf.clone())
+        .unwrap()
+        .replace('\n', "\r\n")
+        .into_bytes();
+    let longest = String::from_utf8(lf.clone())
+        .unwrap()
+        .lines()
+        .map(str::len)
+        .max()
+        .unwrap();
+    for bytes in [&lf, &crlf] {
+        let (_, entries) = read_all(bytes, longest).unwrap();
+        assert_eq!(entries, std::slice::from_ref(&entry), "exactly the limit");
+        assert!(
+            matches!(
+                read_all(bytes, longest - 1),
+                Err(TraceError::LineTooLong { .. })
+            ),
+            "one byte over"
+        );
+    }
+}
