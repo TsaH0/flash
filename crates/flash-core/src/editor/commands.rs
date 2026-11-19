@@ -489,19 +489,21 @@ impl Editor {
         self.register = pieces;
         self.request(Request::Clipboard { text: joined });
         let s = if n == 1 { "" } else { "s" };
-        let mut fx = Effects {
-            message: self.report(Some(format!(
-                "{} {n} selection{s}",
-                if cut { "cut" } else { "copied" }
-            ))),
-            ..Effects::default()
-        };
+        let message = format!("{} {n} selection{s}", if cut { "cut" } else { "copied" });
+        let mut fx = Effects::default();
         if cut {
+            // The delete first: it reports its own result, which would
+            // clear a message set before it (Stage 10b #13). Its error,
+            // if any, is the message.
             let edit = self.edit(view, false, |t, sel, _| Transaction::delete(t, sel));
             fx.text |= edit.text;
             fx.selection |= edit.selection;
             fx.message |= edit.message;
+            if !self.message.is_empty() {
+                return fx;
+            }
         }
+        fx.message |= self.report(Some(message));
         fx
     }
 
