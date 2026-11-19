@@ -482,3 +482,37 @@ fn the_lsp_namespace_is_reserved_at_startup() {
             .is_err()
     );
 }
+
+/// Stage 10b (Stage 10 review): a config reload that changes the
+/// attached server's command (or args, or roots) reattaches the document
+/// with the new configuration; one that changes nothing about it does not.
+#[test]
+fn a_changed_server_config_reattaches() {
+    let config = |command: &str| {
+        format!(
+            "[options]\nlsp = true\n[language-server.ra]\ncommand = {command:?}\n\
+             [languages.rust]\nlanguage-servers = [\"ra\"]\n"
+        )
+    };
+    let mut ed = lsp_editor(false);
+    ed.load_config("a", Some(&config("ra-stable")));
+    let doc = ed.open(Text::from("fn main() {}\n"), Some("/w/a.rs".into()));
+    ed.open_view(doc).unwrap();
+    let attach = lsp_requests(&mut ed);
+    assert!(matches!(
+        attach.as_slice(),
+        [Request::LspAttach { server, .. }] if server.command == "ra-stable"
+    ));
+    ed.load_config("a", Some(&config("ra-stable")));
+    assert_eq!(lsp_requests(&mut ed), [], "nothing changed: no reattach");
+    ed.load_config("a", Some(&config("/opt/ra-nightly")));
+    let again = lsp_requests(&mut ed);
+    assert!(
+        matches!(
+            again.as_slice(),
+            [Request::LspDetach { .. }, Request::LspAttach { server, .. }]
+                if server.command == "/opt/ra-nightly"
+        ),
+        "{again:?}"
+    );
+}
