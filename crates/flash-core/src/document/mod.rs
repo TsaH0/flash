@@ -108,8 +108,9 @@ pub struct Document {
     bom: bool,
     /// The history node whose text is on disk (or was opened).
     saved: NodeId,
-    /// The history node a save in progress is writing, if any.
-    saving: Option<NodeId>,
+    /// The history node each save in progress is writing, one entry per
+    /// save (two saves may be in flight at once; Stage 10b #6).
+    saving: Vec<NodeId>,
     /// Ranges that follow the text's edits (Stage 8).
     markers: Markers,
     /// The document's language (detected or chosen), whether or not it
@@ -161,7 +162,7 @@ impl Document {
             disk: None,
             bom: false,
             saved: NodeId::ROOT,
-            saving: None,
+            saving: Vec::new(),
             markers: Markers::default(),
             language: None,
             syntax: None,
@@ -226,19 +227,29 @@ impl Document {
         self.history.head() != self.saved
     }
 
-    /// The history node a save in progress is writing, if any.
+    /// The history node the most recently started save still in progress
+    /// is writing, if any.
     pub fn saving(&self) -> Option<NodeId> {
-        self.saving
+        self.saving.last().copied()
     }
 
     /// Whether a save in progress is writing exactly the current text: if
     /// it succeeds, the document will be unmodified.
     pub fn is_being_saved(&self) -> bool {
-        self.saving == Some(self.history.head())
+        self.saving.contains(&self.history.head())
     }
 
-    pub(crate) fn set_saving(&mut self, node: Option<NodeId>) {
-        self.saving = node;
+    /// A save of `node`'s text started.
+    pub(crate) fn save_started(&mut self, node: NodeId) {
+        self.saving.push(node);
+    }
+
+    /// A save of `node`'s text finished (however it ended). A node with no
+    /// save in progress (a save done synchronously) changes nothing.
+    pub(crate) fn save_finished(&mut self, node: NodeId) {
+        if let Some(i) = self.saving.iter().position(|&n| n == node) {
+            self.saving.remove(i);
+        }
     }
 
     /// Records a successful save of the current text to `path`. Ends the
