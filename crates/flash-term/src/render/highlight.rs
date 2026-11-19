@@ -21,7 +21,8 @@ use flash_core::width::grapheme_width;
 use flash_core::{Direction, DocumentId, Revision, Text};
 
 /// Bytes read past a window, so a match starting on screen and running
-/// past its edge is underlined up to the edge (a longer one is cut).
+/// past its edge is underlined up to the edge (a longer one is cut); and
+/// before it, so one starting before it is underlined where it shows.
 pub(super) const OVERRUN: usize = 1024;
 
 /// What identifies a window's bytes: see the module documentation.
@@ -76,7 +77,7 @@ impl Highlights {
         self.bytes
     }
 
-    /// The matches of `matcher` starting in `window` of `text` (document
+    /// The matches of `matcher` reaching into `window` of `text` (document
     /// `doc` at `revision`), in order. Searches only if the last frame
     /// did not use this window. O(visible bytes + [`OVERRUN`]) on a miss.
     pub(super) fn matches(
@@ -96,9 +97,25 @@ impl Highlights {
                 Some(found) => found,
                 None => {
                     let span = bytes_of(text, window);
+                    // From up to `OVERRUN` bytes before too, within the
+                    // window's line, so a match that starts before the
+                    // window (a layout mark or a scrolled-off row inside
+                    // it) is underlined where it shows (Stage 10b). A
+                    // window drawn from its line's start reads nothing
+                    // more. Only matches reaching the window are kept.
+                    let line_start = text
+                        .line_of_offset(span.start)
+                        .and_then(|l| text.line_start(l))
+                        .unwrap_or(span.start);
+                    let from = text
+                        .floor_char_boundary(span.start.saturating_sub(OVERRUN).max(line_start));
                     let read = span.end.saturating_add(OVERRUN).min(text.byte_len());
-                    self.bytes += read.saturating_sub(span.start);
-                    matcher.find_window(text, span, OVERRUN).unwrap_or_default()
+                    self.bytes += read.saturating_sub(from);
+                    let mut found = matcher
+                        .find_window(text, from..span.end, OVERRUN)
+                        .unwrap_or_default();
+                    found.retain(|m| m.end > span.start);
+                    found
                 }
             };
             self.this.insert(key, found);

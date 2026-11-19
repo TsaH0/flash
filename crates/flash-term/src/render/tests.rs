@@ -1707,3 +1707,45 @@ fn secondary_cursors_are_drawn_on_their_cursor_grapheme() {
     let under: Vec<usize> = (0..11).filter(|&x| s.underlined[0][x]).collect();
     assert_eq!(under, [5, 8]);
 }
+
+/// Stage 10b (C): a search match that starts before the bytes a line's
+/// drawing starts from (a layout mark inside the match, or a wrapped row
+/// scrolled off) is still found, so its visible part is underlined.
+#[test]
+fn a_match_starting_before_the_window_is_found() {
+    use super::highlight::{Highlights, Window};
+    let line = format!("{}abcdefghij{}\n", "x".repeat(3000), "y".repeat(2000));
+    let text = Text::from(line.as_str());
+    let mut ed = Editor::new(20, 5);
+    let doc = ed.open(text.clone(), None);
+    let matcher = flash_core::search::Matcher::new("abcdefghij").unwrap();
+    let mut highlights = Highlights::default();
+    highlights.begin(Some(&matcher));
+    let tab = NonZeroU8::new(4).unwrap();
+    // Drawing starts at byte 3004 (column 3004), inside the match at
+    // 3000..3010, and shows columns 3005..3025.
+    let window = Window::Line {
+        from: 3004,
+        column: 3004,
+        end: line.len() - 1,
+        left: 3005,
+        width: 20,
+        tab,
+    };
+    let found = highlights.matches(
+        Some(&matcher),
+        &text,
+        doc,
+        flash_core::Revision::ZERO,
+        window,
+    );
+    assert_eq!(found, [3000..3010]);
+    // Wrapped rows from 3004 on: the same.
+    let rows = Window::Rows {
+        start: 3004,
+        end: 3024,
+    };
+    let found = highlights.matches(Some(&matcher), &text, doc, flash_core::Revision::ZERO, rows);
+    assert_eq!(found, [3000..3010]);
+    highlights.end();
+}
