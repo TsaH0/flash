@@ -1739,13 +1739,13 @@ fn a_match_starting_before_the_window_is_found() {
         flash_core::Revision::ZERO,
         window,
     );
-    assert_eq!(found, [3000..3010]);
+    assert_eq!(found, vec![3000..3010]);
     // Wrapped rows from 3004 on: the same.
     let rows = Window::Rows {
         start: 3004,
         end: 3024,
     };
     let found = highlights.matches(Some(&matcher), &text, doc, flash_core::Revision::ZERO, rows);
-    assert_eq!(found, [3000..3010]);
+    assert_eq!(found, vec![3000..3010]);
     highlights.end();
 }
