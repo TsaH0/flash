@@ -55,20 +55,47 @@ fn position((line, character): (u32, u32)) -> Value {
     json!({ "line": line, "character": character })
 }
 
+/// Whether `at` falls between a CR and the LF after it in `text`: no LSP
+/// position names it (a spec-following server ends the line before the
+/// CR and clamps a character past it there).
+fn inside_crlf(text: &Text, at: usize) -> bool {
+    at > 0
+        && at < text.byte_len()
+        && text
+            .byte_chunks(at - 1..at + 1)
+            .flatten()
+            .copied()
+            .eq(*b"\r\n")
+}
+
 /// `change` as `contentChanges`, last edit first, ranges in `enc` against
-/// the text before it. O(edits · (log n + their lines' prefixes)).
+/// the text before it. An edit that starts or ends inside a CRLF is
+/// widened over the whole CRLF, the kept CR or LF sent again with its
+/// text, so a server that follows the protocol's line rule ends up with
+/// the editor's text (Stage 10b). O(edits · (log n + their lines'
+/// prefixes)).
 pub fn content_changes(change: &Change, enc: Encoding) -> Vec<Value> {
     let before: &Text = &change.before;
     edits(change)
         .iter()
         .rev()
         .map(|e| {
+            let (mut start, mut end) = (e.old, e.old + e.deleted);
+            let mut text = std::borrow::Cow::Borrowed(e.inserted);
+            if inside_crlf(before, start) {
+                start -= 1;
+                text = format!("\r{text}").into();
+            }
+            if inside_crlf(before, end) {
+                end += 1;
+                text = format!("{text}\n").into();
+            }
             json!({
                 "range": {
-                    "start": position(to_position(before, e.old, enc)),
-                    "end": position(to_position(before, e.old + e.deleted, enc)),
+                    "start": position(to_position(before, start, enc)),
+                    "end": position(to_position(before, end, enc)),
                 },
-                "text": e.inserted,
+                "text": text,
             })
         })
         .collect()
@@ -228,6 +255,80 @@ mod tests {
                 let mut server = s.clone();
                 apply(&mut server, &content_changes(&c, enc), enc);
                 prop_assert_eq!(&server, &after, "{:?}", enc);
+            }
+        }
+    }
+
+    /// A server that follows the protocol's line rule: a line ends at
+    /// `\r\n`, `\n` or `\r`, and a character past the line's content is
+    /// clamped to its end (before the terminator).
+    fn spec_offset(s: &str, line: u64, character: u64, enc: Encoding) -> usize {
+        let b = s.as_bytes();
+        let mut start = 0;
+        for _ in 0..line {
+            match b[start..].iter().position(|&c| c == b'\n' || c == b'\r') {
+                Some(i) if b[start + i] == b'\r' && b.get(start + i + 1) == Some(&b'\n') => {
+                    start += i + 2
+                }
+                Some(i) => start += i + 1,
+                None => return s.len(),
+            }
+        }
+        let mut units = 0;
+        for (i, c) in s[start..].char_indices() {
+            if c == '\n' || c == '\r' || units >= character as usize {
+                return start + i;
+            }
+            units += match enc {
+                Encoding::Utf8 => c.len_utf8(),
+                Encoding::Utf16 => c.len_utf16(),
+            };
+        }
+        s.len()
+    }
+
+    fn apply_spec(s: &mut String, changes: &[Value], enc: Encoding) {
+        for c in changes {
+            let range = &c["range"];
+            let at = |p: &Value| {
+                spec_offset(
+                    s,
+                    p["line"].as_u64().unwrap(),
+                    p["character"].as_u64().unwrap(),
+                    enc,
+                )
+            };
+            let (a, b) = (at(&range["start"]), at(&range["end"]));
+            s.replace_range(a..b.max(a), c["text"].as_str().unwrap());
+        }
+    }
+
+    /// Stage 10b (Stage 10 review): an edit that starts or ends between a
+    /// CRLF's CR and LF has no position a spec-following server can take
+    /// (it clamps to the line's end, before the CR). The change is widened
+    /// over the whole CRLF, with the kept byte sent again, so the server's
+    /// text stays the editor's.
+    #[test]
+    fn edits_inside_a_crlf_keep_a_spec_server_in_step() {
+        type Edits<'a> = &'a [(std::ops::Range<usize>, &'a str)];
+        let cases: &[(&str, Edits<'_>)] = &[
+            ("a\r\nb", &[(2..3, "")]),
+            ("a\r\nb", &[(2..2, "X")]),
+            ("a\r\nb", &[(1..2, "")]),
+            ("a\r\nb\r\nc", &[(2..2, "X"), (5..6, "Y")]),
+            ("a\r\nb\r\n", &[(2..6, "Z")]),
+            ("é\r\n😀\r\nz", &[(3..3, "\r"), (9..10, "")]),
+        ];
+        for enc in [Encoding::Utf8, Encoding::Utf16] {
+            for (before, edits) in cases {
+                let c = change(before, edits);
+                let mut after = before.to_string();
+                for (r, t) in edits.iter().rev() {
+                    after.replace_range(r.clone(), t);
+                }
+                let mut server = before.to_string();
+                apply_spec(&mut server, &content_changes(&c, enc), enc);
+                assert_eq!(server, after, "{before:?} {edits:?} {enc:?}");
             }
         }
     }
