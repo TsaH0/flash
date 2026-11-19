@@ -381,6 +381,19 @@ impl Text {
         self.rope.chunk_at_byte(byte)
     }
 
+    /// The bytes of `range` (clamped to the text), chunk by chunk: one
+    /// O(log n) chunk lookup per chunk, no allocation, and no need for the
+    /// range's ends to be char boundaries (a tree-sitter node's need not
+    /// be). [`TextSlice::chunks`] needs boundaries and allocates a
+    /// traversal per call (DECISIONS 008).
+    pub fn byte_chunks(&self, range: std::ops::Range<usize>) -> ByteChunks<'_> {
+        ByteChunks {
+            text: self,
+            at: range.start,
+            end: range.end.min(self.byte_len()),
+        }
+    }
+
     /// The chunk containing byte `byte`, or `None` if `byte >= byte_len()`.
     /// O(log n), no allocation.
     fn chunk_at(&self, byte: usize) -> Option<Chunk<'_>> {
@@ -683,6 +696,29 @@ impl<'a> TextSlice<'a> {
         Chunks {
             inner: self.slice.chunks(),
         }
+    }
+}
+
+/// [`Text::byte_chunks`]: the bytes of a range, chunk by chunk.
+#[derive(Debug, Clone)]
+pub struct ByteChunks<'a> {
+    text: &'a Text,
+    at: usize,
+    end: usize,
+}
+
+impl<'a> Iterator for ByteChunks<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        if self.at >= self.end {
+            return None;
+        }
+        let (chunk, start) = self.text.chunk_containing(self.at)?;
+        let bytes = chunk.as_bytes();
+        let slice = &bytes[self.at - start..bytes.len().min(self.end - start)];
+        self.at += slice.len();
+        Some(slice)
     }
 }
 
