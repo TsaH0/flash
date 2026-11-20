@@ -171,19 +171,17 @@ pub(crate) fn save_with(
     // What an in-place save checks its open file against again (nothing
     // when forced).
     let expected = if force { None } else { expected };
-    if let Some(m) = existing.as_ref().filter(|m| link_count(m) > 1) {
-        let method = SaveMethod::InPlaceHardLinks(link_count(m));
-        return in_place(&target, m, expected, text, bom, method, hook);
-    }
-    atomic(
-        &target,
+    let job = Job {
+        path,
+        target: &target,
         text,
         bom,
-        existing.as_ref(),
-        expected,
-        !force,
-        hook,
-    )
+    };
+    if let Some(m) = existing.as_ref().filter(|m| link_count(m) > 1) {
+        let method = SaveMethod::InPlaceHardLinks(link_count(m));
+        return in_place(&job, m, expected, method, hook);
+    }
+    atomic(&job, existing.as_ref(), expected, !force, hook)
 }
 
 /// `path` with symlinks resolved; for a missing file, its canonical
@@ -372,15 +370,29 @@ fn keep_owner(_: &File, _: &fs::Metadata) -> io::Result<bool> {
     Ok(true)
 }
 
-fn atomic(
-    target: &Path,
-    text: &Text,
+/// What one save writes, and where: `path` is the path the user named,
+/// `target` what it resolved to.
+#[derive(Clone, Copy)]
+struct Job<'a> {
+    path: &'a Path,
+    target: &'a Path,
+    text: &'a Text,
     bom: bool,
+}
+
+fn atomic(
+    job: &Job<'_>,
     existing: Option<&fs::Metadata>,
     expected: Option<&DiskState>,
     recheck: bool,
     hook: &mut dyn FnMut(Phase) -> io::Result<()>,
 ) -> Result<Saved, SaveError> {
+    let Job {
+        path,
+        target,
+        text,
+        bom,
+    } = *job;
     // A new file gets the default permissions (0o666 less the umask); a
     // replacement starts private and gets the target's below.
     let mode = if existing.is_some() { 0o600 } else { 0o666 };
@@ -392,15 +404,7 @@ fn atomic(
         // place (Stage 10b #3).
         Err(e) if existing.is_some() && e.kind() == io::ErrorKind::PermissionDenied => {
             let m = existing.expect("checked");
-            return in_place(
-                target,
-                m,
-                expected,
-                text,
-                bom,
-                SaveMethod::InPlaceDirectory,
-                hook,
-            );
+            return in_place(job, m, expected, SaveMethod::InPlaceDirectory, hook);
         }
         Err(e) => return Err(io_error(Phase::CreateTemp)(e)),
     };
@@ -417,15 +421,7 @@ fn atomic(
         if !kept {
             drop(file);
             let _ = fs::remove_file(&temp);
-            return in_place(
-                target,
-                m,
-                expected,
-                text,
-                bom,
-                SaveMethod::InPlaceOwnership,
-                hook,
-            );
+            return in_place(job, m, expected, SaveMethod::InPlaceOwnership, hook);
         }
     }
     let (size, hash) = hook(Phase::Write)
@@ -448,7 +444,7 @@ fn atomic(
         // file another program put there since the conflict check is not
         // overwritten. This narrows the race; the check and the rename are
         // still two steps.
-        if recheck && !still_as_checked(target, existing) {
+        if recheck && !still_as_checked(target, existing) || !resolves_to(path, target) {
             return Err(io::Error::other(Replaced));
         }
         fs::rename(&temp, target)
@@ -471,15 +467,7 @@ fn atomic(
         {
             let _ = fs::remove_file(&temp);
             let m = existing.expect("checked");
-            return in_place(
-                target,
-                m,
-                expected,
-                text,
-                bom,
-                SaveMethod::InPlaceDirectory,
-                hook,
-            );
+            return in_place(job, m, expected, SaveMethod::InPlaceDirectory, hook);
         }
         Err(e) => return Err(fail(Phase::Rename, e)),
     }
@@ -487,8 +475,9 @@ fn atomic(
     // effort (some file systems refuse it).
     let dir_synced = hook(Phase::SyncDir).and_then(|()| sync_dir(target)).is_ok();
     // Saved only if the path still names the file written: another
-    // program may have replaced it since the rename.
-    if !names(target, &file) {
+    // program may have replaced it since the rename, or pointed the
+    // user's symlink elsewhere.
+    if !names(target, &file) || !resolves_to(path, target) {
         return Err(SaveError::Conflict);
     }
     Ok(Saved {
@@ -552,14 +541,18 @@ fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
 /// the file is an error that keeps the backup. This narrows the races
 /// with other programs; it does not make an in-place write atomic.
 fn in_place(
-    target: &Path,
+    job: &Job<'_>,
     existing: &fs::Metadata,
     expected: Option<&DiskState>,
-    text: &Text,
-    bom: bool,
     method: SaveMethod,
     hook: &mut dyn FnMut(Phase) -> io::Result<()>,
 ) -> Result<Saved, SaveError> {
+    let Job {
+        path,
+        target,
+        text,
+        bom,
+    } = *job;
     // 0. The target opened for reading and writing (not truncated) first:
     //    if it cannot be written, nothing is copied or changed.
     let mut file = hook(Phase::OpenInPlace)
@@ -608,7 +601,7 @@ fn in_place(
             now.len() == e.size && now.modified().ok() == e.modified && copied == (e.size, e.hash)
         })
     });
-    if !unchanged || !names(target, &file) {
+    if !unchanged || !names(target, &file) || !resolves_to(path, target) {
         let _ = fs::remove_file(&backup);
         return Err(SaveError::Conflict);
     }
@@ -637,7 +630,7 @@ fn in_place(
     //    named file was not saved, and the backup of what the written
     //    file held is kept.
     let dir_synced = hook(Phase::SyncDir).and_then(|()| sync_dir(target)).is_ok();
-    if !names(target, &file) {
+    if !names(target, &file) || !resolves_to(path, target) {
         return Err(SaveError::InPlace {
             backup,
             kind: io::ErrorKind::Other,
@@ -660,6 +653,13 @@ fn in_place(
         },
         dir_synced,
     })
+}
+
+/// Whether the user's `path` still resolves to `target`: a symlink on the
+/// way may have been pointed elsewhere since the save resolved it (Stage
+/// 10b owner review, fourth round).
+fn resolves_to(path: &Path, target: &Path) -> bool {
+    resolve(path).is_ok_and(|p| p == target)
 }
 
 /// Whether `path` still names `file`.
