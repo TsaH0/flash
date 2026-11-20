@@ -175,9 +175,9 @@ impl Inbox {
 enum Input {
     /// The inbox has something (see [`Shared::inbox_waiting`]).
     Inbox,
-    /// A test's question for `doc`'s server: its text, or (`true`) the
-    /// documents it has open.
-    DebugText(DocumentId, bool, Sender<Option<String>>),
+    /// A test's question for `doc`'s server: its text (`""`), or the fake
+    /// server's `flash/text` with this flag set (`"open"`, `"log"`).
+    DebugText(DocumentId, &'static str, Sender<Option<String>>),
     /// From a reader thread.
     Message(u64, Value),
     Exited(u64),
@@ -310,7 +310,7 @@ impl Lsp {
     #[doc(hidden)]
     pub fn debug_text(&self, doc: DocumentId, wait: Duration) -> Option<String> {
         let (tx, rx) = mpsc::channel();
-        self.tx.send(Input::DebugText(doc, false, tx)).ok()?;
+        self.tx.send(Input::DebugText(doc, "", tx)).ok()?;
         rx.recv_timeout(wait).ok().flatten()
     }
 
@@ -319,9 +319,20 @@ impl Lsp {
     #[doc(hidden)]
     pub fn debug_open(&self, doc: DocumentId, wait: Duration) -> Option<Vec<String>> {
         let (tx, rx) = mpsc::channel();
-        self.tx.send(Input::DebugText(doc, true, tx)).ok()?;
+        self.tx.send(Input::DebugText(doc, "open", tx)).ok()?;
         let open = rx.recv_timeout(wait).ok().flatten()?;
         Some(open.lines().map(str::to_owned).collect())
+    }
+
+    /// The document messages `doc`'s server has received, in order,
+    /// `<method> <uri>` each (the fake server's `flash/text` with `log`;
+    /// tests).
+    #[doc(hidden)]
+    pub fn debug_log(&self, doc: DocumentId, wait: Duration) -> Option<Vec<String>> {
+        let (tx, rx) = mpsc::channel();
+        self.tx.send(Input::DebugText(doc, "log", tx)).ok()?;
+        let log = rx.recv_timeout(wait).ok().flatten()?;
+        Some(log.lines().map(str::to_owned).collect())
     }
 }
 
@@ -444,9 +455,11 @@ struct Server {
     /// is told so.
     gave_up: Option<String>,
     /// URIs this session has open whose `didClose` did not fit the writer
-    /// yet, oldest first. Nothing else is sent to the server's documents
-    /// until they are, so a close always comes before a later open (Stage
-    /// 10b owner review).
+    /// yet, oldest first. Nothing else is sent for the server's documents
+    /// (opens, changes, calls) until they are, so a close comes before any
+    /// later traffic for them (Stage 10b owner review). Cancellations and
+    /// answers to the server's own requests are not document traffic and
+    /// are not held.
     closing: VecDeque<String>,
 }
 
@@ -1049,6 +1062,12 @@ impl Manager {
         if d.synced != Synced::At(call.revision) {
             return self.fail(&call, session, "the language server is catching up");
         }
+        // Nothing for this server's documents overtakes a didClose it
+        // owes, calls included (owner review of 10b).
+        if !self.servers.get_mut(&key).is_some_and(Server::send_closes) {
+            self.retry_soon();
+            return self.fail(&call, session, "the language server is catching up");
+        }
         let (line, character) = to_position(&d.text, call.offset, encoding);
         let position = json!({
             "textDocument": { "uri": d.uri },
@@ -1086,7 +1105,7 @@ impl Manager {
         }
     }
 
-    fn debug_text(&mut self, doc: DocumentId, open: bool, reply: Sender<Option<String>>) {
+    fn debug_text(&mut self, doc: DocumentId, flag: &str, reply: Sender<Option<String>>) {
         let Some(d) = self.docs.get(&doc) else {
             let _ = reply.send(None);
             return;
@@ -1100,7 +1119,13 @@ impl Manager {
         server.next_id += 1;
         if send_body(
             server,
-            request_body(id, "flash/text", json!({ "uri": uri, "open": open })),
+            request_body(id, "flash/text", {
+                let mut params = json!({ "uri": uri });
+                if !flag.is_empty() {
+                    params[flag] = json!(true);
+                }
+                params
+            }),
         ) {
             server.pending.insert(id, Pending::Debug(reply));
         } else {
