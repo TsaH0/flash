@@ -24,7 +24,7 @@ mod tests;
 
 use super::owner::Owner;
 use super::{Editor, Effects, OptionId, OptionKind, OptionValue, ViewId};
-use crate::motion::{Class, class};
+use crate::motion::word::{WordTarget, word_move};
 use crate::selection::{Range, Selection};
 use crate::text::{Direction, Text, TextError};
 use crate::{Motion, Movement};
@@ -427,46 +427,23 @@ impl Editor {
         })
     }
 
-    /// Selects from each cursor to the next word start (`forward`) or back
-    /// to the word start (Kakoune's `w`/`b`): if the cursor grapheme and
-    /// the next (previous) one differ in class, it starts from that one,
-    /// so repeating always advances. `count` words.
-    pub(crate) fn select_word(&mut self, view: ViewId, forward: bool, count: usize) -> Effects {
+    /// A word key (Stage 11a): Helix's word motion from each range. In
+    /// normal mode the selection becomes the motion's range; extending
+    /// (`extend`) keeps the anchor and puts the cursor on the motion's
+    /// cursor grapheme (Helix's `extend_word_impl`). `count` words.
+    pub(crate) fn word_key(
+        &mut self,
+        view: ViewId,
+        target: WordTarget,
+        extend: bool,
+        count: usize,
+    ) -> Effects {
         self.map_ranges(view, |text, r| {
-            let mut c = cursor_grapheme(text, r)?;
-            if forward {
-                let n = next(text, c);
-                if n < text.byte_len() && grapheme_class(text, c) != grapheme_class(text, n) {
-                    c = n;
-                }
-                let word = Motion::Word {
-                    count,
-                    direction: Direction::Forward,
-                };
-                let end = word
-                    .apply_range(text, Range::point(c), Movement::Move)?
-                    .head();
-                Ok(if end > c {
-                    Range::new(c, end)
-                } else {
-                    block(text, c)
-                })
+            let w = word_move(text, r, target, count)?;
+            if extend {
+                put_cursor(text, r, cursor_grapheme(text, w)?)
             } else {
-                if c > 0 {
-                    let p = prev(text, c);
-                    if grapheme_class(text, p) != grapheme_class(text, c) {
-                        c = p;
-                    }
-                }
-                let end = next(text, c);
-                let word = Motion::Word {
-                    count,
-                    direction: Direction::Backward,
-                };
-                let start = word
-                    .apply_range(text, Range::point(end), Movement::Move)?
-                    .head();
-                Ok(Range::new(end, start))
+                Ok(w)
             }
         })
     }
@@ -508,6 +485,27 @@ pub(crate) fn block(text: &Text, pos: usize) -> Range {
     Range::new(pos, next(text, pos))
 }
 
+/// `r` with its cursor put on the grapheme at `at`, keeping the anchor
+/// (Helix's `Range::put_cursor` with `extend`): both ends act as
+/// one-grapheme blocks, so a cursor crossing the anchor keeps the anchor's
+/// grapheme inside the selection.
+pub(crate) fn put_cursor(text: &Text, r: Range, at: usize) -> Result<Range, TextError> {
+    text.check_offset(at)?;
+    let (anchor, head) = (r.anchor(), r.head());
+    let anchor = if head >= anchor && at < anchor {
+        next(text, anchor)
+    } else if head < anchor && at >= anchor {
+        prev(text, anchor)
+    } else {
+        anchor
+    };
+    Ok(if anchor <= at {
+        Range::new(anchor, next(text, at))
+    } else {
+        Range::new(anchor, at)
+    })
+}
+
 /// The start of `r`'s cursor grapheme.
 pub(crate) fn cursor_grapheme(text: &Text, r: Range) -> Result<usize, TextError> {
     text.check_offset(r.head())?;
@@ -536,9 +534,4 @@ fn span(text: &Text, a: usize, c: usize) -> Range {
     } else {
         Range::new(next(text, a), c)
     }
-}
-
-fn grapheme_class(text: &Text, pos: usize) -> Option<Class> {
-    let mut g = text.graphemes(pos, Direction::Forward).ok()?;
-    g.next().map(|g| class(&g))
 }

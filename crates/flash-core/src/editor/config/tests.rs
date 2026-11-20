@@ -273,7 +273,7 @@ fn reloading_replaces_only_the_user_layer() {
         ed.keymap()
             .lookup(normal, &parse_sequence("w").unwrap())
             .map(|a| a.command),
-        ed.commands().id("select-next-word")
+        ed.commands().id("move-next-word-start")
     );
     // The reload command asks the frontend to read the file.
     ed.run_named("config-reload", &crate::Context::default());

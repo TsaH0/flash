@@ -9,61 +9,38 @@ use crate::text::Direction;
 use crate::text::reference::RefText;
 use crate::width::grapheme_width;
 
-#[derive(PartialEq, Clone, Copy)]
-enum Kind {
-    Space,
-    Word,
-    Other,
-}
-
-fn kind(g: &str) -> Kind {
-    let c = g.chars().next().expect("graphemes are non-empty");
-    if c.is_whitespace() {
-        Kind::Space
-    } else if c.is_alphanumeric() || c == '_' {
-        Kind::Word
-    } else {
-        Kind::Other
-    }
-}
-
-/// Word motion from `head`, a grapheme boundary of `s`.
+/// Word motion from `head`, a grapheme boundary of `s`: insertion points
+/// (Stage 11a), `count` times to the next (previous) word start or the
+/// text's edge. A word start is a boundary between two graphemes where
+/// the categories differ and the second is a line ending or not
+/// whitespace (the word scanner's test, written out here over the whole
+/// string).
 pub(crate) fn word_naive(s: &str, head: usize, count: usize, dir: Direction) -> usize {
-    let gs: Vec<(usize, &str)> = s.grapheme_indices(true).collect();
-    let start_of = |i: usize| gs.get(i).map_or(s.len(), |g| g.0);
-    // Index of the first grapheme at or after `head`.
-    let mut i = gs.iter().position(|g| g.0 >= head).unwrap_or(gs.len());
-    for _ in 0..count {
-        match dir {
-            Direction::Forward => {
-                if i == gs.len() {
-                    break;
-                }
-                let k = kind(gs[i].1);
-                if k != Kind::Space {
-                    while i < gs.len() && kind(gs[i].1) == k {
-                        i += 1;
-                    }
-                }
-                while i < gs.len() && kind(gs[i].1) == Kind::Space {
-                    i += 1;
-                }
-            }
-            Direction::Backward => {
-                while i > 0 && kind(gs[i - 1].1) == Kind::Space {
-                    i -= 1;
-                }
-                if i == 0 {
-                    break;
-                }
-                let k = kind(gs[i - 1].1);
-                while i > 0 && kind(gs[i - 1].1) == k {
-                    i -= 1;
-                }
-            }
+    use crate::motion::word::{Category, category};
+    let gs: Vec<&str> = s.graphemes(true).collect();
+    let mut starts = vec![0];
+    let mut at = 0;
+    for w in gs.windows(2) {
+        at += w[0].len();
+        let (p, n) = (category(w[0]), category(w[1]));
+        let ws = matches!(n, Category::Whitespace);
+        if p != n && !ws {
+            starts.push(at);
         }
     }
-    start_of(i)
+    starts.push(s.len());
+    let mut pos = head;
+    for _ in 0..count {
+        let next = match dir {
+            Direction::Forward => starts.iter().copied().find(|&q| q > pos),
+            Direction::Backward => starts.iter().rev().copied().find(|&q| q < pos),
+        };
+        match next {
+            Some(q) => pos = q,
+            None => break,
+        }
+    }
+    pos
 }
 
 fn column_naive(s: &str, from: usize, to: usize, tab: NonZeroU8) -> usize {

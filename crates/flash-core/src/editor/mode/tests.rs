@@ -108,7 +108,9 @@ fn word_selection_always_advances() {
     keys(&mut ed, "b");
     assert_eq!(ranges(&ed, v), [(9, 7)], "back over the comma run");
     keys(&mut ed, "2 b");
-    assert_eq!(ranges(&ed, v), [(7, 0)], "two words back");
+    // Helix 25.07.1 (Stage 11a): the second step starts from the block on
+    // `,`, so two words back select "one ", not "one two".
+    assert_eq!(ranges(&ed, v), [(4, 0)], "two words back");
 }
 
 #[test]
