@@ -27,6 +27,10 @@
 //! - `--decode-uris`: publish diagnostics under the URI rebuilt from the
 //!   path without percent-encoding `+`, `(`, `)` and the like, as servers
 //!   that build URIs from paths do (`c++` for the client's `c%2B%2B`).
+//! - `--stale-on-reopen`: when a URI it closed is opened again, publish
+//!   one diagnostic ("stale") under the version that URI had when it was
+//!   closed, instead of anything for the new open: a late publish from
+//!   before the reopen.
 
 use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
@@ -51,6 +55,7 @@ struct Flags {
     no_init: bool,
     sync_none: bool,
     decode_uris: bool,
+    stale_on_reopen: bool,
 }
 
 fn flags() -> Flags {
@@ -65,6 +70,7 @@ fn flags() -> Flags {
             "--no-version" => f.no_version = true,
             "--hang" => f.hang = true,
             "--decode-uris" => f.decode_uris = true,
+            "--stale-on-reopen" => f.stale_on_reopen = true,
             "--crash-after" => f.crash_after = args.next().and_then(|n| n.parse().ok()),
             "--ignore-shutdown" => f.ignore_shutdown = true,
             "--delay-ms" => {
@@ -134,6 +140,9 @@ fn main() {
     let mut stall = f.stall;
     let mut cancelled = 0;
     let mut log: Vec<String> = Vec::new();
+    // The version each URI had when it was closed (`--stale-on-reopen`).
+    let mut closed_at: HashMap<String, Value> = HashMap::new();
+    let mut versions: HashMap<String, Value> = HashMap::new();
     while let Ok(Some(body)) = read_message(&mut input, MAX_MESSAGE) {
         received += 1;
         if f.crash_after.is_some_and(|n| received > n) {
@@ -228,10 +237,28 @@ fn main() {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
                 docs.remove(uri);
                 languages.remove(uri);
+                if let Some(v) = versions.remove(uri) {
+                    closed_at.insert(uri.to_owned(), v);
+                }
             }
             _ => {}
         }
         if let Some((uri, version)) = changed {
+            versions.insert(uri.clone(), version.clone());
+            if f.stale_on_reopen && method == "textDocument/didOpen" {
+                if let Some(old) = closed_at.remove(&uri) {
+                    let p = json!({ "uri": uri, "version": old, "diagnostics": [{
+                        "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
+                        "severity": 1,
+                        "message": "stale",
+                    }]});
+                    send(
+                        &mut out,
+                        &json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": p }),
+                    );
+                    continue;
+                }
+            }
             let text = docs.get(&uri).cloned().unwrap_or_default();
             let published = if f.decode_uris {
                 loose_uri(&uri)
