@@ -761,8 +761,8 @@ stage; the decisions already made are recorded here.
   replace, `md` delete.
 - **Fuzzy matching: `frizbee`** (2026-11-19), not `nucleo`.
 
-**11a — Keymap correctness and line numbers** *(done 2026-11-21 on `stage-11a`,
-awaiting approval; report `docs/stages/stage-11a.md`)*
+**11a — Keymap correctness and line numbers** *(approved by the owner 2026-11-21; branch
+`stage-11a`, report `docs/stages/stage-11a.md`)*
 
 - One grapheme-aware word engine, used by normal and extend mode alike, with explicit targets:
   next word start, previous word start, next word end (`w`, `b`, `e`, and the WORD forms `W`,
@@ -908,7 +908,12 @@ and a command streaming output at once.
 
 **Open**
 
-- `space v`, **owner's decision needed before 11b's design**. In normal mode every range is at
+- `space v`: **decided 2026-11-21, choice A** (owner): prefill `s/` when there is more than one
+  range or any range longer than one grapheme, otherwise `%s/`. The scope is visible and editable
+  in the prompt, and the prompt text at Enter decides. The ambiguous case is in 11b's parity
+  table and tests: `x` on a blank line selects one newline, so it still prefills `%s/`. The
+  analysis follows.
+  Background: In normal mode every range is at
   least one grapheme (`min_grapheme`, `editor/mode.rs`), so length cannot tell a cursor from a
   deliberate one-grapheme selection. Counterexample: `x` on a blank line selects one grapheme
   (its newline), and a "longer than one grapheme" rule would open `%s/` on the whole file.

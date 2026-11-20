@@ -1,7 +1,8 @@
 # Stage 11a — Keymap correctness and line numbers
 
-Status: **done on branch `stage-11a`** (from `stage-10b`, with `stage-10b`
-merged in), awaiting the owner's approval.
+Status: **approved by the owner, 2026-11-21**, at `12ac824` (owner's run:
+723 passed, 0 failed, 4 ignored). Branch `stage-11a` (from `stage-10b`,
+with `stage-10b` merged in).
 
 - Design: `docs/superpowers/specs/2026-11-21-stage-11a-design.md`
   (owner reviewed and approved, 2026-11-21).
@@ -150,6 +151,8 @@ optimisation. Both are done.
   an independent one; the owner decides whether that is enough. No
   critical or important findings.
 - **Deferred minors (the owner agreed not to block on them):**
+  - The word keys align the range twice: `word_key` before `put_cursor`,
+    and `word_move` again (owner, at approval; left for later).
   - `draw_label` formats a short `String` per numbered row per frame.
   - Gutter rows with a label are written twice per frame (blank, then the
     label); cell diffing keeps the output unchanged.
