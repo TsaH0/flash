@@ -764,3 +764,73 @@ fn load_and_detect_agree_on_the_line_ending() {
         }
     }
 }
+
+/// Replaces `p` with a new file holding "replacement\n" (another program
+/// saving it atomically).
+fn replace_externally(p: &Path) {
+    let r = p.with_extension("external");
+    fs::write(&r, "replacement\n").unwrap();
+    fs::rename(&r, p).unwrap();
+}
+
+/// Stage 10b owner review P1: an in-place save whose target is replaced
+/// by another program during the save reports a conflict, never success,
+/// and leaves the replacement alone. Replaced before the save opens the
+/// file, or after it (while the backup is made).
+#[test]
+fn an_in_place_save_of_a_file_replaced_meanwhile_is_a_conflict() {
+    for at in [Phase::OpenInPlace, Phase::Backup] {
+        let d = dir();
+        let (p, loaded) = existing(&d, "f.txt", "original\n");
+        // A second link forces the in-place save.
+        fs::hard_link(&p, d.path().join("link")).unwrap();
+        let mut hook = |phase: Phase| {
+            if phase == at {
+                replace_externally(&p);
+            }
+            Ok(())
+        };
+        let result = save_with(
+            &p,
+            &text("new\n"),
+            false,
+            Some(&loaded.disk),
+            false,
+            &mut hook,
+        );
+        assert_eq!(result, Err(SaveError::Conflict), "{at:?}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "replacement\n", "{at:?}");
+        assert!(leftovers(&d, &["f.txt", "link"]).is_empty(), "{at:?}");
+    }
+}
+
+/// Stage 10b owner review P1: the backup is a copy of the file the save
+/// writes, even if the path is replaced in between, so a failed write's
+/// reported backup holds the original.
+#[test]
+fn an_in_place_failure_after_a_replacement_keeps_the_original_in_its_backup() {
+    let d = dir();
+    let (p, loaded) = existing(&d, "f.txt", "original\n");
+    fs::hard_link(&p, d.path().join("link")).unwrap();
+    let mut hook = |phase: Phase| match phase {
+        Phase::Backup => {
+            replace_externally(&p);
+            Ok(())
+        }
+        Phase::WriteInPlace => Err(io::Error::other("disk full")),
+        _ => Ok(()),
+    };
+    let result = save_with(
+        &p,
+        &text("new\n"),
+        false,
+        Some(&loaded.disk),
+        false,
+        &mut hook,
+    );
+    let Err(SaveError::InPlace { backup, .. }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "original\n");
+    assert_eq!(fs::read_to_string(&p).unwrap(), "replacement\n");
+}

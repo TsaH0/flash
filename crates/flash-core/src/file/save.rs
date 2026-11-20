@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -80,7 +80,8 @@ pub struct Saved {
 #[non_exhaustive]
 pub enum SaveError {
     /// The file on disk is not the one loaded (changed, created, or
-    /// deleted since); nothing was written. Save again with `force`.
+    /// deleted since, or replaced during the save); the file at the path
+    /// was not written. Save again with `force`.
     Conflict,
     /// The target exists and is not a regular file.
     NotAFile,
@@ -167,14 +168,9 @@ pub(crate) fn save_with(
         hook(Phase::Check).map_err(io_error(Phase::Check))?;
         check(&target, expected, existing.as_ref())?;
     }
-    if let Some(links) = existing.as_ref().map(link_count).filter(|&n| n > 1) {
-        return in_place(
-            &target,
-            text,
-            bom,
-            SaveMethod::InPlaceHardLinks(links),
-            hook,
-        );
+    if let Some(m) = existing.as_ref().filter(|m| link_count(m) > 1) {
+        let method = SaveMethod::InPlaceHardLinks(link_count(m));
+        return in_place(&target, m, text, bom, method, hook);
     }
     atomic(&target, text, bom, existing.as_ref(), hook)
 }
@@ -382,7 +378,8 @@ fn atomic(
         // the target either; an existing target can still be written in
         // place (Stage 10b #3).
         Err(e) if existing.is_some() && e.kind() == io::ErrorKind::PermissionDenied => {
-            return in_place(target, text, bom, SaveMethod::InPlaceDirectory, hook);
+            let m = existing.expect("checked");
+            return in_place(target, m, text, bom, SaveMethod::InPlaceDirectory, hook);
         }
         Err(e) => return Err(io_error(Phase::CreateTemp)(e)),
     };
@@ -399,7 +396,7 @@ fn atomic(
         if !kept {
             drop(file);
             let _ = fs::remove_file(&temp);
-            return in_place(target, text, bom, SaveMethod::InPlaceOwnership, hook);
+            return in_place(target, m, text, bom, SaveMethod::InPlaceOwnership, hook);
         }
     }
     let (size, hash) = hook(Phase::Write)
@@ -429,7 +426,8 @@ fn atomic(
                 ) =>
         {
             let _ = fs::remove_file(&temp);
-            return in_place(target, text, bom, SaveMethod::InPlaceDirectory, hook);
+            let m = existing.expect("checked");
+            return in_place(target, m, text, bom, SaveMethod::InPlaceDirectory, hook);
         }
         Err(e) => return Err(fail(Phase::Rename, e)),
     }
@@ -444,18 +442,42 @@ fn atomic(
     })
 }
 
+/// Whether `a` and `b` describe the same file (device and inode).
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    true
+}
+
+/// Writes `target` in place behind a backup. `existing` is the target's
+/// metadata from before (the file the conflict check passed). Everything
+/// goes through one handle, so the backup is a copy of the file written;
+/// a path that no longer names that file (another program replaced it)
+/// is a [`SaveError::Conflict`], never a success (Stage 10b owner review
+/// P1).
 fn in_place(
     target: &Path,
+    existing: &fs::Metadata,
     text: &Text,
     bom: bool,
     method: SaveMethod,
     hook: &mut dyn FnMut(Phase) -> io::Result<()>,
 ) -> Result<Saved, SaveError> {
-    // 0. The target opened for writing (not truncated) first: if it cannot
-    //    be written, nothing is copied or changed.
-    let file = hook(Phase::OpenInPlace)
-        .and_then(|()| OpenOptions::new().write(true).open(target))
+    // 0. The target opened for reading and writing (not truncated) first:
+    //    if it cannot be written, nothing is copied or changed; if it is
+    //    not the file checked, nothing is either.
+    let mut file = hook(Phase::OpenInPlace)
+        .and_then(|()| OpenOptions::new().read(true).write(true).open(target))
         .map_err(io_error(Phase::OpenInPlace))?;
+    let opened = file.metadata().map_err(io_error(Phase::OpenInPlace))?;
+    if !same_file(&opened, existing) {
+        return Err(SaveError::Conflict);
+    }
     // 1. A flushed copy of the original next to it, or, when the directory
     //    takes no new file, in the system temp directory (Stage 10b #3).
     hook(Phase::Backup).map_err(io_error(Phase::Backup))?;
@@ -467,9 +489,7 @@ fn in_place(
         }
         Err(e) => return Err(io_error(Phase::Backup)(e)),
     };
-    let made = File::open(target)
-        .and_then(|mut original| io::copy(&mut original, &mut copy))
-        .and_then(|_| copy.sync_all());
+    let made = io::copy(&mut file, &mut copy).and_then(|_| copy.sync_all());
     drop(copy);
     if let Err(e) = made {
         let _ = fs::remove_file(&backup);
@@ -487,12 +507,12 @@ fn in_place(
     //    sees it; owner and permissions unchanged).
     let written = hook(Phase::WriteInPlace)
         .and_then(|()| file.set_len(0))
-        .and_then(|()| {
+        .and_then(|()| file.seek(io::SeekFrom::Start(0)))
+        .and_then(|_| {
             let sizes = write_content(&file, text, bom)?;
             file.sync_all()?;
             Ok(sizes)
         });
-    drop(file);
     let (size, hash) = match written {
         Ok(s) => s,
         Err(e) => {
@@ -503,9 +523,20 @@ fn in_place(
             });
         }
     };
-    // 3. The backup is no longer needed; the directory is flushed again
-    //    for its removal (best effort, reported).
+    // 3. The backup is no longer needed: it is a copy of the file just
+    //    written. The directory is flushed again for its removal (best
+    //    effort, reported).
     let _ = fs::remove_file(&backup);
+    // 4. The path must still name the file written: if another program
+    //    replaced it meanwhile, the named file was not saved.
+    let named = fs::metadata(target);
+    let still = named
+        .as_ref()
+        .is_ok_and(|m| file.metadata().is_ok_and(|written| same_file(m, &written)));
+    drop(file);
+    if !still {
+        return Err(SaveError::Conflict);
+    }
     let dir_synced = hook(Phase::SyncDir).and_then(|()| sync_dir(target)).is_ok();
     Ok(Saved {
         target: target.to_path_buf(),
