@@ -1891,3 +1891,72 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   need a font that has them (every common terminal font does).
 - **Reopen if:** a terminal or font draws the corners wrong, or users
   want borderless popups (then an option).
+
+## 065 — A save falls back to in place when the directory cannot replace the file
+
+- **Date:** 2026-11-19 (Stage 10b #3)
+- **Decision:** an atomic save that cannot create its temp file next to
+  the target (a directory that is not writable) or cannot rename over it
+  (a bind-mounted single file: `EBUSY`, `EXDEV`) falls back to the in-place
+  save, reported as `SaveMethod::InPlaceDirectory`. In place now opens the
+  target for writing before it copies anything, so a file that cannot be
+  written is refused untouched (`Phase::OpenInPlace`). When the file's
+  directory takes no new file, its backup goes to the system temp
+  directory, mode 0600.
+- **Alternatives:** refuse such saves (the review's finding: a writable
+  file that cannot be saved); write in place with no backup.
+- **Evidence:** `file::tests::{save_into_a_read_only_directory_writes_in_place,
+  save_of_a_read_only_file_in_a_read_only_directory_changes_nothing,
+  a_refused_rename_falls_back_to_in_place}`.
+- **Trade-off:** an in-place save is not atomic. A crash in the middle
+  leaves a partly written file, with the backup in the temp directory
+  (which a reboot may clear) when the file's directory takes no new file.
+- **Reopen if:** a platform gives a better way to replace a bind-mounted
+  file, or the temp-directory backup is lost in practice.
+
+## 066 — A config reload keeps `:set` values the config does not set
+
+- **Date:** 2026-11-19 (Stage 10b #8)
+- **Decision:** each global option value records whether the config set
+  it. A reload clears only those values and applies the new config, so a
+  value set with `:set` survives unless the new config sets that option,
+  in which case the config's value wins (as vim's `:source` does).
+- **Alternatives:** the old behaviour (a reload resets every global,
+  dropping `:set` values); the `:set` value always winning (the edited
+  config would then appear to do nothing).
+- **Evidence:** `config::tests::reloading_keeps_set_values_the_config_does_not_set`.
+- **Trade-off:** after a reload, a global may hold a value that is in
+  neither the config nor the defaults. `:set` shows it.
+- **Reopen if:** users expect a reload to reset the session's settings.
+
+## 067 — LSP: an attach moves a document; room before whole texts; giving up is per document
+
+- **Date:** 2026-11-19 to 2026-11-21 (Stage 10b S4, S6, S7)
+- **Decision:**
+  - An `LspAttach` for a document already attached moves it. On the same
+    server (same configuration and root) it is closed and reopened
+    (`didClose`, `didOpen`) and the server keeps running. On another server
+    it is detached from the old one. The editor sends `LspDetach` only for a
+    document that leaves its server.
+  - Each server process counts the bodies queued for its writer.
+    `catch_up` builds a `didOpen` or a whole-text `didChange` only when the
+    writer has room. Every send goes through `Proc::try_send`.
+  - A server that gives up for good (spawn failure, crash limit, refused
+    `initialize`) sends `LspEvent::Failed { doc, why }` to each of its
+    documents, including one attached later. The editor's requests then say
+    `<server>: not running (<why>)` until a session attaches the document
+    again.
+- **Alternatives:** detach then attach (it restarted the server on a
+  save-as); a reserved writer slot for whole texts (it changes the queue's
+  order guarantees); polling the manager's state from the editor (the
+  core does no I/O and holds no handle to the manager).
+- **Evidence:** `fake::a_save_as_keeps_the_running_server`,
+  `fake::a_full_writer_queue_does_not_rebuild_the_text_on_every_retry`,
+  `fake::a_server_that_gives_up_says_so_for_each_document`,
+  `lsp_calls_tests::a_server_that_gave_up_is_not_reported_as_starting`.
+- **Trade-off:** two atomic operations per message sent; a server that
+  gave up is tried again only when every document leaves it and one
+  attaches again, or when its configuration changes.
+- **Reopen if:** a "restart language server" command is added (it would
+  clear `gave_up`).
+
