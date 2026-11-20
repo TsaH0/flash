@@ -172,7 +172,8 @@ fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
   owed didClose, a language change, sibling no-op branches); all fixed.
   Its second review found three more (R6: in-place save races; R7:
   replies across a same-session reattach; R8: calls ahead of owed
-  closes); all fixed.
+  closes); all fixed. Its third found two (R9: the atomic save's
+  rename race; R10: a late publish across a same-URI reopen); fixed.
 
 ## Implemented but not fully verified
 
