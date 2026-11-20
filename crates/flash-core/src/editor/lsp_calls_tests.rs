@@ -2,19 +2,11 @@
 //! the popup (no transport: requests in, replies built by hand).
 
 use super::lsp_tests::{attached_editor, commit_insert, key};
+use super::test_keys::press;
 use super::*;
 use crate::file::{DiskState, Loaded};
 use crate::lsp::{Call, CallKind, CompletionItem, Location, PopupContent, Reply, ReplyBody};
 use crate::{LineEnding, Range};
-
-/// Feeds a key sequence in the keymap's notation (`"g d"`, `"C-space"`).
-fn press(ed: &mut Editor, keys: &str) -> Effects {
-    let mut fx = Effects::default();
-    for k in parse_sequence(keys).unwrap() {
-        fx = fx.or(ed.handle(&Event::Key(k)));
-    }
-    fx
-}
 
 /// The requests queued, split into the calls and the rest.
 fn calls(ed: &mut Editor) -> Vec<Call> {

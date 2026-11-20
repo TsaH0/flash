@@ -81,6 +81,8 @@ pub use tiles::{Rect, Separator};
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod focus_tests;
+#[cfg(test)]
 mod lsp_calls_tests;
 #[cfg(test)]
 mod lsp_tests;
@@ -90,6 +92,8 @@ mod markers_tests;
 pub(crate) mod proptests;
 #[cfg(test)]
 mod syntax_tests;
+#[cfg(test)]
+mod test_keys;
 #[cfg(test)]
 mod tests;
 
@@ -461,7 +465,7 @@ impl Editor {
         });
         document.add_view(view);
         self.show(view);
-        self.focus = Some(view);
+        self.focus_to(Some(view));
         self.relayout();
         self.emit(EditorEvent::ViewOpened { view });
         self.enforce_min(view);
@@ -515,7 +519,7 @@ impl Editor {
             return Err(EditorError::NoSuchView(view));
         }
         self.show(view);
-        self.focus = Some(view);
+        self.focus_to(Some(view));
         self.relayout();
         self.scroll(view);
         Ok(())
@@ -577,7 +581,7 @@ impl Editor {
             v.options = self.options.resolve(Some(new), Some(old.doc));
         }
         self.tiling.split(focus, new, vertical);
-        self.focus = Some(new);
+        self.focus_to(Some(new));
         self.relayout();
         self.emit(EditorEvent::ViewOpened { view: new });
         Effects {
@@ -975,13 +979,7 @@ impl Editor {
     /// to; an unbound printable key is typed in a mode that inserts
     /// unbound keys. No key is handled anywhere else (PLAN 2.11).
     fn key(&mut self, key: KeyEvent) -> Effects {
-        let timeout_ms = self
-            .focus
-            .and_then(|v| self.views.get(v))
-            .map_or(ViewOptions::default().sequence_timeout_ms, |v| {
-                v.options.sequence_timeout_ms
-            });
-        let timeout_ns = timeout_ms.saturating_mul(1_000_000);
+        let timeout_ns = self.sequence_timeout_ns();
         let mut fx = Effects::default();
         // Hover text is dismissed by the next key, which then acts as
         // usual (Stage 10).
@@ -1019,16 +1017,19 @@ impl Editor {
         }
         // Read after the completion layer, whose prefix may change it.
         let mut mode = self.input_mode();
+        let focus = self.focus;
         let mut resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
         if let Some(action) = resolved.first.take() {
             fx = fx.or(self.run_action(&action));
-            // The prefix's action changed the mode (or opened a prompt):
-            // the key was resolved in the old one; it starts over in the
-            // new one.
+            // The prefix's action changed the mode (or opened a prompt) or
+            // the focus: the key was resolved for the old pane and mode; it
+            // starts over in the new ones, with the new pane's timeout
+            // (Stage 11a).
             let now_mode = self.input_mode();
-            if now_mode != mode {
+            if now_mode != mode || self.focus != focus {
                 self.keymap.cancel();
                 mode = now_mode;
+                let timeout_ns = self.sequence_timeout_ns();
                 resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
             }
         }
@@ -1337,16 +1338,38 @@ impl Editor {
         scrolled
     }
 
+    /// The focused view's sequence timeout, in nanoseconds.
+    fn sequence_timeout_ns(&self) -> u64 {
+        self.focus
+            .and_then(|v| self.views.get(v))
+            .map_or(ViewOptions::default().sequence_timeout_ms, |v| {
+                v.options.sequence_timeout_ms
+            })
+            .saturating_mul(1_000_000)
+    }
+
+    /// The only writer of `self.focus` (Stage 11a). A real change of focus,
+    /// to another view or to none, drops a pending key sequence and the
+    /// count: they were typed for the pane that had focus.
+    fn focus_to(&mut self, view: Option<ViewId>) {
+        if self.focus != view {
+            self.keymap.cancel();
+            self.count = None;
+        }
+        self.focus = view;
+    }
+
     /// Focus a remaining view if the focused one is gone: one on screen if
     /// any, else any view, shown.
     fn refocus(&mut self) {
         if self.focus.is_some_and(|v| !self.views.contains_key(v)) {
-            self.focus = self
+            let next = self
                 .tiling
                 .leaves()
                 .first()
                 .copied()
                 .or_else(|| self.views.keys().next());
+            self.focus_to(next);
             if let Some(view) = self.focus {
                 self.show(view);
             }
