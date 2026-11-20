@@ -1,7 +1,7 @@
 # Stage 10b — Fixes from the code review of Stages 1–10
 
 Status: **done on branch `stage-10b`** (from `stage-10`), awaiting the
-owner's approval after the fixes for their two reviews (R1–R8). Commits
+owner's approval after the fixes for their three reviews (R1–R10). Commits
 `41cc90c..HEAD` (the first is the PLAN change that defined this stage).
 
 ## What this stage was
@@ -141,6 +141,19 @@ fixed:
 | R7 | P2 | After a same-session reattach (a language change), the old attachment's hover reply was accepted and shown | The editor numbers each attachment and sends the number in `LspAttach`. The manager stamps diagnostics with it, a pending call keeps it, and a reattach drops the outstanding call and the document's popup. DECISIONS 068 (amended). | `3136d58` | `lsp_calls_tests::a_reattach_on_the_same_session_drops_the_old_attachments_reply_and_diagnostics` (with the checks removed: `Used`) |
 | R8 | P3 | A call on another, already-synced document could be queued ahead of an owed `didClose` | Calls send owed closes first, or fail as "catching up". The guarantee is no document traffic before owed closes. | `daf1d2c` | `fake::nothing_overtakes_an_owed_close` (failed 3 of 3 runs before). It depends on timing to detect the bug; the ordering holds by construction. |
 
+The owner's third review (at `daf1d2c`) confirmed R6 and R8, and R7 for
+replies and for batches already stamped. It found two more:
+
+| # | Priority | Finding | Resolution | Commit | Test |
+|---|---|---|---|---|---|
+| R9 | P1 | The atomic path (not R6's in-place one) overwrote a file another program put at the destination just before the rename, and reported success when the path was replaced during the directory flush | Unless forced, the destination is rechecked just before the rename: the same file, size and mtime, or still absent for a new file. Otherwise the temp is removed and the save is a `Conflict`. The temp's handle is kept through the rename, and the path must still name it after the flush, or `Conflict`. The disk state comes from the handle. The check and the rename are still two steps. DECISIONS 065 (amended). | `e332da9` | `file::tests::{an_atomic_save_does_not_replace_a_file_replaced_before_the_rename, an_atomic_save_of_a_new_file_does_not_replace_one_created_meanwhile, an_atomic_save_replaced_after_the_rename_is_not_a_success}` (all three returned `Ok` before) |
+| R10 | P2 | A publish made before a same-URI reopen (a language change), converted after it, matched the unchanged revision and was stamped with the new attachment | Each attachment sends its own wire versions (revision plus an offset). Its first version is above every version sent before, and a publish maps back to a revision only if its version is this attachment's. DECISIONS 068 (amended). | `7d6c531` | `fake::a_late_publish_from_before_a_same_uri_reopen_is_dropped`, with the fake's `--stale-on-reopen` (before: the batch arrived with attachment 2) |
+
+Not added: a deterministic queue test for R8, which the owner suggested
+as a supplement. The manager has no test constructor, and a test at the
+`Server` level would check the queue's order but not the gate at the
+three send paths. R8's integration test stays the detector.
+
 ### Also on this branch
 
 - `cd0238a` (owner request during the stage): the popup is drawn in a
@@ -175,23 +188,29 @@ layer.
 
 ## Gate
 
-Commands run on 2026-11-21, after R1–R8:
+Commands run on 2026-11-21, after R1–R10:
 
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - `git diff --check`: clean.
-- `cargo test --offline --workspace --no-fail-fast`: 679 passed, 0
+- `cargo test --offline --workspace --no-fail-fast`: 683 passed, 0
   failed, 4 ignored (the real-server and interactive-latency
   measurements, as in Stage 10).
 - `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --lib`:
-  517 of 517 (61 s).
-- `PROPTEST_CASES=4096 cargo test --offline --release -p flash-lsp`: 38
-  passed, 2 ignored (the real-server measurements).
+  520 of 520 (61 s).
+- `PROPTEST_CASES=4096 cargo test --offline --release -p flash-lsp`: 39
+  passed, 2 ignored, three runs in a row.
+- One flaky test found and fixed. S6's test counted every whole text
+  built and allowed five. That failed in 2 of 6 release runs (6 built),
+  because legitimate builds depend on timing. It now counts whole texts
+  built and then not queued, and requires zero: 8 of 8 release runs pass,
+  and with the fix removed it counts 54 (`10b S6: the test counts…`).
 - Benchmarks: not re-run. Group D's numbers above are from the commits'
   own before-and-after runs (2026-11-19). S6–S10 change no hot path
   except S10, which removes main-thread work.
-- Implementer review: this session read the S6–S10 and R1–R8 diffs in
-  full. The owner reviewed `stage-10...stage-10b` twice (R1–R8 above). The earlier commits were reviewed one by one when they were
+- Implementer review: this session read the S6–S10 and R1–R10 diffs in
+  full. The owner reviewed `stage-10...stage-10b` three times (R1–R10
+  above). The earlier commits were reviewed one by one when they were
   made, on 2026-11-19. Nothing here re-reviews them.
 
 ## Known limitations and deferred items

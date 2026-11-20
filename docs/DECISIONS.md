@@ -1926,6 +1926,14 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `InPlace` error that keeps the backup. The returned disk state is read
   from the handle. This narrows the races; an in-place write is still not
   atomic, and a change after the last check goes unseen.
+- **Amended again 2026-11-21 (third review, R9):** the atomic path
+  rechecks the destination just before the rename (unless forced): the
+  same file with the same size and mtime, or still absent for a new
+  file. Otherwise the temp file is removed and the save is a `Conflict`.
+  The temp file's handle is kept through the rename, and the path must
+  still name it after the directory flush, or the save is a `Conflict`.
+  The state comes from the handle. The content is not hashed a second
+  time; the check and the rename are still two steps.
 
 ## 066 — A config reload keeps `:set` values the config does not set
 
@@ -2004,3 +2012,9 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   session, and a reattach drops the outstanding call and the document's
   popup. Calls are held behind owed closes too: no document traffic goes
   before them.
+- **Amended 2026-11-21 (third review, R10):** wire versions are per
+  attachment: `revision + offset`, with the offset chosen at attach so
+  that the attachment's first version is above every version the
+  manager has sent. A publish whose version is not this attachment's is
+  dropped before it is converted. Versions stay increasing within an
+  attachment, as the protocol requires.

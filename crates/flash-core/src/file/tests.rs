@@ -922,3 +922,72 @@ fn a_replacement_after_the_write_keeps_the_backup() {
     assert_eq!(fs::read_to_string(&p).unwrap(), "replacement\n");
     assert_eq!(fs::read_to_string(&link).unwrap(), "new\n");
 }
+
+/// Owner's review of 10b (third round, P1): an atomic save rechecks the
+/// destination just before the rename: a file another program put there
+/// after the conflict check is not overwritten, and the temp file is
+/// removed.
+#[test]
+fn an_atomic_save_does_not_replace_a_file_replaced_before_the_rename() {
+    let d = dir();
+    let (p, loaded) = existing(&d, "f.txt", "original\n");
+    let mut hook = |phase: Phase| {
+        if phase == Phase::Rename {
+            replace_externally(&p);
+        }
+        Ok(())
+    };
+    let result = save_with(
+        &p,
+        &text("new\n"),
+        false,
+        Some(&loaded.disk),
+        false,
+        &mut hook,
+    );
+    assert_eq!(result, Err(SaveError::Conflict));
+    assert_eq!(fs::read_to_string(&p).unwrap(), "replacement\n");
+    assert!(leftovers(&d, &["f.txt"]).is_empty());
+}
+
+/// Owner's review of 10b (third round, P1): a new file's save does not
+/// replace a file another program created at the path meanwhile.
+#[test]
+fn an_atomic_save_of_a_new_file_does_not_replace_one_created_meanwhile() {
+    let d = dir();
+    let p = d.path().join("new.txt");
+    let mut hook = |phase: Phase| {
+        if phase == Phase::Rename {
+            fs::write(&p, "theirs\n").unwrap();
+        }
+        Ok(())
+    };
+    let result = save_with(&p, &text("mine\n"), false, None, false, &mut hook);
+    assert_eq!(result, Err(SaveError::Conflict));
+    assert_eq!(fs::read_to_string(&p).unwrap(), "theirs\n");
+    assert!(leftovers(&d, &["new.txt"]).is_empty());
+}
+
+/// Owner's review of 10b (third round, P1): a path replaced after the
+/// rename (during the directory flush) is not reported as saved.
+#[test]
+fn an_atomic_save_replaced_after_the_rename_is_not_a_success() {
+    let d = dir();
+    let (p, loaded) = existing(&d, "f.txt", "original\n");
+    let mut hook = |phase: Phase| {
+        if phase == Phase::SyncDir {
+            replace_externally(&p);
+        }
+        Ok(())
+    };
+    let result = save_with(
+        &p,
+        &text("new\n"),
+        false,
+        Some(&loaded.disk),
+        false,
+        &mut hook,
+    );
+    assert_eq!(result, Err(SaveError::Conflict));
+    assert_eq!(fs::read_to_string(&p).unwrap(), "replacement\n");
+}
