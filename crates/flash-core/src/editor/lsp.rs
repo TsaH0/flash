@@ -393,19 +393,10 @@ impl Editor {
                 Some(text) => (self.show_popup(&call, PopupContent::Hover(text)), Used),
                 None => (self.notify("no hover information"), Empty),
             },
+            // Already matched against the word before the cursor (off the
+            // main thread); the reply is used only at the call's revision
+            // and cursor, so that word is still the same.
             ReplyBody::Completion(items) => {
-                let word = self
-                    .documents
-                    .get(call.doc)
-                    .map(|d| {
-                        let text = d.text();
-                        let start = crate::lsp::word_start(text, call.at);
-                        text.slice(start..call.at)
-                            .map(|w| w.to_string())
-                            .unwrap_or_default()
-                    })
-                    .unwrap_or_default();
-                let items = crate::lsp::matching(items, &word);
                 if items.is_empty() {
                     return (self.notify("no completions"), Empty);
                 }

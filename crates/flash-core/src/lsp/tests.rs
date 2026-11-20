@@ -1,6 +1,6 @@
 //! Position conversion for one line (Stage 10.4).
 
-use super::offset_of_position;
+use super::{CompletionItem, matching, offset_of_position};
 use crate::Text;
 
 #[test]
@@ -32,4 +32,42 @@ fn a_line_past_the_last_is_the_end_of_the_text() {
     assert_eq!(offset_of_position(&t, 1, 0, true), 3, "the empty last line");
     assert_eq!(offset_of_position(&t, 5, 0, true), 3);
     assert_eq!(offset_of_position(&Text::from(""), 0, 4, true), 0);
+}
+
+fn item(label: &str) -> CompletionItem {
+    CompletionItem {
+        label: label.into(),
+        filter: label.into(),
+        insert: label.into(),
+        replace: None,
+    }
+}
+
+/// Review follow-up (Stage 10): servers send every candidate in scope
+/// (rust-analyzer does) and leave filtering to the client. The items kept
+/// match the word before the cursor: exact-case prefix first, then any
+/// case, then the word's letters in order, each group in the server's
+/// order; the filter text is matched, not the label.
+#[test]
+fn matching_ranks_prefix_then_any_case_then_letters_in_order() {
+    let mut filtered = item("FilteredAs");
+    filtered.filter = "matchbox".into();
+    let items = vec![
+        item("self::"),
+        item("my_attach"),
+        item("MATCHES"),
+        item("match"),
+        item("x"),
+        filtered,
+        item("matches!"),
+    ];
+    let labels = |items: Vec<CompletionItem>| -> Vec<String> {
+        items.into_iter().map(|i| i.label).collect()
+    };
+    assert_eq!(
+        labels(matching(items.clone(), "matc")),
+        ["match", "FilteredAs", "matches!", "MATCHES", "my_attach"]
+    );
+    assert_eq!(labels(matching(items.clone(), "")).len(), items.len());
+    assert!(matching(items, "matcz").is_empty());
 }
