@@ -246,6 +246,8 @@ pub enum ReplyBody {
     Definition(Option<Location>),
     /// Plain text (Markdown shown as written).
     Hover(Option<String>),
+    /// The items that match the word before the call's offset, in the
+    /// order to show them ([`matching`]): the editor uses them as given.
     Completion(Vec<CompletionItem>),
     /// The server failed or restarted, or the call was stale or could
     /// not be sent.
