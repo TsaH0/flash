@@ -972,7 +972,6 @@ impl Editor {
     /// to; an unbound printable key is typed in a mode that inserts
     /// unbound keys. No key is handled anywhere else (PLAN 2.11).
     fn key(&mut self, key: KeyEvent) -> Effects {
-        let mode = self.input_mode();
         let timeout_ms = self
             .focus
             .and_then(|v| self.views.get(v))
@@ -1015,11 +1014,9 @@ impl Editor {
             }
             fx.popup |= self.close_popup();
         }
-        // The input mode again: the completion layer's prefix may have
-        // changed it.
-        let mode = self.input_mode();
+        // Read after the completion layer, whose prefix may change it.
+        let mut mode = self.input_mode();
         let mut resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
-        let mut mode = mode;
         if let Some(action) = resolved.first.take() {
             fx = fx.or(self.run_action(&action));
             // The prefix's action changed the mode (or opened a prompt):
