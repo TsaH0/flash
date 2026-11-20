@@ -52,9 +52,45 @@ fn digits(mut n: usize) -> u16 {
     d
 }
 
+/// A view's gutter resolved once (for a frame): its geometry, its
+/// document's file lines and the primary cursor's line, so labelling a row
+/// is arithmetic, not a rope lookup (owner review of 11a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gutter {
+    pub geometry: Geometry,
+    numbers: LineNumbers,
+    file_lines: usize,
+    cursor_line: Option<usize>,
+}
+
+impl Gutter {
+    /// The label of visual row `row` (0: the line's first) of file line
+    /// `line`: `None` with no gutter, for a wrapped continuation row, and
+    /// for the uncounted last row ([`file_lines`]). Relative numbers count
+    /// file lines from the primary cursor's line, which shows its own
+    /// number; with the cursor on the uncounted row, the others count from
+    /// it. O(1).
+    pub fn label(&self, line: usize, row: usize) -> Option<Label> {
+        if row > 0 || self.geometry.gutter == 0 || line >= self.file_lines {
+            return None;
+        }
+        let current = self.cursor_line == Some(line);
+        let number = match (self.numbers, self.cursor_line) {
+            (LineNumbers::Relative, Some(c)) if !current => line.abs_diff(c),
+            _ => line + 1,
+        };
+        Some(Label { number, current })
+    }
+}
+
 impl View {
     /// The gutter and text width for this view showing `doc`.
     pub fn geometry(&self, doc: &Document) -> Geometry {
+        self.geometry_for(file_lines(doc.text()))
+    }
+
+    /// The gutter and text width for a document of `lines` file lines.
+    fn geometry_for(&self, lines: usize) -> Geometry {
         let none = Geometry {
             gutter: 0,
             text_width: self.width,
@@ -62,7 +98,7 @@ impl View {
         if self.options.line_numbers == LineNumbers::Off {
             return none;
         }
-        let gutter = digits(file_lines(doc.text())) + 1;
+        let gutter = digits(lines) + 1;
         if self.width >= gutter.saturating_add(MIN_TEXT_WIDTH) {
             Geometry {
                 gutter,
@@ -81,25 +117,29 @@ impl Editor {
         Some(v.geometry(doc))
     }
 
-    /// The label of visual row `row` (0: the line's first) of file line
-    /// `line` in `view`: `None` with no gutter, for a wrapped continuation
-    /// row, and for the uncounted last row ([`file_lines`]). Relative
-    /// numbers count file lines from the primary cursor's line, which
-    /// shows its own number; with the cursor on the uncounted row, the
-    /// others count from it. O(log n).
-    pub fn row_label(&self, view: ViewId, line: usize, row: usize) -> Option<Label> {
+    /// `view`'s gutter, resolved once: label rows with [`Gutter::label`].
+    /// O(log n).
+    pub fn gutter(&self, view: ViewId) -> Option<Gutter> {
         let (v, doc) = self.view_document(view)?;
-        if row > 0 || v.geometry(doc).gutter == 0 || line >= file_lines(doc.text()) {
-            return None;
-        }
-        let cursor = self
-            .cursor_position(view)
-            .and_then(|at| doc.text().line_of_offset(at).ok());
-        let current = cursor == Some(line);
-        let number = match (v.options.line_numbers, cursor) {
-            (LineNumbers::Relative, Some(c)) if !current => line.abs_diff(c),
-            _ => line + 1,
+        let lines = file_lines(doc.text());
+        let geometry = v.geometry_for(lines);
+        let cursor_line = if geometry.gutter == 0 {
+            None
+        } else {
+            self.cursor_position(view)
+                .and_then(|at| doc.text().line_of_offset(at).ok())
         };
-        Some(Label { number, current })
+        Some(Gutter {
+            geometry,
+            numbers: v.options.line_numbers,
+            file_lines: lines,
+            cursor_line,
+        })
+    }
+
+    /// The label of one row of `view` ([`Gutter::label`]); a renderer
+    /// drawing many rows resolves [`Editor::gutter`] once instead.
+    pub fn row_label(&self, view: ViewId, line: usize, row: usize) -> Option<Label> {
+        self.gutter(view)?.label(line, row)
     }
 }
