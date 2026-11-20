@@ -44,6 +44,11 @@ pub(crate) mod reference;
 mod proptests;
 #[cfg(test)]
 mod tests;
+pub mod word;
+#[cfg(test)]
+mod word_reference;
+#[cfg(test)]
+mod word_tests;
 
 /// Whether a motion moves the whole range or only its head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
