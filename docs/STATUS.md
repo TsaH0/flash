@@ -5,8 +5,9 @@ Stage 8 done on branch `stage-8`, awaiting approval. Stage 9 done on
 branch `stage-9` (from `stage-8`), awaiting approval. Stage 10 done on
 branch `stage-10` (from `stage-9`), awaiting approval. Stage 10b (review
 fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
-Stage 11a (keymap correctness, line numbers) done on branch `stage-11a`
-(from `stage-10b`), awaiting approval.
+Stage 11a (keymap correctness, line numbers) approved by the owner
+(2026-11-21), branch `stage-11a` (from `stage-10b`). Stage 11b next;
+`space v` decided (choice A).
 
 ## Completed and tested
 
@@ -255,7 +256,7 @@ Stage 11a (keymap correctness, line numbers) done on branch `stage-11a`
 - Stage 11 (owner request 2026-11-19, PLAN.md revision 4): Helix's
   default keymap with the owner's exceptions, line numbers, the keymap
   fixes a review reproduced on `stage-10`, shell commands and pickers;
-  gated as 11a, 11b, 11c. 11a done (awaiting approval); 11b next, its
+  gated as 11a, 11b, 11c. 11a approved (2026-11-21); 11b next, its
   design and parity table approved before it is built.
 - Stage 12 (was 11): Luau scripting and plugins, as in [PLAN.md](PLAN.md).
 
