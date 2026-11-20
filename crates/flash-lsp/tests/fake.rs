@@ -802,3 +802,38 @@ fn a_server_that_gives_up_says_so_for_each_document() {
         "{failed:?}"
     );
 }
+
+/// Stage 10b owner review (P2): a save-as while the server's writer is
+/// full still closes the old URI. The didClose that did not fit is sent
+/// once there is room, before the new URI is opened, so the server does
+/// not keep a stale document.
+#[test]
+fn a_close_that_does_not_fit_the_writer_is_sent_later() {
+    let options = Options {
+        outbound: 2,
+        ..options()
+    };
+    let mut h = harness_with("closefull", &["--stall-ms", "1500"], "start\n", options);
+    h.attached();
+    let chunk = format!("{}\n", "x".repeat(1023));
+    for _ in 0..200 {
+        h.commit(&[(0..0, chunk.as_str())]);
+    }
+    let path = dir("closefull").join("renamed.rs");
+    let saved = flash_core::file::Saved {
+        target: path.clone(),
+        method: flash_core::file::SaveMethod::Atomic,
+        disk: flash_core::file::DiskState {
+            size: 0,
+            modified: None,
+            hash: 0,
+        },
+        dir_synced: true,
+    };
+    h.ed.saved(h.doc, path, Ok(saved));
+    h.route();
+    converges(&mut h, "after the stall");
+    let open = h.lsp.debug_open(h.doc, WAIT).expect("the server answers");
+    assert_eq!(open.len(), 1, "only the new URI is open: {open:?}");
+    assert!(open[0].contains("renamed.rs"), "{open:?}");
+}

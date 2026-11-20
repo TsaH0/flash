@@ -175,7 +175,9 @@ impl Inbox {
 enum Input {
     /// The inbox has something (see [`Shared::inbox_waiting`]).
     Inbox,
-    DebugText(DocumentId, Sender<Option<String>>),
+    /// A test's question for `doc`'s server: its text, or (`true`) the
+    /// documents it has open.
+    DebugText(DocumentId, bool, Sender<Option<String>>),
     /// From a reader thread.
     Message(u64, Value),
     Exited(u64),
@@ -308,8 +310,18 @@ impl Lsp {
     #[doc(hidden)]
     pub fn debug_text(&self, doc: DocumentId, wait: Duration) -> Option<String> {
         let (tx, rx) = mpsc::channel();
-        self.tx.send(Input::DebugText(doc, tx)).ok()?;
+        self.tx.send(Input::DebugText(doc, false, tx)).ok()?;
         rx.recv_timeout(wait).ok().flatten()
+    }
+
+    /// The documents `doc`'s server has open, `<uri> <languageId>` each,
+    /// sorted (the fake server's `flash/text` with `open`; tests).
+    #[doc(hidden)]
+    pub fn debug_open(&self, doc: DocumentId, wait: Duration) -> Option<Vec<String>> {
+        let (tx, rx) = mpsc::channel();
+        self.tx.send(Input::DebugText(doc, true, tx)).ok()?;
+        let open = rx.recv_timeout(wait).ok().flatten()?;
+        Some(open.lines().map(str::to_owned).collect())
     }
 }
 
@@ -431,6 +443,33 @@ struct Server {
     /// Why it gave up for good, if it did: a document attached to it later
     /// is told so.
     gave_up: Option<String>,
+    /// URIs this session has open whose `didClose` did not fit the writer
+    /// yet, oldest first. Nothing else is sent to the server's documents
+    /// until they are, so a close always comes before a later open (Stage
+    /// 10b owner review).
+    closing: VecDeque<String>,
+}
+
+impl Server {
+    /// Owes `uri`'s `didClose` and sends what is owed; `false` if some
+    /// does not fit yet (retried with the documents).
+    fn close_uri(&mut self, uri: String) -> bool {
+        self.closing.push_back(uri);
+        self.send_closes()
+    }
+
+    /// Sends the `didClose`s owed, oldest first; `false` if one does not
+    /// fit.
+    fn send_closes(&mut self) -> bool {
+        while let Some(uri) = self.closing.front() {
+            let params = json!({ "textDocument": { "uri": uri } });
+            if !send_notification(self, "textDocument/didClose", params) {
+                return false;
+            }
+            self.closing.pop_front();
+        }
+        true
+    }
 }
 
 /// Where a document stands with its server's current session.
@@ -506,7 +545,7 @@ impl Manager {
             }
             match input {
                 Ok(Input::Inbox) => {}
-                Ok(Input::DebugText(doc, tx)) => self.debug_text(doc, tx),
+                Ok(Input::DebugText(doc, open, tx)) => self.debug_text(doc, open, tx),
                 Ok(Input::Message(session, m)) => self.message(session, m),
                 Ok(Input::Exited(session)) => self.exited(session),
                 Ok(Input::RawDiagnostics) => self.raw_diagnostics(),
@@ -704,6 +743,7 @@ impl Manager {
                     crashes: VecDeque::new(),
                     backoff: self.options.backoff_start,
                     gave_up: None,
+                    closing: VecDeque::new(),
                 },
             );
             self.servers
@@ -758,12 +798,8 @@ impl Manager {
                 ..
             }
         );
-        if d.synced != Synced::Closed && open_close {
-            send_notification(
-                server,
-                "textDocument/didClose",
-                json!({ "textDocument": { "uri": d.uri } }),
-            );
+        if d.synced != Synced::Closed && open_close && !server.close_uri(d.uri) {
+            self.retry_soon();
         }
     }
 
@@ -782,15 +818,9 @@ impl Manager {
                 ..
             }
         );
-        if d.synced != Synced::Closed && open_close {
-            // If it does not fit, the server is backed up; it is closed
-            // for it when the server stops or restarts anyway.
-            send_notification(
-                server,
-                "textDocument/didClose",
-                json!({ "textDocument": { "uri": d.uri } }),
-            );
-        }
+        // If it does not fit, it is sent before anything else for the
+        // server's other documents; a server left with none is stopped.
+        let owed = d.synced != Synced::Closed && open_close && !server.close_uri(d.uri);
         if server.docs.is_empty() {
             // Nothing open: stop it, off this thread.
             if let Some(server) = self.servers.remove(&d.server) {
@@ -799,6 +829,8 @@ impl Manager {
                 self.stopping
                     .push(thread::spawn(move || stop(server, kill_after)));
             }
+        } else if owed {
+            self.retry_soon();
         }
     }
 
@@ -815,6 +847,8 @@ impl Manager {
         };
         server.session = session;
         server.pending.clear();
+        // A new session has nothing open.
+        server.closing.clear();
         let spawned = spawn_process(&server.config, &server.root, session, outbound, tx, shared);
         let failed = match spawned {
             Ok(process) => {
@@ -865,6 +899,11 @@ impl Manager {
             // Opened with the newest text once it runs.
             return;
         };
+        // Closes owed first: an open or change after them must not
+        // overtake them.
+        if !server.send_closes() {
+            return self.retry_soon();
+        }
         let had = match d.synced {
             Synced::At(r) if r == d.revision => return,
             Synced::At(r) => Some(r),
@@ -1024,7 +1063,7 @@ impl Manager {
         }
     }
 
-    fn debug_text(&mut self, doc: DocumentId, reply: Sender<Option<String>>) {
+    fn debug_text(&mut self, doc: DocumentId, open: bool, reply: Sender<Option<String>>) {
         let Some(d) = self.docs.get(&doc) else {
             let _ = reply.send(None);
             return;
@@ -1038,7 +1077,7 @@ impl Manager {
         server.next_id += 1;
         if send_body(
             server,
-            request_body(id, "flash/text", json!({ "uri": uri })),
+            request_body(id, "flash/text", json!({ "uri": uri, "open": open })),
         ) {
             server.pending.insert(id, Pending::Debug(reply));
         } else {
