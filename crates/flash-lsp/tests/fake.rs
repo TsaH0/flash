@@ -743,7 +743,10 @@ fn dropping_lsp_or_refusing_events_stops_the_manager() {
 /// Stage 10b (Stage 10 review): while a server's writer queue is full, the
 /// client's retries (every 20 ms) do not build and serialize the whole
 /// text each time, only to fail to queue it: it is built when it can be
-/// sent.
+/// sent. (It first counted every whole text and allowed 5; how many are
+/// legitimately built depends on timing, so it was flaky in release.
+/// What it checks is the defect itself: a whole text built and not
+/// queued.)
 #[test]
 fn a_full_writer_queue_does_not_rebuild_the_text_on_every_retry() {
     let options = Options {
@@ -757,11 +760,8 @@ fn a_full_writer_queue_does_not_rebuild_the_text_on_every_retry() {
         h.commit(&[(0..0, chunk.as_str())]);
     }
     converges(&mut h, "after the stall");
-    let built = h.lsp.debug_full_texts();
-    assert!(
-        built <= 5,
-        "{built} whole texts built while the queue was full"
-    );
+    let wasted = h.lsp.debug_wasted_texts();
+    assert_eq!(wasted, 0, "whole texts built and then not queued");
 }
 
 /// Stage 10b (Stage 10 review): a server that gives up for good tells the
