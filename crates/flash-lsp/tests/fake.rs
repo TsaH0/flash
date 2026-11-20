@@ -837,3 +837,79 @@ fn a_close_that_does_not_fit_the_writer_is_sent_later() {
     assert_eq!(open.len(), 1, "only the new URI is open: {open:?}");
     assert!(open[0].contains("renamed.rs"), "{open:?}");
 }
+
+/// Owner's review of 10b (second round, P3): while a server owes a
+/// didClose (it did not fit the writer), nothing else is sent for its
+/// documents, calls included: a call on another, synced document that
+/// finds room before the retry sends the owed close first. The race needs
+/// a writer slot to open within the 20 ms retry, so without the gate this
+/// test catches it only when the timing falls that way; with it, the
+/// order always holds.
+#[test]
+fn nothing_overtakes_an_owed_close() {
+    let options = Options {
+        outbound: 2,
+        ..options()
+    };
+    let mut h = harness_with("owedclose", &["--stall-ms", "800"], "start\n", options);
+    h.attached();
+    // A second document on the same server, synced.
+    let other =
+        h.ed.open(Text::from("other\n"), Some(dir("owedclose").join("b.rs")));
+    h.route();
+    h.wait_for(
+        "b attached",
+        |e| matches!(e, LspEvent::Attached { doc, .. } if *doc == other),
+    );
+    // Back up the writer, then a save-as of the first: its close is owed.
+    let chunk = format!("{}\n", "x".repeat(1023));
+    for _ in 0..100 {
+        h.commit(&[(0..0, chunk.as_str())]);
+    }
+    let path = dir("owedclose").join("renamed.rs");
+    let saved = flash_core::file::Saved {
+        target: path,
+        method: flash_core::file::SaveMethod::Atomic,
+        disk: flash_core::file::DiskState {
+            size: 0,
+            modified: None,
+            hash: 0,
+        },
+        dir_synced: true,
+    };
+    h.ed.saved(h.doc, dir("owedclose").join("renamed.rs"), Ok(saved));
+    h.route();
+    // Calls on the synced document as fast as they go while it drains.
+    let revision = h.ed.document(other).unwrap().revision();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut id = 100;
+    while Instant::now() < deadline {
+        id += 1;
+        let call = Call {
+            id,
+            doc: other,
+            revision,
+            offset: 0,
+            kind: CallKind::Hover,
+        };
+        let _ = h.lsp.handle(Request::LspCall(call));
+        if let LspEvent::Reply(r) =
+            h.wait_for("a reply", |e| matches!(e, LspEvent::Reply(r) if r.id == id))
+        {
+            if matches!(r.body, ReplyBody::Hover(_)) {
+                break;
+            }
+        }
+    }
+    converges(&mut h, "after the stall");
+    let log = h.lsp.debug_log(other, WAIT).expect("the server answers");
+    let close = log
+        .iter()
+        .position(|l| l.starts_with("textDocument/didClose") && l.ends_with("/a.rs"))
+        .expect("the old URI is closed");
+    let first_hover = log
+        .iter()
+        .position(|l| l.starts_with("textDocument/hover"))
+        .expect("a hover went through");
+    assert!(close < first_hover, "the close came first: {log:?}");
+}

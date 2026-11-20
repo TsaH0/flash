@@ -3,7 +3,8 @@
 //! and answers `flash/text` with what it has, so a test can compare the
 //! server's text with the editor's; with `"open": true`, it answers with
 //! the documents it has open instead, one `<uri> <languageId>` per line,
-//! sorted.
+//! sorted; with `"log": true`, every document message received so far, in
+//! order, one `<method> <uri>` per line.
 //!
 //! Flags:
 //! - `--encoding utf-8|utf-16|none`: what to choose (`none`: say nothing,
@@ -132,6 +133,7 @@ fn main() {
     let mut received = 0;
     let mut stall = f.stall;
     let mut cancelled = 0;
+    let mut log: Vec<String> = Vec::new();
     while let Ok(Some(body)) = read_message(&mut input, MAX_MESSAGE) {
         received += 1;
         if f.crash_after.is_some_and(|n| received > n) {
@@ -143,6 +145,9 @@ fn main() {
         let method = m["method"].as_str().unwrap_or_default();
         let id = m.get("id").cloned();
         let params = &m["params"];
+        if let Some(uri) = params["textDocument"]["uri"].as_str() {
+            log.push(format!("{method} {uri}"));
+        }
         if !f.delay.is_zero() && id.is_some() {
             std::thread::sleep(f.delay);
         }
@@ -274,6 +279,7 @@ fn main() {
         let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
         let result = match method {
             "shutdown" => Value::Null,
+            "flash/text" if params["log"] == true => json!(log.join("\n")),
             "flash/text" if params["open"] == true => {
                 let mut open: Vec<String> = languages
                     .iter()
