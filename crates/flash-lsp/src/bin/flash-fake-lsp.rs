@@ -1,7 +1,9 @@
 //! A scripted language server for Flash's tests (Stage 10). It keeps the
 //! documents it is sent, applying `didChange` in the encoding it chose,
 //! and answers `flash/text` with what it has, so a test can compare the
-//! server's text with the editor's.
+//! server's text with the editor's; with `"open": true`, it answers with
+//! the documents it has open instead, one `<uri> <languageId>` per line,
+//! sorted.
 //!
 //! Flags:
 //! - `--encoding utf-8|utf-16|none`: what to choose (`none`: say nothing,
@@ -125,6 +127,7 @@ fn main() {
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut docs: HashMap<String, String> = HashMap::new();
+    let mut languages: HashMap<String, String> = HashMap::new();
     let mut utf16 = true;
     let mut received = 0;
     let mut stall = f.stall;
@@ -190,6 +193,10 @@ fn main() {
                     uri.clone(),
                     d["text"].as_str().unwrap_or_default().to_owned(),
                 );
+                languages.insert(
+                    uri.clone(),
+                    d["languageId"].as_str().unwrap_or_default().to_owned(),
+                );
                 changed = Some((uri, d["version"].clone()));
             }
             "textDocument/didChange" => {
@@ -213,7 +220,9 @@ fn main() {
             }
             "$/cancelRequest" => cancelled += 1,
             "textDocument/didClose" => {
-                docs.remove(params["textDocument"]["uri"].as_str().unwrap_or_default());
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                docs.remove(uri);
+                languages.remove(uri);
             }
             _ => {}
         }
@@ -265,6 +274,14 @@ fn main() {
         let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
         let result = match method {
             "shutdown" => Value::Null,
+            "flash/text" if params["open"] == true => {
+                let mut open: Vec<String> = languages
+                    .iter()
+                    .map(|(uri, language)| format!("{uri} {language}"))
+                    .collect();
+                open.sort();
+                json!(open.join("\n"))
+            }
             "flash/text" => json!(docs.get(params["uri"].as_str().unwrap_or_default())),
             "textDocument/hover" => {
                 let p = &params["position"];
