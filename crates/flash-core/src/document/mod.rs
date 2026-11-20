@@ -399,6 +399,12 @@ impl Document {
         self.lsp.as_ref().map(|l| l.server.as_str())
     }
 
+    /// The number of the document's language-server attachment, if it
+    /// has one ([`Diagnostics::attachment`](crate::lsp::Diagnostics)).
+    pub fn lsp_attachment(&self) -> Option<u64> {
+        self.lsp.as_ref().map(|l| l.attachment)
+    }
+
     pub(crate) fn lsp_state(&self) -> Option<&DocLsp> {
         self.lsp.as_ref()
     }

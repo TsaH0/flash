@@ -57,6 +57,9 @@ pub enum Request {
         language: String,
         text: Text,
         revision: crate::document::Revision,
+        /// The attachment's number: the manager stamps the document's
+        /// diagnostics with it (owner review of 10b).
+        attachment: u64,
     },
     /// Bring `doc`'s server up to `revision` (`text` is the text there).
     LspSync {

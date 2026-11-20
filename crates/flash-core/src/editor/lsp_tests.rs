@@ -132,10 +132,15 @@ fn opening_attaches_once_and_commits_sync_in_order() {
         language,
         text,
         revision,
+        attachment,
     } = &requests[0]
     else {
         panic!("expected an attach: {requests:?}");
     };
+    assert_eq!(
+        Some(*attachment),
+        ed.document(doc).unwrap().lsp_attachment()
+    );
     assert_eq!(*d, doc);
     assert_eq!(server.name, "rust-analyzer");
     assert_eq!(path, std::path::Path::new("/p/a.rs"));
@@ -309,6 +314,7 @@ fn batch(
     Diagnostics {
         doc,
         session,
+        attachment: ed.document(doc).unwrap().lsp_attachment().unwrap_or(0),
         revision: ed.document(doc).unwrap().revision(),
         items: items
             .iter()

@@ -34,6 +34,7 @@ pub(crate) struct PendingCall {
     revision: Revision,
     at: usize,
     session: u64,
+    attachment: u64,
 }
 
 /// A definition in a file being loaded: where to put the cursor once it
@@ -118,6 +119,14 @@ impl Editor {
                 self.requests.push(Request::LspDetach { doc });
             }
             self.clear_diagnostics(doc);
+            // What was asked of the old attachment is answered for it, not
+            // for the new one, even on the same server session.
+            if self.lsp_call.as_ref().is_some_and(|c| c.doc == doc) {
+                self.lsp_call = None;
+            }
+            if self.popup.as_ref().is_some_and(|p| p.doc == doc) {
+                self.close_popup();
+            }
         }
         let Some(document) = self.documents.get_mut(doc) else {
             return;
@@ -125,10 +134,13 @@ impl Editor {
         match wanted {
             Some((server, path)) => {
                 let language = language.unwrap_or_default();
+                let attachment = self.next_lsp_attachment;
+                self.next_lsp_attachment += 1;
                 document.set_lsp(Some(DocLsp::new(
                     server.clone(),
                     path.clone(),
                     language.clone(),
+                    attachment,
                 )));
                 self.requests.push(Request::LspAttach {
                     doc,
@@ -137,6 +149,7 @@ impl Editor {
                     language,
                     text: document.text().clone(),
                     revision: document.revision(),
+                    attachment,
                 });
             }
             None => document.set_lsp(None),
@@ -203,7 +216,7 @@ impl Editor {
         };
         let current = document
             .lsp_state()
-            .is_some_and(|l| l.session == Some(batch.session))
+            .is_some_and(|l| l.session == Some(batch.session) && l.attachment == batch.attachment)
             && document.revision() == batch.revision;
         if !current {
             return Effects::default();
@@ -323,6 +336,7 @@ impl Editor {
         let Some(lsp) = document.lsp_state_mut() else {
             return self.notify("no language server for this document");
         };
+        let attachment = lsp.attachment;
         let Some(session) = lsp.session else {
             let message = match &lsp.failed {
                 Some(why) => format!("{}: not running ({why})", lsp.server),
@@ -355,6 +369,7 @@ impl Editor {
             revision,
             at,
             session,
+            attachment,
         });
         Effects {
             requests: true,
@@ -379,7 +394,8 @@ impl Editor {
         };
         let current = self.documents.get(call.doc).is_some_and(|d| {
             d.revision() == call.revision
-                && d.lsp_state().and_then(|l| l.session) == Some(call.session)
+                && d.lsp_state().map(|l| (l.session, l.attachment))
+                    == Some((Some(call.session), call.attachment))
         });
         if !current
             || reply.session != call.session
