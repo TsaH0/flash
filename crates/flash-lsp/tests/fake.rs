@@ -971,3 +971,27 @@ fn a_late_publish_from_before_a_same_uri_reopen_is_dropped() {
     assert!(batches.is_empty(), "{batches:?}");
     lsp.shutdown(Duration::from_secs(2));
 }
+
+/// Owner's review of 10b (fourth round, P3): a stale publish arriving
+/// right after a fresh one (before the manager drains them) does not
+/// swallow the fresh one: the fresh batch still reaches the editor.
+#[test]
+fn a_stale_publish_after_a_fresh_one_does_not_swallow_it() {
+    let mut h = Harness::new("thenstale", &["--diagnose", "--then-stale"], "BAD\n");
+    h.attached();
+    h.commit(&[(0..0, "x")]);
+    let revision = h.ed.document(h.doc).unwrap().revision();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let fresh = h.lsp.take_diagnostics().into_iter().any(|b| {
+            b.doc == h.doc
+                && b.revision == revision
+                && b.items.iter().any(|d| d.message == "found BAD")
+        });
+        if fresh {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the fresh batch never arrived");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

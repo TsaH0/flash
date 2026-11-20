@@ -1495,7 +1495,18 @@ impl Manager {
                     dropped: all.len().saturating_sub(MAX_DIAGNOSTICS),
                     items,
                 };
-                lock(&self.shared.diagnostics).insert(doc, batch);
+                // A batch for an older revision of the same attachment
+                // (a late publish converted in a later drain) does not
+                // replace a newer one still waiting (owner review of
+                // 10b, fourth round).
+                let mut waiting = lock(&self.shared.diagnostics);
+                let newer_waits = waiting.get(&doc).is_some_and(|w| {
+                    (w.session, w.attachment) == (batch.session, batch.attachment)
+                        && w.revision > batch.revision
+                });
+                if !newer_waits {
+                    waiting.insert(doc, batch);
+                }
                 any = true;
             }
         }
@@ -1651,11 +1662,10 @@ fn spawn_process(
                     continue;
                 };
                 if m["method"] == "textDocument/publishDiagnostics" {
-                    let uri = m["params"]["uri"].as_str().unwrap_or_default().to_owned();
-                    lock(&shared.raw)
-                        .entry(session)
-                        .or_default()
-                        .insert(uri, m["params"].clone());
+                    queue_publish(
+                        lock(&shared.raw).entry(session).or_default(),
+                        m["params"].clone(),
+                    );
                     if !shared.raw_waiting.swap(true, Ordering::SeqCst)
                         && tx.send(Input::RawDiagnostics).is_err()
                     {
@@ -1675,6 +1685,23 @@ fn spawn_process(
         queued,
         capacity,
     })
+}
+
+/// Queues a `publishDiagnostics`'s params for the manager, keeping per
+/// URI the publish with the highest version (wire versions only grow,
+/// across reopens too; Stage 10b R10). A later arrival wins only a tie, so
+/// a stale publish arriving after a fresh one before the manager drains
+/// them cannot replace it (owner review of 10b, fourth round). An
+/// unversioned publish ranks below any versioned one.
+fn queue_publish(by_uri: &mut HashMap<String, Value>, params: Value) {
+    let uri = params["uri"].as_str().unwrap_or_default().to_owned();
+    let version = |p: &Value| p["version"].as_i64();
+    match by_uri.get(&uri) {
+        Some(old) if version(old) > version(&params) => {}
+        _ => {
+            by_uri.insert(uri, params);
+        }
+    }
 }
 
 fn diagnostic(v: &Value, text: &Text, enc: Encoding) -> Option<Diagnostic> {
@@ -1909,5 +1936,46 @@ mod tests {
             uri.starts_with("file:///") && uri.ends_with("/crates/flash-lsp/src/lib.rs"),
             "{uri}"
         );
+    }
+}
+
+#[cfg(test)]
+mod publish_tests {
+    use super::*;
+
+    fn publish(uri: &str, version: Option<i64>, message: &str) -> Value {
+        let mut p = json!({ "uri": uri, "diagnostics": [{ "message": message }] });
+        if let Some(v) = version {
+            p["version"] = json!(v);
+        }
+        p
+    }
+
+    fn kept(by_uri: &HashMap<String, Value>, uri: &str) -> String {
+        by_uri[uri]["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Owner's review of 10b (fourth round, P3): publishes waiting for the
+    /// manager are kept per URI by highest version, so a stale publish
+    /// that arrives after a fresh one in the same drain does not replace
+    /// it; arrival order only breaks ties.
+    #[test]
+    fn the_highest_version_waiting_is_kept() {
+        let mut by_uri = HashMap::new();
+        queue_publish(&mut by_uri, publish("a", Some(5), "fresh"));
+        queue_publish(&mut by_uri, publish("a", Some(4), "stale"));
+        assert_eq!(kept(&by_uri, "a"), "fresh");
+        queue_publish(&mut by_uri, publish("a", Some(6), "newer"));
+        assert_eq!(kept(&by_uri, "a"), "newer");
+        queue_publish(&mut by_uri, publish("a", Some(6), "same version, later"));
+        assert_eq!(kept(&by_uri, "a"), "same version, later");
+        queue_publish(&mut by_uri, publish("a", None, "unversioned"));
+        assert_eq!(kept(&by_uri, "a"), "same version, later");
+        queue_publish(&mut by_uri, publish("b", None, "unversioned"));
+        queue_publish(&mut by_uri, publish("b", None, "unversioned, later"));
+        assert_eq!(kept(&by_uri, "b"), "unversioned, later");
     }
 }
