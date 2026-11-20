@@ -96,11 +96,14 @@ impl Editor {
         };
         let current = document
             .lsp_state()
-            .map(|l| (l.config.clone(), l.path.clone()));
+            .map(|l| (l.config.clone(), l.path.clone(), l.language.clone()));
         // The whole configuration: a changed command, args or roots is a
-        // different server (Stage 10b).
+        // different server (Stage 10b). The path and the language: a
+        // different attachment, maybe on the same server (owner review).
         let same = match (&wanted, &current) {
-            (Some((server, path)), Some((config, at))) => server == config && path == at,
+            (Some((server, path)), Some((config, at, was))) => {
+                server == config && path == at && language.as_ref() == Some(was)
+            }
             (None, None) => true,
             _ => false,
         };
@@ -121,12 +124,17 @@ impl Editor {
         };
         match wanted {
             Some((server, path)) => {
-                document.set_lsp(Some(DocLsp::new(server.clone(), path.clone())));
+                let language = language.unwrap_or_default();
+                document.set_lsp(Some(DocLsp::new(
+                    server.clone(),
+                    path.clone(),
+                    language.clone(),
+                )));
                 self.requests.push(Request::LspAttach {
                     doc,
                     server: Box::new(server),
                     path,
-                    language: language.unwrap_or_default(),
+                    language,
                     text: document.text().clone(),
                     revision: document.revision(),
                 });
