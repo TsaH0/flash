@@ -45,30 +45,9 @@ pub fn to_position(text: &Text, offset: usize, enc: Encoding) -> (u32, u32) {
 /// terminator); inside a character (a UTF-16 surrogate pair, a UTF-8
 /// sequence): the start of that character. O(log n + the line).
 pub fn from_position(text: &Text, line: u32, character: u32, enc: Encoding) -> usize {
-    let line = line as usize;
-    let Ok(range) = text.line_range(line) else {
-        return text.byte_len();
-    };
-    let want = character as usize;
-    let Ok(slice) = text.slice(range.clone()) else {
-        return range.start;
-    };
-    let mut units = 0;
-    let mut at = range.start;
-    for chunk in slice.chunks() {
-        for c in chunk.chars() {
-            let width = match enc {
-                Encoding::Utf8 => c.len_utf8(),
-                Encoding::Utf16 => c.len_utf16(),
-            };
-            if units + width > want {
-                return at;
-            }
-            units += width;
-            at += c.len_utf8();
-        }
-    }
-    at
+    // The one rule, shared with the editor's (definitions in files the
+    // server did not have open).
+    flash_core::lsp::offset_of_position(text, line, character, enc == Encoding::Utf16)
 }
 
 fn utf16_len(text: &Text, range: std::ops::Range<usize>) -> usize {
