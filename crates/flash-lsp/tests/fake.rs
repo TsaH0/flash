@@ -763,3 +763,42 @@ fn a_full_writer_queue_does_not_rebuild_the_text_on_every_retry() {
         "{built} whole texts built while the queue was full"
     );
 }
+
+/// Stage 10b (Stage 10 review): a server that gives up for good tells the
+/// editor so for each of its documents, a document opened on it later
+/// included, so requests do not report "starting" forever.
+#[test]
+fn a_server_that_gives_up_says_so_for_each_document() {
+    // initialize refused.
+    let mut h = Harness::new("gaveup-init", &["--reject-init"], "x\n");
+    let doc = h.doc;
+    let failed = h.wait_for("failed", |e| matches!(e, LspEvent::Failed { .. }));
+    assert!(
+        matches!(&failed, LspEvent::Failed { doc: d, why } if *d == doc && why.contains("initialization failed")),
+        "{failed:?}"
+    );
+    // Another document joining that server hears it too.
+    let other =
+        h.ed.open(Text::from("y\n"), Some(dir("gaveup-init").join("b.rs")));
+    h.route();
+    let failed = h.wait_for("failed", |e| matches!(e, LspEvent::Failed { .. }));
+    assert!(
+        matches!(&failed, LspEvent::Failed { doc: d, .. } if *d == other),
+        "{failed:?}"
+    );
+
+    // Too many crashes.
+    let options = Options {
+        crash_limit: 0,
+        ..options()
+    };
+    let mut h = Harness::new_with("gaveup-crash", &["--crash-after", "2"], "x\n", options);
+    let doc = h.doc;
+    h.attached();
+    h.commit(&[(0..0, "a")]);
+    let failed = h.wait_for("failed", |e| matches!(e, LspEvent::Failed { .. }));
+    assert!(
+        matches!(&failed, LspEvent::Failed { doc: d, why } if *d == doc && why.contains("not restarting")),
+        "{failed:?}"
+    );
+}

@@ -51,6 +51,14 @@ pub enum LspEvent {
     },
     /// Something for the status line (a server started, crashed, gave up).
     Status(String),
+    /// `doc`'s server has given up for good (it could not start, crashed
+    /// too often, or refused `initialize`): it is not started again for
+    /// this configuration ([`flash_core::Editor::lsp_failed`]). `why` does
+    /// not name the server; the same news comes as a [`LspEvent::Status`].
+    Failed {
+        doc: DocumentId,
+        why: String,
+    },
 }
 
 /// Timings, adjustable for tests.
@@ -420,6 +428,9 @@ struct Server {
     pending: HashMap<i64, Pending>,
     crashes: VecDeque<Instant>,
     backoff: Duration,
+    /// Why it gave up for good, if it did: a document attached to it later
+    /// is told so.
+    gave_up: Option<String>,
 }
 
 /// Where a document stands with its server's current session.
@@ -692,6 +703,7 @@ impl Manager {
                     pending: HashMap::new(),
                     crashes: VecDeque::new(),
                     backoff: self.options.backoff_start,
+                    gave_up: None,
                 },
             );
             self.servers
@@ -703,7 +715,29 @@ impl Manager {
         } else {
             let server = self.servers.get_mut(&key).expect("present");
             server.docs.insert(doc);
+            if let Some(why) = server.gave_up.clone() {
+                return self.emit(LspEvent::Failed { doc, why });
+            }
             self.catch_up(doc, None);
+        }
+    }
+
+    /// Server `key` gives up for good: `why` (without the server's name)
+    /// goes to the status line and to each of its documents.
+    fn give_up(&mut self, key: &(String, PathBuf), why: String) {
+        let Some(server) = self.servers.get_mut(key) else {
+            return;
+        };
+        server.state = State::Failed;
+        server.gave_up = Some(why.clone());
+        let docs: Vec<DocumentId> = server.docs.iter().copied().collect();
+        let status = format!("{}: {why}", server.config.name);
+        self.emit(LspEvent::Status(status));
+        for doc in docs {
+            self.emit(LspEvent::Failed {
+                doc,
+                why: why.clone(),
+            });
         }
     }
 
@@ -782,7 +816,7 @@ impl Manager {
         server.session = session;
         server.pending.clear();
         let spawned = spawn_process(&server.config, &server.root, session, outbound, tx, shared);
-        let message = match spawned {
+        let failed = match spawned {
             Ok(process) => {
                 let init = server.next_id;
                 server.next_id += 1;
@@ -797,19 +831,16 @@ impl Manager {
                 };
                 None
             }
-            Err(e) => {
-                server.state = State::Failed;
-                Some(format!("{}: could not start: {e}", server.config.name))
-            }
+            Err(e) => Some(format!("could not start: {e}")),
         };
-        if let Some(m) = message {
-            self.emit(LspEvent::Status(m));
-        }
         let docs: Vec<DocumentId> = self.servers[key].docs.iter().copied().collect();
         for doc in docs {
             if let Some(d) = self.docs.get_mut(&doc) {
                 d.synced = Synced::Closed;
             }
+        }
+        if let Some(why) = failed {
+            self.give_up(key, why);
         }
     }
 
@@ -1114,9 +1145,7 @@ impl Manager {
             self.stopping.retain(|h| !h.is_finished());
             self.stopping
                 .push(thread::spawn(move || stop_process(process, id, kill_after)));
-            return self.emit(LspEvent::Status(format!(
-                "{name}: initialization failed: {why}"
-            )));
+            return self.give_up(key, format!("initialization failed: {why}"));
         }
         let encoding = Encoding::from_name(caps["positionEncoding"].as_str());
         let (sync, open_close) = sync_capability(&caps["textDocumentSync"]);
@@ -1264,14 +1293,15 @@ impl Manager {
             server.crashes.pop_front();
         }
         let name = server.config.name.clone();
-        let message = if server.crashes.len() > options.crash_limit {
+        let (message, gave_up) = if server.crashes.len() > options.crash_limit {
             server.state = State::Failed;
-            format!("{name}: {why} too often; not restarting")
+            (format!("{why} too often; not restarting"), true)
         } else {
             let delay = server.backoff;
             server.backoff = (server.backoff * 2).min(options.backoff_max);
             server.state = State::Waiting { at: now + delay };
-            format!("{name}: {why}; restarting in {} s", delay.as_secs_f32())
+            let m = format!("{name}: {why}; restarting in {} s", delay.as_secs_f32());
+            (m, false)
         };
         let docs: Vec<DocumentId> = server.docs.iter().copied().collect();
         for call in pending {
@@ -1287,7 +1317,11 @@ impl Manager {
                 self.emit(LspEvent::Stopped { doc, session });
             }
         }
-        self.emit(LspEvent::Status(message));
+        if gave_up {
+            self.give_up(key, message);
+        } else {
+            self.emit(LspEvent::Status(message));
+        }
     }
 
     /// Converts the raw diagnostics waiting from the readers.

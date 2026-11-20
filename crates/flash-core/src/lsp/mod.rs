@@ -88,6 +88,9 @@ pub(crate) struct DocLsp {
     full: bool,
     /// The server session the document is open on (`None`: not yet).
     pub(crate) session: Option<u64>,
+    /// Why its server gave up for good, if it did (until a session
+    /// attaches it again).
+    pub(crate) failed: Option<String>,
     /// The installed diagnostics' severities and messages, by the index
     /// their markers carry as data.
     pub(crate) messages: Vec<(Severity, String)>,
@@ -102,6 +105,7 @@ impl DocLsp {
             pending: Vec::new(),
             full: false,
             session: None,
+            failed: None,
             messages: Vec::new(),
         }
     }

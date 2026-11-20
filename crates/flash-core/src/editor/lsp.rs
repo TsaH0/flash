@@ -143,10 +143,27 @@ impl Editor {
         let Some(lsp) = self.documents.get_mut(doc).and_then(|d| d.lsp_state_mut()) else {
             return Effects::default();
         };
+        lsp.failed = None;
         if lsp.session == Some(session) {
             return Effects::default();
         }
         lsp.session = Some(session);
+        self.clear_diagnostics(doc)
+    }
+
+    /// `doc`'s server gave up for good (`why`, already on the status
+    /// line): requests say so instead of waiting for it to start, until a
+    /// session attaches the document again (a reload that changes the
+    /// server's configuration reattaches it). Ignored if `doc` is not
+    /// attached.
+    pub fn lsp_failed(&mut self, doc: DocumentId, why: String) -> Effects {
+        let Some(lsp) = self.documents.get_mut(doc).and_then(|d| d.lsp_state_mut()) else {
+            return Effects::default();
+        };
+        lsp.failed = Some(why);
+        if lsp.session.take().is_none() {
+            return Effects::default();
+        }
         self.clear_diagnostics(doc)
     }
 
@@ -299,7 +316,10 @@ impl Editor {
             return self.notify("no language server for this document");
         };
         let Some(session) = lsp.session else {
-            let message = format!("{}: starting", lsp.server);
+            let message = match &lsp.failed {
+                Some(why) => format!("{}: not running ({why})", lsp.server),
+                None => format!("{}: starting", lsp.server),
+            };
             return self.notify(message);
         };
         if let Some(sync) = lsp.take() {
