@@ -159,14 +159,17 @@ fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
   rust-analyzer answers in 0–76 ms.
 
 - **Stage 10b** (2026-11-19 to 2026-11-21, [stage-10b.md](stages/stage-10b.md),
-  DECISIONS 065–067, branch `stage-10b`): the 43 findings of the code
+  DECISIONS 065–068, branch `stage-10b`): the 43 findings of the code
   review of Stages 1–9 and the 10 of Stage 10. Each was fixed with a
   regression test that failed first, or recorded as not a bug (C4) or as
   deferred (S2b lone CR, #9 FIFO race, C3 Ctrl+C during the exit wait,
   #12 binding Super). Includes hang-up exit, saves near `NAME_MAX` and in
   read-only directories, overlapping saves, worker panics, `:set` across
   reloads, LSP URI matching, CRLF edits, save-as and reload reattach,
-  manager shutdown, writer backpressure, and failed servers.
+  manager shutdown, writer backpressure, and failed servers. The owner's
+  review of the branch (2026-11-21) found five more (R1–R5: an in-place
+  save racing a replacement, syntax windows after a tab-width change, an
+  owed didClose, a language change, sibling no-op branches); all fixed.
 
 ## Implemented but not fully verified
 
