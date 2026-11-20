@@ -381,8 +381,10 @@ impl Editor {
 
     /// A hash of what [`syntax_windows`](Self::syntax_windows) and the
     /// size cap depend on for `doc`: its revision, its highlighting session,
-    /// and where each of its views on screen is and shows. O(views on
-    /// screen), no allocation.
+    /// and where each of its views on screen is, what it shows, and how it
+    /// lays text out (its whole layout configuration: tab width and wrap
+    /// width; Stage 10b owner review P2). O(views on screen), no
+    /// allocation.
     fn syntax_key(&self, doc: DocumentId) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -394,13 +396,8 @@ impl Editor {
             if let Some(view) = self.views.get(id).filter(|v| v.doc == doc) {
                 id.hash(&mut h);
                 (rect.x, rect.y, rect.width, rect.height).hash(&mut h);
-                (
-                    view.top(),
-                    view.top_row(),
-                    view.left(),
-                    view.options.soft_wrap,
-                )
-                    .hash(&mut h);
+                (view.top(), view.top_row(), view.left()).hash(&mut h);
+                view.layout_config().hash(&mut h);
             }
         }
         h.finish()
