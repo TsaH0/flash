@@ -224,3 +224,45 @@ fn the_old_command_names_still_load() {
     press(&mut ed, "b");
     assert_eq!(sel(&ed, view), (2, 0));
 }
+
+/// Owner's review of 11a (P2): a search can leave a selection whose end is
+/// inside a grapheme (`a` of a decomposed `á`). The word keys align the
+/// selection to graphemes before they scan, so `w` then `d` never splits
+/// a cluster: the whole `á` and the space go (Helix's `w` on `a b`), and
+/// no lone combining mark is left.
+#[test]
+fn a_search_inside_a_cluster_then_w_and_d_keeps_clusters_whole() {
+    let (mut ed, doc, view) = at("a\u{301} b", (0, 1));
+    press(&mut ed, "/ a ret");
+    assert_eq!(sel(&ed, view), (0, 1), "the match ends inside the cluster");
+    press(&mut ed, "w");
+    assert_eq!(sel(&ed, view), (0, 4));
+    press(&mut ed, "d");
+    assert_eq!(text(&ed, doc), "b");
+}
+
+#[test]
+fn extend_w_from_inside_a_cluster_keeps_clusters_whole() {
+    let (mut ed, doc, view) = at("a\u{301} b", (0, 1));
+    press(&mut ed, "/ a ret");
+    press(&mut ed, "v w");
+    assert_eq!(sel(&ed, view), (0, 4));
+    press(&mut ed, "d");
+    assert_eq!(text(&ed, doc), "b");
+}
+
+/// An endpoint between a CRLF's CR and LF: the CRLF is one grapheme.
+#[test]
+fn w_from_an_endpoint_inside_a_crlf_keeps_it_whole() {
+    let (mut ed, doc, view) = at("ab\r\ncd", (1, 3));
+    press(&mut ed, "w");
+    assert_eq!(sel(&ed, view), (4, 6));
+    press(&mut ed, "d");
+    assert_eq!(text(&ed, doc), "ab\r\n");
+    // Extend mode, the same start.
+    let (mut ed, doc, view) = at("ab\r\ncd", (1, 3));
+    press(&mut ed, "v w");
+    assert_eq!(sel(&ed, view), (1, 6));
+    press(&mut ed, "d");
+    assert_eq!(text(&ed, doc), "a");
+}

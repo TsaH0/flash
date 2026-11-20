@@ -4,7 +4,9 @@
 
 use proptest::prelude::*;
 
-use super::word::{Category, WordTarget, category, word_move, word_start_after, word_start_before};
+use super::word::{
+    Category, WordTarget, align, category, word_move, word_start_after, word_start_before,
+};
 use super::word_reference::word_move_ref;
 use crate::Range;
 use crate::strategies::text_strategy;
@@ -188,4 +190,21 @@ proptest! {
             }
         }
     }
+}
+
+/// Owner's review of 11a (P2): ends inside a cluster widen outward, the
+/// direction kept; a point goes to its cluster's start.
+#[test]
+fn align_widens_to_whole_clusters() {
+    let t = Text::from("a\u{301} b\r\nc");
+    let a = |anchor, head| {
+        let r = align(&t, Range::new(anchor, head)).unwrap();
+        (r.anchor(), r.head())
+    };
+    assert_eq!(a(0, 1), (0, 3), "forward: the end up");
+    assert_eq!(a(1, 0), (3, 0), "backward: the anchor up");
+    assert_eq!(a(1, 1), (0, 0), "a point: the cluster's start");
+    assert_eq!(a(4, 6), (4, 7), "an end inside the CRLF");
+    assert_eq!(a(6, 6), (5, 5));
+    assert_eq!(a(0, 4), (0, 4), "aligned: unchanged");
 }
