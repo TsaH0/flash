@@ -174,6 +174,8 @@ fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
   replies across a same-session reattach; R8: calls ahead of owed
   closes); all fixed. Its third found two (R9: the atomic save's
   rename race; R10: a late publish across a same-URI reopen); fixed.
+  Its fourth found two edge cases (R11: a symlink retargeted mid-save;
+  R12: a stale publish swallowing a fresh one); fixed.
 
 ## Implemented but not fully verified
 

@@ -1934,6 +1934,11 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   still name it after the directory flush, or the save is a `Conflict`.
   The state comes from the handle. The content is not hashed a second
   time; the check and the rename are still two steps.
+- **Amended again 2026-11-21 (fourth review, R11):** the path the user
+  named must also still resolve to the same destination at those two
+  points (before publishing, before success), in both the atomic and
+  in-place saves, so a symlink pointed elsewhere mid-save is not reported
+  as saved.
 
 ## 066 — A config reload keeps `:set` values the config does not set
 
@@ -2018,3 +2023,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   manager has sent. A publish whose version is not this attachment's is
   dropped before it is converted. Versions stay increasing within an
   attachment, as the protocol requires.
+- **Amended 2026-11-21 (fourth review, R12):** publishes waiting for the
+  manager are kept per URI by highest version, with arrival order only
+  breaking ties. Converted batches waiting for the editor keep the newer
+  revision of the same attachment.
