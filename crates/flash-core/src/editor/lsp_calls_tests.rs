@@ -239,6 +239,30 @@ fn calls_need_an_attached_document_on_a_running_session() {
     assert!(ed.message().contains("language server"), "{}", ed.message());
 }
 
+/// Stage 10b (Stage 10 review): a server that gave up for good (it could
+/// not start, crashed too often, or refused `initialize`) is reported as
+/// such, not as "starting" forever; a later session clears it.
+#[test]
+fn a_server_that_gave_up_is_not_reported_as_starting() {
+    let mut ed = super::lsp_tests::lsp_editor(true);
+    let doc = ed.open(Text::from("x"), Some("a.rs".into()));
+    ed.open_view(doc).unwrap();
+    calls(&mut ed);
+    ed.lsp_failed(doc, "could not start: No such file".into());
+    press(&mut ed, "space k");
+    assert!(calls(&mut ed).is_empty());
+    let message = ed.message().to_owned();
+    assert!(!message.contains("starting"), "{message}");
+    assert!(
+        message.contains("not running") && message.contains("No such file"),
+        "{message}"
+    );
+    // A session that attaches later (a reload that reattached) clears it.
+    ed.lsp_attached(doc, 3);
+    press(&mut ed, "space k");
+    assert_eq!(calls(&mut ed).len(), 1);
+}
+
 // ---- hover ----
 
 #[test]

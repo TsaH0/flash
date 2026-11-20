@@ -739,6 +739,7 @@ fn lsp_event(editor: &mut Editor, lsp: &Lsp, times: &mut LspTimes, event: LspEve
         }
         LspEvent::Stopped { doc, session } => editor.lsp_stopped(doc, session),
         LspEvent::Status(message) => editor.notify(message),
+        LspEvent::Failed { doc, why } => editor.lsp_failed(doc, why),
     }
 }
 
