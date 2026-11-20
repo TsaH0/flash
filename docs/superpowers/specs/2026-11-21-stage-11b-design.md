@@ -176,3 +176,66 @@ end.
   checks in §3.
 - How the 100-entry jumplist cap evicts: the oldest entry first, as
   Helix.
+
+## 8. Owner decisions of 2026-11-21 (supersede §3 and §6 where they differ)
+
+- **Gates:** 11b is split into 11b-1 and 11b-2, each with its own plan,
+  report and approval.
+  - 11b-1's table test checks three things for each key: ready (resolves
+    to its target and has a behaviour test), still on an old binding, or
+    unbound.
+  - An 11b-2 key does not count as implemented just because a target
+    command exists.
+- **Sticky `Z`:** follow Helix (checked by the owner in the pinned
+  source). An unbound key neither exits the sticky layer nor falls
+  through to the normal keymap; `esc` exits it. Test: `Z`, an unbound
+  key, then a valid view command.
+- **Macros:**
+  - Helix's default register is `@`, not `"` (pinned `record_macro` and
+    `replay_macro`: `cx.register.unwrap_or('@')`).
+  - Replaying a register that is already replaying is refused with an
+    error (`macro_replaying`).
+  - Replay feeds the keys through ordinary dispatch, `count` times.
+  - Flash's goal is one undo step for edits in a single document. It is
+    verified with a macro that crosses several insert sessions, and
+    recorded as a deliberate difference if Helix differs.
+  - Cross-document edits, async commands and errors are defined in the
+    plan before any single-undo promise covers them.
+- **Partial parity class (P):** for keys built in part, with the missing
+  part named:
+  - `C-a` and `C-x` handle integers only (dates and times deferred);
+  - `g f`, `C-w f` and `C-w F` open local files only (URLs deferred);
+  - `C-c` and `space c` toggle line comments only (block comments
+    deferred).
+- **Pending input is owned.** A pending `f`, `r`, surround or register
+  argument is cancelled when the focus, the document or the mode
+  changes, so a key meant for another pane cannot satisfy it. A worker
+  text-object answer is applied only for the same view and request ID as
+  well as the same revision and selection: two panes can show one
+  document with identical selections.
+- **Jump labels, pinned from Helix 25.07.1** (`jump_to_word`,
+  `jump_to_label`):
+  - **Alphabet:** `a`–`z`. The limit is 26 × 26 labels; label *i* is the
+    alphabet's (i / 26)th then (i mod 26)th letter, drawn over the
+    candidate's first two graphemes.
+  - **Candidates:** visible words of at least two graphemes of word
+    characters. One-character words and punctuation runs are skipped.
+  - **Order:** alternates one forward candidate (by next word end from
+    the cursor) and one backward candidate (by previous word start),
+    not a global sort by distance. The cursor's own word is skipped.
+  - **Selection:** in move mode, the word, forward. In extend mode the
+    anchor is kept from the primary selection. A non-label key or one
+    with modifiers cancels.
+  - Tests are built from this behaviour.
+- **Manifest fixes to make before the 11b-1 plan is final:**
+  - **The approved keep list as Flash-only rows:** the insert navigation
+    and selection keys (`C-left`/`C-right`, the `S-` and `C-S-` arrows,
+    `S-home`/`S-end`, `C-home`/`C-end`, `C-S-home`/`C-S-end`,
+    `S-pageup`/`S-pagedown`), the count digits, `H`, `L`, `C-space` and
+    insert `C-c`.
+  - **`space x`:** marked 11c.
+  - **An inventory test both ways:** every default binding in normal,
+    extend and insert mode has a manifest row, and every row expected
+    after the gate is bound.
+  - **Explicit placeholders** instead of empty trailing fields, so
+    `git diff --check` passes.
