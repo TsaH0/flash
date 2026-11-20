@@ -198,7 +198,7 @@ struct Shared {
     ready_sent: AtomicBool,
     inbox: Mutex<Inbox>,
     /// Whole texts serialized for `didOpen` or a full `didChange` (tests).
-    full_texts: AtomicUsize,
+    wasted_texts: AtomicUsize,
     /// Set when the inbox gets something; the manager clears it before
     /// taking the inbox, and takes it after every input it receives.
     inbox_waiting: AtomicBool,
@@ -303,8 +303,8 @@ impl Lsp {
 
     /// Whole texts built to send so far (tests).
     #[doc(hidden)]
-    pub fn debug_full_texts(&self) -> usize {
-        self.shared.full_texts.load(Ordering::Relaxed)
+    pub fn debug_wasted_texts(&self) -> usize {
+        self.shared.wasted_texts.load(Ordering::Relaxed)
     }
 
     /// The text `doc`'s server has (the fake server's `flash/text`; tests).
@@ -976,7 +976,6 @@ impl Manager {
                     return self.retry_soon();
                 }
                 let opened = !open_close || {
-                    self.shared.full_texts.fetch_add(1, Ordering::Relaxed);
                     let text = d.text.to_string();
                     let wire = d.wire(d.revision);
                     self.wire_next = self.wire_next.max(wire.saturating_add(1));
@@ -992,6 +991,8 @@ impl Manager {
                     )
                 };
                 if !opened {
+                    // Built, then not queued (tests).
+                    self.shared.wasted_texts.fetch_add(1, Ordering::Relaxed);
                     return self.retry_soon();
                 }
                 d.synced = Synced::At(d.revision);
@@ -1023,14 +1024,10 @@ impl Manager {
                         .map(|c| (c.revision, content_changes(c, encoding)))
                         .collect()
                 } else {
-                    self.shared.full_texts.fetch_add(1, Ordering::Relaxed);
                     vec![(d.revision, full_change(&d.text))]
                 }
             }
-            _ => {
-                self.shared.full_texts.fetch_add(1, Ordering::Relaxed);
-                vec![(d.revision, full_change(&d.text))]
-            }
+            _ => vec![(d.revision, full_change(&d.text))],
         };
         let uri = d.uri.clone();
         for (revision, changes) in messages {
@@ -1045,6 +1042,10 @@ impl Manager {
                 }),
             );
             if !sent {
+                if changes.first().is_some_and(|c| c.get("range").is_none()) {
+                    // A whole text built, then not queued (tests).
+                    self.shared.wasted_texts.fetch_add(1, Ordering::Relaxed);
+                }
                 // The writer is full: the whole text, as soon as it fits.
                 d.synced = Synced::Behind;
                 return self.retry_soon();
