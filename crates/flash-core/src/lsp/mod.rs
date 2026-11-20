@@ -88,6 +88,10 @@ pub(crate) struct DocLsp {
     /// identity, so a language change reattaches (the server's process is
     /// keyed by its configuration and root alone; Stage 10b owner review).
     pub(crate) language: String,
+    /// This attachment's number (the editor's, never reused): replies and
+    /// diagnostics for an earlier attachment of the document are stale
+    /// even on the same server session (owner review of 10b).
+    pub(crate) attachment: u64,
     pending: Vec<Change>,
     full: bool,
     /// The server session the document is open on (`None`: not yet).
@@ -101,12 +105,18 @@ pub(crate) struct DocLsp {
 }
 
 impl DocLsp {
-    pub(crate) fn new(config: ServerConfig, path: std::path::PathBuf, language: String) -> DocLsp {
+    pub(crate) fn new(
+        config: ServerConfig,
+        path: std::path::PathBuf,
+        language: String,
+        attachment: u64,
+    ) -> DocLsp {
         DocLsp {
             server: config.name.clone(),
             config,
             path,
             language,
+            attachment,
             pending: Vec::new(),
             full: false,
             session: None,
@@ -192,6 +202,9 @@ pub struct Diagnostics {
     pub doc: crate::editor::DocumentId,
     /// The server process the batch came from ([`crate::Editor::lsp_attached`]).
     pub session: u64,
+    /// The attachment it is for ([`Request::LspAttach`](crate::Request::LspAttach)'s
+    /// `attachment`).
+    pub attachment: u64,
     pub revision: Revision,
     pub items: Vec<Diagnostic>,
     /// Items past [`MAX_DIAGNOSTICS`], dropped.

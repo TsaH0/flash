@@ -292,6 +292,8 @@ pub struct Editor {
     /// (a new call replaces it), the popup, and a definition waiting for
     /// its file to load.
     next_lsp_call: u64,
+    /// The next language-server attachment's number.
+    next_lsp_attachment: u64,
     lsp_call: Option<lsp::PendingCall>,
     popup: Option<crate::lsp::Popup>,
     lsp_goto: Option<lsp::PendingGoto>,
@@ -339,6 +341,7 @@ impl Editor {
             capture_scopes: std::collections::HashMap::new(),
             scope_styles: Vec::new(),
             next_lsp_call: 1,
+            next_lsp_attachment: 1,
             lsp_call: None,
             popup: None,
             lsp_goto: None,

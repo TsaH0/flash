@@ -609,6 +609,7 @@ fn a_stopped_session_drops_its_replies_and_diagnostics_at_once() {
     ed.lsp_diagnostics(Diagnostics {
         doc,
         session: 7,
+        attachment: ed.document(doc).unwrap().lsp_attachment().unwrap(),
         revision,
         items: vec![Diagnostic {
             start: 0,
@@ -669,4 +670,51 @@ fn reply_outcomes_say_what_became_of_each_reply() {
             .1,
         Stale
     );
+}
+
+/// Owner's review of 10b (second round, P2): a reattach on the same server
+/// session (a language change) makes the old attachment's reply and
+/// diagnostics stale: the session alone cannot tell them apart.
+#[test]
+fn a_reattach_on_the_same_session_drops_the_old_attachments_reply_and_diagnostics() {
+    use crate::lsp::{Diagnostic, Diagnostics, Severity};
+    let mut ed = super::lsp_tests::lsp_editor(false);
+    ed.load_config(
+        "a",
+        Some(
+            "[options]\nlsp = true\n[language-server.both]\ncommand = \"both\"\n\
+             [languages.rust]\nlanguage-servers = [\"both\"]\n\
+             [languages.toml]\nlanguage-servers = [\"both\"]\n",
+        ),
+    );
+    let doc = ed.open(Text::from("let a = 1;\n"), Some("/w/a.rs".into()));
+    ed.open_view(doc).unwrap();
+    super::lsp_tests::lsp_requests(&mut ed);
+    ed.lsp_attached(doc, 7);
+    let old = ed.document(doc).unwrap().lsp_attachment().unwrap();
+    press(&mut ed, "space k");
+    let call = one_call(&mut ed);
+    ed.command_line("language toml");
+    super::lsp_tests::lsp_requests(&mut ed);
+    // The manager reopens it on the same session.
+    ed.lsp_attached(doc, 7);
+    assert_ne!(ed.document(doc).unwrap().lsp_attachment(), Some(old));
+    let (fx, outcome) = ed.lsp_reply_outcome(reply(&call, ReplyBody::Hover(Some("old".into()))));
+    assert_eq!(outcome, crate::lsp::ReplyOutcome::Stale);
+    assert!(!fx.popup && ed.popup().is_none());
+    let revision = ed.document(doc).unwrap().revision();
+    let fx = ed.lsp_diagnostics(Diagnostics {
+        doc,
+        session: 7,
+        attachment: old,
+        revision,
+        items: vec![Diagnostic {
+            start: 0,
+            end: 3,
+            severity: Severity::Error,
+            message: "from the rust attachment".into(),
+        }],
+        dropped: 0,
+    });
+    assert!(!fx.markers, "the old attachment's diagnostics are dropped");
 }

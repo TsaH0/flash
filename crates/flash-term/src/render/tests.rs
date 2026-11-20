@@ -1490,6 +1490,7 @@ fn the_status_line_shows_the_diagnostic_at_the_cursor() {
     ed.lsp_diagnostics(Diagnostics {
         doc,
         session: 1,
+        attachment: ed.document(doc).unwrap().lsp_attachment().unwrap(),
         revision,
         items: vec![Diagnostic {
             start: 8,

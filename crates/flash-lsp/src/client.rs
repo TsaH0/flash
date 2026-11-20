@@ -485,6 +485,15 @@ enum Synced {
     Behind,
 }
 
+/// What an [`Request::LspAttach`] says about the document.
+struct Attach {
+    path: PathBuf,
+    language: String,
+    text: Text,
+    revision: Revision,
+    attachment: u64,
+}
+
 /// One attached document, as the manager knows it.
 struct Doc {
     server: (String, PathBuf),
@@ -493,6 +502,8 @@ struct Doc {
     /// servers spell URIs differently (`c++` for `c%2B%2B`; Stage 10b).
     path: PathBuf,
     language: String,
+    /// The editor's number for this attachment ([`Diagnostics::attachment`]).
+    attachment: u64,
     /// The editor's newest text and revision (whatever the server has),
     /// and a few before (for late positions).
     revision: Revision,
@@ -578,7 +589,18 @@ impl Manager {
                     language,
                     text,
                     revision,
-                } => self.attach(doc, *server, &path, language, text, revision),
+                    attachment,
+                } => self.attach(
+                    doc,
+                    *server,
+                    Attach {
+                        path,
+                        language,
+                        text,
+                        revision,
+                        attachment,
+                    },
+                ),
                 Request::LspDetach { doc } => self.detach(doc),
                 Request::LspCall(call) => {
                     if let Some(s) = syncs.remove(&call.doc) {
@@ -697,15 +719,15 @@ impl Manager {
         self.reply(call, session, ReplyBody::Failed(why.to_owned()));
     }
 
-    fn attach(
-        &mut self,
-        doc: DocumentId,
-        config: ServerConfig,
-        path: &Path,
-        language: String,
-        text: Text,
-        revision: Revision,
-    ) {
+    fn attach(&mut self, doc: DocumentId, config: ServerConfig, new: Attach) {
+        let Attach {
+            path,
+            language,
+            text,
+            revision,
+            attachment,
+        } = new;
+        let path = path.as_path();
         let root = workspace_root(path, &config.roots);
         let key = (server_key(&config), root.clone());
         // Moving on the same server (a save-as): closed and opened again
@@ -723,6 +745,7 @@ impl Manager {
                 uri: file_uri(path),
                 path: uri_to_path(&file_uri(path)).unwrap_or_else(|| path.to_path_buf()),
                 language,
+                attachment,
                 revision,
                 text,
                 history: VecDeque::new(),
@@ -1407,6 +1430,7 @@ impl Manager {
                 let batch = Diagnostics {
                     doc,
                     session,
+                    attachment: d.attachment,
                     revision,
                     dropped: all.len().saturating_sub(MAX_DIAGNOSTICS),
                     items,
