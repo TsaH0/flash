@@ -739,3 +739,27 @@ fn dropping_lsp_or_refusing_events_stops_the_manager() {
     gone(&refused, "refused");
     drop(lsp);
 }
+
+/// Stage 10b (Stage 10 review): while a server's writer queue is full, the
+/// client's retries (every 20 ms) do not build and serialize the whole
+/// text each time, only to fail to queue it: it is built when it can be
+/// sent.
+#[test]
+fn a_full_writer_queue_does_not_rebuild_the_text_on_every_retry() {
+    let options = Options {
+        outbound: 2,
+        ..options()
+    };
+    let mut h = harness_with("rebuild", &["--stall-ms", "1500"], "start\n", options);
+    h.attached();
+    let chunk = format!("{}\n", "x".repeat(1023));
+    for _ in 0..200 {
+        h.commit(&[(0..0, chunk.as_str())]);
+    }
+    converges(&mut h, "after the stall");
+    let built = h.lsp.debug_full_texts();
+    assert!(
+        built <= 5,
+        "{built} whole texts built while the queue was full"
+    );
+}

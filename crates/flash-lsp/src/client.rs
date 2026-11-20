@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -187,6 +187,8 @@ struct Shared {
     diagnostics: Mutex<HashMap<DocumentId, Diagnostics>>,
     ready_sent: AtomicBool,
     inbox: Mutex<Inbox>,
+    /// Whole texts serialized for `didOpen` or a full `didChange` (tests).
+    full_texts: AtomicUsize,
     /// Set when the inbox gets something; the manager clears it before
     /// taking the inbox, and takes it after every input it receives.
     inbox_waiting: AtomicBool,
@@ -288,6 +290,12 @@ impl Lsp {
         self.wake();
     }
 
+    /// Whole texts built to send so far (tests).
+    #[doc(hidden)]
+    pub fn debug_full_texts(&self) -> usize {
+        self.shared.full_texts.load(Ordering::Relaxed)
+    }
+
     /// The text `doc`'s server has (the fake server's `flash/text`; tests).
     #[doc(hidden)]
     pub fn debug_text(&self, doc: DocumentId, wait: Duration) -> Option<String> {
@@ -313,6 +321,34 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct Proc {
     child: Child,
     writer: SyncSender<Vec<u8>>,
+    /// Bodies queued for the writer and not yet taken by it: counted up
+    /// before a send and down once the writer has a body, so it is never
+    /// below the queue's real length.
+    queued: Arc<AtomicUsize>,
+    /// The writer queue's capacity.
+    capacity: usize,
+}
+
+impl Proc {
+    /// Queues `body` for the writer; `false` if it is full or gone. Every
+    /// send goes through here so that `queued` stays right.
+    fn try_send(&self, body: Vec<u8>) -> bool {
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        match self.writer.try_send(body) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                self.queued.fetch_sub(1, Ordering::SeqCst);
+                false
+            }
+        }
+    }
+
+    /// Whether the writer can take another body now. Only the manager
+    /// sends and the writer only makes room, so `true` holds until the
+    /// manager's next send.
+    fn has_room(&self) -> bool {
+        self.queued.load(Ordering::SeqCst) < self.capacity
+    }
 }
 
 enum State {
@@ -753,7 +789,7 @@ impl Manager {
                 let params = initialize_params(&server.root);
                 let body = request_body(init, "initialize", params);
                 // An empty queue: it fits.
-                let _ = process.writer.try_send(body);
+                let _ = process.try_send(body);
                 server.state = State::Starting {
                     process,
                     init,
@@ -803,17 +839,23 @@ impl Manager {
             Synced::At(r) => Some(r),
             Synced::Behind => None,
             Synced::Closed => {
-                let opened = !open_close
-                    || send_notification(
+                if open_close && !has_room(server) {
+                    return self.retry_soon();
+                }
+                let opened = !open_close || {
+                    self.shared.full_texts.fetch_add(1, Ordering::Relaxed);
+                    let text = d.text.to_string();
+                    send_notification(
                         server,
                         "textDocument/didOpen",
                         json!({ "textDocument": {
                             "uri": d.uri,
                             "languageId": d.language,
                             "version": version(d.revision),
-                            "text": d.text.to_string(),
+                            "text": text,
                         }}),
-                    );
+                    )
+                };
                 if !opened {
                     return self.retry_soon();
                 }
@@ -822,6 +864,11 @@ impl Manager {
                 return self.emit(LspEvent::Attached { doc, session });
             }
         };
+        if sync != SyncKind::None && !has_room(server) {
+            // Nothing is built until it can be queued.
+            d.synced = Synced::Behind;
+            return self.retry_soon();
+        }
         let messages: Vec<(Revision, Vec<Value>)> = match (sync, had, changes) {
             (SyncKind::None, _, _) => {
                 d.synced = Synced::At(d.revision);
@@ -841,10 +888,14 @@ impl Manager {
                         .map(|c| (c.revision, content_changes(c, encoding)))
                         .collect()
                 } else {
+                    self.shared.full_texts.fetch_add(1, Ordering::Relaxed);
                     vec![(d.revision, full_change(&d.text))]
                 }
             }
-            _ => vec![(d.revision, full_change(&d.text))],
+            _ => {
+                self.shared.full_texts.fetch_add(1, Ordering::Relaxed);
+                vec![(d.revision, full_change(&d.text))]
+            }
         };
         let uri = d.uri.clone();
         for (revision, changes) in messages {
@@ -1323,10 +1374,8 @@ fn stop(server: Server, kill_after: Duration) {
 fn stop_process(process: Proc, id: i64, kill_after: Duration) {
     // Into the writer's queue if there is room; a backed-up server is
     // killed after `kill_after` anyway.
-    let _ = process
-        .writer
-        .try_send(request_body(id, "shutdown", Value::Null));
-    let _ = process.writer.try_send(to_bytes(
+    let _ = process.try_send(request_body(id, "shutdown", Value::Null));
+    let _ = process.try_send(to_bytes(
         &json!({ "jsonrpc": "2.0", "method": "exit", "params": Value::Null }),
     ));
     let mut child = process.child;
@@ -1357,12 +1406,17 @@ fn request_body(id: i64, method: &str, params: Value) -> Vec<u8> {
 /// Queues `body` for the server's writer; `false` if it is full or gone.
 fn send_body(server: &mut Server, body: Vec<u8>) -> bool {
     match &server.state {
-        State::Starting { process, .. } | State::Running { process, .. } => {
-            match process.writer.try_send(body) {
-                Ok(()) => true,
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
-            }
-        }
+        State::Starting { process, .. } | State::Running { process, .. } => process.try_send(body),
+        _ => false,
+    }
+}
+
+/// Whether the server's writer can take another body now ([`Proc::has_room`]).
+/// Checked before building a whole text, which would otherwise be built
+/// and dropped on every retry while the server is not reading.
+fn has_room(server: &Server) -> bool {
+    match &server.state {
+        State::Starting { process, .. } | State::Running { process, .. } => process.has_room(),
         _ => false,
     }
 }
@@ -1417,11 +1471,15 @@ fn spawn_process(
         .spawn()?;
     let mut stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");
-    let (writer, outbound) = mpsc::sync_channel::<Vec<u8>>(outbound.max(1));
+    let capacity = outbound.max(1);
+    let (writer, outbound) = mpsc::sync_channel::<Vec<u8>>(capacity);
+    let queued = Arc::new(AtomicUsize::new(0));
+    let taken = Arc::clone(&queued);
     thread::Builder::new()
         .name("flash-lsp-write".to_owned())
         .spawn(move || {
             for body in outbound {
+                taken.fetch_sub(1, Ordering::SeqCst);
                 if write_message(&mut stdin, &body).is_err() {
                     break;
                 }
@@ -1454,7 +1512,12 @@ fn spawn_process(
             }
             let _ = tx.send(Input::Exited(session));
         })?;
-    Ok(Proc { child, writer })
+    Ok(Proc {
+        child,
+        writer,
+        queued,
+        capacity,
+    })
 }
 
 fn diagnostic(v: &Value, text: &Text, enc: Encoding) -> Option<Diagnostic> {
