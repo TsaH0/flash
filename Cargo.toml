@@ -25,6 +25,8 @@ flash-lsp = { path = "crates/flash-lsp" }
 # version's behaviour (docs/PLAN.md section 2.3).
 crop = { version = "=0.4.3", features = ["graphemes"] }
 unicode-segmentation = "1.13"
+# Helix's word categories (Stage 11a, owner approved 2026-11-21).
+unicode-general-category = "1.1.0"
 compact_str = "0.9"
 smallvec = "1.15"
 slotmap = "1"
