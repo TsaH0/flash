@@ -27,6 +27,9 @@
 //! - `--decode-uris`: publish diagnostics under the URI rebuilt from the
 //!   path without percent-encoding `+`, `(`, `)` and the like, as servers
 //!   that build URIs from paths do (`c++` for the client's `c%2B%2B`).
+//! - `--then-stale`: right after each versioned publish, publish one
+//!   diagnostic ("stale") under the version before it (a late publish
+//!   arriving after a fresh one).
 //! - `--stale-on-reopen`: when a URI it closed is opened again, publish
 //!   one diagnostic ("stale") under the version that URI had when it was
 //!   closed, instead of anything for the new open: a late publish from
@@ -56,6 +59,7 @@ struct Flags {
     sync_none: bool,
     decode_uris: bool,
     stale_on_reopen: bool,
+    then_stale: bool,
 }
 
 fn flags() -> Flags {
@@ -71,6 +75,7 @@ fn flags() -> Flags {
             "--hang" => f.hang = true,
             "--decode-uris" => f.decode_uris = true,
             "--stale-on-reopen" => f.stale_on_reopen = true,
+            "--then-stale" => f.then_stale = true,
             "--crash-after" => f.crash_after = args.next().and_then(|n| n.parse().ok()),
             "--ignore-shutdown" => f.ignore_shutdown = true,
             "--delay-ms" => {
@@ -274,6 +279,17 @@ fn main() {
                     &mut out,
                     &json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": p }),
                 );
+                if let Some(v) = version.as_i64().filter(|_| f.then_stale && !f.no_version) {
+                    let stale = json!({ "uri": published, "version": v - 1, "diagnostics": [{
+                        "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
+                        "severity": 1,
+                        "message": "stale",
+                    }]});
+                    send(
+                        &mut out,
+                        &json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": stale }),
+                    );
+                }
             };
             if f.diagnose {
                 let items = text
