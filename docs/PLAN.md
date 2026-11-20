@@ -761,7 +761,8 @@ stage; the decisions already made are recorded here.
   replace, `md` delete.
 - **Fuzzy matching: `frizbee`** (2026-11-19), not `nucleo`.
 
-**11a — Keymap correctness and line numbers**
+**11a — Keymap correctness and line numbers** *(done 2026-11-21 on `stage-11a`,
+awaiting approval; report `docs/stages/stage-11a.md`)*
 
 - One grapheme-aware word engine, used by normal and extend mode alike, with explicit targets:
   next word start, previous word start, next word end (`w`, `b`, `e`, and the WORD forms `W`,
