@@ -1407,7 +1407,7 @@ impl Editor {
 
 impl View {
     /// The layout this view's options and size ask for.
-    fn layout_config(&self) -> LayoutConfig {
+    pub(crate) fn layout_config(&self) -> LayoutConfig {
         LayoutConfig {
             tab_width: self.options.tab_width,
             wrap: if self.options.soft_wrap {

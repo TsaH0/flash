@@ -68,7 +68,7 @@ fn walked() {
 }
 
 /// How lines are laid out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LayoutConfig {
     pub tab_width: NonZeroU8,
     /// Cells per row when wrapping; `None`: a line is one row.

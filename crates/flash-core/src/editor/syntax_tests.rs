@@ -572,6 +572,33 @@ fn a_second_view_far_along_a_long_line_keeps_its_window() {
     );
 }
 
+/// Stage 10b owner review (P2): which bytes of a long unwrapped line
+/// are on screen depends on the tab width (the byte at display column
+/// `left`), so changing it asks for the bytes now shown even though
+/// nothing scrolled.
+#[test]
+fn a_tab_width_change_asks_for_the_bytes_now_shown() {
+    // A line of tabs above a plain one holding the cursor far right: the
+    // plain line decides the horizontal scroll, whatever the tab width.
+    let text = "\t".repeat(60_000) + "\n" + &"x".repeat(120_000) + "\n";
+    let (mut ed, _, view) = rust_editor(&text);
+    ed.command_line("set tab-width 4");
+    ed.set_selection(view, Selection::point(60_001 + 100_000))
+        .unwrap();
+    jobs(&mut ed);
+    let left = ed.view(view).unwrap().left();
+    assert!(left > 90_000, "{left}");
+    ed.command_line("set tab-width 8");
+    assert_eq!(ed.view(view).unwrap().left(), left, "nothing scrolled");
+    // Column `left` of the tab line is now at byte left / 8, not left / 4.
+    let shown = left / 8;
+    let windows: Vec<_> = jobs(&mut ed).into_iter().flat_map(|j| j.windows).collect();
+    assert!(
+        windows.iter().any(|w| w.contains(&shown)),
+        "byte {shown} asked for: {windows:?}"
+    );
+}
+
 /// Stage 10b (C): typing a first line that names a language (a shebang)
 /// detects it at once, and deleting it undetects it, in a document with
 /// no extension to go by. An unrelated `:set` does not change anything:
