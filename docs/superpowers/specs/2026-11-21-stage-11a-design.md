@@ -1,7 +1,11 @@
 # Stage 11a design: keymap correctness and line numbers
 
-Status: **draft for the owner's approval** (PLAN §5 Stage 11a). Nothing
-here is built yet. The implementation plan follows approval.
+Status: **revised after the owner's review of 2026-11-21**, for
+approval (PLAN §5 Stage 11a). Nothing here is built yet. The
+implementation plan follows approval. The owner's decisions in this
+revision: follow Helix 25.07.1 in both word cases (§6); keep the 8-column
+cutoff, the blank synthetic last row, and the primary-only
+`ui.linenr.selected`.
 
 ## 1. Intent
 
@@ -33,7 +37,7 @@ graphemes and bytes, and focus changes in one place.
   screen disagree;
 - a second word engine for some mode;
 - a word rule that matches a hand-written expectation rather than
-  Helix's, unless the owner lists it as a deviation (see §6).
+  Helix's (§6).
 
 ## 2. Constraints
 
@@ -65,13 +69,15 @@ graphemes and bytes, and focus changes in one place.
 every option.
 
 **What is numbered.** Every row that Flash shows as a line start, with
-one exception. A non-empty text that ends with a line ending has an
-empty last cursor row (DECISIONS 003). That row gets a blank gutter and
-does not count. So *N*, the number of file lines, is
-`line_count() - 1` for such a text and `line_count()` otherwise (0 counts
-as 1). A 999-line file ending in a newline shows 3-digit numbers, as
-`wc -l` and other editors count it. *My call; the owner may prefer to
-number that row.*
+one exception. Under Flash's line model (DECISIONS 003), a text whose
+last bytes are a line ending (a final LF, or CRLF, which also ends in
+LF) has an empty last cursor row after it. A lone final CR is content in
+that model, not a line ending, so it leaves no such row. That synthetic
+last row gets a blank gutter and does not count. So *N*, the number of
+file lines, is `line_count() - 1` when the text ends with `\n`, and
+`line_count()` otherwise; the empty text has *N* = 1. A 999-line file
+ending in a newline shows 3-digit numbers, as `wc -l` counts it (owner
+confirmed, 2026-11-21).
 
 **Geometry (the owner's rule).**
 - `digits = number of decimal digits of N`.
@@ -107,28 +113,51 @@ cursor visible. The builder checks which of today's paths (`scroll_focus`,
 `sync_visible`, `relayout`) already reach unfocused views of the document
 and adds the missing one.
 
-**Labels.** The core gives `line_label(view, line) -> Option<Label>`:
-- `absolute`: the line's number (1-based);
-- `relative`: the distance in file lines from the primary cursor's line,
-  and the cursor's own line shows its real number (vim's `number` plus
-  `relativenumber`, owner choice A);
-- `None` for wrapped continuation rows and the uncounted last row.
+**Labels.** The core gives labels per *visual row*, not per file line,
+because a line number alone cannot tell a line's first row from its
+wrapped continuations (owner, 2026-11-21):
+`row_label(view, line, row) -> Option<Label>`, where `row` is the row
+within the line (0 for its first row, as the layout's `Row` reports it):
+- `row > 0` (a wrapped continuation) → `None`;
+- the synthetic last row → `None`;
+- `absolute` → the line's number (1-based);
+- `relative` → the distance in file lines from the primary cursor's
+  line. The cursor's own line shows its real number (vim's `number` plus
+  `relativenumber`, owner choice A). If the cursor is on the synthetic
+  last row, that row stays blank, and the others count from it: the last
+  real line shows 1.
 
 `Label` carries the number and whether it is the primary cursor's line.
 The renderer right-aligns the number in `digits` columns, adds one space,
 and paints with `ui.linenr`, or `ui.linenr.selected` for the primary
-cursor's line (Helix's names). *My call: only the primary cursor's line
-is "selected".*
+cursor's line only (Helix's names; owner confirmed).
 
 **Relative numbers and motions** stay separate rules (PLAN 11a): labels
 count file lines; `j`/`k` keep today's meaning until 11b.
 
 ### 4.2 The word engine
 
-**Port.** `crate::motion::word` holds the port of Helix 25.07.1
+**Port.** `crate::motion::word` holds the port of Helix 25.07.1, commit
+`a05c151bb6e8e9c65ec390b0ae2afe7a5efd619b`
 (`helix-core/src/movement.rs`: `word_move`, `range_to_target`,
 `reached_target`, `is_word_boundary`, `is_long_word_boundary`;
-`helix-core/src/chars.rs`: `categorize_char`), with these changes:
+`helix-core/src/chars.rs`: `categorize_char`).
+
+**Licence.** Helix is MPL 2.0, and the ported code is derived from it.
+The file `motion/word.rs` therefore stays MPL 2.0:
+- it starts with the MPL Exhibit A notice ("This Source Code Form is
+  subject to the terms of the Mozilla Public License, v. 2.0. If a copy
+  of the MPL was not distributed with this file, You can obtain one at
+  https://mozilla.org/MPL/2.0/.");
+- below that, a line naming the source: the repository, tag, commit and
+  the two files;
+- the MPL 2.0 text is added to the repository (`LICENSES/MPL-2.0.txt`).
+
+MPL is per file, so the rest of Flash is unaffected. Flash declares no
+licence of its own yet (no `license` in any `Cargo.toml`, no `LICENSE`
+file). That is the owner's choice and is not part of 11a.
+
+The port's changes:
 
 - **Units are graphemes, offsets are bytes.** Each step moves one
   grapheme (`Text::graphemes`). A grapheme's category is its first
@@ -155,13 +184,22 @@ before `head` when `head > anchor`, else the one at `head`.
   range's cursor grapheme, with Helix's `put_cursor(extend = true)` rule
   (the anchor's own grapheme stays inside when the cursor crosses it).
   Helix `extend_word_impl`.
-- **Insert mode's** `C-left` / `C-right` (and their extend forms) move
-  the cursor to the engine range's cursor position. They use the same
-  engine. *My call: these keys are Flash's own, and 11b decides whether
-  they stay.*
+- **Insert mode's** `C-left` / `C-right` (and their extend forms
+  `C-S-left` / `C-S-right`) move an *insertion point*, not a painted
+  block, so they use insertion boundaries. They share the scanner's
+  categories and its word-start test (`reached_target(NextWordStart)`
+  between two adjacent graphemes), not its block-cursor range (owner,
+  2026-11-21). A word start is a position `q` where that test holds
+  between the graphemes before and after `q`. It is also a word start
+  when `q` is the text's start or end. `C-right` goes to the next word
+  start after the point, and `C-left` to the previous one before it. In
+  `a b`, `C-right` from 0 goes to 2 (before `b`), while normal `w` paints
+  on the space. The extend forms keep the anchor. These keys are Flash's
+  own; 11b decides whether they stay.
 
-`Motion::Word` and `Editor::select_word` are replaced by the engine; no
-other word code remains.
+`Motion::Word` and `Editor::select_word` are replaced by the engine and
+the insertion-boundary helper on the same scanner; no other word code
+remains.
 
 **Endpoints (Helix 25.07.1, computed with a direct port of its code).**
 Byte offsets equal grapheme indices in the ASCII rows. "Cursor" is the
@@ -172,7 +210,7 @@ sides: the selection (anchor, head, cursor) and the text after `d`.
 |---|---|---|---|---|---|
 | `a b` | `a` (0) | `w` | 0 → 2 `a ` | 1 | `b` |
 | `a b` | `a` (0) | `w w` | 2 → 3 `b` | 2 | `a ` |
-| `a+b` | `a` (0) | `w` | 1 → 2 `+` **(§6)** | 1 | `ab` |
+| `a+b` | `a` (0) | `w` | 1 → 2 `+` (§6) | 1 | `ab` |
 | `ab cd` | `b` (1) | `w` | 1 → 3 `b ` | 2 | `acd` |
 | `foo.bar baz` | `f` (0) | `w`, `w`, `w` | 0 → 3 `foo`; 3 → 4 `.`; 4 → 8 `bar ` | 2; 3; 7 | `.bar baz`; `foobar baz`; `foo.baz` |
 | `ab⏎cd` | `a` (0) | `w`, `w` | 0 → 2 `ab`; 3 → 5 `cd` | 1; 4 | `⏎cd`; `ab⏎` |
@@ -184,8 +222,9 @@ sides: the selection (anchor, head, cursor) and the text after `d`.
 | `ab⏎⏎cd` | `a` (0) | `e`, `e` | 0 → 2 `ab`; 4 → 6 `cd` | 1; 5 | `⏎⏎cd`; `ab⏎⏎` |
 | `ab cd` | `d` (4) | `b`, `b` | 5 → 3 `cd`; 3 → 0 `ab ` | 3; 0 | `ab `; `cd` |
 | `a b` | `b` (2) | `b` | 2 → 0 `a ` | 0 | `b` |
-| `x⏎····foo` | `f` (6) | `b`, `b` | 6 → 2 `····` **(§6)**; 1 → 0 `x` | 2; 0 | `x⏎foo`; `⏎····foo` |
-| `x⏎⏎⏎foo` | `f` (4) | `b` | 1 → 0 `x` (blank lines not selected) | 0 | `⏎⏎⏎foo` |
+| `x⏎····foo` | `f` (6) | `b`, `b` | 6 → 2 `····` (§6); 1 → 0 `x` | 2; 0 | `x⏎foo`; `⏎····foo` |
+| `x⏎⏎⏎foo` | `f` (4) | `b` | 1 → 0 `x` (empty lines skipped, not selected) | 0 | `⏎⏎⏎foo` |
+| `x⏎··⏎foo` | `f` (5) | `b`, `b` | 4 → 2 `··` (a whitespace-only line is not an empty line); 1 → 0 `x` | 2; 0 | `x⏎⏎foo`; `⏎··⏎foo` |
 | `foo.bar baz` | `f` (0) | `W`; `E` | 0 → 8 `foo.bar `; 0 → 7 `foo.bar` | 7; 6 | `baz`; ` baz` |
 | `a+b c` | `c` (4) | `B` | 4 → 0 `a+b ` | 0 | `c` |
 | `é b` | `é` (0) | `w` | 0 → 3 `é ` | 2 | `b` |
@@ -193,10 +232,37 @@ sides: the selection (anchor, head, cursor) and the text after `d`.
 | `e◌́ b` (combining) | `é` (0) | `w` | 0 → 4 `é ` (one grapheme; Helix would stop inside) | 3 | `b` |
 | CRLF `ab␍⏎cd` | `a` (0) | `w` | 0 → 2 `ab`, then 4 → 6 `cd` (the CRLF is one `Eol` grapheme) | 1; 4 | as for LF |
 
-The plan's tests add: extend mode for each motion (the anchor kept;
-cursor crossing the anchor), counts (`3w`), one-character words at the
-start and end of the text, an empty text, and the cursor on the last
-grapheme.
+**Extend mode, its own endpoints.** Helix `put_cursor(extend = true)`
+on the engine range's cursor grapheme. The start is the selection named
+(a block cursor unless stated).
+
+| Text | Start (anchor → head) | Keys | Selection | Cursor at | `d` leaves |
+|---|---|---|---|---|---|
+| `a b` | 0 → 1 (block on `a`) | `w` | 0 → 2 `a ` | 1 | `b` |
+| `a+b` | 0 → 1 | `w` | 0 → 2 `a+` (the anchor keeps `a`; normal mode gives `+`) | 1 | `b` |
+| `ab cd ef` | 0 → 1 | `w`, `w` | 0 → 3 `ab `; 0 → 6 `ab cd ` | 2; 5 | `cd ef`; `ef` |
+| `ab cd ef` | 0 → 3 (after normal `w`) | `w` | 0 → 6 `ab cd ` | 5 | `ef` |
+| `ab cd` | 0 → 2 | `e` | 0 → 5 `ab cd` | 4 | empty |
+| `ab cd` | 1 → 2 (block on `b`) | `b` | 2 → 0 `ab` | 0 | ` cd` |
+| `ab cd ef` | 3 → 4 (block on `c`) | `b`, `b` | 4 → 0 `ab c` (crossing the anchor keeps its grapheme); unchanged at the start | 0; 0 | `d ef` |
+
+**Insert mode, insertion points.** Byte offsets of the point after each
+key.
+
+| Text | From | Keys | Points |
+|---|---|---|---|
+| `a b` | 0 | `C-right` ×2 | 2, 3 |
+| `a b` | 3 | `C-left` ×2 | 2, 0 |
+| `foo.bar baz` | 0 | `C-right` ×4 | 3, 4, 8, 11 |
+| `foo.bar baz` | 11 | `C-left` ×4 | 8, 4, 3, 0 |
+| `ab⏎cd` | 0 | `C-right` ×3 | 2 (the line's end), 3, 5 |
+| `ab⏎cd` | 5 | `C-left` ×3 | 3, 2, 0 |
+| `x⏎··⏎foo` | 0 | `C-right` ×3 | 1, 4, 5 |
+| `a··b` | 0 | `C-right` ×2 | 3, 4 |
+
+The plan's tests add: counts (`3w`), one-character words at the start
+and end of the text, an empty text, the cursor on the last grapheme, and
+CRLF and wide-character versions of the extend and insert rows.
 
 ### 4.3 Focus and pending keys
 
@@ -215,6 +281,13 @@ grapheme.
   each clear a pending `g` and a count; a user binding `"x" = "next-tile"`
   with `"x y"` bound, then `x j`, runs `next-tile` and then `j` in the new
   pane; `tab x` in the completion list (the S8 test) stays.
+  Also (owner, 2026-11-21):
+  - a prefix action changes the focus and the trailing key starts a new
+    sequence in the destination pane. With `"x" = "next-tile"`, `"x y"`
+    and `"g e"` bound, `x g` runs `next-tile`, then leaves `g` pending in
+    the new pane, and `e` then runs `g e` there;
+  - focusing the pane that already has focus keeps a pending prefix and
+    the count: `3`, `g`, `set_focus(same)`, `e` runs `g e` with count 3.
 
 ## 5. Tests and acceptance
 
@@ -231,27 +304,28 @@ PLAN 11a's acceptance, plus the owner's additions:
   sibling panes: both gutters change width, both views stay scrolled to
   their cursors, and a syntax job is queued for the newly shown bytes;
 - relative labels on a wrapped line (they count file lines, continuation
-  rows blank);
-- the uncounted last row.
+  rows blank, asked per visual row);
+- the synthetic last row: blank, uncounted, for a final LF and a final
+  CRLF but not a lone final CR; and relative labels with the cursor on it
+  (it stays blank, the last real line shows 1).
 
 Gate: PLAN §3, as for every stage; the pty latency check with numbers on.
 
-## 6. Decision needed from the owner
+## 6. Owner decision (2026-11-21): follow Helix 25.07.1
 
-Two of the review's cases in PLAN 11a are things Helix 25.07.1 itself
-does:
+Two cases that the review behind PLAN 11a called bugs are Helix's own
+behaviour. The owner chose Helix in both:
 
-1. `w` on the `a` of `a+b` selects `+`. Helix starts at the next
-   grapheme when the cursor sits on a boundary before a non-blank. The
-   review called this a bug ("skipped it, so `w d` deleted the `+`").
-2. `b` from the first word of an indented line selects the indentation
-   (`····`). The review called this "`b` swept indentation". Helix does
-   not sweep blank lines, and neither will Flash.
+1. `w` on the `a` of `a+b` selects `+` (normal mode; extend mode keeps
+   the anchor, so `a+`).
+2. `b` from the first word of an indented line can select the
+   indentation (`x⏎····foo` → `····`).
 
-The design follows Helix in both (recommended: "Helix wins everywhere
-else", and the owner wants Helix muscle memory). The alternative keeps
-the review's expectation and lists each as an owner exception in 11b's
-parity table.
+Helix skips runs of line-ending characters when a motion starts, so
+empty lines are never selected by `b`. A whitespace-only line is not
+empty: from `foo` in `x⏎··⏎foo`, `b` selects the two spaces. Both cases
+are in §4.2's table. PLAN 11a is updated so that neither is listed as a
+bug.
 
 ## 7. Left to the builder
 

@@ -766,16 +766,22 @@ stage; the decisions already made are recorded here.
 - One grapheme-aware word engine, used by normal and extend mode alike, with explicit targets:
   next word start, previous word start, next word end (`w`, `b`, `e`, and the WORD forms `W`,
   `B`, `E`). Normal and extend mode differ only in how they build the selection from the target.
-  Fixes from the review: `w` at the start of a one-character word (`a b`, `a+b`) skipped it, so
-  `w d` deleted the space or the `+`; extend mode used a different motion; `b` swept blank lines
-  and indentation into the selection; `e` did not exist.
+  The reference is Helix 25.07.1's word motion (owner, 2026-11-21; design
+  `docs/superpowers/specs/2026-11-21-stage-11a-design.md`). Fixes from the review: `w` on a
+  one-character word followed by a space (`a b`) skipped it, so `w d` deleted the space (Helix
+  selects `a `); extend mode used a different motion; `e` did not exist. Not bugs, because Helix
+  does the same (owner, 2026-11-21): `w` on the `a` of `a+b` selects `+`, and `b` from the first
+  word of an indented line, or after a whitespace-only line, can select those spaces. Empty
+  lines are never selected by `b`.
 - A real focus change clears the pending key sequence and the count. Today `g` in one pane then
   `e` in another runs `g e` there.
 - The completion layer honours the same fallback rules as the regular keymap. A chord in the
-  layer (`tab down`) made `tab x` drop the pending accept.
+  layer (`tab down`) made `tab x` drop the pending accept. *(Fixed in Stage 10b, S8; 11a keeps
+  its test.)*
 - Line numbers: option `line-numbers` = `off` | `absolute` | `relative`, default `off`,
   resolved per view like every option. The column is as wide as the last line's number plus
-  one space. Relative numbers count **file lines** from the primary cursor's line, whatever the
+  one space; the synthetic empty row after a final line ending is not numbered. It is shown
+  only if the view is at least that width plus 8 columns (owner, 2026-11-21). Relative numbers count **file lines** from the primary cursor's line, whatever the
   vertical motions move by; wrapped continuation rows are blank. Numbers and motions are
   separate rules: today `j`/`k` move by file lines and `g j`/`g k` by rows (vim's convention);
   11b gives them Helix's meaning (`j`/`k` by visual rows, `g j`/`g k` by file lines). With wrap
@@ -784,8 +790,7 @@ stage; the decisions already made are recorded here.
   cursor's column), so the renderer and the layout agree. Styles `ui.linenr` and
   `ui.linenr.selected`, as in Helix.
 - A view too narrow for the column: when the view's width minus the column would leave less
-  than a minimum text width (at least one double-width grapheme; the number is fixed in 11a's
-  design), the column is not drawn in that view and the text gets the full width. The rule is
+  than a minimum text width (8 columns, owner 2026-11-21; at least one double-width grapheme), the column is not drawn in that view and the text gets the full width. The rule is
   per view and re-evaluated on resize and split. The text never gets zero or negative width.
 - Tests: each review case checks both where the cursor is painted and what `d` deletes
   (one-character words, punctuation, blank lines, line ends, CRLF, wide and combining
