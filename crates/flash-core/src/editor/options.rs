@@ -37,6 +37,7 @@ impl OptionId {
     pub const SYNTAX: OptionId = OptionId(9);
     pub const SYNTAX_MAX_BYTES: OptionId = OptionId(10);
     pub const LSP: OptionId = OptionId(11);
+    pub const LINE_NUMBERS: OptionId = OptionId(12);
 }
 
 /// What values an option takes.
@@ -76,6 +77,7 @@ pub struct ViewOptions {
     pub sequence_timeout_ms: u64,
     pub normal_min_grapheme: bool,
     pub soft_wrap: bool,
+    pub line_numbers: super::gutter::LineNumbers,
 }
 
 impl Default for ViewOptions {
@@ -85,6 +87,7 @@ impl Default for ViewOptions {
             sequence_timeout_ms: 1000,
             normal_min_grapheme: true,
             soft_wrap: false,
+            line_numbers: super::gutter::LineNumbers::Off,
         }
     }
 }
@@ -155,7 +158,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 12] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 13] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -239,6 +242,12 @@ impl Options {
                 "Start the language servers configured for documents' languages ([language-server.<name>], [languages.<name>]).",
                 OptionKind::Bool,
                 OptionValue::Bool(false),
+            ),
+            (
+                "line-numbers",
+                "Line numbers in a column left of the text: off, absolute, or relative (distance in file lines from the primary cursor's line, which shows its own number). Hidden in a view too narrow to keep 8 text columns.",
+                OptionKind::Choice(&["off", "absolute", "relative"]),
+                OptionValue::Choice(0),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
@@ -509,6 +518,11 @@ impl Options {
             normal_min_grapheme: self.get(OptionId::NORMAL_MIN_GRAPHEME, view, doc)
                 != Some(OptionValue::Bool(false)),
             soft_wrap: self.get(OptionId::SOFT_WRAP, view, doc) == Some(OptionValue::Bool(true)),
+            line_numbers: match self.get(OptionId::LINE_NUMBERS, view, doc) {
+                Some(OptionValue::Choice(1)) => super::gutter::LineNumbers::Absolute,
+                Some(OptionValue::Choice(2)) => super::gutter::LineNumbers::Relative,
+                _ => super::gutter::LineNumbers::Off,
+            },
         }
     }
 

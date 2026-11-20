@@ -218,6 +218,10 @@ pub struct UiStyles {
     pub popup: Style,
     pub popup_selected: Style,
     pub popup_border: Style,
+    /// Line numbers (`ui.linenr`), and the primary cursor's line's
+    /// (`ui.linenr.selected`, else `ui.linenr`; Stage 11a).
+    pub linenr: Style,
+    pub linenr_selected: Style,
 }
 
 /// The theme: the default and user layers, resolved.
@@ -230,7 +234,7 @@ pub struct Theme {
 
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// `ui.mark`.
-pub const UI_SCOPES: [&str; 12] = [
+pub const UI_SCOPES: [&str; 14] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -244,6 +248,8 @@ pub const UI_SCOPES: [&str; 12] = [
     "ui.popup",
     "ui.popup.selected",
     "ui.popup.border",
+    "ui.linenr",
+    "ui.linenr.selected",
 ];
 
 impl Theme {
@@ -289,6 +295,10 @@ impl Theme {
             popup_border: self
                 .get("ui.popup.border")
                 .unwrap_or_else(|| get("ui.popup")),
+            linenr: get("ui.linenr"),
+            linenr_selected: self
+                .get("ui.linenr.selected")
+                .unwrap_or_else(|| get("ui.linenr")),
         };
     }
 }

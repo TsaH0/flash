@@ -2062,3 +2062,41 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   breaks count as whitespace. One more dependency.
 - **Reopen if:** a later Helix release changes these motions (11b pins
   the reference), or the owner wants a deviation listed instead.
+
+## 070 — Line numbers: one text width in the core, labels per visual row
+
+- **Date:** 2026-11-21 (Stage 11a T4; owner decisions of 2026-11-19 and
+  2026-11-21)
+- **Decision:** the option `line-numbers` (`off` | `absolute` |
+  `relative`, default `off`) is resolved per view.
+  - **Gutter:** `digits(N) + 1` columns, where N is the number of file
+    lines. The empty cursor row after a final `\n` is not counted or
+    numbered; a lone final `\r` is content.
+  - **Cutoff:** the gutter shows only if the view keeps
+    `MIN_TEXT_WIDTH = 8` text columns; otherwise it is hidden and the text
+    gets the full width.
+  - **One width:** `View::geometry(doc)` gives the gutter and the text
+    width, computed and never stored. Layout (the wrap width), scrolling,
+    syntax windows, the syntax key (which hashes the geometry, since with
+    wrap off the layout configuration does not hold the width), the
+    terminal cursor and the renderer all use it.
+  - **Labels:** given per visual row (`Editor::row_label(view, line,
+    row)`), blank for wrapped continuations and the uncounted row.
+    Relative numbers count file lines from the primary cursor's line,
+    which shows its own number. Styles are `ui.linenr` and
+    `ui.linenr.selected` (the primary cursor's line only; default bold).
+- **Alternatives:** a gutter only the renderer knows about (the layout
+  and the screen would disagree); a stored geometry (stale after an edit
+  in a sibling pane); 2 or 20 as the cutoff (owner chose 8).
+- **Evidence:** `editor::geometry_tests` (the cutoff both ways by resize
+  and by split; the owner's 12-column 999 → 1,000 → undo test, 8 → 12 →
+  8; sibling panes by edit and undo; wrap at the text width; wide
+  graphemes at 8; tabs at 8; the syntax key on a gutter toggle with wrap
+  off; the label rules), and the renderer tests in `flash-term`.
+  Interactive pty on the 1 MB fixture, key p99: 0.20–0.27 ms off,
+  0.25–0.27 ms relative (`bench/results/stage-11a-interactive.jsonl`).
+- **Trade-off:** relative numbers repaint the gutter when the cursor's
+  line changes (frame cells p50 35, against 5 with numbers off). Line
+  labels look up the cursor's line once per drawn row (O(log n) each).
+- **Reopen if:** a view needs the gutter at under 8 text columns, or the
+  label cost shows in the latency numbers.

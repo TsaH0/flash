@@ -1750,3 +1750,98 @@ fn a_match_starting_before_the_window_is_found() {
     assert_eq!(found, vec![3000..3010]);
     highlights.end();
 }
+
+// ---- Stage 11a: line numbers ----
+
+fn set(ed: &mut Editor, name: &str, value: &str) {
+    ed.set_option_text(flash_core::Scope::Global, name, value)
+        .unwrap();
+}
+
+/// `lines` lines of "a", with `line-numbers` and a reversed selected style.
+fn numbered(lines: usize, width: u16, height: u16, numbers: &str) -> Editor {
+    let mut ed = editor_with(&"a\n".repeat(lines), width, height);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"ui.linenr.selected\" = \"reverse\"\n"),
+    );
+    assert_eq!(ed.config_errors(), []);
+    set(&mut ed, "line-numbers", numbers);
+    ed
+}
+
+fn focus(ed: &Editor) -> flash_core::ViewId {
+    ed.focus().unwrap()
+}
+
+#[test]
+fn draws_absolute_and_relative_gutters() {
+    let mut ed = numbered(120, 40, 10, "absolute");
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "  1 a");
+    assert_eq!(s.row(1), "  2 a");
+    assert!(s.reversed[0][2], "the cursor's line in ui.linenr.selected");
+    assert!(!s.reversed[1][2]);
+    let v = focus(&ed);
+    ed.set_selection(v, Selection::point(6)).unwrap();
+    set(&mut ed, "line-numbers", "relative");
+    let s = screen(&ed);
+    assert_eq!(s.row(3), "  4 a", "the cursor's own number");
+    assert!(s.reversed[3][2]);
+    assert_eq!(s.row(1), "  2 a", "two lines above");
+    assert_eq!(s.row(5), "  2 a", "two lines below");
+}
+
+#[test]
+fn wrapped_continuation_rows_have_a_blank_gutter() {
+    let text = format!("{}\nb\nc\n", "z".repeat(30));
+    for numbers in ["absolute", "relative"] {
+        let mut ed = editor_with(&text, 20, 8);
+        set(&mut ed, "soft-wrap", "true");
+        set(&mut ed, "line-numbers", numbers);
+        let v = focus(&ed);
+        // The cursor two file lines below the wrapped line.
+        ed.set_selection(v, Selection::point(33)).unwrap();
+        let s = screen(&ed);
+        let first = if numbers == "absolute" { "1" } else { "2" };
+        assert_eq!(s.row(0), format!("{first} {}", "z".repeat(18)), "{numbers}");
+        assert_eq!(
+            s.row(1),
+            format!("  {}", "z".repeat(12)),
+            "{numbers}: continuation"
+        );
+        assert_eq!(s.row(3), "3 c", "{numbers}: the cursor's line");
+    }
+}
+
+/// Review Focus 4.
+#[test]
+fn an_empty_document_shows_1_in_a_2_column_gutter() {
+    let mut ed = editor_with("", 20, 4);
+    set(&mut ed, "line-numbers", "absolute");
+    assert_eq!(ed.geometry(focus(&ed)).unwrap().gutter, 2);
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "1");
+    assert_eq!(s.row(1), "");
+    assert_eq!(s.cursor, Some((2, 0)));
+}
+
+#[test]
+fn the_terminal_cursor_is_offset_by_the_gutter() {
+    let mut ed = editor_with(&format!("{}\n", "y".repeat(60)), 20, 4);
+    set(&mut ed, "line-numbers", "absolute");
+    let v = focus(&ed);
+    ed.set_selection(v, Selection::point(40)).unwrap();
+    let s = screen(&ed);
+    let g = ed.geometry(v).unwrap();
+    let left = ed.view(v).unwrap().left();
+    assert_eq!(s.cursor, Some((usize::from(g.gutter) + 40 - left, 0)));
+    assert!(s.row(0).starts_with("1 "), "{}", s.row(0));
+}
+
+#[test]
+fn a_hidden_gutter_draws_text_from_the_left_edge() {
+    let ed = numbered(999, 11, 4, "absolute");
+    assert_eq!(ed.geometry(focus(&ed)).unwrap().gutter, 0);
+    assert_eq!(screen(&ed).row(0), "a");
+}

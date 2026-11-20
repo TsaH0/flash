@@ -286,6 +286,9 @@ esc = "prompt-no"
 "ui.popup" = {}
 "ui.popup.selected" = "reverse"
 "ui.popup.border" = {}
+# Line numbers (Stage 11a), and the primary cursor's line's.
+"ui.linenr" = {}
+"ui.linenr.selected" = "bold"
 # Syntax highlighting (Stage 9): `syntax.<capture>` for each highlight
 # query capture; a capture without its own entry uses its nearest prefix
 # (`syntax.function.method` → `syntax.function`), else plain text.
