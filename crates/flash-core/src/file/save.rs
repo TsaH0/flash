@@ -168,11 +168,14 @@ pub(crate) fn save_with(
         hook(Phase::Check).map_err(io_error(Phase::Check))?;
         check(&target, expected, existing.as_ref())?;
     }
+    // What an in-place save checks its open file against again (nothing
+    // when forced).
+    let expected = if force { None } else { expected };
     if let Some(m) = existing.as_ref().filter(|m| link_count(m) > 1) {
         let method = SaveMethod::InPlaceHardLinks(link_count(m));
-        return in_place(&target, m, text, bom, method, hook);
+        return in_place(&target, m, expected, text, bom, method, hook);
     }
-    atomic(&target, text, bom, existing.as_ref(), hook)
+    atomic(&target, text, bom, existing.as_ref(), expected, hook)
 }
 
 /// `path` with symlinks resolved; for a missing file, its canonical
@@ -366,6 +369,7 @@ fn atomic(
     text: &Text,
     bom: bool,
     existing: Option<&fs::Metadata>,
+    expected: Option<&DiskState>,
     hook: &mut dyn FnMut(Phase) -> io::Result<()>,
 ) -> Result<Saved, SaveError> {
     // A new file gets the default permissions (0o666 less the umask); a
@@ -379,7 +383,15 @@ fn atomic(
         // place (Stage 10b #3).
         Err(e) if existing.is_some() && e.kind() == io::ErrorKind::PermissionDenied => {
             let m = existing.expect("checked");
-            return in_place(target, m, text, bom, SaveMethod::InPlaceDirectory, hook);
+            return in_place(
+                target,
+                m,
+                expected,
+                text,
+                bom,
+                SaveMethod::InPlaceDirectory,
+                hook,
+            );
         }
         Err(e) => return Err(io_error(Phase::CreateTemp)(e)),
     };
@@ -396,7 +408,15 @@ fn atomic(
         if !kept {
             drop(file);
             let _ = fs::remove_file(&temp);
-            return in_place(target, m, text, bom, SaveMethod::InPlaceOwnership, hook);
+            return in_place(
+                target,
+                m,
+                expected,
+                text,
+                bom,
+                SaveMethod::InPlaceOwnership,
+                hook,
+            );
         }
     }
     let (size, hash) = hook(Phase::Write)
@@ -427,7 +447,15 @@ fn atomic(
         {
             let _ = fs::remove_file(&temp);
             let m = existing.expect("checked");
-            return in_place(target, m, text, bom, SaveMethod::InPlaceDirectory, hook);
+            return in_place(
+                target,
+                m,
+                expected,
+                text,
+                bom,
+                SaveMethod::InPlaceDirectory,
+                hook,
+            );
         }
         Err(e) => return Err(fail(Phase::Rename, e)),
     }
@@ -455,22 +483,26 @@ fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
 }
 
 /// Writes `target` in place behind a backup. `existing` is the target's
-/// metadata from before (the file the conflict check passed). Everything
-/// goes through one handle, so the backup is a copy of the file written;
-/// a path that no longer names that file (another program replaced it)
-/// is a [`SaveError::Conflict`], never a success (Stage 10b owner review
-/// P1).
+/// metadata from before, and `expected` the state the conflict check
+/// passed (`None` when forced). Everything goes through one read-write
+/// handle, so the backup is a copy of the file written (Stage 10b owner
+/// review P1). Before anything is truncated, the open file must still be
+/// the one checked (same file, and with `expected`, same size, mtime and
+/// content) and the path must still name it; else [`SaveError::Conflict`]
+/// and nothing has changed. After the write, a path that no longer names
+/// the file is an error that keeps the backup. This narrows the races
+/// with other programs; it does not make an in-place write atomic.
 fn in_place(
     target: &Path,
     existing: &fs::Metadata,
+    expected: Option<&DiskState>,
     text: &Text,
     bom: bool,
     method: SaveMethod,
     hook: &mut dyn FnMut(Phase) -> io::Result<()>,
 ) -> Result<Saved, SaveError> {
     // 0. The target opened for reading and writing (not truncated) first:
-    //    if it cannot be written, nothing is copied or changed; if it is
-    //    not the file checked, nothing is either.
+    //    if it cannot be written, nothing is copied or changed.
     let mut file = hook(Phase::OpenInPlace)
         .and_then(|()| OpenOptions::new().read(true).write(true).open(target))
         .map_err(io_error(Phase::OpenInPlace))?;
@@ -478,8 +510,9 @@ fn in_place(
     if !same_file(&opened, existing) {
         return Err(SaveError::Conflict);
     }
-    // 1. A flushed copy of the original next to it, or, when the directory
-    //    takes no new file, in the system temp directory (Stage 10b #3).
+    // 1. A flushed copy of it next to it, or, when the directory takes no
+    //    new file, in the system temp directory (Stage 10b #3), hashed as
+    //    it is copied.
     hook(Phase::Backup).map_err(io_error(Phase::Backup))?;
     let (backup, mut copy) = match create_sibling(target, None, "bak", 0o600) {
         Ok(made) => made,
@@ -489,12 +522,18 @@ fn in_place(
         }
         Err(e) => return Err(io_error(Phase::Backup)(e)),
     };
-    let made = io::copy(&mut file, &mut copy).and_then(|_| copy.sync_all());
+    let made = copy_hashing(&mut file, &mut copy).and_then(|copied| {
+        copy.sync_all()?;
+        Ok(copied)
+    });
     drop(copy);
-    if let Err(e) = made {
-        let _ = fs::remove_file(&backup);
-        return Err(io_error(Phase::Backup)(e));
-    }
+    let copied = match made {
+        Ok(copied) => copied,
+        Err(e) => {
+            let _ = fs::remove_file(&backup);
+            return Err(io_error(Phase::Backup)(e));
+        }
+    };
     // The backup's name must be durable before the target is truncated:
     // a flushed file without a flushed directory entry may be lost in a
     // crash. If it cannot be flushed, nothing destructive starts (Stage
@@ -503,7 +542,18 @@ fn in_place(
         let _ = fs::remove_file(&backup);
         return Err(io_error(Phase::BackupDir)(e));
     }
-    // 2. Truncate and write the target itself (same inode: every hard link
+    // 2. Still the file the conflict check passed, and still at the path:
+    //    else nothing is changed.
+    let unchanged = file.metadata().is_ok_and(|now| {
+        expected.is_none_or(|e| {
+            now.len() == e.size && now.modified().ok() == e.modified && copied == (e.size, e.hash)
+        })
+    });
+    if !unchanged || !names(target, &file) {
+        let _ = fs::remove_file(&backup);
+        return Err(SaveError::Conflict);
+    }
+    // 3. Truncate and write the target itself (same inode: every hard link
     //    sees it; owner and permissions unchanged).
     let written = hook(Phase::WriteInPlace)
         .and_then(|()| file.set_len(0))
@@ -523,27 +573,64 @@ fn in_place(
             });
         }
     };
-    // 3. The backup is no longer needed: it is a copy of the file just
-    //    written. The directory is flushed again for its removal (best
-    //    effort, reported).
-    let _ = fs::remove_file(&backup);
-    // 4. The path must still name the file written: if another program
-    //    replaced it meanwhile, the named file was not saved.
-    let named = fs::metadata(target);
-    let still = named
-        .as_ref()
-        .is_ok_and(|m| file.metadata().is_ok_and(|written| same_file(m, &written)));
-    drop(file);
-    if !still {
-        return Err(SaveError::Conflict);
-    }
+    // 4. The directory flushed (best effort, reported), then the path
+    //    checked again: if another program replaced it meanwhile, the
+    //    named file was not saved, and the backup of what the written
+    //    file held is kept.
     let dir_synced = hook(Phase::SyncDir).and_then(|()| sync_dir(target)).is_ok();
+    if !names(target, &file) {
+        return Err(SaveError::InPlace {
+            backup,
+            kind: io::ErrorKind::Other,
+            message: format!(
+                "{} was replaced by another program during the save; it was not written",
+                target.display()
+            ),
+        });
+    }
+    // 5. The backup is no longer needed. The state comes from the handle,
+    //    not from the path.
+    let _ = fs::remove_file(&backup);
     Ok(Saved {
         target: target.to_path_buf(),
         method,
-        disk: disk_state(target, size, hash),
+        disk: DiskState {
+            size,
+            modified: file.metadata().and_then(|m| m.modified()).ok(),
+            hash,
+        },
         dir_synced,
     })
+}
+
+/// Whether `path` still names `file`.
+fn names(path: &Path, file: &File) -> bool {
+    match (fs::metadata(path), file.metadata()) {
+        (Ok(named), Ok(open)) => same_file(&named, &open),
+        _ => false,
+    }
+}
+
+/// Copies `from` (from its start) to `to`, returning the size and hash of
+/// what was copied.
+fn copy_hashing(from: &mut File, to: &mut File) -> io::Result<(u64, u64)> {
+    use std::io::Read;
+    from.seek(io::SeekFrom::Start(0))?;
+    let mut buf = vec![0u8; 64 << 10];
+    let mut hash = Fnv::new();
+    let mut size = 0u64;
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok((size, hash.finish())),
+            Ok(n) => {
+                hash.update(&buf[..n]);
+                size += n as u64;
+                to.write_all(&buf[..n])?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 #[cfg(unix)]

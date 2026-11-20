@@ -804,19 +804,15 @@ fn an_in_place_save_of_a_file_replaced_meanwhile_is_a_conflict() {
     }
 }
 
-/// Stage 10b owner review P1: the backup is a copy of the file the save
-/// writes, even if the path is replaced in between, so a failed write's
-/// reported backup holds the original.
+/// Stage 10b owner review P1: a failed in-place write reports a backup
+/// that holds the original. (A path replaced before the write is now a
+/// conflict that changes nothing: `a_replacement_during_the_backup_changes_nothing`.)
 #[test]
-fn an_in_place_failure_after_a_replacement_keeps_the_original_in_its_backup() {
+fn an_in_place_write_failure_keeps_the_original_in_its_backup() {
     let d = dir();
     let (p, loaded) = existing(&d, "f.txt", "original\n");
     fs::hard_link(&p, d.path().join("link")).unwrap();
     let mut hook = |phase: Phase| match phase {
-        Phase::Backup => {
-            replace_externally(&p);
-            Ok(())
-        }
         Phase::WriteInPlace => Err(io::Error::other("disk full")),
         _ => Ok(()),
     };
@@ -832,5 +828,97 @@ fn an_in_place_failure_after_a_replacement_keeps_the_original_in_its_backup() {
         panic!("{result:?}");
     };
     assert_eq!(fs::read_to_string(&backup).unwrap(), "original\n");
+}
+
+/// Owner's review of 10b (second round, P1): an in-place save checks the
+/// file it opened against the conflict check's state before truncating
+/// it, so an external edit to the same file (same inode, same size) in
+/// between is a conflict and is not overwritten.
+#[test]
+fn an_in_place_save_does_not_overwrite_an_edit_made_after_the_check() {
+    let d = dir();
+    let (p, loaded) = existing(&d, "f.txt", "original\n");
+    fs::hard_link(&p, d.path().join("link")).unwrap();
+    let mut hook = |phase: Phase| {
+        if phase == Phase::Backup {
+            // Same length, written into the same file.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&p)
+                .and_then(|mut f| io::Write::write_all(&mut f, b"ORIGINAL\n"))
+                .unwrap();
+        }
+        Ok(())
+    };
+    let result = save_with(
+        &p,
+        &text("new\n"),
+        false,
+        Some(&loaded.disk),
+        false,
+        &mut hook,
+    );
+    assert_eq!(result, Err(SaveError::Conflict));
+    assert_eq!(fs::read_to_string(&p).unwrap(), "ORIGINAL\n");
+    assert!(leftovers(&d, &["f.txt", "link"]).is_empty());
+}
+
+/// Owner's review of 10b (second round, P1): a path replaced while the
+/// backup is made is found before anything is truncated: the old file
+/// (still reachable through its other link) is unchanged.
+#[test]
+fn a_replacement_during_the_backup_changes_nothing() {
+    let d = dir();
+    let (p, loaded) = existing(&d, "f.txt", "original\n");
+    let link = d.path().join("link");
+    fs::hard_link(&p, &link).unwrap();
+    let mut hook = |phase: Phase| {
+        if phase == Phase::BackupDir {
+            replace_externally(&p);
+        }
+        Ok(())
+    };
+    let result = save_with(
+        &p,
+        &text("new\n"),
+        false,
+        Some(&loaded.disk),
+        false,
+        &mut hook,
+    );
+    assert_eq!(result, Err(SaveError::Conflict));
     assert_eq!(fs::read_to_string(&p).unwrap(), "replacement\n");
+    assert_eq!(fs::read_to_string(&link).unwrap(), "original\n");
+    assert!(leftovers(&d, &["f.txt", "link"]).is_empty());
+}
+
+/// Owner's review of 10b (second round, P1): a path replaced after the
+/// write (during the final directory flush) is not a success, and the
+/// backup of what the written file held is kept and named.
+#[test]
+fn a_replacement_after_the_write_keeps_the_backup() {
+    let d = dir();
+    let (p, loaded) = existing(&d, "f.txt", "original\n");
+    let link = d.path().join("link");
+    fs::hard_link(&p, &link).unwrap();
+    let mut hook = |phase: Phase| {
+        if phase == Phase::SyncDir {
+            replace_externally(&p);
+        }
+        Ok(())
+    };
+    let result = save_with(
+        &p,
+        &text("new\n"),
+        false,
+        Some(&loaded.disk),
+        false,
+        &mut hook,
+    );
+    let Err(SaveError::InPlace { backup, .. }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "original\n");
+    assert_eq!(fs::read_to_string(&p).unwrap(), "replacement\n");
+    assert_eq!(fs::read_to_string(&link).unwrap(), "new\n");
 }
