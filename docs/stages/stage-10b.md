@@ -1,8 +1,8 @@
 # Stage 10b — Fixes from the code review of Stages 1–10
 
 Status: **done on branch `stage-10b`** (from `stage-10`), awaiting the
-owner's approval. 56 commits, `41cc90c..94ad091` (the first is the PLAN
-change that defined this stage).
+owner's approval after the fixes for their review (R1–R5). Commits
+`41cc90c..HEAD` (the first is the PLAN change that defined this stage).
 
 ## What this stage was
 
@@ -114,6 +114,22 @@ for them means they did not compile. The behaviour they check (S7: the
 message said "starting") was seen on the old code by reading
 `editor/lsp.rs`, not by running it.
 
+### The owner's review of this branch (2026-11-21)
+
+The owner reviewed `stage-10...stage-10b` and held approval for P1. Each
+finding is fixed with a test that failed first.
+
+| # | Priority | Finding | Resolution | Commit | Test |
+|---|---|---|---|---|---|
+| R1 | P1 | An in-place save opened a write handle, then reopened the path for the backup. A replacement in between meant success was reported without saving the named file, and a failed write's backup held the replacement. | Backup and write go through one read-write handle. It must be the file the conflict check passed, and the path must still name it at the end, or the save is a `Conflict`. DECISIONS 065 (amended). | `c065e7f` | `file::tests::an_in_place_save_of_a_file_replaced_meanwhile_is_a_conflict` (before: `Ok`), `file::tests::an_in_place_failure_after_a_replacement_keeps_the_original_in_its_backup` (before: the backup held `replacement`) |
+| R2 | P2 | The syntax-window key ignored the layout's tab width, so a tab-width change with the scroll unchanged queued no job | The key hashes the view's whole `LayoutConfig` (tab width and wrap width, so the text width once line numbers land) | `72660b8` | `syntax_tests::a_tab_width_change_asks_for_the_bytes_now_shown` (before: no window) |
+| R3 | P2 | A save-as (or a detach) with a full writer dropped `didClose`, so the server kept the old URI | Owed closes are kept per server, retried, and sent before anything else for its documents. DECISIONS 068. | `8986267` | `fake::a_close_that_does_not_fit_the_writer_is_sent_later` (before: both URIs open) |
+| R4 | P2 | A language change between two languages on the same server did not reattach | The attachment's identity is path plus language; the process's is configuration plus root. DECISIONS 068. | `2cd8623` | `lsp_tests::a_language_change_on_the_same_server_reattaches_with_the_new_language` (before: no request) |
+| R5 | P3 | Two sibling branches that each cancel out were reported as modified | Each node is walked up past identity changes and the ends compared | `79e206e` | `history_tests::sibling_branches_that_cancel_out_are_not_a_modification` |
+
+The trailing blank line `git diff --check` found in `docs/DECISIONS.md`
+is removed.
+
 ### Also on this branch
 
 - `cd0238a` (owner request during the stage): the popup is drawn in a
@@ -148,22 +164,22 @@ layer.
 
 ## Gate
 
-Commands run on 2026-11-21 (this session):
+Commands run on 2026-11-21, after R1–R5:
 
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- `cargo test --offline --workspace --no-fail-fast`: 668 passed, 0
+- `cargo test --offline --workspace --no-fail-fast`: 674 passed, 0
   failed, 4 ignored (the real-server and interactive-latency
   measurements, as in Stage 10).
 - `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --lib`:
-  508 of 508 (65 s).
-- `PROPTEST_CASES=4096 cargo test --offline --release -p flash-lsp`: 36
+  513 of 513 (63 s).
+- `PROPTEST_CASES=4096 cargo test --offline --release -p flash-lsp`: 37
   passed, 2 ignored (the real-server measurements).
 - Benchmarks: not re-run. Group D's numbers above are from the commits'
   own before-and-after runs (2026-11-19). S6–S10 change no hot path
   except S10, which removes main-thread work.
-- Implementer review: this session read the S6–S10 diff (`6010759..HEAD`)
-  in full. The earlier commits were reviewed one by one when they were
+- Implementer review: this session read the S6–S10 and R1–R5 diffs in
+  full. The owner reviewed `stage-10...stage-10b` (R1–R5 above). The earlier commits were reviewed one by one when they were
   made, on 2026-11-19. Nothing here re-reviews them.
 
 ## Known limitations and deferred items

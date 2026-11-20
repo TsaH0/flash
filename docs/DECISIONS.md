@@ -1913,6 +1913,11 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   (which a reboot may clear) when the file's directory takes no new file.
 - **Reopen if:** a platform gives a better way to replace a bind-mounted
   file, or the temp-directory backup is lost in practice.
+- **Amended 2026-11-21 (owner's review of 10b, P1):** the backup is
+  copied through the same read-write handle the save writes. That handle
+  must be the file the conflict check passed, and the path must still name
+  it when the write is done. Otherwise the save is a `Conflict`, never a
+  success.
 
 ## 066 — A config reload keeps `:set` values the config does not set
 
@@ -1960,3 +1965,27 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Reopen if:** a "restart language server" command is added (it would
   clear `gave_up`).
 
+## 068 — LSP: a server process and a document attachment are separate identities
+
+- **Date:** 2026-11-21 (owner's review of Stage 10b)
+- **Decision:** a server process is identified by its whole configuration
+  and its workspace root: the manager's key, as in S3. A document's
+  attachment is identified by its path (URI) and its language ID, recorded
+  in the editor's `DocLsp`. A change to the attachment alone (a save-as, a
+  language change) closes and reopens the document on the running process.
+  Each server keeps the `didClose`s it owes. One that does not fit the
+  writer is retried, and nothing else is sent for that server's documents
+  until the owed closes are, so a close always comes before a later open,
+  even for the same URI. A new session clears them.
+- **Alternatives:** the language in the process key (a language change
+  would start a second server for the same workspace); dropping a close
+  that does not fit (the server keeps a stale document); one global
+  ordered queue per server for every message (a larger change to the
+  writer, with no case yet that needs more than closes before opens).
+- **Evidence:** `lsp_tests::a_language_change_on_the_same_server_reattaches_with_the_new_language`,
+  `fake::a_close_that_does_not_fit_the_writer_is_sent_later`,
+  `fake::a_save_as_keeps_the_running_server`.
+- **Trade-off:** while a close is owed, that server's other documents wait
+  too (at most until its writer drains).
+- **Reopen if:** documents on one server must sync independently while
+  another's close is backed up.
