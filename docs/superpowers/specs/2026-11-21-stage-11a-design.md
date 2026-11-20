@@ -300,6 +300,11 @@ PLAN 11a's acceptance, plus the owner's additions:
 - the cutoff in both directions (a split resized from 12 to 11 columns
   and back, with a 4-column gutter: numbers hidden and shown again, text
   width never below 8 while shown, never zero);
+- the cutoff and digit growth together, with no resize (owner,
+  2026-11-21): a pane fixed at 12 columns. At 999 lines the gutter is 4
+  and the text width 8. An edit to 1,000 lines makes the gutter 5, which
+  would leave 7 < 8, so the column is hidden and the text width is 12.
+  Undo restores gutter 4 and text width 8. Width: 8 → 12 → 8;
 - 999 ↔ 1,000 lines by an edit and by its undo, with the document in two
   sibling panes: both gutters change width, both views stay scrolled to
   their cursors, and a syntax job is queued for the newly shown bytes;
