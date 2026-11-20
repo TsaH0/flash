@@ -1,11 +1,10 @@
-# Flash status
-
-Updated: 2026-11-19. Stages 1–6 and 7a approved by the owner (6 and 7a
+Updated: 2026-11-21. Stages 1–6 and 7a approved by the owner (6 and 7a
 on 2026-11-17). Stage 7 is gated three times (owner decision
 2026-11-17): 7a done, 7b done, 7c done; 7b and 7c await approval.
 Stage 8 done on branch `stage-8`, awaiting approval. Stage 9 done on
 branch `stage-9` (from `stage-8`), awaiting approval. Stage 10 done on
-branch `stage-10` (from `stage-9`), awaiting approval.
+branch `stage-10` (from `stage-9`), awaiting approval. Stage 10b (review
+fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
 
 ## Completed and tested
 
@@ -159,6 +158,16 @@ branch `stage-10` (from `stage-9`), awaiting approval.
   completion accepted and saved) runs here; on this workspace
   rust-analyzer answers in 0–76 ms.
 
+- **Stage 10b** (2026-11-19 to 2026-11-21, [stage-10b.md](stages/stage-10b.md),
+  DECISIONS 065–067, branch `stage-10b`): the 43 findings of the code
+  review of Stages 1–9 and the 10 of Stage 10. Each was fixed with a
+  regression test that failed first, or recorded as not a bug (C4) or as
+  deferred (S2b lone CR, #9 FIFO race, C3 Ctrl+C during the exit wait,
+  #12 binding Super). Includes hang-up exit, saves near `NAME_MAX` and in
+  read-only directories, overlapping saves, worker panics, `:set` across
+  reloads, LSP URI matching, CRLF edits, save-as and reload reattach,
+  manager shutdown, writer backpressure, and failed servers.
+
 ## Implemented but not fully verified
 
 - Stage 3 had no independent fresh-context review; the owner approved it
@@ -213,6 +222,9 @@ branch `stage-10` (from `stage-9`), awaiting approval.
 - Stage 10 (LSP): the owner's review (2026-11-19) held approval; all
   its findings are fixed on `stage-10` (stage-10.md G.2). Awaiting the
   owner's approval.
+- Stage 10b: done, awaiting the owner's approval. Its independent
+  adversarial review (gate step 3) has not run: it waits for the
+  owner's explicit go-ahead.
 - Owner decision requested (stage-7c.md I): the grid costs 2–3× the 7b
   renderer's CPU per frame (render stage p50 95–106 → 229–264 µs, same
   day) for 8.6× fewer bytes; keep it, or make the grid cheaper.
@@ -222,7 +234,8 @@ branch `stage-10` (from `stage-9`), awaiting approval.
 - Stage 11 (owner request 2026-11-19, PLAN.md revision 4): Helix's
   default keymap with the owner's exceptions, line numbers, the keymap
   fixes a review reproduced on `stage-10`, shell commands and pickers;
-  gated as 11a, 11b, 11c. Starts after Stage 10 is approved.
+  gated as 11a, 11b, 11c. Starts after Stages 10 and 10b are approved;
+  11a's design is written and approved before it is built.
 - Stage 12 (was 11): Luau scripting and plugins, as in [PLAN.md](PLAN.md).
 
 ## Deferred
@@ -240,7 +253,8 @@ branch `stage-10` (from `stage-9`), awaiting approval.
 ## Known bugs (audit 2026-11-18)
 
 Found by a line-by-line audit of the committed tree; the full test suite and
-clippy pass, so none is covered by a regression test. None is fixed yet.
+clippy pass, so none is covered by a regression test. Two are fixed by
+Stage 10b, as marked.
 
 - **Medium — false save conflict for an equivalent path spelling**
   (`editor/commands.rs:125`, `save_snapshot`). The expected disk state is
@@ -250,13 +264,13 @@ clippy pass, so none is covered by a regression test. None is fixed yet.
   (or `dir/../foo.txt`, absolute vs. relative, a symlink) therefore asks to
   overwrite the file that was open; declining loses the save. Fix: compare
   resolved paths (`file::save::resolve`) rather than the literal strings.
-- **Low/medium — a late save conflict can replace an open prompt**
+- **Fixed in Stage 10b (#5, `c4d6cd8`) — a late save conflict can replace an open prompt**
   (`editor/commands.rs:195`, `saved_node`). On `SaveError::Conflict` the
   Overwrite question is installed unconditionally; a conflict reported by the
   I/O worker while the user has a command-line or search prompt open clobbers
   that prompt and discards the typed input. Fix: defer the question until no
   prompt is open.
-- **Low — kitty keyboard flag desync on a write error**
+- **Fixed in Stage 10b (C12, `388750a`) — kitty keyboard flag desync on a write error**
   (`flash-term/src/terminal.rs:65`, `set_kitty_keyboard`). `KITTY_PUSHED` is
   swapped before `execute!(...)?`, so a failed write records a push/pop that
   never happened and `restore()` later emits an unmatched pop. Cosmetic
