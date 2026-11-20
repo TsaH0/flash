@@ -198,7 +198,7 @@ struct Shared {
     ready_sent: AtomicBool,
     inbox: Mutex<Inbox>,
     /// Whole texts serialized for `didOpen` or a full `didChange` (tests).
-    full_texts: AtomicUsize,
+    wasted_texts: AtomicUsize,
     /// Set when the inbox gets something; the manager clears it before
     /// taking the inbox, and takes it after every input it receives.
     inbox_waiting: AtomicBool,
@@ -232,6 +232,7 @@ impl Lsp {
             retry_at: None,
             stopping: Vec::new(),
             refused: false,
+            wire_next: 1,
         };
         thread::Builder::new()
             .name("flash-lsp".to_owned())
@@ -302,8 +303,8 @@ impl Lsp {
 
     /// Whole texts built to send so far (tests).
     #[doc(hidden)]
-    pub fn debug_full_texts(&self) -> usize {
-        self.shared.full_texts.load(Ordering::Relaxed)
+    pub fn debug_wasted_texts(&self) -> usize {
+        self.shared.wasted_texts.load(Ordering::Relaxed)
     }
 
     /// The text `doc`'s server has (the fake server's `flash/text`; tests).
@@ -517,6 +518,13 @@ struct Doc {
     language: String,
     /// The editor's number for this attachment ([`Diagnostics::attachment`]).
     attachment: u64,
+    /// The `version` sent for revision `r` is `r + wire_offset`, and the
+    /// first is at least `first_wire`: above every version the manager
+    /// sent before this attachment, so a reopen of the same URI on the
+    /// same server never repeats one, and a late publish from before it is
+    /// told apart (owner review of 10b).
+    wire_offset: i64,
+    first_wire: i64,
     /// The editor's newest text and revision (whatever the server has),
     /// and a few before (for late positions).
     revision: Revision,
@@ -526,6 +534,21 @@ struct Doc {
 }
 
 impl Doc {
+    /// The wire version of `revision`.
+    fn wire(&self, revision: Revision) -> i64 {
+        version(revision).saturating_add(self.wire_offset)
+    }
+
+    /// The revision of wire version `v`, if `v` is one of this attachment's.
+    fn revision_of(&self, v: i64) -> Option<Revision> {
+        if v < self.first_wire {
+            return None;
+        }
+        u64::try_from(v - self.wire_offset)
+            .ok()
+            .map(Revision::from_raw)
+    }
+
     fn text_at(&self, revision: Revision) -> Option<&Text> {
         if revision == self.revision {
             return Some(&self.text);
@@ -553,6 +576,8 @@ struct Manager {
     stopping: Vec<thread::JoinHandle<()>>,
     /// `deliver` refused an event: stop.
     refused: bool,
+    /// Above every wire version sent so far ([`Doc::wire`]).
+    wire_next: i64,
 }
 
 impl Manager {
@@ -759,6 +784,8 @@ impl Manager {
                 path: uri_to_path(&file_uri(path)).unwrap_or_else(|| path.to_path_buf()),
                 language,
                 attachment,
+                wire_offset: self.wire_next - version(revision),
+                first_wire: self.wire_next,
                 revision,
                 text,
                 history: VecDeque::new(),
@@ -949,20 +976,23 @@ impl Manager {
                     return self.retry_soon();
                 }
                 let opened = !open_close || {
-                    self.shared.full_texts.fetch_add(1, Ordering::Relaxed);
                     let text = d.text.to_string();
+                    let wire = d.wire(d.revision);
+                    self.wire_next = self.wire_next.max(wire.saturating_add(1));
                     send_notification(
                         server,
                         "textDocument/didOpen",
                         json!({ "textDocument": {
                             "uri": d.uri,
                             "languageId": d.language,
-                            "version": version(d.revision),
+                            "version": wire,
                             "text": text,
                         }}),
                     )
                 };
                 if !opened {
+                    // Built, then not queued (tests).
+                    self.shared.wasted_texts.fetch_add(1, Ordering::Relaxed);
                     return self.retry_soon();
                 }
                 d.synced = Synced::At(d.revision);
@@ -994,26 +1024,28 @@ impl Manager {
                         .map(|c| (c.revision, content_changes(c, encoding)))
                         .collect()
                 } else {
-                    self.shared.full_texts.fetch_add(1, Ordering::Relaxed);
                     vec![(d.revision, full_change(&d.text))]
                 }
             }
-            _ => {
-                self.shared.full_texts.fetch_add(1, Ordering::Relaxed);
-                vec![(d.revision, full_change(&d.text))]
-            }
+            _ => vec![(d.revision, full_change(&d.text))],
         };
         let uri = d.uri.clone();
         for (revision, changes) in messages {
+            let wire = d.wire(revision);
+            self.wire_next = self.wire_next.max(wire.saturating_add(1));
             let sent = send_notification(
                 server,
                 "textDocument/didChange",
                 json!({
-                    "textDocument": { "uri": uri, "version": version(revision) },
+                    "textDocument": { "uri": uri, "version": wire },
                     "contentChanges": changes,
                 }),
             );
             if !sent {
+                if changes.first().is_some_and(|c| c.get("range").is_none()) {
+                    // A whole text built, then not queued (tests).
+                    self.shared.wasted_texts.fetch_add(1, Ordering::Relaxed);
+                }
                 // The writer is full: the whole text, as soon as it fits.
                 d.synced = Synced::Behind;
                 return self.retry_soon();
@@ -1438,7 +1470,10 @@ impl Manager {
                 };
                 // Versioned only (owner: unversioned is a later choice);
                 // converted against the text of that version.
-                let Some(revision) = params["version"].as_u64().map(Revision::from_raw) else {
+                // A version from before this attachment (a late publish
+                // across a reopen of the same URI) is not this one's.
+                let Some(revision) = params["version"].as_i64().and_then(|v| d.revision_of(v))
+                else {
                     continue;
                 };
                 let Some(text) = d.text_at(revision) else {

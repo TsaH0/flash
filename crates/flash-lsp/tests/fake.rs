@@ -743,7 +743,10 @@ fn dropping_lsp_or_refusing_events_stops_the_manager() {
 /// Stage 10b (Stage 10 review): while a server's writer queue is full, the
 /// client's retries (every 20 ms) do not build and serialize the whole
 /// text each time, only to fail to queue it: it is built when it can be
-/// sent.
+/// sent. (It first counted every whole text and allowed 5; how many are
+/// legitimately built depends on timing, so it was flaky in release.
+/// What it checks is the defect itself: a whole text built and not
+/// queued.)
 #[test]
 fn a_full_writer_queue_does_not_rebuild_the_text_on_every_retry() {
     let options = Options {
@@ -757,11 +760,8 @@ fn a_full_writer_queue_does_not_rebuild_the_text_on_every_retry() {
         h.commit(&[(0..0, chunk.as_str())]);
     }
     converges(&mut h, "after the stall");
-    let built = h.lsp.debug_full_texts();
-    assert!(
-        built <= 5,
-        "{built} whole texts built while the queue was full"
-    );
+    let wasted = h.lsp.debug_wasted_texts();
+    assert_eq!(wasted, 0, "whole texts built and then not queued");
 }
 
 /// Stage 10b (Stage 10 review): a server that gives up for good tells the
@@ -912,4 +912,62 @@ fn nothing_overtakes_an_owed_close() {
         .position(|l| l.starts_with("textDocument/hover"))
         .expect("a hover went through");
     assert!(close < first_hover, "the close came first: {log:?}");
+}
+
+/// Owner's review of 10b (third round, P2): a publish the server made for
+/// a document before it was reopened on the same URI and process (a
+/// language change), arriving after the reopen, is not taken as the new
+/// attachment's, even though the text's revision did not change: each
+/// open's wire versions are new.
+#[test]
+fn a_late_publish_from_before_a_same_uri_reopen_is_dropped() {
+    let mut ed = Editor::new(80, 24);
+    for (name, ext) in [("rust", "rs"), ("toml", "toml")] {
+        ed.register_language(
+            LanguageInfo {
+                name: name.into(),
+                extensions: vec![ext.into()],
+                first_lines: vec![],
+            },
+            Owner::BUILTIN,
+        );
+    }
+    let config = format!(
+        "[options]\nlsp = true\n[language-server.fake]\ncommand = {:?}\nargs = [\"--stale-on-reopen\"]\n\
+         [languages.rust]\nlanguage-servers = [\"fake\"]\n[languages.toml]\nlanguage-servers = [\"fake\"]\n",
+        fake()
+    );
+    ed.load_config("test", Some(&config));
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from("x\n"), Some(dir("lateopen").join("a.rs")));
+    ed.open_view(doc).unwrap();
+    let (tx, events) = mpsc::channel();
+    let lsp = Lsp::spawn(move |e| tx.send(e).is_ok(), options()).unwrap();
+    let route = |ed: &mut Editor| {
+        for r in ed.take_requests() {
+            lsp.handle(r);
+        }
+    };
+    let attached = |events: &Receiver<LspEvent>| loop {
+        match events.recv_timeout(WAIT) {
+            Ok(LspEvent::Attached { session, .. }) => return session,
+            Ok(_) => {}
+            Err(_) => panic!("timed out waiting for an attach"),
+        }
+    };
+    route(&mut ed);
+    let first = attached(&events);
+    ed.set_language(doc, Some("toml")).unwrap();
+    route(&mut ed);
+    assert_eq!(attached(&events), first, "the same server session");
+    // The late publish comes before the answer to this, so it has been
+    // read and handled by the time the answer is back.
+    assert!(lsp.debug_text(doc, WAIT).is_some());
+    let batches: Vec<_> = lsp
+        .take_diagnostics()
+        .into_iter()
+        .filter(|b| b.doc == doc)
+        .collect();
+    assert!(batches.is_empty(), "{batches:?}");
+    lsp.shutdown(Duration::from_secs(2));
 }
