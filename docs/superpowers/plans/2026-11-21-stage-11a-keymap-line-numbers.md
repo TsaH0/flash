@@ -17,7 +17,18 @@ core gives.
 
 **Tech Stack:** Rust (workspace minimum 1.85, DECISIONS 053), crop rope
 (vendored), `unicode-segmentation`; new: `unicode-general-category`
-1.1.0, if the owner approves (gate before Task 2).
+1.1.0 (owner approved, option A, 2026-11-21).
+
+**Owner approval (2026-11-21):** approved with the corrections now
+applied:
+- `focus_to(Option<ViewId>)`;
+- a count-sensitive same-pane test;
+- the `9w` and emoji expected ranges;
+- the MPL notice on the reference;
+- the gutter landing as one task;
+- `select-next-word` and `select-previous-word` kept as aliases.
+
+Executed in this session by the implementer (no delegation).
 
 **Spec:** `docs/superpowers/specs/2026-11-21-stage-11a-design.md` (owner
 reviewed, 2026-11-21). Read it with this plan; the endpoint tables in its
@@ -54,12 +65,12 @@ reviewed, 2026-11-21). Read it with this plan; the endpoint tables in its
    stops at the end, unchanged after that. Test in Task 2.
 4. An empty document with `line-numbers = absolute` shows `1` in a
    2-column gutter, and the synthetic row never appears for it. Test in
-   Task 5.
+   Task 4.
 5. A tab-indented line at text width 8 with wrap off: `l` along it keeps
    the cursor on screen (horizontal scroll uses the text width). Test in
    Task 4.
 
-## Decision before Task 2 (owner)
+## Decision before Task 2 (owner): **A, approved 2026-11-21**
 
 Helix's categories use `unicode-general-category`
 (`Punctuation` = the punctuation categories plus Sm, Sc and Sk; other
@@ -90,9 +101,10 @@ for what (A) calls `Unknown`, and the test row marked *(A)* is dropped.
 - Test: `crates/flash-core/src/editor/focus_tests.rs` (new, `#[cfg(test)]`)
 
 **Interfaces:**
-- Produces: `fn focus_to(&mut self, view: ViewId)` (private): sets
-  `self.focus`. If the focus changes, it calls `self.keymap.cancel()` and
-  sets `self.count = None`. It is the only writer of `self.focus`.
+- Produces: `fn focus_to(&mut self, view: Option<ViewId>)` (private):
+  sets `self.focus`. If the focus changes, including to `None` when the
+  last pane closes, it calls `self.keymap.cancel()` and sets
+  `self.count = None`. It is the only writer of `self.focus`.
 
 - [ ] **Step 1: Write the failing tests** in `focus_tests.rs`. Two
   `vsplit` panes on `"a\nb\nc\nd\n"`:
@@ -104,8 +116,13 @@ for what (A) calls `Unknown`, and the test row marked *(A)* is dropped.
   - `split_open_view_and_refocus_clear_the_prefix`: `press g` then each
     of `command_line("vsplit")`, `open_view(doc)`, and closing the
     focused view. Each time, then `press e`, `e` acts alone.
-  - `focusing_the_same_pane_keeps_prefix_and_count`: `press 3`,
-    `press g`, `set_focus(same)`, `press e`. That is `g e` with count 3.
+  - `closing_the_last_pane_clears_pending_input`: `press 3`, `press g`,
+    close the only view (focus `None`). `keymap().pending()` is empty and
+    the count is gone. Then `open_view(doc)` and `press j`: the head
+    moves one line.
+  - `focusing_the_same_pane_keeps_prefix_and_count`: user config
+    `[keys.normal] "z j" = "move-down"` (count-sensitive). `press 3`,
+    `press z`, `set_focus(same)`, `press j`. The head moved 3 lines.
   - `a_prefix_that_moves_focus_resolves_the_key_in_the_new_pane`: user
     config `[keys.normal] "x" = "next-tile"`, `"x y" = "collapse"`.
     `press x`, `press j`: `next-tile` ran, and `j` moved the new pane's
@@ -173,12 +190,16 @@ for what (A) calls `Unknown`, and the test row marked *(A)* is dropped.
     `foo.bar baz` from 0 gives `3, 4, 8, 11`, and back from 11 gives
     `8, 4, 3, 0`.
   - `a_count_past_the_last_word_stops_at_the_end` (Review Focus 3):
-    `word_move("ab cd ef", (3,4), NextWordStart, 9)` ends `(3, 8)`, and
-    `word_move` of the result is unchanged.
-  - `unknown_is_its_own_category` *(A)*: `"a.😀b"`, `w` from `.` selects
-    `.` only.
+    `word_move("ab cd ef", (3,4), NextWordStart, 9)` ends `(6, 8)` (`ef`),
+    and `word_move` of the result is unchanged.
+  - `categories_follow_helix`: `category(".") == Punctuation`,
+    `category("+") == Punctuation` (Sm), `category("😀") == Unknown`,
+    `category("\r\n") == Eol`, `category("e\u{301}") == Word`. Also the
+    motion: in `"a.😀b"`, `w` from `.` (1, 2) selects `😀` (2, 6), by the
+    same boundary rule as `a+b`.
   - `word_reference.rs`: a naive port over `Vec<&str>` graphemes, with
-    the Helix code's structure line for line. Proptest
+    the Helix code's structure line for line. It copies Helix code, so it
+    carries the same MPL notice and source line as `word.rs`. Proptest
     `scanner_matches_reference`: random texts from the existing
     `text_strategy(20)`, every grapheme-aligned start range, every
     target, counts 1..=3. Equal ranges, and every endpoint a grapheme
@@ -198,9 +219,9 @@ for what (A) calls `Unknown`, and the test row marked *(A)* is dropped.
 ### Task 3: Word commands and keys in normal, extend and insert mode
 
 **Files:**
-- Modify: `crates/flash-core/src/editor/builtin.rs`: new commands; remove
-  `select-next-word` and `select-previous-word`; `word-left` and
-  `word-right` become insertion-boundary motions.
+- Modify: `crates/flash-core/src/editor/builtin.rs`: new commands;
+  `select-next-word` and `select-previous-word` become aliases; `word-left`
+  and `word-right` become insertion-boundary motions.
 - Modify: `crates/flash-core/src/editor/mode.rs`: remove `select_word`
   and `grapheme_class`.
 - Modify: `crates/flash-core/src/motion/mod.rs`:
@@ -219,6 +240,12 @@ for what (A) calls `Unknown`, and the test row marked *(A)* is dropped.
 **Interfaces:**
 - Consumes: Task 2's `word_move`, `WordTarget`, `word_start_after`,
   `word_start_before`.
+- Aliases (owner, 2026-11-21): `select-next-word` and
+  `select-previous-word` stay as command names for `move-next-word-start`
+  and `move-prev-word-start`, so existing user keymaps still load. The old
+  scanner is deleted. Test: `the_old_command_names_still_load`, where a
+  user config binding `w = "select-next-word"` loads without errors and
+  `w` behaves as `move-next-word-start`.
 - Produces: commands `move-next-word-start`, `move-prev-word-start`,
   `move-next-word-end`, `move-next-long-word-start`,
   `move-prev-long-word-start` and `move-next-long-word-end`, plus the
@@ -257,7 +284,12 @@ for what (A) calls `Unknown`, and the test row marked *(A)* is dropped.
   All pass.
 - [ ] **Step 5: Commit** `11a T3: w b e W B E as Helix's in normal and extend mode; insert word keys on insertion boundaries`.
 
-### Task 4: The `line-numbers` option and one text width
+### Task 4: The `line-numbers` gutter, core and renderer together
+
+*(Owner, 2026-11-21: no half-working gutter. The core's text width, the
+labels and the renderer land in one commit, so the option never narrows
+the layout without the renderer honouring it. Steps 1–3 below are the
+core; 4a–4c are the former Task 5, done before the commit.)*
 
 **Files:**
 - Modify: `crates/flash-core/src/editor/options.rs`:
@@ -315,13 +347,12 @@ for what (A) calls `Unknown`, and the test row marked *(A)* is dropped.
   `rect.width` text read (`layout_config`, `scroll`, `syntax_windows`)
   with `text_width`. Re-scroll every view of a document whose
   `Geometry` changed after the events listed under Files.
-- [ ] **Step 4: Run** `cargo test --workspace`. All pass.
-- [ ] **Step 5: Commit** `11a T4: line-numbers and one text width for layout, scroll and syntax windows`.
-
-### Task 5: Labels and the painted gutter
+- [ ] **Step 4: Run** `cargo test -p flash-core --lib geometry_tests`.
+  These pass. The renderer is not yet changed, so do not commit here;
+  continue with 4a.
 
 **Files:**
-- Modify: `crates/flash-core/src/editor/mod.rs`: `row_label`.
+- Also modify: `crates/flash-core/src/editor/mod.rs` (`row_label`).
 - Modify: `crates/flash-term/src/render.rs`: paint the gutter at
   `rect.x`, the text from `rect.x + gutter`, `cols` = text width (~303),
   and the terminal cursor's x (~254-275).
@@ -334,13 +365,13 @@ for what (A) calls `Unknown`, and the test row marked *(A)* is dropped.
   `crates/flash-core/src/editor/geometry_tests.rs`.
 
 **Interfaces:**
-- Consumes: Task 4's `Geometry`, `file_lines`, `LineNumbers`.
+- Consumes: this task's `Geometry`, `file_lines`, `LineNumbers` (steps 1–3).
 - Produces: `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct
   Label { pub number: usize, pub current: bool }` and
   `Editor::row_label(&self, view: ViewId, line: usize, row: usize) ->
   Option<Label>`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 4a: Write the failing tests:**
   - core `row_label_rules`:
     - `absolute`: line 0 → 1.
     - `relative`, cursor on line 5: line 3 → 2, line 5 → 6 with
@@ -363,19 +394,19 @@ for what (A) calls `Unknown`, and the test row marked *(A)* is dropped.
     `gutter + column - left`.
   - render `a_hidden_gutter_draws_text_from_the_left_edge` (width 11,
     999 lines).
-- [ ] **Step 2: Run** `cargo test -p flash-term` and
+- [ ] **Step 4b: Run** `cargo test -p flash-term` and
   `cargo test -p flash-core --lib row_label`. Expected: FAIL.
-- [ ] **Step 3: Implement** `row_label`, and paint right-aligned numbers
+- [ ] **Step 4c: Implement** `row_label`, and paint right-aligned numbers
   in `digits` columns plus one space, styled `ui.linenr` /
   `ui.linenr.selected`. Use the text width and offset everywhere the
   renderer used `rect.width` and `rect.x` for text.
-- [ ] **Step 4: Run** `cargo test --workspace`; also
+- [ ] **Step 5: Run** `cargo test --workspace`; also
   `FLASH_PTY_EXT=rs cargo test --offline --release -p flash --test pty interactive_latency -- --ignored`
   with `line-numbers = relative` in the test config, three runs. Record
   p99 against stage-10.md's numbers.
-- [ ] **Step 5: Commit** `11a T5: the line-number gutter drawn from the core's labels`.
+- [ ] **Step 6: Commit** `11a T4: the line-number gutter: one text width in the core, painted from its labels`.
 
-### Task 6: Stage gate and report
+### Task 5: Stage gate and report
 
 **Files:**
 - Create: `docs/stages/stage-11a.md`
