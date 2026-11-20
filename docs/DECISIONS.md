@@ -2096,7 +2096,9 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   Interactive pty on the 1 MB fixture, key p99: 0.20–0.27 ms off,
   0.25–0.27 ms relative (`bench/results/stage-11a-interactive.jsonl`).
 - **Trade-off:** relative numbers repaint the gutter when the cursor's
-  line changes (frame cells p50 35, against 5 with numbers off). Line
-  labels look up the cursor's line once per drawn row (O(log n) each).
+  line changes (frame cells p50 35, against 5 with numbers off). The
+  gutter is resolved once per view per frame (`Editor::gutter`; its
+  `label` is O(1)); the owner's review of 2026-11-21 asked for this,
+  which replaced a lookup per row.
 - **Reopen if:** a view needs the gutter at under 8 text columns, or the
   label cost shows in the latency numbers.

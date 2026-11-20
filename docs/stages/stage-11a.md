@@ -18,6 +18,8 @@ merged in), awaiting the owner's approval.
 | T2 | `d1c6cbf` | The word scanner, ported from Helix 25.07.1 (MPL-2.0); new dependency `unicode-general-category` 1.1.0 |
 | T3 | `bb4783c` | `w b e W B E` in normal and extend mode; insert word keys on insertion boundaries |
 | T4 | `704c33f` | The line-number gutter: one text width in the core, painted from its labels |
+| R1 | `3d3c0ce` | Owner's review: word keys align the selection to graphemes before they scan |
+| R2 | `13e19d8` | Owner's review: a view's gutter is resolved once per frame, not per row |
 
 ## What changed for the user
 
@@ -109,13 +111,45 @@ Machine: 13th Gen Intel Core i7-1355U.
   the gutter when the cursor's line changes. That costs about 30 more
   cells per frame and stays far inside the 2 ms target.
 
+## The owner's review (2026-11-21)
+
+The owner held approval for one regression and suggested one
+optimisation. Both are done.
+
+- **R1 (P2).** A regex search can leave a selection that ends inside a
+  cluster: searching `a` in a decomposed `á`. `w` then kept that
+  interior offset, so `d` removed the accent and the space, leaving
+  `ab`. The pre-11a code went through the cursor grapheme and did not
+  split it.
+  - Fix: `word_move` aligns its range first. `motion::word::align` widens
+    the ends outward to cluster boundaries, keeps the direction, and
+    moves a point to its cluster's start. `word_key` aligns before
+    `put_cursor` too.
+  - Result: after the search, `w` selects the whole `á` and the space
+    (Helix's `w` on `a b`), and `d` leaves `b`.
+  - Tests: the key-driven search, `w`, `d` case (before: `(1, 4)`, then
+    `ab`); extend mode and an end inside a CRLF (both already held, kept
+    as guards); `align`'s unit test.
+- **R2 (follow-up).** `row_label` worked out the geometry, the file-line
+  count and the cursor's line again for every numbered row.
+  - Fix: `Editor::gutter(view)` resolves them once into a `Gutter`, whose
+    `label(line, row)` is arithmetic. `row_label` delegates to it, so the
+    numbering rules stay in the core. The renderer resolves the gutter
+    once per view per frame.
+  - Tests: no change in behaviour; the label and render tests are
+    unchanged and pass.
+  - Measured with relative numbers, three runs: key p99 217 / 243 / 243
+    µs, against 251 / 270 / 251 before. The frame's layout stage p50 is
+    66–72 µs; an earlier probe run measured 102 µs, but the earlier timed
+    runs did not record that stage.
+
 ## Review
 
 - **Final review:** a self-review of the whole branch. The owner asked
   for no delegation, so there was no fresh reviewer, which is weaker than
   an independent one; the owner decides whether that is enough. No
   critical or important findings.
-- **Deferred minors:**
+- **Deferred minors (the owner agreed not to block on them):**
   - `draw_label` formats a short `String` per numbered row per frame.
   - Gutter rows with a label are written twice per frame (blank, then the
     label); cell diffing keeps the output unchanged.
