@@ -605,3 +605,33 @@ fn a_group_that_cancels_out_is_not_a_modification() {
     type_str(&mut doc, v[0], "y", ms(10_000));
     assert!(doc.is_modified());
 }
+
+/// Stage 10b owner review (P3): two branches that each cancel out (type,
+/// then Backspace) from the same parent hold the same text, so with one
+/// saved, the other is not a modification either: each node is walked up
+/// past identity changes and the walks' ends compared, siblings included.
+#[test]
+fn sibling_branches_that_cancel_out_are_not_a_modification() {
+    let (mut doc, v) = doc_with_views("abc", 1);
+    let cancel = |doc: &mut Document, c: &str, at: u64| {
+        type_str(doc, v[0], c, ms(at));
+        let txn = Transaction::backspace(doc.text(), doc.selection(v[0]).unwrap()).unwrap();
+        doc.commit_with(v[0], txn, Record::typing(ms(at + 1)))
+            .unwrap();
+    };
+    cancel(&mut doc, "x", 0);
+    let disk = crate::file::DiskState {
+        size: 3,
+        modified: None,
+        hash: 0,
+    };
+    doc.mark_saved("a.txt".into(), disk);
+    // Back to the parent, then another branch that cancels out.
+    doc.undo(v[0]).unwrap();
+    assert!(!doc.is_modified());
+    cancel(&mut doc, "y", 10_000);
+    assert_eq!(text(&doc), "abc");
+    assert!(!doc.is_modified(), "a sibling branch with the saved text");
+    type_str(&mut doc, v[0], "z", ms(20_000));
+    assert!(doc.is_modified());
+}

@@ -244,30 +244,28 @@ impl Document {
     }
 
     /// Whether the text differs from the saved (or opened) state: the
-    /// history head is not the saved node, nor joined to it by nodes whose
+    /// history head and the saved node, each walked up past nodes whose
     /// change is the identity (a typing group that cancelled out: `x`, then
-    /// Backspace; Stage 10b). Undoing back to the saved state makes the
-    /// document unmodified again. O(identity nodes between the two),
-    /// usually none.
+    /// Backspace), do not end at the same node. That covers one being an
+    /// ancestor of the other (Stage 10b) and siblings that both cancelled
+    /// out (owner review). Undoing back to the saved state makes the
+    /// document unmodified again. O(identity nodes above the two), usually
+    /// none.
     pub fn is_modified(&self) -> bool {
         let (head, saved) = (self.history.head(), self.saved);
-        head != saved && !self.identity_above(head, saved) && !self.identity_above(saved, head)
+        head != saved && self.past_identities(head) != self.past_identities(saved)
     }
 
-    /// Whether walking up from `from` through nodes whose forward change
-    /// is the identity reaches `to`.
-    fn identity_above(&self, mut from: NodeId, to: NodeId) -> bool {
-        while let Some(node) = self.history.node(from) {
-            if !node.forward().is_identity() {
-                return false;
-            }
-            match node.parent() {
-                Some(parent) if parent == to => return true,
-                Some(parent) => from = parent,
-                None => return false,
+    /// The first node at or above `node` whose change is not the identity
+    /// (or the root): the same text as `node`.
+    fn past_identities(&self, mut node: NodeId) -> NodeId {
+        while let Some(n) = self.history.node(node) {
+            match n.parent() {
+                Some(parent) if n.forward().is_identity() => node = parent,
+                _ => break,
             }
         }
-        false
+        node
     }
 
     /// The history node the most recently started save still in progress
