@@ -999,6 +999,19 @@ fn interactive_latency() {
         fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"medium\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[[bin]]\nname = \"medium\"\npath = \"medium.rs\"\n").unwrap();
         lsp_config(dir.path(), &command, args)
     });
+    // `FLASH_PTY_LINE_NUMBERS=absolute|relative` (Stage 11a): the gutter
+    // on, without a language server.
+    let numbers = std::env::var("FLASH_PTY_LINE_NUMBERS").ok();
+    let config = match (config, numbers) {
+        (config, None) => config,
+        (None, Some(n)) => {
+            let path = dir.path().join("numbers.toml");
+            fs::write(&path, format!("[options]\nline-numbers = {n:?}\n")).unwrap();
+            Some(path)
+        }
+        (Some(_), Some(_)) => panic!("FLASH_PTY_LINE_NUMBERS is for runs without FLASH_PTY_LSP"),
+    };
+    let server = lsp.as_deref().is_some_and(|l| l != "none");
     let mut args: Vec<&Path> = Vec::new();
     if let Some(config) = &config {
         args.extend([Path::new("--config"), config.as_path()]);
@@ -1009,7 +1022,6 @@ fn interactive_latency() {
         &[("FLASH_LATENCY_LOG", &out), ("FLASH_RENDER", &render)],
     );
     s.wait_ready();
-    let server = config.is_some();
     if server {
         s.wait_until("the server", |s| s.text().contains("test: started"));
     }

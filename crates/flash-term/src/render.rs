@@ -24,8 +24,8 @@ use flash_core::syntax::SyntaxSpan;
 use flash_core::theme::{Style, UiStyles};
 use flash_core::width::grapheme_width;
 use flash_core::{
-    CursorShape, Direction, Document, Editor, Layout, OptionId, OptionValue, Prompt, Rect, Row,
-    Selection, Text, ViewId, key_name,
+    CursorShape, Direction, Document, Editor, Label, Layout, OptionId, OptionValue, Prompt, Rect,
+    Row, Selection, Text, ViewId, key_name,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -279,8 +279,23 @@ fn compose(
     })
 }
 
-/// Draws view `id` into `rect`; returns its primary cursor's cell if it is
-/// inside the rectangle.
+/// Paints one row's line-number cell at `(x, y)`, `gutter` columns wide:
+/// the number right-aligned and a space after it, or blank (Stage 11a).
+fn draw_label(grid: &mut Grid, x: u16, y: u16, gutter: u16, label: Option<Label>, ui: &UiStyles) {
+    let style = match label {
+        Some(l) if l.current => ui.linenr_selected,
+        _ => ui.linenr,
+    };
+    grid.fill(x, y, x + gutter, style);
+    if let Some(l) = label {
+        let digits = usize::from(gutter.saturating_sub(1));
+        let text = format!("{:>digits$}", l.number);
+        put_text(grid, x, y, gutter.saturating_sub(1), &text, 0, style);
+    }
+}
+
+/// Draws view `id` into `rect` (its gutter, then its text to the right);
+/// returns its primary cursor's cell if it is inside the rectangle.
 fn draw_view(
     grid: &mut Grid,
     scratch: &mut Scratch,
@@ -297,6 +312,21 @@ fn draw_view(
         decorated: collected,
     } = scratch;
     let (view, doc) = editor.view_document(id)?;
+    // The gutter's columns, then the text's: every width below is the text
+    // width the core lays out and scrolls with (Stage 11a).
+    let geometry = view.geometry(doc);
+    let gutter_x = rect.x;
+    let gutter = geometry.gutter;
+    let rect = Rect {
+        x: rect.x + gutter,
+        width: geometry.text_width,
+        ..rect
+    };
+    if gutter > 0 {
+        for y in 0..rect.height {
+            draw_label(grid, gutter_x, rect.y + y, gutter, None, ui);
+        }
+    }
     let selection = doc.selection(id)?;
     let text = doc.text();
     let tab = view.options().tab_width;
@@ -358,6 +388,10 @@ fn draw_view(
                         cell = Some((rect.x + x as u16, rect.y + y as u16));
                     }
                 }
+                if gutter > 0 {
+                    let label = editor.row_label(id, line, r.index);
+                    draw_label(grid, gutter_x, rect.y + y as u16, gutter, label, ui);
+                }
                 let s = span(r.start..r.end, r.last, y, r.column, (r.start, r.column));
                 let paint = Paint {
                     matches,
@@ -378,6 +412,10 @@ fn draw_view(
             let Ok(content) = text.line_range(line) else {
                 break;
             };
+            if gutter > 0 {
+                let label = editor.row_label(id, line, 0);
+                draw_label(grid, gutter_x, rect.y + row as u16, gutter, label, ui);
+            }
             // Long lines start drawing at the layout's last mark before
             // the left column.
             let from = layout.start_before(doc, line, view.left());

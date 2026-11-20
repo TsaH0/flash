@@ -61,6 +61,7 @@ pub use commands::{Request, SaveSnapshot};
 pub use config::{ConfigError, DEFAULT_CONFIG};
 pub use event::{Event, KeyCode, KeyEvent, Modifiers};
 pub use find::{INLINE_MAX as SEARCH_INLINE_MAX, SearchDone, SearchJob};
+pub use gutter::{Geometry, Label, LineNumbers, MIN_TEXT_WIDTH, file_lines};
 pub use hooks::{EditorEvent, EventKinds, HookFn, HookId, MAX_ROUNDS};
 pub use ids::{DocumentId, ViewId};
 pub use keymap::{
@@ -82,6 +83,9 @@ pub use tiles::{Rect, Separator};
 mod commands_tests;
 #[cfg(test)]
 mod focus_tests;
+#[cfg(test)]
+mod geometry_tests;
+mod gutter;
 #[cfg(test)]
 mod lsp_calls_tests;
 #[cfg(test)]
@@ -1155,10 +1159,11 @@ impl Editor {
     ) -> R {
         let mut layout = match self.views.get_mut(view) {
             Some(v) => {
-                let config = v.layout_config();
+                let doc = self.documents.get(v.doc);
+                let config = doc.map_or_else(|| v.layout.config(), |doc| v.layout_config(doc));
                 let mut layout = std::mem::replace(&mut v.layout, Layout::new(config));
                 layout.set_config(config);
-                if let Some(doc) = self.documents.get(v.doc) {
+                if let Some(doc) = doc {
                     layout.sync(doc);
                 }
                 layout
@@ -1397,12 +1402,14 @@ impl Editor {
             return false;
         };
         let text = doc.text();
-        v.layout.set_config(v.layout_config());
+        v.layout.set_config(v.layout_config(doc));
         v.layout.sync(doc);
         let Some(loc) = v.layout.locate(text, head) else {
             return false;
         };
-        let (width, height) = (usize::from(v.width), usize::from(v.height));
+        // The text area: the gutter takes the columns left of it.
+        let width = usize::from(v.geometry(doc).text_width);
+        let height = usize::from(v.height);
         let (old_top, old_row, old_left) = (v.top, v.top_row, v.left);
         if v.options.soft_wrap {
             v.left = 0;
@@ -1434,12 +1441,13 @@ impl Editor {
 }
 
 impl View {
-    /// The layout this view's options and size ask for.
-    pub(crate) fn layout_config(&self) -> LayoutConfig {
+    /// The layout this view's options and text width ask for, showing
+    /// `doc` (wrapping at the text width, the gutter's left of it).
+    pub(crate) fn layout_config(&self, doc: &Document) -> LayoutConfig {
         LayoutConfig {
             tab_width: self.options.tab_width,
             wrap: if self.options.soft_wrap {
-                NonZeroUsize::new(usize::from(self.width).max(1))
+                NonZeroUsize::new(usize::from(self.geometry(doc).text_width).max(1))
             } else {
                 None
             },

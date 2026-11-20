@@ -397,7 +397,12 @@ impl Editor {
                 id.hash(&mut h);
                 (rect.x, rect.y, rect.width, rect.height).hash(&mut h);
                 (view.top(), view.top_row(), view.left()).hash(&mut h);
-                view.layout_config().hash(&mut h);
+                // The layout and the text width: with wrap off the layout's
+                // configuration does not hold the width (Stage 11a).
+                if let Some(document) = self.documents.get(doc) {
+                    view.layout_config(document).hash(&mut h);
+                    view.geometry(document).hash(&mut h);
+                }
             }
         }
         h.finish()
@@ -437,7 +442,7 @@ impl Editor {
                 windows.push(lo..hi.end);
                 continue;
             }
-            let cols = usize::from(rect.width).max(1);
+            let cols = usize::from(view.geometry(document).text_width).max(1);
             // Bytes one line's visible part can take (tabs, wide and
             // multi-byte characters), past a layout mark before it.
             let per_line = (cols * 16).max(4096);
