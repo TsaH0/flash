@@ -1,0 +1,672 @@
+# mode	keys	helix-command	sticky
+normal	h	move_char_left	
+normal	left	move_char_left	
+normal	j	move_visual_line_down	
+normal	down	move_visual_line_down	
+normal	k	move_visual_line_up	
+normal	up	move_visual_line_up	
+normal	l	move_char_right	
+normal	right	move_char_right	
+normal	t	find_till_char	
+normal	f	find_next_char	
+normal	T	till_prev_char	
+normal	F	find_prev_char	
+normal	r	replace	
+normal	R	replace_with_yanked	
+normal	A-.	repeat_last_motion	
+normal	~	switch_case	
+normal	`	switch_to_lowercase	
+normal	A-`	switch_to_uppercase	
+normal	home	goto_line_start	
+normal	end	goto_line_end	
+normal	w	move_next_word_start	
+normal	b	move_prev_word_start	
+normal	e	move_next_word_end	
+normal	W	move_next_long_word_start	
+normal	B	move_prev_long_word_start	
+normal	E	move_next_long_word_end	
+normal	v	select_mode	
+normal	G	goto_line	
+normal	g g	goto_file_start	
+normal	g |	goto_column	
+normal	g e	goto_last_line	
+normal	g f	goto_file	
+normal	g h	goto_line_start	
+normal	g l	goto_line_end	
+normal	g s	goto_first_nonwhitespace	
+normal	g d	goto_definition	
+normal	g D	goto_declaration	
+normal	g y	goto_type_definition	
+normal	g r	goto_reference	
+normal	g i	goto_implementation	
+normal	g t	goto_window_top	
+normal	g c	goto_window_center	
+normal	g b	goto_window_bottom	
+normal	g a	goto_last_accessed_file	
+normal	g m	goto_last_modified_file	
+normal	g n	goto_next_buffer	
+normal	g p	goto_previous_buffer	
+normal	g k	move_line_up	
+normal	g j	move_line_down	
+normal	g .	goto_last_modification	
+normal	g w	goto_word	
+normal	:	command_mode	
+normal	i	insert_mode	
+normal	I	insert_at_line_start	
+normal	a	append_mode	
+normal	A	insert_at_line_end	
+normal	o	open_below	
+normal	O	open_above	
+normal	d	delete_selection	
+normal	A-d	delete_selection_noyank	
+normal	c	change_selection	
+normal	A-c	change_selection_noyank	
+normal	C	copy_selection_on_next_line	
+normal	A-C	copy_selection_on_prev_line	
+normal	s	select_regex	
+normal	A-s	split_selection_on_newline	
+normal	A-minus	merge_selections	
+normal	A-_	merge_consecutive_selections	
+normal	S	split_selection	
+normal	;	collapse_selection	
+normal	A-;	flip_selections	
+normal	A-o	expand_selection	
+normal	A-up	expand_selection	
+normal	A-i	shrink_selection	
+normal	A-down	shrink_selection	
+normal	A-I	select_all_children	
+normal	A-S-down	select_all_children	
+normal	A-p	select_prev_sibling	
+normal	A-left	select_prev_sibling	
+normal	A-n	select_next_sibling	
+normal	A-right	select_next_sibling	
+normal	A-e	move_parent_node_end	
+normal	A-b	move_parent_node_start	
+normal	A-a	select_all_siblings	
+normal	%	select_all	
+normal	x	extend_line_below	
+normal	X	extend_to_line_bounds	
+normal	A-x	shrink_to_line_bounds	
+normal	m m	match_brackets	
+normal	m s	surround_add	
+normal	m r	surround_replace	
+normal	m d	surround_delete	
+normal	m a	select_textobject_around	
+normal	m i	select_textobject_inner	
+normal	[ d	goto_prev_diag	
+normal	[ D	goto_first_diag	
+normal	[ g	goto_prev_change	
+normal	[ G	goto_first_change	
+normal	[ f	goto_prev_function	
+normal	[ t	goto_prev_class	
+normal	[ a	goto_prev_parameter	
+normal	[ c	goto_prev_comment	
+normal	[ e	goto_prev_entry	
+normal	[ T	goto_prev_test	
+normal	[ p	goto_prev_paragraph	
+normal	[ space	add_newline_above	
+normal	] d	goto_next_diag	
+normal	] D	goto_last_diag	
+normal	] g	goto_next_change	
+normal	] G	goto_last_change	
+normal	] f	goto_next_function	
+normal	] t	goto_next_class	
+normal	] a	goto_next_parameter	
+normal	] c	goto_next_comment	
+normal	] e	goto_next_entry	
+normal	] T	goto_next_test	
+normal	] p	goto_next_paragraph	
+normal	] space	add_newline_below	
+normal	/	search	
+normal	?	rsearch	
+normal	n	search_next	
+normal	N	search_prev	
+normal	*	search_selection_detect_word_boundaries	
+normal	A-*	search_selection	
+normal	u	undo	
+normal	U	redo	
+normal	A-u	earlier	
+normal	A-U	later	
+normal	y	yank	
+normal	p	paste_after	
+normal	P	paste_before	
+normal	Q	record_macro	
+normal	q	replay_macro	
+normal	>	indent	
+normal	<	unindent	
+normal	=	format_selections	
+normal	J	join_selections	
+normal	A-J	join_selections_space	
+normal	K	keep_selections	
+normal	A-K	remove_selections	
+normal	,	keep_primary_selection	
+normal	A-,	remove_primary_selection	
+normal	&	align_selections	
+normal	_	trim_selections	
+normal	(	rotate_selections_backward	
+normal	)	rotate_selections_forward	
+normal	A-(	rotate_selection_contents_backward	
+normal	A-)	rotate_selection_contents_forward	
+normal	A-:	ensure_selections_forward	
+normal	esc	normal_mode	
+normal	C-b	page_up	
+normal	pageup	page_up	
+normal	C-f	page_down	
+normal	pagedown	page_down	
+normal	C-u	page_cursor_half_up	
+normal	C-d	page_cursor_half_down	
+normal	C-w C-w	rotate_view	
+normal	C-w w	rotate_view	
+normal	C-w C-s	hsplit	
+normal	C-w s	hsplit	
+normal	C-w C-v	vsplit	
+normal	C-w v	vsplit	
+normal	C-w C-t	transpose_view	
+normal	C-w t	transpose_view	
+normal	C-w f	goto_file_hsplit	
+normal	C-w F	goto_file_vsplit	
+normal	C-w C-q	wclose	
+normal	C-w q	wclose	
+normal	C-w C-o	wonly	
+normal	C-w o	wonly	
+normal	C-w C-h	jump_view_left	
+normal	C-w h	jump_view_left	
+normal	C-w left	jump_view_left	
+normal	C-w C-j	jump_view_down	
+normal	C-w j	jump_view_down	
+normal	C-w down	jump_view_down	
+normal	C-w C-k	jump_view_up	
+normal	C-w k	jump_view_up	
+normal	C-w up	jump_view_up	
+normal	C-w C-l	jump_view_right	
+normal	C-w l	jump_view_right	
+normal	C-w right	jump_view_right	
+normal	C-w L	swap_view_right	
+normal	C-w K	swap_view_up	
+normal	C-w H	swap_view_left	
+normal	C-w J	swap_view_down	
+normal	C-w n C-s	hsplit_new	
+normal	C-w n s	hsplit_new	
+normal	C-w n C-v	vsplit_new	
+normal	C-w n v	vsplit_new	
+normal	C-c	toggle_comments	
+normal	C-i	jump_forward	
+normal	tab	jump_forward	
+normal	C-o	jump_backward	
+normal	C-s	save_selection	
+normal	space f	file_picker	
+normal	space F	file_picker_in_current_directory	
+normal	space e	file_explorer	
+normal	space E	file_explorer_in_current_buffer_directory	
+normal	space b	buffer_picker	
+normal	space j	jumplist_picker	
+normal	space s	symbol_picker	
+normal	space S	workspace_symbol_picker	
+normal	space d	diagnostics_picker	
+normal	space D	workspace_diagnostics_picker	
+normal	space g	changed_file_picker	
+normal	space a	code_action	
+normal	space '	last_picker	
+normal	space G l	dap_launch	sticky
+normal	space G r	dap_restart	sticky
+normal	space G b	dap_toggle_breakpoint	sticky
+normal	space G c	dap_continue	sticky
+normal	space G h	dap_pause	sticky
+normal	space G i	dap_step_in	sticky
+normal	space G o	dap_step_out	sticky
+normal	space G n	dap_next	sticky
+normal	space G v	dap_variables	sticky
+normal	space G t	dap_terminate	sticky
+normal	space G C-c	dap_edit_condition	sticky
+normal	space G C-l	dap_edit_log	sticky
+normal	space G s t	dap_switch_thread	sticky
+normal	space G s f	dap_switch_stack_frame	sticky
+normal	space G e	dap_enable_exceptions	sticky
+normal	space G E	dap_disable_exceptions	sticky
+normal	space w C-w	rotate_view	
+normal	space w w	rotate_view	
+normal	space w C-s	hsplit	
+normal	space w s	hsplit	
+normal	space w C-v	vsplit	
+normal	space w v	vsplit	
+normal	space w C-t	transpose_view	
+normal	space w t	transpose_view	
+normal	space w f	goto_file_hsplit	
+normal	space w F	goto_file_vsplit	
+normal	space w C-q	wclose	
+normal	space w q	wclose	
+normal	space w C-o	wonly	
+normal	space w o	wonly	
+normal	space w C-h	jump_view_left	
+normal	space w h	jump_view_left	
+normal	space w left	jump_view_left	
+normal	space w C-j	jump_view_down	
+normal	space w j	jump_view_down	
+normal	space w down	jump_view_down	
+normal	space w C-k	jump_view_up	
+normal	space w k	jump_view_up	
+normal	space w up	jump_view_up	
+normal	space w C-l	jump_view_right	
+normal	space w l	jump_view_right	
+normal	space w right	jump_view_right	
+normal	space w H	swap_view_left	
+normal	space w J	swap_view_down	
+normal	space w K	swap_view_up	
+normal	space w L	swap_view_right	
+normal	space w n C-s	hsplit_new	
+normal	space w n s	hsplit_new	
+normal	space w n C-v	vsplit_new	
+normal	space w n v	vsplit_new	
+normal	space y	yank_to_clipboard	
+normal	space Y	yank_main_selection_to_clipboard	
+normal	space p	paste_clipboard_after	
+normal	space P	paste_clipboard_before	
+normal	space R	replace_selections_with_clipboard	
+normal	space /	global_search	
+normal	space k	hover	
+normal	space r	rename_symbol	
+normal	space h	select_references_to_symbol_under_cursor	
+normal	space c	toggle_comments	
+normal	space C	toggle_block_comments	
+normal	space A-c	toggle_line_comments	
+normal	space ?	command_palette	
+normal	z z	align_view_center	
+normal	z c	align_view_center	
+normal	z t	align_view_top	
+normal	z b	align_view_bottom	
+normal	z m	align_view_middle	
+normal	z k	scroll_up	
+normal	z up	scroll_up	
+normal	z j	scroll_down	
+normal	z down	scroll_down	
+normal	z C-b	page_up	
+normal	z pageup	page_up	
+normal	z C-f	page_down	
+normal	z pagedown	page_down	
+normal	z C-u	page_cursor_half_up	
+normal	z backspace	page_cursor_half_up	
+normal	z C-d	page_cursor_half_down	
+normal	z space	page_cursor_half_down	
+normal	z /	search	
+normal	z ?	rsearch	
+normal	z n	search_next	
+normal	z N	search_prev	
+normal	Z z	align_view_center	sticky
+normal	Z c	align_view_center	sticky
+normal	Z t	align_view_top	sticky
+normal	Z b	align_view_bottom	sticky
+normal	Z m	align_view_middle	sticky
+normal	Z k	scroll_up	sticky
+normal	Z up	scroll_up	sticky
+normal	Z j	scroll_down	sticky
+normal	Z down	scroll_down	sticky
+normal	Z C-b	page_up	sticky
+normal	Z pageup	page_up	sticky
+normal	Z C-f	page_down	sticky
+normal	Z pagedown	page_down	sticky
+normal	Z C-u	page_cursor_half_up	sticky
+normal	Z backspace	page_cursor_half_up	sticky
+normal	Z C-d	page_cursor_half_down	sticky
+normal	Z space	page_cursor_half_down	sticky
+normal	Z /	search	sticky
+normal	Z ?	rsearch	sticky
+normal	Z n	search_next	sticky
+normal	Z N	search_prev	sticky
+normal	"	select_register	
+normal	|	shell_pipe	
+normal	A-|	shell_pipe_to	
+normal	!	shell_insert_output	
+normal	A-!	shell_append_output	
+normal	$	shell_keep_pipe	
+normal	C-z	suspend	
+normal	C-a	increment	
+normal	C-x	decrement	
+select	h	extend_char_left	
+select	left	extend_char_left	
+select	j	extend_visual_line_down	
+select	down	extend_visual_line_down	
+select	k	extend_visual_line_up	
+select	up	extend_visual_line_up	
+select	l	extend_char_right	
+select	right	extend_char_right	
+select	t	extend_till_char	
+select	f	extend_next_char	
+select	T	extend_till_prev_char	
+select	F	extend_prev_char	
+select	r	replace	
+select	R	replace_with_yanked	
+select	A-.	repeat_last_motion	
+select	~	switch_case	
+select	`	switch_to_lowercase	
+select	A-`	switch_to_uppercase	
+select	home	extend_to_line_start	
+select	end	extend_to_line_end	
+select	w	extend_next_word_start	
+select	b	extend_prev_word_start	
+select	e	extend_next_word_end	
+select	W	extend_next_long_word_start	
+select	B	extend_prev_long_word_start	
+select	E	extend_next_long_word_end	
+select	v	normal_mode	
+select	G	goto_line	
+select	g g	extend_to_file_start	
+select	g |	extend_to_column	
+select	g e	extend_to_last_line	
+select	g f	goto_file	
+select	g h	goto_line_start	
+select	g l	goto_line_end	
+select	g s	goto_first_nonwhitespace	
+select	g d	goto_definition	
+select	g D	goto_declaration	
+select	g y	goto_type_definition	
+select	g r	goto_reference	
+select	g i	goto_implementation	
+select	g t	goto_window_top	
+select	g c	goto_window_center	
+select	g b	goto_window_bottom	
+select	g a	goto_last_accessed_file	
+select	g m	goto_last_modified_file	
+select	g n	goto_next_buffer	
+select	g p	goto_previous_buffer	
+select	g k	extend_line_up	
+select	g j	extend_line_down	
+select	g .	goto_last_modification	
+select	g w	extend_to_word	
+select	:	command_mode	
+select	i	insert_mode	
+select	I	insert_at_line_start	
+select	a	append_mode	
+select	A	insert_at_line_end	
+select	o	open_below	
+select	O	open_above	
+select	d	delete_selection	
+select	A-d	delete_selection_noyank	
+select	c	change_selection	
+select	A-c	change_selection_noyank	
+select	C	copy_selection_on_next_line	
+select	A-C	copy_selection_on_prev_line	
+select	s	select_regex	
+select	A-s	split_selection_on_newline	
+select	A-minus	merge_selections	
+select	A-_	merge_consecutive_selections	
+select	S	split_selection	
+select	;	collapse_selection	
+select	A-;	flip_selections	
+select	A-o	expand_selection	
+select	A-up	expand_selection	
+select	A-i	shrink_selection	
+select	A-down	shrink_selection	
+select	A-I	select_all_children	
+select	A-S-down	select_all_children	
+select	A-p	select_prev_sibling	
+select	A-left	select_prev_sibling	
+select	A-n	select_next_sibling	
+select	A-right	select_next_sibling	
+select	A-e	extend_parent_node_end	
+select	A-b	extend_parent_node_start	
+select	A-a	select_all_siblings	
+select	%	select_all	
+select	x	extend_line_below	
+select	X	extend_to_line_bounds	
+select	A-x	shrink_to_line_bounds	
+select	m m	match_brackets	
+select	m s	surround_add	
+select	m r	surround_replace	
+select	m d	surround_delete	
+select	m a	select_textobject_around	
+select	m i	select_textobject_inner	
+select	[ d	goto_prev_diag	
+select	[ D	goto_first_diag	
+select	[ g	goto_prev_change	
+select	[ G	goto_first_change	
+select	[ f	goto_prev_function	
+select	[ t	goto_prev_class	
+select	[ a	goto_prev_parameter	
+select	[ c	goto_prev_comment	
+select	[ e	goto_prev_entry	
+select	[ T	goto_prev_test	
+select	[ p	goto_prev_paragraph	
+select	[ space	add_newline_above	
+select	] d	goto_next_diag	
+select	] D	goto_last_diag	
+select	] g	goto_next_change	
+select	] G	goto_last_change	
+select	] f	goto_next_function	
+select	] t	goto_next_class	
+select	] a	goto_next_parameter	
+select	] c	goto_next_comment	
+select	] e	goto_next_entry	
+select	] T	goto_next_test	
+select	] p	goto_next_paragraph	
+select	] space	add_newline_below	
+select	/	search	
+select	?	rsearch	
+select	n	extend_search_next	
+select	N	extend_search_prev	
+select	*	search_selection_detect_word_boundaries	
+select	A-*	search_selection	
+select	u	undo	
+select	U	redo	
+select	A-u	earlier	
+select	A-U	later	
+select	y	yank	
+select	p	paste_after	
+select	P	paste_before	
+select	Q	record_macro	
+select	q	replay_macro	
+select	>	indent	
+select	<	unindent	
+select	=	format_selections	
+select	J	join_selections	
+select	A-J	join_selections_space	
+select	K	keep_selections	
+select	A-K	remove_selections	
+select	,	keep_primary_selection	
+select	A-,	remove_primary_selection	
+select	&	align_selections	
+select	_	trim_selections	
+select	(	rotate_selections_backward	
+select	)	rotate_selections_forward	
+select	A-(	rotate_selection_contents_backward	
+select	A-)	rotate_selection_contents_forward	
+select	A-:	ensure_selections_forward	
+select	esc	exit_select_mode	
+select	C-b	page_up	
+select	pageup	page_up	
+select	C-f	page_down	
+select	pagedown	page_down	
+select	C-u	page_cursor_half_up	
+select	C-d	page_cursor_half_down	
+select	C-w C-w	rotate_view	
+select	C-w w	rotate_view	
+select	C-w C-s	hsplit	
+select	C-w s	hsplit	
+select	C-w C-v	vsplit	
+select	C-w v	vsplit	
+select	C-w C-t	transpose_view	
+select	C-w t	transpose_view	
+select	C-w f	goto_file_hsplit	
+select	C-w F	goto_file_vsplit	
+select	C-w C-q	wclose	
+select	C-w q	wclose	
+select	C-w C-o	wonly	
+select	C-w o	wonly	
+select	C-w C-h	jump_view_left	
+select	C-w h	jump_view_left	
+select	C-w left	jump_view_left	
+select	C-w C-j	jump_view_down	
+select	C-w j	jump_view_down	
+select	C-w down	jump_view_down	
+select	C-w C-k	jump_view_up	
+select	C-w k	jump_view_up	
+select	C-w up	jump_view_up	
+select	C-w C-l	jump_view_right	
+select	C-w l	jump_view_right	
+select	C-w right	jump_view_right	
+select	C-w L	swap_view_right	
+select	C-w K	swap_view_up	
+select	C-w H	swap_view_left	
+select	C-w J	swap_view_down	
+select	C-w n C-s	hsplit_new	
+select	C-w n s	hsplit_new	
+select	C-w n C-v	vsplit_new	
+select	C-w n v	vsplit_new	
+select	C-c	toggle_comments	
+select	C-i	jump_forward	
+select	tab	jump_forward	
+select	C-o	jump_backward	
+select	C-s	save_selection	
+select	space f	file_picker	
+select	space F	file_picker_in_current_directory	
+select	space e	file_explorer	
+select	space E	file_explorer_in_current_buffer_directory	
+select	space b	buffer_picker	
+select	space j	jumplist_picker	
+select	space s	symbol_picker	
+select	space S	workspace_symbol_picker	
+select	space d	diagnostics_picker	
+select	space D	workspace_diagnostics_picker	
+select	space g	changed_file_picker	
+select	space a	code_action	
+select	space '	last_picker	
+select	space G l	dap_launch	sticky
+select	space G r	dap_restart	sticky
+select	space G b	dap_toggle_breakpoint	sticky
+select	space G c	dap_continue	sticky
+select	space G h	dap_pause	sticky
+select	space G i	dap_step_in	sticky
+select	space G o	dap_step_out	sticky
+select	space G n	dap_next	sticky
+select	space G v	dap_variables	sticky
+select	space G t	dap_terminate	sticky
+select	space G C-c	dap_edit_condition	sticky
+select	space G C-l	dap_edit_log	sticky
+select	space G s t	dap_switch_thread	sticky
+select	space G s f	dap_switch_stack_frame	sticky
+select	space G e	dap_enable_exceptions	sticky
+select	space G E	dap_disable_exceptions	sticky
+select	space w C-w	rotate_view	
+select	space w w	rotate_view	
+select	space w C-s	hsplit	
+select	space w s	hsplit	
+select	space w C-v	vsplit	
+select	space w v	vsplit	
+select	space w C-t	transpose_view	
+select	space w t	transpose_view	
+select	space w f	goto_file_hsplit	
+select	space w F	goto_file_vsplit	
+select	space w C-q	wclose	
+select	space w q	wclose	
+select	space w C-o	wonly	
+select	space w o	wonly	
+select	space w C-h	jump_view_left	
+select	space w h	jump_view_left	
+select	space w left	jump_view_left	
+select	space w C-j	jump_view_down	
+select	space w j	jump_view_down	
+select	space w down	jump_view_down	
+select	space w C-k	jump_view_up	
+select	space w k	jump_view_up	
+select	space w up	jump_view_up	
+select	space w C-l	jump_view_right	
+select	space w l	jump_view_right	
+select	space w right	jump_view_right	
+select	space w H	swap_view_left	
+select	space w J	swap_view_down	
+select	space w K	swap_view_up	
+select	space w L	swap_view_right	
+select	space w n C-s	hsplit_new	
+select	space w n s	hsplit_new	
+select	space w n C-v	vsplit_new	
+select	space w n v	vsplit_new	
+select	space y	yank_to_clipboard	
+select	space Y	yank_main_selection_to_clipboard	
+select	space p	paste_clipboard_after	
+select	space P	paste_clipboard_before	
+select	space R	replace_selections_with_clipboard	
+select	space /	global_search	
+select	space k	hover	
+select	space r	rename_symbol	
+select	space h	select_references_to_symbol_under_cursor	
+select	space c	toggle_comments	
+select	space C	toggle_block_comments	
+select	space A-c	toggle_line_comments	
+select	space ?	command_palette	
+select	z z	align_view_center	
+select	z c	align_view_center	
+select	z t	align_view_top	
+select	z b	align_view_bottom	
+select	z m	align_view_middle	
+select	z k	scroll_up	
+select	z up	scroll_up	
+select	z j	scroll_down	
+select	z down	scroll_down	
+select	z C-b	page_up	
+select	z pageup	page_up	
+select	z C-f	page_down	
+select	z pagedown	page_down	
+select	z C-u	page_cursor_half_up	
+select	z backspace	page_cursor_half_up	
+select	z C-d	page_cursor_half_down	
+select	z space	page_cursor_half_down	
+select	z /	search	
+select	z ?	rsearch	
+select	z n	search_next	
+select	z N	search_prev	
+select	Z z	align_view_center	sticky
+select	Z c	align_view_center	sticky
+select	Z t	align_view_top	sticky
+select	Z b	align_view_bottom	sticky
+select	Z m	align_view_middle	sticky
+select	Z k	scroll_up	sticky
+select	Z up	scroll_up	sticky
+select	Z j	scroll_down	sticky
+select	Z down	scroll_down	sticky
+select	Z C-b	page_up	sticky
+select	Z pageup	page_up	sticky
+select	Z C-f	page_down	sticky
+select	Z pagedown	page_down	sticky
+select	Z C-u	page_cursor_half_up	sticky
+select	Z backspace	page_cursor_half_up	sticky
+select	Z C-d	page_cursor_half_down	sticky
+select	Z space	page_cursor_half_down	sticky
+select	Z /	search	sticky
+select	Z ?	rsearch	sticky
+select	Z n	search_next	sticky
+select	Z N	search_prev	sticky
+select	"	select_register	
+select	|	shell_pipe	
+select	A-|	shell_pipe_to	
+select	!	shell_insert_output	
+select	A-!	shell_append_output	
+select	$	shell_keep_pipe	
+select	C-z	suspend	
+select	C-a	increment	
+select	C-x	decrement	
+insert	esc	normal_mode	
+insert	C-s	commit_undo_checkpoint	
+insert	C-x	completion	
+insert	C-r	insert_register	
+insert	C-w	delete_word_backward	
+insert	A-backspace	delete_word_backward	
+insert	A-d	delete_word_forward	
+insert	A-del	delete_word_forward	
+insert	C-u	kill_to_line_start	
+insert	C-k	kill_to_line_end	
+insert	C-h	delete_char_backward	
+insert	backspace	delete_char_backward	
+insert	S-backspace	delete_char_backward	
+insert	C-d	delete_char_forward	
+insert	del	delete_char_forward	
+insert	C-j	insert_newline	
+insert	ret	insert_newline	
+insert	tab	smart_tab	
+insert	S-tab	insert_tab	
+insert	up	move_visual_line_up	
+insert	down	move_visual_line_down	
+insert	left	move_char_left	
+insert	right	move_char_right	
+insert	pageup	page_up	
+insert	pagedown	page_down	
+insert	home	goto_line_start	
+insert	end	goto_line_end_newline	
