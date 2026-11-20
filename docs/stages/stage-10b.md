@@ -1,7 +1,7 @@
 # Stage 10b — Fixes from the code review of Stages 1–10
 
 Status: **done on branch `stage-10b`** (from `stage-10`), awaiting the
-owner's approval after the fixes for their three reviews (R1–R10). Commits
+owner's approval after the fixes for their four reviews (R1–R12). Commits
 `41cc90c..HEAD` (the first is the PLAN change that defined this stage).
 
 ## What this stage was
@@ -149,6 +149,14 @@ replies and for batches already stamped. It found two more:
 | R9 | P1 | The atomic path (not R6's in-place one) overwrote a file another program put at the destination just before the rename, and reported success when the path was replaced during the directory flush | Unless forced, the destination is rechecked just before the rename: the same file, size and mtime, or still absent for a new file. Otherwise the temp is removed and the save is a `Conflict`. The temp's handle is kept through the rename, and the path must still name it after the flush, or `Conflict`. The disk state comes from the handle. The check and the rename are still two steps. DECISIONS 065 (amended). | `e332da9` | `file::tests::{an_atomic_save_does_not_replace_a_file_replaced_before_the_rename, an_atomic_save_of_a_new_file_does_not_replace_one_created_meanwhile, an_atomic_save_replaced_after_the_rename_is_not_a_success}` (all three returned `Ok` before) |
 | R10 | P2 | A publish made before a same-URI reopen (a language change), converted after it, matched the unchanged revision and was stamped with the new attachment | Each attachment sends its own wire versions (revision plus an offset). Its first version is above every version sent before, and a publish maps back to a revision only if its version is this attachment's. DECISIONS 068 (amended). | `7d6c531` | `fake::a_late_publish_from_before_a_same_uri_reopen_is_dropped`, with the fake's `--stale-on-reopen` (before: the batch arrived with attachment 2) |
 
+The owner's fourth review (at `67a0db8`) confirmed R9 and R10 and found
+two edge cases, tracked apart from 11a:
+
+| # | Priority | Finding | Resolution | Commit | Test |
+|---|---|---|---|---|---|
+| R11 | P2 | A save through a symlink retargeted before the rename, or during the directory flush, reported success; Flash had written the old target | The user's path must still resolve to the same destination before publishing (the rename, or the truncate in place) and before success is reported, in both saves. DECISIONS 065 (amended). | `556c9e9` | `file::tests::a_symlink_retargeted_during_a_save_is_not_a_success`: atomic at the rename and the flush, in place before the truncate and at the flush (before: `Ok`) |
+| R12 | P3 | The reader kept the last publish per URI, so a stale publish right after a fresh one replaced it (and R10 then dropped it) | Waiting publishes are kept per URI by highest version, arrival order only breaking ties. A converted batch for an older revision of the same attachment does not replace a newer one. That second case showed up when the two fell in separate drains. DECISIONS 068 (amended). | `33c4288` | `publish_tests::the_highest_version_waiting_is_kept` (one drain, deterministic; with last-wins it keeps `stale`); `fake::a_stale_publish_after_a_fresh_one_does_not_swallow_it` with the fake's `--then-stale` (5 of 5 failed without the first fix, 1 of 3 without the second, 10 of 10 pass) |
+
 Not added: a deterministic queue test for R8, which the owner suggested
 as a supplement. The manager has no test constructor, and a test at the
 `Server` level would check the queue's order but not the gate at the
@@ -188,18 +196,18 @@ layer.
 
 ## Gate
 
-Commands run on 2026-11-21, after R1–R10:
+Commands run on 2026-11-21, after R1–R12:
 
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - `git diff --check`: clean.
-- `cargo test --offline --workspace --no-fail-fast`: 683 passed, 0
+- `cargo test --offline --workspace --no-fail-fast`: 686 passed, 0
   failed, 4 ignored (the real-server and interactive-latency
   measurements, as in Stage 10).
 - `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --lib`:
-  520 of 520 (61 s).
-- `PROPTEST_CASES=4096 cargo test --offline --release -p flash-lsp`: 39
-  passed, 2 ignored, three runs in a row.
+  521 of 521 (65 s).
+- `cargo test --offline --release -p flash-lsp`: 41 passed, 2 ignored,
+  three runs in a row.
 - One flaky test found and fixed. S6's test counted every whole text
   built and allowed five. That failed in 2 of 6 release runs (6 built),
   because legitimate builds depend on timing. It now counts whole texts
@@ -208,8 +216,8 @@ Commands run on 2026-11-21, after R1–R10:
 - Benchmarks: not re-run. Group D's numbers above are from the commits'
   own before-and-after runs (2026-11-19). S6–S10 change no hot path
   except S10, which removes main-thread work.
-- Implementer review: this session read the S6–S10 and R1–R10 diffs in
-  full. The owner reviewed `stage-10...stage-10b` three times (R1–R10
+- Implementer review: this session read the S6–S10 and R1–R12 diffs in
+  full. The owner reviewed `stage-10...stage-10b` four times (R1–R12
   above). The earlier commits were reviewed one by one when they were
   made, on 2026-11-19. Nothing here re-reviews them.
 

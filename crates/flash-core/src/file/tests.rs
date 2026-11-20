@@ -991,3 +991,58 @@ fn an_atomic_save_replaced_after_the_rename_is_not_a_success() {
     assert_eq!(result, Err(SaveError::Conflict));
     assert_eq!(fs::read_to_string(&p).unwrap(), "replacement\n");
 }
+
+/// Points the symlink `link` at `to` (a sibling name) in one step, as
+/// another program retargeting it would.
+#[cfg(unix)]
+fn retarget(link: &Path, to: &str) {
+    let tmp = link.with_extension("retarget");
+    std::os::unix::fs::symlink(to, &tmp).unwrap();
+    fs::rename(&tmp, link).unwrap();
+}
+
+/// Owner's review of 10b (fourth round, P2): a save through a symlink that
+/// another program retargets during the save is not reported as saved,
+/// atomic or in place, before publishing or after.
+#[cfg(unix)]
+#[test]
+fn a_symlink_retargeted_during_a_save_is_not_a_success() {
+    // (phase it is retargeted at, hard-link the target to force in place)
+    for (at, in_place) in [
+        (Phase::Rename, false),
+        (Phase::SyncDir, false),
+        (Phase::BackupDir, true),
+        (Phase::SyncDir, true),
+    ] {
+        let d = dir();
+        let real = d.path().join("real.txt");
+        fs::write(&real, "original\n").unwrap();
+        fs::write(d.path().join("other.txt"), "other\n").unwrap();
+        if in_place {
+            fs::hard_link(&real, d.path().join("hard")).unwrap();
+        }
+        let link = d.path().join("link.txt");
+        std::os::unix::fs::symlink("real.txt", &link).unwrap();
+        let loaded = load(&link).unwrap();
+        let mut hook = |phase: Phase| {
+            if phase == at {
+                retarget(&link, "other.txt");
+            }
+            Ok(())
+        };
+        let result = save_with(
+            &link,
+            &text("new\n"),
+            false,
+            Some(&loaded.disk),
+            false,
+            &mut hook,
+        );
+        assert!(result.is_err(), "{at:?} in place {in_place}: {result:?}");
+        assert_eq!(
+            fs::read_to_string(&link).unwrap(),
+            "other\n",
+            "{at:?} in place {in_place}: the path shows the other file, untouched"
+        );
+    }
+}
