@@ -313,8 +313,10 @@ fn draw_view(
     } = scratch;
     let (view, doc) = editor.view_document(id)?;
     // The gutter's columns, then the text's: every width below is the text
-    // width the core lays out and scrolls with (Stage 11a).
-    let geometry = view.geometry(doc);
+    // width the core lays out and scrolls with (Stage 11a). Resolved once
+    // for the frame; rows are labelled from it.
+    let labels = editor.gutter(id)?;
+    let geometry = labels.geometry;
     let gutter_x = rect.x;
     let gutter = geometry.gutter;
     let rect = Rect {
@@ -389,7 +391,7 @@ fn draw_view(
                     }
                 }
                 if gutter > 0 {
-                    let label = editor.row_label(id, line, r.index);
+                    let label = labels.label(line, r.index);
                     draw_label(grid, gutter_x, rect.y + y as u16, gutter, label, ui);
                 }
                 let s = span(r.start..r.end, r.last, y, r.column, (r.start, r.column));
@@ -413,7 +415,7 @@ fn draw_view(
                 break;
             };
             if gutter > 0 {
-                let label = editor.row_label(id, line, 0);
+                let label = labels.label(line, 0);
                 draw_label(grid, gutter_x, rect.y + row as u16, gutter, label, ui);
             }
             // Long lines start drawing at the layout's last mark before
