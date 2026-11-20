@@ -495,6 +495,63 @@ fn esc_dismisses_completion_and_other_keys_close_it_and_act() {
     assert_eq!(text(&ed, doc), "let x = vec\n", "the key was typed");
 }
 
+/// Stage 10b (Stage 10 review): a chord in the completion layer that the
+/// next key does not continue runs its prefix's own binding first, as in
+/// every other mode, then the key acts as usual.
+#[test]
+fn a_completion_chord_not_continued_runs_its_prefix_first() {
+    let mut ed = super::lsp_tests::lsp_editor(false);
+    ed.load_config(
+        "test",
+        Some(concat!(
+            "[options]\nlsp = true\n",
+            "[keys.completion]\n",
+            "\"C-x\" = \"completion-next\"\n",
+            "\"C-x C-a\" = \"completion-dismiss\"\n",
+            "\"tab down\" = \"completion-dismiss\"\n",
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from("let x = \n"), Some("a.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    super::lsp_tests::lsp_requests(&mut ed);
+    ed.lsp_attached(doc, 7);
+    ed.set_selection(view, Selection::point(8)).unwrap();
+    press(&mut ed, "i v e");
+    let open = |ed: &mut Editor| {
+        press(ed, "C-space");
+        let call = one_call(ed);
+        ed.lsp_reply(reply(
+            &call,
+            ReplyBody::Completion(vec![item("vec!", None), item("version", None)]),
+        ));
+        assert_eq!(completion_selected(ed), Some(0));
+    };
+    // C-x then down: completion-next runs, then down moves on again
+    // (two items: back to the first).
+    open(&mut ed);
+    press(&mut ed, "C-x");
+    assert_eq!(
+        completion_selected(&ed),
+        Some(0),
+        "C-x waits for a second key"
+    );
+    press(&mut ed, "down");
+    assert_eq!(completion_selected(&ed), Some(0));
+    // C-x then a: completion-next runs, then `a` closes the list and is
+    // typed.
+    press(&mut ed, "C-x a");
+    assert!(ed.popup().is_none());
+    assert_eq!(text(&ed, doc), "let x = vea\n");
+    // tab then x: tab's accept runs (the list closes with the item in
+    // place), then `x` is typed.
+    press(&mut ed, "backspace");
+    open(&mut ed);
+    press(&mut ed, "tab x");
+    assert!(ed.popup().is_none());
+    assert_eq!(text(&ed, doc), "let x = vec!x\n");
+}
+
 #[test]
 fn an_empty_completion_shows_a_message() {
     let (mut ed, _, _, call) = completing();

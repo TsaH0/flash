@@ -989,22 +989,35 @@ impl Editor {
         // The completion list's layer resolves first; a key it does not
         // bind closes the list and acts as usual. With a sequence pending
         // in the view's mode the list just closes (the sequence goes on).
+        // A chord the key does not continue runs its prefix's own binding
+        // first, as in every mode; if that closes the list, the key starts
+        // over in the view's mode.
         if self.completion_open() {
             if matches!(self.keymap.pending_mode(), None | Some(ModeId::COMPLETION)) {
                 let resolved = self
                     .keymap
                     .feed(ModeId::COMPLETION, key, self.now, timeout_ns);
-                match resolved.step {
-                    Step::Run(action) => return fx.or(self.run_action(&action)),
-                    Step::Pending => {
-                        fx.pending = true;
-                        return fx;
+                if let Some(action) = resolved.first {
+                    fx = fx.or(self.run_action(&action));
+                }
+                if self.completion_open() {
+                    match resolved.step {
+                        Step::Run(action) => return fx.or(self.run_action(&action)),
+                        Step::Pending => {
+                            fx.pending = true;
+                            return fx;
+                        }
+                        Step::Unbound => {}
                     }
-                    Step::Unbound => {}
+                } else {
+                    self.keymap.cancel();
                 }
             }
             fx.popup |= self.close_popup();
         }
+        // The input mode again: the completion layer's prefix may have
+        // changed it.
+        let mode = self.input_mode();
         let mut resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
         let mut mode = mode;
         if let Some(action) = resolved.first.take() {
