@@ -84,6 +84,10 @@ pub(crate) struct DocLsp {
     /// changes any of it reattaches (Stage 10b).
     pub(crate) config: ServerConfig,
     pub(crate) path: std::path::PathBuf,
+    /// The language ID it was opened with: with the path, the attachment's
+    /// identity, so a language change reattaches (the server's process is
+    /// keyed by its configuration and root alone; Stage 10b owner review).
+    pub(crate) language: String,
     pending: Vec<Change>,
     full: bool,
     /// The server session the document is open on (`None`: not yet).
@@ -97,11 +101,12 @@ pub(crate) struct DocLsp {
 }
 
 impl DocLsp {
-    pub(crate) fn new(config: ServerConfig, path: std::path::PathBuf) -> DocLsp {
+    pub(crate) fn new(config: ServerConfig, path: std::path::PathBuf, language: String) -> DocLsp {
         DocLsp {
             server: config.name.clone(),
             config,
             path,
+            language,
             pending: Vec::new(),
             full: false,
             session: None,

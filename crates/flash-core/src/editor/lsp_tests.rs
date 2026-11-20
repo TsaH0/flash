@@ -513,3 +513,38 @@ fn a_changed_server_config_reattaches() {
         "{again:?}"
     );
 }
+
+/// Stage 10b owner review (P2): a language change between two languages
+/// served by the same server reattaches the document with the new
+/// language ID (the server keeps running: its process key is its
+/// configuration and root, not the language).
+#[test]
+fn a_language_change_on_the_same_server_reattaches_with_the_new_language() {
+    let mut ed = lsp_editor(false);
+    ed.load_config(
+        "a",
+        Some(
+            "[options]\nlsp = true\n[language-server.both]\ncommand = \"both\"\n\
+             [languages.rust]\nlanguage-servers = [\"both\"]\n\
+             [languages.toml]\nlanguage-servers = [\"both\"]\n",
+        ),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from("x\n"), Some("/w/a.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    let attach = lsp_requests(&mut ed);
+    assert!(
+        matches!(attach.as_slice(), [Request::LspAttach { language, .. }] if language == "rust"),
+        "{attach:?}"
+    );
+    ed.set_focus(view).unwrap();
+    ed.command_line("language toml");
+    let again = lsp_requests(&mut ed);
+    assert!(
+        matches!(
+            again.as_slice(),
+            [Request::LspAttach { language, server, .. }] if language == "toml" && server.name == "both"
+        ),
+        "{again:?}"
+    );
+}
