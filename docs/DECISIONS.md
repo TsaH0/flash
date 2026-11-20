@@ -1918,6 +1918,14 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   must be the file the conflict check passed, and the path must still name
   it when the write is done. Otherwise the save is a `Conflict`, never a
   success.
+- **Amended again 2026-11-21 (second review, R6):** before truncating, the
+  open file must still match the conflict check's size, mtime and content
+  hash (computed while the backup is copied), and the path must still name
+  it. Otherwise it is a `Conflict` with nothing changed. After the write and
+  the directory flush, a path that no longer names the file is an
+  `InPlace` error that keeps the backup. The returned disk state is read
+  from the handle. This narrows the races; an in-place write is still not
+  atomic, and a change after the last check goes unseen.
 
 ## 066 — A config reload keeps `:set` values the config does not set
 
@@ -1989,3 +1997,10 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   too (at most until its writer drains).
 - **Reopen if:** documents on one server must sync independently while
   another's close is backed up.
+- **Amended 2026-11-21 (second review, R7, R8):** each attachment also
+  gets a number from the editor, never reused. It is sent in `LspAttach`,
+  stamped on that document's diagnostics, and kept by a pending call. A
+  reply or batch for another attachment is stale even on the same
+  session, and a reattach drops the outstanding call and the document's
+  popup. Calls are held behind owed closes too: no document traffic goes
+  before them.

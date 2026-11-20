@@ -1,7 +1,7 @@
 # Stage 10b — Fixes from the code review of Stages 1–10
 
 Status: **done on branch `stage-10b`** (from `stage-10`), awaiting the
-owner's approval after the fixes for their review (R1–R5). Commits
+owner's approval after the fixes for their two reviews (R1–R8). Commits
 `41cc90c..HEAD` (the first is the PLAN change that defined this stage).
 
 ## What this stage was
@@ -130,6 +130,17 @@ finding is fixed with a test that failed first.
 The trailing blank line `git diff --check` found in `docs/DECISIONS.md`
 is removed.
 
+The owner's second review (at `11ea92d`) confirmed R2, R3 and R5. It
+found R1 only partly fixed and R4's reattach fixed but its old replies
+still accepted, and it raised one more ordering gap. All three are
+fixed:
+
+| # | Priority | Finding | Resolution | Commit | Test |
+|---|---|---|---|---|---|
+| R6 | P1 | After R1, an in-place save still overwrote an external edit to the same inode made after the check. A path replaced during the backup got a conflict, but only after the old hard-linked file was rewritten and its backup dropped. A path replaced during the final directory flush returned success. | Before truncating, the open file must match the conflict check's size, mtime and content (hashed while the backup is copied) and the path must still name it. Otherwise it is a conflict with nothing changed. After the write and the flush, a path that no longer names the file is an `InPlace` error that keeps the backup. The disk state comes from the handle. Narrower races, not an atomic in-place write. DECISIONS 065 (amended). | `1df194c` | `file::tests::{an_in_place_save_does_not_overwrite_an_edit_made_after_the_check, a_replacement_during_the_backup_changes_nothing, a_replacement_after_the_write_keeps_the_backup}` (all three failed before). R1's write-failure test no longer replaces the path, since that is now a conflict before any write. |
+| R7 | P2 | After a same-session reattach (a language change), the old attachment's hover reply was accepted and shown | The editor numbers each attachment and sends the number in `LspAttach`. The manager stamps diagnostics with it, a pending call keeps it, and a reattach drops the outstanding call and the document's popup. DECISIONS 068 (amended). | `3136d58` | `lsp_calls_tests::a_reattach_on_the_same_session_drops_the_old_attachments_reply_and_diagnostics` (with the checks removed: `Used`) |
+| R8 | P3 | A call on another, already-synced document could be queued ahead of an owed `didClose` | Calls send owed closes first, or fail as "catching up". The guarantee is no document traffic before owed closes. | `daf1d2c` | `fake::nothing_overtakes_an_owed_close` (failed 3 of 3 runs before). It depends on timing to detect the bug; the ordering holds by construction. |
+
 ### Also on this branch
 
 - `cd0238a` (owner request during the stage): the popup is drawn in a
@@ -164,22 +175,23 @@ layer.
 
 ## Gate
 
-Commands run on 2026-11-21, after R1–R5:
+Commands run on 2026-11-21, after R1–R8:
 
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- `cargo test --offline --workspace --no-fail-fast`: 674 passed, 0
+- `git diff --check`: clean.
+- `cargo test --offline --workspace --no-fail-fast`: 679 passed, 0
   failed, 4 ignored (the real-server and interactive-latency
   measurements, as in Stage 10).
 - `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --lib`:
-  513 of 513 (63 s).
-- `PROPTEST_CASES=4096 cargo test --offline --release -p flash-lsp`: 37
+  517 of 517 (61 s).
+- `PROPTEST_CASES=4096 cargo test --offline --release -p flash-lsp`: 38
   passed, 2 ignored (the real-server measurements).
 - Benchmarks: not re-run. Group D's numbers above are from the commits'
   own before-and-after runs (2026-11-19). S6–S10 change no hot path
   except S10, which removes main-thread work.
-- Implementer review: this session read the S6–S10 and R1–R5 diffs in
-  full. The owner reviewed `stage-10...stage-10b` (R1–R5 above). The earlier commits were reviewed one by one when they were
+- Implementer review: this session read the S6–S10 and R1–R8 diffs in
+  full. The owner reviewed `stage-10...stage-10b` twice (R1–R8 above). The earlier commits were reviewed one by one when they were
   made, on 2026-11-19. Nothing here re-reviews them.
 
 ## Known limitations and deferred items
