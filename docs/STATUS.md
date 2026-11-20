@@ -5,6 +5,8 @@ Stage 8 done on branch `stage-8`, awaiting approval. Stage 9 done on
 branch `stage-9` (from `stage-8`), awaiting approval. Stage 10 done on
 branch `stage-10` (from `stage-9`), awaiting approval. Stage 10b (review
 fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
+Stage 11a (keymap correctness, line numbers) done on branch `stage-11a`
+(from `stage-10b`), awaiting approval.
 
 ## Completed and tested
 
@@ -177,6 +179,16 @@ fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
   Its fourth found two edge cases (R11: a symlink retargeted mid-save;
   R12: a stale publish swallowing a fresh one); fixed.
 
+- **Stage 11a** (2026-11-21, [stage-11a.md](stages/stage-11a.md),
+  DECISIONS 069–070, branch `stage-11a`): Helix 25.07.1's word keys
+  (`w b e W B E`) in normal and extend mode from one grapheme-aware
+  scanner ported from Helix (`motion/word.rs`, MPL-2.0; new dependency
+  `unicode-general-category` 1.1.0); insert `C-left`/`C-right` on
+  insertion points; focus changes drop pending keys and the count; the
+  `line-numbers` option (off, absolute, relative) with one text width
+  for layout, scrolling, syntax windows and rendering, hidden under 8
+  text columns. Key p99 with relative numbers 0.25–0.27 ms.
+
 ## Implemented but not fully verified
 
 - Stage 3 had no independent fresh-context review; the owner approved it
@@ -243,8 +255,8 @@ fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
 - Stage 11 (owner request 2026-11-19, PLAN.md revision 4): Helix's
   default keymap with the owner's exceptions, line numbers, the keymap
   fixes a review reproduced on `stage-10`, shell commands and pickers;
-  gated as 11a, 11b, 11c. Starts after Stages 10 and 10b are approved;
-  11a's design is written and approved before it is built.
+  gated as 11a, 11b, 11c. 11a done (awaiting approval); 11b next, its
+  design and parity table approved before it is built.
 - Stage 12 (was 11): Luau scripting and plugins, as in [PLAN.md](PLAN.md).
 
 ## Deferred
