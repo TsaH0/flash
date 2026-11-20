@@ -80,8 +80,8 @@ pub struct Saved {
 #[non_exhaustive]
 pub enum SaveError {
     /// The file on disk is not the one loaded (changed, created, or
-    /// deleted since, or replaced during the save); the file at the path
-    /// was not written. Save again with `force`.
+    /// deleted since, or replaced during the save): the path does not hold
+    /// what was saved. Save again with `force`.
     Conflict,
     /// The target exists and is not a regular file.
     NotAFile,
@@ -175,7 +175,15 @@ pub(crate) fn save_with(
         let method = SaveMethod::InPlaceHardLinks(link_count(m));
         return in_place(&target, m, expected, text, bom, method, hook);
     }
-    atomic(&target, text, bom, existing.as_ref(), expected, hook)
+    atomic(
+        &target,
+        text,
+        bom,
+        existing.as_ref(),
+        expected,
+        !force,
+        hook,
+    )
 }
 
 /// `path` with symlinks resolved; for a missing file, its canonical
@@ -370,6 +378,7 @@ fn atomic(
     bom: bool,
     existing: Option<&fs::Metadata>,
     expected: Option<&DiskState>,
+    recheck: bool,
     hook: &mut dyn FnMut(Phase) -> io::Result<()>,
 ) -> Result<Saved, SaveError> {
     // A new file gets the default permissions (0o666 less the umask); a
@@ -432,8 +441,23 @@ fn atomic(
     hook(Phase::Sync)
         .and_then(|()| file.sync_all())
         .map_err(|e| fail(Phase::Sync, e))?;
-    drop(file);
-    match hook(Phase::Rename).and_then(|()| fs::rename(&temp, target)) {
+    // The temp file's handle is kept through the rename, to check below
+    // that the path names it (Stage 10b owner review, third round).
+    let renamed = hook(Phase::Rename).and_then(|()| {
+        // The destination is checked again just before it is replaced: a
+        // file another program put there since the conflict check is not
+        // overwritten. This narrows the race; the check and the rename are
+        // still two steps.
+        if recheck && !still_as_checked(target, existing) {
+            return Err(io::Error::other(Replaced));
+        }
+        fs::rename(&temp, target)
+    });
+    match renamed {
+        Err(e) if e.get_ref().is_some_and(|e| e.is::<Replaced>()) => {
+            let _ = fs::remove_file(&temp);
+            return Err(SaveError::Conflict);
+        }
         Ok(()) => {}
         // The file system will not replace the target (a bind-mounted
         // single file: EBUSY, or EXDEV): written in place instead (Stage
@@ -462,12 +486,47 @@ fn atomic(
     // The new content is in place; flushing the directory entry is best
     // effort (some file systems refuse it).
     let dir_synced = hook(Phase::SyncDir).and_then(|()| sync_dir(target)).is_ok();
+    // Saved only if the path still names the file written: another
+    // program may have replaced it since the rename.
+    if !names(target, &file) {
+        return Err(SaveError::Conflict);
+    }
     Ok(Saved {
         target: target.to_path_buf(),
         method: SaveMethod::Atomic,
-        disk: disk_state(target, size, hash),
+        disk: DiskState {
+            size,
+            modified: file.metadata().and_then(|m| m.modified()).ok(),
+            hash,
+        },
         dir_synced,
     })
+}
+
+/// A file another program put at the destination after the conflict
+/// check ([`still_as_checked`] said no).
+#[derive(Debug)]
+struct Replaced;
+
+impl fmt::Display for Replaced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the file was replaced since the conflict check")
+    }
+}
+
+impl std::error::Error for Replaced {}
+
+/// Whether `target` is still what the conflict check saw: the same file
+/// with the same size and mtime, or still absent if `existing` is `None`.
+/// O(1) (the content is not hashed again).
+fn still_as_checked(target: &Path, existing: Option<&fs::Metadata>) -> bool {
+    match (fs::metadata(target), existing) {
+        (Err(e), None) => e.kind() == io::ErrorKind::NotFound,
+        (Ok(now), Some(m)) => {
+            same_file(&now, m) && now.len() == m.len() && now.modified().ok() == m.modified().ok()
+        }
+        _ => false,
+    }
 }
 
 /// Whether `a` and `b` describe the same file (device and inode).
@@ -644,14 +703,4 @@ fn sync_dir(target: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
-}
-
-/// The state of `target` just written: size and hash as written, mtime
-/// from the file system.
-fn disk_state(target: &Path, size: u64, hash: u64) -> DiskState {
-    DiskState {
-        size,
-        modified: fs::metadata(target).and_then(|m| m.modified()).ok(),
-        hash,
-    }
 }
