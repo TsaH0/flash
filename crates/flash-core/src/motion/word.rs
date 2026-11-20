@@ -161,9 +161,40 @@ fn step(it: &mut Graphemes<'_>) -> Option<(G, usize)> {
     Some((G::of(&g), Graphemes::position(it)))
 }
 
+/// `range` widened to grapheme boundaries, its direction kept: the lower
+/// end down to its cluster's start, the upper end up to its cluster's
+/// end; a point inside a cluster goes to the cluster's start. A selection
+/// can end inside a cluster (a regex search matching the `a` of a
+/// decomposed `á`); the scanner works on whole clusters (owner review of
+/// 11a). O(log n).
+pub fn align(text: &Text, range: Range) -> Result<Range, TextError> {
+    let floor = |p: usize| -> Result<usize, TextError> {
+        if text.is_grapheme_boundary(p) {
+            Ok(p)
+        } else {
+            text.move_graphemes(p, 1, Direction::Backward)
+        }
+    };
+    let ceil = |p: usize| -> Result<usize, TextError> {
+        if text.is_grapheme_boundary(p) {
+            Ok(p)
+        } else {
+            text.move_graphemes(p, 1, Direction::Forward)
+        }
+    };
+    let (anchor, head) = (range.anchor(), range.head());
+    text.check_offset(anchor)?;
+    text.check_offset(head)?;
+    Ok(match anchor.cmp(&head) {
+        std::cmp::Ordering::Equal => Range::point(floor(head)?),
+        std::cmp::Ordering::Less => Range::new(floor(anchor)?, ceil(head)?),
+        std::cmp::Ordering::Greater => Range::new(ceil(anchor)?, floor(head)?),
+    })
+}
+
 /// Helix's `word_move`: the selection a word key makes from `range` (a
 /// block cursor's semantics), `count` times, stopping early when a step
-/// changes nothing. Both ends of `range` must be grapheme boundaries.
+/// changes nothing. `range` is first [aligned](align) to graphemes.
 /// O(graphemes crossed · log n).
 pub fn word_move(
     text: &Text,
@@ -171,8 +202,7 @@ pub fn word_move(
     target: WordTarget,
     count: usize,
 ) -> Result<Range, TextError> {
-    text.check_offset(range.anchor())?;
-    text.check_offset(range.head())?;
+    let range = align(text, range)?;
     let (anchor, head) = (range.anchor(), range.head());
     let prev = target.is_prev();
     if (prev && head == 0) || (!prev && head == text.byte_len()) {

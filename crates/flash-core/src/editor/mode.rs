@@ -24,7 +24,7 @@ mod tests;
 
 use super::owner::Owner;
 use super::{Editor, Effects, OptionId, OptionKind, OptionValue, ViewId};
-use crate::motion::word::{WordTarget, word_move};
+use crate::motion::word::{WordTarget, align, word_move};
 use crate::selection::{Range, Selection};
 use crate::text::{Direction, Text, TextError};
 use crate::{Motion, Movement};
@@ -439,6 +439,8 @@ impl Editor {
         count: usize,
     ) -> Effects {
         self.map_ranges(view, |text, r| {
+            // Whole clusters: a search can leave an end inside one.
+            let r = align(text, r)?;
             let w = word_move(text, r, target, count)?;
             if extend {
                 put_cursor(text, r, cursor_grapheme(text, w)?)
