@@ -96,6 +96,8 @@ mod syntax_tests;
 mod test_keys;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod word_keys_tests;
 
 /// A window onto one document. Its selection lives in the document
 /// (DECISIONS 014).

@@ -28,7 +28,6 @@
 //! the result is the start of the first grapheme of non-zero width whose
 //! cells cover the goal, or the line's content end if none does.
 
-use std::iter::Peekable;
 use std::num::NonZeroU8;
 
 use smallvec::SmallVec;
@@ -274,77 +273,31 @@ impl Motion {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Class {
-    Whitespace,
-    Word,
-    Punctuation,
-}
-
-/// The class of a grapheme: that of its first char.
-pub(crate) fn class(grapheme: &str) -> Class {
-    match grapheme.chars().next() {
-        Some(c) if c.is_whitespace() => Class::Whitespace,
-        Some(c) if c.is_alphanumeric() || c == '_' => Class::Word,
-        _ => Class::Punctuation,
-    }
-}
-
-/// Advances `graphemes` over the run of graphemes of class `class`,
-/// returning the bytes skipped.
-fn skip_class<'a, I>(graphemes: &mut Peekable<I>, class_of_run: Class) -> usize
-where
-    I: Iterator<Item = std::borrow::Cow<'a, str>>,
-{
-    let mut skipped = 0;
-    while let Some(g) = graphemes.next_if(|g| class(g) == class_of_run) {
-        skipped += g.len();
-    }
-    skipped
-}
-
-/// Word motion from `head`. O(log n + distance).
+/// Word motion for insertion points (insert mode's word keys; Stage
+/// 11a): `count` times to the next (previous) position where a word
+/// starts, by the word scanner's own test ([`word::word_start_after`]),
+/// or the text's end (start). O(log n + distance).
 fn word(text: &Text, head: usize, count: usize, direction: Direction) -> Result<usize, TextError> {
+    // A head inside a cluster scans from the cluster's start (forward) or
+    // end (backward): no word starts inside a cluster, so the answer is
+    // the same, and the scan never sees half a cluster (Stage 10b #15a).
     let mut pos = head;
-    match direction {
-        Direction::Forward => {
-            let mut graphemes = text.graphemes(head, Direction::Forward)?.peekable();
-            // A head inside a cluster (between a base and its combining
-            // mark): the rest of the cluster is taken first, as part of
-            // its cluster's run, not as a run of its own class (Stage 10b
-            // #15).
-            let mut inside = None;
-            if count > 0 && !text.is_grapheme_boundary(head) {
-                let start = text.move_graphemes(head, 1, Direction::Backward)?;
-                let cluster = text.graphemes(start, Direction::Forward)?.next();
-                inside = cluster.map(|g| class(&g));
-                if let Some(rest) = graphemes.next() {
-                    pos += rest.len();
-                }
-            }
-            for _ in 0..count {
-                let first = match inside.take() {
-                    Some(first) => first,
-                    None => {
-                        let Some(first) = graphemes.peek() else { break };
-                        class(first)
-                    }
-                };
-                if first != Class::Whitespace {
-                    pos += skip_class(&mut graphemes, first);
-                }
-                pos += skip_class(&mut graphemes, Class::Whitespace);
-            }
+    if count > 0 && !text.is_grapheme_boundary(head) {
+        let other = match direction {
+            Direction::Forward => Direction::Backward,
+            Direction::Backward => Direction::Forward,
+        };
+        pos = text.move_graphemes(head, 1, other)?;
+    }
+    for _ in 0..count {
+        let next = match direction {
+            Direction::Forward => word::word_start_after(text, pos, false)?,
+            Direction::Backward => word::word_start_before(text, pos, false)?,
+        };
+        if next == pos {
+            break;
         }
-        Direction::Backward => {
-            let mut graphemes = text.graphemes(head, Direction::Backward)?.peekable();
-            for _ in 0..count {
-                pos -= skip_class(&mut graphemes, Class::Whitespace);
-                let Some(last) = graphemes.peek() else { break };
-                let last = class(last);
-                pos -= skip_class(&mut graphemes, last);
-            }
-        }
+        pos = next;
     }
     Ok(pos)
 }

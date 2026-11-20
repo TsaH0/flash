@@ -148,7 +148,10 @@ fn word_forward() {
     assert_eq!(f("foo.bar", 0), 3);
     assert_eq!(f("foo.bar", 3), 4);
     assert_eq!(f("  foo", 0), 2);
-    assert_eq!(f("a\r\nb", 0), 3);
+    // Insertion points (Stage 11a): the line's end is a stop, as in
+    // `ab\ncd`.
+    assert_eq!(f("a\r\nb", 0), 1);
+    assert_eq!(f("a\r\nb", 1), 3);
     assert_eq!(f("foo bar", 4), 7);
     assert_eq!(go("foo bar baz", 0, word(2, Direction::Forward)), 8);
 }

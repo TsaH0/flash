@@ -12,6 +12,7 @@ use super::mode::{self, ModeId};
 use super::owner::Owner;
 use super::{Editor, Effects, Prompt, PromptKind, RegexAction, Request, ViewId};
 use crate::lsp::CallKind;
+use crate::motion::word::WordTarget;
 use crate::{Direction, Motion, Movement, Range, Selection, Transaction};
 
 type Body = fn(&mut Editor, &Context<'_>) -> Effects;
@@ -483,14 +484,132 @@ static MODAL: &[(&str, &str, Body)] = &[
         },
     ),
     (
+        "move-next-word-start",
+        "Select to the next word start (count words; Helix's move_next_word_start).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::NextWordStart, false, cx.count())
+            })
+        },
+    ),
+    (
+        "extend-next-word-start",
+        "Extend to the next word start, keeping the anchor (count words).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::NextWordStart, true, cx.count())
+            })
+        },
+    ),
+    (
+        "move-prev-word-start",
+        "Select to the previous word start (count words; Helix's move_prev_word_start).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::PrevWordStart, false, cx.count())
+            })
+        },
+    ),
+    (
+        "extend-prev-word-start",
+        "Extend to the previous word start, keeping the anchor (count words).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::PrevWordStart, true, cx.count())
+            })
+        },
+    ),
+    (
+        "move-next-word-end",
+        "Select to the next word end (count words; Helix's move_next_word_end).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::NextWordEnd, false, cx.count())
+            })
+        },
+    ),
+    (
+        "extend-next-word-end",
+        "Extend to the next word end, keeping the anchor (count words).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::NextWordEnd, true, cx.count())
+            })
+        },
+    ),
+    (
+        "move-next-long-word-start",
+        "Select to the next WORD start (count words; Helix's move_next_long_word_start).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::NextLongWordStart, false, cx.count())
+            })
+        },
+    ),
+    (
+        "extend-next-long-word-start",
+        "Extend to the next WORD start, keeping the anchor (count words).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::NextLongWordStart, true, cx.count())
+            })
+        },
+    ),
+    (
+        "move-prev-long-word-start",
+        "Select to the previous WORD start (count words; Helix's move_prev_long_word_start).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::PrevLongWordStart, false, cx.count())
+            })
+        },
+    ),
+    (
+        "extend-prev-long-word-start",
+        "Extend to the previous WORD start, keeping the anchor (count words).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::PrevLongWordStart, true, cx.count())
+            })
+        },
+    ),
+    (
+        "move-next-long-word-end",
+        "Select to the next WORD end (count words; Helix's move_next_long_word_end).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::NextLongWordEnd, false, cx.count())
+            })
+        },
+    ),
+    (
+        "extend-next-long-word-end",
+        "Extend to the next WORD end, keeping the anchor (count words).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::NextLongWordEnd, true, cx.count())
+            })
+        },
+    ),
+    // The names before Stage 11a, kept so existing keymaps load (owner,
+    // 2026-11-21).
+    (
         "select-next-word",
-        "Select to the next word start (count words).",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.select_word(v, true, cx.count())),
+        "Old name of move-next-word-start.",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::NextWordStart, false, cx.count())
+            })
+        },
     ),
     (
         "select-previous-word",
-        "Select back to the word start (count words).",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.select_word(v, false, cx.count())),
+        "Old name of move-prev-word-start.",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.word_key(v, WordTarget::PrevWordStart, false, cx.count())
+            })
+        },
     ),
     (
         "select-line",

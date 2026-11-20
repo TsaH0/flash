@@ -2027,3 +2027,38 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   manager are kept per URI by highest version, with arrival order only
   breaking ties. Converted batches waiting for the editor keep the newer
   revision of the same attachment.
+
+## 069 — Word keys are Helix 25.07.1's, from one scanner
+
+- **Date:** 2026-11-21 (Stage 11a T2–T3; owner decisions of 2026-11-21)
+- **Decision:** `w b e W B E` work as in Helix 25.07.1 (commit `a05c151`)
+  in normal mode (`move-next-word-start`, `move-prev-word-start`,
+  `move-next-word-end`, `move-next-long-word-start`,
+  `move-prev-long-word-start`, `move-next-long-word-end`) and in extend
+  mode (`extend-…`). The selection comes from one scanner,
+  `motion/word.rs`, a port of Helix's `word_move` to grapheme clusters
+  and byte offsets. Its categories come from `unicode-general-category`
+  1.1.0, approved by the owner. Extend mode keeps the anchor (Helix's
+  `put_cursor`). Insert mode's `C-left`/`C-right` move between insertion
+  points, the positions where the same scanner's word-start test holds.
+  The old names `select-next-word` and `select-previous-word` stay as
+  aliases, so existing keymaps load. Helix's own behaviour is kept where
+  an earlier review called it a bug: `w` on the `a` of `a+b` selects
+  `+`, and `b` can select indentation or a whitespace-only line, though
+  never empty lines (owner, 2026-11-21). `word.rs` and its test
+  reference are MPL 2.0, with the notice and source line;
+  `LICENSES/MPL-2.0.txt` holds the licence.
+- **Alternatives:** keep Flash's Kakoune-style `select_word` and patch
+  its cases (two engines drifting apart, the review's bugs); no new
+  dependency, merging `Unknown` into `Punctuation` (a known deviation
+  from Helix on symbols such as emoji).
+- **Evidence:** `motion::word_tests` (the design's tables, a property
+  test against a naive port at 4096 cases),
+  `editor::word_keys_tests` (every table row by keys, checked by the
+  selection and by what `d` deletes, in normal, extend and insert mode).
+- **Trade-off:** `2 b` and some counts differ from Flash's old
+  behaviour (they now match Helix). Line endings for the categories are
+  `\n` and `\r` only (Flash's line model), so Helix's other Unicode line
+  breaks count as whitespace. One more dependency.
+- **Reopen if:** a later Helix release changes these motions (11b pins
+  the reference), or the owner wants a deviation listed instead.
