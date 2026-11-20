@@ -170,6 +170,9 @@ fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
   review of the branch (2026-11-21) found five more (R1–R5: an in-place
   save racing a replacement, syntax windows after a tab-width change, an
   owed didClose, a language change, sibling no-op branches); all fixed.
+  Its second review found three more (R6: in-place save races; R7:
+  replies across a same-session reattach; R8: calls ahead of owed
+  closes); all fixed.
 
 ## Implemented but not fully verified
 
