@@ -355,7 +355,9 @@ fn type_save_and_quit() {
     s.wait_ready();
     // 'i' (insert mode), 'x', Ctrl+S, Ctrl+Q (raw mode: XON/XOFF are
     // plain keys).
-    s.send(b"ix\x13\x11");
+    // Helix keys (Stage 11b-1): C-c leaves insert mode (DECISIONS 060),
+    // then :w and :q.
+    s.send(b"ix\x03:w\r:q\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
     assert_eq!(fs::read_to_string(&doc).unwrap(), "xabc\n");
@@ -407,7 +409,7 @@ fn types_resizes_and_saves(input: &str) {
     });
     // Ctrl+S: the save runs on the I/O thread; its report must wake the
     // loop, or the quit below would ask about unsaved changes.
-    s.send(b"\x13");
+    s.send(b"\x03:w\r");
     s.wait_until("the save written", |_| {
         fs::read_to_string(&doc).is_ok_and(|t| t == "xabc\n")
     });
@@ -429,7 +431,7 @@ fn a_new_file_takes_the_configured_line_ending() {
     fs::write(&config, "[options]\ndefault-line-ending = \"crlf\"\n").unwrap();
     let mut s = Session::start(&[Path::new("--config"), &config, &doc], &[]);
     s.wait_ready();
-    s.send(b"iX\r\x13");
+    s.send(b"iX\r\x03:w\r");
     s.wait_until("the save", |_| doc.exists());
     s.wait_saved();
     s.send(b"\x11");
@@ -510,7 +512,7 @@ fn a_cancelled_wq_does_not_quit_after_a_later_save() {
     s.wait_until("the prompt closed", |s| {
         s.text().matches("NORMAL").count() >= 2
     });
-    s.send(b"ix\x13");
+    s.send(b"ix\x03:w\r");
     s.wait_until("the save-as prompt again", |s| {
         s.text().matches("save as:").count() >= 2
     });
@@ -657,7 +659,7 @@ fn a_worker_panic_keeps_the_terminal_and_the_editor() {
     s.wait_until("the status line says so", |s| {
         s.text().contains("background thread")
     });
-    s.send(b"\x13");
+    s.send(b"\x03:w\r");
     s.wait_until("saved", |_| {
         fs::read_to_string(&doc).is_ok_and(|t| t == "xabc\n")
     });
@@ -706,7 +708,7 @@ fn exiting_during_a_slow_save_restores_the_terminal_first() {
     fs::write(&doc, "abc\n").unwrap();
     let mut s = Session::start(&[&doc], &[("FLASH_DEBUG_SLOW_SAVE_MS", "3000")]);
     s.wait_ready();
-    s.send(b"ix\x13");
+    s.send(b"ix\x03:w\r");
     s.wait_until("the save started", |s| s.text().contains("saving"));
     kill("TERM", s.child.id());
     let start = Instant::now();
@@ -830,14 +832,14 @@ fn a_large_save_does_not_block_typing() {
     fs::write(&doc, line.repeat(1 << 19)).unwrap(); // 32 MiB
     let mut s = Session::start(&[&doc], &[]);
     s.wait_ready();
-    s.send(b"i\x13QQQQ");
+    s.send(b":w\riQQQQ");
     s.wait_until("the save", |s| s.text().contains("saved "));
     let out = s.text();
     let typed = out.find("QQQQ").expect("the typed keys were drawn");
     let saved = out.find("saved ").unwrap();
     assert!(typed < saved, "keys waited for the save");
     // Save the QQQQ, then quit at once: no "quit anyway" question.
-    s.send(b"\x13\x11");
+    s.send(b"\x03:w\r:q\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
     assert!(!s.text().contains("quit anyway"));
@@ -947,7 +949,7 @@ fn a_config_file_binds_keys_and_reloads_at_runtime() {
     s.wait_until("the reload", |s| {
         s.text().matches("config: loaded").count() >= 2
     });
-    s.send(b"Q\x13\x11");
+    s.send(b"Q:w\r:q\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
     // Each inserted at the head of the selection, which grows to cover
@@ -1373,13 +1375,11 @@ fn rust_analyzer_diagnostics_hover_and_definition() {
         &move |t| unstyled(&t[before..]).contains("match"),
         b"\x00",
     );
-    s.send(b"\t\x13");
+    s.send(b"\t\x03:w\r");
     s.wait_until("the save", |s| s.text().contains("saved "));
     let saved = fs::read_to_string(&doc).unwrap();
     assert!(saved.contains("    let _y = match"), "{saved}");
-    let before = s.text().len();
-    s.send(b"\x1b");
-    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
+    // C-c already left insert mode for the save (Stage 11b-1).
     s.send(b":q!\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
@@ -1409,15 +1409,13 @@ fn completion_after_a_pause_is_shown_and_accepted() {
     });
     // Down to `beta` (its edit replaces `zz` with `beta_value`), accept,
     // save.
-    s.send(b"\x1b[B\t\x13");
+    s.send(b"\x1b[B\t\x03:w\r");
     s.wait_until("the save", |s| s.text().contains("saved "));
     assert_eq!(
         fs::read_to_string(&doc).unwrap(),
         "beta_value\nfn main() {}\n"
     );
-    let before = s.text().len();
-    s.send(b"\x1b");
-    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
+    // C-c already left insert mode for the save (Stage 11b-1).
     s.send(b":q!\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());

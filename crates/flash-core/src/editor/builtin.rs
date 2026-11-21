@@ -17,8 +17,10 @@ use crate::lsp::CallKind;
 use crate::motion::word::WordTarget;
 use crate::{Direction, Motion, Movement, Range, Selection, Transaction};
 
+mod edit;
 mod find;
 mod goto;
+mod selections;
 
 type Body = fn(&mut Editor, &Context<'_>) -> Effects;
 
@@ -272,8 +274,8 @@ static COMMANDS: &[(&str, &str, Body)] = &[
     ),
     (
         "search-selection",
-        "Search for the primary selection's text.",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.search_selection(v)),
+        "Search for the selections' texts, escaped and joined with | (A-*; Helix's search_selection).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.search_selections(v, false)),
     ),
     (
         "search-clear",
@@ -909,6 +911,8 @@ pub(crate) fn register(ed: &mut Editor) {
         .chain(MODAL)
         .chain(find::COMMANDS)
         .chain(goto::COMMANDS)
+        .chain(edit::COMMANDS)
+        .chain(selections::COMMANDS)
     {
         let run: Arc<CommandFn> = Arc::new(body);
         let registered = ed.commands.register(name, Owner::BUILTIN, doc, run);

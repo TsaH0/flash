@@ -85,6 +85,8 @@ pub use tiles::{Rect, Separator};
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
 mod geometry_tests;
@@ -105,6 +107,10 @@ mod pending_input_tests;
 pub(crate) mod proptests;
 #[cfg(test)]
 mod registers_tests;
+#[cfg(test)]
+mod selections_tests;
+#[cfg(test)]
+mod substitute_tests;
 #[cfg(test)]
 mod syntax_tests;
 #[cfg(test)]

@@ -71,7 +71,7 @@ fn save_requests_and_records_the_result() {
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     typed(&mut ed, "x");
     assert!(ed.document(doc).unwrap().is_modified());
-    let fx = ed.handle(&ctrl('s'));
+    let fx = cmd(&mut ed, "save");
     assert!(fx.requests);
     let requests = ed.take_requests();
     assert_eq!(
@@ -217,7 +217,7 @@ fn in_place_saves_and_errors_are_reported() {
 #[test]
 fn save_without_a_path_asks_for_one() {
     let (mut ed, doc, view) = editor_with("body", None);
-    let fx = ed.handle(&ctrl('s'));
+    let fx = cmd(&mut ed, "save");
     assert!(fx.prompt && !fx.requests);
     let prompt = ed.prompt().unwrap();
     assert_eq!(prompt.kind(), &PromptKind::SaveAs(doc));
@@ -250,7 +250,7 @@ fn save_without_a_path_asks_for_one() {
     );
     // An empty answer saves nothing.
     let (mut ed, _, _) = editor_with("", None);
-    ed.handle(&ctrl('s'));
+    cmd(&mut ed, "save");
     ed.handle(&plain(KeyCode::Enter));
     assert!(ed.take_requests().is_empty());
     assert!(ed.prompt().is_none());
@@ -289,7 +289,7 @@ fn prompt_line_editing() {
 fn a_conflict_asks_before_overwriting() {
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     typed(&mut ed, "x");
-    ed.handle(&ctrl('s'));
+    cmd(&mut ed, "save");
     let path = PathBuf::from("a.txt");
     ed.take_requests();
     let fx = ed.saved(doc, path.clone(), Err(SaveError::Conflict));
@@ -452,15 +452,15 @@ fn closing_views_and_the_last_view() {
     super::tests::insert_mode(&mut ed, b);
     typed(&mut ed, "x");
     // Another view remains: no question.
-    ed.handle(&ctrl('w'));
+    cmd(&mut ed, "close-view");
     assert!(ed.view(b).is_none());
     assert_eq!(ed.focus(), Some(a));
     // The last view of a modified document asks.
-    ed.handle(&ctrl('w'));
+    cmd(&mut ed, "close-view");
     assert_eq!(ed.prompt().unwrap().kind(), &PromptKind::CloseView(a));
     ed.handle(&plain(KeyCode::Char('n')));
     assert!(ed.view(a).is_some());
-    ed.handle(&ctrl('w'));
+    cmd(&mut ed, "close-view");
     let fx = ed.handle(&plain(KeyCode::Char('y')));
     assert!(fx.quit, "closing the last view quits");
     assert!(ed.document(doc).is_none(), "its document is closed");
@@ -469,7 +469,7 @@ fn closing_views_and_the_last_view() {
     // focus moves to the other document.
     let (mut ed, one, _) = editor_with("one", None);
     ed.opened(PathBuf::from("two"), Ok(loaded("two")));
-    ed.handle(&ctrl('w'));
+    cmd(&mut ed, "close-view");
     assert!(ed.prompt().is_none());
     assert_eq!(ed.documents().count(), 1);
     assert_eq!(ed.view_document(ed.focus().unwrap()).unwrap().0.doc(), one);
@@ -483,7 +483,7 @@ fn copy_cut_and_paste_with_several_cursors() {
     // Ctrl+C copies in normal mode (in insert mode it leaves the mode:
     // DECISIONS 060).
     ed.set_mode(view, ModeId::NORMAL);
-    let fx = ed.handle(&ctrl('c'));
+    let fx = cmd(&mut ed, "copy");
     ed.set_mode(view, ModeId::INSERT);
     assert!(fx.message);
     assert_eq!(ed.register(), ["ab", "cd"]);
@@ -494,18 +494,18 @@ fn copy_cut_and_paste_with_several_cursors() {
     // Same number of ranges: piece i goes to range i.
     let sel = Selection::new([Range::point(8), Range::point(0)], 0).unwrap();
     ed.set_selection(view, sel).unwrap();
-    ed.handle(&ctrl('v'));
+    cmd(&mut ed, "paste");
     assert_eq!(text(&ed, doc), "abab cd efcd");
     // Different number: piece i at range i, the last piece repeated for
     // further ranges (Helix's paste; Stage 11b-1 T2), so one range gets
     // the first piece.
     ed.set_selection(view, Selection::point(0)).unwrap();
-    ed.handle(&ctrl('v'));
+    cmd(&mut ed, "paste");
     assert_eq!(text(&ed, doc), "ababab cd efcd");
     // Cut deletes and fills the register; each paste is one undo step.
     ed.set_selection(view, Selection::single(Range::new(0, 2)))
         .unwrap();
-    ed.handle(&ctrl('x'));
+    cmd(&mut ed, "cut");
     assert_eq!(ed.register(), ["ab"]);
     assert_eq!(text(&ed, doc), "abab cd efcd");
     ed.handle(&alt('z'));
@@ -517,7 +517,7 @@ fn copy_cut_and_paste_with_several_cursors() {
 #[test]
 fn copy_with_nothing_selected_and_paste_with_nothing_copied() {
     let (mut ed, doc, _) = editor_with("abc", None);
-    ed.handle(&ctrl('v'));
+    cmd(&mut ed, "paste");
     assert_eq!(ed.message(), "register [\"] is empty");
     ed.command_line("copy");
     assert_eq!(ed.message(), "nothing selected");
@@ -785,7 +785,7 @@ fn a_quit_waiting_for_a_save_is_cancelled_by_a_declined_overwrite() {
 fn a_conflict_closes_an_open_search_prompt_first() {
     let (mut ed, doc, view) = editor_with("one two one", Some("a.txt"));
     typed(&mut ed, "x");
-    ed.handle(&ctrl('s'));
+    cmd(&mut ed, "save");
     ed.take_requests();
     ed.handle(&plain(KeyCode::Esc));
     let before = ed.selection(view).unwrap().clone();
@@ -814,7 +814,7 @@ fn a_conflict_closes_an_open_search_prompt_first() {
 fn a_conflict_replacing_a_save_as_prompt_drops_its_quit() {
     let (mut ed, a, _) = editor_with("abc", Some("a.txt"));
     typed(&mut ed, "x");
-    ed.handle(&ctrl('s'));
+    cmd(&mut ed, "save");
     ed.take_requests();
     let b = ed.open(Text::from("scratch"), None);
     let vb = ed.open_view(b).unwrap();
@@ -911,4 +911,12 @@ fn cut_reports_what_it_cut() {
     assert_eq!(text(&ed, doc), " def");
     assert_eq!(ed.message(), "cut 1 selection to register \"");
     assert!(fx.message);
+}
+
+/// Runs command `name` as a key bound to it would, effects included
+/// (Stage 11b-1: the CUA keys these tests used are Helix's now).
+fn cmd(ed: &mut Editor, name: &str) -> Effects {
+    let mut fx = ed.run_named(name, &crate::Context::default());
+    fx.requests |= !ed.requests.is_empty();
+    fx
 }

@@ -107,8 +107,10 @@ fn extend_mode_adds_matches_and_star_searches_the_selection() {
     press(&mut ed, "v");
     press(&mut ed, "ll");
     assert_eq!(primary(&ed, v), (0, 3));
+    // Helix's `*` (Stage 11b-1 T4): word boundaries where the selection
+    // starts and ends a word.
     press(&mut ed, "*");
-    assert_eq!(ed.search_pattern(), r"x\.y");
+    assert_eq!(ed.search_pattern(), r"\bx\.y\b");
     // In extend mode n adds the next match as a new selection.
     press(&mut ed, "n");
     let ranges: Vec<(usize, usize)> = ed
@@ -129,7 +131,7 @@ fn extend_mode_adds_matches_and_star_searches_the_selection() {
         },
     );
     assert!(ed.search_highlight().is_none());
-    assert_eq!(ed.search_pattern(), r"x\.y");
+    assert_eq!(ed.search_pattern(), r"\bx\.y\b");
 }
 
 #[test]
@@ -275,7 +277,7 @@ fn star_drops_a_pending_search_for_the_old_pattern() {
     special(&mut ed, KeyCode::Enter);
     assert_eq!(primary(&ed, v), (0, 1));
     press(&mut ed, "*");
-    assert_eq!(ed.search_pattern(), "a");
+    assert_eq!(ed.search_pattern(), r"\ba\b");
     ed.search_done(job.run());
     assert_eq!(primary(&ed, v), (0, 1), "the stale result is not applied");
 }
