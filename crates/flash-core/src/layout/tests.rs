@@ -390,3 +390,26 @@ proptest! {
         }
     }
 }
+
+/// Review of `9a8af5b` (found by the release proptests; also on the tree
+/// before 11b-2): a row ending was placed after reading a lone `\r`, and
+/// a `\n` inserted right after it (making `\r\n` a line break) counted as
+/// untouched, so the cached break stayed where the shorter line needs
+/// none. What a read ends on depends on the next character.
+#[test]
+fn review_cached_wrap_matches_fresh_after_cr_becomes_crlf() {
+    use crate::motion::Columns;
+    let mut doc = Document::new(Text::from("😀\t老虎a\re\u{301}老虎"), None);
+    let view = SlotMap::<ViewId, ()>::with_key().insert(());
+    doc.add_view(view);
+    let c = config(1, Some(8));
+    let mut layout = Layout::new(c);
+    layout.row(doc.text(), 5, 1, Direction::Backward, None);
+    let changes = ChangeSet::from_edits(doc.text().byte_len(), [(13..13, "\n")]).unwrap();
+    doc.commit(view, Transaction::new(changes, None)).unwrap();
+    layout.sync(&doc);
+    assert_eq!(
+        layout.locate(doc.text(), 5).unwrap(),
+        locate_from_start(doc.text(), 5, c)
+    );
+}

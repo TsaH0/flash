@@ -734,7 +734,13 @@ fn lay_row(
                 return Some(RowEnd {
                     end,
                     end_col,
-                    read: pos + g.len(),
+                    // Where `g` ends (so its width) depends on the next
+                    // character too: an insert right after it can join
+                    // it (`\r` + `\n`, a ZWJ sequence). One byte past it,
+                    // so such an insert touches this read (a review of
+                    // `9a8af5b`; past the text's end, the mark is simply
+                    // never kept).
+                    read: pos + g.len() + 1,
                     last: false,
                 });
             }
