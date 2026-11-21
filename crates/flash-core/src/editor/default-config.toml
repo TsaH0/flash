@@ -118,6 +118,13 @@ T = "till-prev-char"
 F = "find-prev-char"
 r = "replace-char"
 "A-." = "repeat-last-motion"
+# Helix 25.07.1: registers, yank and paste (Stage 11b-1 T2; DECISIONS 073).
+'"' = "select-register"
+R = "replace-with-yanked"
+"A-d" = "delete-selection-noyank"
+"A-c" = "change-selection-noyank"
+"space y" = "yank-to-clipboard"
+"space Y" = "yank-main-selection-to-clipboard"
 
 # Extend mode: the same motions, but they extend each selection.
 [keys.extend]
@@ -195,9 +202,18 @@ T = "extend-till-prev-char"
 F = "extend-prev-char"
 r = "replace-char"
 "A-." = "repeat-last-motion"
+# Helix 25.07.1: registers, yank and paste (Stage 11b-1 T2; DECISIONS 073).
+'"' = "select-register"
+R = "replace-with-yanked"
+"A-d" = "delete-selection-noyank"
+"A-c" = "change-selection-noyank"
+"space y" = "yank-to-clipboard"
+"space Y" = "yank-main-selection-to-clipboard"
 
 # Insert mode: unbound printable keys are typed. These are the Stage 6 keys.
 [keys.insert]
+# Helix 25.07.1 (Stage 11b-1 T2): insert a register.
+"C-r" = "insert-register"
 esc = "normal-mode"
 "C-f" = "search"
 ret = "insert-newline"

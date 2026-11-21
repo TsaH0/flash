@@ -485,32 +485,31 @@ fn copy_cut_and_paste_with_several_cursors() {
     ed.set_mode(view, ModeId::NORMAL);
     let fx = ed.handle(&ctrl('c'));
     ed.set_mode(view, ModeId::INSERT);
-    assert!(fx.requests && fx.message);
+    assert!(fx.message);
     assert_eq!(ed.register(), ["ab", "cd"]);
-    assert_eq!(
-        ed.take_requests(),
-        [Request::Clipboard {
-            text: "ab\ncd".to_owned()
-        }]
-    );
-    assert_eq!(ed.message(), "copied 2 selections");
+    // A yank no longer writes the system clipboard (owner, 2026-11-21:
+    // `space y` does; Stage 11b-1 T2).
+    assert!(ed.take_requests().is_empty());
+    assert_eq!(ed.message(), "yanked 2 selections to register \"");
     // Same number of ranges: piece i goes to range i.
     let sel = Selection::new([Range::point(8), Range::point(0)], 0).unwrap();
     ed.set_selection(view, sel).unwrap();
     ed.handle(&ctrl('v'));
     assert_eq!(text(&ed, doc), "abab cd efcd");
-    // Different number: everything at each range.
+    // Different number: piece i at range i, the last piece repeated for
+    // further ranges (Helix's paste; Stage 11b-1 T2), so one range gets
+    // the first piece.
     ed.set_selection(view, Selection::point(0)).unwrap();
     ed.handle(&ctrl('v'));
-    assert_eq!(text(&ed, doc), "ab\ncdabab cd efcd");
+    assert_eq!(text(&ed, doc), "ababab cd efcd");
     // Cut deletes and fills the register; each paste is one undo step.
     ed.set_selection(view, Selection::single(Range::new(0, 2)))
         .unwrap();
     ed.handle(&ctrl('x'));
     assert_eq!(ed.register(), ["ab"]);
-    assert_eq!(text(&ed, doc), "\ncdabab cd efcd");
+    assert_eq!(text(&ed, doc), "abab cd efcd");
     ed.handle(&alt('z'));
-    assert_eq!(text(&ed, doc), "ab\ncdabab cd efcd");
+    assert_eq!(text(&ed, doc), "ababab cd efcd");
     ed.handle(&alt('z'));
     assert_eq!(text(&ed, doc), "abab cd efcd");
 }
@@ -519,7 +518,7 @@ fn copy_cut_and_paste_with_several_cursors() {
 fn copy_with_nothing_selected_and_paste_with_nothing_copied() {
     let (mut ed, doc, _) = editor_with("abc", None);
     ed.handle(&ctrl('v'));
-    assert_eq!(ed.message(), "nothing to paste");
+    assert_eq!(ed.message(), "register [\"] is empty");
     ed.command_line("copy");
     assert_eq!(ed.message(), "nothing selected");
     assert!(ed.register().is_empty());
@@ -905,9 +904,9 @@ fn cut_reports_what_it_cut() {
     ed.set_selection(view, Selection::new([Range::new(0, 3)], 0).unwrap())
         .unwrap();
     ed.run_named("copy", &crate::Context::default());
-    assert_eq!(ed.message(), "copied 1 selection");
+    assert_eq!(ed.message(), "yanked 1 selection to register \"");
     let fx = ed.run_named("cut", &crate::Context::default());
     assert_eq!(text(&ed, doc), " def");
-    assert_eq!(ed.message(), "cut 1 selection");
+    assert_eq!(ed.message(), "cut 1 selection to register \"");
     assert!(fx.message);
 }

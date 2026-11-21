@@ -37,6 +37,10 @@ pub(crate) enum InputKind {
     },
     /// `r`: every grapheme of every selection becomes the char.
     Replace,
+    /// `"`: the char names the register for the next command.
+    SelectRegister,
+    /// Insert `C-r`: the char's register is pasted at each cursor.
+    InsertRegister,
 }
 
 /// A command waiting for the next key.
@@ -178,6 +182,15 @@ impl Editor {
                 Arg::LineEnding,
             ) => self.find_line_ending(p.view, !till, backward, extend, count),
             (InputKind::Replace, arg) => self.replace_graphemes(p.view, arg),
+            // Registers take a character key only (Helix's `event.char()`).
+            (InputKind::SelectRegister, Arg::Char(c)) if key.code == KeyCode::Char(c) => {
+                self.selected_register = Some(c);
+                Effects::default()
+            }
+            (InputKind::InsertRegister, Arg::Char(c)) if key.code == KeyCode::Char(c) => {
+                self.paste(p.view, c, super::commands::Paste::Cursor, count)
+            }
+            (InputKind::SelectRegister | InputKind::InsertRegister, _) => Effects::default(),
         };
         Some(done.or(fx))
     }

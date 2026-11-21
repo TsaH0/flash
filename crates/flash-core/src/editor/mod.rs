@@ -53,6 +53,7 @@ mod options;
 mod owner;
 mod pending_input;
 mod prompt;
+mod registers;
 mod select;
 mod syntax;
 mod tiles;
@@ -77,6 +78,7 @@ pub use options::{
 };
 pub use owner::Owner;
 pub use prompt::{Prompt, PromptKind};
+pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
 pub use select::RegexAction;
 pub use tiles::{Rect, Separator};
 
@@ -99,6 +101,8 @@ mod parity_tests;
 mod pending_input_tests;
 #[cfg(test)]
 pub(crate) mod proptests;
+#[cfg(test)]
+mod registers_tests;
 #[cfg(test)]
 mod syntax_tests;
 #[cfg(test)]
@@ -258,8 +262,13 @@ pub struct Editor {
     /// The time of the event being handled (the last one given).
     now: Timestamp,
     prompt: Option<Prompt>,
-    /// Copied text, one piece per range.
-    register: Vec<String>,
+    /// Registers (Stage 11b-1): `"`, named, and the special ones.
+    registers: registers::Registers,
+    /// The register `"x` selected for the next command.
+    selected_register: Option<char>,
+    /// The register the running command uses (taken from
+    /// `selected_register` when it starts; [`Editor::take_register`]).
+    command_register: Option<char>,
     requests: Vec<Request>,
     options: Options,
     commands: Commands,
@@ -333,7 +342,9 @@ impl Editor {
             quit: false,
             now: Timestamp::ZERO,
             prompt: None,
-            register: Vec::new(),
+            registers: registers::Registers::default(),
+            selected_register: None,
+            command_register: None,
             requests: Vec::new(),
             options: Options::with_builtins(),
             commands: Commands::default(),
@@ -772,11 +783,6 @@ impl Editor {
         self.prompt.as_ref()
     }
 
-    /// The register: the pieces last copied or cut.
-    pub fn register(&self) -> &[String] {
-        &self.register
-    }
-
     /// The global tab width (a view may override it: see
     /// [`View::options`]).
     pub fn tab_width(&self) -> NonZeroU8 {
@@ -1069,12 +1075,16 @@ impl Editor {
 
     fn run_action(&mut self, action: &Action) -> Effects {
         let count = self.count.take();
+        // `"x` selected a register for this command, whatever it is
+        // (Helix's `selected_register`).
+        self.command_register = self.selected_register.take();
         let cx = Context {
             view: None,
             count,
             arg: action.arg.as_deref(),
         };
         let fx = self.run(action.command, &cx);
+        self.command_register = None;
         if self.count.is_some() {
             Effects {
                 pending: true,

@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::num::NonZeroUsize;
 
 use super::command::{CommandFn, Context};
+use super::commands::Paste;
 use super::mode::{self, ModeId};
 use super::owner::Owner;
+use super::pending_input::InputKind;
 use super::{Editor, Effects, Prompt, PromptKind, RegexAction, Request, ViewId};
 use crate::lsp::CallKind;
 use crate::motion::word::WordTarget;
@@ -182,16 +184,24 @@ static COMMANDS: &[(&str, &str, Body)] = &[
     }),
     (
         "copy",
-        "Copy every selection to the register and the clipboard.",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.copy(v, false)),
+        "Yank every selection to the register (\"x for register x; Helix's yank).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                let register = ed.take_register();
+                ed.yank(v, register, false)
+            })
+        },
     ),
     (
         "cut",
-        "Cut every selection to the register and the clipboard.",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.copy(v, true)),
+        "Yank every selection to the register and delete it.",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.delete_selection(v, false, true)),
     ),
     ("paste", "Paste the register at every cursor.", |ed, cx| {
-        on_view(ed, cx, |ed, v| ed.paste_register(v))
+        on_view(ed, cx, |ed, v| {
+            let register = ed.take_register();
+            ed.paste(v, register, Paste::Cursor, cx.count())
+        })
     }),
     (
         "add-cursor-below",
@@ -643,36 +653,81 @@ static MODAL: &[(&str, &str, Body)] = &[
     ),
     (
         "delete-selection",
-        "Cut every selection (to the register).",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.copy(v, true)),
+        "Yank every selection to the register and delete it (d).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.delete_selection(v, false, true)),
     ),
     (
         "change-selection",
-        "Cut every selection and insert in its place.",
-        |ed, cx| {
-            on_view(ed, cx, |ed, v| {
-                let fx = ed.copy(v, true);
-                fx.or(ed.set_mode(v, ModeId::INSERT))
-            })
-        },
+        "Yank every selection, delete it and insert in its place (c).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.delete_selection(v, true, true)),
+    ),
+    (
+        "delete-selection-noyank",
+        "Delete every selection without yanking it (A-d).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.delete_selection(v, false, false)),
+    ),
+    (
+        "change-selection-noyank",
+        "Delete every selection without yanking it and insert in its place (A-c).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.delete_selection(v, true, false)),
     ),
     (
         "paste-after",
-        "Paste the register after each selection.",
+        "Paste the register after each selection, count times (p).",
         |ed, cx| {
             on_view(ed, cx, |ed, v| {
-                let fx = ed.map_ranges(v, |_, r| Ok(Range::point(r.end())));
-                fx.or(ed.paste_register(v))
+                let register = ed.take_register();
+                let fx = ed.paste(v, register, Paste::After, cx.count());
+                fx.or(ed.exit_select(v))
             })
         },
     ),
     (
         "paste-before",
-        "Paste the register before each selection.",
+        "Paste the register before each selection, count times (P).",
         |ed, cx| {
             on_view(ed, cx, |ed, v| {
-                let fx = ed.map_ranges(v, |_, r| Ok(Range::point(r.start())));
-                fx.or(ed.paste_register(v))
+                let register = ed.take_register();
+                let fx = ed.paste(v, register, Paste::Before, cx.count());
+                fx.or(ed.exit_select(v))
+            })
+        },
+    ),
+    (
+        "replace-with-yanked",
+        "Replace each selection with the register's piece for it, count times (R).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                let register = ed.take_register();
+                ed.replace_with_yanked(v, register, cx.count())
+            })
+        },
+    ),
+    (
+        "yank-to-clipboard",
+        "Yank every selection to the system clipboard (register +).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.yank(v, '+', false)),
+    ),
+    (
+        "yank-main-selection-to-clipboard",
+        "Yank the primary selection to the system clipboard (register +).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.yank(v, '+', true)),
+    ),
+    (
+        "select-register",
+        "Use the next key's register for the next command (\").",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.await_input(v, InputKind::SelectRegister, None)
+            })
+        },
+    ),
+    (
+        "insert-register",
+        "Insert the next key's register at each cursor (insert C-r).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.await_input(v, InputKind::InsertRegister, cx.count)
             })
         },
     ),

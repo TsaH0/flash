@@ -167,15 +167,23 @@ fn selecting_lines_and_everything_and_operating() {
     keys(&mut ed, "y d");
     assert_eq!(text(&ed, v), "three");
     assert_eq!(ed.register(), ["one\ntwo\n"]);
+    // Whole lines paste line-wise (Helix, Stage 11b-1 T2): after the
+    // cursor's line, which is the last, so at the end.
     keys(&mut ed, "p");
-    assert_eq!(text(&ed, v), "tone\ntwo\nhree", "after the block");
+    assert_eq!(text(&ed, v), "threeone\ntwo\n", "after the line");
     keys(&mut ed, "u u %");
     assert_eq!(text(&ed, v), "one\ntwo\nthree");
     assert_eq!(ranges(&ed, v), [(0, 13)]);
+    // The whole text is whole lines, so `c` opens a line in their place
+    // (Helix's `selection_is_linewise`; Stage 11b-1 T2).
     keys(&mut ed, "c X esc");
-    assert_eq!(text(&ed, v), "X");
+    assert_eq!(text(&ed, v), "X\n");
     keys(&mut ed, ";");
-    assert_eq!(ranges(&ed, v), [(1, 1)], "collapsed at the end of the text");
+    assert_eq!(
+        ranges(&ed, v),
+        [(1, 2)],
+        "collapsed: the block on the newline"
+    );
 }
 
 #[test]
