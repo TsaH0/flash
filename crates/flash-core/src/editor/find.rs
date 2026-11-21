@@ -142,13 +142,17 @@ struct Previous {
     highlight: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Pending {
     id: u64,
     view: ViewId,
     extend: bool,
-    /// An incremental search: restore the origin if nothing matches.
-    incremental: bool,
+    /// An incremental search: the selection from before the prompt, put
+    /// back if nothing matches. It is the search's own, so Enter before
+    /// the result arrives (which closes the prompt) still restores it (a
+    /// review on `stage-11b`: the no-match result left the previous match
+    /// selected).
+    restore: Option<Selection>,
     /// The view's [`selection_version`](crate::Document::selection_version)
     /// when the search started: if the user has moved the selection
     /// since, the result is dropped (a review on `stage-11b`: a late match
@@ -340,13 +344,17 @@ impl Editor {
         let Some(version) = doc.selection_version(view) else {
             return Effects::default();
         };
+        let restore = match &self.search.origin {
+            Some((v, selection)) if incremental && *v == view => Some(selection.clone()),
+            _ => None,
+        };
         self.search.next_id += 1;
         let id = self.search.next_id;
         self.search.pending = Some(Pending {
             id,
             view,
             extend,
-            incremental,
+            restore,
             version,
         });
         let job = SearchJob {
@@ -377,10 +385,9 @@ impl Editor {
     /// against an older revision is mapped forward, or dropped if the log
     /// no longer reaches back to it.
     pub fn search_done(&mut self, done: SearchDone) -> Effects {
-        let Some(pending) = self.search.pending.filter(|p| p.id == done.id) else {
+        let Some(pending) = self.search.pending.take_if(|p| p.id == done.id) else {
             return Effects::default();
         };
-        self.search.pending = None;
         let view = pending.view;
         if self.views.get(view).map(|v| v.doc) != Some(done.doc) {
             return Effects::default();
@@ -429,10 +436,8 @@ impl Editor {
         let Some((span, wrapped)) = found else {
             let message = format!("no match for {}", self.search.pattern);
             let mut fx = self.notify(message);
-            if pending.incremental {
-                if let Some((v, origin)) = self.search.origin.clone() {
-                    fx = fx.or(self.restore(v, origin));
-                }
+            if let Some(origin) = pending.restore {
+                fx = fx.or(self.restore(view, origin));
             }
             return fx;
         };

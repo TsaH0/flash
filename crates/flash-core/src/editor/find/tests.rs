@@ -475,3 +475,29 @@ fn a_late_result_does_not_redirect_typing_in_the_same_view() {
         &text(&ed, v)[..12]
     );
 }
+
+/// A review on `stage-11b` (P2): Enter on a pattern whose result has not
+/// arrived yet, and it has no match: the selection from before the prompt
+/// comes back, as it does when the result arrives before Enter.
+#[test]
+fn enter_before_a_no_match_result_still_restores_the_selection() {
+    for wait in [true, false] {
+        let (mut ed, v) = editor(&big_with("a needle "));
+        press(&mut ed, "/needle");
+        let job = search_job(&mut ed);
+        ed.search_done(job.run());
+        assert_eq!(primary(&ed, v), (2, 8));
+        press(&mut ed, "z");
+        let job = search_job(&mut ed);
+        if wait {
+            ed.search_done(job.run());
+            special(&mut ed, KeyCode::Enter);
+        } else {
+            special(&mut ed, KeyCode::Enter);
+            ed.search_done(job.run());
+        }
+        assert_eq!(primary(&ed, v), (0, 1), "wait {wait}: restored");
+        assert!(ed.message().contains("no match"), "{}", ed.message());
+        assert_eq!(ed.search_pattern(), "needlez", "wait {wait}");
+    }
+}
