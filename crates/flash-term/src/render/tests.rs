@@ -1845,3 +1845,21 @@ fn a_hidden_gutter_draws_text_from_the_left_edge() {
     assert_eq!(ed.geometry(focus(&ed)).unwrap().gutter, 0);
     assert_eq!(screen(&ed).row(0), "a");
 }
+
+/// A review on `stage-11b` (P3): in a 10-column pane with absolute
+/// numbers (gutter 2, text 8) and wrap off, the cursor on `日` of
+/// `1234567日` (columns 7-8) used to show a blank: the view scrolled to
+/// its first column only, and a grapheme cut by the edge is blanks. The
+/// view now scrolls one column so all of it is drawn under the cursor.
+#[test]
+fn a_wide_grapheme_under_the_cursor_at_the_gutters_edge_is_drawn() {
+    let mut ed = editor_with("1234567日", 10, 3);
+    set(&mut ed, "line-numbers", "absolute");
+    let v = focus(&ed);
+    assert_eq!(ed.geometry(v).unwrap().gutter, 2);
+    ed.set_selection(v, Selection::point(7)).unwrap();
+    let s = screen(&ed);
+    assert_eq!(ed.view(v).unwrap().left(), 1);
+    assert_eq!(s.row(0), "1 234567日");
+    assert_eq!(s.cursor, Some((2 + 7 - 1, 0)));
+}

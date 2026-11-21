@@ -261,3 +261,26 @@ fn row_label_rules() {
     ed.command_line("set line-numbers off");
     assert_eq!(ed.row_label(v, 0, 0), None);
 }
+
+/// A review on `stage-11b` (P3): a double-width grapheme at the last text
+/// column is cut by the right edge, and a cut grapheme is drawn as blanks.
+/// Scrolling fits the cursor grapheme's whole width, not just where it
+/// starts: in a 10-column pane (gutter 2, text 8), `7l` on `1234567日`
+/// shows all of `日`.
+#[test]
+fn a_wide_cursor_grapheme_at_the_right_edge_is_scrolled_into_view() {
+    for numbers in ["off", "absolute"] {
+        let (mut ed, _, v) = editor(10, 0, "1234567日", numbers);
+        let width = usize::from(geo(&ed, v).1);
+        press(&mut ed, "7 l");
+        let view = ed.view(v).unwrap();
+        let column = view.cursor().unwrap().column;
+        assert_eq!(column, 7, "{numbers}");
+        assert!(
+            view.left() <= column && column + 2 <= view.left() + width,
+            "{numbers}: 日 at {column}..{} from {} in {width}",
+            column + 2,
+            view.left()
+        );
+    }
+}

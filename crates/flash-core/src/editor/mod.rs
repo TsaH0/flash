@@ -1417,11 +1417,16 @@ impl Editor {
         } else {
             v.top_row = 0;
             let column = loc.column;
+            // The whole cursor grapheme, not just its first column: a
+            // grapheme cut by the edge is drawn as blanks (a review on
+            // `stage-11b`: `日` at the last text column showed as a blank).
+            let cells = cursor_cells(text, head, column, v.options.tab_width);
             if width > 0 {
                 if column < v.left {
                     v.left = column;
-                } else if column >= v.left + width {
-                    v.left = column + 1 - width;
+                } else if column + cells > v.left + width {
+                    // Wider than the text area: its start stays visible.
+                    v.left = (column + cells - width).min(column);
                 }
             }
             if height > 0 {
@@ -1438,6 +1443,25 @@ impl Editor {
         v.cursor = Some(loc);
         (v.top, v.top_row, v.left) != (old_top, old_row, old_left)
     }
+}
+
+/// The cells horizontal scrolling keeps visible for a cursor at `head`
+/// (display column `column`): the grapheme's width, at least 1. A tab, a
+/// line break and the end of the text count as 1: a tab cut by the edge
+/// keeps its visible cells, and a line end is drawn as one cell.
+/// Allocation-free unless the grapheme spans two rope chunks.
+fn cursor_cells(text: &Text, head: usize, column: usize, tab_width: NonZeroU8) -> usize {
+    let Some(g) = text
+        .graphemes(head, Direction::Forward)
+        .ok()
+        .and_then(|mut g| g.next())
+    else {
+        return 1;
+    };
+    if g == "\t" || g.starts_with(['\n', '\r']) {
+        return 1;
+    }
+    crate::width::grapheme_width(&g, column, tab_width).max(1)
 }
 
 impl View {
