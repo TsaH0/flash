@@ -2490,3 +2490,86 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   Helix's B07 join were updated (`mode::tests`, `registers_tests`).
 - **Reopen if:** the owner prefers Helix's paste join at an unterminated
   end, or wants `c` to stay one step across a pause.
+
+## 078 — Macros (one undo step per document), the jumplist, removed bindings
+
+- **Date:** 2026-11-21 (Stage 11b-1 T6; the plan's macro semantics,
+  defined first at the owner's request, and design §8). The plan named
+  this entry 077; 077 went to the bug backlog, which landed first.
+- **Decision:**
+  - **Macros** (`Q`, `q` in normal and select mode) follow Helix 25.07.1's
+    `record_macro`/`replay_macro`: `Q` records into the selected register
+    (`@`), every key the user presses is recorded before it is handled,
+    and `Q` again stops, drops its own key and writes Helix's notation (a
+    one-character key as itself, any other as `<name>`; `<lt>`/`<gt>` for
+    the brackets, so the notation reads back). `q` replays `count` times
+    through the ordinary key handling. A register already replaying is
+    refused (`cannot replay [@]: already replaying it`); an empty register
+    or a bad notation runs nothing; a command's error does not stop the
+    replay. Pastes are not recorded (said once per recording). Keys a
+    replay feeds are not recorded again. The status line shows `[@]`
+    while recording.
+  - **One undo step per document** (owner; Helix has no grouping): the
+    outermost replay opens a merge in every document (and in any opened
+    during it). The merge belongs to the history, beside the view-owned
+    typing group: commits merge whatever the view, pause or size; a
+    checkpoint, a selection change, a mode change or a pane closing do
+    not end it. The node's first commit's view is its snapshot pane:
+    `before` is that pane's selection just before that commit; `after` is
+    its selection when the replay ends, or, if it closed, its selection
+    after its last commit, mapped through each later commit (another
+    pane's commit maps it, as a live pane's would be). Undo and redo then
+    follow the existing rule (the pane that runs them gets the snapshot;
+    other panes are mapped). An undo, redo or `A-u`/`A-U` inside the macro
+    ends the step and later edits form another (recorded limit).
+    Searches run inline during a replay, whatever the document's size;
+    LSP calls and file opens queue as usual and are not part of the step.
+  - **The jumplist** ports Helix's `JumpList` (capacity 30; a push drops
+    the entries after the current one and skips a duplicate of the last;
+    `C-o` at the end pushes the current selection first and skips an
+    entry equal to it). Pushes: `G` with a count, `g g`, `g e`, `C-s`
+    (`save-selection`) and LSP jumps (`g d`); searches do not push. Flash
+    has no `:N` line command, so that Helix push has no counterpart yet.
+    One list per tile, kept on the view the tile shows (`Editor::show` is
+    the one place a tile changes views, and moves the list); a split
+    starts empty, as in Helix. Entries are markers in namespace `jumps`
+    that collapse when their text is deleted, so an entry follows edits
+    and never points past the end; evicting or truncating an entry, or
+    closing its view, removes its markers; closing a document drops its
+    entries and keeps each list's place. `C-i` and `tab` go forward (a
+    terminal sends `tab` for `C-i`).
+  - **Bindings:** normal `C-s` (was save) is `save-selection`, `C-o` (was
+    open) is `jump-backward`; `C-i`/`tab` are `jump-forward`; select mode
+    gets the same. Removed (class R, commands kept): normal `C-left
+    C-right C-home C-end space o space W space q A-z A-y A-Z C-q C-v
+    C-pageup C-pagedown`; select `space o space W space q C-q`; insert
+    `C-f A-up A-down A-z A-y A-Z C-o C-q C-v C-pageup C-pagedown C-z`.
+    Unbound as deferred (class D): normal `A-up A-down`, normal and select
+    `space s`. Save is `:w`, quit `:q`, open `:o`.
+  - **The table test** now holds every S, E, P and F row of gate `11b-1`
+    to be ready (bound to its target and claimed by a test that pressed
+    it), no later gate's row to be claimed, and no D or R row to be bound;
+    the per-task target list and the pending-removal allowance are gone.
+  - **Older tests** written with the Stage 6 keys (`A-z` undo, `C-q`
+    quit, insert `C-o` open, `A-down`, `C-v`, `C-home`/`C-end`) bind them
+    through a test config layer (`editor::tests::LEGACY_KEYS`, and insert
+    `C-o` in the renderer's tests), so they keep driving the same commands
+    through the same key path; the pty tests quit with `:q`.
+- **Alternatives:** Helix's ungrouped replay (rejected by the owner); a
+    replay group owned by the starting view (a macro that edits through
+    two splits would split the step); raw offsets for a closed snapshot
+    pane's `after` (a later edit that shortens the text makes redo fail
+    validation); jump entries as plain offsets (they would drift with
+    edits and could point past the end).
+- **Evidence:** `editor::macros_tests` (notation round trip, recording,
+    named registers and select mode, one step over two lines, over two
+    panes from either pane, over two documents, with the snapshot pane
+    closed and the text shortened, an undo inside, several cursors,
+    nested and refused replays, empty and invalid registers, inline
+    search, pastes), `editor::jumps_tests`, `editor::parity_tests`,
+    `flash-term` `render::tests::status_shows_a_recording_macro`; the merge
+    and the mapping were each disabled once to see those tests fail.
+- **Reopen if:** the owner wants macros ungrouped as in Helix, `:N` added
+    (it would push a jump), or `apps/flash/benches/editor.rs`'s pattern
+    changed: its insert-mode `A-down` (add a cursor) is now unbound, so
+    that one event no longer adds a cursor.

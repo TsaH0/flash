@@ -413,7 +413,9 @@ impl Editor {
             let Some(job) = self.queue_search(run) else {
                 break;
             };
-            if job.text.byte_len() < INLINE_MAX {
+            // A replay searches inline, so `n` in a macro selects before
+            // the next key (Stage 11b-1 T6).
+            if job.text.byte_len() < INLINE_MAX || self.replaying() {
                 fx = fx.or(self.apply_search(job.run()));
                 next = self.search.again.take().and_then(|a| self.run_again(a));
             } else {

@@ -16,204 +16,10 @@ use super::*;
 const MANIFEST: &str = include_str!("../../../../docs/reference/helix-25.07.1/parity.tsv");
 const HELIX: &str = include_str!("../../../../docs/reference/helix-25.07.1/keymap-default.rs.txt");
 
-/// Bindings Flash has today that the manifest removes (its `today` column
-/// is `remove`): allowed until 11b-1's Task 6 removes them.
-const REMOVALS_PENDING: bool = true;
-
-/// Sticky `Z` rows share their targets with `z`; they come with Task 5's
-/// sticky layers.
-const STICKY_PENDING: bool = false;
-
-/// The targets whose rows must be ready (bound and claimed) by now. Each
-/// 11b-1 task adds its own; Task 6 replaces the list with the gate column.
-const READY_TARGETS: &[&str] = &[
-    "find-till-char",
-    "find-next-char",
-    "till-prev-char",
-    "find-prev-char",
-    "extend-till-char",
-    "extend-next-char",
-    "extend-till-prev-char",
-    "extend-prev-char",
-    "replace-char",
-    "repeat-last-motion",
-    // Task 2: registers, yank and paste.
-    "select-register",
-    "copy",
-    "paste-after",
-    "paste-before",
-    "replace-with-yanked",
-    "delete-selection-noyank",
-    "change-selection-noyank",
-    "yank-to-clipboard",
-    "yank-main-selection-to-clipboard",
-    "insert-register",
-    // Task 3: goto, visual rows, paging, view mode z (not sticky Z: T5).
-    "move-visual-line-down",
-    "move-visual-line-up",
-    "extend-visual-line-down",
-    "extend-visual-line-up",
-    "goto-line",
-    "goto-file-start",
-    "extend-to-file-start",
-    "goto-last-line",
-    "extend-to-last-line",
-    "goto-column",
-    "extend-to-column",
-    "goto-first-nonwhitespace",
-    "goto-window-top",
-    "goto-window-center",
-    "goto-window-bottom",
-    "goto-next-buffer",
-    "goto-previous-buffer",
-    "move-line-down",
-    "move-line-up",
-    "extend-line-down",
-    "extend-line-up",
-    "goto-last-modification",
-    "page-up",
-    "page-down",
-    "page-cursor-half-up",
-    "page-cursor-half-down",
-    "align-view-center",
-    "align-view-top",
-    "align-view-bottom",
-    "align-view-middle",
-    "scroll-up",
-    "scroll-down",
-    "goto-line-end-newline",
-    "move-line-last-char",
-    "extend-line-last-char",
-    "move-line-start",
-    "extend-line-start",
-    "extend-left",
-    "extend-right",
-    // Task 4: edits, selections, history, space v, and the kept bindings.
-    "add-newline-above",
-    "add-newline-below",
-    "align-selections",
-    "append-line-end",
-    "append-mode",
-    "change-selection",
-    "collapse",
-    "command-line",
-    "commit-undo-checkpoint",
-    "complete",
-    "copy-selection-on-next-line",
-    "copy-selection-on-prev-line",
-    "count 0",
-    "count 1",
-    "count 2",
-    "count 3",
-    "count 4",
-    "count 5",
-    "count 6",
-    "count 7",
-    "count 8",
-    "count 9",
-    "decrement",
-    "delete-backward",
-    "delete-forward",
-    "delete-selection",
-    "delete-word-backward",
-    "delete-word-forward",
-    "earlier",
-    "ensure-selections-forward",
-    "extend-document-end",
-    "extend-document-start",
-    "extend-down",
-    "extend-line-end",
-    "extend-mode",
-    "extend-next-long-word-end",
-    "extend-next-long-word-start",
-    "extend-next-word-end",
-    "extend-next-word-start",
-    "extend-page-down",
-    "extend-page-up",
-    "extend-prev-long-word-start",
-    "extend-prev-word-start",
-    "extend-search-next",
-    "extend-search-previous",
-    "extend-up",
-    "extend-word-left",
-    "extend-word-right",
-    "flip-selections",
-    "goto-definition",
-    "hover",
-    "increment",
-    "indent",
-    "insert-at-line-start",
-    "insert-mode",
-    "insert-newline",
-    "insert-tab",
-    "join-selections",
-    "join-selections-space",
-    "keep-matching",
-    "keep-primary",
-    "kill-to-line-end",
-    "kill-to-line-start",
-    "later",
-    "merge-consecutive-selections",
-    "merge-selections",
-    "move-document-end",
-    "move-document-start",
-    "move-left",
-    "move-line-first-nonblank",
-    "move-next-long-word-end",
-    "move-next-long-word-start",
-    "move-next-word-end",
-    "move-next-word-start",
-    "move-prev-long-word-start",
-    "move-prev-word-start",
-    "move-right",
-    "move-word-left",
-    "move-word-right",
-    "normal-mode",
-    "open-above",
-    "open-below",
-    "redo",
-    "remove-matching",
-    "remove-primary-selection",
-    "rotate-primary-backward",
-    "rotate-primary-forward",
-    "rotate-selection-contents-backward",
-    "rotate-selection-contents-forward",
-    "search",
-    "search-backward",
-    "search-next",
-    "search-previous",
-    "search-selection",
-    "search-selection-detect-word-boundaries",
-    "select-all",
-    "select-line",
-    "select-regex",
-    "shrink-to-line-bounds",
-    "split-lines",
-    "split-regex",
-    "substitute",
-    "suspend",
-    "switch-case",
-    "switch-to-lowercase",
-    "switch-to-uppercase",
-    "trim-selections",
-    "undo",
-    "unindent",
-    // Task 5: windows, sticky Z, opening files.
-    "next-tile",
-    "split",
-    "vsplit",
-    "close-view",
-    "only",
-    "jump-view-left",
-    "jump-view-right",
-    "jump-view-up",
-    "jump-view-down",
-    "hsplit-new",
-    "vsplit-new",
-    "goto-file",
-    "goto-file-hsplit",
-    "goto-file-vsplit",
-];
+/// The gate whose S, E, P and F rows must all be ready: bound to their
+/// target and claimed by a behaviour test (Stage 11b-1 Task 6 replaced
+/// the per-task target list with the manifest's gate column).
+const GATE: &str = "11b-1";
 
 /// One manifest row.
 #[derive(Debug, Clone)]
@@ -223,7 +29,6 @@ struct Row {
     helix: String,
     class: char,
     target: String,
-    today: String,
     gate: String,
 }
 
@@ -245,7 +50,6 @@ fn manifest() -> Vec<Row> {
                 helix: f[2].to_owned(),
                 class: f[3].chars().next().unwrap(),
                 target: f[4].to_owned(),
-                today: f[5].to_owned(),
                 gate: f[6].to_owned(),
             }
         })
@@ -588,7 +392,6 @@ fn deferred_and_removed_keys_are_unbound() {
     let bound: Vec<String> = manifest()
         .iter()
         .filter(|r| matches!(r.class, 'D' | 'R'))
-        .filter(|r| !(REMOVALS_PENDING && r.today == "remove"))
         .filter_map(|r| {
             resolve(&ed, r.mode, &r.keys).map(|c| format!("{} {} -> {c}", r.mode, r.keys))
         })
@@ -608,9 +411,7 @@ fn rows_report_their_state() {
         .iter()
         .filter(|r| matches!(r.class, 'S' | 'E' | 'P' | 'F'))
     {
-        if !READY_TARGETS.contains(&r.target.as_str())
-            || (STICKY_PENDING && r.keys.starts_with("Z "))
-        {
+        if r.gate != GATE {
             continue;
         }
         let state = match resolve(&ed, r.mode, &r.keys) {
@@ -646,4 +447,18 @@ fn claims_name_real_rows() {
         unknown.is_empty(),
         "claims of rows the manifest lacks: {unknown:?}"
     );
+}
+
+/// A later gate's rows are not claimed yet: a claim means a behaviour
+/// test pressed the key, and their targets are not built.
+#[test]
+fn later_gates_are_not_claimed() {
+    let claims = claims();
+    let early: Vec<String> = manifest()
+        .iter()
+        .filter(|r| matches!(r.class, 'S' | 'E' | 'P' | 'F') && r.gate != GATE)
+        .filter(|r| claims.contains(&(r.mode.to_owned(), r.keys.clone())))
+        .map(|r| format!("{} {} (gate {})", r.mode, r.keys, r.gate))
+        .collect();
+    assert!(early.is_empty(), "claimed before their gate: {early:?}");
 }

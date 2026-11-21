@@ -45,8 +45,10 @@ mod event;
 mod find;
 mod hooks;
 mod ids;
+mod jumps;
 mod keymap;
 mod lsp;
+mod macros;
 mod markers;
 mod mode;
 mod options;
@@ -96,9 +98,13 @@ mod geometry_tests;
 mod goto_tests;
 mod gutter;
 #[cfg(test)]
+mod jumps_tests;
+#[cfg(test)]
 mod lsp_calls_tests;
 #[cfg(test)]
 mod lsp_tests;
+#[cfg(test)]
+mod macros_tests;
 #[cfg(test)]
 mod markers_tests;
 #[cfg(test)]
@@ -344,6 +350,10 @@ pub struct Editor {
     /// are reused, so their order is not the opening order.
     opened: slotmap::SecondaryMap<DocumentId, u64>,
     next_opened: u64,
+    /// Macro recording and replay (Stage 11b-1 T6).
+    macros: macros::Macros,
+    /// Each tile's jumplist, on the view the tile shows (Stage 11b-1 T6).
+    jumps: slotmap::SecondaryMap<ViewId, jumps::Jumps>,
 }
 
 impl Editor {
@@ -399,6 +409,8 @@ impl Editor {
             home_dir: None,
             opened: slotmap::SecondaryMap::new(),
             next_opened: 0,
+            macros: macros::Macros::default(),
+            jumps: slotmap::SecondaryMap::new(),
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -408,6 +420,8 @@ impl Editor {
         debug_assert!(mark.is_ok());
         let lsp = editor.register_namespace(lsp::LSP_NAMESPACE, Owner::BUILTIN);
         debug_assert!(lsp.is_ok());
+        let jumps = editor.register_namespace(jumps::JUMPS_NAMESPACE, Owner::BUILTIN);
+        debug_assert!(jumps.is_ok());
         // The native hook consumer: when a view closes, a key sequence or
         // count typed for it does not carry over to the next view.
         editor.subscribe(EventKinds::VIEW, Owner::BUILTIN, |ed, events| {
@@ -468,6 +482,7 @@ impl Editor {
         let doc = self.documents.insert(document);
         self.opened.insert(doc, self.next_opened);
         self.next_opened += 1;
+        self.join_replay(doc);
         self.apply_language(doc);
         doc
     }
@@ -546,6 +561,7 @@ impl Editor {
             .remove(view)
             .ok_or(EditorError::NoSuchView(view))?;
         self.tiling.remove(view);
+        self.drop_jumps(view);
         if let Some(doc) = self.documents.get_mut(removed.doc) {
             doc.remove_view(view);
         }
@@ -570,9 +586,11 @@ impl Editor {
         for view in removed.views() {
             self.views.remove(view);
             self.tiling.remove(view);
+            self.drop_jumps(view);
             self.options.forget_view(view);
             self.emit(EditorEvent::ViewClosed { view });
         }
+        self.forget_jumps_in(doc);
         self.options.forget_document(doc);
         self.chosen_language.remove(doc);
         self.refocus();
@@ -607,16 +625,18 @@ impl Editor {
         if self.tiling.contains(view) {
             return;
         }
+        // The tile's jumplist goes with it to the view it shows now.
         let replaced = self
             .focus
-            .is_some_and(|f| f != view && self.tiling.replace(f, view));
-        if !replaced {
-            match self.tiling.leaves().first() {
-                Some(&first) => {
-                    self.tiling.replace(first, view);
+            .filter(|&f| f != view && self.tiling.replace(f, view));
+        match (replaced, self.tiling.leaves().first().copied()) {
+            (Some(f), _) => self.move_jumps(f, view),
+            (None, Some(first)) => {
+                if self.tiling.replace(first, view) {
+                    self.move_jumps(first, view);
                 }
-                None => self.tiling.set_only(view),
             }
+            (None, None) => self.tiling.set_only(view),
         }
     }
 
@@ -992,6 +1012,8 @@ impl Editor {
     }
 
     fn handle_inner(&mut self, event: &Event) -> Effects {
+        // A macro records what the user sends, before it is handled.
+        let note = self.record_event(event);
         let mut fx = match event {
             Event::Resize { width, height } => {
                 self.screen = (*width, *height);
@@ -1027,6 +1049,9 @@ impl Editor {
             },
             Event::Key(key) => self.key(*key),
         };
+        if let Some(note) = note {
+            fx = fx.or(self.notify(note));
+        }
         // The search prompt's input changed: search again.
         fx = fx.or(self.search_incremental());
         if let Some(view) = self.focus {

@@ -745,6 +745,36 @@ static MODAL: &[(&str, &str, Body)] = &[
         |ed, cx| on_view(ed, cx, |ed, v| ed.yank(v, '+', true)),
     ),
     (
+        "record-macro",
+        "Start recording a macro into the register (@), or stop and save it (Q).",
+        |ed, _| ed.record_macro(),
+    ),
+    (
+        "replay-macro",
+        "Replay the register's macro (@) count times, as one undo step per document (q).",
+        |ed, cx| ed.replay_macro(cx.count()),
+    ),
+    (
+        "jump-forward",
+        "Go forward count entries in the jumplist (C-i, tab).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.jump(v, true, cx.count())),
+    ),
+    (
+        "jump-backward",
+        "Go back count entries in the jumplist (C-o).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.jump(v, false, cx.count())),
+    ),
+    (
+        "save-selection",
+        "Save the selections on the jumplist (C-s).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.push_jump(v);
+                ed.notify("selection saved to the jumplist")
+            })
+        },
+    ),
+    (
         "select-register",
         "Use the next key's register for the next command (\").",
         |ed, cx| {

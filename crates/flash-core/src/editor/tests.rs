@@ -22,9 +22,47 @@ fn alt(code: KeyCode) -> Event {
     key(code, Modifiers::ALT)
 }
 
+/// The Stage 6 keys these tests were written with (`A-z` undo, `A-y`
+/// redo, `A-down` add a cursor, `C-q` quit, `C-o` open, `C-v` paste,
+/// `C-home`/`C-end` in normal mode, `C-pageup`/`C-pagedown` views), which
+/// Stage 11b-1 removed from the
+/// defaults (manifest class R; DECISIONS 078). A test config binds them, so
+/// the tests keep driving the same commands through the same key path.
+pub(crate) const LEGACY_KEYS: &str = r#"
+[keys.insert]
+"A-z" = "undo"
+"A-y" = "redo"
+"A-Z" = "redo"
+"A-up" = "add-cursor-above"
+"A-down" = "add-cursor-below"
+"C-q" = "quit"
+"C-o" = "open"
+"C-v" = "paste"
+"C-pageup" = "previous-view"
+"C-pagedown" = "next-view"
+[keys.normal]
+"A-z" = "undo"
+"A-y" = "redo"
+"C-q" = "quit"
+"C-o" = "open"
+"C-home" = "move-document-start"
+"C-end" = "move-document-end"
+"C-pageup" = "previous-view"
+"C-pagedown" = "next-view"
+"#;
+
+/// Binds [`LEGACY_KEYS`] in `ed`'s user layer.
+pub(crate) fn legacy_keys(ed: &mut Editor) {
+    ed.load_config("legacy keys (test)", Some(LEGACY_KEYS));
+    assert_eq!(ed.config_errors(), [], "legacy keys");
+    // Not the tests' subject: the load's own message.
+    ed.message.clear();
+}
+
 /// An 80×24 editor with one document showing `s` in one focused view.
 fn editor(s: &str) -> (Editor, DocumentId, ViewId) {
     let mut ed = Editor::new(80, 24);
+    legacy_keys(&mut ed);
     let doc = ed.open(Text::from(s), None);
     let view = ed.open_view(doc).unwrap();
     insert_mode(&mut ed, view);
@@ -259,6 +297,7 @@ fn commit_from_background_view_maps_focused() {
 fn scroll_follows_primary_head() {
     let s: String = (0..40).map(|i| format!("line{i}\n")).collect();
     let mut ed = Editor::new(80, 11);
+    legacy_keys(&mut ed);
     let doc = ed.open(Text::from(s), None);
     let view = ed.open_view(doc).unwrap();
     assert_eq!(ed.view(view).unwrap().size(), (80, 10));

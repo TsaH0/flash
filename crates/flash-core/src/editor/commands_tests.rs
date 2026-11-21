@@ -30,6 +30,7 @@ fn typed(ed: &mut Editor, s: &str) {
 
 fn editor_with(s: &str, path: Option<&str>) -> (Editor, DocumentId, ViewId) {
     let mut ed = Editor::new(40, 10);
+    super::tests::legacy_keys(&mut ed);
     let doc = ed.open(Text::from(s), path.map(PathBuf::from));
     let view = ed.open_view(doc).unwrap();
     super::tests::insert_mode(&mut ed, view);
@@ -536,6 +537,9 @@ fn copy_with_nothing_selected_and_paste_with_nothing_copied() {
 fn ctrl_z_suspends_and_alt_keys_undo() {
     let (mut ed, doc, _) = editor_with("", None);
     typed(&mut ed, "ab");
+    // C-z suspends from normal mode (Helix; insert C-z was removed,
+    // owner 2026-11-21).
+    ed.handle(&plain(KeyCode::Esc));
     let fx = ed.handle(&ctrl('z'));
     assert!(fx.requests && !fx.text);
     assert_eq!(ed.take_requests(), [Request::Suspend]);

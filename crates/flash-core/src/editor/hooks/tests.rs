@@ -13,6 +13,7 @@ fn editor(s: &str) -> (Editor, DocumentId, ViewId) {
     let doc = ed.open(Text::from(s), None);
     let view = ed.open_view(doc).unwrap();
     crate::editor::tests::insert_mode(&mut ed, view);
+    crate::editor::tests::legacy_keys(&mut ed);
     (ed, doc, view)
 }
 

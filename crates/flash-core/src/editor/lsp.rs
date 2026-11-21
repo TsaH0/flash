@@ -572,6 +572,11 @@ impl Editor {
     /// Moves to a definition: in a document open in the editor, now; else
     /// once its file has loaded ([`Editor::opened`]).
     fn goto_location(&mut self, location: Location) -> Effects {
+        // An LSP jump is saved on the jumplist first (Helix's
+        // `jump_to_location`).
+        if let Some(view) = self.focus {
+            self.push_jump(view);
+        }
         let open = location.open.and_then(|(doc, revision, offset)| {
             let document = self.documents.get(doc)?;
             Some(if document.revision() == revision {
