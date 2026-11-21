@@ -742,6 +742,20 @@ impl Document {
         }
     }
 
+    /// `selection`, valid for the text at revision `from`, mapped to the
+    /// current text the way a commit maps other views' selections
+    /// ([`Selection::map`] through each logged change set). `None` if
+    /// `from` is evicted or in the future, or the selection does not fit
+    /// the text at `from`.
+    pub fn map_selection_from(&self, from: Revision, selection: &Selection) -> Option<Selection> {
+        let mut mapped = selection.clone();
+        for changes in self.log.after(from, self.revision).ok()? {
+            mapped = mapped.map(changes).ok()?;
+        }
+        mapped.validate(&self.text).ok()?;
+        Some(mapped)
+    }
+
     /// Maps `positions` (sorted, offsets in the text at revision `from`) to
     /// the current text through the revision log
     /// ([`RevisionLog::map_from`]), and checks that every result is a valid

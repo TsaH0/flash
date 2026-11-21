@@ -548,3 +548,27 @@ fn selection_version_counts_only_a_views_own_changes() {
     assert!(doc.remove_view(v[1]));
     assert_eq!(doc.selection_version(v[1]), None);
 }
+
+/// A selection from an older revision maps forward as a commit maps
+/// other views' selections; an evicted revision gives `None`.
+#[test]
+fn map_selection_from_maps_like_a_commit_or_gives_none() {
+    let log = RevisionLog::with_limits(NonZeroUsize::new(1).unwrap(), usize::MAX);
+    let mut doc = Document::new(Text::from("abc needle"), None).with_log(log);
+    let views = view_ids(1);
+    doc.add_view(views[0]);
+    let saved = Selection::single(Range::new(4, 10));
+    let insert = |doc: &mut Document, s: &str| {
+        let changes = ChangeSet::from_edits(doc.text().byte_len(), [(0..0, s)]).unwrap();
+        doc.commit(views[0], Transaction::new(changes, None))
+            .unwrap();
+    };
+    insert(&mut doc, "XYZ");
+    assert_eq!(
+        doc.map_selection_from(rev(0), &saved),
+        Some(Selection::single(Range::new(7, 13)))
+    );
+    assert_eq!(doc.map_selection_from(rev(1), &saved), Some(saved.clone()));
+    insert(&mut doc, "Q");
+    assert_eq!(doc.map_selection_from(rev(0), &saved), None, "evicted");
+}
