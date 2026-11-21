@@ -1,0 +1,136 @@
+//! Automatic LSP completion (owner request, built with Stage 11b-2;
+//! DECISIONS 085): with `auto-completion` on, typing in insert mode asks
+//! the server after `auto-completion-delay-ms` without another key.
+//!
+//! The core has no clock: the pause is a deadline the frontend waits for
+//! ([`Editor::deadline`]) and reports with [`Editor::tick_at`]; an event
+//! arriving after it fires it first ([`Editor::handle_at`]), so a replay
+//! makes the same requests at the same times. Replies go through the
+//! usual stale rule (DECISIONS 062): session, revision, focus and cursor.
+
+use std::time::Duration;
+
+use super::mode::ModeId;
+use super::options::{OptionId, OptionValue};
+use super::{DocumentId, Editor, Effects, Event, ViewId};
+use crate::document::{Revision, Timestamp};
+use crate::lsp::CallKind;
+use crate::motion::word::{Category, category};
+use crate::text::Direction;
+
+/// Word graphemes before the cursor needed to ask (Helix's default
+/// `completion-trigger-len`).
+const TRIGGER_LEN: usize = 2;
+
+/// A completion to ask for once typing pauses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AutoCompletion {
+    view: ViewId,
+    doc: DocumentId,
+    revision: Revision,
+    /// The primary cursor after the last key.
+    at: usize,
+    due: Timestamp,
+}
+
+impl Editor {
+    /// When the editor next needs [`tick_at`](Self::tick_at), if ever: an
+    /// automatic completion's typing pause ends then.
+    pub fn deadline(&self) -> Option<Timestamp> {
+        self.auto_completion.map(|a| a.due)
+    }
+
+    /// Tells the editor the time is `now` with no event: whatever is due
+    /// happens (an automatic completion is asked for).
+    pub fn tick_at(&mut self, now: Timestamp) -> Effects {
+        self.now = self.now.max(now);
+        let mut fx = self.delivering(|ed| ed.fire_due(now));
+        fx.requests = !self.requests.is_empty();
+        fx
+    }
+
+    /// Asks the completion due by `now`, if it is still for what is shown:
+    /// its view focused in insert mode, its document at the same revision,
+    /// one cursor where it was, and no call outstanding.
+    pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
+        let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
+            return Effects::default();
+        };
+        let current = self.focus == Some(a.view)
+            && self.lsp_call.is_none()
+            && self
+                .views
+                .get(a.view)
+                .is_some_and(|v| v.doc == a.doc && v.mode == ModeId::INSERT)
+            && self.documents.get(a.doc).is_some_and(|d| {
+                d.revision() == a.revision
+                    && d.selection(a.view).is_some_and(|s| s.ranges().len() == 1)
+            })
+            && self.cursor_position(a.view) == Some(a.at);
+        if !current {
+            return Effects::default();
+        }
+        self.lsp_request_as(a.view, CallKind::Completion, true)
+    }
+
+    /// After `event`: a key that changed the text (`typed`) in insert
+    /// mode, with the option on, a server session, one cursor and a word
+    /// of [`TRIGGER_LEN`] graphemes before it, starts the pause again;
+    /// any other key or a paste ends it. Resizes leave it.
+    pub(crate) fn note_auto_completion(&mut self, event: &Event, typed: bool) {
+        match event {
+            Event::Resize { .. } => return,
+            Event::Key(_) | Event::Paste { .. } => self.auto_completion = None,
+        }
+        if !typed || !matches!(event, Event::Key(_)) {
+            return;
+        }
+        self.auto_completion = self.auto_completion_after_typing();
+    }
+
+    fn auto_completion_after_typing(&self) -> Option<AutoCompletion> {
+        let view = self.focus?;
+        let v = self.views.get(view)?;
+        if v.mode != ModeId::INSERT {
+            return None;
+        }
+        let doc = v.doc;
+        let on = self
+            .options
+            .get(OptionId::AUTO_COMPLETION, Some(view), Some(doc));
+        if on != Some(OptionValue::Bool(true)) {
+            return None;
+        }
+        let document = self.documents.get(doc)?;
+        document.lsp_state()?.session?;
+        if document.selection(view)?.ranges().len() != 1 {
+            return None;
+        }
+        let at = self.cursor_position(view)?;
+        let word = document
+            .text()
+            .graphemes(at, Direction::Backward)
+            .ok()?
+            .take(TRIGGER_LEN)
+            .take_while(|g| category(g) == Category::Word)
+            .count();
+        if word < TRIGGER_LEN {
+            return None;
+        }
+        let delay =
+            match self
+                .options
+                .get(OptionId::AUTO_COMPLETION_DELAY_MS, Some(view), Some(doc))
+            {
+                Some(OptionValue::Int(ms)) => u64::try_from(ms).unwrap_or(0),
+                _ => 250,
+            };
+        Some(AutoCompletion {
+            view,
+            doc,
+            revision: document.revision(),
+            at,
+            due: self.now.saturating_add(Duration::from_millis(delay)),
+        })
+    }
+}

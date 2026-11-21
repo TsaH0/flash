@@ -9,7 +9,7 @@ use crate::lsp::{Call, CallKind, CompletionItem, Location, PopupContent, Reply, 
 use crate::{LineEnding, Range};
 
 /// The requests queued, split into the calls and the rest.
-fn calls(ed: &mut Editor) -> Vec<Call> {
+pub(super) fn calls(ed: &mut Editor) -> Vec<Call> {
     ed.take_requests()
         .into_iter()
         .filter_map(|r| match r {
@@ -27,7 +27,7 @@ fn one_call(ed: &mut Editor) -> Call {
 
 /// The answer to `call` from session 7 (the session `attached_editor`
 /// opens on).
-fn reply(call: &Call, body: ReplyBody) -> Reply {
+pub(super) fn reply(call: &Call, body: ReplyBody) -> Reply {
     Reply {
         id: call.id,
         session: 7,
@@ -54,7 +54,7 @@ fn loaded(s: &str) -> Loaded {
     }
 }
 
-fn item(label: &str, replace: Option<(usize, usize)>) -> CompletionItem {
+pub(super) fn item(label: &str, replace: Option<(usize, usize)>) -> CompletionItem {
     CompletionItem {
         label: label.into(),
         filter: label.into(),

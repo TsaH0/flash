@@ -35,10 +35,27 @@ use crossterm::event as ct;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::pipe::{PipeFlags, pipe_with};
 
+/// What [`Source::wait`] got.
+#[derive(Debug)]
+pub enum Waited<M> {
+    Msg(M),
+    /// The deadline passed with no message.
+    Timeout,
+    /// Every sender is gone.
+    Closed,
+}
+
+/// The time left until `until` (zero once passed), for a wait.
+fn left(until: Instant) -> Duration {
+    until.saturating_duration_since(Instant::now())
+}
+
 /// A message source for the main loop. `M` is the loop's message type.
 pub trait Source<M> {
-    /// The next message, waiting for one. `None`: every sender is gone.
-    fn wait(&mut self) -> io::Result<Option<M>>;
+    /// The next message, waiting for one, but not past `until` (the
+    /// editor's [`deadline`](flash_core::Editor::deadline); `None`: no
+    /// limit).
+    fn wait(&mut self, until: Option<Instant>) -> io::Result<Waited<M>>;
     /// The next message if one is ready.
     fn try_next(&mut self) -> io::Result<Option<M>>;
 }
@@ -49,8 +66,15 @@ pub struct Threaded<M> {
 }
 
 impl<M> Source<M> for Threaded<M> {
-    fn wait(&mut self) -> io::Result<Option<M>> {
-        Ok(self.rx.recv().ok())
+    fn wait(&mut self, until: Option<Instant>) -> io::Result<Waited<M>> {
+        Ok(match until {
+            None => self.rx.recv().map_or(Waited::Closed, Waited::Msg),
+            Some(until) => match self.rx.recv_timeout(left(until)) {
+                Ok(m) => Waited::Msg(m),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Waited::Timeout,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Waited::Closed,
+            },
+        })
     }
 
     fn try_next(&mut self) -> io::Result<Option<M>> {
@@ -157,18 +181,26 @@ impl<M> Polled<M> {
 }
 
 impl<M> Source<M> for Polled<M> {
-    fn wait(&mut self) -> io::Result<Option<M>> {
+    fn wait(&mut self, until: Option<Instant>) -> io::Result<Waited<M>> {
         loop {
             if let Some(m) = self.try_next()? {
-                return Ok(Some(m));
+                return Ok(Waited::Msg(m));
             }
+            let timeout = match until.map(left) {
+                Some(d) if d.is_zero() => return Ok(Waited::Timeout),
+                Some(d) => Some(rustix::event::Timespec {
+                    tv_sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                    tv_nsec: rustix::event::Nsecs::from(d.subsec_nanos()),
+                }),
+                None => None,
+            };
             let stdin = io::stdin();
             let stdin = stdin.as_fd();
             let mut fds = [
                 PollFd::new(&stdin, PollFlags::IN),
                 PollFd::new(&self.wake_read, PollFlags::IN),
             ];
-            match poll(&mut fds, None) {
+            match poll(&mut fds, timeout.as_ref()) {
                 Ok(_) => {}
                 Err(rustix::io::Errno::INTR) => {}
                 Err(e) => return Err(e.into()),
@@ -212,6 +244,25 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    /// A deadline ends the wait with `Timeout`; a message before it wins;
+    /// no sender: `Closed` (the editor's deadline, auto-completion).
+    #[test]
+    fn a_threaded_wait_stops_at_its_deadline() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        let mut source = Threaded { rx };
+        let start = Instant::now();
+        let until = start + Duration::from_millis(30);
+        assert!(matches!(source.wait(Some(until)).unwrap(), Waited::Timeout));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+        // Already passed: at once.
+        assert!(matches!(source.wait(Some(start)).unwrap(), Waited::Timeout));
+        tx.send(7).unwrap();
+        let far = Instant::now() + Duration::from_secs(60);
+        assert!(matches!(source.wait(Some(far)).unwrap(), Waited::Msg(7)));
+        drop(tx);
+        assert!(matches!(source.wait(None).unwrap(), Waited::Closed));
+    }
 
     /// Stage 7c review R5: with a terminal that never stops being
     /// readable, a queued channel message (a signal, a save or search

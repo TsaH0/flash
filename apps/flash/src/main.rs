@@ -45,7 +45,7 @@ use flash_app::io::{Done, Io};
 use flash_app::latency::{Frame, LspTimes, MAX_SAMPLES, Stages, Timing, event_time};
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::searcher::Searcher;
-use flash_app::source::{Polled, Source, Threaded, Waker};
+use flash_app::source::{Polled, Source, Threaded, Waited, Waker};
 use flash_core::trace::{
     self, DEFAULT_MAX_LINE, TRACE_VERSION, TraceEntry, TraceHeader, TraceReader, TraceSource,
     TraceWriter,
@@ -618,13 +618,29 @@ fn run_loop(
     // Whether a worker's panic has been reported (Stage 10b #7).
     let mut panic_reported = false;
     loop {
-        let Some(first) = source.wait()? else {
-            return Ok(Exit::Quit);
+        // The editor's next deadline (an automatic completion's typing
+        // pause) on the session's clock.
+        let deadline = editor.deadline();
+        let until = deadline.map(|t| session + Duration::from_nanos(t.as_nanos()));
+        let first = match source.wait(until)? {
+            Waited::Msg(m) => Some(m),
+            Waited::Closed => return Ok(Exit::Quit),
+            Waited::Timeout => None,
         };
         let start = Instant::now();
         let mut redraw = false;
         let mut full_redraw = false;
-        let mut next = Some(first);
+        if first.is_none() {
+            // At the deadline's own time, as a replay of the trace (whose
+            // next event fires it first) does.
+            if let Some(t) = deadline {
+                redraw |= editor.tick_at(t).needs_redraw();
+                let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+                redraw |= handled.redraw;
+                full_redraw |= handled.suspended;
+            }
+        }
+        let mut next = first;
         while let Some(msg) = next.take() {
             match msg {
                 Msg::Input(raw, read_at) => {

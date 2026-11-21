@@ -1428,6 +1428,40 @@ fn completion_after_a_pause_is_shown_and_accepted() {
     s.assert_restored();
 }
 
+/// Automatic completion (owner request): with `auto-completion = true`
+/// the list shows after a typing pause with no key pressed for it, and
+/// Tab accepts it as for Ctrl+Space.
+#[test]
+fn auto_completion_shows_the_list_after_a_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("a.rs");
+    fs::write(&doc, "fn main() {}\n").unwrap();
+    let config = lsp_config(dir.path(), &fake_server(), &[]);
+    let text = fs::read_to_string(&config)
+        .unwrap()
+        .replace("lsp = true\n", "lsp = true\nauto-completion = true\n");
+    fs::write(&config, text).unwrap();
+    let mut s = Session::start(&[Path::new("--config"), &config, &doc], &[]);
+    s.wait_ready();
+    s.wait_until("the server", |s| s.text().contains("test: started"));
+    let before = s.text().len();
+    s.send(b"Ozz");
+    s.wait_until("the list, unasked", |s| {
+        let t = unstyled(&s.text()[before..]);
+        t.contains("alpha") && t.contains("beta")
+    });
+    s.send(b"\x1b[B\t\x03:w\r");
+    s.wait_until("the save", |s| s.text().contains("saved "));
+    assert_eq!(
+        fs::read_to_string(&doc).unwrap(),
+        "beta_value\nfn main() {}\n"
+    );
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
 /// `text` without its CSI escape sequences (styles split drawn text).
 fn unstyled(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

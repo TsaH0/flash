@@ -2798,3 +2798,43 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   empty line, the unterminated and terminated last lines, `2 V`, `x V`,
   select mode); `editor::parity_tests::rows_report_their_state` with
   both gates.
+
+## 085 — Automatic LSP completion: a deadline the frontend waits for
+
+- **Date:** 2026-11-22 (owner request in STATUS "Feature requests",
+  built alongside Stage 11b-2)
+- **Decision:**
+  - Two global options: `auto-completion` (bool, off) and
+    `auto-completion-delay-ms` (0–60 000, default 250, Helix's
+    `completion-timeout`). With it on, a key that changes the text in
+    insert mode, in a document with a server session, with one cursor
+    and at least two word graphemes before it (Helix's
+    `completion-trigger-len`), (re)starts the pause; any other key or a
+    paste ends it. When the pause ends, completion is asked at the cursor
+    exactly as `C-space` does, if the view is still focused in insert
+    mode, the document at the same revision, one cursor where it was, and
+    no call outstanding. `C-space` and `C-x` work as before either way.
+  - Replies go through DECISIONS 062's rule (session, revision, focus,
+    cursor). An automatic ask is quiet: no message for an empty answer,
+    a failure, a timeout, no server, or several cursors (a key the user
+    pressed still reports them).
+  - **Time stays an input** (DECISIONS 017): the core keeps no clock.
+    `Editor::deadline()` says when it next needs time;
+    `Editor::tick_at(t)` reports it; `handle_at(event, t)` first fires
+    anything due by `t` (at its own deadline), so a trace replay makes the
+    same requests at the same times without recording ticks. The app's
+    `Source::wait` takes the deadline (`poll(2)` with a timeout, or
+    `recv_timeout`) and ticks at the deadline's own time, not the wake-up's.
+  - Not included: the server's trigger characters (`.`, `::`): flash-lsp
+    does not keep `completionProvider.triggerCharacters` yet, so a pause
+    right after `foo.` asks nothing until two word graphemes follow.
+- **Alternatives:** a timer thread in the frontend sending ticks (time
+  would not be an input, and replays would diverge); asking on every key
+  (one request per keystroke, most dropped as stale).
+- **Evidence:** `editor::auto_completion_tests` (off by default, one ask
+  after the pause and not before, the deadline moving with typing and
+  with the option, an overdue pause fired before the next event, what
+  does not ask, quiet answers, stale answers dropped, `C-space`/`C-x`);
+  `source::tests::a_threaded_wait_stops_at_its_deadline`; the pty test
+  `auto_completion_shows_the_list_after_a_pause` through the app and the
+  fake server (it fails with the main loop's tick removed).

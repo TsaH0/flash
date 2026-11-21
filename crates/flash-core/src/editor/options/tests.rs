@@ -26,6 +26,11 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::SYNTAX_MAX_BYTES, "syntax-max-bytes"),
             (OptionId::LSP, "lsp"),
             (OptionId::LINE_NUMBERS, "line-numbers"),
+            (OptionId::AUTO_COMPLETION, "auto-completion"),
+            (
+                OptionId::AUTO_COMPLETION_DELAY_MS,
+                "auto-completion-delay-ms"
+            ),
         ]
     );
     assert!(
@@ -97,7 +102,7 @@ fn registering_removing_and_owners() {
     o.remove_owner(plugin);
     assert_eq!((o.id("a"), o.id("b")), (None, None));
     assert!(o.info(b).is_none());
-    assert_eq!(o.iter().count(), 13, "built-ins stay");
+    assert_eq!(o.iter().count(), 15, "built-ins stay");
 }
 
 #[test]
