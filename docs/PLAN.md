@@ -1,13 +1,15 @@
-# FLASH — Master Engineering Plan (revision 4)
+# FLASH — Master Engineering Plan (revision 5)
 
-A fast, extensible Rust text editor built on the Crop rope, delivered in 12 gated stages.
+A fast, extensible Rust text editor built on the Crop rope, delivered in 13 gated stages.
 
 Revision 2 replaced the original 10-stage plan
 ([Appendix A](#appendix-a--changes-from-revision-1)). Revision 3 (2026-11-17, after Stage 7a)
 folds in a review of the measured latency and the code so far; it changes Stage 7b onward and
 is listed in [Appendix B](#appendix-b--changes-from-revision-2). Revision 4 (2026-11-19, after
 Stage 10) adds Stage 10b (review fixes) and Stage 11, and moves plugins to Stage 12
-([Appendix C](#appendix-c--changes-from-revision-3)).
+([Appendix C](#appendix-c--changes-from-revision-3)). Revision 5 (2026-11-22, during Stage
+11b-2) adds Stage 13, a Neovim keymap preset beside Helix's, after plugins
+([Appendix D](#appendix-d--changes-from-revision-4)).
 
 ---
 
@@ -989,6 +991,34 @@ and a command streaming output at once.
 **Tests**: register, override, unload, reload repeatedly, plugin error, runaway loop interrupted,
 stale proposed edit rejected, state cleanup, standing benchmark with plugins enabled.
 
+### Stage 13 — Neovim keymap preset beside Helix's *(owner request 2026-11-22; after Stage 12)*
+
+The owner's request is in STATUS ("Feature requests: Native Neovim bindings"); the
+[Neovim config audit](neovim-config-audit.md) lists their personal setup, which stays out of
+the preset. Its design and parity table are written for the owner's approval before anything
+is built, as Stage 11b's were.
+
+**Build**
+
+- Two presets of the default keymap: Helix's (Stages 11a–11c) and stock Neovim's
+  (`nvim --clean`, version pinned when the stage starts), chosen by one global option. Both
+  ship and are tested; neither is built from the other.
+- Neovim's behaviour, not only its key names: Normal, Insert, Replace, Visual (character,
+  line, block), Operator-pending and Command-line modes; operators with motions and text
+  objects, counts, registers, `.` repeat, marks, and the multicursor commands of Neovim 0.13
+  named in the request. Commands Flash lacks are rows in a parity table (same, deviation,
+  deferred), as in 11b.
+- Built on the Stage 7 registries and the Stage 12 scripting layer where a binding needs
+  state the keymap cannot express (operator-pending composition, `.`), so each preset stays
+  data plus commands.
+
+**Tests**: a behaviour test claims each parity row (the 11b `covers` rule); switching presets
+at runtime leaves no binding of the other; the latency gate with each preset.
+
+**Open for the owner (before the design):** which preset is the default for new
+installations (the request says Neovim's, with Helix's opt-in) and what an existing
+`config.toml` without the option gets.
+
 ---
 
 ## 6. Quality bar (all stages)
@@ -1003,7 +1033,7 @@ stale proposed edit rejected, state cleanup, standing benchmark with plugins ena
 - **Maintainability**: explicit ownership, no `Rc<RefCell>` state graph, no global mutable
   state, documented invariants, traits only where there are two real implementations.
 
-## 7. After the 12 stages
+## 7. After the 13 stages
 
 Native GPU frontend; persistent server with reconnecting clients; WASM or out-of-process plugins;
 file-backed large-file mode; crash-recovery journal; rope and marker-structure research. Replace
@@ -1126,3 +1156,13 @@ Made 2026-11-19 at the owner's request, after Stage 10.
    has 43 findings in four groups, one commit and one regression test per fix. Several entries
    reached the plan cut off, and they and the reviewer's 10 Stage 10 findings come from the
    full list.
+
+## Appendix D — Changes from revision 4
+
+Made 2026-11-22 at the owner's request, during Stage 11b-2.
+
+1. **A new Stage 13: a Neovim keymap preset beside Helix's**, after Stage 12 (owner: "after
+   the plugin stage"). It turns STATUS's unscheduled feature request into a stage; its
+   design, parity table and the default-preset decision come before it is built.
+2. **Automatic LSP completion** (another STATUS request) was built during Stage 11b-2 at the
+   owner's request (DECISIONS 085); it needs no stage of its own.

@@ -1,8 +1,11 @@
-"""Key -> test table for the Stage 11b-1 report: the manifest's S/E/P/F
-rows of gate 11b-1 and the tests whose covers(...) calls claim them (the
-same scan as editor::parity_tests::claims)."""
+"""Key -> test table for the Stage 11b reports: the manifest's S/E/P/F
+rows of the gates named after the root (default 11b-1: `keytable.py .`;
+11b-2: `keytable.py . 11b-2`; both: `keytable.py . 11b-1 11b-2`) and the
+tests whose covers(...) calls claim them (the same scan as
+editor::parity_tests::claims)."""
 import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
+gates = set(sys.argv[2:]) or {"11b-1"}
 src = root / "crates/flash-core/src"
 claims = {}
 
@@ -41,7 +44,7 @@ for line in (root / "docs/reference/helix-25.07.1/parity.tsv").read_text().split
     if line.startswith("#") or not line:
         continue
     mode, keys, helix, cls, target, _today, gate, note = line.split("\t")
-    if cls in "SEPF" and gate == "11b-1":
+    if cls in "SEPF" and gate in gates:
         rows.append((mode, keys, cls, target, sorted(claims.get(f"{mode} {keys}", ()))))
 missing = [r for r in rows if not r[4]]
 print(f"<!-- generated: {len(rows)} rows, {len(missing)} unclaimed -->")
