@@ -41,6 +41,9 @@ pub(crate) enum InputKind {
     SelectRegister,
     /// Insert `C-r`: the char's register is pasted at each cursor.
     InsertRegister,
+    /// `m i` / `m a` (`around`): the char names the text object
+    /// (Stage 11b-2).
+    TextObject { around: bool },
 }
 
 /// A command waiting for the next key.
@@ -199,6 +202,11 @@ impl Editor {
                 self.paste(p.view, c, super::commands::Paste::Cursor, count)
             }
             (InputKind::SelectRegister | InputKind::InsertRegister, _) => Effects::default(),
+            // An object takes a character key only (Helix's `event.char()`).
+            (InputKind::TextObject { around }, Arg::Char(c)) if key.code == KeyCode::Char(c) => {
+                self.select_textobject(p.view, around, c, count)
+            }
+            (InputKind::TextObject { .. }, _) => Effects::default(),
         };
         Some(done.or(fx))
     }

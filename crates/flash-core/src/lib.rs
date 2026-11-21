@@ -19,6 +19,7 @@ pub mod search;
 pub mod selection;
 pub mod syntax;
 pub mod text;
+pub mod textobject;
 pub mod theme;
 pub mod trace;
 pub mod transaction;

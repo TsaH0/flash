@@ -77,7 +77,7 @@ fn put(text: &Text, r: Range, at: usize, extend: bool) -> Result<Range, TextErro
 }
 
 impl Editor {
-    fn in_select(&self, view: ViewId) -> bool {
+    pub(super) fn in_select(&self, view: ViewId) -> bool {
         self.views
             .get(view)
             .is_some_and(|v| v.mode == ModeId::EXTEND)

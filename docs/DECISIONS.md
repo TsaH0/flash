@@ -2573,3 +2573,41 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     (it would push a jump), or `apps/flash/benches/editor.rs`'s pattern
     changed: its insert-mode `A-down` (add a cursor) is now unbound, so
     that one event no longer adds a cursor.
+
+## 079 — Text objects with the seek rule; `m m` by plain text; paragraphs
+
+- **Date:** 2026-11-21 (Stage 11b-2 T1; owner decisions 1 and 3 on the
+  plan)
+- **Decision:**
+  - `m i`/`m a` (normal and select) take the next character key as the
+    object, as Helix 25.07.1's `select_textobject`: `w`/`W` word, `p`
+    paragraph, `m` the closest bracket pair, any non-alphanumeric char a
+    pair; `t f a c T e` are tree-sitter objects (Task 3); `g` (a diff
+    hunk) reports `no diff for this document (no version control)`; any
+    other letter leaves the selection; a non-char key cancels. Select mode
+    stays select mode.
+  - **The seek rule** (owner): a pair around the cursor wins (Helix's
+    nesting search, `count` levels out, across lines); otherwise the next
+    pair after the cursor on its line, never one before it. A char that
+    pairs with itself (`" ' `` ` ``, any non-bracket) pairs left to right
+    on the cursor's line, a delimiter after an odd run of backslashes not
+    counting; a cursor on either delimiter belongs to that pair. No pair:
+    the selection stays and the status line says `no "(" pair on the
+    line`. `m i`/`m a` skip Helix's range check that refuses a cursor on
+    the text's last char. Surround (`m s m r m d`) keeps Helix's rule.
+  - **`m m` and the closest-pair object are plain text** (owner): Helix's
+    own fallback (`find_matching_bracket_plaintext`, at most 10 000
+    chars; `find_nth_closest_pairs_plain`, brackets only). Helix uses the
+    syntax tree when it has one, so brackets inside strings and comments
+    count in Flash; the `m m` rows are class P.
+  - `[ p`/`] p` port Helix's paragraph moves (select mode extends).
+  - The code is `crates/flash-core/src/textobject/` (MPL-2.0, ported from
+    `textobject.rs`, `surround.rs`, `match_brackets.rs` and
+    `movement.rs`, on byte offsets; words by grapheme). Helix's empty
+    last row counts as a blank line, as its `rope_is_line_ending` does.
+- **Alternatives:** Helix's pair search unchanged (needs the cursor
+  inside; owner: no); `m m` as a worker request (asynchronous).
+- **Evidence:** `textobject::tests` (Helix's word, paragraph, pair and
+  paragraph-move tests translated, the seek cases marked; one Helix
+  literal, `core-movement.rs.txt:2125`, changes its own text and is
+  replaced by the hand-traced result), `editor::objects_tests`.

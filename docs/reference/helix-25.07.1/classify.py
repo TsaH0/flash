@@ -115,6 +115,8 @@ PARTIAL = {
     "goto_file_hsplit": "local files only; Helix also opens URLs",
     "goto_file_vsplit": "local files only; Helix also opens URLs",
     "toggle_comments": "line comments only; Helix can choose block comments where a language has them",
+    # Owner 2026-11-21 (11b-2 plan, decision 1).
+    "match_brackets": "plain-text matching; Helix uses the syntax tree where it has one, so brackets inside strings and comments count here",
 }
 
 NOTES = {
