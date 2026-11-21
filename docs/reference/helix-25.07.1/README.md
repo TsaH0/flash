@@ -23,13 +23,23 @@ notice in its own file (for example `crates/flash-core/src/motion/word.rs`).
 | `view-lib.rs.txt` | `helix-view/src/lib.rs` | `ada0da9dbd2da484d5ed2cee7a11d5b60c33fff7d5b86d6965fa084d809f1864` |
 | `core-history.rs.txt` | `helix-core/src/history.rs` | `27505615855e5a2d368d04b9cbb2f98bdf8d0cfa78d7191e504da49c0db5501c` |
 | `core-increment-integer.rs.txt` | `helix-core/src/increment/integer.rs` | `9ab5b79fa51406b17020a4ca01f1880afe14c2be52a6515c67e912e5b79a3655` |
+| `core-textobject.rs.txt` | `helix-core/src/textobject.rs` | `47cbbbebd761ea51c8f1a09500649e6c9b12de6ccd7073123dde3cc310733898` |
+| `core-surround.rs.txt` | `helix-core/src/surround.rs` | `49ca553363322c27f9278550ed48993d1a19cb22b7cb825ac749cf1db71e2f5b` |
+| `core-match-brackets.rs.txt` | `helix-core/src/match_brackets.rs` | `f9a0f61c06d79400d58e7f474ea957337912390bb1f6d9699dd6a60d99f3b82b` |
+| `core-comment.rs.txt` | `helix-core/src/comment.rs` | `1d3405be4eb1ac8e5f68a46a165040938eb187375a943966f37d6b3d831647d5` |
+| `core-movement.rs.txt` | `helix-core/src/movement.rs` | `56f46be248f02e268b94e78eddf010061b8f746995dd7579dce9256b5afb3976` |
+| `queries-rust-textobjects.scm.txt` | `runtime/queries/rust/textobjects.scm` | `4479b2496fb55dddfb3be40dc7074926b8a82ef34f3049b8dc47eb65191edeae` |
+| `queries-c-textobjects.scm.txt` | `runtime/queries/c/textobjects.scm` | `58b22dde46f73ab9ba3181ef3f043836fd8c27894b7876ec24f5711bb8516e72` |
+| `queries-python-textobjects.scm.txt` | `runtime/queries/python/textobjects.scm` | `07a7f0ab5bb4f9668306b9db2511e0b10244b97eae71c5d02eb2c21485a4131b` |
 
 Fetched from `https://raw.githubusercontent.com/helix-editor/helix/<commit>/<path>`.
 The first was fetched for the 11b parity table; the others on 2026-11-21
 for the 11b-1 plan (macros, the jumplist, paste, window focus) and its
 Tasks 1–4 (finds, `put_cursor`, `repeat_last_motion`, registers,
 `align_view`, `last_edit_pos`, integer increment; the last is ported
-verbatim to `crates/flash-core/src/increment.rs`).
+verbatim to `crates/flash-core/src/increment.rs`). The text-object,
+surround, bracket, comment and movement sources and the three
+`textobjects.scm` queries were fetched on 2026-11-21 for the 11b-2 plan.
 
 Generated here:
 - `keys.tsv` (`python3 -I expand.py > keys.tsv`): one line per binding.
