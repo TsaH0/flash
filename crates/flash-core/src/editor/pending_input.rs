@@ -127,6 +127,11 @@ impl Editor {
         }
     }
 
+    /// The view a pending argument was asked for in, if any.
+    pub(crate) fn pending_input_view(&self) -> Option<ViewId> {
+        self.pending_input.as_ref().map(|p| p.view)
+    }
+
     /// Drops a pending argument (a focus or mode change).
     pub(crate) fn cancel_input(&mut self) {
         self.pending_input = None;
@@ -183,8 +188,11 @@ impl Editor {
             ) => self.find_line_ending(p.view, !till, backward, extend, count),
             (InputKind::Replace, arg) => self.replace_graphemes(p.view, arg),
             // Registers take a character key only (Helix's `event.char()`).
+            // The count typed before `"` stays for the next command
+            // (backlog B10).
             (InputKind::SelectRegister, Arg::Char(c)) if key.code == KeyCode::Char(c) => {
                 self.selected_register = Some(c);
+                self.count = p.count;
                 Effects::default()
             }
             (InputKind::InsertRegister, Arg::Char(c)) if key.code == KeyCode::Char(c) => {
@@ -280,15 +288,24 @@ impl Editor {
             };
             let mut edits = Vec::new();
             for r in sel.ranges().iter().filter(|r| !r.is_empty()) {
+                // A range inside a grapheme is widened to whole graphemes
+                // first, so every grapheme it touches is replaced (backlog
+                // B03).
+                text.check_offset(r.start())?;
+                text.check_offset(r.end())?;
+                let (start, end) = (
+                    mode::floor_grapheme(text, r.start()),
+                    mode::ceil_grapheme(text, r.end()),
+                );
                 let n = text
-                    .graphemes(r.start(), crate::text::Direction::Forward)?
-                    .scan(r.start(), |pos, g| {
+                    .graphemes(start, crate::text::Direction::Forward)?
+                    .scan(start, |pos, g| {
                         *pos += g.len();
                         Some(*pos)
                     })
-                    .take_while(|&end| end <= r.end())
+                    .take_while(|&e| e <= end)
                     .count();
-                edits.push((r.start()..r.end(), with.repeat(n)));
+                edits.push((start..end, with.repeat(n)));
             }
             let changes =
                 ChangeSet::from_edits(text.byte_len(), edits).map_err(TransactionError::from)?;
@@ -318,8 +335,12 @@ fn search_start(text: &Text, r: Range) -> usize {
 }
 
 /// The selection a find lands on: from the cursor to `at` in normal mode,
-/// from the anchor with `extend` (Helix's `put_cursor`).
+/// from the anchor with `extend` (Helix's `put_cursor`). A char found
+/// inside a grapheme (a combining mark) lands on the whole grapheme, so
+/// no later edit splits it (backlog B12).
 fn land(text: &Text, r: Range, at: usize, extend: bool) -> Result<Range, TextError> {
+    text.check_offset(at)?;
+    let at = mode::floor_grapheme(text, at);
     if extend {
         mode::put_cursor(text, r, at)
     } else {

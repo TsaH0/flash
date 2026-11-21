@@ -191,11 +191,13 @@ fn paste_is_line_wise_for_whole_lines() {
     ed.write_register('"', vec!["x\n".into()]).unwrap();
     press(&mut ed, "l P");
     assert_eq!(text(&ed, v), "x\none\ntwo");
-    // On the last line without a final newline, after goes at the end.
+    // On the last line without a final newline, after starts a line of
+    // its own (backlog B07; Helix joins it, DECISIONS 077).
     let (mut ed, v) = editor("one\ntwo");
     ed.write_register('"', vec!["x\n".into()]).unwrap();
     press(&mut ed, "j p");
-    assert_eq!(text(&ed, v), "one\ntwox\n");
+    assert_eq!(text(&ed, v), "one\ntwo\nx\n");
+    assert_eq!(ranges(&ed, v), [(8, 10)], "the pasted line, not the break");
     // A CRLF document gets its own line ending.
     let (mut ed, v) = editor("a\r\nb\r\n");
     ed.write_register('"', vec!["x\n".into()]).unwrap();

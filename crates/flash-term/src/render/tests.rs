@@ -631,6 +631,70 @@ fn the_prompt_replaces_the_status_line_and_scrolls() {
     assert_eq!(s.row(0), "text");
 }
 
+/// Backlog B30: while the prompt is open, what the editor says (a
+/// pattern that does not compile, an origin lost to the revision log) is
+/// drawn after the input, which keeps the cursor.
+#[test]
+fn the_prompt_shows_the_editors_message() {
+    let mut ed = Editor::new(60, 3);
+    let doc = ed.open(Text::from("text"), None);
+    ed.open_view(doc).unwrap();
+    for k in [KeyCode::Char('/'), KeyCode::Char('['), KeyCode::Enter] {
+        ed.handle(&plain(k));
+    }
+    assert!(ed.prompt().is_some(), "a bad pattern keeps the prompt");
+    assert!(!ed.message().is_empty());
+    let s = screen(&ed);
+    let row = s.row(2);
+    assert!(row.starts_with("/["), "{row:?}");
+    let shown = &ed.message()[..ed.message().len().min(20)];
+    assert!(row.contains(shown), "{row:?} lacks {shown:?}");
+    assert_eq!(s.cursor, Some((2, 2)), "the cursor stays in the input");
+    // Too narrow for the message: the input wins.
+    let mut ed = Editor::new(6, 3);
+    let doc = ed.open(Text::from("text"), None);
+    ed.open_view(doc).unwrap();
+    for k in [KeyCode::Char('/'), KeyCode::Char('['), KeyCode::Enter] {
+        ed.handle(&plain(k));
+    }
+    let s = screen(&ed);
+    assert!(s.row(2).starts_with("/["), "{:?}", s.row(2));
+    assert_eq!(s.cursor, Some((2, 2)));
+}
+
+/// Backlog B30: the lost-origin message, said while typing a pattern.
+#[test]
+fn the_prompt_shows_a_lost_origin() {
+    use flash_core::document::{Document, RevisionLog};
+    use flash_core::{ChangeSet, Transaction};
+    use std::num::NonZeroUsize;
+    let mut ed = Editor::new(100, 3);
+    let log = RevisionLog::with_limits(NonZeroUsize::new(1).unwrap(), usize::MAX);
+    let v = ed.open_document(Document::new(Text::from("abc needle"), None).with_log(log));
+    for c in "/ne".chars() {
+        ed.handle(&plain(KeyCode::Char(c)));
+    }
+    let doc = ed.view(v).unwrap().doc();
+    let other = ed.open_view(doc).unwrap();
+    ed.set_focus(v).unwrap();
+    for s in ["X", "Y"] {
+        let len = ed.document(doc).unwrap().text().byte_len();
+        let changes = ChangeSet::from_edits(len, [(0..0, s)]).unwrap();
+        ed.commit(other, Transaction::new(changes, None)).unwrap();
+    }
+    ed.handle(&plain(KeyCode::Char('e')));
+    assert!(
+        ed.message().contains("changed too much"),
+        "{}",
+        ed.message()
+    );
+    let s = screen(&ed);
+    let row = s.row(2);
+    assert!(row.starts_with("/nee"), "{row:?}");
+    assert!(row.contains("changed too much"), "{row:?}");
+    assert_eq!(s.cursor, Some((4, 2)));
+}
+
 #[test]
 fn without_focus_the_screen_is_cleared() {
     let mut ed = editor_with("hello", 20, 5);

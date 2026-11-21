@@ -236,7 +236,8 @@ impl Editor {
         let Some(current) = self.views.get(view).map(|v| v.doc) else {
             return Effects::default();
         };
-        let docs: Vec<_> = self.documents.keys().collect();
+        // Opening order, not slot order (backlog B06).
+        let docs = self.documents_in_open_order();
         let Some(i) = docs.iter().position(|&d| d == current) else {
             return Effects::default();
         };
@@ -251,6 +252,11 @@ impl Editor {
             (i + n - steps) % n
         };
         let target = docs[j];
+        // A whole cycle comes back here: the tile keeps its view and
+        // cursor (backlog B29).
+        if target == current {
+            return Effects::default();
+        }
         let on_screen: Vec<ViewId> = self.tiles.iter().map(|&(v, _)| v).collect();
         let reuse = self
             .views
@@ -357,11 +363,13 @@ impl Editor {
             first
         } else {
             let bottom = step(&mut v.layout, text, top, height as isize - 1);
-            let last = row_start(&v.layout, doc, bottom);
-            if last >= cursor {
+            // Rows, not offsets: a cursor inside the bottom row is still
+            // visible (backlog B05).
+            let at = v.layout.locate(text, cursor).map(|l| (l.line, l.row));
+            if at.is_some_and(|at| at <= bottom) {
                 return fx;
             }
-            last
+            row_start(&v.layout, doc, bottom)
         };
         let Some(selection) = self.selection(view).cloned() else {
             return fx;

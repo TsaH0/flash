@@ -4,8 +4,12 @@
 //
 // Ported from Helix (https://github.com/helix-editor/helix), tag 25.07.1,
 // commit a05c151bb6e8e9c65ec390b0ae2afe7a5efd619b:
-// helix-core/src/increment/integer.rs, unchanged apart from this header
-// and the module doc. The full licence is in LICENSES/MPL-2.0.txt.
+// helix-core/src/increment/integer.rs. Changed from Helix: this header,
+// the module doc, an `i128` amount (a count wider than `i64` no longer
+// wraps), unsigned arithmetic for prefixed bases, a decimal width that
+// does not subtract the separators twice, and no extra separators when
+// two are adjacent (Flash backlog B16, B17, B21, B24; DECISIONS 077).
+// The full licence is in LICENSES/MPL-2.0.txt.
 
 //! Incrementing integers (Stage 11b-1 T4, `C-a`/`C-x`): the selection's
 //! whole text, in base 10, or 2, 8 and 16 with a `0b`, `0o` or `0x`
@@ -25,7 +29,7 @@ const SEPARATOR: char = '_';
 /// An integer can contain `_` as a separator but may not start or end with a separator.
 /// Base 10 integers can go negative, but bases 2, 8, and 16 cannot.
 /// All addition and subtraction is saturating.
-pub fn increment(selected_text: &str, amount: i64) -> Option<String> {
+pub fn increment(selected_text: &str, amount: i128) -> Option<String> {
     if selected_text.is_empty()
         || selected_text.ends_with(SEPARATOR)
         || selected_text.starts_with(SEPARATOR)
@@ -56,13 +60,14 @@ pub fn increment(selected_text: &str, amount: i64) -> Option<String> {
     let mut new_text = if radix == 10 {
         let number = &word;
         let value = i128::from_str_radix(number, radix).ok()?;
-        let new_value = value.saturating_add(amount as i128);
+        let new_value = value.saturating_add(amount);
 
+        // `number` already excludes the separators.
         let format_length = match (value.is_negative(), new_value.is_negative()) {
             (true, false) => number.len() - 1,
             (false, true) => number.len() + 1,
             _ => number.len(),
-        } - separator_rtl_indexes.len();
+        };
 
         if number.starts_with('0') || number.starts_with("-0") {
             format!("{:01$}", new_value, format_length)
@@ -72,8 +77,12 @@ pub fn increment(selected_text: &str, amount: i64) -> Option<String> {
     } else {
         let number = &word[2..];
         let value = u128::from_str_radix(number, radix).ok()?;
-        let new_value = (value as i128).saturating_add(amount as i128);
-        let new_value = if new_value < 0 { 0 } else { new_value };
+        // Unsigned: a value above `i128::MAX` must not turn negative.
+        let new_value = if amount < 0 {
+            value.saturating_sub(amount.unsigned_abs())
+        } else {
+            value.saturating_add(amount.unsigned_abs())
+        };
         let format_length = selected_text.len() - 2 - separator_rtl_indexes.len();
 
         match radix {
@@ -115,7 +124,10 @@ pub fn increment(selected_text: &str, amount: i64) -> Option<String> {
         };
 
         let prefix_length = if radix == 10 { 0 } else { 2 };
-        if let Some(mut index) = new_text.find(SEPARATOR) {
+        // Adjacent separators give no group size to repeat (and a
+        // spacing of 0 would never end the loop).
+        let first = new_text.find(SEPARATOR).filter(|_| spacing > 0);
+        if let Some(mut index) = first {
             while index - prefix_length > spacing {
                 index -= spacing;
                 new_text.insert(index, SEPARATOR);
@@ -238,6 +250,47 @@ mod test {
         for (original, amount, expected) in tests {
             assert_eq!(increment(original, amount).unwrap(), expected);
         }
+    }
+
+    /// B17, B24: the decimal width counts digits once; adjacent
+    /// separators neither underflow nor loop.
+    #[test]
+    fn separators_count_once_in_the_width() {
+        let tests = [
+            ("00_99", 1, "01_00"),
+            ("0_09", 1, "0_10"),
+            ("1___2", 1, "1___3"),
+            ("9___9", 1, "10___0"),
+            ("1_2_3", 1, "1_2_4"),
+            ("9_9_9", 1, "1_0_0_0"),
+            ("-0_01", -1, "-0_02"),
+        ];
+        for (original, amount, expected) in tests {
+            assert_eq!(increment(original, amount).unwrap(), expected, "{original}");
+        }
+    }
+
+    /// B16: prefixed bases stay unsigned above `i128::MAX`.
+    #[test]
+    fn large_unsigned_values_do_not_turn_negative() {
+        let max = "0xffffffffffffffffffffffffffffffff";
+        assert_eq!(
+            increment(max, -1).unwrap(),
+            "0xfffffffffffffffffffffffffffffffe"
+        );
+        assert_eq!(increment(max, 1).unwrap(), max, "saturates at u128::MAX");
+        assert_eq!(
+            increment("0x80000000000000000000000000000000", -1).unwrap(),
+            "0x7fffffffffffffffffffffffffffffff"
+        );
+    }
+
+    /// B21: an amount wider than `i64` keeps its sign.
+    #[test]
+    fn wide_amounts_keep_their_sign() {
+        let big = 9_223_372_036_854_775_808_i128; // 2^63
+        assert_eq!(increment("7", big).unwrap(), "9223372036854775815");
+        assert_eq!(increment("7", -big).unwrap(), "-9223372036854775801");
     }
 
     #[test]

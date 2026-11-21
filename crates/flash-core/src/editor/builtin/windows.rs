@@ -129,7 +129,10 @@ impl Editor {
                 skipped_url = true;
                 continue;
             }
-            let path = base.join(PathBuf::from(&name));
+            let path = match expand_home(&name, self.home_dir.as_deref()) {
+                Some(home) => home,
+                None => base.join(PathBuf::from(&name)),
+            };
             let open = self
                 .documents
                 .iter()
@@ -150,6 +153,19 @@ impl Editor {
             fx = fx.or(self.notify("opening a URL is not supported (local files only)"));
         }
         fx
+    }
+}
+
+/// `~` or `~/rest` under `home` (Helix's `expand_tilde`); `None` for any
+/// other name, or without a home.
+fn expand_home(name: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let home = home?;
+    match name.strip_prefix('~')? {
+        "" => Some(home.to_path_buf()),
+        rest => rest
+            .strip_prefix(std::path::MAIN_SEPARATOR)
+            .or_else(|| rest.strip_prefix('/'))
+            .map(|rest| home.join(rest)),
     }
 }
 

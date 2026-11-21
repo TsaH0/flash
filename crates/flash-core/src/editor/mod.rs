@@ -83,6 +83,8 @@ pub use select::RegexAction;
 pub use tiles::{Rect, Separator};
 
 #[cfg(test)]
+mod backlog_tests;
+#[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
 mod edit_tests;
@@ -335,6 +337,13 @@ pub struct Editor {
     pending_input: Option<pending_input::PendingInput>,
     /// The last repeatable motion, for `A-.`.
     last_motion: Option<pending_input::LastMotion>,
+    /// The user's home directory, for `~` in file names (the frontend
+    /// sets it; the core reads no environment).
+    home_dir: Option<PathBuf>,
+    /// Each document's place in opening order (`g n`/`g p`): slot keys
+    /// are reused, so their order is not the opening order.
+    opened: slotmap::SecondaryMap<DocumentId, u64>,
+    next_opened: u64,
 }
 
 impl Editor {
@@ -387,6 +396,9 @@ impl Editor {
             lsp_goto: None,
             pending_input: None,
             last_motion: None,
+            home_dir: None,
+            opened: slotmap::SecondaryMap::new(),
+            next_opened: 0,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -454,8 +466,17 @@ impl Editor {
         document.set_group_pause(self.group_pause(None));
         document.set_group_max_bytes(self.group_max_bytes(None));
         let doc = self.documents.insert(document);
+        self.opened.insert(doc, self.next_opened);
+        self.next_opened += 1;
         self.apply_language(doc);
         doc
+    }
+
+    /// The open documents in the order they were opened.
+    pub(crate) fn documents_in_open_order(&self) -> Vec<DocumentId> {
+        let mut docs: Vec<DocumentId> = self.documents.keys().collect();
+        docs.sort_by_key(|&d| self.opened.get(d).copied().unwrap_or(u64::MAX));
+        docs
     }
 
     fn default_line_ending(&self) -> LineEnding {
@@ -788,6 +809,12 @@ impl Editor {
         Ok(())
     }
 
+    /// Sets the home directory that `~` stands for at the start of a file
+    /// name (`g f`; `None`: `~` is literal).
+    pub fn set_home_dir(&mut self, home: Option<PathBuf>) {
+        self.home_dir = home;
+    }
+
     /// The time of the event being handled: the last one given to
     /// [`handle_at`](Self::handle_at).
     pub fn now(&self) -> Timestamp {
@@ -1068,6 +1095,12 @@ impl Editor {
         let mut resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
         if let Some(action) = resolved.first.take() {
             fx = fx.or(self.run_action(&action));
+            // The prefix's action waits for an argument (`f` beside an
+            // `f z` chord): the key is that argument (backlog B15).
+            if let Some(arg) = self.feed_input(key) {
+                self.keymap.cancel();
+                return fx.or(arg);
+            }
             // The prefix's action changed the mode (or opened a prompt) or
             // the focus: the key was resolved for the old pane and mode; it
             // starts over in the new ones, with the new pane's timeout
@@ -1082,7 +1115,14 @@ impl Editor {
         }
         match resolved.step {
             Step::Run(action) => fx = fx.or(self.run_action(&action)),
-            Step::Pending | Step::Cancelled => fx.pending = true,
+            Step::Pending => fx.pending = true,
+            // An abandoned sequence drops the prefixes typed for it
+            // (Helix clears the register once no keys are pending).
+            Step::Cancelled => {
+                self.count = None;
+                self.selected_register = None;
+                fx.pending = true;
+            }
             Step::Unbound => fx = fx.or(self.unbound(mode, key)),
         }
         self.label_input(keys);
@@ -1113,6 +1153,7 @@ impl Editor {
 
     fn unbound(&mut self, mode: ModeId, key: KeyEvent) -> Effects {
         self.count = None;
+        self.selected_register = None;
         let printable = match key.code {
             KeyCode::Char(c) if !key.modifiers.ctrl && !key.modifiers.alt => Some(c),
             _ => None,
@@ -1402,12 +1443,14 @@ impl Editor {
     }
 
     /// The only writer of `self.focus` (Stage 11a). A real change of focus,
-    /// to another view or to none, drops a pending key sequence and the
-    /// count: they were typed for the pane that had focus.
+    /// to another view or to none, drops a pending key sequence, the
+    /// count and a selected register: they were typed for the pane that
+    /// had focus.
     fn focus_to(&mut self, view: Option<ViewId>) {
         if self.focus != view {
             self.keymap.cancel();
             self.count = None;
+            self.selected_register = None;
             self.cancel_input();
         }
         self.focus = view;
