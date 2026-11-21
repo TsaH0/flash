@@ -3,7 +3,8 @@
 Status: **done, awaiting the owner's approval** (2026-11-22). Branch
 `stage-11b`. The owner's review of the gate (`9a8af5b`) held approval
 with seven findings, a quadratic seek and a layout bug; all fixed
-(DECISIONS 087, section "Owner's review").
+(DECISIONS 087). The second review (`b0e476b`) found five more; all
+fixed (DECISIONS 088). Both in section "Owner's review".
 
 - Design: `docs/superpowers/specs/2026-11-21-stage-11b-design.md`.
 - Plan: `docs/superpowers/plans/2026-11-21-stage-11b-2-objects-and-overlays.md`
@@ -33,6 +34,10 @@ with seven findings, a quadratic seek and a layout bug; all fixed
 | Owner's review | `06b4b92` | A hard link to the open file is the same file |
 | Owner's review | `2fd669f` | The bracket seek in one pass (140 ms → 156 µs) |
 | Owner's review | `3b9a79b` | Layout: a row's read reaches into the next character (pre-11b-2) |
+| Review 2 | `dd83550` | A key awaited also belongs to its selection |
+| Review 2 | `96c9e51` | Completion lists stay out of prompts, accepts and old modes |
+| Review 2 | `ea2535a` | No line breaks or control chars in `comment-token` |
+| Review 2 | `b746417` | The closest-pair search shares its backward searches (1.6 s → 0.8 ms) |
 
 ## What changed for the user
 
@@ -240,6 +245,24 @@ before).
   --workspace --offline --release --no-fail-fast` pass; the layout
   proptests pass at 100 000 release cases; the reviewer's seven tests
   pass unchanged against the tree.
+- **Owner's second review** of `b0e476b` (2026-11-22), each reproduced by
+  a failing test first (DECISIONS 088):
+
+| Priority | Finding | Fix |
+|---|---|---|
+| High | a late completion opened over the save-conflict question; `ret` accepted it | popups and the pause need no prompt open (`96c9e51`) |
+| High | `m r` replaced the old pair after a definition reply moved the cursor | a wait also belongs to its selection version (`dd83550`) |
+| Medium | accepting a completion scheduled another ask; the next `ret` accepted again | an accept starts no pause (`96c9e51`) |
+| Medium | `m i m` quadratic in unmatched closes (1.6 s at 32 000) | shared backward searches, 0.8 ms (`b746417`) |
+| Low | `comment-token = "//\n//"` accepted | no line breaks or control characters (`ea2535a`) |
+| Also | the pause fired behind a prompt; an answer came back after `esc i` | fixed with the above (`96c9e51`) |
+
+  After the fixes: fmt, clippy, `cargo test --workspace --offline`
+  (`flash-core` lib 794 of 794) and `PROPTEST_CASES=4096 cargo test
+  --workspace --offline --release --no-fail-fast` (finished, syntax
+  proptests included) pass; the reviewer's 14 tests pass unchanged. The
+  interactive pty check (release, 1 MB as Rust, three runs) measured key
+  p50 / p99 of 83–101 / 234–278 µs.
 - **Independent adversarial review** (gate step 4): not run; waits for
   the owner's go-ahead.
 

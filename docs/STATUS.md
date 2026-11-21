@@ -219,7 +219,9 @@ alongside it.
   (`9a8af5b`) found seven more (two High: `m r` after a paste, a late
   completion in normal mode), a quadratic bracket seek and a pre-11b-2
   soft-wrap cache bug (CR becoming CRLF); all fixed with failing-first
-  tests (DECISIONS 087).
+  tests (DECISIONS 087). Its second review (`b0e476b`) found five more
+  (two High: a completion over the save question, `m r` after a
+  definition jump); all fixed (DECISIONS 088).
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input

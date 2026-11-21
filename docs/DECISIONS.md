@@ -2905,3 +2905,43 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `layout::tests::review_cached_wrap_matches_fresh_after_cr_becomes_crlf`
   with the proptest seed; the reviewer's seven tests also pass unchanged
   against the tree. Layout proptests at 100 000 release cases pass.
+
+## 088 — The second review (`b0e476b`): what a wait and a popup belong to
+
+- **Date:** 2026-11-22 (owner's second review of 11b-2; five findings and
+  two neighbouring cases, each reproduced by a failing test)
+- **Decision:**
+  - **A pending argument belongs to its document's revision and its
+    view's selection** (High; extends DECISIONS 087). Both are stamped
+    when the event that asked for it settles (after `enforce_min` and
+    scrolling), so the command's own selection change is part of it
+    (`m r` shows the pair's positions while it waits); any later change,
+    from a key or from outside `handle` (a definition reply, a click),
+    ends the wait, and the next key acts as usual.
+  - **Hover and completion popups never sit under a prompt or question**
+    (High): a reply that arrives while one is open is not shown, an open
+    list is not current while one is open (so `ret` goes to the
+    question), and the automatic pause does not ask behind one.
+  - **Leaving a mode ends the view's hover and completion call**, its
+    popup and a pending automatic ask: an answer does not come back after
+    `esc i` with the cursor where it was.
+  - **Accepting a completion starts no pause** (Medium): the accepted
+    text is not typing, so `ret` after a pause starts a line. Typing after
+    it asks as usual.
+  - **`comment-token` has no line breaks or control characters** (Low).
+  - **The closest-pair search shares its backward searches**
+    (performance; `m i m`, `m d m`, `m r m`): a close matched by an
+    earlier search is jumped over (its stretch is balanced for its pair),
+    and a failed search ends later ones of the same pair that reach it.
+    The outer stack's pops are not reused: a pop across pair kinds
+    (`( [ ) ] )`) is not balanced for one kind. 32 000 unmatched `)`:
+    1.6 s → 0.8 ms in release; proptests compare it with the old search
+    (mixed brackets, and parens only at 200 000 cases).
+- **Evidence:** `editor::surround_tests::review_a_new_selection_while_m_r_waits_drops_it`;
+  `editor::auto_completion_tests::review_a_late_completion_does_not_open_over_a_question`,
+  `review_the_pause_does_not_ask_behind_a_prompt`,
+  `review_accepting_does_not_ask_again`,
+  `review_leaving_the_mode_ends_its_ask`;
+  `editor::comments_tests::review_a_token_with_a_line_break_is_refused`;
+  `textobject::tests::closest_pairs_shared_searches`. The reviewer's 14
+  tests from both rounds pass unchanged against the tree.
