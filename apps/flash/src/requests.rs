@@ -94,14 +94,11 @@ pub fn execute(
             let result = match editor.document(doc) {
                 Some(d) => {
                     // The conflict check compares against what was loaded
-                    // from (or saved to) this path; a new path must not
+                    // from (or saved to) the document's file, if `path`
+                    // names it under any spelling; a new path must not
                     // exist yet.
-                    let expected = if d.path() == Some(path.as_path()) {
-                        d.disk()
-                    } else {
-                        None
-                    };
-                    file::save(&path, d.text(), d.bom(), expected, force)
+                    let own = d.path().zip(d.disk());
+                    file::save_document(&path, d.text(), d.bom(), own, force)
                 }
                 None => return Ok(Outcome::Done(Effects::default())),
             };

@@ -145,6 +145,31 @@ pub fn save(
     save_with(path, text, bom, expected, force, &mut |_| Ok(()))
 }
 
+/// [`save`] for a document whose own file is `own`: the path it was
+/// loaded from or last saved to, and the disk state then. The conflict
+/// check compares against that state if `path` names the same file under
+/// any spelling (`./a`, `d/../a`, absolute or relative, a symlink to it:
+/// [`same_path_target`]); otherwise `path` must not exist yet.
+pub fn save_document(
+    path: &Path,
+    text: &Text,
+    bom: bool,
+    own: Option<(&Path, &DiskState)>,
+    force: bool,
+) -> Result<Saved, SaveError> {
+    let expected = own
+        .filter(|&(p, _)| same_path_target(p, path))
+        .map(|(_, d)| d);
+    save(path, text, bom, expected, force)
+}
+
+/// Whether `a` and `b` name the same file: equal, or equal once resolved
+/// as a save resolves its target (symlinks followed, `.` and `..` gone).
+/// A path that cannot be resolved is only itself.
+pub fn same_path_target(a: &Path, b: &Path) -> bool {
+    a == b || matches!((resolve(a), resolve(b)), (Ok(x), Ok(y)) if x == y)
+}
+
 /// [`save`] with `hook` called before each [`Phase`]; an error from it
 /// fails that phase (tests inject failures this way). An error at
 /// [`Phase::Ownership`] means "ownership cannot be kept".

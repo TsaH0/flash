@@ -107,10 +107,12 @@ pub struct SaveSnapshot {
     pub text: Text,
     /// Whether to write a UTF-8 BOM.
     pub bom: bool,
-    /// The disk state the conflict check compares against: the document's,
-    /// if `path` is where it was loaded from or last saved to; `None` for a
-    /// new path (which must not exist yet).
-    pub expected: Option<DiskState>,
+    /// The document's own file (where it was loaded from or last saved
+    /// to) and its disk state then. The save compares against it if its
+    /// path names that file under any spelling
+    /// ([`file::save_document`](crate::file::save_document)); otherwise
+    /// the path must not exist yet. `None`: never on disk.
+    pub own: Option<(PathBuf, DiskState)>,
     /// The history node whose text this is.
     pub node: NodeId,
 }
@@ -204,22 +206,19 @@ impl Editor {
         }
     }
 
-    /// Starts saving `doc` to `path`: the text, BOM, and expected disk
-    /// state to hand to `file::save` on another thread. Ends the open undo
-    /// group, so typing during the save starts a new node and the snapshot's
-    /// node keeps exactly the text being written. `None` if `doc` is gone.
-    pub fn save_snapshot(&mut self, doc: DocumentId, path: &Path) -> Option<SaveSnapshot> {
+    /// Starts saving `doc`: the text, BOM, and the document's own file and
+    /// disk state, to hand to `file::save_document` on another thread with
+    /// the path to save to. Ends the open undo group, so typing during the
+    /// save starts a new node and the snapshot's node keeps exactly the
+    /// text being written. `None` if `doc` is gone.
+    pub fn save_snapshot(&mut self, doc: DocumentId) -> Option<SaveSnapshot> {
         let d = self.documents.get_mut(doc)?;
         d.checkpoint();
         d.save_started(d.history().head());
         Some(SaveSnapshot {
             text: d.text().clone(),
             bom: d.bom(),
-            expected: if d.path() == Some(path) {
-                d.disk().copied()
-            } else {
-                None
-            },
+            own: d.path().map(Path::to_path_buf).zip(d.disk().copied()),
             node: d.history().head(),
         })
     }

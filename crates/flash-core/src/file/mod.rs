@@ -27,7 +27,7 @@ use crate::text::{Text, TextBuilder};
 
 mod save;
 
-pub use save::{Phase, SaveError, SaveMethod, Saved, save};
+pub use save::{Phase, SaveError, SaveMethod, Saved, same_path_target, save, save_document};
 
 #[cfg(test)]
 mod tests;
