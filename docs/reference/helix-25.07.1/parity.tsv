@@ -30,7 +30,7 @@ normal	G	goto_line	S	goto-line	build	11b-1	-
 normal	g g	goto_file_start	S	goto-file-start	rebind	11b-1	a count is a line number: 5 g g (behaviour test)
 normal	g |	goto_column	S	goto-column	build	11b-1	-
 normal	g e	goto_last_line	S	goto-last-line	rebind	11b-1	the synthetic row after a final newline is skipped (behaviour test)
-normal	g f	goto_file	S	goto-file	build	11b-1	local files only; Helix also opens URLs (gap recorded, owner 2026-11-21)
+normal	g f	goto_file	P	goto-file	build	11b-1	local files only; Helix also opens URLs
 normal	g h	goto_line_start	S	move-line-start	bound	11b-1	-
 normal	g l	goto_line_end	S	move-line-end	bound	11b-1	-
 normal	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	build	11b-1	-
@@ -163,8 +163,8 @@ normal	C-w C-v	vsplit	S	vsplit	build	11b-1	-
 normal	C-w v	vsplit	S	vsplit	build	11b-1	-
 normal	C-w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
 normal	C-w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	C-w f	goto_file_hsplit	S	goto-file-hsplit	build	11b-1	local files only (as g f)
-normal	C-w F	goto_file_vsplit	S	goto-file-vsplit	build	11b-1	local files only (as g f)
+normal	C-w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
+normal	C-w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
 normal	C-w C-q	wclose	S	close-view	build	11b-1	-
 normal	C-w q	wclose	S	close-view	build	11b-1	-
 normal	C-w C-o	wonly	S	only	build	11b-1	-
@@ -189,7 +189,7 @@ normal	C-w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
 normal	C-w n s	hsplit_new	S	hsplit-new	build	11b-1	-
 normal	C-w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
 normal	C-w n v	vsplit_new	S	vsplit-new	build	11b-1	-
-normal	C-c	toggle_comments	S	toggle-comments	rebind	11b-2	line-comment token only: Helix can choose block comments where a language has them (gap recorded)
+normal	C-c	toggle_comments	P	toggle-comments	rebind	11b-2	line comments only; Helix can choose block comments where a language has them
 normal	C-i	jump_forward	S	jump-forward	build	11b-1	-
 normal	tab	jump_forward	S	jump-forward	build	11b-1	-
 normal	C-o	jump_backward	S	jump-backward	rebind	11b-1	-
@@ -231,8 +231,8 @@ normal	space w C-v	vsplit	S	vsplit	build	11b-1	-
 normal	space w v	vsplit	S	vsplit	build	11b-1	-
 normal	space w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
 normal	space w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	space w f	goto_file_hsplit	S	goto-file-hsplit	build	11b-1	local files only (as g f)
-normal	space w F	goto_file_vsplit	S	goto-file-vsplit	build	11b-1	local files only (as g f)
+normal	space w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
+normal	space w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
 normal	space w C-q	wclose	S	close-view	build	11b-1	-
 normal	space w q	wclose	S	close-view	build	11b-1	-
 normal	space w C-o	wonly	S	only	build	11b-1	-
@@ -266,7 +266,7 @@ normal	space /	global_search	D	-	unbound	-	11c (pickers)
 normal	space k	hover	S	hover	bound	11b-1	-
 normal	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 normal	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-normal	space c	toggle_comments	S	toggle-comments	build	11b-2	line-comment token only: Helix can choose block comments where a language has them (gap recorded)
+normal	space c	toggle_comments	P	toggle-comments	build	11b-2	line comments only; Helix can choose block comments where a language has them
 normal	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
 normal	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
 normal	space ?	command_palette	D	-	unbound	-	11c (pickers)
@@ -319,8 +319,8 @@ normal	!	shell_insert_output	D	-	unbound	-	11c (the shell runner)
 normal	A-!	shell_append_output	D	-	unbound	-	11c (the shell runner)
 normal	$	shell_keep_pipe	D	-	unbound	-	11c (the shell runner)
 normal	C-z	suspend	S	suspend	bound	11b-1	-
-normal	C-a	increment	S	increment	build	11b-1	-
-normal	C-x	decrement	S	decrement	rebind	11b-1	-
+normal	C-a	increment	P	increment	build	11b-1	integers only; Helix also increments dates and times
+normal	C-x	decrement	P	decrement	rebind	11b-1	integers only; Helix also decrements dates and times
 select	h	extend_char_left	S	extend-left	rebind	11b-1	-
 select	left	extend_char_left	S	extend-left	rebind	11b-1	-
 select	j	extend_visual_line_down	S	extend-visual-line-down	rebind	11b-1	-
@@ -352,7 +352,7 @@ select	G	goto_line	S	goto-line	build	11b-1	-
 select	g g	extend_to_file_start	S	extend-to-file-start	rebind	11b-1	-
 select	g |	extend_to_column	S	extend-to-column	build	11b-1	-
 select	g e	extend_to_last_line	S	extend-to-last-line	rebind	11b-1	-
-select	g f	goto_file	S	goto-file	build	11b-1	local files only; Helix also opens URLs (gap recorded, owner 2026-11-21)
+select	g f	goto_file	P	goto-file	build	11b-1	local files only; Helix also opens URLs
 select	g h	goto_line_start	S	move-line-start	bound	11b-1	-
 select	g l	goto_line_end	S	move-line-end	bound	11b-1	-
 select	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	build	11b-1	-
@@ -485,8 +485,8 @@ select	C-w C-v	vsplit	S	vsplit	build	11b-1	-
 select	C-w v	vsplit	S	vsplit	build	11b-1	-
 select	C-w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
 select	C-w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	C-w f	goto_file_hsplit	S	goto-file-hsplit	build	11b-1	local files only (as g f)
-select	C-w F	goto_file_vsplit	S	goto-file-vsplit	build	11b-1	local files only (as g f)
+select	C-w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
+select	C-w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
 select	C-w C-q	wclose	S	close-view	build	11b-1	-
 select	C-w q	wclose	S	close-view	build	11b-1	-
 select	C-w C-o	wonly	S	only	build	11b-1	-
@@ -511,7 +511,7 @@ select	C-w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
 select	C-w n s	hsplit_new	S	hsplit-new	build	11b-1	-
 select	C-w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
 select	C-w n v	vsplit_new	S	vsplit-new	build	11b-1	-
-select	C-c	toggle_comments	S	toggle-comments	build	11b-2	line-comment token only: Helix can choose block comments where a language has them (gap recorded)
+select	C-c	toggle_comments	P	toggle-comments	build	11b-2	line comments only; Helix can choose block comments where a language has them
 select	C-i	jump_forward	S	jump-forward	build	11b-1	-
 select	tab	jump_forward	S	jump-forward	build	11b-1	-
 select	C-o	jump_backward	S	jump-backward	build	11b-1	-
@@ -553,8 +553,8 @@ select	space w C-v	vsplit	S	vsplit	build	11b-1	-
 select	space w v	vsplit	S	vsplit	build	11b-1	-
 select	space w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
 select	space w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	space w f	goto_file_hsplit	S	goto-file-hsplit	build	11b-1	local files only (as g f)
-select	space w F	goto_file_vsplit	S	goto-file-vsplit	build	11b-1	local files only (as g f)
+select	space w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
+select	space w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
 select	space w C-q	wclose	S	close-view	build	11b-1	-
 select	space w q	wclose	S	close-view	build	11b-1	-
 select	space w C-o	wonly	S	only	build	11b-1	-
@@ -588,7 +588,7 @@ select	space /	global_search	D	-	unbound	-	11c (pickers)
 select	space k	hover	S	hover	build	11b-1	-
 select	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 select	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-select	space c	toggle_comments	S	toggle-comments	build	11b-2	line-comment token only: Helix can choose block comments where a language has them (gap recorded)
+select	space c	toggle_comments	P	toggle-comments	build	11b-2	line comments only; Helix can choose block comments where a language has them
 select	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
 select	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
 select	space ?	command_palette	D	-	unbound	-	11c (pickers)
@@ -641,8 +641,8 @@ select	!	shell_insert_output	D	-	unbound	-	11c (the shell runner)
 select	A-!	shell_append_output	D	-	unbound	-	11c (the shell runner)
 select	$	shell_keep_pipe	D	-	unbound	-	11c (the shell runner)
 select	C-z	suspend	S	suspend	bound	11b-1	-
-select	C-a	increment	S	increment	build	11b-1	-
-select	C-x	decrement	S	decrement	build	11b-1	-
+select	C-a	increment	P	increment	build	11b-1	integers only; Helix also increments dates and times
+select	C-x	decrement	P	decrement	build	11b-1	integers only; Helix also decrements dates and times
 insert	esc	normal_mode	S	normal-mode	bound	11b-1	-
 insert	C-s	commit_undo_checkpoint	S	commit-undo-checkpoint	rebind	11b-1	-
 insert	C-x	completion	S	complete	rebind	11b-1	-

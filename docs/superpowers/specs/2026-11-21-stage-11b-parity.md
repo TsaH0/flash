@@ -355,11 +355,20 @@ bindings (class R):
 
 | Class | Keys | Flash today | Gate |
 |---|---|---|---|
-| S (same) | 500 | 85 bound to the target (unverified), 45 bound to another command, 370 to build | 456 in 11b-1, 44 in 11b-2 |
+| S (same) | 482 | 85 bound to the target (unverified), 43 bound to another command, 354 to build | 442 in 11b-1, 40 in 11b-2 |
+| P (partial, the missing part named) | 18 | 2 bound to another command (`C-c`, `C-x` in normal mode), 16 to build | 14 in 11b-1, 4 in 11b-2 |
 | E (exception or PLAN deviation) | 7 | 1 bound (`insert-tab`), 6 to build | 1 in 11b-1, 6 in 11b-2 |
 | D (deferred) | 165 | 161 unbound; 4 bound today and to be removed (`A-up`, `A-down`, `space s` in normal and select) | - |
 | F (Flash-only, kept or added) | 45 | 40 bound, 2 bound to another command (`space v` in both modes), 3 to build | 40 in 11b-1, 5 in 11b-2 |
 | R (removed binding, command kept) | 33 | all bound today | unbound after 11b-1 |
+
+**Partial rows (P, owner 2026-11-21).** Every key bound to `increment`
+or `decrement` (integers only; Helix also does dates and times),
+`goto_file`, `goto_file_hsplit`, `goto_file_vsplit` (local files only;
+Helix also opens URLs) or `toggle_comments` (line comments only), in
+normal and select mode, aliases (`space w f`, `space w F`, `space c`)
+included. A P key counts as built only with a behaviour test of the part
+that is built.
 
 **Gates.** 11b-2 holds the text objects (`m a`, `m i`), `m m`,
 surround, every `[`/`]` jump except `[ space`/`] space`, the jump labels
