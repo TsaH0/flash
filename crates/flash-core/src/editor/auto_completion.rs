@@ -51,13 +51,18 @@ impl Editor {
 
     /// Asks the completion due by `now`, if it is still for what is shown:
     /// its view focused in insert mode, its document at the same revision,
-    /// one cursor where it was, and no call outstanding.
+    /// one cursor where it was, and no call outstanding but a completion
+    /// (which the new ask replaces: its answer would be stale anyway;
+    /// review of `9a8af5b`).
     pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
         let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
             return Effects::default();
         };
         let current = self.focus == Some(a.view)
-            && self.lsp_call.is_none()
+            && self
+                .lsp_call
+                .as_ref()
+                .is_none_or(|c| c.kind() == CallKind::Completion)
             && self
                 .views
                 .get(a.view)

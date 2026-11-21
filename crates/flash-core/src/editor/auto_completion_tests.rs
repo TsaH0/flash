@@ -214,3 +214,56 @@ fn the_keys_still_ask_with_it_on() {
     }
     let _ = Duration::ZERO;
 }
+
+/// Review of `9a8af5b` (High): a completion answered after `esc`, with the
+/// cursor where it was asked, opened its list in normal mode, and `ret`
+/// there accepted it instead of running normal mode's `ret`.
+#[test]
+fn review_a_late_completion_does_not_open_in_normal_mode() {
+    for keys in ["", "C-space"] {
+        let (mut ed, doc, view) = typing(true);
+        key_at(&mut ed, "v e", ms(10));
+        if keys.is_empty() {
+            ed.tick_at(ms(1_000));
+        } else {
+            key_at(&mut ed, keys, ms(20));
+        }
+        let call = calls(&mut ed).pop().unwrap();
+        // `esc` in insert mode leaves the cursor where it was (bar to
+        // block over the grapheme before it): move it back to the call's.
+        key_at(&mut ed, "esc", ms(1_100));
+        ed.set_selection(view, Selection::point(call.offset))
+            .unwrap();
+        assert_eq!(ed.view(view).unwrap().mode(), ModeId::NORMAL);
+        ed.lsp_reply(reply(
+            &call,
+            ReplyBody::Completion(vec![item("vector", None)]),
+        ));
+        assert!(ed.popup().is_none(), "{keys:?}: no list in normal mode");
+        key_at(&mut ed, "ret", ms(1_200));
+        let text = ed.document(doc).unwrap().text().to_string();
+        assert_eq!(text, "let x = ve\n", "{keys:?}: ret did not accept");
+    }
+}
+
+/// Review of `9a8af5b` (Medium): typing again and pausing while an
+/// automatic ask was outstanding lost the new pause (the old call blocked
+/// it, and its answer was then stale).
+#[test]
+fn review_a_slow_answer_does_not_swallow_the_next_pause() {
+    let (mut ed, _, _) = typing(true);
+    key_at(&mut ed, "v e", ms(10));
+    ed.tick_at(ms(260));
+    let old = calls(&mut ed).pop().unwrap();
+    key_at(&mut ed, "c", ms(270));
+    ed.tick_at(ms(520));
+    let mut next = completions(&mut ed);
+    ed.lsp_reply(reply(
+        &old,
+        ReplyBody::Completion(vec![item("vector", None)]),
+    ));
+    assert!(ed.popup().is_none(), "the old answer is stale");
+    ed.tick_at(ms(1_000));
+    next.extend(completions(&mut ed));
+    assert_eq!(next, [11], "the latest pause asks, once");
+}

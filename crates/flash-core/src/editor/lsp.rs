@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 
 use super::{
-    DocumentId, Editor, Effects, OpenTarget, OptionId, OptionValue, Owner, Request, ViewId,
+    DocumentId, Editor, Effects, ModeId, OpenTarget, OptionId, OptionValue, Owner, Request, ViewId,
 };
 use crate::document::Revision;
 use crate::lsp::{
@@ -40,6 +40,15 @@ pub(crate) struct PendingCall {
     /// Asked by `auto-completion`, not a key: no message for an empty
     /// answer, a failure, or no server.
     auto: bool,
+    /// The view's mode when asked: hover and completion answers are shown
+    /// only if it is still the view's mode.
+    mode: ModeId,
+}
+
+impl PendingCall {
+    pub(crate) fn kind(&self) -> CallKind {
+        self.kind
+    }
 }
 
 /// A definition in a file being loaded: where to put the cursor once it
@@ -336,7 +345,7 @@ impl Editor {
                 ed.notify(message.to_owned())
             }
         };
-        let Some(doc) = self.views.get(view).map(|v| v.doc) else {
+        let Some((doc, mode)) = self.views.get(view).map(|v| (v.doc, v.mode)) else {
             return Effects::default();
         };
         let Some(at) = self.cursor_position(view) else {
@@ -389,6 +398,7 @@ impl Editor {
             session,
             attachment,
             auto,
+            mode,
         });
         Effects {
             requests: true,
@@ -423,8 +433,9 @@ impl Editor {
         {
             return stale;
         }
-        let in_place =
-            self.focus == Some(call.view) && self.cursor_position(call.view) == Some(call.at);
+        let in_place = self.focus == Some(call.view)
+            && self.views.get(call.view).map(|v| v.mode) == Some(call.mode)
+            && self.cursor_position(call.view) == Some(call.at);
         use ReplyOutcome::{Empty, Failed, TimedOut, Used};
         // Nobody pressed a key for an automatic ask: nothing to report.
         if call.auto {
@@ -467,6 +478,7 @@ impl Editor {
             doc: call.doc,
             revision: call.revision,
             at: call.at,
+            mode: call.mode,
             content,
         });
         Effects {
@@ -480,7 +492,10 @@ impl Editor {
     pub fn popup(&self) -> Option<&Popup> {
         let p = self.popup.as_ref()?;
         let current = self.focus == Some(p.view)
-            && self.views.get(p.view).is_some_and(|v| v.doc == p.doc)
+            && self
+                .views
+                .get(p.view)
+                .is_some_and(|v| v.doc == p.doc && v.mode == p.mode)
             && self
                 .documents
                 .get(p.doc)
