@@ -21,6 +21,10 @@ const HELIX: &str = include_str!("../../../../docs/reference/helix-25.07.1/keyma
 /// the per-task target list with the manifest's gate column).
 const GATE: &str = "11b-1";
 
+/// The gate being built: its rows may be claimed before they are all
+/// ready (Stage 11b-2; its Task 6 adds it to `GATE`'s readiness check).
+const BUILDING: &str = "11b-2";
+
 /// One manifest row.
 #[derive(Debug, Clone)]
 struct Row {
@@ -456,7 +460,9 @@ fn later_gates_are_not_claimed() {
     let claims = claims();
     let early: Vec<String> = manifest()
         .iter()
-        .filter(|r| matches!(r.class, 'S' | 'E' | 'P' | 'F') && r.gate != GATE)
+        .filter(|r| {
+            matches!(r.class, 'S' | 'E' | 'P' | 'F') && r.gate != GATE && r.gate != BUILDING
+        })
         .filter(|r| claims.contains(&(r.mode.to_owned(), r.keys.clone())))
         .map(|r| format!("{} {} (gate {})", r.mode, r.keys, r.gate))
         .collect();

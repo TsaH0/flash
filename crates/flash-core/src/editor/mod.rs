@@ -50,7 +50,7 @@ mod keymap;
 mod lsp;
 mod macros;
 mod markers;
-mod mode;
+pub(crate) mod mode;
 mod options;
 mod owner;
 mod pending_input;
@@ -107,6 +107,8 @@ mod lsp_tests;
 mod macros_tests;
 #[cfg(test)]
 mod markers_tests;
+#[cfg(test)]
+mod objects_tests;
 #[cfg(test)]
 mod parity_tests;
 #[cfg(test)]

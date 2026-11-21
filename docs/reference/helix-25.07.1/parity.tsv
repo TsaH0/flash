@@ -87,7 +87,7 @@ normal	%	select_all	S	select-all	bound	11b-1	-
 normal	x	extend_line_below	S	select-line	bound	11b-1	-
 normal	X	extend_to_line_bounds	E	select-line-upward	build	11b-2	owner: lines upward, x mirrored
 normal	A-x	shrink_to_line_bounds	S	shrink-to-line-bounds	build	11b-1	-
-normal	m m	match_brackets	S	match-brackets	build	11b-2	-
+normal	m m	match_brackets	P	match-brackets	build	11b-2	plain-text matching; Helix uses the syntax tree where it has one, so brackets inside strings and comments count here
 normal	m s	surround_add	S	surround-add	build	11b-2	-
 normal	m r	surround_replace	S	surround-replace	build	11b-2	-
 normal	m d	surround_delete	S	surround-delete	build	11b-2	-
@@ -409,7 +409,7 @@ select	%	select_all	S	select-all	bound	11b-1	-
 select	x	extend_line_below	S	select-line	bound	11b-1	-
 select	X	extend_to_line_bounds	E	select-line-upward	build	11b-2	owner: lines upward, x mirrored
 select	A-x	shrink_to_line_bounds	S	shrink-to-line-bounds	build	11b-1	-
-select	m m	match_brackets	S	match-brackets	build	11b-2	-
+select	m m	match_brackets	P	match-brackets	build	11b-2	plain-text matching; Helix uses the syntax tree where it has one, so brackets inside strings and comments count here
 select	m s	surround_add	S	surround-add	build	11b-2	-
 select	m r	surround_replace	S	surround-replace	build	11b-2	-
 select	m d	surround_delete	S	surround-delete	build	11b-2	-

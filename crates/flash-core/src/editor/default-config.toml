@@ -104,6 +104,13 @@ r = "replace-char"
 # Helix 25.07.1: macros (Stage 11b-1 T6; DECISIONS 078).
 Q = "record-macro"
 q = "replay-macro"
+# Helix 25.07.1: text objects, bracket match, paragraphs (Stage 11b-2 T1;
+# DECISIONS 079).
+"m i" = "select-textobject-inner"
+"m a" = "select-textobject-around"
+"m m" = "match-brackets"
+"] p" = "goto-next-paragraph"
+"[ p" = "goto-prev-paragraph"
 # Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).
 "C-i" = "jump-forward"
 tab = "jump-forward"
@@ -328,6 +335,13 @@ r = "replace-char"
 # Helix 25.07.1: macros (Stage 11b-1 T6; DECISIONS 078).
 Q = "record-macro"
 q = "replay-macro"
+# Helix 25.07.1: text objects, bracket match, paragraphs (Stage 11b-2 T1;
+# DECISIONS 079).
+"m i" = "select-textobject-inner"
+"m a" = "select-textobject-around"
+"m m" = "match-brackets"
+"] p" = "goto-next-paragraph"
+"[ p" = "goto-prev-paragraph"
 # Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).
 "C-o" = "jump-backward"
 "C-i" = "jump-forward"

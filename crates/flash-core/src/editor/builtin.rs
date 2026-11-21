@@ -20,6 +20,7 @@ use crate::{Direction, Motion, Movement, Range, Selection, Transaction};
 mod edit;
 mod find;
 mod goto;
+mod objects;
 mod selections;
 mod windows;
 
@@ -949,6 +950,7 @@ pub(crate) fn register(ed: &mut Editor) {
         .chain(edit::COMMANDS)
         .chain(selections::COMMANDS)
         .chain(windows::COMMANDS)
+        .chain(objects::COMMANDS)
     {
         let run: Arc<CommandFn> = Arc::new(body);
         let registered = ed.commands.register(name, Owner::BUILTIN, doc, run);
