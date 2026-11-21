@@ -254,3 +254,21 @@ fn review_no_labels_for_horizontally_hidden_words() {
     assert_eq!(t.len(), 5, "only the rows on screen: {t:?}");
     assert!(!t.iter().any(|w| w == "mm"), "{t:?}");
 }
+
+/// Review of `9a8af5b` (Medium): in a four-column pane, `x  ab` labelled
+/// `ab` with its second letter off screen (a one-letter label cannot be
+/// read as a pair). Both cells must be drawn.
+#[test]
+fn review_a_label_needs_both_letters_on_screen() {
+    let (mut ed, v) = editor("x  ab", 4, 3);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "g w");
+    assert_eq!(ed.view(v).unwrap().left(), 0);
+    assert!(ed.jump_labels().is_none(), "{:?}", ed.jump_labels());
+    assert!(!ed.awaiting_input());
+    // One column more: both letters fit.
+    let (mut ed, v) = editor("x  ab", 5, 3);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "g w");
+    assert_eq!(targets(&ed, v), ["ab"]);
+}
