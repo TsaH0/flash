@@ -69,9 +69,15 @@ pub(crate) struct PendingInput {
     view: ViewId,
     doc: DocumentId,
     mode: ModeId,
-    /// The document's revision when it was asked: an edit while it waits
-    /// (a paste) makes the offsets it holds stale, so it is dropped.
+    /// The document's revision and the view's selection version once the
+    /// event that asked for it settled: an edit (a paste) or a new
+    /// selection (a definition reply, a click) while it waits makes what
+    /// it holds stale, so it is dropped (reviews of `9a8af5b`, `b0e476b`).
     revision: crate::document::Revision,
+    selection: Option<u64>,
+    /// Asked during the event being handled: stamped at its end, so the
+    /// command's own selection change (`m r` shows the pair) is its own.
+    fresh: bool,
     count: Option<NonZeroUsize>,
     /// The keys that asked for it, for the status line.
     keys: KeySeq,
@@ -117,15 +123,18 @@ impl Editor {
         let Some(v) = self.views.get(view) else {
             return Effects::default();
         };
-        let Some(revision) = self.documents.get(v.doc).map(|d| d.revision()) else {
+        let Some(d) = self.documents.get(v.doc) else {
             return Effects::default();
         };
+        let (revision, selection) = (d.revision(), d.selection_version(view));
         self.pending_input = Some(PendingInput {
             kind,
             view,
             doc: v.doc,
             mode: v.mode,
             revision,
+            selection,
+            fresh: true,
             count,
             keys: KeySeq::new(),
         });
@@ -168,15 +177,27 @@ impl Editor {
                 .views
                 .get(p.view)
                 .is_some_and(|v| v.doc == p.doc && v.mode == p.mode)
-            && self
-                .documents
-                .get(p.doc)
-                .is_some_and(|d| d.revision() == p.revision)
+            && self.documents.get(p.doc).is_some_and(|d| {
+                d.revision() == p.revision && d.selection_version(p.view) == p.selection
+            })
     }
 
-    /// Ends a pending argument the event made stale (an edit while it
-    /// waited, review of `9a8af5b`); whether it did.
-    pub(crate) fn drop_stale_input(&mut self) -> bool {
+    /// At the end of an event: stamps a pending argument the event asked
+    /// for with the state it settled in, or ends one the event made stale
+    /// (an edit or a new selection while it waited); whether it ended one.
+    pub(crate) fn settle_input(&mut self) -> bool {
+        let stamp = self
+            .pending_input
+            .as_ref()
+            .filter(|p| p.fresh)
+            .and_then(|p| {
+                let d = self.documents.get(p.doc)?;
+                Some((d.revision(), d.selection_version(p.view)))
+            });
+        if let (Some(p), Some((revision, selection))) = (self.pending_input.as_mut(), stamp) {
+            (p.revision, p.selection, p.fresh) = (revision, selection, false);
+            return false;
+        }
         match &self.pending_input {
             Some(p) if !self.input_owned(p) => {
                 self.cancel_input();
