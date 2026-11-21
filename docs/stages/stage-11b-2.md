@@ -4,7 +4,8 @@ Status: **done, awaiting the owner's approval** (2026-11-22). Branch
 `stage-11b`. The owner's review of the gate (`9a8af5b`) held approval
 with seven findings, a quadratic seek and a layout bug; all fixed
 (DECISIONS 087). The second review (`b0e476b`) found five more; all
-fixed (DECISIONS 088). Both in section "Owner's review".
+fixed (DECISIONS 088). The third (`26d75ed`) found four; all fixed
+(DECISIONS 089). All in section "Owner's review".
 
 - Design: `docs/superpowers/specs/2026-11-21-stage-11b-design.md`.
 - Plan: `docs/superpowers/plans/2026-11-21-stage-11b-2-objects-and-overlays.md`
@@ -38,6 +39,7 @@ fixed (DECISIONS 088). Both in section "Owner's review".
 | Review 2 | `96c9e51` | Completion lists stay out of prompts, accepts and old modes |
 | Review 2 | `ea2535a` | No line breaks or control chars in `comment-token` |
 | Review 2 | `b746417` | The closest-pair search shares its backward searches (1.6 s → 0.8 ms) |
+| Review 3 | see DECISIONS 089 | Select-mode `X` on the head's line; counts stop when nothing is left; jump letters need a cell and no prompt over them |
 
 ## What changed for the user
 
@@ -263,8 +265,22 @@ before).
   proptests included) pass; the reviewer's 14 tests pass unchanged. The
   interactive pty check (release, 1 MB as Rust, three runs) measured key
   p50 / p99 of 83–101 / 234–278 µs.
-- **Independent adversarial review** (gate step 4): not run; waits for
-  the owner's go-ahead.
+- **Owner's third review** of `26d75ed` (2026-11-22), each reproduced by a
+  failing test first (DECISIONS 089):
+
+| Priority | Finding | Fix |
+|---|---|---|
+| Medium | select-mode `X` went to the anchor's line for a forward selection | the head's cursor line |
+| Medium | `100000000 m i p` kept looping past the end (54 ms) | stops when a step changes nothing (8 µs); `A-.` too |
+| Low | a zero-width word grapheme took an undrawable second letter | a letter needs a cell |
+| Low | labels drawn under the save-conflict question | not shown while a prompt or question is open |
+
+  After the fixes: fmt, clippy, `cargo test --workspace --offline`
+  (`flash-core` lib 799 of 799) and `PROPTEST_CASES=4096 cargo test
+  --workspace --offline --release --no-fail-fast` (finished, syntax
+  proptests included) pass; the reviewer's 18 tests pass unchanged.
+- **Independent adversarial review** (gate step 4): the owner approved
+  starting it (2026-11-22); not yet run.
 
 ## Known limitations
 

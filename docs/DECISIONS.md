@@ -2945,3 +2945,31 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `editor::comments_tests::review_a_token_with_a_line_break_is_refused`;
   `textobject::tests::closest_pairs_shared_searches`. The reviewer's 14
   tests from both rounds pass unchanged against the tree.
+
+## 089 — The third review (`26d75ed`): heads, counts, and label cells
+
+- **Date:** 2026-11-22 (owner's third review of 11b-2; four findings,
+  each reproduced by a failing test, plus the same count bug in `A-.`)
+- **Decision:**
+  - **Select-mode `X` moves the head on the head's line** (Medium;
+    amends DECISIONS 084): the head's cursor goes to its line's start,
+    then up `count` lines; before, a forward selection used the range's
+    start (the anchor's line).
+  - **A count stops when a step changes nothing** (Medium): the
+    paragraph object stops past the last line, and `A-.` stops when its
+    find no longer moves the selection (11b-1 code, same class). Results
+    are unchanged; `100000000 m i p` is 54 ms → 8 µs in release. The
+    other counted loops (`V`, word motions, `[ p`/`] p`, vertical rows,
+    grapheme steps, history by time) already stop.
+  - **A jump letter needs a cell** (Low): both graphemes a label covers
+    must have nonzero width (a zero-width word grapheme such as U+1160
+    gets no letter drawn).
+  - **Labels are not drawn under a prompt or question** (Low), which owns
+    the keys; the question's key ends the label wait.
+- **Evidence:** `editor::line_keys_tests::review_select_x_moves_the_head_on_its_own_line`;
+  `textobject::tests::review_a_huge_paragraph_count_stops_at_the_end`
+  and `editor::pending_input_tests::review_a_huge_alt_dot_count_stops_when_nothing_moves`
+  (both ran past a 60 s timeout before the fix);
+  `editor::labels_tests::review_a_zero_width_grapheme_takes_no_letter`,
+  `review_labels_are_not_shown_under_a_question`. The reviewer's 18
+  tests from the three rounds pass unchanged.
