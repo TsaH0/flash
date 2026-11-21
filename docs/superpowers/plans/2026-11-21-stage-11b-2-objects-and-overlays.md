@@ -2,11 +2,16 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** draft for the owner's approval. Nothing in it is built. Four
-decisions are the owner's (§ "Owner decisions requested"); the plan is
-written with the recommended answer and names what changes otherwise.
+**Status:** approved by the owner at `dd75e4a` (2026-11-21), with all
+four recommended decisions below and these additions: the `m m` rows are
+class P, and the report says brackets inside strings and comments can
+affect `m m` and the closest pair; `[ e ] e [ T ] T` are tested by real
+jumps on supported languages, and a missing capture leaves the selection;
+a cursor on either quote delimiter belongs to that pair; in a replay no
+worker request is issued and no late answer changes the selection. The
+gate is 61 rows.
 
-**Goal:** every row of `parity.tsv` with gate `11b-2` (53 rows) is bound
+**Goal:** every row of `parity.tsv` with gate `11b-2` (61 rows, decision 2) is bound
 to its target and claimed by a behaviour test that pressed it, and the
 table test holds both gates.
 
@@ -63,7 +68,7 @@ Line numbers below refer to those files.
 - Reference: Helix tag `25.07.1`, commit
   `a05c151bb6e8e9c65ec390b0ae2afe7a5efd619b`.
 
-## Owner decisions requested
+## Owner decisions (approved 2026-11-21)
 
 1. **`m m` and the closest-pair object are plain text.** Helix uses the
    syntax tree when the document has one (`match_brackets.rs.txt:68`,
