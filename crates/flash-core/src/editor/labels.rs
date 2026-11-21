@@ -263,7 +263,7 @@ impl Editor {
             }
         }
         let layout = &mut v.layout;
-        let mut seen = |at: usize, forward: bool| {
+        let mut place = |at: usize, forward: bool| {
             let Some(loc) = layout.locate(text, at) else {
                 return Seen::Hidden;
             };
@@ -283,6 +283,15 @@ impl Editor {
             } else {
                 Seen::Shown
             }
+        };
+        // Both letters must be drawn: the word's first grapheme and its
+        // second (a review of `9a8af5b`: a four-column pane showed one).
+        let mut seen = |at: usize, forward: bool| match place(at, forward) {
+            Seen::Shown => match place(mode::next(text, at), forward) {
+                Seen::Shown => Seen::Shown,
+                Seen::Hidden | Seen::Past => Seen::Hidden,
+            },
+            other => other,
         };
         let start = line_to_offset(text, first.0);
         let end = line_to_offset(text, last.0 + 1);
