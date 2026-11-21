@@ -2119,6 +2119,12 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     forward, and the match must still match exactly there (Stage 7).
   - An incremental search carries the selection from before the prompt,
     so Enter before a no-match result still restores it.
+  - That selection is kept with its revision and mapped forward
+    (`Document::map_selection_from`, as commits map other views'
+    selections) whenever it is restored or searched from, by Esc or a
+    no-match result. A later review found a sibling pane's edit made the
+    unmapped offsets select other text. If the log no longer reaches
+    back, the selection stays as it is and the status line says so.
 - **Changed from Stage 7b:** a result used to be mapped through any edit
   made meanwhile, including typing in the same view. That redirected the
   user's next key: after `n` then `l`, `d` deleted the match; after `n`

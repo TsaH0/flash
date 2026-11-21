@@ -126,11 +126,21 @@ pub(crate) struct Search {
     /// While the search prompt is open: the input last searched for, the
     /// selection to restore, and the pattern to restore on Esc.
     typed: String,
-    origin: Option<(ViewId, Selection)>,
+    origin: Option<(ViewId, Origin)>,
     previous: Option<Previous>,
     /// The search whose result is awaited.
     pending: Option<Pending>,
     next_id: u64,
+}
+
+/// A selection to put back, with the revision it is valid for: other
+/// panes may edit the document meanwhile, so it is mapped forward before
+/// it is restored (a review on `stage-11b`: unmapped offsets selected
+/// other text).
+#[derive(Debug, Clone)]
+struct Origin {
+    selection: Selection,
+    revision: Revision,
 }
 
 /// The search state from before the prompt opened, restored on Esc.
@@ -152,7 +162,7 @@ struct Pending {
     /// the result arrives (which closes the prompt) still restores it (a
     /// review on `stage-11b`: the no-match result left the previous match
     /// selected).
-    restore: Option<Selection>,
+    restore: Option<Origin>,
     /// The view's [`selection_version`](crate::Document::selection_version)
     /// when the search started: if the user has moved the selection
     /// since, the result is dropped (a review on `stage-11b`: a late match
@@ -176,7 +186,10 @@ impl Editor {
 
     /// Opens the search prompt (`/`, or `?` with `backward`).
     pub(crate) fn search_prompt(&mut self, view: ViewId, backward: bool) -> Effects {
-        let Some(selection) = self.selection(view).cloned() else {
+        let Some((selection, revision)) = self
+            .view_document(view)
+            .and_then(|(_, d)| Some((d.selection(view)?.clone(), d.revision())))
+        else {
             return Effects::default();
         };
         self.search.previous = Some(Previous {
@@ -185,7 +198,13 @@ impl Editor {
             backward: self.search.backward,
             highlight: self.search.highlight,
         });
-        self.search.origin = Some((view, selection));
+        self.search.origin = Some((
+            view,
+            Origin {
+                selection,
+                revision,
+            },
+        ));
         self.search.typed.clear();
         self.search.backward = backward;
         self.open_prompt(
@@ -223,6 +242,10 @@ impl Editor {
                 self.search.matcher = Some(m);
                 self.search.highlight = true;
                 let backward = self.search.backward;
+                // Where the search starts: the origin as it is now.
+                let Some(origin) = self.origin_now(view, &origin) else {
+                    return Effects::default();
+                };
                 self.run_search(view, from_of(&origin, backward), backward, false, true)
             }
             // Not yet a valid pattern: say why, keep what is selected.
@@ -345,7 +368,7 @@ impl Editor {
             return Effects::default();
         };
         let restore = match &self.search.origin {
-            Some((v, selection)) if incremental && *v == view => Some(selection.clone()),
+            Some((v, origin)) if incremental && *v == view => Some(origin.clone()),
             _ => None,
         };
         self.search.next_id += 1;
@@ -465,8 +488,19 @@ impl Editor {
         fx
     }
 
-    /// Puts `selection` back on `view` (if still valid).
-    fn restore(&mut self, view: ViewId, selection: Selection) -> Effects {
+    /// `origin` mapped to `view`'s document as it is now; `None` if it
+    /// cannot be (the revision log no longer reaches back to it).
+    fn origin_now(&self, view: ViewId, origin: &Origin) -> Option<Selection> {
+        let (_, doc) = self.view_document(view)?;
+        doc.map_selection_from(origin.revision, &origin.selection)
+    }
+
+    /// Puts `origin` back on `view`, mapped through the edits since it
+    /// was taken. If it cannot be mapped the selection stays as it is.
+    fn restore(&mut self, view: ViewId, origin: Origin) -> Effects {
+        let Some(selection) = self.origin_now(view, &origin) else {
+            return self.notify("the text changed too much to restore the selection");
+        };
         match self.set_selection(view, selection) {
             Ok(()) => Effects {
                 selection: true,

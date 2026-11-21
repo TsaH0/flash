@@ -125,6 +125,25 @@ impl RevisionLog {
             .map(|(_, c)| c)
     }
 
+    /// The change sets after revision `from` up to `current`, oldest
+    /// first, as [`map_from`](Self::map_from) applies them. The same
+    /// errors as it for a future or evicted `from`.
+    pub(crate) fn after(
+        &self,
+        from: Revision,
+        current: Revision,
+    ) -> Result<impl Iterator<Item = &ChangeSet>, MapError> {
+        if from > current {
+            return Err(MapError::Future { from, current });
+        }
+        let oldest = self.oldest(current);
+        if from < oldest {
+            return Err(MapError::Evicted { from, oldest });
+        }
+        let skip = (from.0 - oldest.0) as usize;
+        Ok(self.entries.iter().skip(skip).map(|(_, c)| c))
+    }
+
     /// The logged entries, oldest first (for tests).
     #[cfg(test)]
     pub(crate) fn entries(&self) -> impl Iterator<Item = &(Revision, ChangeSet)> {

@@ -501,3 +501,44 @@ fn enter_before_a_no_match_result_still_restores_the_selection() {
         assert_eq!(ed.search_pattern(), "needlez", "wait {wait}");
     }
 }
+
+/// Inserts `s` at offset `at` on behalf of a second view of `view`'s
+/// document (works with the prompt open: no keys).
+fn insert_from_other_view(ed: &mut Editor, view: ViewId, at: usize, s: &str) {
+    let doc = ed.view(view).unwrap().doc();
+    let other = ed.open_view(doc).unwrap();
+    let len = ed.document(doc).unwrap().text().byte_len();
+    let changes = ChangeSet::from_edits(len, [(at..at, s)]).unwrap();
+    ed.commit(other, Transaction::new(changes, None)).unwrap();
+}
+
+/// A review on `stage-11b` (P2): the selection a search restores was
+/// taken before a sibling pane's edit, and its offsets went back
+/// unmapped, selecting other text. It is mapped forward like the match:
+/// `needle` at 4..10, then `XYZ` inserted at 0 from another pane, then
+/// the restore selects `needle` at 7..13. Both ways a restore happens:
+/// a no-match result after Enter, and Esc.
+#[test]
+fn a_restored_selection_follows_a_sibling_panes_edit() {
+    for esc in [false, true] {
+        let (mut ed, v) = editor(&big_with("abc needle "));
+        press(&mut ed, "/needle");
+        let job = search_job(&mut ed);
+        ed.search_done(job.run());
+        special(&mut ed, KeyCode::Enter);
+        assert_eq!(primary(&ed, v), (4, 10));
+        press(&mut ed, "/needlez");
+        let job = search_job(&mut ed);
+        if esc {
+            insert_from_other_view(&mut ed, v, 0, "XYZ");
+            special(&mut ed, KeyCode::Esc);
+        } else {
+            special(&mut ed, KeyCode::Enter);
+            insert_from_other_view(&mut ed, v, 0, "XYZ");
+            ed.search_done(job.run());
+            assert!(ed.message().contains("no match"), "{}", ed.message());
+        }
+        assert_eq!(primary(&ed, v), (7, 13), "esc {esc}");
+        assert_eq!(&text(&ed, v)[7..13], "needle");
+    }
+}
