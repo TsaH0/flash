@@ -47,6 +47,7 @@ mod hooks;
 mod ids;
 mod jumps;
 mod keymap;
+mod labels;
 mod lsp;
 mod macros;
 mod markers;
@@ -72,6 +73,7 @@ pub use keymap::{
     Action, Bind, KeyError, KeySeq, Keymap, Resolved, Step, key_name, normalize, parse_key,
     parse_sequence,
 };
+pub use labels::{JUMP_LABEL_ALPHABET, JumpLabels};
 pub use lsp::LSP_NAMESPACE;
 pub use markers::{MARK_NAMESPACE, MARK_SCOPE, MarkerApiError};
 pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};
@@ -99,6 +101,8 @@ mod goto_tests;
 mod gutter;
 #[cfg(test)]
 mod jumps_tests;
+#[cfg(test)]
+mod labels_tests;
 #[cfg(test)]
 mod lsp_calls_tests;
 #[cfg(test)]
@@ -362,6 +366,8 @@ pub struct Editor {
     /// next request's number (Stage 11b-2).
     object_request: Option<builtin::objects::PendingObjects>,
     next_object_request: u64,
+    /// Jump labels waiting for their letters (Stage 11b-2).
+    labels: Option<labels::JumpLabels>,
 }
 
 impl Editor {
@@ -421,6 +427,7 @@ impl Editor {
             jumps: slotmap::SecondaryMap::new(),
             object_request: None,
             next_object_request: 1,
+            labels: None,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -1027,6 +1034,10 @@ impl Editor {
         let mut fx = match event {
             Event::Resize { width, height } => {
                 self.screen = (*width, *height);
+                // Labels were laid out for the old size (Stage 11b-2).
+                if self.labels.take().is_some() {
+                    self.cancel_input();
+                }
                 // Views not on screen take the whole area, as they would
                 // when shown alone.
                 let (w, h) = self.view_area();
@@ -1062,6 +1073,9 @@ impl Editor {
         if let Some(note) = note {
             fx = fx.or(self.notify(note));
         }
+        // Jump labels the event made stale (a paste, a reply) stop
+        // waiting (Stage 11b-2 review).
+        fx.pending |= self.drop_stale_labels();
         // The search prompt's input changed: search again.
         fx = fx.or(self.search_incremental());
         if let Some(view) = self.focus {

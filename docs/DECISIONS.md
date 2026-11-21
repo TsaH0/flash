@@ -2677,3 +2677,46 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   Python and C, the missing capture), `an_object_ending_at_the_text_end_is_refused`,
   `toml_has_no_objects`, `merge_keeps_an_object_query`, through the real
   worker code. Disabling the query made the jump tests fail.
+
+## 082 — Jump labels: `g w`, select `g w`, `ret`
+
+- **Date:** 2026-11-22 (Stage 11b-2 T4)
+- **Decision:**
+  - `goto-word` (normal `g w`, and the owner's `ret`) and
+    `extend-to-word` (select `g w`) port Helix 25.07.1's `jump_to_word`:
+    candidates alternate forward (next word end) and backward (previous
+    word start) from the cursor, words of two word graphemes or more,
+    the cursor's own word skipped, at most 26 × 26; label *i* is letters
+    `i / 26`, `i % 26` from `a`–`z` over the word's first two graphemes.
+    Select mode keeps the anchor side; normal mode selects the word; no
+    jumplist push (Helix).
+  - The labels are core state (`Editor::jump_labels`, `JumpLabels`); the
+    renderer draws them in `ui.virtual.jump-label` over the pane that
+    asked (a wide grapheme: its letter, then a blank). The two letters go
+    through 11b-1's pending input (`InputKind::JumpLabel`).
+  - **Where Flash differs from Helix** (a review of the T4 tree):
+    - Only words drawn on screen get labels: a word scrolled away
+      sideways, or on a wrapped row below the screen, gets none (Helix
+      labels whole lines, so those took letters no one could see). The
+      scan stops in a direction once a word is past the screen's first
+      or last row (or edge, on that row's line), so `g w` on one long
+      line does not walk it to the end.
+    - Labels are current only while their pane is focused and its
+      document's revision and primary selection are those they were laid
+      out for. Otherwise they are not drawn, the wait ends at the end of
+      the event that made them stale (a paste), and a key arriving while
+      stale acts as usual (a selection moved outside `handle`), so an
+      old jump never overwrites a new selection.
+    - A first letter no label starts with ends the wait (Helix waits for
+      one more key when the prefix equals the label count).
+  - A key with modifiers or outside the alphabet cancels; a resize, an
+    edit, and a focus or mode change drop the labels.
+- **Alternatives:** labels as a renderer overlay (the core could not
+  check the second key against what was drawn); Helix's line range
+  (labels off screen).
+- **Evidence:** `editor::labels_tests` (order, letters, the 676 limit,
+  both select-mode sides, cancels, edits, focus, resize, and the four
+  review cases: paste, external selection change, empty prefix, hidden
+  words sideways and below a wrapped screen, each failing first);
+  `flash-term` `render::tests::jump_labels_are_drawn_over_their_targets`
+  (soft wrap, gutter, wide grapheme, one pane of two).

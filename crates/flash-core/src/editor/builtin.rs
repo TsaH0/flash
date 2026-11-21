@@ -25,14 +25,14 @@ mod selections;
 mod surround;
 mod windows;
 
-type Body = fn(&mut Editor, &Context<'_>) -> Effects;
+pub(super) type Body = fn(&mut Editor, &Context<'_>) -> Effects;
 
 /// The view a command acts on: the context's, else the focused one.
 fn view(ed: &Editor, cx: &Context<'_>) -> Option<ViewId> {
     cx.view.or(ed.focus)
 }
 
-fn on_view(
+pub(super) fn on_view(
     ed: &mut Editor,
     cx: &Context<'_>,
     f: impl FnOnce(&mut Editor, ViewId) -> Effects,
@@ -953,6 +953,7 @@ pub(crate) fn register(ed: &mut Editor) {
         .chain(windows::COMMANDS)
         .chain(objects::COMMANDS)
         .chain(surround::COMMANDS)
+        .chain(super::labels::COMMANDS)
     {
         let run: Arc<CommandFn> = Arc::new(body);
         let registered = ed.commands.register(name, Owner::BUILTIN, doc, run);

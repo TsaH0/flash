@@ -126,6 +126,9 @@ q = "replay-macro"
 "[ e" = "goto-prev-entry"
 "] T" = "goto-next-test"
 "[ T" = "goto-prev-test"
+# Helix 25.07.1: jump labels (Stage 11b-2 T4; DECISIONS 082); ret: owner.
+"g w" = "goto-word"
+ret = "goto-word"
 "] p" = "goto-next-paragraph"
 "[ p" = "goto-prev-paragraph"
 # Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).
@@ -374,6 +377,8 @@ q = "replay-macro"
 "[ e" = "goto-prev-entry"
 "] T" = "goto-next-test"
 "[ T" = "goto-prev-test"
+# Helix 25.07.1: jump labels (Stage 11b-2 T4; DECISIONS 082).
+"g w" = "extend-to-word"
 "] p" = "goto-next-paragraph"
 "[ p" = "goto-prev-paragraph"
 # Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).
@@ -646,6 +651,7 @@ esc = "prompt-no"
 # Line numbers (Stage 11a), and the primary cursor's line's.
 "ui.linenr" = {}
 "ui.linenr.selected" = "bold"
+"ui.virtual.jump-label" = { fg = "red", modifiers = ["bold"] }
 # Syntax highlighting (Stage 9): `syntax.<capture>` for each highlight
 # query capture; a capture without its own entry uses its nearest prefix
 # (`syntax.function.method` → `syntax.function`), else plain text.

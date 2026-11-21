@@ -222,6 +222,8 @@ pub struct UiStyles {
     /// (`ui.linenr.selected`, else `ui.linenr`; Stage 11a).
     pub linenr: Style,
     pub linenr_selected: Style,
+    /// Jump labels over the text (`ui.virtual.jump-label`; Stage 11b-2).
+    pub jump_label: Style,
 }
 
 /// The theme: the default and user layers, resolved.
@@ -234,7 +236,7 @@ pub struct Theme {
 
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// `ui.mark`.
-pub const UI_SCOPES: [&str; 14] = [
+pub const UI_SCOPES: [&str; 15] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -250,6 +252,7 @@ pub const UI_SCOPES: [&str; 14] = [
     "ui.popup.border",
     "ui.linenr",
     "ui.linenr.selected",
+    "ui.virtual.jump-label",
 ];
 
 impl Theme {
@@ -299,6 +302,7 @@ impl Theme {
             linenr_selected: self
                 .get("ui.linenr.selected")
                 .unwrap_or_else(|| get("ui.linenr")),
+            jump_label: get("ui.virtual.jump-label"),
         };
     }
 }

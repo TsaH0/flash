@@ -1975,3 +1975,67 @@ fn a_pending_argument_shows_on_the_status_line() {
         screen(&ed).row(2)
     );
 }
+
+/// Stage 11b-2 T4: `g w` from the start of `s` in normal mode.
+fn labelled(s: &str, width: u16, height: u16, setup: impl FnOnce(&mut Editor)) -> Editor {
+    let mut ed = editor_with(s, width, height);
+    let v = ed.focus().unwrap();
+    ed.set_mode(v, flash_core::ModeId::NORMAL);
+    ed.set_selection(v, Selection::single(Range::new(0, 1)))
+        .unwrap();
+    setup(&mut ed);
+    for c in ['g', 'w'] {
+        ed.handle(&plain(KeyCode::Char(c)));
+    }
+    assert!(ed.jump_labels().is_some());
+    ed
+}
+
+/// Review Focus 4: the labels' letters over their targets' first two
+/// graphemes, in the labelled pane only.
+#[test]
+fn jump_labels_are_drawn_over_their_targets() {
+    let ed = labelled("aa bb cc", 30, 3, |_| {});
+    assert_eq!(screen(&ed).row(0), "aa aa ab");
+    // With a gutter.
+    let ed = labelled("aa bb cc", 30, 3, |ed| set(ed, "line-numbers", "absolute"));
+    assert_eq!(screen(&ed).row(0), "1 aa aa ab");
+    // Soft wrap: on the wrapped row too.
+    let ed = labelled("aaaa bbbb cccc", 10, 4, |ed| {
+        ed.set_option(
+            flash_core::Scope::Global,
+            flash_core::OptionId::SOFT_WRAP,
+            flash_core::OptionValue::Bool(true),
+        )
+        .unwrap();
+    });
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "aaaa aabb");
+    assert_eq!(s.row(1), "abcc");
+    // A wide grapheme: its letter in the first cell, a blank in the
+    // second.
+    let ed = labelled("bb 漢字", 30, 3, |_| {});
+    assert_eq!(screen(&ed).row(0), "bb a a");
+    // Another pane of the document shows its text.
+    let ed = labelled("aa bb cc", 30, 6, |ed| {
+        let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+        let first = ed.focus().unwrap();
+        ed.open_view(doc).unwrap();
+        ed.handle(&Event::Key(KeyEvent::new(
+            KeyCode::Char('w'),
+            Modifiers::CTRL,
+        )));
+        ed.handle(&plain(KeyCode::Char('s')));
+        ed.set_focus(first).unwrap();
+        ed.set_selection(first, Selection::single(Range::new(0, 1)))
+            .unwrap();
+    });
+    let s = screen(&ed);
+    let rows: Vec<String> = (0..5).map(|y| s.row(y)).collect();
+    assert_eq!(
+        rows.iter().filter(|r| r.as_str() == "aa aa ab").count(),
+        1,
+        "one pane labelled: {rows:?}"
+    );
+    assert!(rows.iter().any(|r| r == "aa bb cc"), "{rows:?}");
+}

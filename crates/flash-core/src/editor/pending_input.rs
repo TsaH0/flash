@@ -57,6 +57,9 @@ pub(crate) enum InputKind {
     },
     /// `m d`: the pair to delete (`m`: the closest).
     SurroundDelete,
+    /// Jump labels: the first letter, then (`first`: its offset into the
+    /// targets) the second (Stage 11b-2).
+    JumpLabel { first: Option<usize> },
 }
 
 /// A command waiting for the next key.
@@ -148,9 +151,11 @@ impl Editor {
         self.pending_input.as_ref().map(|p| p.view)
     }
 
-    /// Drops a pending argument (a focus or mode change).
+    /// Drops a pending argument (a focus or mode change), and any jump
+    /// labels waiting with it.
     pub(crate) fn cancel_input(&mut self) {
         self.pending_input = None;
+        self.labels = None;
     }
 
     /// Gives `key` to a pending argument: `Some` if it took the key
@@ -164,7 +169,11 @@ impl Editor {
                 .views
                 .get(p.view)
                 .is_some_and(|v| v.doc == p.doc && v.mode == p.mode);
-        if !owned {
+        // Jump labels made stale (an edit, a paste, a new selection) are
+        // not on screen: their wait is gone and the key acts as usual.
+        let stale = matches!(p.kind, InputKind::JumpLabel { .. }) && !self.labels_current();
+        if !owned || stale {
+            self.labels = None;
             return None;
         }
         let done = Effects {
@@ -177,6 +186,7 @@ impl Editor {
             if let InputKind::SurroundReplaceTo { restore, .. } = p.kind {
                 return Some(done.or(self.surround_replace_to(p.view, Vec::new(), restore, None)));
             }
+            self.labels = None;
             return Some(done);
         };
         let count = p.count.map_or(1, NonZeroUsize::get);
@@ -247,6 +257,14 @@ impl Editor {
                 InputKind::SurroundAdd | InputKind::SurroundReplace | InputKind::SurroundDelete,
                 _,
             ) => Effects::default(),
+            // A label letter: a plain char key (Helix: no modifiers).
+            (InputKind::JumpLabel { first }, arg) => {
+                let letter = match arg {
+                    Arg::Char(c) if key == KeyEvent::plain(KeyCode::Char(c)) => Some(c),
+                    _ => None,
+                };
+                self.jump_label_key(p.view, first, letter)
+            }
         };
         Some(done.or(fx))
     }
