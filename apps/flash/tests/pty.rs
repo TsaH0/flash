@@ -1065,9 +1065,10 @@ fn interactive_latency() {
         s.send(b"\x1b");
         thread::sleep(Duration::from_millis(100));
     }
-    // Quit without saving: `:q`, then confirm (the output may hold only
-    // the changed cells of the question, so it is not looked for).
-    s.send(b":q\r");
+    // Quit without saving: C-c leaves insert mode, `:q`, then confirm (the
+    // output may hold only the changed cells of the question, so it is
+    // not looked for).
+    s.send(b"\x03:q\r");
     thread::sleep(Duration::from_millis(300));
     s.send(b"y");
     assert!(s.wait_exit().success());
