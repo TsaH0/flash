@@ -58,7 +58,8 @@ impl Editor {
         let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
             return Effects::default();
         };
-        let current = self.focus == Some(a.view)
+        let current = self.prompt.is_none()
+            && self.focus == Some(a.view)
             && self
                 .lsp_call
                 .as_ref()
@@ -83,20 +84,28 @@ impl Editor {
     /// of [`TRIGGER_LEN`] graphemes before it, starts the pause again;
     /// any other key or a paste ends it. Resizes leave it.
     pub(crate) fn note_auto_completion(&mut self, event: &Event, typed: bool) {
+        let accepted = std::mem::take(&mut self.completion_accepted);
         match event {
             Event::Resize { .. } => return,
             Event::Key(_) | Event::Paste { .. } => self.auto_completion = None,
         }
-        if !typed || !matches!(event, Event::Key(_)) {
+        if !typed || accepted || !matches!(event, Event::Key(_)) {
             return;
         }
         self.auto_completion = self.auto_completion_after_typing();
     }
 
+    /// Forgets a pending automatic ask for `view` (it left insert mode).
+    pub(crate) fn drop_auto_completion(&mut self, view: ViewId) {
+        if self.auto_completion.is_some_and(|a| a.view == view) {
+            self.auto_completion = None;
+        }
+    }
+
     fn auto_completion_after_typing(&self) -> Option<AutoCompletion> {
         let view = self.focus?;
         let v = self.views.get(view)?;
-        if v.mode != ModeId::INSERT {
+        if v.mode != ModeId::INSERT || self.prompt.is_some() {
             return None;
         }
         let doc = v.doc;

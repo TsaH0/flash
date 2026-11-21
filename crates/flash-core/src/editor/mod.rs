@@ -383,6 +383,8 @@ pub struct Editor {
     labels: Option<labels::JumpLabels>,
     /// The completion `auto-completion` will ask for after a pause.
     auto_completion: Option<auto_completion::AutoCompletion>,
+    /// A completion was accepted during this event: it starts no pause.
+    completion_accepted: bool,
 }
 
 impl Editor {
@@ -445,6 +447,7 @@ impl Editor {
             next_object_request: 1,
             labels: None,
             auto_completion: None,
+            completion_accepted: false,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
