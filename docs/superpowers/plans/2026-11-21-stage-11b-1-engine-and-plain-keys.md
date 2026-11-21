@@ -2,9 +2,10 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** draft for the owner's approval, revised after the owner's
-review of 2026-11-21 (four plan findings, the daily-key changes
-confirmed). Nothing in it is built.
+**Status:** draft for the owner's approval, revised twice after the
+owner's reviews of 2026-11-21 (four plan findings and the daily-key
+changes confirmed; then the split directions and the replay's undo
+selections). Nothing in it is built.
 
 **Goal:** every 11b-1 row of `parity.tsv` is either unbound or resolves
 to its target and is claimed by a behaviour test that pressed it. The keys need four new pieces of shared
@@ -132,9 +133,26 @@ behaviour test pressed it:
     forms one history node, from whichever pane made it: a macro that
     edits one document through two splits is still one step there.
   - Edits in two documents give one step in each.
-  - The merged node's selections are those of the pane that started the
-    replay: its selection before the replay and after it. Undo from
-    another pane maps that pane's selection, as for any undo.
+  - **Which selections the step stores.** For each document, the
+    *snapshot pane* is the first pane that commits to that document
+    during the replay. For the starting document that is usually the
+    starting pane. For a second document it is whichever pane edits it
+    there, since the starting pane has no selection in it.
+    - `before` is the snapshot pane's selection just before its first
+      commit in the replay. That is what the first commit records today.
+    - `after` is the snapshot pane's selection when the replay ends. If
+      that pane was closed during the replay, it is its selection after
+      its last commit.
+    - Commits by other panes merge their text changes into the step but
+      do not change `before` or `after`.
+  - **What undo and redo give each pane.** Flash's existing rule holds,
+    because `Document::goto` already does this for every undo. The pane
+    that runs undo gets the step's `before` snapshot; for redo it gets
+    the `after` snapshot. Every other pane's selection is mapped through
+    the change. This holds whichever pane runs it, so undo from a
+    sibling pane restores the snapshot pane's selection rather than
+    mapping its own. One rule for every undo, chosen over a second rule
+    for replays.
   - If the macro contains an undo, redo or `A-u`/`A-U`, the merge ends at
     that point, and the edits after it form a new step. The promise does
     not cover such macros. The status line says nothing; the stage report
@@ -492,10 +510,14 @@ behaviour test pressed it:
   - `g f` queues `Request::Open` for `src/a.rs` relative to the
     document, with `Place::Focused`. Completing it with `opened` shows
     the file in the focused tile.
-  - `ctrl_w_f_opens_in_a_split`: `C-w f` (and `C-w F`) queue
-    `Place::Split`. After `opened` completes, `tiles()` has two tiles
-    side by side (or stacked for `F`), the new one showing the file and
-    focused, the origin unchanged.
+  - `ctrl_w_f_opens_in_a_split`: `C-w f` queues
+    `Place::Split { vertical: false }`. After `opened` completes,
+    `tiles()` has two tiles **stacked**, with the origin above and the
+    new one below. `C-w F` queues `Place::Split { vertical: true }`,
+    and the two tiles are **side by side**, with the origin on the left.
+    Flash's tiler draws `vertical: true` side by side (`tiles.rs`
+    `place`). In each case the new tile shows the file and has focus,
+    and the origin is unchanged.
   - `a_focus_change_while_loading_keeps_the_focus`: two panes A and B;
     `C-w f` in A, then focus B, then `opened`: A is split, the file
     shows beside A, and B keeps the focus.
@@ -541,12 +563,15 @@ behaviour test pressed it:
   pub(crate) struct ReplayId(u64);
   impl Document {
       /// Until `end_replay`, every commit to this document, from any
-      /// view, merges into one node. `before` is the starting pane's
-      /// selection when the replay began (the node's `before`).
-      pub(crate) fn begin_replay(&mut self, replay: ReplayId, before: Selection);
-      /// Closes the merge; `after` (the starting pane's selection now)
-      /// becomes the node's `after`.
-      pub(crate) fn end_replay(&mut self, replay: ReplayId, after: Option<Selection>);
+      /// view, merges into one node. The first commit's view becomes the
+      /// node's snapshot pane, and the node's `before` is that view's
+      /// selection before the commit.
+      pub(crate) fn begin_replay(&mut self, replay: ReplayId);
+      /// Closes the merge. The node's `after` becomes the snapshot
+      /// pane's current selection, or, if that pane is gone, its
+      /// selection after its last commit in the replay (kept as it
+      /// merged).
+      pub(crate) fn end_replay(&mut self, replay: ReplayId);
   }
   // jumps.rs: one list per tile, kept on the view the tile shows;
   // capacity 30, as Helix
@@ -579,10 +604,25 @@ behaviour test pressed it:
     - `replay_is_one_undo_step` (Review Focus 2): the two-insert macro,
       then one `u`, restores the text before the replay exactly.
     - `two_panes_of_one_document_are_one_step` (Review Focus 2): a split
-      of one document; a macro that inserts in pane A, `C-w w`, inserts
-      in pane B. After the replay, one `u` (from either pane) restores
-      the text before it; one `U` redoes both edits.
-    - `replay_over_two_documents_is_one_step_each`.
+      of one document, panes A and B. A macro inserts in A, then `C-w w`,
+      then inserts in B. A is the snapshot pane. Each case checks the
+      text and both panes' selections exactly:
+      - one `u` in A restores the text before the replay, puts A's
+        pre-replay selection on A, and maps B's selection;
+      - `U` in A redoes both edits, and A gets its selection from the end
+        of the replay;
+      - the same replay, then one `u` in B: the same text, and B gets A's
+        pre-replay snapshot (the rule above), while A's selection is
+        mapped.
+    - `replay_over_two_documents_is_one_step_each`: the replay starts in
+      pane A on document 1, edits it, and `g n` switches the tile to
+      document 2 (pane C), which it edits. One `u` in document 2 gives C
+      its selection from before its first edit; one `u` in A gives A its
+      own. Text and selections are checked in each.
+    - `the_snapshot_pane_closed_during_the_replay`: the macro edits in A,
+      moves to B, closes A and edits in B. The step's `after` is A's
+      selection after its last commit, and `U` from B gives B exactly
+      that.
     - `an_undo_inside_a_macro_splits_the_step`: a macro `i a esc u i b
       esc` leaves two steps (recorded limit of the promise).
     - `several_cursors`: a macro on three cursors edits all three.
