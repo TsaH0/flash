@@ -221,3 +221,16 @@ fn pending_input_is_owned() {
     covers(&ed, &["normal x"]);
     covers(&ed3, &["normal x"]);
 }
+
+/// Review of `26d75ed` (the same class as a counted `m i p`): `A-.` ran
+/// the find `count` times even after it stopped moving; a huge count
+/// now ends when the selection does.
+#[test]
+fn review_a_huge_alt_dot_count_stops_when_nothing_moves() {
+    let (mut ed, v) = editor("a o o o");
+    press(&mut ed, "f o 9 9 9 9 9 9 9 9 A-.");
+    let huge = primary(&ed, v);
+    let (mut ed2, v2) = editor("a o o o");
+    press(&mut ed2, "f o 9 A-.");
+    assert_eq!(huge, primary(&ed2, v2));
+}
