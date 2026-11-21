@@ -221,7 +221,9 @@ alongside it.
   soft-wrap cache bug (CR becoming CRLF); all fixed with failing-first
   tests (DECISIONS 087). Its second review (`b0e476b`) found five more
   (two High: a completion over the save question, `m r` after a
-  definition jump); all fixed (DECISIONS 088).
+  definition jump); all fixed (DECISIONS 088). Its third (`26d75ed`)
+  found four (select-mode `X`, counts past the end, two label cases); all
+  fixed (DECISIONS 089). The independent review may start (owner).
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input
