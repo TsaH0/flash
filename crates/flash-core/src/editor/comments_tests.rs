@@ -212,3 +212,23 @@ fn review_a_token_with_edge_blanks_is_refused() {
         assert_eq!(text(&ed, v), "x\n", "{token:?} round trips");
     }
 }
+
+/// Review of `b0e476b` (Low): `comment-token = "//\n//"` was accepted; a
+/// line token cannot hold a line break (toggling twice added lines). No
+/// control characters at all.
+#[test]
+fn review_a_token_with_a_line_break_is_refused() {
+    for token in ["//\n//", "a\rb", "#\tx"] {
+        let (mut ed, _) = editor("x\n", Some("a.rs"));
+        ed.load_config(
+            "test",
+            Some(&format!("[languages.rust]\ncomment-token = {token:?}\n")),
+        );
+        assert!(
+            ed.config_errors()
+                .iter()
+                .any(|e| e.entry == "languages.rust.comment-token"),
+            "{token:?}"
+        );
+    }
+}

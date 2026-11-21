@@ -275,16 +275,19 @@ impl Editor {
                                 // Matched at a line's first non-blank, so
                                 // blanks at its ends could never match: it
                                 // would only ever be added (review of
-                                // `9a8af5b`).
+                                // `9a8af5b`); a line token holds no line
+                                // break (review of `b0e476b`).
                                 "comment-token" => match value.as_str() {
                                     Some(token)
-                                        if !token.is_empty() && token.trim() == token =>
+                                        if !token.is_empty()
+                                            && token.trim() == token
+                                            && !token.chars().any(char::is_control) =>
                                     {
                                         checked.comment_tokens.insert(name.clone(), token.to_owned());
                                     }
                                     _ => errors.push(error(
                                         entry,
-                                        "expected comment-token = \"token\" (not blank, no blanks at either end)".into(),
+                                        "expected comment-token = \"token\" (not blank, no blanks at either end, no line breaks or control characters)".into(),
                                     )),
                                 },
                                 _ => errors.push(error(
