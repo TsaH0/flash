@@ -1,4 +1,4 @@
-Updated: 2026-11-21. Stages 1–6 and 7a approved by the owner (6 and 7a
+Updated: 2026-11-22. Stages 1–6 and 7a approved by the owner (6 and 7a
 on 2026-11-17). Stage 7 is gated three times (owner decision
 2026-11-17): 7a done, 7b done, 7c done; 7b and 7c await approval.
 Stage 8 done on branch `stage-8`, awaiting approval. Stage 9 done on
@@ -8,8 +8,10 @@ fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
 Stage 11a (keymap correctness, line numbers) approved by the owner
 (2026-11-21), branch `stage-11a` (from `stage-10b`). Stage 11b-1 (the
 engine and the plain keys) approved by the owner (2026-11-21) at
-`e202912`, branch `stage-11b`. Stage 11b-2 (objects and overlays) next:
-its plan is written for the owner's approval before it is built.
+`e202912`, branch `stage-11b`. Stage 11b-2 (objects and overlays) done
+on `stage-11b`, awaiting approval; its independent review waits for the
+owner's go-ahead. Automatic LSP completion (a feature request) was built
+alongside it.
 
 ## Completed and tested
 
@@ -203,6 +205,22 @@ its plan is written for the owner's approval before it is built.
   quit, `C-o` open, `A-z`/`A-y` undo (use `:w`, `:q`, `:o`, `u`/`U`).
   The 30-entry bug backlog is fixed (DECISIONS 077). Key p99 250–268 µs.
 
+- **Stage 11b-2** (2026-11-21 to 2026-11-22, [stage-11b-2.md](stages/stage-11b-2.md),
+  DECISIONS 079–084, branch `stage-11b`): all 61 rows of gate `11b-2`
+  bound and claimed; the table test holds both gates. Text objects with
+  the owner's seek rule (`m i`, `m a`), `m m`, `[ p`/`] p`; surround
+  (`m s`, `m r`, `m d`); tree-sitter objects and `[`/`]` jumps through the
+  syntax worker; jump labels (`g w`, `ret`); comment toggles (`C-c`,
+  `space c`, `space A-c`; normal `C-c` no longer copies) with
+  `[languages.<name>] comment-token`; diagnostic jumps (`] d [ d ] D
+  [ D`); the owner's `X` and `V`. Review fixes: four jump-label bugs
+  (paste, outside selection change, empty prefix, hidden words) and a
+  comment-toggle panic on wide chars.
+- **Automatic LSP completion** (2026-11-22, DECISIONS 085):
+  `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
+  after a typing pause in insert mode; the core takes time as an input
+  (`Editor::deadline`, `tick_at`), so replays match.
+
 ## Implemented but not fully verified
 
 - Stage 3 had no independent fresh-context review; the owner approved it
@@ -273,6 +291,48 @@ its plan is written for the owner's approval before it is built.
   gated as 11a, 11b, 11c. 11a approved (2026-11-21); 11b next, its
   design and parity table approved before it is built.
 - Stage 12 (was 11): Luau scripting and plugins, as in [PLAN.md](PLAN.md).
+- Stage 13 (owner request 2026-11-22, PLAN revision 5): a Neovim keymap
+  preset beside Helix's, after Stage 12; design and parity table approved
+  before it is built.
+
+## Feature requests
+
+- [ ] **Native Neovim bindings by default (scheduled: Stage 13, after
+  plugins; owner 2026-11-22, PLAN revision 5).** Built as a preset beside
+  Helix's; which preset is the default is decided before its design. Make the Vim
+  preset the default for new installations and match stock Neovim
+  (`nvim --clean`), including command behavior, not just key names.
+  Cover Normal, Insert, Replace, Visual (character, line, and block),
+  Operator-pending, and Command-line modes; track unsupported commands
+  explicitly in a parity table. Keep the Helix preset opt-in. Keep personal
+  overrides and plugin workflows separate from the default; see the
+  [Neovim config audit](neovim-config-audit.md).
+  Include native Neovim 0.13 multicursor parity in the Vim preset (see
+  `:help multicursor`): Normal `Q` toggles a cursor, Visual `Q` adds one
+  per selected line, `q=` toggles follow mode, and `zq{motion}` places
+  cursors by motion (`zqgn` at every search match). Match the companion
+  commands too: `gQ` restores cursors, `[C` / `]C` navigate them,
+  `Ctrl-L` clears them, `g Ctrl-A` numbers them, and `Ctrl`+left-click
+  toggles a cursor at the clicked position.
+- [x] **Automatic LSP completion (done 2026-11-22, DECISIONS 085;
+  trigger characters such as `.` not yet: flash-lsp does not keep them).** Add a global
+  `[options]` setting such as `auto-completion = true` so users can opt in
+  once and get the completion menu after a brief typing pause in insert
+  mode whenever a language server is active. Keep automatic completion
+  off unless enabled, and keep `Ctrl+Space` and `Ctrl+X` working either
+  way. Debounce requests and discard stale replies when the text,
+  cursor, or focused pane changes (see [DECISIONS 062](DECISIONS.md#062--lsp-replies-one-outstanding-call-session-revision-focus-and-cursor-must-still-match-nothing-is-remapped)).
+- [ ] **Faster long-line navigation and redraws (unscheduled).** Start
+  with a column lookup fast path for unwrapped printable ASCII lines;
+  keep the existing layout path for tabs, Unicode, and wrapping. In
+  a same-machine release PTY test, `End` after an edit near the start
+  of a 100 KB line took 9.3 ms in Flash vs. 5.9 ms in Neovim; on a
+  1 MB line it took 37.6 ms vs. 20.0 ms (median of three runs, to first
+  output). Re-run both cases before and after the change. Next, measure
+  key-driven frames separately from background redraws before trying to
+  coalesce them; don't delay the first key-driven frame. Profile larger
+  terminals and splits before trying to reuse unchanged grid rows
+  (DECISIONS 040, 044).
 
 ## Deferred
 
@@ -290,9 +350,9 @@ its plan is written for the owner's approval before it is built.
 
 Found by a line-by-line audit of the committed tree; the full test suite and
 clippy pass, so none is covered by a regression test. Two are fixed by
-Stage 10b, as marked.
+Stage 10b and one on 2026-11-22, as marked.
 
-- **Medium — false save conflict for an equivalent path spelling**
+- **Fixed 2026-11-22 (`7982c80`, DECISIONS 086) — false save conflict for an equivalent path spelling**
   (`editor/commands.rs:125`, `save_snapshot`). The expected disk state is
   chosen with exact `PathBuf` equality (`d.path() == Some(path)`), but
   `file::save::check` (`file/save.rs:214`) treats `expected = None` plus an
@@ -315,3 +375,7 @@ Stage 10b, as marked.
   `close_cancels_and_forgets` and `jobs_before_a_parse_finishes_are_coalesced`
   assert on wall-clock durations and a 50 ms sleep. They can be flaky under
   load; not a bug in shipped code.
+- **Test reliability — a pty resize test under a full parallel run**
+  (2026-11-22): `a_resize_back_to_the_same_size_redraws_everything`
+  timed out once during `cargo test --workspace` and passed in 5 runs
+  alone and 2 full pty-suite runs; not reproduced, not fixed.

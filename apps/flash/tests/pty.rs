@@ -1043,10 +1043,23 @@ fn interactive_latency() {
     let keys: &[&[u8]] = &[
         b"x", b"y", b"\x7f", b"\x1b[B", b"\x1b[C", b"z", b"\r", b"\x1b[A",
     ];
+    // `FLASH_PTY_LABELS=1` (Stage 11b-2): every 25th key leaves insert
+    // mode and shows jump labels (`C-c g w`); the next one cancels them
+    // and types again (`C-c i`: an Esc written with the `i` reads as
+    // `A-i`), so the overlay's frames are measured.
+    let labels = std::env::var_os("FLASH_PTY_LABELS").is_some();
+    assert!(
+        !(labels && server),
+        "FLASH_PTY_LABELS is for runs without FLASH_PTY_LSP"
+    );
     for i in 0..500 {
         if server && i % 25 == 24 {
             // Ctrl+Space: a completion (the next key closes the list).
             s.send(b"\x00");
+        } else if labels && i % 25 == 24 {
+            s.send(b"\x03gw");
+        } else if labels && i % 25 == 0 && i > 0 {
+            s.send(b"\x03i");
         } else {
             s.send(keys[i % keys.len()]);
         }
