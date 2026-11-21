@@ -2105,7 +2105,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 
 ## 071 — A late search result yields to the user's own selection changes
 
-Date: 2026-11-21 (review on `stage-11b`, findings P2 and P2).
+- **Date:** 2026-11-21 (review on `stage-11b`: the two P2 search findings)
 - **Decision:** a background search (documents of `INLINE_MAX` = 256 KiB
   or more) applies its result only if its view's selection has not been
   changed by that view's own actions since the search started.
