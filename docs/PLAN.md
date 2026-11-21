@@ -848,6 +848,29 @@ stage; the decisions already made are recorded here.
   split, with the exit status on the status line. Running again replaces the output; a running
   command can be stopped. Output is bounded (capped, with a note when it is cut). On a
   `path:line:col` line in the output, `ret` opens that place (a compile command's errors).
+- **`space x` works like Emacs's `M-x compile`** (owner, 2026-11-21). On top of the above:
+  - **Error navigation from anywhere.** A next-error and a previous-error command, like Emacs's
+    `next-error` and `previous-error`, work from any pane. Each moves through the output's error
+    lines in order, opens that place in a source pane (never in the output pane), and marks the
+    current error line in the output. Their keys are named in 11c's design; Helix's `[ d` and
+    `] d` stay the diagnostic jumps.
+  - **Error formats** for the bundled languages:
+    - `path:line:col` and `path:line` (gcc, clang, grep, many tools);
+    - rustc and cargo's `--> path:line:col`;
+    - Python's `File "path", line N`.
+    Paths are taken relative to the directory the command ran in. Lines that match are styled
+    (`ui.compile.error`; the scope is named in 11c's design), and other lines are plain.
+  - **Recompile.** A command reruns the last command in the same directory without the prompt,
+    like `g` in Emacs's compilation buffer, and a key in the output document runs it.
+  - **One run at a time.** Starting a run while one is going asks first, as Emacs does
+    ("a command is running; stop it?"). Yes stops it and starts the new one; no keeps the old
+    one.
+  - **The output records the run.** The first line holds the command and its directory. The last
+    line is written when it ends: `finished` with exit status 0, `exited with status N`,
+    `stopped`, or `killed by signal N`, with the time. The status line says the same.
+  - Tests (with 11c's runner tests): next and previous error across files and past the last error,
+    each error format, a relative path, recompile without a prompt, the stop-first question both
+    ways, and the finish line for each way a run can end.
   Helix's `|`, `!`, `A-|`, `A-!` and `$` (pipe the selections through a command, insert or
   append its output, keep the selections it accepts) on the same runner. The stop key is named
   in 11c's design, because `C-c` in normal mode is Helix's comment toggle.
