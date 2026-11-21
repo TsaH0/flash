@@ -759,7 +759,14 @@ fn status_line(
     if let Some(count) = editor.count() {
         pending.push_str(&format!(" {count}"));
     }
-    for &key in editor.keymap().pending() {
+    // A key sequence, or the keys of a command waiting for its argument
+    // (`f`, `r`: Stage 11b-1).
+    for &key in editor
+        .keymap()
+        .pending()
+        .iter()
+        .chain(editor.awaiting_keys())
+    {
         pending.push(' ');
         pending.push_str(&key_name(key));
     }

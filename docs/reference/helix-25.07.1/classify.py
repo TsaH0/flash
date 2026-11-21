@@ -92,6 +92,9 @@ EXISTING = {
     "rotate_view": "next-tile", "normal_mode": "normal-mode", "exit_select_mode": "normal-mode",
     "insert_newline": "insert-newline", "delete_char_backward": "delete-backward",
     "delete_char_forward": "delete-forward", "completion": "complete",
+    # Flash's `replace` is the regex replace in the selections (`:replace
+    # /a/b/`); Helix's `replace` (`r`) is `replace-char` here (11b-1 T1).
+    "replace": "replace-char",
     **{h: "move-" + h.replace("move_", "").replace("_", "-") for h in [
         "move_next_word_start", "move_prev_word_start", "move_next_word_end",
         "move_next_long_word_start", "move_prev_long_word_start", "move_next_long_word_end"]},

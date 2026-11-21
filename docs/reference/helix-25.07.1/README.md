@@ -16,10 +16,14 @@ notice in its own file (for example `crates/flash-core/src/motion/word.rs`).
 | `commands-lsp.rs.txt` | `helix-term/src/commands/lsp.rs` | `b157b630ab9618176ce70f03c24d9a9c062cd3bcfd6015c3dce806bbc6325d8f` |
 | `view.rs.txt` | `helix-view/src/view.rs` | `9a50250b6dbec011bc6d32cfd2ed7b0a305938eb5a0629effedf9821257027e9` |
 | `tree.rs.txt` | `helix-view/src/tree.rs` | `ba345d765baccd3177c6e4839dd0fce8b92760c881b79eafba72632d501e8823` |
+| `view-editor.rs.txt` | `helix-view/src/editor.rs` | `e9969abee5ba5aad6b8fb6e01d2d4b492262d754b8eac8756b9a041220f8ba48` |
+| `core-search.rs.txt` | `helix-core/src/search.rs` | `5ce8fcc19c4e12bf761b56cd1c37a9e969b95f3f9a1d4a70498cc9cf98275ac5` |
+| `core-selection.rs.txt` | `helix-core/src/selection.rs` | `3b19c1d040dfc63a94de5213987a3eedf68eaa9a48d80409005f179bedfd4097` |
 
 Fetched from `https://raw.githubusercontent.com/helix-editor/helix/<commit>/<path>`.
 The first was fetched for the 11b parity table; the others on 2026-11-21
-for the 11b-1 plan (macros, the jumplist, paste, window focus).
+for the 11b-1 plan (macros, the jumplist, paste, window focus) and its
+Task 1 (finds, `put_cursor`, `repeat_last_motion`).
 
 Generated here:
 - `keys.tsv` (`python3 -I expand.py > keys.tsv`): one line per binding.

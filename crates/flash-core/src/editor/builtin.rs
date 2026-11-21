@@ -15,6 +15,8 @@ use crate::lsp::CallKind;
 use crate::motion::word::WordTarget;
 use crate::{Direction, Motion, Movement, Range, Selection, Transaction};
 
+mod find;
+
 type Body = fn(&mut Editor, &Context<'_>) -> Effects;
 
 /// The view a command acts on: the context's, else the focused one.
@@ -820,7 +822,7 @@ fn select_lines(text: &crate::Text, r: Range) -> Result<Range, crate::TextError>
 
 /// Registers every built-in command.
 pub(crate) fn register(ed: &mut Editor) {
-    for &(name, doc, body) in COMMANDS.iter().chain(MODAL) {
+    for &(name, doc, body) in COMMANDS.iter().chain(MODAL).chain(find::COMMANDS) {
         let run: Arc<CommandFn> = Arc::new(body);
         let registered = ed.commands.register(name, Owner::BUILTIN, doc, run);
         debug_assert!(registered.is_ok(), "built-in {name}: {registered:?}");

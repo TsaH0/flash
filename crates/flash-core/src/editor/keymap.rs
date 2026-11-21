@@ -310,6 +310,11 @@ pub struct Keymap {
     /// Indexed by mode ID; `None` for a mode without bindings.
     tries: Vec<Option<Trie>>,
     pending: Option<Pending>,
+    /// Test builds: every sequence that ran a binding, by mode, so a
+    /// behaviour test can prove it pressed the keys it claims
+    /// (`test_keys::covers`, Stage 11b-1).
+    #[cfg(test)]
+    resolved: std::collections::HashSet<(ModeId, KeySeq)>,
 }
 
 /// Higher wins: the user's config, then plugins (later owners higher),
@@ -422,6 +427,12 @@ impl Keymap {
         }
     }
 
+    /// Test builds: the sequences that ran a binding, by mode.
+    #[cfg(test)]
+    pub(crate) fn resolved(&self) -> &std::collections::HashSet<(ModeId, KeySeq)> {
+        &self.resolved
+    }
+
     /// The keys of the pending sequence, if any.
     pub fn pending(&self) -> &[KeyEvent] {
         self.pending.as_ref().map_or(&[], |p| &p.keys)
@@ -468,6 +479,10 @@ impl Keymap {
             // ambiguous prefix's own action runs, and the key starts over.
             if p.mode == mode {
                 first = trie.node(p.node).action.clone();
+                #[cfg(test)]
+                if first.is_some() {
+                    self.resolved.insert((mode, p.keys.clone()));
+                }
             }
         }
         let Some(trie) = self.tries.get(mode.0 as usize).and_then(Option::as_ref) else {
@@ -501,6 +516,10 @@ impl Keymap {
         let n = trie.node(node);
         if n.children.is_empty() {
             let step = n.action.clone().map_or(Step::Unbound, Step::Run);
+            #[cfg(test)]
+            if matches!(step, Step::Run(_)) {
+                self.resolved.insert((mode, keys));
+            }
             Resolved { first: None, step }
         } else {
             self.pending = Some(Pending {

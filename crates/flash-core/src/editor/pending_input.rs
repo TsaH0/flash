@@ -1,0 +1,406 @@
+//! Keys that read the next key (Stage 11b-1): `f t F T` find a char,
+//! `r` replaces with one, and (later) `"` names a register and insert
+//! `C-r` pastes one. The command records what it waits for; the next key
+//! goes to it before any keymap lookup (`Editor::key`).
+//!
+//! **Ownership** (owner, design §8): the argument belongs to the pane,
+//! document and mode it was asked for in. A focus or mode change cancels
+//! it, and a key arriving in another pane, document or mode, or with a
+//! prompt open, drops it and acts as usual.
+//!
+//! **Keys** (Helix 25.07.1, `commands.rs.txt:1536-1732`): a character key
+//! is taken whatever its modifiers; `ret` means a line ending (for a find,
+//! the line's end, CRLF as one); `tab` is `\t`; any other key cancels.
+//!
+//! The finds port Helix's `find_char_impl`, `find_next_char_impl`,
+//! `find_prev_char_impl` and `find_char_line_ending`. They count chars
+//! over the whole document, as Helix does, on byte offsets here.
+
+use std::num::NonZeroUsize;
+
+use super::mode::{self, ModeId};
+use super::{DocumentId, Editor, Effects, KeyCode, KeyEvent, KeySeq, ViewId};
+use crate::changeset::ChangeSet;
+use crate::selection::Range;
+use crate::text::{Text, TextError};
+use crate::transaction::{Transaction, TransactionError};
+
+/// What a pending argument is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputKind {
+    /// `f` (`till: false`) or `t`, forward or (`backward`) `F`/`T`; with
+    /// `extend`, the selection keeps its anchor.
+    FindChar {
+        till: bool,
+        backward: bool,
+        extend: bool,
+    },
+    /// `r`: every grapheme of every selection becomes the char.
+    Replace,
+}
+
+/// A command waiting for the next key.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingInput {
+    kind: InputKind,
+    view: ViewId,
+    doc: DocumentId,
+    mode: ModeId,
+    count: Option<NonZeroUsize>,
+    /// The keys that asked for it, for the status line.
+    keys: KeySeq,
+}
+
+/// The last repeatable motion, for `A-.` (Helix's `last_motion`: the
+/// find with its own count and extend flag).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastMotion {
+    FindChar {
+        till: bool,
+        backward: bool,
+        extend: bool,
+        ch: char,
+        count: usize,
+    },
+}
+
+/// The argument a key gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arg {
+    Char(char),
+    LineEnding,
+}
+
+fn arg_of(key: KeyEvent) -> Option<Arg> {
+    match key.code {
+        KeyCode::Char(c) => Some(Arg::Char(c)),
+        KeyCode::Enter => Some(Arg::LineEnding),
+        KeyCode::Tab => Some(Arg::Char('\t')),
+        _ => None,
+    }
+}
+
+impl Editor {
+    /// Waits for the next key on behalf of `view` (in its current mode).
+    pub(crate) fn await_input(
+        &mut self,
+        view: ViewId,
+        kind: InputKind,
+        count: Option<NonZeroUsize>,
+    ) -> Effects {
+        let Some(v) = self.views.get(view) else {
+            return Effects::default();
+        };
+        self.pending_input = Some(PendingInput {
+            kind,
+            view,
+            doc: v.doc,
+            mode: v.mode,
+            count,
+            keys: KeySeq::new(),
+        });
+        Effects {
+            pending: true,
+            ..Effects::default()
+        }
+    }
+
+    /// Whether a command waits for the next key.
+    pub fn awaiting_input(&self) -> bool {
+        self.pending_input.is_some()
+    }
+
+    /// The keys of the command waiting for the next key (the status line
+    /// shows them as pending), empty if none waits.
+    pub fn awaiting_keys(&self) -> &[KeyEvent] {
+        self.pending_input.as_ref().map_or(&[], |p| &p.keys)
+    }
+
+    /// Records the keys that started the argument just asked for.
+    pub(crate) fn label_input(&mut self, keys: KeySeq) {
+        if let Some(p) = self.pending_input.as_mut().filter(|p| p.keys.is_empty()) {
+            p.keys = keys;
+        }
+    }
+
+    /// Drops a pending argument (a focus or mode change).
+    pub(crate) fn cancel_input(&mut self) {
+        self.pending_input = None;
+    }
+
+    /// Gives `key` to a pending argument: `Some` if it took the key
+    /// (resolved or cancelled), `None` if none waits or the argument is
+    /// no longer owned (it is dropped and the key acts as usual).
+    pub(crate) fn feed_input(&mut self, key: KeyEvent) -> Option<Effects> {
+        let p = self.pending_input.take()?;
+        let owned = self.prompt.is_none()
+            && self.focus == Some(p.view)
+            && self
+                .views
+                .get(p.view)
+                .is_some_and(|v| v.doc == p.doc && v.mode == p.mode);
+        if !owned {
+            return None;
+        }
+        let done = Effects {
+            pending: true,
+            ..Effects::default()
+        };
+        let Some(arg) = arg_of(key) else {
+            return Some(done);
+        };
+        let count = p.count.map_or(1, NonZeroUsize::get);
+        let fx = match (p.kind, arg) {
+            (
+                InputKind::FindChar {
+                    till,
+                    backward,
+                    extend,
+                },
+                Arg::Char(ch),
+            ) => {
+                let motion = LastMotion::FindChar {
+                    till,
+                    backward,
+                    extend,
+                    ch,
+                    count,
+                };
+                self.last_motion = Some(motion);
+                self.apply_motion(p.view, motion)
+            }
+            (
+                InputKind::FindChar {
+                    till,
+                    backward,
+                    extend,
+                },
+                Arg::LineEnding,
+            ) => self.find_line_ending(p.view, !till, backward, extend, count),
+            (InputKind::Replace, arg) => self.replace_graphemes(p.view, arg),
+        };
+        Some(done.or(fx))
+    }
+
+    /// `A-.`: the last find again, `count` times.
+    pub(crate) fn repeat_last_motion(&mut self, view: ViewId, count: usize) -> Effects {
+        let Some(motion) = self.last_motion else {
+            return Effects::default();
+        };
+        let mut fx = Effects::default();
+        for _ in 0..count {
+            fx = fx.or(self.apply_motion(view, motion));
+        }
+        fx
+    }
+
+    fn apply_motion(&mut self, view: ViewId, motion: LastMotion) -> Effects {
+        let LastMotion::FindChar {
+            till,
+            backward,
+            extend,
+            ch,
+            count,
+        } = motion;
+        self.map_ranges(view, |text, r| {
+            let start = search_start(text, r);
+            let found = if backward {
+                find_prev(text, ch, start, count, !till)
+            } else {
+                find_next(text, ch, start, count, !till)
+            };
+            match found {
+                Some(at) => land(text, r, at, extend),
+                None => Ok(r),
+            }
+        })
+    }
+
+    /// `f ret`/`t ret` (and `F`/`T`): Helix's `find_char_line_ending`.
+    fn find_line_ending(
+        &mut self,
+        view: ViewId,
+        inclusive: bool,
+        backward: bool,
+        extend: bool,
+        count: usize,
+    ) -> Effects {
+        self.map_ranges(view, |text, r| {
+            let cursor = mode::cursor_grapheme(text, r)?;
+            let line = text.line_of_offset(cursor)?;
+            let end_of = |l: usize| text.line_range(l).map(|range| range.end);
+            let lines = text.line_count();
+            let target = if backward {
+                let on_edge = text.line_start(line)? == cursor && !inclusive;
+                let back = count - 1 + usize::from(on_edge);
+                match line.checked_sub(back) {
+                    Some(l) if l > 0 => l,
+                    _ => return Ok(r),
+                }
+            } else {
+                let on_edge = end_of(line)? == cursor;
+                let l = line + count - 1 + usize::from(on_edge);
+                if l + 1 >= lines {
+                    return Ok(r);
+                }
+                l
+            };
+            let at = match (backward, inclusive) {
+                (false, true) => end_of(target)?,
+                (false, false) => prev_char(text, end_of(target)?),
+                (true, true) => end_of(target - 1)?,
+                (true, false) => text.line_start(target)?,
+            };
+            land(text, r, at, extend)
+        })
+    }
+
+    /// `r`: each grapheme of each non-empty selection becomes `arg` (the
+    /// document's line ending for `ret`), as one undo step; select mode
+    /// ends (Helix's `replace`).
+    fn replace_graphemes(&mut self, view: ViewId, arg: Arg) -> Effects {
+        let mut buf = [0u8; 4];
+        let fx = self.edit(view, false, |text, sel, ending| {
+            let with = match arg {
+                Arg::Char(c) => &*c.encode_utf8(&mut buf),
+                Arg::LineEnding => ending.as_str(),
+            };
+            let mut edits = Vec::new();
+            for r in sel.ranges().iter().filter(|r| !r.is_empty()) {
+                let n = text
+                    .graphemes(r.start(), crate::text::Direction::Forward)?
+                    .scan(r.start(), |pos, g| {
+                        *pos += g.len();
+                        Some(*pos)
+                    })
+                    .take_while(|&end| end <= r.end())
+                    .count();
+                edits.push((r.start()..r.end(), with.repeat(n)));
+            }
+            let changes =
+                ChangeSet::from_edits(text.byte_len(), edits).map_err(TransactionError::from)?;
+            // The current selection mapped: each range covers its new text.
+            Ok(Transaction::new(changes, None))
+        });
+        if self
+            .views
+            .get(view)
+            .is_some_and(|v| v.mode == ModeId::EXTEND)
+        {
+            fx.or(self.set_mode(view, ModeId::NORMAL))
+        } else {
+            fx
+        }
+    }
+}
+
+/// Where a find starts: the range's last char if it points forward, else
+/// its head (Helix's `search_start_pos`, by char).
+fn search_start(text: &Text, r: Range) -> usize {
+    if r.anchor() < r.head() {
+        prev_char(text, r.head())
+    } else {
+        r.head()
+    }
+}
+
+/// The selection a find lands on: from the cursor to `at` in normal mode,
+/// from the anchor with `extend` (Helix's `put_cursor`).
+fn land(text: &Text, r: Range, at: usize, extend: bool) -> Result<Range, TextError> {
+    if extend {
+        mode::put_cursor(text, r, at)
+    } else {
+        let cursor = mode::cursor_grapheme(text, r)?;
+        mode::put_cursor(text, Range::point(cursor), at)
+    }
+}
+
+/// The start of the char before `pos` (or 0).
+fn prev_char(text: &Text, pos: usize) -> usize {
+    if pos == 0 {
+        0
+    } else {
+        text.floor_char_boundary(pos - 1)
+    }
+}
+
+/// The char starting at byte `pos`, if any.
+fn char_at(text: &Text, pos: usize) -> Option<char> {
+    let (chunk, start) = text.chunk_containing(pos)?;
+    chunk.get(pos - start..)?.chars().next()
+}
+
+/// The byte offset of the `n`th `ch` at or after `from`, scanning chars
+/// forward without allocating (Helix's `find_nth_next`).
+fn nth_next(text: &Text, ch: char, from: usize, n: usize) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    let mut left = n;
+    let mut at = from;
+    while let Some((chunk, start)) = text.chunk_containing(at) {
+        for (i, c) in chunk.get(at - start..)?.char_indices() {
+            if c == ch {
+                left -= 1;
+                if left == 0 {
+                    return Some(at + i);
+                }
+            }
+        }
+        at = start + chunk.len();
+    }
+    None
+}
+
+/// The byte offset of the `n`th `ch` before `before`, scanning chars
+/// backward without allocating (Helix's `find_nth_prev`).
+fn nth_prev(text: &Text, ch: char, before: usize, n: usize) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    let mut left = n;
+    let mut at = before;
+    while at > 0 {
+        let (chunk, start) = text.chunk_containing(at - 1)?;
+        for (i, c) in chunk.get(..at - start)?.char_indices().rev() {
+            if c == ch {
+                left -= 1;
+                if left == 0 {
+                    return Some(start + i);
+                }
+            }
+        }
+        at = start;
+    }
+    None
+}
+
+/// `f` (`inclusive`) or `t` forward from the char at `start`.
+fn find_next(text: &Text, ch: char, start: usize, n: usize, inclusive: bool) -> Option<usize> {
+    let from = char_at(text, start).map_or(text.byte_len(), |c| start + c.len_utf8());
+    if inclusive {
+        nth_next(text, ch, from, n)
+    } else {
+        let n = if char_at(text, from) == Some(ch) {
+            n + 1
+        } else {
+            n
+        };
+        nth_next(text, ch, from, n).map(|at| prev_char(text, at))
+    }
+}
+
+/// `F` (`inclusive`) or `T` backward from the char at `start`.
+fn find_prev(text: &Text, ch: char, start: usize, n: usize, inclusive: bool) -> Option<usize> {
+    if inclusive {
+        nth_prev(text, ch, start, n)
+    } else {
+        let n = if char_at(text, prev_char(text, start)) == Some(ch) {
+            n + 1
+        } else {
+            n
+        };
+        nth_prev(text, ch, start, n)
+            .map(|at| char_at(text, at).map_or(at, |c| (at + c.len_utf8()).min(text.byte_len())))
+    }
+}
