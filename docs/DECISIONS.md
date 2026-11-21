@@ -2102,3 +2102,39 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   which replaced a lookup per row.
 - **Reopen if:** a view needs the gutter at under 8 text columns, or the
   label cost shows in the latency numbers.
+
+## 071 — A late search result yields to the user's own selection changes
+
+Date: 2026-11-21 (review on `stage-11b`, findings P2 and P2).
+- **Decision:** a background search (documents of `INLINE_MAX` = 256 KiB
+  or more) applies its result only if its view's selection has not been
+  changed by that view's own actions since the search started.
+  - `Document::selection_version(view)` is bumped by `set_selection` with
+    a different selection, and by a commit on behalf of the view that
+    changes the text or its selection (edits, undo, redo). Mapping
+    through another view's edit does not bump it.
+  - The pending search records the version. A result whose version has
+    moved is dropped, and the status line's "searching…" is cleared.
+  - Edits from other views of the same document still map the match
+    forward, and the match must still match exactly there (Stage 7).
+  - An incremental search carries the selection from before the prompt,
+    so Enter before a no-match result still restores it.
+- **Changed from Stage 7b:** a result used to be mapped through any edit
+  made meanwhile, including typing in the same view. That redirected the
+  user's next key: after `n` then `l`, `d` deleted the match; after `n`
+  then `i`, typing went to the match.
+- **Alternatives:**
+  - Compare the current selection with the starting one mapped forward.
+    This depends on the mapping policy matching the commit's own, and
+    the revision log is bounded.
+  - Drop any result once the revision moved. This loses the case where
+    another pane edits the document while a search runs.
+- **Evidence:** `editor::find::tests` (`a_late_result_does_not_replace_a_selection_the_user_moved`,
+  `a_late_result_does_not_redirect_typing_in_the_same_view`,
+  `a_match_edited_around_from_another_view_is_still_selected`,
+  `enter_before_a_no_match_result_still_restores_the_selection`, both
+  orders), and `document::tests::selection_version_counts_only_a_views_own_changes`.
+- **Trade-off:** a search the user moved away from is lost without a
+  match shown. Pressing `n` again repeats it.
+- **Reopen if:** a command should apply a late result after the user
+  moved, such as a jump the user asked to queue.
