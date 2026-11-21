@@ -511,6 +511,21 @@ impl Editor {
         objects.or(self.highlights_done(done))
     }
 
+    /// Whether `done` is from `done.doc`'s current syntax session: the
+    /// document is still parsed (`syntax` on, within the size cap), in
+    /// the job's language, and the job is from after the session began.
+    pub(crate) fn syntax_session_has(&self, done: &SyntaxDone) -> bool {
+        self.documents
+            .get(done.doc)
+            .and_then(|d| d.syntax_state())
+            .is_some_and(|state| {
+                done.job >= state.first_job
+                    && self
+                        .language_info(state.language)
+                        .is_some_and(|i| *i.name == *done.language)
+            })
+    }
+
     fn highlights_done(&mut self, done: SyntaxDone) -> Effects {
         let Some(document) = self.documents.get(done.doc) else {
             return Effects::default();
