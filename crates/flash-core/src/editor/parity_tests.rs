@@ -20,6 +20,10 @@ const HELIX: &str = include_str!("../../../../docs/reference/helix-25.07.1/keyma
 /// is `remove`): allowed until 11b-1's Task 6 removes them.
 const REMOVALS_PENDING: bool = true;
 
+/// Sticky `Z` rows share their targets with `z`; they come with Task 5's
+/// sticky layers.
+const STICKY_PENDING: bool = true;
+
 /// The targets whose rows must be ready (bound and claimed) by now. Each
 /// 11b-1 task adds its own; Task 6 replaces the list with the gate column.
 const READY_TARGETS: &[&str] = &[
@@ -44,6 +48,46 @@ const READY_TARGETS: &[&str] = &[
     "yank-to-clipboard",
     "yank-main-selection-to-clipboard",
     "insert-register",
+    // Task 3: goto, visual rows, paging, view mode z (not sticky Z: T5).
+    "move-visual-line-down",
+    "move-visual-line-up",
+    "extend-visual-line-down",
+    "extend-visual-line-up",
+    "goto-line",
+    "goto-file-start",
+    "extend-to-file-start",
+    "goto-last-line",
+    "extend-to-last-line",
+    "goto-column",
+    "extend-to-column",
+    "goto-first-nonwhitespace",
+    "goto-window-top",
+    "goto-window-center",
+    "goto-window-bottom",
+    "goto-next-buffer",
+    "goto-previous-buffer",
+    "move-line-down",
+    "move-line-up",
+    "extend-line-down",
+    "extend-line-up",
+    "goto-last-modification",
+    "page-up",
+    "page-down",
+    "page-cursor-half-up",
+    "page-cursor-half-down",
+    "align-view-center",
+    "align-view-top",
+    "align-view-bottom",
+    "align-view-middle",
+    "scroll-up",
+    "scroll-down",
+    "goto-line-end-newline",
+    "move-line-last-char",
+    "extend-line-last-char",
+    "move-line-start",
+    "extend-line-start",
+    "extend-left",
+    "extend-right",
 ];
 
 /// One manifest row.
@@ -434,7 +478,9 @@ fn rows_report_their_state() {
         .iter()
         .filter(|r| matches!(r.class, 'S' | 'E' | 'P' | 'F'))
     {
-        if !READY_TARGETS.contains(&r.target.as_str()) {
+        if !READY_TARGETS.contains(&r.target.as_str())
+            || (STICKY_PENDING && r.keys.starts_with("Z "))
+        {
             continue;
         }
         let state = match resolve(&ed, r.mode, &r.keys) {

@@ -1,24 +1,24 @@
 # mode	keys	helix-command	class	target	today	gate	note
 normal	h	move_char_left	S	move-left	bound	11b-1	-
 normal	left	move_char_left	S	move-left	bound	11b-1	-
-normal	j	move_visual_line_down	S	move-visual-line-down	rebind	11b-1	-
-normal	down	move_visual_line_down	S	move-visual-line-down	rebind	11b-1	-
-normal	k	move_visual_line_up	S	move-visual-line-up	rebind	11b-1	-
-normal	up	move_visual_line_up	S	move-visual-line-up	rebind	11b-1	-
+normal	j	move_visual_line_down	S	move-visual-line-down	bound	11b-1	-
+normal	down	move_visual_line_down	S	move-visual-line-down	bound	11b-1	-
+normal	k	move_visual_line_up	S	move-visual-line-up	bound	11b-1	-
+normal	up	move_visual_line_up	S	move-visual-line-up	bound	11b-1	-
 normal	l	move_char_right	S	move-right	bound	11b-1	-
 normal	right	move_char_right	S	move-right	bound	11b-1	-
-normal	t	find_till_char	S	find-till-char	build	11b-1	-
-normal	f	find_next_char	S	find-next-char	build	11b-1	-
-normal	T	till_prev_char	S	till-prev-char	build	11b-1	-
-normal	F	find_prev_char	S	find-prev-char	build	11b-1	-
-normal	r	replace	S	replace-char	build	11b-1	-
-normal	R	replace_with_yanked	S	replace-with-yanked	build	11b-1	-
-normal	A-.	repeat_last_motion	S	repeat-last-motion	build	11b-1	-
+normal	t	find_till_char	S	find-till-char	bound	11b-1	-
+normal	f	find_next_char	S	find-next-char	bound	11b-1	-
+normal	T	till_prev_char	S	till-prev-char	bound	11b-1	-
+normal	F	find_prev_char	S	find-prev-char	bound	11b-1	-
+normal	r	replace	S	replace-char	bound	11b-1	-
+normal	R	replace_with_yanked	S	replace-with-yanked	bound	11b-1	-
+normal	A-.	repeat_last_motion	S	repeat-last-motion	bound	11b-1	-
 normal	~	switch_case	S	switch-case	build	11b-1	-
 normal	`	switch_to_lowercase	S	switch-to-lowercase	build	11b-1	-
 normal	A-`	switch_to_uppercase	S	switch-to-uppercase	build	11b-1	-
 normal	home	goto_line_start	S	move-line-start	bound	11b-1	-
-normal	end	goto_line_end	S	move-line-end	bound	11b-1	-
+normal	end	goto_line_end	S	move-line-last-char	rebind	11b-1	-
 normal	w	move_next_word_start	S	move-next-word-start	bound	11b-1	-
 normal	b	move_prev_word_start	S	move-prev-word-start	bound	11b-1	-
 normal	e	move_next_word_end	S	move-next-word-end	bound	11b-1	-
@@ -26,29 +26,29 @@ normal	W	move_next_long_word_start	S	move-next-long-word-start	bound	11b-1	-
 normal	B	move_prev_long_word_start	S	move-prev-long-word-start	bound	11b-1	-
 normal	E	move_next_long_word_end	S	move-next-long-word-end	bound	11b-1	-
 normal	v	select_mode	S	extend-mode	bound	11b-1	-
-normal	G	goto_line	S	goto-line	build	11b-1	-
-normal	g g	goto_file_start	S	goto-file-start	rebind	11b-1	a count is a line number: 5 g g (behaviour test)
-normal	g |	goto_column	S	goto-column	build	11b-1	-
-normal	g e	goto_last_line	S	goto-last-line	rebind	11b-1	the synthetic row after a final newline is skipped (behaviour test)
+normal	G	goto_line	S	goto-line	bound	11b-1	-
+normal	g g	goto_file_start	S	goto-file-start	bound	11b-1	a count is a line number: 5 g g (behaviour test)
+normal	g |	goto_column	S	goto-column	bound	11b-1	-
+normal	g e	goto_last_line	S	goto-last-line	bound	11b-1	the synthetic row after a final newline is skipped (behaviour test)
 normal	g f	goto_file	P	goto-file	build	11b-1	local files only; Helix also opens URLs
 normal	g h	goto_line_start	S	move-line-start	bound	11b-1	-
-normal	g l	goto_line_end	S	move-line-end	bound	11b-1	-
-normal	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	build	11b-1	-
+normal	g l	goto_line_end	S	move-line-last-char	rebind	11b-1	-
+normal	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	bound	11b-1	-
 normal	g d	goto_definition	S	goto-definition	bound	11b-1	-
 normal	g D	goto_declaration	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 normal	g y	goto_type_definition	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 normal	g r	goto_reference	D	-	unbound	-	11c (pickers)
 normal	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-normal	g t	goto_window_top	S	goto-window-top	build	11b-1	-
-normal	g c	goto_window_center	S	goto-window-center	build	11b-1	-
-normal	g b	goto_window_bottom	S	goto-window-bottom	build	11b-1	-
+normal	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
+normal	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
+normal	g b	goto_window_bottom	S	goto-window-bottom	bound	11b-1	-
 normal	g a	goto_last_accessed_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
 normal	g m	goto_last_modified_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	g n	goto_next_buffer	S	goto-next-buffer	build	11b-1	-
-normal	g p	goto_previous_buffer	S	goto-previous-buffer	build	11b-1	-
-normal	g k	move_line_up	S	move-line-up	rebind	11b-1	-
-normal	g j	move_line_down	S	move-line-down	rebind	11b-1	-
-normal	g .	goto_last_modification	S	goto-last-modification	build	11b-1	-
+normal	g n	goto_next_buffer	S	goto-next-buffer	bound	11b-1	-
+normal	g p	goto_previous_buffer	S	goto-previous-buffer	bound	11b-1	-
+normal	g k	move_line_up	S	move-line-up	bound	11b-1	-
+normal	g j	move_line_down	S	move-line-down	bound	11b-1	-
+normal	g .	goto_last_modification	S	goto-last-modification	bound	11b-1	-
 normal	g w	goto_word	S	goto-word	build	11b-2	-
 normal	:	command_mode	S	command-line	bound	11b-1	-
 normal	i	insert_mode	S	insert-mode	bound	11b-1	-
@@ -58,9 +58,9 @@ normal	A	insert_at_line_end	S	append-line-end	bound	11b-1	-
 normal	o	open_below	S	open-below	bound	11b-1	-
 normal	O	open_above	S	open-above	bound	11b-1	-
 normal	d	delete_selection	S	delete-selection	bound	11b-1	-
-normal	A-d	delete_selection_noyank	S	delete-selection-noyank	build	11b-1	-
+normal	A-d	delete_selection_noyank	S	delete-selection-noyank	bound	11b-1	-
 normal	c	change_selection	S	change-selection	bound	11b-1	-
-normal	A-c	change_selection_noyank	S	change-selection-noyank	build	11b-1	-
+normal	A-c	change_selection_noyank	S	change-selection-noyank	bound	11b-1	-
 normal	C	copy_selection_on_next_line	S	copy-selection-on-next-line	rebind	11b-1	-
 normal	A-C	copy_selection_on_prev_line	S	copy-selection-on-prev-line	rebind	11b-1	-
 normal	s	select_regex	S	select-regex	bound	11b-1	-
@@ -149,12 +149,12 @@ normal	A-(	rotate_selection_contents_backward	S	rotate-selection-contents-backwa
 normal	A-)	rotate_selection_contents_forward	S	rotate-selection-contents-forward	build	11b-1	-
 normal	A-:	ensure_selections_forward	S	ensure-selections-forward	build	11b-1	-
 normal	esc	normal_mode	S	normal-mode	rebind	11b-1	-
-normal	C-b	page_up	S	page-up	build	11b-1	-
-normal	pageup	page_up	S	page-up	rebind	11b-1	-
-normal	C-f	page_down	S	page-down	build	11b-1	-
-normal	pagedown	page_down	S	page-down	rebind	11b-1	-
-normal	C-u	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
-normal	C-d	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
+normal	C-b	page_up	S	page-up	bound	11b-1	-
+normal	pageup	page_up	S	page-up	bound	11b-1	-
+normal	C-f	page_down	S	page-down	bound	11b-1	-
+normal	pagedown	page_down	S	page-down	bound	11b-1	-
+normal	C-u	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+normal	C-d	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
 normal	C-w C-w	rotate_view	S	next-tile	build	11b-1	-
 normal	C-w w	rotate_view	S	next-tile	build	11b-1	-
 normal	C-w C-s	hsplit	S	split	build	11b-1	-
@@ -257,8 +257,8 @@ normal	space w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
 normal	space w n s	hsplit_new	S	hsplit-new	build	11b-1	-
 normal	space w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
 normal	space w n v	vsplit_new	S	vsplit-new	build	11b-1	-
-normal	space y	yank_to_clipboard	S	yank-to-clipboard	build	11b-1	-
-normal	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboard	build	11b-1	-
+normal	space y	yank_to_clipboard	S	yank-to-clipboard	bound	11b-1	-
+normal	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboard	bound	11b-1	-
 normal	space p	paste_clipboard_after	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
 normal	space P	paste_clipboard_before	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
 normal	space R	replace_selections_with_clipboard	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
@@ -270,27 +270,27 @@ normal	space c	toggle_comments	P	toggle-comments	build	11b-2	line comments only;
 normal	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
 normal	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
 normal	space ?	command_palette	D	-	unbound	-	11c (pickers)
-normal	z z	align_view_center	S	align-view-center	build	11b-1	-
-normal	z c	align_view_center	S	align-view-center	build	11b-1	-
-normal	z t	align_view_top	S	align-view-top	build	11b-1	-
-normal	z b	align_view_bottom	S	align-view-bottom	build	11b-1	-
-normal	z m	align_view_middle	S	align-view-middle	build	11b-1	-
-normal	z k	scroll_up	S	scroll-up	build	11b-1	-
-normal	z up	scroll_up	S	scroll-up	build	11b-1	-
-normal	z j	scroll_down	S	scroll-down	build	11b-1	-
-normal	z down	scroll_down	S	scroll-down	build	11b-1	-
-normal	z C-b	page_up	S	page-up	build	11b-1	-
-normal	z pageup	page_up	S	page-up	build	11b-1	-
-normal	z C-f	page_down	S	page-down	build	11b-1	-
-normal	z pagedown	page_down	S	page-down	build	11b-1	-
-normal	z C-u	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
-normal	z backspace	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
-normal	z C-d	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
-normal	z space	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
-normal	z /	search	S	search	build	11b-1	-
-normal	z ?	rsearch	S	search-backward	build	11b-1	-
-normal	z n	search_next	S	search-next	build	11b-1	-
-normal	z N	search_prev	S	search-previous	build	11b-1	-
+normal	z z	align_view_center	S	align-view-center	bound	11b-1	-
+normal	z c	align_view_center	S	align-view-center	bound	11b-1	-
+normal	z t	align_view_top	S	align-view-top	bound	11b-1	-
+normal	z b	align_view_bottom	S	align-view-bottom	bound	11b-1	-
+normal	z m	align_view_middle	S	align-view-middle	bound	11b-1	-
+normal	z k	scroll_up	S	scroll-up	bound	11b-1	-
+normal	z up	scroll_up	S	scroll-up	bound	11b-1	-
+normal	z j	scroll_down	S	scroll-down	bound	11b-1	-
+normal	z down	scroll_down	S	scroll-down	bound	11b-1	-
+normal	z C-b	page_up	S	page-up	bound	11b-1	-
+normal	z pageup	page_up	S	page-up	bound	11b-1	-
+normal	z C-f	page_down	S	page-down	bound	11b-1	-
+normal	z pagedown	page_down	S	page-down	bound	11b-1	-
+normal	z C-u	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+normal	z backspace	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+normal	z C-d	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+normal	z space	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+normal	z /	search	S	search	bound	11b-1	-
+normal	z ?	rsearch	S	search-backward	bound	11b-1	-
+normal	z n	search_next	S	search-next	bound	11b-1	-
+normal	z N	search_prev	S	search-previous	bound	11b-1	-
 normal	Z z	align_view_center	S	align-view-center	build	11b-1	-
 normal	Z c	align_view_center	S	align-view-center	build	11b-1	-
 normal	Z t	align_view_top	S	align-view-top	build	11b-1	-
@@ -312,7 +312,7 @@ normal	Z /	search	S	search	build	11b-1	-
 normal	Z ?	rsearch	S	search-backward	build	11b-1	-
 normal	Z n	search_next	S	search-next	build	11b-1	-
 normal	Z N	search_prev	S	search-previous	build	11b-1	-
-normal	"	select_register	S	select-register	build	11b-1	-
+normal	"	select_register	S	select-register	bound	11b-1	-
 normal	|	shell_pipe	D	-	unbound	-	11c (the shell runner)
 normal	A-|	shell_pipe_to	D	-	unbound	-	11c (the shell runner)
 normal	!	shell_insert_output	D	-	unbound	-	11c (the shell runner)
@@ -321,26 +321,26 @@ normal	$	shell_keep_pipe	D	-	unbound	-	11c (the shell runner)
 normal	C-z	suspend	S	suspend	bound	11b-1	-
 normal	C-a	increment	P	increment	build	11b-1	integers only; Helix also increments dates and times
 normal	C-x	decrement	P	decrement	rebind	11b-1	integers only; Helix also decrements dates and times
-select	h	extend_char_left	S	extend-left	rebind	11b-1	-
-select	left	extend_char_left	S	extend-left	rebind	11b-1	-
-select	j	extend_visual_line_down	S	extend-visual-line-down	rebind	11b-1	-
-select	down	extend_visual_line_down	S	extend-visual-line-down	rebind	11b-1	-
-select	k	extend_visual_line_up	S	extend-visual-line-up	rebind	11b-1	-
-select	up	extend_visual_line_up	S	extend-visual-line-up	rebind	11b-1	-
-select	l	extend_char_right	S	extend-right	rebind	11b-1	-
-select	right	extend_char_right	S	extend-right	rebind	11b-1	-
-select	t	extend_till_char	S	extend-till-char	build	11b-1	-
-select	f	extend_next_char	S	extend-next-char	build	11b-1	-
-select	T	extend_till_prev_char	S	extend-till-prev-char	build	11b-1	-
-select	F	extend_prev_char	S	extend-prev-char	build	11b-1	-
-select	r	replace	S	replace-char	build	11b-1	-
-select	R	replace_with_yanked	S	replace-with-yanked	build	11b-1	-
-select	A-.	repeat_last_motion	S	repeat-last-motion	build	11b-1	-
+select	h	extend_char_left	S	extend-left	bound	11b-1	-
+select	left	extend_char_left	S	extend-left	bound	11b-1	-
+select	j	extend_visual_line_down	S	extend-visual-line-down	bound	11b-1	-
+select	down	extend_visual_line_down	S	extend-visual-line-down	bound	11b-1	-
+select	k	extend_visual_line_up	S	extend-visual-line-up	bound	11b-1	-
+select	up	extend_visual_line_up	S	extend-visual-line-up	bound	11b-1	-
+select	l	extend_char_right	S	extend-right	bound	11b-1	-
+select	right	extend_char_right	S	extend-right	bound	11b-1	-
+select	t	extend_till_char	S	extend-till-char	bound	11b-1	-
+select	f	extend_next_char	S	extend-next-char	bound	11b-1	-
+select	T	extend_till_prev_char	S	extend-till-prev-char	bound	11b-1	-
+select	F	extend_prev_char	S	extend-prev-char	bound	11b-1	-
+select	r	replace	S	replace-char	bound	11b-1	-
+select	R	replace_with_yanked	S	replace-with-yanked	bound	11b-1	-
+select	A-.	repeat_last_motion	S	repeat-last-motion	bound	11b-1	-
 select	~	switch_case	S	switch-case	build	11b-1	-
 select	`	switch_to_lowercase	S	switch-to-lowercase	build	11b-1	-
 select	A-`	switch_to_uppercase	S	switch-to-uppercase	build	11b-1	-
-select	home	extend_to_line_start	S	extend-line-start	rebind	11b-1	-
-select	end	extend_to_line_end	S	extend-line-end	rebind	11b-1	-
+select	home	extend_to_line_start	S	extend-line-start	bound	11b-1	-
+select	end	extend_to_line_end	S	extend-line-last-char	rebind	11b-1	-
 select	w	extend_next_word_start	S	extend-next-word-start	bound	11b-1	-
 select	b	extend_prev_word_start	S	extend-prev-word-start	bound	11b-1	-
 select	e	extend_next_word_end	S	extend-next-word-end	bound	11b-1	-
@@ -348,29 +348,29 @@ select	W	extend_next_long_word_start	S	extend-next-long-word-start	bound	11b-1	-
 select	B	extend_prev_long_word_start	S	extend-prev-long-word-start	bound	11b-1	-
 select	E	extend_next_long_word_end	S	extend-next-long-word-end	bound	11b-1	-
 select	v	normal_mode	S	normal-mode	bound	11b-1	-
-select	G	goto_line	S	goto-line	build	11b-1	-
-select	g g	extend_to_file_start	S	extend-to-file-start	rebind	11b-1	-
-select	g |	extend_to_column	S	extend-to-column	build	11b-1	-
-select	g e	extend_to_last_line	S	extend-to-last-line	rebind	11b-1	-
+select	G	goto_line	S	goto-line	bound	11b-1	-
+select	g g	extend_to_file_start	S	extend-to-file-start	bound	11b-1	-
+select	g |	extend_to_column	S	extend-to-column	bound	11b-1	-
+select	g e	extend_to_last_line	S	extend-to-last-line	bound	11b-1	-
 select	g f	goto_file	P	goto-file	build	11b-1	local files only; Helix also opens URLs
 select	g h	goto_line_start	S	move-line-start	bound	11b-1	-
-select	g l	goto_line_end	S	move-line-end	bound	11b-1	-
-select	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	build	11b-1	-
-select	g d	goto_definition	S	goto-definition	build	11b-1	-
+select	g l	goto_line_end	S	move-line-last-char	rebind	11b-1	-
+select	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	bound	11b-1	-
+select	g d	goto_definition	S	goto-definition	bound	11b-1	-
 select	g D	goto_declaration	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 select	g y	goto_type_definition	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 select	g r	goto_reference	D	-	unbound	-	11c (pickers)
 select	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-select	g t	goto_window_top	S	goto-window-top	build	11b-1	-
-select	g c	goto_window_center	S	goto-window-center	build	11b-1	-
-select	g b	goto_window_bottom	S	goto-window-bottom	build	11b-1	-
+select	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
+select	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
+select	g b	goto_window_bottom	S	goto-window-bottom	bound	11b-1	-
 select	g a	goto_last_accessed_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
 select	g m	goto_last_modified_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	g n	goto_next_buffer	S	goto-next-buffer	build	11b-1	-
-select	g p	goto_previous_buffer	S	goto-previous-buffer	build	11b-1	-
-select	g k	extend_line_up	S	extend-line-up	rebind	11b-1	-
-select	g j	extend_line_down	S	extend-line-down	rebind	11b-1	-
-select	g .	goto_last_modification	S	goto-last-modification	build	11b-1	-
+select	g n	goto_next_buffer	S	goto-next-buffer	bound	11b-1	-
+select	g p	goto_previous_buffer	S	goto-previous-buffer	bound	11b-1	-
+select	g k	extend_line_up	S	extend-line-up	bound	11b-1	-
+select	g j	extend_line_down	S	extend-line-down	bound	11b-1	-
+select	g .	goto_last_modification	S	goto-last-modification	bound	11b-1	-
 select	g w	extend_to_word	S	extend-to-word	build	11b-2	-
 select	:	command_mode	S	command-line	bound	11b-1	-
 select	i	insert_mode	S	insert-mode	build	11b-1	-
@@ -380,9 +380,9 @@ select	A	insert_at_line_end	S	append-line-end	build	11b-1	-
 select	o	open_below	S	open-below	build	11b-1	-
 select	O	open_above	S	open-above	build	11b-1	-
 select	d	delete_selection	S	delete-selection	bound	11b-1	-
-select	A-d	delete_selection_noyank	S	delete-selection-noyank	build	11b-1	-
+select	A-d	delete_selection_noyank	S	delete-selection-noyank	bound	11b-1	-
 select	c	change_selection	S	change-selection	bound	11b-1	-
-select	A-c	change_selection_noyank	S	change-selection-noyank	build	11b-1	-
+select	A-c	change_selection_noyank	S	change-selection-noyank	bound	11b-1	-
 select	C	copy_selection_on_next_line	S	copy-selection-on-next-line	build	11b-1	-
 select	A-C	copy_selection_on_prev_line	S	copy-selection-on-prev-line	build	11b-1	-
 select	s	select_regex	S	select-regex	bound	11b-1	-
@@ -471,12 +471,12 @@ select	A-(	rotate_selection_contents_backward	S	rotate-selection-contents-backwa
 select	A-)	rotate_selection_contents_forward	S	rotate-selection-contents-forward	build	11b-1	-
 select	A-:	ensure_selections_forward	S	ensure-selections-forward	build	11b-1	-
 select	esc	exit_select_mode	S	normal-mode	bound	11b-1	-
-select	C-b	page_up	S	page-up	build	11b-1	-
-select	pageup	page_up	S	page-up	rebind	11b-1	-
-select	C-f	page_down	S	page-down	build	11b-1	-
-select	pagedown	page_down	S	page-down	rebind	11b-1	-
-select	C-u	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
-select	C-d	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
+select	C-b	page_up	S	page-up	bound	11b-1	-
+select	pageup	page_up	S	page-up	bound	11b-1	-
+select	C-f	page_down	S	page-down	bound	11b-1	-
+select	pagedown	page_down	S	page-down	bound	11b-1	-
+select	C-u	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+select	C-d	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
 select	C-w C-w	rotate_view	S	next-tile	build	11b-1	-
 select	C-w w	rotate_view	S	next-tile	build	11b-1	-
 select	C-w C-s	hsplit	S	split	build	11b-1	-
@@ -579,8 +579,8 @@ select	space w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
 select	space w n s	hsplit_new	S	hsplit-new	build	11b-1	-
 select	space w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
 select	space w n v	vsplit_new	S	vsplit-new	build	11b-1	-
-select	space y	yank_to_clipboard	S	yank-to-clipboard	build	11b-1	-
-select	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboard	build	11b-1	-
+select	space y	yank_to_clipboard	S	yank-to-clipboard	bound	11b-1	-
+select	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboard	bound	11b-1	-
 select	space p	paste_clipboard_after	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
 select	space P	paste_clipboard_before	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
 select	space R	replace_selections_with_clipboard	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
@@ -592,27 +592,27 @@ select	space c	toggle_comments	P	toggle-comments	build	11b-2	line comments only;
 select	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
 select	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
 select	space ?	command_palette	D	-	unbound	-	11c (pickers)
-select	z z	align_view_center	S	align-view-center	build	11b-1	-
-select	z c	align_view_center	S	align-view-center	build	11b-1	-
-select	z t	align_view_top	S	align-view-top	build	11b-1	-
-select	z b	align_view_bottom	S	align-view-bottom	build	11b-1	-
-select	z m	align_view_middle	S	align-view-middle	build	11b-1	-
-select	z k	scroll_up	S	scroll-up	build	11b-1	-
-select	z up	scroll_up	S	scroll-up	build	11b-1	-
-select	z j	scroll_down	S	scroll-down	build	11b-1	-
-select	z down	scroll_down	S	scroll-down	build	11b-1	-
-select	z C-b	page_up	S	page-up	build	11b-1	-
-select	z pageup	page_up	S	page-up	build	11b-1	-
-select	z C-f	page_down	S	page-down	build	11b-1	-
-select	z pagedown	page_down	S	page-down	build	11b-1	-
-select	z C-u	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
-select	z backspace	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
-select	z C-d	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
-select	z space	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
-select	z /	search	S	search	build	11b-1	-
-select	z ?	rsearch	S	search-backward	build	11b-1	-
-select	z n	search_next	S	search-next	build	11b-1	-
-select	z N	search_prev	S	search-previous	build	11b-1	-
+select	z z	align_view_center	S	align-view-center	bound	11b-1	-
+select	z c	align_view_center	S	align-view-center	bound	11b-1	-
+select	z t	align_view_top	S	align-view-top	bound	11b-1	-
+select	z b	align_view_bottom	S	align-view-bottom	bound	11b-1	-
+select	z m	align_view_middle	S	align-view-middle	bound	11b-1	-
+select	z k	scroll_up	S	scroll-up	bound	11b-1	-
+select	z up	scroll_up	S	scroll-up	bound	11b-1	-
+select	z j	scroll_down	S	scroll-down	bound	11b-1	-
+select	z down	scroll_down	S	scroll-down	bound	11b-1	-
+select	z C-b	page_up	S	page-up	bound	11b-1	-
+select	z pageup	page_up	S	page-up	bound	11b-1	-
+select	z C-f	page_down	S	page-down	bound	11b-1	-
+select	z pagedown	page_down	S	page-down	bound	11b-1	-
+select	z C-u	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+select	z backspace	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+select	z C-d	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+select	z space	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+select	z /	search	S	search	bound	11b-1	-
+select	z ?	rsearch	S	search-backward	bound	11b-1	-
+select	z n	search_next	S	search-next	bound	11b-1	-
+select	z N	search_prev	S	search-previous	bound	11b-1	-
 select	Z z	align_view_center	S	align-view-center	build	11b-1	-
 select	Z c	align_view_center	S	align-view-center	build	11b-1	-
 select	Z t	align_view_top	S	align-view-top	build	11b-1	-
@@ -634,7 +634,7 @@ select	Z /	search	S	search	build	11b-1	-
 select	Z ?	rsearch	S	search-backward	build	11b-1	-
 select	Z n	search_next	S	search-next	build	11b-1	-
 select	Z N	search_prev	S	search-previous	build	11b-1	-
-select	"	select_register	S	select-register	build	11b-1	-
+select	"	select_register	S	select-register	bound	11b-1	-
 select	|	shell_pipe	D	-	unbound	-	11c (the shell runner)
 select	A-|	shell_pipe_to	D	-	unbound	-	11c (the shell runner)
 select	!	shell_insert_output	D	-	unbound	-	11c (the shell runner)
@@ -646,7 +646,7 @@ select	C-x	decrement	P	decrement	build	11b-1	integers only; Helix also decrement
 insert	esc	normal_mode	S	normal-mode	bound	11b-1	-
 insert	C-s	commit_undo_checkpoint	S	commit-undo-checkpoint	rebind	11b-1	-
 insert	C-x	completion	S	complete	rebind	11b-1	-
-insert	C-r	insert_register	S	insert-register	build	11b-1	-
+insert	C-r	insert_register	S	insert-register	bound	11b-1	-
 insert	C-w	delete_word_backward	S	delete-word-backward	rebind	11b-1	-
 insert	A-backspace	delete_word_backward	S	delete-word-backward	build	11b-1	-
 insert	A-d	delete_word_forward	S	delete-word-forward	build	11b-1	-
@@ -662,14 +662,14 @@ insert	C-j	insert_newline	S	insert-newline	build	11b-1	-
 insert	ret	insert_newline	S	insert-newline	bound	11b-1	-
 insert	tab	smart_tab	E	insert-tab	bound	11b-1	PLAN 11b: Flash keeps insert-tab (the completion layer keeps tab); smart_tab (snippet tabstops, parent node end) is not matched
 insert	S-tab	insert_tab	S	insert-tab	build	11b-1	-
-insert	up	move_visual_line_up	S	move-visual-line-up	rebind	11b-1	-
-insert	down	move_visual_line_down	S	move-visual-line-down	rebind	11b-1	-
+insert	up	move_visual_line_up	S	move-visual-line-up	bound	11b-1	-
+insert	down	move_visual_line_down	S	move-visual-line-down	bound	11b-1	-
 insert	left	move_char_left	S	move-left	bound	11b-1	-
 insert	right	move_char_right	S	move-right	bound	11b-1	-
-insert	pageup	page_up	S	page-up	rebind	11b-1	-
-insert	pagedown	page_down	S	page-down	rebind	11b-1	-
+insert	pageup	page_up	S	page-up	bound	11b-1	-
+insert	pagedown	page_down	S	page-down	bound	11b-1	-
 insert	home	goto_line_start	S	move-line-start	bound	11b-1	-
-insert	end	goto_line_end_newline	S	goto-line-end-newline	rebind	11b-1	-
+insert	end	goto_line_end_newline	S	goto-line-end-newline	bound	11b-1	-
 # flash-only (kept or added; owner decisions)
 normal	H	-	F	move-line-first-nonblank	bound	11b-1	-
 normal	L	-	F	move-line-last-char	bound	11b-1	-

@@ -18,6 +18,7 @@ use crate::motion::word::WordTarget;
 use crate::{Direction, Motion, Movement, Range, Selection, Transaction};
 
 mod find;
+mod goto;
 
 type Body = fn(&mut Editor, &Context<'_>) -> Effects;
 
@@ -108,11 +109,33 @@ fn motion_of(ed: &Editor, v: ViewId, name: &str, count: usize) -> Option<Motion>
             direction: Forward,
             tab_width,
         },
+        // Helix's names (Stage 11b-1 T3): visual lines are rows, lines
+        // are file lines.
+        "visual-line-up" => Motion::Row {
+            count,
+            direction: Backward,
+            tab_width,
+        },
+        "visual-line-down" => Motion::Row {
+            count,
+            direction: Forward,
+            tab_width,
+        },
+        "line-up" => Motion::Vertical {
+            count,
+            direction: Backward,
+            tab_width,
+        },
+        "line-down" => Motion::Vertical {
+            count,
+            direction: Forward,
+            tab_width,
+        },
         _ => return None,
     })
 }
 
-const MOTIONS: [&str; 16] = [
+const MOTIONS: [&str; 20] = [
     "left",
     "right",
     "up",
@@ -129,6 +152,10 @@ const MOTIONS: [&str; 16] = [
     "page-down",
     "row-up",
     "row-down",
+    "visual-line-up",
+    "visual-line-down",
+    "line-up",
+    "line-down",
 ];
 
 static COMMANDS: &[(&str, &str, Body)] = &[
@@ -877,7 +904,12 @@ fn select_lines(text: &crate::Text, r: Range) -> Result<Range, crate::TextError>
 
 /// Registers every built-in command.
 pub(crate) fn register(ed: &mut Editor) {
-    for &(name, doc, body) in COMMANDS.iter().chain(MODAL).chain(find::COMMANDS) {
+    for &(name, doc, body) in COMMANDS
+        .iter()
+        .chain(MODAL)
+        .chain(find::COMMANDS)
+        .chain(goto::COMMANDS)
+    {
         let run: Arc<CommandFn> = Arc::new(body);
         let registered = ed.commands.register(name, Owner::BUILTIN, doc, run);
         debug_assert!(registered.is_ok(), "built-in {name}: {registered:?}");
