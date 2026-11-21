@@ -106,12 +106,10 @@ fn save_requests_and_records_the_result() {
 fn a_save_marks_its_snapshot_not_later_typing() {
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     typed(&mut ed, "x");
-    let snap = ed
-        .save_snapshot(doc, PathBuf::from("a.txt").as_path())
-        .unwrap();
+    let snap = ed.save_snapshot(doc).unwrap();
     assert_eq!(snap.text.to_string(), "xabc");
     assert!(!snap.bom);
-    assert_eq!(snap.expected, None, "never on disk");
+    assert_eq!(snap.own, None, "never on disk");
     // Typed within the group pause while the save runs.
     typed(&mut ed, "y");
     assert_eq!(text(&ed, doc), "xyabc");
@@ -124,21 +122,17 @@ fn a_save_marks_its_snapshot_not_later_typing() {
     ed.handle(&alt('z'));
     assert_eq!(text(&ed, doc), "xabc");
     assert!(!ed.document(doc).unwrap().is_modified());
-    // The snapshot's expected disk state is the document's, for its path.
-    let snap = ed
-        .save_snapshot(doc, PathBuf::from("a.txt").as_path())
-        .unwrap();
-    assert_eq!(snap.expected.map(|d| d.size), Some(4));
-    let other = ed
-        .save_snapshot(doc, PathBuf::from("b.txt").as_path())
-        .unwrap();
-    assert_eq!(other.expected, None, "a new path must not exist yet");
+    // The snapshot carries the document's own file and its disk state,
+    // for whichever path is saved to: the I/O thread decides whether that
+    // path names the same file (file::save_document).
+    let snap = ed.save_snapshot(doc).unwrap();
+    let own = snap.own.as_ref().map(|(p, d)| (p.clone(), d.size));
+    assert_eq!(own, Some((PathBuf::from("a.txt"), 4)));
+    let other = ed.save_snapshot(doc).unwrap();
+    assert_eq!(other.own.map(|(p, _)| p), Some(PathBuf::from("a.txt")));
     let gone = ed.open(Text::from(""), None);
     ed.close_document(gone).unwrap();
-    assert!(
-        ed.save_snapshot(gone, PathBuf::from("c").as_path())
-            .is_none()
-    );
+    assert!(ed.save_snapshot(gone).is_none());
 }
 
 /// Save then quit at once: the save is still running, but it writes
@@ -147,9 +141,7 @@ fn a_save_marks_its_snapshot_not_later_typing() {
 fn quit_waits_for_a_save_of_the_current_text() {
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     typed(&mut ed, "x");
-    let snap = ed
-        .save_snapshot(doc, PathBuf::from("a.txt").as_path())
-        .unwrap();
+    let snap = ed.save_snapshot(doc).unwrap();
     ed.handle(&ctrl('q'));
     assert!(ed.prompt().is_none(), "no question");
     assert!(!ed.should_quit(), "not before the save is done");
@@ -160,9 +152,7 @@ fn quit_waits_for_a_save_of_the_current_text() {
     // A failed save cancels the quit and says why.
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     typed(&mut ed, "x");
-    let snap = ed
-        .save_snapshot(doc, PathBuf::from("a.txt").as_path())
-        .unwrap();
+    let snap = ed.save_snapshot(doc).unwrap();
     ed.handle(&ctrl('q'));
     let err = SaveError::Io {
         phase: crate::file::Phase::CreateTemp,
@@ -173,9 +163,7 @@ fn quit_waits_for_a_save_of_the_current_text() {
     assert!(!ed.should_quit());
     assert!(ed.message().contains("denied"));
     // Typing after the save started: the save no longer covers it, ask.
-    let snap = ed
-        .save_snapshot(doc, PathBuf::from("a.txt").as_path())
-        .unwrap();
+    let snap = ed.save_snapshot(doc).unwrap();
     typed(&mut ed, "y");
     ed.handle(&ctrl('q'));
     assert!(ed.prompt().is_some());
@@ -372,7 +360,7 @@ fn a_snapshot_conflict_confirms_the_snapshot_path() {
     // reported later for that node, then confirmation.
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     let other = PathBuf::from("b.txt");
-    let snap = ed.save_snapshot(doc, &other).unwrap();
+    let snap = ed.save_snapshot(doc).unwrap();
     typed(&mut ed, "z");
     ed.saved_node(doc, other.clone(), snap.node, Err(SaveError::Conflict));
     typed(&mut ed, "n");
@@ -765,7 +753,7 @@ fn wq_asks_when_the_document_changed_during_the_save() {
     typed(&mut ed, "x");
     ed.command_line("wq");
     let path = saved_path(&mut ed);
-    let snap = ed.save_snapshot(doc, &path).unwrap();
+    let snap = ed.save_snapshot(doc).unwrap();
     typed(&mut ed, "y");
     ed.saved_node(doc, path, snap.node, ok_saved(4));
     assert!(!ed.should_quit());
@@ -779,7 +767,7 @@ fn a_quit_waiting_for_a_save_is_cancelled_by_a_declined_overwrite() {
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     typed(&mut ed, "x");
     let path = PathBuf::from("a.txt");
-    let snap = ed.save_snapshot(doc, &path).unwrap();
+    let snap = ed.save_snapshot(doc).unwrap();
     ed.handle(&ctrl('q'));
     assert!(!ed.should_quit(), "waits for the save");
     ed.saved_node(doc, path.clone(), snap.node, Err(SaveError::Conflict));
@@ -875,9 +863,9 @@ fn overlapping_saves_keep_each_others_saving_mark() {
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     let path = PathBuf::from("a.txt");
     typed(&mut ed, "x");
-    let first = ed.save_snapshot(doc, &path).unwrap();
+    let first = ed.save_snapshot(doc).unwrap();
     typed(&mut ed, "y");
-    let second = ed.save_snapshot(doc, &path).unwrap();
+    let second = ed.save_snapshot(doc).unwrap();
     assert_ne!(first.node, second.node);
     ed.saved_node(doc, path.clone(), first.node, ok_saved(4));
     let d = ed.document(doc).unwrap();
@@ -895,8 +883,8 @@ fn overlapping_saves_keep_each_others_saving_mark() {
     // Two saves of the same node: the mark stays until both finish.
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     typed(&mut ed, "x");
-    let a = ed.save_snapshot(doc, &path).unwrap();
-    let b = ed.save_snapshot(doc, &path).unwrap();
+    let a = ed.save_snapshot(doc).unwrap();
+    let b = ed.save_snapshot(doc).unwrap();
     assert_eq!(a.node, b.node);
     ed.saved_node(doc, path.clone(), a.node, Err(SaveError::Conflict));
     assert!(

@@ -1046,3 +1046,53 @@ fn a_symlink_retargeted_during_a_save_is_not_a_success() {
         );
     }
 }
+
+/// Known bug (audit 2026-11-18): `:w` to another spelling of the open
+/// file (`d/./a`, `d/sub/../a`, a symlink to it) was a conflict, since
+/// the expected state was chosen by exact path. The spellings name one
+/// file, so its loaded state is what the check compares against.
+#[test]
+fn a_document_saved_under_another_spelling_of_its_path_is_not_a_conflict() {
+    let d = dir();
+    let (p, loaded) = existing(&d, "a", "old\n");
+    fs::create_dir(d.path().join("sub")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&p, d.path().join("link")).unwrap();
+    let mut spellings = vec![
+        d.path().join(".").join("a"),
+        d.path().join("sub").join("..").join("a"),
+    ];
+    #[cfg(unix)]
+    spellings.push(d.path().join("link"));
+    for (i, other) in spellings.iter().enumerate() {
+        assert!(same_path_target(&p, other), "{}", other.display());
+        let body = format!("new {i}\n");
+        let own = (p.as_path(), &loaded.disk);
+        // The state on disk changes with each save: read it back.
+        let current = load(&p).unwrap().disk;
+        let own = (own.0, &current);
+        let saved = save_document(other, &text(&body), false, Some(own), false)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", other.display()));
+        assert_eq!(fs::read_to_string(&p).unwrap(), body);
+        let _ = saved;
+    }
+    // A different file is still checked as a new path: it exists, so it
+    // is a conflict unless forced.
+    let (q, _) = existing(&d, "b", "b\n");
+    assert!(!same_path_target(&p, &q));
+    let current = load(&p).unwrap().disk;
+    assert!(matches!(
+        save_document(&q, &text("x"), false, Some((&p, &current)), false),
+        Err(SaveError::Conflict)
+    ));
+    // The open file changed on disk behind the editor: still a conflict,
+    // under any spelling.
+    fs::write(&p, "changed behind\n").unwrap();
+    let stale = loaded.disk;
+    assert!(matches!(
+        save_document(&spellings[0], &text("x"), false, Some((&p, &stale)), false),
+        Err(SaveError::Conflict)
+    ));
+    // A path that does not exist yet is not the same file.
+    assert!(!same_path_target(&p, &d.path().join("nope")));
+}

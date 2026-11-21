@@ -104,7 +104,7 @@ impl Io {
                     self.deferred.push_back(Request::Save { doc, path, force });
                     return Ok(Effects::default());
                 }
-                let Some(snapshot) = editor.save_snapshot(doc, &path) else {
+                let Some(snapshot) = editor.save_snapshot(doc) else {
                     return Ok(Effects::default());
                 };
                 self.saving.push(doc);
@@ -211,13 +211,8 @@ fn run(job: Job) -> Done {
             {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
             }
-            let result = file::save(
-                &path,
-                &snapshot.text,
-                snapshot.bom,
-                snapshot.expected.as_ref(),
-                force,
-            );
+            let own = snapshot.own.as_ref().map(|(p, d)| (p.as_path(), d));
+            let result = file::save_document(&path, &snapshot.text, snapshot.bom, own, force);
             Done::Saved {
                 doc,
                 path,

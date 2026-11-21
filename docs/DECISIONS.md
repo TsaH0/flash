@@ -2838,3 +2838,23 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `source::tests::a_threaded_wait_stops_at_its_deadline`; the pty test
   `auto_completion_shows_the_list_after_a_pause` through the app and the
   fake server (it fails with the main loop's tick removed).
+
+## 086 — A save's conflict check names the open file by any spelling
+
+- **Date:** 2026-11-22 (STATUS "Known bugs", audit 2026-11-18, Medium)
+- **Decision:** the expected disk state was chosen by exact path
+  equality, so `:w dir/../foo.txt` (or a symlink to the open file, or an
+  absolute spelling of a relative path) on the open `foo.txt` was a
+  `Conflict`, and declining lost the save. Now `SaveSnapshot` carries the
+  document's own file and disk state (`own`), not a precomputed
+  `expected`; `file::save_document` (used by the I/O thread and the
+  synchronous path) compares against it if the save's path names the
+  same file once both are resolved as a save resolves its target
+  (`file::same_path_target`: symlinks followed, `.`/`..` gone), and
+  otherwise requires that the path not exist yet. Resolving is I/O, so
+  it happens on the I/O thread, never in the core. `save_snapshot` no
+  longer takes the path.
+- **Evidence:** `file::tests::a_document_saved_under_another_spelling_of_its_path_is_not_a_conflict`
+  (`d/sub/../a` and a symlink saved without a conflict, a different
+  existing file still a conflict, a change behind the editor still a
+  conflict; it fails with the old exact comparison).
