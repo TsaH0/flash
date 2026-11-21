@@ -131,3 +131,20 @@ fn v_in_select_mode_keeps_the_anchor() {
     assert_eq!(sel(&ed, v), (3, 9), "the head to the next line's end");
     covers(&ed, &["select V"]);
 }
+
+/// Review of `26d75ed` (Medium): select-mode `X` on a forward selection
+/// went to the start of the anchor's line, not the head's: the head (its
+/// cursor on line three) goes to its own line's start.
+#[test]
+fn review_select_x_moves_the_head_on_its_own_line() {
+    let (mut ed, v) = editor("aa\nbb\ncc\ndd\n");
+    ed.set_selection(v, Selection::single(Range::new(3, 8)))
+        .unwrap();
+    assert_eq!(ed.cursor_position(v), Some(7));
+    press(&mut ed, "v X");
+    assert_eq!(ed.cursor_position(v), Some(6), "line three's start");
+    assert_eq!(sel(&ed, v).0, 3, "the anchor stays");
+    // Then up a line.
+    press(&mut ed, "X");
+    assert_eq!(ed.cursor_position(v), Some(3));
+}
