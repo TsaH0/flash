@@ -88,6 +88,8 @@ mod commands_tests;
 mod focus_tests;
 #[cfg(test)]
 mod geometry_tests;
+#[cfg(test)]
+mod goto_tests;
 mod gutter;
 #[cfg(test)]
 mod lsp_calls_tests;

@@ -85,8 +85,11 @@ EXISTING = {
     "keep_primary_selection": "keep-primary",
     "rotate_selections_backward": "rotate-primary-backward",
     "rotate_selections_forward": "rotate-primary-forward",
-    "goto_line_start": "move-line-start", "goto_line_end": "move-line-end",
-    "extend_to_line_start": "extend-line-start", "extend_to_line_end": "extend-line-end",
+    "goto_line_start": "move-line-start",
+    # Helix's line end is the last char, as Flash's `L` (11b-1 T3); Flash's
+    # `move-line-end` (after it) stays for insert mode's keep-list keys.
+    "goto_line_end": "move-line-last-char",
+    "extend_to_line_start": "extend-line-start", "extend_to_line_end": "extend-line-last-char",
     "goto_definition": "goto-definition", "hover": "hover", "suspend": "suspend",
     "vsplit": "vsplit", "hsplit": "split", "wclose": "close-view", "wonly": "only",
     "rotate_view": "next-tile", "normal_mode": "normal-mode", "exit_select_mode": "normal-mode",

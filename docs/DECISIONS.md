@@ -2244,3 +2244,53 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Reopen if:** 11c reads the clipboard (then `+`, `*`, `space p`,
   `space P` and `space R` are bound), or the owner wants `y` to write the
   clipboard again.
+
+## 074 — Goto, visual-row motions, paging and view mode `z` as Helix
+
+- **Date:** 2026-11-21 (Stage 11b-1 T3)
+- **Decision:** the goto, paging and `z` keys follow Helix 25.07.1
+  (`commands.rs.txt` `goto_*`, `scroll`, `page_*`; `view-lib.rs.txt`
+  `align_view`; `core-history.rs.txt` `last_edit_pos`):
+  - `j`/`k`/`down`/`up` move by visual rows (`move-visual-line-*`), and
+    `g j`/`g k` by file lines (`move-line-*`); `extend-…` in select mode
+    and the insert arrows too. With wrap off they agree (11a).
+  - `G` goes to line *count* and does nothing without one; in select mode
+    it moves, as Helix's `goto_line` does. `g g` goes to the start or
+    line *count*; `g e` to the last line's start. Neither goes to the
+    empty row after a final newline.
+  - `g |` goes to grapheme column *count*, at most the line's end;
+    `g s` to the first non-whitespace char, leaving a blank line alone.
+  - `end` and `g l` put the cursor on the line's last char, Helix's
+    `goto_line_end`. That is Flash's `move-line-last-char`, the owner's
+    `L`; `move-line-end` (after it) stays for insert mode. Insert `end`
+    goes after the last char (`goto-line-end-newline`).
+  - `g t`/`g c`/`g b` go to the view's top (count rows down), middle or
+    bottom (count up) row, limited by the text's end. `g .` goes to where
+    the last edit ended.
+  - `g n`/`g p` show the next or previous document, in open order, in
+    the focused tile. Flash binds a view to one document, so this
+    reuses a view of it that is off screen, or opens one.
+  - `C-f`/`C-b`/`pagedown`/`pageup` scroll a page. The cursor moves only
+    if it would leave the view, and then only the primary, to the first
+    or last visible row. `C-d`/`C-u` scroll half a page and move every
+    cursor with the view.
+  - `z z`/`z c`, `z t`, `z b` align the cursor's row; `z m` centres its
+    column (wrap off only); `z j`/`z k` scroll *count* rows; and `z`
+    repeats the paging and search keys. Sticky `Z` comes with Task 5's
+    sticky layers.
+  - **Recorded difference:** Flash has no `scrolloff` option, so these
+    keys behave as Helix's do with `scrolloff = 0` (Helix's default is
+    5).
+- **Changed:** `g e` went to the text's end and `g l`/`end` to the
+  newline; `pageup`/`pagedown` moved the cursor a page; `j`/`k` were file
+  lines. Old tests are updated.
+- **Alternatives:** a `scrolloff` option (not asked for; it would change
+  every scroll); `g n` cycling views instead of documents (Flash's
+  `next-view` already does that).
+- **Evidence:** `editor::goto_tests`: every key in normal, select and
+  insert mode, with counts, wrap on and off, a scrolled view, a short
+  text, two documents, select-mode anchors and the kept char and line
+  keys. Also the updated `commands_tests`, `focus_tests` and
+  `mode::tests`.
+- **Reopen if:** the owner wants a `scrolloff`, or `g n` should cycle
+  views.

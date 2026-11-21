@@ -66,12 +66,15 @@ fn normal_motions_move_the_block() {
     assert_eq!(ranges(&ed, v), [(2, 5)], "back to the goal");
     keys(&mut ed, "h h h");
     assert_eq!(ranges(&ed, v), [(0, 1)], "stops at the start");
+    // Helix's `g e` (Stage 11b-1 T3): the last line's start.
     keys(&mut ed, "g e");
-    assert_eq!(ranges(&ed, v), [(8, 8)], "the end of the text is empty");
+    assert_eq!(ranges(&ed, v), [(6, 7)], "the last line's start");
     keys(&mut ed, "g g");
     assert_eq!(ranges(&ed, v), [(0, 1)]);
     keys(&mut ed, "g l");
-    assert_eq!(ranges(&ed, v), [(5, 6)], "on the line end: the newline");
+    // Helix's `goto_line_end` (Stage 11b-1 T3): the last char, here the
+    // wide grapheme, not the newline after it.
+    assert_eq!(ranges(&ed, v), [(2, 5)], "on the line's last char");
     keys(&mut ed, "g h");
     assert_eq!(ranges(&ed, v), [(0, 1)]);
 }
@@ -241,7 +244,7 @@ fn pending_sequences_show_and_time_out() {
         &Event::Key(crate::parse_key("e").unwrap()),
         Timestamp::from_nanos(6_000_000_000),
     );
-    assert_eq!(ranges(&ed, v), [(7, 7)]);
+    assert_eq!(ranges(&ed, v), [(4, 5)], "g e: the last line's start");
 }
 
 #[test]

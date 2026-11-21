@@ -553,8 +553,10 @@ fn page_keys_and_view_cycling() {
             .unwrap()
     };
     assert_eq!(line(&ed, a), 9);
+    // Helix's page up (Stage 11b-1 T3): the view goes back a page and the
+    // cursor only moves to stay in it, to its last row.
     ed.handle(&plain(KeyCode::PageUp));
-    assert_eq!(line(&ed, a), 0);
+    assert_eq!(line(&ed, a), 8);
     let b = ed.open_view(doc).unwrap();
     assert_eq!(ed.focus(), Some(b));
     ed.handle(&key(KeyCode::PageDown, Modifiers::CTRL));
