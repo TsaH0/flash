@@ -272,3 +272,39 @@ fn review_a_label_needs_both_letters_on_screen() {
     press(&mut ed, "g w");
     assert_eq!(targets(&ed, v), ["ab"]);
 }
+
+/// Review of `26d75ed` (Low): a zero-width word grapheme (U+1160) as a
+/// word's second grapheme got the second letter, which no cell shows.
+/// Both letters need a cell of their own.
+#[test]
+fn review_a_zero_width_grapheme_takes_no_letter() {
+    let (mut ed, v) = editor("xx a\u{1160} bb\n", 80, 24);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "g w");
+    let starts: Vec<usize> = ed
+        .jump_labels()
+        .unwrap()
+        .targets
+        .iter()
+        .map(|r| r.start())
+        .collect();
+    assert_eq!(starts, [8], "only bb");
+}
+
+/// Review of `26d75ed` (Low): labels stayed drawn behind a save-conflict
+/// question, which owns the keys.
+#[test]
+fn review_labels_are_not_shown_under_a_question() {
+    let (mut ed, v) = editor("xx aa bb\n", 80, 24);
+    let doc = ed.view(v).unwrap().doc();
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "g w");
+    assert!(ed.jump_labels().is_some());
+    let node = ed.document(doc).unwrap().history().head();
+    ed.saved_node(doc, "a".into(), node, Err(crate::file::SaveError::Conflict));
+    assert_eq!(ed.input_mode(), ModeId::QUESTION);
+    assert!(ed.jump_labels().is_none());
+    // The question's key ends the label wait too.
+    press(&mut ed, "n");
+    assert!(!ed.awaiting_input());
+}

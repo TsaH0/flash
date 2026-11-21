@@ -12,6 +12,8 @@
 //! visible words with two letters; typing them selects that word.
 //! DECISIONS 082.
 
+use std::num::NonZeroU8;
+
 use super::command::Context;
 use super::mode;
 use super::pending_input::InputKind;
@@ -201,7 +203,9 @@ impl Editor {
     /// The labels on screen, if any are waiting (and still for the text
     /// they were made for).
     pub fn jump_labels(&self) -> Option<&JumpLabels> {
-        (self.labels_current() && self.awaiting_input())
+        // Not drawn under a prompt or question, which owns the keys
+        // (review of `26d75ed`).
+        (self.labels_current() && self.awaiting_input() && self.prompt.is_none())
             .then_some(self.labels.as_ref())
             .flatten()
     }
@@ -286,11 +290,23 @@ impl Editor {
         };
         // Both letters must be drawn: the word's first grapheme and its
         // second (a review of `9a8af5b`: a four-column pane showed one).
+        // A letter needs a cell: a zero-width grapheme (U+1160) gets none
+        // drawn (review of `26d75ed`). Word graphemes are never tabs, so
+        // the column does not matter.
+        let has_cell = |at: usize| {
+            text.graphemes(at, Direction::Forward)
+                .ok()
+                .and_then(|mut g| g.next())
+                .is_some_and(|g| crate::width::grapheme_width(&g, 0, NonZeroU8::MIN) > 0)
+        };
         let mut seen = |at: usize, forward: bool| match place(at, forward) {
-            Seen::Shown => match place(mode::next(text, at), forward) {
-                Seen::Shown => Seen::Shown,
-                Seen::Hidden | Seen::Past => Seen::Hidden,
-            },
+            Seen::Shown => {
+                let second = mode::next(text, at);
+                match place(second, forward) {
+                    Seen::Shown if has_cell(at) && has_cell(second) => Seen::Shown,
+                    _ => Seen::Hidden,
+                }
+            }
             other => other,
         };
         let start = line_to_offset(text, first.0);
