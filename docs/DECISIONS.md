@@ -2352,3 +2352,61 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   pressed it (`editor::parity_tests`).
 - **Reopen if:** 11b-2's `comment-token` lands (`J` reads it), or the
   owner wants an indent option or dates in `C-a`.
+
+## 076 — Windows, sticky layers, and where an opened file goes
+
+- **Date:** 2026-11-21 (Stage 11b-1 T5; owner decisions in the design's
+  §8 and on reviewing the plan)
+- **Decision:**
+  - **Windows:** `C-w` and `space w` (identical, as Helix) hold `s v w q
+    o` and their `C-` forms (split, split beside, rotate, close, only),
+    `n s`/`n v` (a new scratch document in a split), and `h j k l`, the
+    arrows and the `C-` letters (directional focus).
+  - **Directional focus** ports Helix's `Tree::find_split_in_direction`.
+    In the nearest enclosing split of the right orientation, it takes the
+    sibling on that side. If that is a split, it takes its child closest
+    to the focused view's top-left, repeatedly. Flash's binary splits are
+    flattened by orientation into Helix's n-ary containers. The test is
+    Helix's own layout with its expected views.
+  - **`close-view`** keeps Flash's rule: it asks before closing the last
+    view of a modified document (Helix closes the window and keeps the
+    buffer; recorded difference).
+  - **Sticky layers:** a binding `{ sticky = true }` (config) marks a
+    prefix sticky (`Bind::Sticky`).
+    - Inside it, a key it binds runs and the prefix stays pending, with no
+      timeout.
+    - `esc` leaves it (`Step::Cancelled`).
+    - Any other key is swallowed: it neither leaves nor acts (owner,
+      from Helix's source).
+    - A higher layer's command or `false` on the prefix ends its
+      stickiness.
+    - `Z` is the default sticky layer, with `z`'s keys.
+  - **Where an opened file goes:** `Request::Open` carries an
+    `OpenTarget { origin, place }` through the load, and the frontend
+    returns it to `Editor::opened_at`.
+    - `Place::Focused` is the focused tile: a view of the document that
+      is off screen, else a new one. This is `:open`, LSP jumps and `g f`.
+    - `Place::Split` (`C-w f` stacked, `C-w F` side by side) splits the
+      origin if it still exists and is shown, else the focused view. The
+      new view gets the focus unless the user moved it away from a live
+      origin while the file loaded.
+    - A document already open needs no request.
+    - `Editor::opened` stays, as the in-place form.
+  - **`g f`, `C-w f`, `C-w F`** (class P): the path under a single cursor
+    (the run of path chars around it), or each selection's trimmed text,
+    taken relative to the document's directory. A URL is refused with a
+    message (Helix opens it).
+  - The old normal `C-w` (close-view) and `space w` (next-tile) bindings
+    went, because they are prefixes now; their commands stay.
+- **Alternatives:** a mode per sticky menu (modes are editing states);
+  carrying the origin in editor state instead of the request (two loads
+  would overwrite each other).
+- **Evidence:** `editor::windows_tests` (every window key in normal and
+  select mode, Helix's directional layout, sticky `Z` with an unbound
+  key and past the sequence timeout, the config notation and its error,
+  `g f` in place and a URL, `C-w f`/`F` layouts after the load, a focus
+  change while loading, the origin closed while loading, an open file
+  without a request), `builtin::windows::tests`, and the updated app
+  `io_tests`/`requests_tests`.
+- **Reopen if:** the owner wants `close-view` to keep the buffer as Helix
+  does, or `g f` should open URLs (11c's runner could).

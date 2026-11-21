@@ -13,7 +13,9 @@
 
 use std::path::PathBuf;
 
-use super::{DocumentId, Editor, Effects, OptionId, OptionValue, Owner, Request, ViewId};
+use super::{
+    DocumentId, Editor, Effects, OpenTarget, OptionId, OptionValue, Owner, Request, ViewId,
+};
 use crate::document::Revision;
 use crate::lsp::{
     Call, CallKind, Diagnostics, DocLsp, Location, MAX_DIAGNOSTICS, Popup, PopupContent, Reply,
@@ -605,6 +607,7 @@ impl Editor {
         });
         self.request(Request::Open {
             path: location.path,
+            target: OpenTarget::default(),
         });
         Effects {
             requests: true,

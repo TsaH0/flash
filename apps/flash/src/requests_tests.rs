@@ -75,7 +75,10 @@ fn open_errors_are_messages() {
     let mut ed = Editor::new(40, 10);
     let fx = execute(
         &mut ed,
-        Request::Open { path: bin },
+        Request::Open {
+            path: bin,
+            target: flash_core::OpenTarget::default(),
+        },
         &mut Vec::new(),
         &Settings::default(),
     )
@@ -87,6 +90,7 @@ fn open_errors_are_messages() {
         &mut ed,
         Request::Open {
             path: PathBuf::from(dir.path()),
+            target: flash_core::OpenTarget::default(),
         },
         &mut Vec::new(),
         &Settings::default(),

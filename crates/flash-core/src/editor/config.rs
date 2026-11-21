@@ -289,8 +289,14 @@ impl Editor {
                     arg: arg.filter(|a| !a.is_empty()).map(Arc::from),
                 })
             }
+            // `{ sticky = true }`: a sticky prefix (Stage 11b-1).
+            toml::Value::Table(t)
+                if t.len() == 1 && t.get("sticky") == Some(&toml::Value::Boolean(true)) =>
+            {
+                Ok(Bind::Sticky)
+            }
             other => Err(format!(
-                "expected a command name or false, got {}",
+                "expected a command name, false, or {{ sticky = true }}, got {}",
                 other.type_str()
             )),
         }

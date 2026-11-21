@@ -17,6 +17,25 @@ use crate::text::Text;
 use crate::transaction::Transaction;
 use crate::{ChangeSet, Range, Selection};
 
+/// Where an opened file goes ([`Request::Open`], Stage 11b-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OpenTarget {
+    /// The view that asked (a split goes beside it).
+    pub origin: Option<ViewId>,
+    pub place: Place,
+}
+
+/// In the focused tile, or in a split: stacked (`vertical: false`, `C-w f`)
+/// or side by side (`vertical: true`, `C-w F`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Place {
+    #[default]
+    Focused,
+    Split {
+        vertical: bool,
+    },
+}
+
 /// Something the editor needs the frontend to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -29,8 +48,9 @@ pub enum Request {
         path: PathBuf,
         force: bool,
     },
-    /// Load `path` (`file::load`), then call [`Editor::opened`].
-    Open { path: PathBuf },
+    /// Load `path` (`file::load`), then call [`Editor::opened_at`] with
+    /// `target`, which says where the file goes (Stage 11b-1).
+    Open { path: PathBuf, target: OpenTarget },
     /// Put `text` on the system clipboard (OSC 52).
     Clipboard { text: String },
     /// Suspend the process (restore the terminal, stop, resume).
@@ -131,6 +151,47 @@ impl Editor {
     /// The requests waiting to be taken.
     pub fn requests(&self) -> &[Request] {
         &self.requests
+    }
+
+    /// Shows `doc` where `target` says (Stage 11b-1): in the focused tile
+    /// (a view of it that is off screen, else a new one), or in a new view
+    /// splitting `target.origin` (if it still exists and is shown, else
+    /// the focused view). A split takes the focus unless the user moved it
+    /// away from a live origin meanwhile.
+    pub(crate) fn place_document(
+        &mut self,
+        doc: DocumentId,
+        target: OpenTarget,
+    ) -> Result<ViewId, EditorError> {
+        match target.place {
+            Place::Focused => {
+                let on_screen: Vec<ViewId> = self.tiles.iter().map(|&(v, _)| v).collect();
+                let reuse = self
+                    .views
+                    .iter()
+                    .find(|(id, v)| v.doc == doc && !on_screen.contains(id))
+                    .map(|(id, _)| id);
+                match reuse {
+                    Some(v) => self.set_focus(v).map(|()| v),
+                    None => self.open_view(doc),
+                }
+            }
+            Place::Split { vertical } => {
+                let origin = target.origin.filter(|&o| self.views.contains_key(o));
+                let at = origin.filter(|&o| self.tiling.contains(o)).or(self.focus);
+                let keep = self.focus.filter(|&f| origin.is_some_and(|o| o != f));
+                let view = self.new_view(doc)?;
+                match at {
+                    Some(at) if self.tiling.split(at, view, vertical) => {}
+                    _ => self.tiling.set_only(view),
+                }
+                self.focus_to(Some(keep.unwrap_or(view)));
+                self.relayout();
+                self.emit(super::EditorEvent::ViewOpened { view });
+                self.enforce_min(view);
+                Ok(view)
+            }
+        }
     }
 
     /// Opens `document` in a new view and focuses it.
@@ -275,22 +336,33 @@ impl Editor {
         fx
     }
 
-    /// Reports the outcome of a [`Request::Open`] of `path`: opens the
-    /// file in a new focused view, a missing file as a new empty document,
-    /// or shows the error.
+    /// Reports the outcome of a [`Request::Open`] of `path` opened in
+    /// place: [`opened_at`](Self::opened_at) with the default target.
     pub fn opened(&mut self, path: PathBuf, result: Result<Loaded, LoadError>) -> Effects {
-        let (view, message) = match result {
-            Ok(loaded) => {
-                let view = self.open_document(Document::from_loaded(loaded, path.clone()));
-                (Some(view), None)
-            }
-            Err(LoadError::NotFound) => {
-                let message = format!("{}: new file", display(&path));
-                let view = self.open_document(self.new_document(Some(path.clone())));
-                (Some(view), Some(message))
-            }
+        self.opened_at(path, OpenTarget::default(), result)
+    }
+
+    /// Reports the outcome of a [`Request::Open`] of `path`: opens the
+    /// file (a missing file as a new empty document) where `target` says,
+    /// or shows the error.
+    pub fn opened_at(
+        &mut self,
+        path: PathBuf,
+        target: OpenTarget,
+        result: Result<Loaded, LoadError>,
+    ) -> Effects {
+        let (document, message) = match result {
+            Ok(loaded) => (Some(Document::from_loaded(loaded, path.clone())), None),
+            Err(LoadError::NotFound) => (
+                Some(self.new_document(Some(path.clone()))),
+                Some(format!("{}: new file", display(&path))),
+            ),
             Err(e) => (None, Some(format!("{}: {e}", display(&path)))),
         };
+        let view = document.and_then(|d| {
+            let doc = self.insert_document(d);
+            self.place_document(doc, target).ok()
+        });
         let mut fx = Effects {
             text: true,
             selection: true,
@@ -823,7 +895,10 @@ impl Editor {
                 fx.message = self.report(None::<String>);
             }
             PromptKind::Open if !input.is_empty() => {
-                self.request(Request::Open { path: input.into() });
+                self.request(Request::Open {
+                    path: input.into(),
+                    target: OpenTarget::default(),
+                });
             }
             PromptKind::SaveAs(doc) if !input.is_empty() => {
                 self.request(Request::Save {

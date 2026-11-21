@@ -107,9 +107,9 @@ pub fn execute(
             };
             Outcome::Done(editor.saved(doc, path, result))
         }
-        Request::Open { path } => {
+        Request::Open { path, target } => {
             let result = file::load(&path);
-            Outcome::Done(editor.opened(path, result))
+            Outcome::Done(editor.opened_at(path, target, result))
         }
         Request::Clipboard { text } => match osc52::sequence(&text, osc52::MAX_TEXT) {
             Some(seq) => {
