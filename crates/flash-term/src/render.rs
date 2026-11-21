@@ -323,6 +323,12 @@ fn draw_view(
         decorated: collected,
     } = scratch;
     let (view, doc) = editor.view_document(id)?;
+    // Jump labels shown in this view (Stage 11b-2); none: no allocation.
+    let label_cells: Vec<(usize, char)> = editor
+        .jump_labels()
+        .filter(|l| l.view == id)
+        .map(|l| l.cells(doc.text()))
+        .unwrap_or_default();
     // The gutter's columns, then the text's: every width below is the text
     // width the core lays out and scrolls with (Stage 11a). Resolved once
     // for the frame; rows are labelled from it.
@@ -412,6 +418,7 @@ fn draw_view(
                     syntax,
                     editor,
                     block,
+                    labels: &label_cells,
                 };
                 draw_span(grid, text, selection, &paint, &s, ui);
                 y += 1;
@@ -458,6 +465,7 @@ fn draw_view(
                 syntax,
                 editor,
                 block,
+                labels: &label_cells,
             };
             draw_span(grid, text, selection, &paint, &s, ui);
         }
@@ -522,6 +530,9 @@ struct Paint<'a> {
     /// Whether cursors are blocks over their cursor grapheme (normal
     /// mode), else at the head.
     block: bool,
+    /// Jump-label letters by offset, sorted (Stage 11b-2): drawn over the
+    /// grapheme starting there.
+    labels: &'a [(usize, char)],
 }
 
 /// Draws `s`: the cells from logical column `s.left`, `s.width` wide.
@@ -639,6 +650,8 @@ fn draw_span(
     let right = left.saturating_add(s.width);
     let x_right = x0 + s.width as u16;
     let (mut column, mut pos) = (from_column, from);
+    let labels = paint.labels;
+    let mut next_label = 0;
     for g in graphemes {
         if pos >= content.end || column >= right {
             break;
@@ -653,7 +666,18 @@ fn draw_span(
         let style = style_at(mark(pos), in_match(pos), pos, g.len(), syntax_at(pos));
         let x = x0 + (column.max(left) - left) as u16;
         let visible = end.min(right) - column.max(left);
-        if g == "\t" || column < left || end > right {
+        while next_label < labels.len() && labels[next_label].0 < pos {
+            next_label += 1;
+        }
+        let label = labels.get(next_label).filter(|&&(at, _)| at == pos);
+        if let Some(&(_, letter)) = label.filter(|_| cells > 0) {
+            // A label letter in the grapheme's first visible cell, blanks
+            // in the rest.
+            let style = ui.text.patch(ui.jump_label);
+            let mut buf = [0u8; 4];
+            grid.put(x, y, x_right, letter.encode_utf8(&mut buf), 1, style, false);
+            grid.fill(x + 1, y, x + visible as u16, style);
+        } else if g == "\t" || column < left || end > right {
             // A tab, or a grapheme cut by an edge: its visible cells as
             // blanks.
             grid.fill(x, y, x + visible as u16, style);
