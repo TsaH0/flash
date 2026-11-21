@@ -6,9 +6,12 @@ mode  keys  helix-command  class  target  today  gate  note
 
 class: S (same: bound to Helix's behaviour by the end of 11b), E (owner
 exception or a PLAN deviation), D (deferred: unbound in 11b, reason in note),
-F (Flash-only: kept or added by the owner), R (removed: a Flash default
-binding today with no Helix row; unbound after 11b, its command kept).
-target: the Flash command the key must resolve to (S, E, F), "-" for D, R.
+P (partial: built in part, the missing part named in note; owner
+2026-11-21), F (Flash-only: kept or added by the owner), R (removed: a
+Flash default binding today with no Helix row; unbound after 11b, its
+command kept).
+target: the Flash command the key must resolve to (S, E, P, F), "-" for
+D, R.
 today: Flash's default binding now: "bound" (already to the target; not yet
 verified by a behaviour test), "rebind" (bound to another command),
 "build" (unbound), "remove" (a D or R key Flash binds today), "unbound".
@@ -97,11 +100,18 @@ EXISTING = {
         "extend_next_long_word_start", "extend_prev_long_word_start", "extend_next_long_word_end"]},
 }
 
+# Partial parity (class P, owner 2026-11-21): built in part; every key
+# bound to these commands, aliases included, takes the class.
+PARTIAL = {
+    "increment": "integers only; Helix also increments dates and times",
+    "decrement": "integers only; Helix also decrements dates and times",
+    "goto_file": "local files only; Helix also opens URLs",
+    "goto_file_hsplit": "local files only; Helix also opens URLs",
+    "goto_file_vsplit": "local files only; Helix also opens URLs",
+    "toggle_comments": "line comments only; Helix can choose block comments where a language has them",
+}
+
 NOTES = {
-    "goto_file": "local files only; Helix also opens URLs (gap recorded, owner 2026-11-21)",
-    "goto_file_hsplit": "local files only (as g f)",
-    "goto_file_vsplit": "local files only (as g f)",
-    "toggle_comments": "line-comment token only: Helix can choose block comments where a language has them (gap recorded)",
     "goto_file_start": "a count is a line number: 5 g g (behaviour test)",
     "goto_last_line": "the synthetic row after a final newline is skipped (behaviour test)",
 }
@@ -202,6 +212,8 @@ def main():
         now = bound[mode].get(keys)
         if (mode, keys) in BY_KEY:
             cls, target, note = BY_KEY[(mode, keys)]
+        elif cmd in PARTIAL:
+            cls, target, note = "P", EXISTING.get(cmd, cmd.replace("_", "-")), PARTIAL[cmd]
         elif cmd in DEFER or cmd.startswith("dap_"):
             cls, target = "D", "-"
             note = DEFER.get(cmd, "no debugger (DAP) in any stage")
