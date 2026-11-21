@@ -2,10 +2,14 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** draft for the owner's approval, revised twice after the
-owner's reviews of 2026-11-21 (four plan findings and the daily-key
-changes confirmed; then the split directions and the replay's undo
-selections). Nothing in it is built.
+**Status:** draft for the owner's approval, revised three times after
+the owner's reviews of 2026-11-21:
+- four plan findings, and the daily-key changes confirmed;
+- the split directions and the replay's undo selections;
+- a closed snapshot pane's selection mapped forward, and `space v` moved
+  into this gate.
+
+Nothing in it is built.
 
 **Goal:** every 11b-1 row of `parity.tsv` is either unbound or resolves
 to its target and is claimed by a behaviour test that pressed it. The keys need four new pieces of shared
@@ -89,6 +93,8 @@ These follow from "Helix wins". The owner confirmed them on review:
 4. `j`/`k`/`up`/`down` move by visual rows; `g j`/`g k` move by file lines.
 5. `C-w` is the window prefix, and `C-s`/`C-o`/`C-x` take Helix's
    meanings (jumplist, decrement).
+   `space v` is substitute (the owner's exception), no longer vertical
+   split, which is `C-w v`.
 6. `p`/`P` follow Helix's paste: line-wise for pieces ending in a newline,
    and the last piece repeated for extra cursors. Flash pastes all pieces
    joined today.
@@ -142,7 +148,10 @@ behaviour test pressed it:
       commit in the replay. That is what the first commit records today.
     - `after` is the snapshot pane's selection when the replay ends. If
       that pane was closed during the replay, it is its selection after
-      its last commit.
+      its last commit, **mapped through every later commit in the step**
+      (`Selection::map`, as a live pane's selection is mapped). Raw
+      offsets could point past the end once a later edit shortens the
+      text, and redo would then fail validation.
     - Commits by other panes merge their text changes into the step but
       do not change `before` or `after`.
   - **What undo and redo give each pane.** Flash's existing rule holds,
@@ -407,16 +416,28 @@ behaviour test pressed it:
 - [ ] **Step 5: DECISIONS 074**, then commit:
   `11b-1 T3: goto, visual-row motions, paging, view mode z`.
 
-### Task 4: Edits, selections and history
+### Task 4: Edits, selections, history, and `space v`
 
 **Files:**
 - Create: `crates/flash-core/src/editor/builtin/edit.rs`, `edit_tests.rs`
 - Create: `crates/flash-core/src/editor/builtin/selections.rs`, `selections_tests.rs`
-- Modify: `editor/builtin.rs`, `default-config.toml`
+- Create: `crates/flash-core/src/editor/substitute_tests.rs`
+- Modify: `editor/builtin.rs`, `editor/find.rs` (`parse_substitution`: a leading `\v` dropped), `default-config.toml`
 
 **Interfaces:**
 - Consumes: `Editor::edit`, `Editor::map_ranges`, `History::earlier`,
-  `History::later`, the word scanner (`motion/word.rs`).
+  `History::later`, the word scanner (`motion/word.rs`), and
+  `Editor::command_line`, which already runs `s/…` on the selections and
+  `%s/…` on the whole text.
+- Produces, for `space v` (owner exception, choice A, PLAN Stage 11):
+  ```rust
+  /// The prompt text `space v` opens with: "s/" if there is more than one
+  /// range or any range is longer than one grapheme, else "%s/".
+  pub(crate) fn substitute_prefill(text: &Text, selection: &Selection) -> &'static str;
+  ```
+  The `substitute` command opens a `PromptKind::Command` prompt with
+  that text, its cursor at the end (`Prompt::new`). The scope is whatever
+  the text says at Enter, because the command line reads it.
 
 - [ ] **Step 1: Failing tests.**
   - `edit_tests.rs`, one per command, each checking the text and the
@@ -442,6 +463,21 @@ behaviour test pressed it:
     - `*` with word boundaries (`\bword\b`) and `A-*` without.
   - History: `A-u`/`A-U` one state per count, with the oldest and newest
     messages.
+  - `substitute_tests.rs` (`space v`, normal and select mode):
+    - `prefill_by_choice_a`: one cursor gives `%s/`; one range of two
+      graphemes gives `s/`; two one-grapheme cursors give `s/`; `x` on a
+      blank line (its newline, one grapheme) gives `%s/`. In select mode
+      after `v l` it gives `s/`.
+    - `the_prompt_text_decides_the_scope`: on `"a a\na a"` with the first
+      line selected, `space v`, then type `a/b/` and Enter, replaces only
+      in the selection. The same with the prefill edited to `%s/` before
+      typing replaces in both lines.
+    - `a_leading_very_magic_is_dropped`: `s/\vfo+/x/` replaces like
+      `s/fo+/x/`. `\v` elsewhere in the pattern keeps its regex meaning
+      (a vertical tab).
+    - `one_undo_step`: one `u` undoes the whole substitution.
+    - `space_v_no_longer_splits`: `space v` opens the prompt and leaves
+      the tiles unchanged.
   - Kept high-use bindings (design §5; PLAN 11b): `x`, `d`, `c`, `y`/`p`,
     `u`/`U`, `/`, `n`/`N`, `s`, `;`, `,`. One behaviour test each
     (`kept_bindings_tests` in `edit_tests.rs`), checking the selection
@@ -449,15 +485,21 @@ behaviour test pressed it:
     gain `covers` calls.
   - Each test ends with `covers(&ed, &[...])`.
 - [ ] **Step 2: Run** `cargo test -p flash-core edit_tests`, then
-  `cargo test -p flash-core selections_tests`. Expected: FAIL.
+  `cargo test -p flash-core selections_tests`, then
+  `cargo test -p flash-core substitute_tests`. Expected: FAIL.
 - [ ] **Step 3: Implement**, reading each Helix function in
   `commands.rs.txt` before writing its Flash command. A difference found
   there is either matched or listed as a deviation in the report, never
   left silent.
-- [ ] **Step 4: Bind** per the manifest. Run the two commands of Step 2,
-  then `cargo test -p flash-core parity_tests`: PASS.
-- [ ] **Step 5: DECISIONS 075** (with the partial-parity rows `C-a`/`C-x`),
-  then commit: `11b-1 T4: edits, selections, history`.
+- [ ] **Step 4: Bind** per the manifest, including `space v` →
+  `substitute` in normal and select mode, which replaces today's
+  `space v` → `vsplit`. Until Task 5 binds `C-w v`, `vsplit` stays
+  reachable as `:vsplit`. Run the two commands of Step 2, then
+  `cargo test -p flash-core substitute_tests`, then
+  `cargo test -p flash-core parity_tests`: PASS.
+- [ ] **Step 5: DECISIONS 075** (with the partial-parity rows `C-a`/`C-x`,
+  and `space v`: choice A, the scope read at Enter, `\v` dropped),
+  then commit: `11b-1 T4: edits, selections, history, space v`.
 
 ### Task 5: Windows, sticky `Z`, and opening files in place or in a split
 
@@ -568,9 +610,10 @@ behaviour test pressed it:
       /// selection before the commit.
       pub(crate) fn begin_replay(&mut self, replay: ReplayId);
       /// Closes the merge. The node's `after` becomes the snapshot
-      /// pane's current selection, or, if that pane is gone, its
-      /// selection after its last commit in the replay (kept as it
-      /// merged).
+      /// pane's current selection. If that pane is gone, it is its
+      /// selection after its last commit in the replay: kept when the
+      /// pane is removed, and mapped through each later commit that
+      /// merges into the node.
       pub(crate) fn end_replay(&mut self, replay: ReplayId);
   }
   // jumps.rs: one list per tile, kept on the view the tile shows;
@@ -619,10 +662,12 @@ behaviour test pressed it:
       document 2 (pane C), which it edits. One `u` in document 2 gives C
       its selection from before its first edit; one `u` in A gives A its
       own. Text and selections are checked in each.
-    - `the_snapshot_pane_closed_during_the_replay`: the macro edits in A,
-      moves to B, closes A and edits in B. The step's `after` is A's
-      selection after its last commit, and `U` from B gives B exactly
-      that.
+    - `the_snapshot_pane_closed_during_the_replay`: on a 30-byte
+      document, the macro edits in A, which leaves A's cursor at byte 20.
+      It then moves to B, closes A, and in B deletes everything after
+      byte 10, past A's saved cursor. After `u` in B, `U` in B succeeds.
+      B gets A's saved selection mapped through the deletion (the cursor
+      at byte 10), and the text is the replay's result.
     - `an_undo_inside_a_macro_splits_the_step`: a macro `i a esc u i b
       esc` leaves two steps (recorded limit of the promise).
     - `several_cursors`: a macro on three cursors edits all three.
