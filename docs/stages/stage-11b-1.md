@@ -1,6 +1,6 @@
 # Stage 11b-1 — The engine and the plain keys
 
-Status: **Review findings fixed and verified; awaiting owner approval.**
+Status: **approved by the owner, 2026-11-21**, at `e202912`.
 Branch `stage-11b`. Stage 11b-2 has not started.
 
 - Design: `docs/superpowers/specs/2026-11-21-stage-11b-design.md` (§8
