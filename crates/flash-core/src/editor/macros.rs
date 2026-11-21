@@ -39,6 +39,8 @@ pub(crate) struct Macros {
     /// The outermost replay's merge, and the next replay's number.
     replay: Option<ReplayId>,
     next_replay: u64,
+    /// Last nonempty status produced during the replay, including nested calls.
+    pub(super) last_message: Option<String>,
 }
 
 impl Editor {
@@ -120,8 +122,12 @@ impl Editor {
             return Effects::default();
         };
         let text = match self.read_register(register, view) {
-            Ok(values) => values.into_iter().next().unwrap_or_default(),
-            Err(_) => String::new(),
+            Ok(mut values) if values.len() == 1 => values.pop().unwrap(),
+            Ok(values) if !values.is_empty() => {
+                return self.notify(format_args!("register [{register}] must contain one macro"));
+            }
+            Ok(_) => String::new(),
+            Err(e) => return self.notify(e),
         };
         if text.is_empty() {
             return self.notify(format_args!("register [{register}] is empty"));
@@ -145,6 +151,9 @@ impl Editor {
         self.macros.replaying.pop();
         if outermost {
             self.end_replay();
+            if let Some(message) = self.macros.last_message.take() {
+                fx = fx.or(self.notify(message));
+            }
         }
         fx
     }

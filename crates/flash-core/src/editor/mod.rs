@@ -1402,6 +1402,9 @@ impl Editor {
     /// Sets the message to `error`, or clears it. Returns whether it changed.
     fn report(&mut self, error: Option<impl fmt::Display>) -> bool {
         let next = error.map(|e| e.to_string()).unwrap_or_default();
+        if !next.is_empty() && self.replaying() {
+            self.macros.last_message = Some(next.clone());
+        }
         let changed = next != self.message;
         self.message = next;
         changed

@@ -589,6 +589,7 @@ fn quitting_with_unsaved_changes_asks() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "requires FLASH_DEBUG_PANIC")]
 fn a_panic_restores_the_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("doc.txt");
@@ -638,6 +639,7 @@ fn a_terminal_that_hangs_up_ends_the_editor() {
 /// printed over the frame. The editor keeps working and says so; the panic
 /// message is printed once the terminal is restored at exit.
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "requires FLASH_DEBUG_WORKER_PANIC")]
 fn a_worker_panic_keeps_the_terminal_and_the_editor() {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("doc.txt");
@@ -702,6 +704,7 @@ fn a_resize_back_to_the_same_size_redraws_everything() {
 /// the terminal first and says what it is waiting for, instead of leaving
 /// the last frame frozen on screen for up to 30 s; the save still finishes.
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "requires FLASH_DEBUG_SLOW_SAVE_MS")]
 fn exiting_during_a_slow_save_restores_the_terminal_first() {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("doc.txt");

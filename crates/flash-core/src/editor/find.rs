@@ -227,6 +227,8 @@ impl Editor {
         else {
             return Effects::default();
         };
+        // This prompt supersedes any repeat still running, even before typing.
+        self.search.pending = None;
         self.search.previous = Some(Previous {
             pattern: self.search.pattern.clone(),
             matcher: self.search.matcher.clone(),
@@ -317,8 +319,9 @@ impl Editor {
     pub(crate) fn search_closed(&mut self, accept: bool) -> Effects {
         let origin = self.search.origin.take();
         let previous = self.search.previous.take();
+        let has_input = !self.search.typed.is_empty();
         self.search.typed.clear();
-        if accept && self.search.matcher.is_some() {
+        if accept && has_input && self.search.matcher.is_some() {
             return Effects::default();
         }
         self.search.pending = None;

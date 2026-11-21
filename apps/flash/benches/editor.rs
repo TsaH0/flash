@@ -26,10 +26,20 @@ use flash_core::trace::{
     self, DEFAULT_MAX_LINE, TRACE_VERSION, TraceEntry, TraceHeader, TraceReader, TraceSource,
     TraceWriter,
 };
-use flash_core::{Event, KeyCode, KeyEvent, Modifiers, Text, Timestamp};
+use flash_core::{Editor, Event, KeyCode, KeyEvent, Modifiers, Owner, Text, Timestamp};
 use flash_term::{Renderer, Strategy};
 
 const REPEATS: usize = 100;
+
+/// Keep the historical trace workload without restoring the removed default key.
+fn bind_pattern(editor: &mut Editor, options: &str) {
+    let errors = editor.apply_config(
+        Owner::CONFIG,
+        "editor benchmark",
+        &format!("{options}\n[keys.insert]\n\"A-down\" = \"add-cursor-below\"\n"),
+    );
+    assert!(errors.is_empty(), "benchmark config: {errors:?}");
+}
 
 /// The 20-event pattern: type, delete, move, newline, add a cursor.
 fn pattern() -> Vec<Event> {
@@ -101,6 +111,7 @@ fn run(
     let text = Text::from(fx.content.as_str());
     let (header, entries) = trace_for(fx, &text, width, height);
     let (mut editor, _) = trace::start(&header, text).unwrap();
+    bind_pattern(&mut editor, "");
     let mut renderer = Renderer::new();
     renderer.set_strategy(strategy);
     let mut sink: Vec<u8> = Vec::with_capacity(1 << 16);
@@ -139,7 +150,8 @@ fn run(
 /// on the middle line), with the matches highlighted.
 fn highlight_case(json: &mut Option<std::fs::File>, idle: &str, highlight: bool) {
     let content = format!("{}\n", "a".repeat(70_000)).repeat(24);
-    let mut editor = flash_core::Editor::new(80, 24);
+    let mut editor = Editor::new(80, 24);
+    bind_pattern(&mut editor, "");
     let doc = editor.open(Text::from(content.as_str()), None);
     editor.open_view(doc).unwrap();
     let mut t = 0u64;
@@ -272,6 +284,7 @@ fn markers_case(json: &mut Option<std::fs::File>, idle: &str, n: usize) {
     use flash_core::marker::MarkerSpec;
     let fx = common::medium();
     let mut editor = flash_core::Editor::new(80, 24);
+    bind_pattern(&mut editor, "");
     let doc = editor.open(Text::from(fx.content.as_str()), None);
     let view = editor.open_view(doc).unwrap();
     let ns = editor
@@ -394,12 +407,12 @@ fn syntax_case(json: &mut Option<std::fs::File>, idle: &str, fx: &Fixture, mode:
             editor.register_language(info, flash_core::Owner::BUILTIN);
         }
     }
-    if mode == SyntaxMode::Uncapped {
-        editor.load_config(
-            "bench",
-            Some("[options]\n\"syntax-max-bytes\" = 1000000000000\n"),
-        );
-    }
+    let options = if mode == SyntaxMode::Uncapped {
+        "[options]\n\"syntax-max-bytes\" = 1000000000000\n"
+    } else {
+        ""
+    };
+    bind_pattern(&mut editor, options);
     let (tx, rx) = std::sync::mpsc::channel();
     let worker = flash_syntax::SyntaxWorker::spawn(move |done| tx.send(done).is_ok()).unwrap();
     let opened = Instant::now();

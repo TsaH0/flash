@@ -135,6 +135,42 @@ fn extend_mode_adds_matches_and_star_searches_the_selection() {
 }
 
 #[test]
+fn accepting_an_empty_reverse_search_keeps_the_previous_direction() {
+    let (mut ed, v) = editor("x x x x");
+    press(&mut ed, "/x");
+    special(&mut ed, KeyCode::Enter);
+    assert_eq!(primary(&ed, v), (2, 3));
+
+    press(&mut ed, "?");
+    special(&mut ed, KeyCode::Enter);
+    press(&mut ed, "n");
+    assert_eq!(primary(&ed, v), (4, 5));
+}
+
+#[test]
+fn opening_a_search_prompt_supersedes_an_in_flight_repeat() {
+    let input = format!("x x x {}", " ".repeat(INLINE_MAX));
+    let (mut ed, v) = editor(&input);
+    ed.write_register('/', vec!["x".into()]).unwrap();
+    press(&mut ed, "2n");
+    let Some(Request::Search(job)) = ed.take_requests().pop() else {
+        panic!("expected a search job");
+    };
+
+    press(&mut ed, "/");
+    ed.search_done(job.run());
+    assert_eq!(
+        primary(&ed, v),
+        (0, 1),
+        "the old repeat must not move the prompt's selection"
+    );
+    assert!(
+        ed.take_requests().is_empty(),
+        "the old count must not continue"
+    );
+}
+
+#[test]
 fn replace_in_selections_and_in_the_whole_text() {
     let (mut ed, v) = editor("a=1 b=2\nc=3");
     ed.command_line(r"%s/(\w)=(\d)/$2-$1/");
