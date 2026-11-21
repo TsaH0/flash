@@ -989,11 +989,14 @@ fn select_lines_upward(
 ) -> Result<Range, crate::TextError> {
     let count = count.max(1);
     if extend {
-        let grow = r.head() == r.start() && at_line_start(text, r.head())?;
-        let line = text.line_of_offset(r.start())?;
+        // The head's cursor, on its own line (review of `26d75ed`: the
+        // range's start was the anchor's line for a forward selection).
+        let cursor = mode::cursor_grapheme(text, r)?;
+        let grow = at_line_start(text, cursor)?;
+        let line = text.line_of_offset(cursor)?;
         let up = if grow { count } else { count - 1 };
         let at = text.line_start(line.saturating_sub(up))?;
-        if grow && at == r.head() {
+        if at == cursor {
             return Ok(r);
         }
         return mode::put_cursor(text, r, at);
