@@ -44,6 +44,43 @@ pub struct SyntaxJob {
     /// An O(1) snapshot of the text at `revision`.
     pub text: Text,
     pub windows: Vec<Range<usize>>,
+    /// A tree-sitter object query to answer from the tree (Stage 11b-2);
+    /// a job may carry one with no windows.
+    /// Boxed: most jobs carry none, and `Request` stays small.
+    pub objects: Option<Box<ObjectQuery>>,
+}
+
+/// What a tree-sitter object key asks the worker (Stage 11b-2): the
+/// object around (`Select`) or next to (`Goto`) each range's cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectQuery {
+    /// The editor's number for the request; the answer carries it.
+    pub id: u64,
+    /// The capture base name: `function`, `class`, `parameter`,
+    /// `comment`, `test` or `entry`.
+    pub object: &'static str,
+    pub kind: ObjectKind,
+    /// Each range of the selection as (anchor, head), at the job's
+    /// revision.
+    pub ranges: Vec<(usize, usize)>,
+    pub count: usize,
+}
+
+/// `m i`/`m a` (`Select`) or `]`/`[` (`Goto`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind {
+    Select { around: bool },
+    Goto { forward: bool },
+}
+
+/// The worker's answer to an [`ObjectQuery`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectAnswer {
+    pub id: u64,
+    /// One per range: the object's (start, end), or `None` (none found).
+    pub ranges: Vec<Option<(usize, usize)>>,
+    /// The language has no such capture, or no object query at all.
+    pub missing: bool,
 }
 
 impl fmt::Debug for SyntaxJob {
@@ -70,6 +107,7 @@ impl PartialEq for SyntaxJob {
             &self.language,
             &self.edits,
             &self.windows,
+            &self.objects,
         ) == (
             other.doc,
             other.job,
@@ -77,6 +115,7 @@ impl PartialEq for SyntaxJob {
             &other.language,
             &other.edits,
             &other.windows,
+            &other.objects,
         )
     }
 }
@@ -98,6 +137,8 @@ pub struct SyntaxDone {
     pub windows: Vec<Range<usize>>,
     pub spans: Vec<Span>,
     pub captures: Arc<[String]>,
+    /// The answer to the job's [`ObjectQuery`], if it had one.
+    pub objects: Option<ObjectAnswer>,
     pub error: Option<String>,
 }
 

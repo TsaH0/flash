@@ -11,6 +11,7 @@
 
 mod grammars;
 mod highlight;
+mod objects;
 mod parse;
 mod worker;
 

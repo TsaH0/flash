@@ -42,8 +42,6 @@ DEFER = {
     **{c: "needs version-control diff data; no stage" for c in [
         "goto_prev_change", "goto_next_change", "goto_first_change", "goto_last_change",
         "changed_file_picker"]},
-    **{c: "needs textobject queries Flash's grammars lack" for c in [
-        "goto_prev_entry", "goto_next_entry", "goto_prev_test", "goto_next_test"]},
     **{c: LSP for c in [
         "format_selections", "goto_declaration", "goto_type_definition", "goto_implementation",
         "rename_symbol", "code_action", "select_references_to_symbol_under_cursor"]},
@@ -184,7 +182,10 @@ GATE2 = {
     "surround_delete", "select_textobject_around", "select_textobject_inner",
     "toggle_comments", "toggle_line_comments",
     *[f"goto_{d}_{o}" for d in ("prev", "next")
-      for o in ("diag", "function", "class", "parameter", "comment", "paragraph")],
+      for o in ("diag", "function", "class", "parameter", "comment", "paragraph",
+                # Owner 2026-11-21 (11b-2 plan, decision 2): the ported
+                # queries have entry and test captures.
+                "entry", "test")],
     "goto_first_diag", "goto_last_diag",
 }
 # `space v` (substitute) moved to 11b-1 (owner 2026-11-21): it needs none

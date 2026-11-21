@@ -182,3 +182,293 @@ fn paragraph_jumps() {
     let _ = v;
     covers(&ed, &["normal ] p", "normal [ p"]);
 }
+
+// ---- Task 3: tree-sitter objects through the worker (answered by hand) ----
+
+use crate::syntax::{LanguageInfo, ObjectAnswer, ObjectKind, ObjectQuery, SyntaxDone, SyntaxJob};
+
+fn lang_editor(text: &str, path: &str) -> (Editor, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    for (name, ext) in [("rust", "rs"), ("toml", "toml")] {
+        ed.register_language(
+            LanguageInfo {
+                name: name.into(),
+                extensions: vec![ext.into()],
+                first_lines: vec![],
+            },
+            Owner::BUILTIN,
+        );
+    }
+    let doc = ed.open(Text::from(text), Some(path.into()));
+    let view = ed.open_view(doc).unwrap();
+    ed.take_requests();
+    (ed, view)
+}
+
+/// The object query the last keys sent, and its job.
+fn object_job(ed: &mut Editor) -> Option<(SyntaxJob, ObjectQuery)> {
+    ed.take_requests().into_iter().find_map(|r| match r {
+        Request::Syntax(job) => {
+            let q = *job.objects.clone()?;
+            Some((job, q))
+        }
+        _ => None,
+    })
+}
+
+fn answer(
+    job: &SyntaxJob,
+    q: &ObjectQuery,
+    ranges: Vec<Option<(usize, usize)>>,
+    missing: bool,
+) -> SyntaxDone {
+    SyntaxDone {
+        doc: job.doc,
+        job: job.job,
+        revision: job.revision,
+        language: job.language.clone(),
+        windows: job.windows.clone(),
+        spans: Vec::new(),
+        captures: std::sync::Arc::from(Vec::new()),
+        error: None,
+        objects: Some(ObjectAnswer {
+            id: q.id,
+            ranges,
+            missing,
+        }),
+    }
+}
+
+fn spans_of(ed: &Editor, v: ViewId) -> Vec<(usize, usize)> {
+    ed.selection(v)
+        .unwrap()
+        .ranges()
+        .iter()
+        .map(|r| (r.anchor(), r.head()))
+        .collect()
+}
+
+const RUST: &str = "fn a() {\n    x;\n}\n";
+
+#[test]
+fn mi_f_selects_after_the_answer() {
+    let (mut ed, v) = lang_editor(RUST, "a.rs");
+    at(&mut ed, v, &[(13, 14)]);
+    press(&mut ed, "m i f");
+    assert_eq!(spans_of(&ed, v), [(13, 14)], "nothing until the answer");
+    let (job, q) = object_job(&mut ed).expect("an object query");
+    assert!(job.windows.is_empty(), "no highlighting asked");
+    assert_eq!(q.object, "function");
+    assert_eq!(q.kind, ObjectKind::Select { around: false });
+    assert_eq!(q.ranges, [(13, 14)]);
+    ed.syntax_done(answer(&job, &q, vec![Some((7, 18))], false));
+    assert_eq!(spans_of(&ed, v), [(7, 18)]);
+    // Around a parameter, in select mode (it stays select mode).
+    press(&mut ed, "v m a a");
+    let (job, q) = object_job(&mut ed).unwrap();
+    assert_eq!(
+        (q.object, q.kind),
+        ("parameter", ObjectKind::Select { around: true })
+    );
+    ed.syntax_done(answer(&job, &q, vec![Some((3, 5))], false));
+    assert_eq!(spans_of(&ed, v), [(3, 5)]);
+    assert_eq!(mode(&ed, v), ModeId::EXTEND);
+    // Every tree-sitter object char asks for its object.
+    for (ch, object) in [
+        ('t', "class"),
+        ('c', "comment"),
+        ('T', "test"),
+        ('e', "entry"),
+    ] {
+        press(&mut ed, "esc m i");
+        ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Char(ch))));
+        assert_eq!(object_job(&mut ed).unwrap().1.object, object, "{ch}");
+    }
+}
+
+/// Review Focus 2: an answer is dropped after a motion, an edit, a focus
+/// change, and for another pane of the same document with the same
+/// selection.
+#[test]
+fn stale_answers_are_dropped() {
+    type Interfere = fn(&mut Editor, ViewId);
+    let cases: [(&str, Interfere); 4] = [
+        ("a motion", |ed, _| {
+            press(ed, "l");
+        }),
+        ("an edit", |ed, v| {
+            let len = ed.view_document(v).unwrap().1.text().byte_len();
+            let changes = crate::ChangeSet::from_edits(len, [(0..0, "X")]).unwrap();
+            ed.commit(v, crate::Transaction::new(changes, None))
+                .unwrap();
+            ed.set_selection(v, Selection::single(Range::new(14, 15)))
+                .unwrap();
+        }),
+        ("a focus change", |ed, _| {
+            let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+            let other = ed.open(Text::from("other"), None);
+            ed.open_view(other).unwrap();
+            let _ = doc;
+        }),
+        ("a sibling pane", |ed, v| {
+            press(ed, "C-w v");
+            let b = ed.focus().unwrap();
+            assert_ne!(b, v);
+            let sel = ed.selection(v).unwrap().clone();
+            ed.set_selection(b, sel).unwrap();
+        }),
+    ];
+    for (what, interfere) in cases {
+        let (mut ed, v) = lang_editor(RUST, "a.rs");
+        at(&mut ed, v, &[(13, 14)]);
+        press(&mut ed, "m i f");
+        let (job, q) = object_job(&mut ed).unwrap();
+        interfere(&mut ed, v);
+        let before: Vec<_> = ed.views().map(|(id, _)| (id, spans_of(&ed, id))).collect();
+        ed.syntax_done(answer(&job, &q, vec![Some((7, 18))], false));
+        let after: Vec<_> = ed.views().map(|(id, _)| (id, spans_of(&ed, id))).collect();
+        assert_eq!(after, before, "{what}: dropped");
+    }
+}
+
+#[test]
+fn missing_objects_and_no_tree_say_why() {
+    // The worker reports a missing capture or query: the selection stays.
+    let (mut ed, v) = lang_editor("[a]\nb = 1\n", "a.toml");
+    at(&mut ed, v, &[(5, 6)]);
+    press(&mut ed, "m i f");
+    let (job, q) = object_job(&mut ed).unwrap();
+    ed.syntax_done(answer(&job, &q, vec![None], true));
+    assert_eq!(spans_of(&ed, v), [(5, 6)]);
+    assert_eq!(ed.message(), "no function object for toml");
+    // No object found where the capture exists: unchanged, quietly.
+    let (mut ed, v) = lang_editor(RUST, "a.rs");
+    at(&mut ed, v, &[(13, 14)]);
+    press(&mut ed, "] T");
+    let (job, q) = object_job(&mut ed).unwrap();
+    ed.syntax_done(answer(&job, &q, vec![None], false));
+    assert_eq!(spans_of(&ed, v), [(13, 14)]);
+    // A document without a syntax tree: no request.
+    let (mut ed, v) = editor("plain text");
+    at(&mut ed, v, &[(1, 2)]);
+    press(&mut ed, "m i f");
+    assert!(object_job(&mut ed).is_none());
+    assert_eq!(
+        ed.message(),
+        "no syntax tree for function objects in this document"
+    );
+}
+
+#[test]
+fn goto_keys() {
+    let objects = [
+        ('f', "function"),
+        ('t', "class"),
+        ('a', "parameter"),
+        ('c', "comment"),
+        ('e', "entry"),
+        ('T', "test"),
+    ];
+    for (ch, object) in objects {
+        for (bracket, forward) in [(']', true), ('[', false)] {
+            // Normal mode: the object, head at its end going forward and
+            // at its start going back; `count` goes to the worker.
+            let (mut ed, v) = lang_editor(RUST, "a.rs");
+            at(&mut ed, v, &[(9, 10)]);
+            press(&mut ed, "2");
+            for c in [bracket, ch] {
+                ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Char(c))));
+            }
+            let (job, q) = object_job(&mut ed).unwrap();
+            assert_eq!(
+                (q.object, q.kind, q.count),
+                (object, ObjectKind::Goto { forward }, 2)
+            );
+            ed.syntax_done(answer(&job, &q, vec![Some((3, 6))], false));
+            let want = if forward { (3, 6) } else { (6, 3) };
+            assert_eq!(spans_of(&ed, v), [want], "{bracket}{ch}");
+            // Select mode keeps the anchor.
+            let (mut ed, v) = lang_editor(RUST, "a.rs");
+            at(&mut ed, v, &[(9, 10)]);
+            press(&mut ed, "v");
+            for c in [bracket, ch] {
+                ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Char(c))));
+            }
+            let (job, q) = object_job(&mut ed).unwrap();
+            let target = if forward { (12, 16) } else { (1, 4) };
+            ed.syntax_done(answer(&job, &q, vec![Some(target)], false));
+            let want = if forward { (9, 16) } else { (9, 1) };
+            assert_eq!(spans_of(&ed, v), [want], "select {bracket}{ch}");
+        }
+    }
+    // One test presses every row (the claims below need one editor).
+    let (mut ed, _) = lang_editor(RUST, "a.rs");
+    press(
+        &mut ed,
+        "] f [ f ] t [ t ] a [ a ] c [ c ] e [ e ] T [ T v ] f [ f ] t [ t ] a [ a ] c [ c ] e [ e ] T [ T",
+    );
+    covers(
+        &ed,
+        &[
+            "normal ] f",
+            "normal [ f",
+            "normal ] t",
+            "normal [ t",
+            "normal ] a",
+            "normal [ a",
+            "normal ] c",
+            "normal [ c",
+            "normal ] e",
+            "normal [ e",
+            "normal ] T",
+            "normal [ T",
+            "select ] f",
+            "select [ f",
+            "select ] t",
+            "select [ t",
+            "select ] a",
+            "select [ a",
+            "select ] c",
+            "select [ c",
+            "select ] e",
+            "select [ e",
+            "select ] T",
+            "select [ T",
+        ],
+    );
+}
+
+/// Owner decision 4: refused in a replay, with no request, and no late
+/// answer can move the selection afterwards.
+#[test]
+fn refused_in_a_replay() {
+    let (mut ed, v) = lang_editor(RUST, "a.rs");
+    at(&mut ed, v, &[(13, 14)]);
+    ed.write_register('@', vec!["]fmif".into()]).unwrap();
+    press(&mut ed, "q");
+    assert_eq!(ed.message(), "tree-sitter objects do not run in macros");
+    assert!(object_job(&mut ed).is_none(), "no worker request");
+    assert_eq!(spans_of(&ed, v), [(13, 14)]);
+    // A late answer for any id finds nothing waiting.
+    let job = SyntaxJob {
+        doc: ed.view(v).unwrap().doc(),
+        job: 99,
+        revision: ed.view_document(v).unwrap().1.revision(),
+        language: "rust".into(),
+        edits: crate::syntax::Edits::Reset,
+        text: Text::from(RUST),
+        windows: Vec::new(),
+        objects: None,
+    };
+    for id in 0..4 {
+        let q = ObjectQuery {
+            id,
+            object: "function",
+            kind: ObjectKind::Goto { forward: true },
+            ranges: vec![(13, 14)],
+            count: 1,
+        };
+        ed.syntax_done(answer(&job, &q, vec![Some((0, 18))], false));
+    }
+    assert_eq!(spans_of(&ed, v), [(13, 14)]);
+}

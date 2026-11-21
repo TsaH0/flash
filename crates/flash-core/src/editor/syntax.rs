@@ -375,6 +375,7 @@ impl Editor {
                 edits,
                 text,
                 windows,
+                objects: None,
             }));
         }
     }
@@ -501,6 +502,16 @@ impl Editor {
     /// log (highlights are positions only). `Effects::syntax` says whether
     /// it was installed.
     pub fn syntax_done(&mut self, done: SyntaxDone) -> Effects {
+        // A tree-sitter object answer (Stage 11b-2) first; a job that only
+        // asked for objects installs no highlights.
+        let objects = self.objects_done(&done);
+        if done.objects.is_some() && done.windows.is_empty() {
+            return objects;
+        }
+        objects.or(self.highlights_done(done))
+    }
+
+    fn highlights_done(&mut self, done: SyntaxDone) -> Effects {
         let Some(document) = self.documents.get(done.doc) else {
             return Effects::default();
         };

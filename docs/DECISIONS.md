@@ -2631,3 +2631,49 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     quote is `Cursor on ambiguous surround pair` (the seek rule is
     `m i`/`m a`'s only).
 - **Evidence:** `editor::surround_tests`.
+
+## 081 — Tree-sitter objects and `[`/`]` jumps through the syntax worker
+
+- **Date:** 2026-11-21 (Stage 11b-2 T3; owner decisions 2 and 4)
+- **Decision:**
+  - `m i`/`m a` with `t f a c T e` (class, function, parameter, comment,
+    test, entry) and the jumps `] f [ f ] t [ t ] a [ a ] c [ c ] e [ e
+    ] T [ T` (normal and select) ask the syntax worker. The request rides
+    on a `SyntaxJob` (`objects: Some(Box<ObjectQuery>)`, no windows when
+    nothing else is due); a later highlight job merged into an unstarted
+    one keeps it. The worker answers from its tree with Helix 25.07.1's
+    `textobjects.scm` for Rust, C and Python, ported verbatim
+    (`crates/flash-syntax/queries/`; MPL-2.0); TOML and JSON have none.
+  - Helix's rules: a selection is the smallest `<object>.inside` /
+    `.around` node containing the cursor; a jump takes the first of
+    `.movement`, `.around`, `.inside` the query defines, the least start
+    after the cursor (ties: the longer) or the greatest end before it,
+    `count` times; a capture with several nodes in one match (a
+    quantifier, or the parameter-and-comma group) is one range; a node
+    ending at the text's end is refused. Normal mode selects the node
+    (head at its end forward, at its start backward); select mode keeps
+    the anchor.
+  - **The stale rule** (design §8): the answer applies only to the latest
+    request, and only if its pane is focused and still shows the same
+    document, revision, mode and selection (its selection version);
+    otherwise it is dropped quietly. A pane of the same document with an
+    identical selection does not get another's answer.
+  - Messages: `no syntax tree for <object> objects in this document` (no
+    language, `syntax` off, past `syntax-max-bytes`); `no <object> object
+    for <language>` (no query, or no such capture: the selection stays);
+    no object found: the selection stays, quietly.
+  - **Entry and test jumps** (owner): `[ e ] e [ T ] T` move from D to S
+    in gate 11b-2 (the gate is 61 rows).
+  - **In a macro replay** (owner): refused with `tree-sitter objects do
+    not run in macros`, no worker request, and the replay goes on; no
+    late answer can move the selection, since nothing waits.
+- **Alternatives:** parsing on the main thread (against Stage 9); a
+  separate request type and worker channel (the job already carries the
+  text, the edits and the per-document ordering).
+- **Evidence:** `editor::objects_tests` (answers by hand: the queries'
+  shape, the stale cases, the messages, every jump key in both modes, the
+  replay); `flash-syntax` `tests::textobject_queries_compile`,
+  `rust_functions_parameters_comments`, `test_and_entry_jumps` (Rust,
+  Python and C, the missing capture), `an_object_ending_at_the_text_end_is_refused`,
+  `toml_has_no_objects`, `merge_keeps_an_object_query`, through the real
+  worker code. Disabling the query made the jump tests fail.

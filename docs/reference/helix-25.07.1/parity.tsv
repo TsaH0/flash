@@ -101,8 +101,8 @@ normal	[ f	goto_prev_function	S	goto-prev-function	build	11b-2	-
 normal	[ t	goto_prev_class	S	goto-prev-class	build	11b-2	-
 normal	[ a	goto_prev_parameter	S	goto-prev-parameter	build	11b-2	-
 normal	[ c	goto_prev_comment	S	goto-prev-comment	build	11b-2	-
-normal	[ e	goto_prev_entry	D	-	unbound	-	needs textobject queries Flash's grammars lack
-normal	[ T	goto_prev_test	D	-	unbound	-	needs textobject queries Flash's grammars lack
+normal	[ e	goto_prev_entry	S	goto-prev-entry	build	11b-2	-
+normal	[ T	goto_prev_test	S	goto-prev-test	build	11b-2	-
 normal	[ p	goto_prev_paragraph	S	goto-prev-paragraph	build	11b-2	-
 normal	[ space	add_newline_above	S	add-newline-above	build	11b-1	-
 normal	] d	goto_next_diag	S	goto-next-diag	build	11b-2	-
@@ -113,8 +113,8 @@ normal	] f	goto_next_function	S	goto-next-function	build	11b-2	-
 normal	] t	goto_next_class	S	goto-next-class	build	11b-2	-
 normal	] a	goto_next_parameter	S	goto-next-parameter	build	11b-2	-
 normal	] c	goto_next_comment	S	goto-next-comment	build	11b-2	-
-normal	] e	goto_next_entry	D	-	unbound	-	needs textobject queries Flash's grammars lack
-normal	] T	goto_next_test	D	-	unbound	-	needs textobject queries Flash's grammars lack
+normal	] e	goto_next_entry	S	goto-next-entry	build	11b-2	-
+normal	] T	goto_next_test	S	goto-next-test	build	11b-2	-
 normal	] p	goto_next_paragraph	S	goto-next-paragraph	build	11b-2	-
 normal	] space	add_newline_below	S	add-newline-below	build	11b-1	-
 normal	/	search	S	search	bound	11b-1	-
@@ -423,8 +423,8 @@ select	[ f	goto_prev_function	S	goto-prev-function	build	11b-2	-
 select	[ t	goto_prev_class	S	goto-prev-class	build	11b-2	-
 select	[ a	goto_prev_parameter	S	goto-prev-parameter	build	11b-2	-
 select	[ c	goto_prev_comment	S	goto-prev-comment	build	11b-2	-
-select	[ e	goto_prev_entry	D	-	unbound	-	needs textobject queries Flash's grammars lack
-select	[ T	goto_prev_test	D	-	unbound	-	needs textobject queries Flash's grammars lack
+select	[ e	goto_prev_entry	S	goto-prev-entry	build	11b-2	-
+select	[ T	goto_prev_test	S	goto-prev-test	build	11b-2	-
 select	[ p	goto_prev_paragraph	S	goto-prev-paragraph	build	11b-2	-
 select	[ space	add_newline_above	S	add-newline-above	build	11b-1	-
 select	] d	goto_next_diag	S	goto-next-diag	build	11b-2	-
@@ -435,8 +435,8 @@ select	] f	goto_next_function	S	goto-next-function	build	11b-2	-
 select	] t	goto_next_class	S	goto-next-class	build	11b-2	-
 select	] a	goto_next_parameter	S	goto-next-parameter	build	11b-2	-
 select	] c	goto_next_comment	S	goto-next-comment	build	11b-2	-
-select	] e	goto_next_entry	D	-	unbound	-	needs textobject queries Flash's grammars lack
-select	] T	goto_next_test	D	-	unbound	-	needs textobject queries Flash's grammars lack
+select	] e	goto_next_entry	S	goto-next-entry	build	11b-2	-
+select	] T	goto_next_test	S	goto-next-test	build	11b-2	-
 select	] p	goto_next_paragraph	S	goto-next-paragraph	build	11b-2	-
 select	] space	add_newline_below	S	add-newline-below	build	11b-1	-
 select	/	search	S	search	bound	11b-1	-

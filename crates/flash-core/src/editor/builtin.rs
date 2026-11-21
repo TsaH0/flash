@@ -20,7 +20,7 @@ use crate::{Direction, Motion, Movement, Range, Selection, Transaction};
 mod edit;
 mod find;
 mod goto;
-mod objects;
+pub(super) mod objects;
 mod selections;
 mod surround;
 mod windows;

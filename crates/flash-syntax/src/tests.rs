@@ -298,6 +298,7 @@ fn jobs_before_a_parse_finishes_are_coalesced() {
         edits: Edits::Reset,
         text: ed.document(doc).unwrap().text().clone(),
         windows: second.windows.clone(),
+        objects: None,
     });
     job.edits = Edits::Reset;
     let want = fresh.run(&mut state, job, &not_cancelled()).unwrap();
@@ -462,6 +463,7 @@ fn typing_while_a_large_document_parses() {
                 edits: Edits::Reset,
                 text,
                 windows: windows.clone(),
+                objects: None,
             },
             &not_cancelled(),
         )
@@ -580,4 +582,194 @@ fn a_broken_query_is_reported_once() {
     let _ = doc;
     // Once: the next job gets nothing back.
     assert!(syntax.run(&mut state, job, &not_cancelled()).is_none());
+}
+
+// ---- Stage 11b-2 T3: tree-sitter objects, end to end ----
+
+/// Presses `keys` (keymap notation) in `ed`.
+fn press(ed: &mut Editor, keys: &str) {
+    for k in flash_core::parse_sequence(keys).unwrap() {
+        ed.handle(&flash_core::Event::Key(k));
+    }
+}
+
+/// Runs every queued syntax job through the worker's code, in order, and
+/// hands the results back, until none is left.
+fn settle(ed: &mut Editor, syntax: &mut Syntax, state: &mut Option<DocState>) {
+    loop {
+        let jobs: Vec<SyntaxJob> = ed
+            .take_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Syntax(job) => Some(job),
+                _ => None,
+            })
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+        for job in jobs {
+            if let Some(done) = syntax.run(state, job, &not_cancelled()) {
+                ed.syntax_done(done);
+            }
+        }
+    }
+}
+
+/// `ed` on `text` at `path`, cursor at `cursor`, with its first jobs run.
+fn objects_editor(
+    text: &str,
+    path: &str,
+    cursor: usize,
+) -> (Editor, ViewId, Syntax, Option<DocState>) {
+    let (mut ed, _, view) = editor_with(text, path);
+    let mut syntax = Syntax::new();
+    let mut state = None;
+    settle(&mut ed, &mut syntax, &mut state);
+    ed.set_selection(
+        view,
+        flash_core::Selection::single(flash_core::Range::new(cursor, cursor + 1)),
+    )
+    .unwrap();
+    (ed, view, syntax, state)
+}
+
+fn selected(ed: &Editor, view: ViewId) -> String {
+    let r = *ed.selection(view).unwrap().primary();
+    ed.view_document(view).unwrap().1.text().to_string()[r.start()..r.end()].to_owned()
+}
+
+/// Runs `keys` and the worker, and returns what is selected.
+fn object_keys(
+    ed: &mut Editor,
+    view: ViewId,
+    syntax: &mut Syntax,
+    state: &mut Option<DocState>,
+    keys: &str,
+) -> String {
+    press(ed, keys);
+    settle(ed, syntax, state);
+    selected(ed, view)
+}
+
+#[test]
+fn textobject_queries_compile() {
+    for name in ["rust", "c", "python"] {
+        let q = crate::objects::query(name).unwrap_or_else(|| panic!("{name} has a query"));
+        assert!(q.is_ok(), "{name}: {:?}", q.as_ref().err());
+    }
+    for name in ["toml", "json"] {
+        assert!(crate::objects::query(name).is_none(), "{name} has none");
+    }
+}
+
+#[test]
+fn rust_functions_parameters_comments() {
+    let src = "// one\n// two\nfn a(x: u8, y: u8) {\n    x;\n}\nfn b() {}\nfn c() {}\n";
+    let at = |s: &str| src.find(s).unwrap();
+    let (mut ed, v, mut sx, mut st) = objects_editor(src, "a.rs", at("x;"));
+    assert_eq!(
+        object_keys(&mut ed, v, &mut sx, &mut st, "m i f"),
+        "{\n    x;\n}"
+    );
+    assert_eq!(
+        object_keys(&mut ed, v, &mut sx, &mut st, "m a f"),
+        "fn a(x: u8, y: u8) {\n    x;\n}"
+    );
+    let (mut ed, v, mut sx, mut st) = objects_editor(src, "a.rs", at("x: u8"));
+    assert_eq!(object_keys(&mut ed, v, &mut sx, &mut st, "m i a"), "x: u8");
+    assert_eq!(
+        object_keys(&mut ed, v, &mut sx, &mut st, "m a a"),
+        "x: u8,",
+        "with its comma"
+    );
+    let (mut ed, v, mut sx, mut st) = objects_editor(src, "a.rs", at("one"));
+    let comments = object_keys(&mut ed, v, &mut sx, &mut st, "m a c");
+    assert!(
+        comments.starts_with("// one") && comments.contains("// two"),
+        "consecutive comments are one: {comments:?}"
+    );
+    // Jumps: whole functions, `count` times, back with the head first.
+    let (mut ed, v, mut sx, mut st) = objects_editor(src, "a.rs", at("fn a"));
+    assert_eq!(
+        object_keys(&mut ed, v, &mut sx, &mut st, "] f"),
+        "fn b() {}"
+    );
+    assert_eq!(
+        object_keys(&mut ed, v, &mut sx, &mut st, "] f"),
+        "fn c() {}"
+    );
+    assert_eq!(
+        object_keys(&mut ed, v, &mut sx, &mut st, "[ f"),
+        "fn b() {}"
+    );
+    let r = *ed.selection(v).unwrap().primary();
+    assert!(r.head() < r.anchor(), "backward: the head at the start");
+    let (mut ed, v, mut sx, mut st) = objects_editor(src, "a.rs", at("fn a"));
+    assert_eq!(
+        object_keys(&mut ed, v, &mut sx, &mut st, "2 ] f"),
+        "fn c() {}"
+    );
+}
+
+/// Owner decision 2: `] T` and `] e` jump on languages that have the
+/// captures; a missing capture leaves the selection.
+#[test]
+fn test_and_entry_jumps() {
+    let src = "fn x() {}\n#[test]\nfn t() {}\nstruct S { f: u8, g: u8 }\n";
+    let (mut ed, v, mut sx, mut st) = objects_editor(src, "a.rs", 0);
+    assert_eq!(
+        object_keys(&mut ed, v, &mut sx, &mut st, "] T"),
+        "fn t() {}"
+    );
+    assert_eq!(object_keys(&mut ed, v, &mut sx, &mut st, "] e"), "f: u8");
+    assert_eq!(object_keys(&mut ed, v, &mut sx, &mut st, "] e"), "g: u8");
+    assert_eq!(object_keys(&mut ed, v, &mut sx, &mut st, "[ e"), "f: u8");
+    let py = "def a():\n    pass\n\ndef test_b():\n    pass\n";
+    let (mut ed, v, mut sx, mut st) = objects_editor(py, "a.py", 0);
+    assert_eq!(
+        object_keys(&mut ed, v, &mut sx, &mut st, "] T"),
+        "def test_b():\n    pass"
+    );
+    let c = "enum E { A, B };\nint main(void) { return 0; }\n";
+    let (mut ed, v, mut sx, mut st) = objects_editor(c, "a.c", 0);
+    assert_eq!(object_keys(&mut ed, v, &mut sx, &mut st, "] e"), "A");
+    // C has no test capture: the selection stays, and the status says so.
+    let before = selected(&ed, v);
+    assert_eq!(object_keys(&mut ed, v, &mut sx, &mut st, "] T"), before);
+    assert_eq!(ed.message(), "no test object for c");
+}
+
+#[test]
+fn an_object_ending_at_the_text_end_is_refused() {
+    // Helix refuses a node that ends at the text's end.
+    let src = "fn a() { x; }";
+    let (mut ed, v, mut sx, mut st) = objects_editor(src, "a.rs", src.find('x').unwrap());
+    assert_eq!(object_keys(&mut ed, v, &mut sx, &mut st, "m a f"), "x");
+}
+
+#[test]
+fn toml_has_no_objects() {
+    let (mut ed, v, mut sx, mut st) = objects_editor("a = 1\n", "a.toml", 0);
+    assert_eq!(object_keys(&mut ed, v, &mut sx, &mut st, "m i f"), "a");
+    assert_eq!(ed.message(), "no function object for toml");
+}
+
+#[test]
+fn merge_keeps_an_object_query() {
+    let (mut ed, view, _, _) = objects_editor("fn a() {}\n", "a.rs", 3);
+    press(&mut ed, "m i f");
+    let first = job_of(&mut ed).unwrap();
+    assert!(first.objects.is_some());
+    let later = SyntaxJob {
+        job: first.job + 1,
+        objects: None,
+        ..first.clone()
+    };
+    let merged = merge(first.clone(), later);
+    assert_eq!(
+        merged.objects, first.objects,
+        "a later highlight job keeps it"
+    );
+    let _ = view;
 }
