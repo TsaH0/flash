@@ -414,7 +414,7 @@ fn types_resizes_and_saves(input: &str) {
         fs::read_to_string(&doc).is_ok_and(|t| t == "xabc\n")
     });
     s.wait_saved();
-    s.send(b"\x11");
+    s.send(b":q\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
     s.assert_restored();
@@ -434,7 +434,7 @@ fn a_new_file_takes_the_configured_line_ending() {
     s.send(b"iX\r\x03:w\r");
     s.wait_until("the save", |_| doc.exists());
     s.wait_saved();
-    s.send(b"\x11");
+    s.send(b":q\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
     assert_eq!(fs::read(&doc).unwrap(), b"X\r\n");
@@ -467,7 +467,7 @@ fn confirming_an_overwrite_writes_the_file_asked_for() {
         fs::read_to_string(&destination).is_ok_and(|t| t == "NEWoriginal\n")
     });
     s.wait_saved();
-    s.send(b"\x11");
+    s.send(b":q\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
     assert_eq!(fs::read_to_string(&original).unwrap(), "original\n");
@@ -493,7 +493,7 @@ fn wq_onto_an_existing_file_asks_and_no_keeps_running() {
     thread::sleep(Duration::from_millis(300));
     assert!(s.child.try_wait().unwrap().is_none(), "still running");
     assert_eq!(fs::read_to_string(&dest).unwrap(), "preserve\n");
-    s.send(b"\x11");
+    s.send(b":q\r");
     assert!(s.wait_exit().success());
     s.assert_restored();
 }
@@ -520,7 +520,7 @@ fn a_cancelled_wq_does_not_quit_after_a_later_save() {
     s.wait_until("the save", |_| path.exists());
     thread::sleep(Duration::from_millis(300));
     assert!(s.child.try_wait().unwrap().is_none(), "still running");
-    s.send(b"\x11");
+    s.send(b":q\r");
     assert!(s.wait_exit().success());
     s.assert_restored();
 }
@@ -543,7 +543,7 @@ fn mark_underlines_the_selection() {
     assert!(after.contains("\x1b[0;4;7ma"), "{after:?}");
     s.send(b":mark-clear\r");
     s.wait_until("the clear", |s| s.text().contains("cleared 1 mark"));
-    s.send(b"\x11");
+    s.send(b":q\r");
     assert!(s.wait_exit().success());
     s.assert_restored();
 }
@@ -579,7 +579,7 @@ fn quitting_with_unsaved_changes_asks() {
     fs::write(&doc, "abc\n").unwrap();
     let mut s = Session::start(&[&doc], &[]);
     s.wait_ready();
-    s.send(b"ix\x11");
+    s.send(b"ix\x03:q\r");
     s.wait_until("the quit question", |s| s.text().contains("quit anyway"));
     assert!(s.child.try_wait().unwrap().is_none(), "still running");
     s.send(b"y");
@@ -664,7 +664,7 @@ fn a_worker_panic_keeps_the_terminal_and_the_editor() {
         fs::read_to_string(&doc).is_ok_and(|t| t == "xabc\n")
     });
     s.wait_saved();
-    s.send(b"\x11");
+    s.send(b":q\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}");
     s.assert_restored();
@@ -694,7 +694,7 @@ fn a_resize_back_to_the_same_size_redraws_everything() {
         let out = s.output.lock().unwrap();
         String::from_utf8_lossy(&out[before..]).contains("\u{1b}[2J")
     });
-    s.send(b"\x11");
+    s.send(b":q\r");
     assert!(s.wait_exit().success());
 }
 
@@ -807,7 +807,7 @@ fn the_keyboard_flag_is_pushed_and_a_config_turns_it_off() {
     fs::write(&config, "[options]\nkitty-keyboard = false\n").unwrap();
     s.send(b":config-reload\r");
     s.wait_until("the pop", |s| s.text().contains(KITTY_POP));
-    s.send(b"\x11");
+    s.send(b":q\r");
     assert!(s.wait_exit().success());
     s.assert_restored();
     assert_eq!(s.text().matches(KITTY_POP).count(), 1, "popped once");
@@ -815,7 +815,7 @@ fn the_keyboard_flag_is_pushed_and_a_config_turns_it_off() {
     // Off from the start: never pushed.
     let mut s = Session::start(&[Path::new("--config"), &config], &[]);
     s.wait_ready();
-    s.send(b"\x11");
+    s.send(b":q\r");
     assert!(s.wait_exit().success());
     assert!(!s.text().contains(KITTY_PUSH));
     s.assert_restored();
@@ -862,7 +862,7 @@ fn searching_a_large_file_finds_the_match() {
     s.send(b"/needle\r");
     let want = format!("  {}:", lines + 1);
     s.wait_until("the match", |s| s.text().contains(&want));
-    s.send(b"\x11");
+    s.send(b":q\r");
     assert!(s.wait_exit().success(), "{}", s.stderr());
     s.assert_restored();
 }
@@ -886,7 +886,7 @@ fn ctrl_z_suspends_and_continuing_resumes() {
     s.wait_until("resume", |s| state(pid) != 'T' && s.raw());
     // Back on the alternate screen, redrawn, and still working.
     s.wait_until("redraw", |s| s.text().rfind("\u{1b}[?1049h") > left);
-    s.send(b"\x11");
+    s.send(b":q\r");
     assert!(s.wait_exit().success());
     s.assert_restored();
 }
@@ -902,7 +902,9 @@ fn a_recorded_session_replays() {
     let mut s = Session::start(&[&doc], &[("FLASH_TRACE", trace.to_str().unwrap())]);
     s.wait_ready();
     s.send(b"ixy\x1b[C");
-    s.send(b"\x11");
+    // C-c leaves insert mode (DECISIONS 060); `:q` asks (Stage 11b-1
+    // removed C-q).
+    s.send(b"\x03:q\r");
     s.wait_until("the quit question", |s| s.text().contains("quit anyway"));
     s.send(b"y");
     assert!(s.wait_exit().success());
@@ -910,11 +912,11 @@ fn a_recorded_session_replays() {
     let lines: Vec<&str> = recorded.lines().collect();
     assert_eq!(
         lines.len(),
-        1 + 6,
-        "header + i, x, y, Right, Ctrl+Q, y: {recorded}"
+        1 + 9,
+        "header + i, x, y, Right, C-c, :, q, Enter, y: {recorded}"
     );
     assert!(lines[0].contains(r#""flash_trace":1"#));
-    assert!(lines[6].contains(r#""code":{"char":"y"}"#), "{}", lines[6]);
+    assert!(lines[9].contains(r#""code":{"char":"y"}"#), "{}", lines[9]);
     let out = Command::new(env!("CARGO_BIN_EXE_flash"))
         .arg("--replay")
         .arg(&trace)
@@ -925,7 +927,7 @@ fn a_recorded_session_replays() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains(r#""events":6"#));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(r#""events":9"#));
     assert_eq!(fs::read_to_string(&doc).unwrap(), "abc\n");
 }
 
@@ -1063,9 +1065,9 @@ fn interactive_latency() {
         s.send(b"\x1b");
         thread::sleep(Duration::from_millis(100));
     }
-    // Quit without saving: Ctrl+Q, then confirm (the output may hold only
+    // Quit without saving: `:q`, then confirm (the output may hold only
     // the changed cells of the question, so it is not looked for).
-    s.send(b"\x11");
+    s.send(b":q\r");
     thread::sleep(Duration::from_millis(300));
     s.send(b"y");
     assert!(s.wait_exit().success());
@@ -1159,7 +1161,7 @@ fn input_and_output_paths() {
         thread::sleep(Duration::from_millis(300));
         let arrivals = s.arrivals.lock().unwrap().clone();
         let bytes = s.output.lock().unwrap().len();
-        s.send(b"\x11");
+        s.send(b"\x03:q\r");
         thread::sleep(Duration::from_millis(300));
         s.send(b"y");
         assert!(s.wait_exit().success());

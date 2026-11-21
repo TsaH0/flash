@@ -122,8 +122,9 @@ fn a_config_rebinds_and_unbinds_in_every_mode_and_sets_options_at_runtime() {
     press(&mut ed, "end ret");
     assert!(ed.prompt().is_none());
 
-    // Question: y unbound, o says yes.
-    press(&mut ed, "i Z esc C-q");
+    // Question: y unbound, o says yes (`:q` asks; C-q left the defaults
+    // in Stage 11b-1).
+    press(&mut ed, "i Z esc : q ret");
     assert!(ed.prompt().is_some(), "unsaved: asks");
     press(&mut ed, "y");
     assert!(!ed.should_quit(), "y no longer answers");
@@ -234,8 +235,11 @@ fn reloading_replaces_only_the_user_layer() {
     // Reload with a different file: a.toml's q and l go, b.toml's w goes in.
     ed.load_config("b.toml", Some("[keys.normal]\nw = \"move-left\"\n"));
     assert_eq!(
-        ed.keymap().lookup(normal, &parse_sequence("q").unwrap()),
-        None
+        ed.keymap()
+            .lookup(normal, &parse_sequence("q").unwrap())
+            .map(|a| a.command),
+        ed.commands().id("replay-macro"),
+        "a.toml's q gone: the default back"
     );
     assert!(
         ed.keymap()

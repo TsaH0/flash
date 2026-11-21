@@ -253,6 +253,21 @@ impl IndexMut<usize> for Nodes {
     }
 }
 
+/// A macro replay (Stage 11b-1 T6): while one runs, every commit to the
+/// document merges into one node, whoever makes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ReplayId(pub(crate) u64);
+
+/// The replay merging commits into this document's history.
+#[derive(Debug, Clone, Copy)]
+struct Replay {
+    id: ReplayId,
+    /// The view of the replay's open node's first commit (its snapshot
+    /// pane), while the node is open: a history move closes it, and the
+    /// next commit opens another.
+    snapshot: Option<ViewId>,
+}
+
 /// A document's undo tree, its head, and the open undo group.
 #[derive(Debug, Clone)]
 pub struct History {
@@ -261,6 +276,9 @@ pub struct History {
     /// The view whose typing may merge into the head (always the newest
     /// node while set).
     open: Option<ViewId>,
+    /// A replay's merge, owned by the replay: neither a pause, the size
+    /// bound, a checkpoint nor a selection change ends it.
+    replay: Option<Replay>,
     group_pause: Duration,
     /// Bytes inserted and deleted by the open group's commits.
     group_bytes: usize,
@@ -334,6 +352,7 @@ impl History {
             }),
             head: NodeId::ROOT,
             open: None,
+            replay: None,
             group_pause: Self::DEFAULT_GROUP_PAUSE,
             group_bytes: 0,
             group_max_bytes: Self::DEFAULT_GROUP_MAX_BYTES,
@@ -433,9 +452,51 @@ impl History {
         self.group_max_bytes = max;
     }
 
-    /// Closes the open undo group: the next commit starts a new node.
+    /// Closes the open undo group: the next commit starts a new node. A
+    /// replay's merge stays open (it ends with the replay or a history
+    /// move).
     pub(crate) fn close_group(&mut self) {
         self.open = None;
+    }
+
+    /// Starts merging every commit into one node per open stretch, until
+    /// [`end_replay`](Self::end_replay). The node opens at the next
+    /// commit, whose view becomes its snapshot pane.
+    pub(crate) fn begin_replay(&mut self, id: ReplayId) {
+        if self.replay.is_none_or(|r| r.id != id) {
+            self.open = None;
+            self.replay = Some(Replay { id, snapshot: None });
+        }
+    }
+
+    /// The snapshot pane of `id`'s open node, if one is open.
+    pub(crate) fn replay_snapshot(&self, id: ReplayId) -> Option<ViewId> {
+        self.replay.filter(|r| r.id == id).and_then(|r| r.snapshot)
+    }
+
+    /// Ends replay `id`'s merge. `after`: the snapshot pane's selection
+    /// now, if it is still open, for the node's `after`; otherwise the node
+    /// keeps the one mapped through its later commits.
+    pub(crate) fn end_replay(&mut self, id: ReplayId, after: Option<Selection>) {
+        let Some(replay) = self.replay.filter(|r| r.id == id) else {
+            return;
+        };
+        if replay.snapshot.is_some() {
+            if let Some(after) = after {
+                self.nodes[self.head.0].after = after;
+            }
+        }
+        self.replay = None;
+    }
+
+    /// The snapshot pane of the replay node open now, if any.
+    pub(crate) fn open_replay_snapshot(&self) -> Option<ViewId> {
+        self.replay.and_then(|r| r.snapshot)
+    }
+
+    /// Whether a replay's node is open (commits merge into the head).
+    fn replay_open(&self) -> bool {
+        self.replay.is_some_and(|r| r.snapshot.is_some())
     }
 
     pub(crate) fn head_node(&self) -> &Node {
@@ -457,6 +518,12 @@ impl History {
     /// group within the size bound.
     pub(crate) fn merges(&self, view: ViewId, record: Record, bytes: usize) -> bool {
         debug_assert!(self.open.is_none() || self.head.0 == self.nodes.len() - 1);
+        debug_assert!(!self.replay_open() || self.head.0 == self.nodes.len() - 1);
+        // During a replay only its own node merges (whatever the view,
+        // pause or size); a typing group from before it does not.
+        if self.replay.is_some() {
+            return self.replay_open();
+        }
         let head = self.head_node();
         record.group
             && self.open == Some(view)
@@ -502,6 +569,7 @@ impl History {
     pub(crate) fn apply(&mut self, plan: Plan) {
         match plan {
             Plan::Nothing { keep_open } => {
+                // An identity commit does not end a replay's merge.
                 if !keep_open {
                     self.open = None;
                 }
@@ -546,7 +614,15 @@ impl History {
                 });
                 self.nodes[parent.0].last_child = Some(id);
                 self.head = id;
-                self.open = group.then_some(view);
+                match &mut self.replay {
+                    // A replay's node: its first commit's view is the
+                    // snapshot pane.
+                    Some(replay) => {
+                        replay.snapshot = Some(view);
+                        self.open = None;
+                    }
+                    None => self.open = group.then_some(view),
+                }
             }
             Plan::Move(path) => {
                 // Moving up needs no update: every ancestor of the head
@@ -559,6 +635,11 @@ impl History {
                 }
                 self.head = path.target;
                 self.open = None;
+                // An undo, redo or jump in a macro ends its step; later
+                // commits open another (DECISIONS 078).
+                if let Some(replay) = &mut self.replay {
+                    replay.snapshot = None;
+                }
             }
         }
     }

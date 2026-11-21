@@ -107,6 +107,7 @@ impl Editor {
         let Some(count) = count else {
             return Effects::default();
         };
+        self.push_jump(view);
         self.put_each(view, extend, |text, _| {
             let line = (count.get() - 1).min(last_line(text));
             text.line_start(line).map(Some)
@@ -123,11 +124,13 @@ impl Editor {
         if count.is_some() {
             return self.goto_line(view, count, extend);
         }
+        self.push_jump(view);
         self.put_each(view, extend, |_, _| Ok(Some(0)))
     }
 
     /// `g e`: the last line's start.
     pub(crate) fn goto_last_line(&mut self, view: ViewId, extend: bool) -> Effects {
+        self.push_jump(view);
         self.put_each(view, extend, |text, _| {
             text.line_start(last_line(text)).map(Some)
         })

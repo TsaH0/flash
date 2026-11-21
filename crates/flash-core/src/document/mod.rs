@@ -34,6 +34,7 @@ use crate::transaction::{Transaction, TransactionError};
 mod history;
 mod revision;
 
+pub(crate) use history::ReplayId;
 pub use history::{History, Node, NodeId, Record, Timestamp};
 use history::{Path as HistoryPath, Plan, edit_bytes};
 pub use revision::{MapError, Revision, RevisionLog};
@@ -334,8 +335,31 @@ impl Document {
     }
 
     /// Ends the open undo group: the next commit starts a new undo step.
+    /// A replay's merge is not a group and stays (Stage 11b-1 T6).
     pub fn checkpoint(&mut self) {
         self.history.close_group();
+    }
+
+    /// Until [`end_replay`](Self::end_replay), every commit to this
+    /// document, from any view, merges into one history node. The first
+    /// commit's view becomes the node's snapshot pane, and the node's
+    /// `before` is that view's selection before the commit. A history move
+    /// (undo, redo, goto) closes the node; the next commit opens another.
+    pub(crate) fn begin_replay(&mut self, replay: ReplayId) {
+        self.history.begin_replay(replay);
+    }
+
+    /// Closes the merge. The node's `after` becomes the snapshot pane's
+    /// current selection. If that pane is gone, it is its selection after
+    /// its last commit in the replay, mapped through each later commit
+    /// that merged into the node.
+    pub(crate) fn end_replay(&mut self, replay: ReplayId) {
+        let after = self
+            .history
+            .replay_snapshot(replay)
+            .and_then(|v| self.selections.get(v))
+            .cloned();
+        self.history.end_replay(replay, after);
     }
 
     /// The selection of `view`, or `None` if `view` does not show this
@@ -713,10 +737,19 @@ impl Document {
             let inverse = inverse
                 .compose(head.inverse())
                 .map_err(unreachable_algebra)?;
+            // A replay's node keeps its snapshot pane's selection: another
+            // pane's commit maps it, as a live pane's would be, so it stays
+            // valid if that pane has closed (DECISIONS 078).
+            let after = match self.history.open_replay_snapshot() {
+                Some(snapshot) if snapshot != view => {
+                    head.after().map(changes).map_err(TransactionError::from)?
+                }
+                _ => after.clone(),
+            };
             Ok(Plan::Merge {
                 forward,
                 inverse,
-                after: after.clone(),
+                after,
                 time,
                 bytes,
             })

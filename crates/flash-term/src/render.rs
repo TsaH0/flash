@@ -767,6 +767,10 @@ fn status_line(
         .info(editor.input_mode())
         .map_or_else(String::new, |m| m.name.to_uppercase());
     let mut pending = String::new();
+    // A macro being recorded (Stage 11b-1 T6), as Helix's `[@]`.
+    if let Some(register) = editor.recording() {
+        pending.push_str(&format!(" [{register}]"));
+    }
     if let Some(count) = editor.count() {
         pending.push_str(&format!(" {count}"));
     }

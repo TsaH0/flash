@@ -232,6 +232,11 @@ fn plain(code: KeyCode) -> Event {
 /// draw the Stage 6 point cursor (normal mode's block has its own test).
 fn editor_with(s: &str, width: u16, height: u16) -> Editor {
     let mut ed = Editor::new(width, height);
+    // Insert C-o opened the open prompt before Stage 11b-1 removed it from
+    // the defaults; these cases draw that prompt, so a test config binds it.
+    ed.load_config("test", Some("[keys.insert]\n\"C-o\" = \"open\"\n"));
+    assert_eq!(ed.config_errors(), []);
+    ed.notify("");
     let doc = ed.open(Text::from(s), None);
     let view = ed.open_view(doc).unwrap();
     ed.set_mode(view, flash_core::ModeId::INSERT);
@@ -269,6 +274,26 @@ fn draws_lines_status_and_cursor() {
     let bytes = frame(&ed);
     assert!(bytes.starts_with(b"\x1b[?2026h"), "synchronized update");
     assert!(bytes.ends_with(b"\x1b[?2026l"));
+}
+
+/// Stage 11b-1 T6: a recording macro's register shows after the mode.
+#[test]
+fn status_shows_a_recording_macro() {
+    let mut ed = Editor::new(60, 3);
+    let doc = ed.open(Text::from("ab"), None);
+    ed.open_view(doc).unwrap();
+    ed.handle(&plain(KeyCode::Char('Q')));
+    assert!(
+        screen(&ed).row(2).starts_with("NORMAL [@]  "),
+        "{}",
+        screen(&ed).row(2)
+    );
+    ed.handle(&plain(KeyCode::Char('Q')));
+    assert!(
+        screen(&ed).row(2).starts_with("NORMAL  "),
+        "{}",
+        screen(&ed).row(2)
+    );
 }
 
 #[test]
