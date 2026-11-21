@@ -122,6 +122,8 @@ mod selections_tests;
 #[cfg(test)]
 mod substitute_tests;
 #[cfg(test)]
+mod surround_tests;
+#[cfg(test)]
 mod syntax_tests;
 #[cfg(test)]
 mod test_keys;

@@ -26,7 +26,7 @@ use crate::text::{Text, TextError};
 use crate::transaction::{Transaction, TransactionError};
 
 /// What a pending argument is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InputKind {
     /// `f` (`till: false`) or `t`, forward or (`backward`) `F`/`T`; with
     /// `extend`, the selection keeps its anchor.
@@ -44,6 +44,19 @@ pub(crate) enum InputKind {
     /// `m i` / `m a` (`around`): the char names the text object
     /// (Stage 11b-2).
     TextObject { around: bool },
+    /// `m s`: the char's pair goes around each selection (`ret`: the line
+    /// ending).
+    SurroundAdd,
+    /// `m r`, first key: the pair to replace (`m`: the closest).
+    SurroundReplace,
+    /// `m r`, second key: the new pair for `positions` (open and close per
+    /// range); any other key puts `restore` back.
+    SurroundReplaceTo {
+        positions: Vec<usize>,
+        restore: crate::Selection,
+    },
+    /// `m d`: the pair to delete (`m`: the closest).
+    SurroundDelete,
 }
 
 /// A command waiting for the next key.
@@ -159,6 +172,11 @@ impl Editor {
             ..Effects::default()
         };
         let Some(arg) = arg_of(key) else {
+            // `m r`'s second key: any other key puts the selection back
+            // (Helix restores it on a non-char key).
+            if let InputKind::SurroundReplaceTo { restore, .. } = p.kind {
+                return Some(done.or(self.surround_replace_to(p.view, Vec::new(), restore, None)));
+            }
             return Some(done);
         };
         let count = p.count.map_or(1, NonZeroUsize::get);
@@ -207,6 +225,28 @@ impl Editor {
                 self.select_textobject(p.view, around, c, count)
             }
             (InputKind::TextObject { .. }, _) => Effects::default(),
+            // Surround takes a character key (and `m s` the line ending).
+            (InputKind::SurroundAdd, Arg::Char(c)) if key.code == KeyCode::Char(c) => {
+                self.surround_add(p.view, Some(c))
+            }
+            (InputKind::SurroundAdd, Arg::LineEnding) => self.surround_add(p.view, None),
+            (InputKind::SurroundReplace, Arg::Char(c)) if key.code == KeyCode::Char(c) => {
+                self.surround_replace(p.view, c, count)
+            }
+            (InputKind::SurroundReplaceTo { positions, restore }, arg) => {
+                let to = match arg {
+                    Arg::Char(c) if key.code == KeyCode::Char(c) => Some(c),
+                    _ => None,
+                };
+                self.surround_replace_to(p.view, positions, restore, to)
+            }
+            (InputKind::SurroundDelete, Arg::Char(c)) if key.code == KeyCode::Char(c) => {
+                self.surround_delete(p.view, c, count)
+            }
+            (
+                InputKind::SurroundAdd | InputKind::SurroundReplace | InputKind::SurroundDelete,
+                _,
+            ) => Effects::default(),
         };
         Some(done.or(fx))
     }

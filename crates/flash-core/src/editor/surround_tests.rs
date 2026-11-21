@@ -1,0 +1,164 @@
+//! Stage 11b-2 T2: surround, as Helix 25.07.1's `surround_add`,
+//! `surround_replace` and `surround_delete` (`commands.rs.txt:6011-6160`)
+//! over `get_surround_pos` (plain text).
+
+use super::test_keys::{covers, press};
+use super::*;
+use crate::{Range, Selection};
+
+fn editor(s: &str) -> (Editor, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from(s), None);
+    let view = ed.open_view(doc).unwrap();
+    (ed, view)
+}
+
+fn text(ed: &Editor, v: ViewId) -> String {
+    ed.view_document(v).unwrap().1.text().to_string()
+}
+
+fn selected(ed: &Editor, v: ViewId) -> Vec<String> {
+    let t = text(ed, v);
+    ed.selection(v)
+        .unwrap()
+        .ranges()
+        .iter()
+        .map(|r| t[r.start()..r.end()].to_owned())
+        .collect()
+}
+
+fn starts(ed: &Editor, v: ViewId) -> Vec<usize> {
+    ed.selection(v)
+        .unwrap()
+        .ranges()
+        .iter()
+        .map(Range::start)
+        .collect()
+}
+
+fn at(ed: &mut Editor, v: ViewId, spans: &[(usize, usize)]) {
+    let rs = spans.iter().map(|&(a, h)| Range::new(a, h));
+    ed.set_selection(v, Selection::new(rs, 0).unwrap()).unwrap();
+}
+
+#[test]
+fn add_around_each_range() {
+    let (mut ed, v) = editor("a b");
+    at(&mut ed, v, &[(0, 1), (2, 3)]);
+    press(&mut ed, "m s (");
+    assert_eq!(text(&ed, v), "(a) (b)");
+    assert_eq!(
+        selected(&ed, v),
+        ["(a)", "(b)"],
+        "the ranges grow over the pair"
+    );
+    press(&mut ed, "u");
+    assert_eq!(text(&ed, v), "a b", "one undo step");
+    // The close char names the pair too; `ret` is the line ending.
+    let (mut ed, v) = editor("x\r\ny\r\n");
+    at(&mut ed, v, &[(0, 1)]);
+    press(&mut ed, "m s ]");
+    assert_eq!(text(&ed, v), "[x]\r\ny\r\n");
+    at(&mut ed, v, &[(5, 6)]);
+    press(&mut ed, "m s ret");
+    assert_eq!(text(&ed, v), "[x]\r\n\r\ny\r\n\r\n");
+    assert_eq!(selected(&ed, v), ["\r\ny\r\n"]);
+    // Select mode ends.
+    let (mut ed, v) = editor("ab");
+    at(&mut ed, v, &[(0, 1)]);
+    press(&mut ed, "v l m s \"");
+    assert_eq!(text(&ed, v), "\"ab\"");
+    assert_eq!(ed.view(v).unwrap().mode(), ModeId::NORMAL);
+    covers(&ed, &["select m s"]);
+    let (mut ed, _) = editor("a");
+    press(&mut ed, "m s (");
+    covers(&ed, &["normal m s"]);
+}
+
+#[test]
+fn replace() {
+    let (mut ed, v) = editor("(a)");
+    at(&mut ed, v, &[(1, 2)]);
+    press(&mut ed, "m r (");
+    assert_eq!(starts(&ed, v), [0, 2], "the pair's positions while waiting");
+    press(&mut ed, "[");
+    assert_eq!(text(&ed, v), "[a]");
+    assert_eq!(selected(&ed, v), ["a"], "the selection from before");
+    press(&mut ed, "m r m {");
+    assert_eq!(text(&ed, v), "{a}", "m: the closest pair");
+    // A count: the outer pair.
+    let (mut ed, v) = editor("((a))");
+    at(&mut ed, v, &[(2, 3)]);
+    press(&mut ed, "2 m r ( [");
+    assert_eq!(text(&ed, v), "[(a)]");
+    // A key that is not a char restores the selection; nothing changes.
+    let (mut ed, v) = editor("(a)");
+    at(&mut ed, v, &[(1, 2)]);
+    press(&mut ed, "m r ( esc");
+    assert_eq!(text(&ed, v), "(a)");
+    assert_eq!(selected(&ed, v), ["a"]);
+    assert!(!ed.awaiting_input());
+    covers(&ed, &["normal m r"]);
+    let (mut ed, v) = editor("(a)");
+    at(&mut ed, v, &[(1, 2)]);
+    press(&mut ed, "v m r ( [");
+    assert_eq!(text(&ed, v), "[a]");
+    assert_eq!(ed.view(v).unwrap().mode(), ModeId::NORMAL);
+    covers(&ed, &["select m r"]);
+}
+
+#[test]
+fn delete() {
+    let (mut ed, v) = editor("(a)");
+    at(&mut ed, v, &[(1, 2)]);
+    press(&mut ed, "m d (");
+    assert_eq!(text(&ed, v), "a");
+    let (mut ed, v) = editor("x [y] z");
+    at(&mut ed, v, &[(3, 4)]);
+    press(&mut ed, "m d m");
+    assert_eq!(text(&ed, v), "x y z");
+    let (mut ed, v) = editor("((a))");
+    at(&mut ed, v, &[(2, 3)]);
+    press(&mut ed, "2 m d (");
+    assert_eq!(text(&ed, v), "(a)");
+    covers(&ed, &["normal m d"]);
+    let (mut ed, v) = editor("«a»");
+    at(&mut ed, v, &[(2, 3)]);
+    press(&mut ed, "v m d «");
+    assert_eq!(text(&ed, v), "a", "a multi-byte pair");
+    covers(&ed, &["select m d"]);
+}
+
+/// Review Focus 3: nested pairs from three cursors are each replaced
+/// once, as one undo step; two cursors in one pair overlap.
+#[test]
+fn nested_pairs_and_overlap() {
+    let (mut ed, v) = editor("((a) (b))");
+    at(&mut ed, v, &[(2, 3), (4, 5), (6, 7)]);
+    press(&mut ed, "m r ( [");
+    assert_eq!(text(&ed, v), "[[a] [b]]");
+    press(&mut ed, "u");
+    assert_eq!(text(&ed, v), "((a) (b))");
+    let (mut ed, v) = editor("(ab)");
+    at(&mut ed, v, &[(1, 2), (2, 3)]);
+    press(&mut ed, "m d (");
+    assert_eq!(
+        ed.message(),
+        "Cursors overlap for a single surround pair range"
+    );
+    assert_eq!(text(&ed, v), "(ab)");
+}
+
+#[test]
+fn errors() {
+    let (mut ed, v) = editor("abc");
+    at(&mut ed, v, &[(1, 2)]);
+    press(&mut ed, "m d (");
+    assert_eq!(ed.message(), "Surround pair not found around all cursors");
+    // Surround keeps Helix's rule for a cursor on a quote.
+    let (mut ed, v) = editor("x \"a\" y");
+    at(&mut ed, v, &[(2, 3)]);
+    press(&mut ed, "m d \"");
+    assert_eq!(ed.message(), "Cursor on ambiguous surround pair");
+    assert_eq!(text(&ed, v), "x \"a\" y");
+}
