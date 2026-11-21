@@ -661,6 +661,26 @@ static MODAL: &[(&str, &str, Body)] = &[
         "Select each selection's whole lines; again, the next line too.",
         |ed, cx| on_view(ed, cx, |ed, v| ed.map_ranges(v, select_lines)),
     ),
+    (
+        "select-line-upward",
+        "Select each selection's whole lines facing up; again, count more lines up (X).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                let (count, extend) = (cx.count(), ed.in_select(v));
+                ed.map_ranges(v, |t, r| select_lines_upward(t, r, count, extend))
+            })
+        },
+    ),
+    (
+        "select-line-by-word-rule",
+        "Select from the cursor through its line's end; again, the next whole line (V).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                let (count, extend) = (cx.count(), ed.in_select(v));
+                ed.map_ranges(v, |t, r| select_lines_by_word_rule(t, r, count, extend))
+            })
+        },
+    ),
     ("select-all", "Select the whole document.", |ed, cx| {
         on_view(ed, cx, |ed, v| {
             ed.reselect(v, |text, _| {
@@ -939,6 +959,110 @@ fn select_lines(text: &crate::Text, r: Range) -> Result<Range, crate::TextError>
         end = line_end(text.line_of_offset(end)?)?;
     }
     Ok(Range::new(start, end))
+}
+
+/// Where the line holding `pos` ends: the next line's start, or the
+/// text's end.
+fn line_end_at(text: &crate::Text, pos: usize) -> Result<usize, crate::TextError> {
+    let line = text.line_of_offset(pos)?;
+    if line + 1 < text.line_count() {
+        text.line_start(line + 1)
+    } else {
+        Ok(text.byte_len())
+    }
+}
+
+/// Whether `pos` starts a line.
+fn at_line_start(text: &crate::Text, pos: usize) -> Result<bool, crate::TextError> {
+    Ok(text.line_start(text.line_of_offset(pos)?)? == pos)
+}
+
+/// `X` (owner: `x` mirrored; Helix 25.07.1's `extend_line_above`): `r`'s
+/// whole lines facing backward, `count - 1` more lines up; if it already
+/// is whole lines, `count` more. In select mode the anchor stays and the
+/// head goes up instead (to its line's start, then by lines).
+fn select_lines_upward(
+    text: &crate::Text,
+    r: Range,
+    count: usize,
+    extend: bool,
+) -> Result<Range, crate::TextError> {
+    let count = count.max(1);
+    if extend {
+        let grow = r.head() == r.start() && at_line_start(text, r.head())?;
+        let line = text.line_of_offset(r.start())?;
+        let up = if grow { count } else { count - 1 };
+        let at = text.line_start(line.saturating_sub(up))?;
+        if grow && at == r.head() {
+            return Ok(r);
+        }
+        return mode::put_cursor(text, r, at);
+    }
+    // `r`'s lines, not grown (`select_lines` grows whole lines).
+    let first = text.line_start(text.line_of_offset(r.start())?)?;
+    let last = if r.end() > r.start() {
+        text.floor_char_boundary(r.end() - 1)
+    } else {
+        r.end()
+    };
+    let end = line_end_at(text, last)?;
+    let already = (first, end) == (r.start(), r.end()) && r.end() > r.start();
+    let line = text.line_of_offset(first)?;
+    let up = if already { count } else { count - 1 };
+    Ok(Range::new(end, text.line_start(line.saturating_sub(up))?))
+}
+
+/// One `V` step (owner: lines like `w`): a range that ends just after a
+/// line break with its head there, or that is whole lines, becomes the
+/// whole next line; otherwise the cursor's grapheme through its line's
+/// end (the break included). `None`: no line after (unchanged).
+fn line_by_word_rule(text: &crate::Text, r: Range) -> Result<Option<Range>, crate::TextError> {
+    let end = r.end();
+    let after_break = end > r.start() && at_line_start(text, end)?;
+    let cursor = mode::cursor_grapheme(text, r)?;
+    let to = line_end_at(text, cursor)?;
+    let fresh = Range::new(cursor, to);
+    // A step already taken: wider than the cursor's grapheme (a cursor on
+    // an empty line also ends just after a break).
+    let wide = mode::next(text, r.start()) < end;
+    let done = after_break && wide && (r.head() == end || at_line_start(text, r.start())?);
+    if !done && fresh != r {
+        // Through the end of the last, unterminated line already.
+        if !after_break && r.head() == end && end == to {
+            return Ok(None);
+        }
+        return Ok(Some(fresh));
+    }
+    if !after_break {
+        return Ok(None);
+    }
+    let next = line_end_at(text, end)?;
+    Ok((next > end).then(|| Range::new(end, next)))
+}
+
+/// `V`, `count` steps; in select mode the anchor stays and the head goes
+/// to the step's end.
+fn select_lines_by_word_rule(
+    text: &crate::Text,
+    r: Range,
+    count: usize,
+    extend: bool,
+) -> Result<Range, crate::TextError> {
+    let mut step = r;
+    for _ in 0..count.max(1) {
+        match line_by_word_rule(text, step)? {
+            Some(next) => step = next,
+            None => break,
+        }
+    }
+    if step == r {
+        return Ok(r);
+    }
+    if extend {
+        let anchored = mode::put_cursor(text, r, mode::prev(text, step.end()))?;
+        return Ok(anchored);
+    }
+    Ok(step)
 }
 
 /// Registers every built-in command.
