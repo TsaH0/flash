@@ -542,3 +542,28 @@ fn a_restored_selection_follows_a_sibling_panes_edit() {
         assert_eq!(&text(&ed, v)[7..13], "needle");
     }
 }
+
+/// A review on `stage-11b`: the selection the prompt opened on cannot be
+/// mapped once its revision has left a short revision log. Typing more of
+/// the pattern then cannot search from it; the status line says why,
+/// instead of the preview silently staying where it was.
+#[test]
+fn an_evicted_origin_while_typing_says_why_the_preview_stays() {
+    use crate::document::{Document, RevisionLog};
+    use std::num::NonZeroUsize;
+    let mut ed = Editor::new(80, 24);
+    let log = RevisionLog::with_limits(NonZeroUsize::new(1).unwrap(), usize::MAX);
+    let v = ed.open_document(Document::new(Text::from("abc needle"), None).with_log(log));
+    press(&mut ed, "/ne");
+    assert_eq!(primary(&ed, v), (4, 6));
+    insert_from_other_view(&mut ed, v, 0, "X");
+    insert_from_other_view(&mut ed, v, 0, "Y");
+    let before = primary(&ed, v);
+    press(&mut ed, "e");
+    assert_eq!(primary(&ed, v), before, "nothing to search from");
+    assert!(
+        ed.message().contains("changed too much"),
+        "{:?}",
+        ed.message()
+    );
+}

@@ -32,6 +32,11 @@ use crate::transaction::Transaction;
 #[cfg(test)]
 mod tests;
 
+/// Said when the selection the prompt opened on cannot be mapped to the
+/// text any more (its revision left the log), so it can be neither
+/// restored nor searched from.
+const ORIGIN_LOST: &str = "the text changed too much since the search started; the selection stays";
+
 /// Documents at least this long are searched off the main thread.
 pub const INLINE_MAX: usize = 256 * 1024;
 
@@ -244,7 +249,7 @@ impl Editor {
                 let backward = self.search.backward;
                 // Where the search starts: the origin as it is now.
                 let Some(origin) = self.origin_now(view, &origin) else {
-                    return Effects::default();
+                    return self.notify(ORIGIN_LOST);
                 };
                 self.run_search(view, from_of(&origin, backward), backward, false, true)
             }
@@ -499,7 +504,7 @@ impl Editor {
     /// was taken. If it cannot be mapped the selection stays as it is.
     fn restore(&mut self, view: ViewId, origin: Origin) -> Effects {
         let Some(selection) = self.origin_now(view, &origin) else {
-            return self.notify("the text changed too much to restore the selection");
+            return self.notify(ORIGIN_LOST);
         };
         match self.set_selection(view, selection) {
             Ok(()) => Effects {
