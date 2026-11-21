@@ -185,3 +185,24 @@ fn review_a_paste_while_m_r_waits_drops_it() {
     ed.handle(&Event::Paste { text: "Z".into() });
     assert!(!ed.awaiting_input());
 }
+
+/// Review of `b0e476b` (High): a selection changed while `m r` waited,
+/// with no edit (a definition reply moving the cursor, a click), and the
+/// second key still replaced the old pair. The wait belongs to the
+/// selection it was asked with too.
+#[test]
+fn review_a_new_selection_while_m_r_waits_drops_it() {
+    let (mut ed, v) = editor("(x)\nsecond\n");
+    ed.set_selection(v, Selection::point(1)).unwrap();
+    press(&mut ed, "m r (");
+    assert!(ed.awaiting_input());
+    ed.set_selection(v, Selection::point(4)).unwrap();
+    press(&mut ed, "]");
+    assert_eq!(text(&ed, v), "(x)\nsecond\n");
+    // `m r` itself still works: the selection it shows while waiting is
+    // its own.
+    let (mut ed, v) = editor("(x)\n");
+    ed.set_selection(v, Selection::point(1)).unwrap();
+    press(&mut ed, "m r ( [");
+    assert_eq!(text(&ed, v), "[x]\n");
+}

@@ -1099,7 +1099,6 @@ impl Editor {
         // Jump labels the event made stale (a paste, a reply) stop
         // waiting (Stage 11b-2 review).
         fx.pending |= self.drop_stale_labels();
-        fx.pending |= self.drop_stale_input();
         // The search prompt's input changed: search again.
         fx = fx.or(self.search_incremental());
         if let Some(view) = self.focus {
@@ -1111,6 +1110,10 @@ impl Editor {
         fx.scroll |= self.sync_visible();
         // A popup whose cursor, text, or view changed is gone.
         fx.popup |= self.drop_stale_popup();
+        // A key awaited since an earlier event, whose document or
+        // selection changed, is no longer awaited; one asked for now is
+        // stamped with what this event left.
+        fx.pending |= self.settle_input();
         // Typing in insert mode (re)starts auto-completion's pause; any
         // other key or a paste ends it.
         self.note_auto_completion(event, fx.text);
