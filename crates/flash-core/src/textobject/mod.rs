@@ -225,8 +225,52 @@ pub fn pair_seek(
     Ok(found.map(|(o, c)| pair_object(text, pairs::oriented(r, o, c), object)))
 }
 
-/// The first `open` after `cursor` on its line that has its `close`.
-fn seek_bracket(
+/// The first `open` after `cursor` on its line that has its `close` (by
+/// nesting, across lines), with that close.
+///
+/// One pass with a stack of the open brackets not yet closed: an opener's
+/// close does not depend on the openers before it, so this finds what
+/// searching from each opener in turn would, in O(scanned) instead of
+/// O(openers × scanned) (review of `9a8af5b`: 16 000 unmatched `(` took
+/// 140 ms). It stops once the leftmost candidate closed so far has no
+/// open candidate left of it, or past the line with no candidate open.
+pub(crate) fn seek_bracket(
+    text: &Text,
+    cursor: usize,
+    open: char,
+    close: char,
+) -> Result<Option<(usize, usize)>, TextError> {
+    let line_end = text.line_range(text.line_of_offset(cursor)?)?.end;
+    let start = mode::next(text, cursor);
+    // Offsets of the open brackets not yet closed, ascending: the
+    // candidates (on the cursor's line) are at the bottom.
+    let mut stack: Vec<usize> = Vec::new();
+    let mut best: Option<(usize, usize)> = None;
+    for (at, c) in pairs::chars_from(text, start) {
+        if c == open {
+            stack.push(at);
+        } else if c == close {
+            match stack.pop() {
+                Some(o) if o < line_end && best.is_none_or(|b| o < b.0) => best = Some((o, at)),
+                _ => {}
+            }
+        }
+        let first_open = stack.first().copied();
+        let done = match best {
+            Some(b) => first_open.is_none_or(|f| f > b.0),
+            None => at >= line_end && first_open.is_none_or(|f| f >= line_end),
+        };
+        if done {
+            break;
+        }
+    }
+    Ok(best)
+}
+
+/// The searches `seek_bracket` replaced (one forward search per opener),
+/// for its equivalence test.
+#[cfg(test)]
+pub(crate) fn seek_bracket_by_search(
     text: &Text,
     cursor: usize,
     open: char,

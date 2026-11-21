@@ -574,3 +574,50 @@ fn helix_paragraph_moves() {
         }
     }
 }
+
+/// Review of `9a8af5b`: `seek_bracket` searched forward from each opener
+/// on the line in turn, quadratic in unmatched openers (16 000 `(` took
+/// 140 ms in release). One pass with a stack finds the same pair.
+mod seek_bracket_one_pass {
+    use super::super::{seek_bracket, seek_bracket_by_search};
+    use crate::Text;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn equals_searching_from_each_opener(
+            s in "[()x\\n]{1,40}",
+            cursor in any::<prop::sample::Index>(),
+        ) {
+            let text = Text::from(s.as_str());
+            let cursor = cursor.index(s.len());
+            prop_assert_eq!(
+                seek_bracket(&text, cursor, '(', ')').unwrap(),
+                seek_bracket_by_search(&text, cursor, '(', ')').unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn many_unmatched_openers() {
+        let s = format!("x{}\n", "(".repeat(16_000));
+        let text = Text::from(s.as_str());
+        assert_eq!(seek_bracket(&text, 0, '(', ')').unwrap(), None);
+        // The last opener closed on the next line: still found, by nesting.
+        let s = format!("x{}\n)", "(".repeat(16_000));
+        let text = Text::from(s.as_str());
+        assert_eq!(
+            seek_bracket(&text, 0, '(', ')').unwrap(),
+            Some((16_000, 16_002))
+        );
+        // Candidates only on the cursor's line.
+        assert_eq!(
+            seek_bracket(&Text::from("x\n()"), 0, '(', ')').unwrap(),
+            None
+        );
+        assert_eq!(
+            seek_bracket(&Text::from("x((a)\n)"), 0, '(', ')').unwrap(),
+            Some((1, 6))
+        );
+    }
+}
