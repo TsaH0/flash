@@ -48,7 +48,8 @@ pub(crate) fn toggle_edits(
         min = min.min(indent_chars);
         let has = rest.starts_with(token);
         commented &= has;
-        if !rest[token.len().min(rest.len())..].starts_with(' ') || !has {
+        // Sliced only after the token: a char boundary.
+        if !(has && rest[token.len()..].starts_with(' ')) {
             margin = 0;
         }
         found.push(Line {
