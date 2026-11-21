@@ -168,3 +168,13 @@ fn join_uses_a_configured_token() {
     press(&mut ed, "% J");
     assert_eq!(text(&ed, v), "-- a b\n");
 }
+
+/// Implementer review: a line starting with a multi-byte char shorter
+/// than the token's bytes from a boundary (`日` is 3 bytes, `//` is 2)
+/// sliced inside the char and panicked.
+#[test]
+fn review_a_line_of_wide_chars_is_commented_without_a_panic() {
+    assert_eq!(toggled("日本\n", "C-c"), "// 日本\n");
+    assert_eq!(toggled("// 日本\n", "C-c"), "日本\n");
+    assert_eq!(toggled("  é\n", "C-c"), "  // é\n");
+}
