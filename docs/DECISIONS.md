@@ -2858,3 +2858,50 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   (`d/sub/../a` and a symlink saved without a conflict, a different
   existing file still a conflict, a change behind the editor still a
   conflict; it fails with the old exact comparison).
+
+## 087 — The review of `9a8af5b`: stale waits, answers and reads
+
+- **Date:** 2026-11-22 (owner's review of the 11b-2 gate; seven findings
+  reproduced with tests, plus a quadratic seek and a layout bug)
+- **Decision:**
+  - **A pending argument records its document's revision** (High). An
+    edit while a key is awaited (a paste during `m r`'s second key, or
+    anything else) ends the wait at the end of that event, and a key
+    arriving while it is stale acts as usual: no command edits offsets
+    taken before the edit. Jump labels already followed this rule
+    (DECISIONS 082); now every pending kind does.
+  - **Hover and completion answers apply only in the mode they were asked
+    in** (High). Calls and popups record the view's mode; a popup is
+    current only in it. A completion answered after `esc` no longer opens
+    in normal mode (where `ret` accepted it).
+  - **A new automatic completion replaces an outstanding completion**
+    (Medium), as a key's does (DECISIONS 062); only another kind of call
+    holds it back. A slow answer no longer swallows the next pause.
+  - **Tree-sitter object answers need the current syntax session**
+    (Medium): the document still parsed, in the job's language, the job
+    from this session (`Editor::syntax_session_has`, the highlight rule).
+  - **A jump label needs both letters drawn** (Medium): the word's first
+    two graphemes must both be on screen.
+  - **`comment-token` may not start or end with a blank** (Low): it is
+    matched at a line's first non-blank, so such a token could only be
+    added. An error names `languages.<name>.comment-token`.
+  - **A hard link to the open file is the same file** (Low; amends
+    DECISIONS 086): `same_path_target` also compares device and inode on
+    Unix.
+  - **The bracket seek is one pass** (performance): a stack of unclosed
+    openers finds the leftmost opener on the line that is closed, the
+    same as searching from each opener (a proptest compares them).
+    16 000 unmatched `(` on a line: 140 ms → 156 µs in release.
+  - **A wrapped row's read reaches one byte into the next character**
+    (pre-11b-2, found by the review's release proptests): what a grapheme
+    is depends on the next character (`\r` then `\n`, a ZWJ sequence), so
+    an insert right after the last grapheme a row ending measured now
+    counts as touching it; a read past the text's end keeps no mark.
+- **Evidence:** failing-first tests, each named `review_*`, in
+  `editor::surround_tests`, `editor::auto_completion_tests` (two),
+  `editor::objects_tests`, `editor::labels_tests`,
+  `editor::comments_tests`, `file::tests`,
+  `textobject::tests::seek_bracket_one_pass`, and
+  `layout::tests::review_cached_wrap_matches_fresh_after_cr_becomes_crlf`
+  with the proptest seed; the reviewer's seven tests also pass unchanged
+  against the tree. Layout proptests at 100 000 release cases pass.

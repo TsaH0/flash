@@ -215,7 +215,11 @@ alongside it.
   `[languages.<name>] comment-token`; diagnostic jumps (`] d [ d ] D
   [ D`); the owner's `X` and `V`. Review fixes: four jump-label bugs
   (paste, outside selection change, empty prefix, hidden words) and a
-  comment-toggle panic on wide chars.
+  comment-toggle panic on wide chars. The owner's review of the gate
+  (`9a8af5b`) found seven more (two High: `m r` after a paste, a late
+  completion in normal mode), a quadratic bracket seek and a pre-11b-2
+  soft-wrap cache bug (CR becoming CRLF); all fixed with failing-first
+  tests (DECISIONS 087).
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input

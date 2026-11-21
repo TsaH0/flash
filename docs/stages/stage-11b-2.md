@@ -1,8 +1,9 @@
 # Stage 11b-2 — Objects and overlays
 
 Status: **done, awaiting the owner's approval** (2026-11-22). Branch
-`stage-11b`. The independent adversarial review (PLAN §3, gate step 4)
-has not run: it waits for the owner's go-ahead.
+`stage-11b`. The owner's review of the gate (`9a8af5b`) held approval
+with seven findings, a quadratic seek and a layout bug; all fixed
+(DECISIONS 087, section "Owner's review").
 
 - Design: `docs/superpowers/specs/2026-11-21-stage-11b-design.md`.
 - Plan: `docs/superpowers/plans/2026-11-21-stage-11b-2-objects-and-overlays.md`
@@ -23,6 +24,15 @@ has not run: it waits for the owner's go-ahead.
 | Review | `fcdce09` | Comment toggle panic on a wide first char |
 | Owner request | `913b2c7` | Automatic LSP completion (DECISIONS 085) |
 | Known bug | `7982c80` | No false save conflict for another spelling of the open file (DECISIONS 086) |
+| Gate | `9a8af5b` | Report, key table, interactive latency, STATUS, PLAN revision 5 |
+| Owner's review | `a6a1a2e` | An edit while a key is awaited drops the wait (`m r` after a paste) |
+| Owner's review | `adeee84` | Completion answers only in their mode; a new auto ask replaces a slow one |
+| Owner's review | `84f1e8b` | Object answers need the current syntax session |
+| Owner's review | `7dac6af` | A jump label needs both letters on screen |
+| Owner's review | `31ba289` | `comment-token` with blanks at either end refused |
+| Owner's review | `06b4b92` | A hard link to the open file is the same file |
+| Owner's review | `2fd669f` | The bracket seek in one pass (140 ms → 156 µs) |
+| Owner's review | `3b9a79b` | Layout: a row's read reaches into the next character (pre-11b-2) |
 
 ## What changed for the user
 
@@ -210,6 +220,26 @@ before).
     fixed (`fcdce09`).
   - A scan of the stage's non-test code for byte slicing of `&str` found
     nothing else (the new modules go through `Text`'s checked API).
+- **Owner's review** of `9a8af5b` (2026-11-22), each finding reproduced
+  by a failing test first (DECISIONS 087):
+
+| Priority | Finding | Fix |
+|---|---|---|
+| High | `m r` edited stale offsets after a paste while it waited | a pending argument ends when its document changes (`a6a1a2e`) |
+| High | a late completion opened its list in normal mode; `ret` accepted it | answers only in the mode they were asked in (`adeee84`) |
+| Medium | a slow automatic answer swallowed the next pause | a new automatic ask replaces an outstanding completion (`adeee84`) |
+| Medium | an object answer after `syntax = false` moved the selection | the syntax session is checked (`84f1e8b`) |
+| Medium | a jump label with its second letter off screen | both letters must be drawn (`7dac6af`) |
+| Low | `comment-token = ' //'` accepted but never toggled off | refused at config time (`31ba289`) |
+| Low | saving through a hard link: false conflict | same device and inode is the same file (`06b4b92`) |
+| Perf | `m i (` quadratic in unmatched openers (140 ms at 16 000) | one pass, 156 µs (`2fd669f`) |
+| Pre-11b-2 | wrapped layout cache wrong after `\r` becomes `\r\n` | a read reaches into the next character (`3b9a79b`) |
+
+  After the fixes: fmt, clippy, `cargo test --workspace --offline`
+  (`flash-core` lib 785 of 785) and `PROPTEST_CASES=4096 cargo test
+  --workspace --offline --release --no-fail-fast` pass; the layout
+  proptests pass at 100 000 release cases; the reviewer's seven tests
+  pass unchanged against the tree.
 - **Independent adversarial review** (gate step 4): not run; waits for
   the owner's go-ahead.
 
