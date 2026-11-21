@@ -109,6 +109,10 @@ q = "replay-macro"
 "m i" = "select-textobject-inner"
 "m a" = "select-textobject-around"
 "m m" = "match-brackets"
+# Helix 25.07.1: surround (Stage 11b-2 T2; DECISIONS 080).
+"m s" = "surround-add"
+"m r" = "surround-replace"
+"m d" = "surround-delete"
 "] p" = "goto-next-paragraph"
 "[ p" = "goto-prev-paragraph"
 # Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).
@@ -340,6 +344,10 @@ q = "replay-macro"
 "m i" = "select-textobject-inner"
 "m a" = "select-textobject-around"
 "m m" = "match-brackets"
+# Helix 25.07.1: surround (Stage 11b-2 T2; DECISIONS 080).
+"m s" = "surround-add"
+"m r" = "surround-replace"
+"m d" = "surround-delete"
 "] p" = "goto-next-paragraph"
 "[ p" = "goto-prev-paragraph"
 # Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).

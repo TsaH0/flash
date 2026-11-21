@@ -2611,3 +2611,23 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   paragraph-move tests translated, the seek cases marked; one Helix
   literal, `core-movement.rs.txt:2125`, changes its own text and is
   replaced by the hand-traced result), `editor::objects_tests`.
+
+## 080 — Surround: `m s`, `m r`, `m d`
+
+- **Date:** 2026-11-21 (Stage 11b-2 T2)
+- **Decision:** Helix 25.07.1's surround in normal and select mode, by
+  plain text (`get_surround_pos` over `find_nth_pairs_pos` and the
+  closest-pair search):
+  - `m s` puts the next key's pair (`(` or `)` both give `()`; a char in
+    no pair doubles itself; `ret` the document's line ending) around every
+    range, which grows over it; one undo step; select mode ends.
+  - `m r` reads the pair (`m`: the closest), `count` levels out, shows its
+    positions as the selection, then reads the new pair; each old
+    delimiter is replaced by the new one's char. A key that is not a char
+    (`esc` included) puts the selection back and changes nothing.
+  - `m d` deletes the pair (`m`: the closest), `count` levels out.
+  - Errors are Helix's messages; two ranges resolving to one pair are
+    `Cursors overlap for a single surround pair range`; a cursor on a
+    quote is `Cursor on ambiguous surround pair` (the seek rule is
+    `m i`/`m a`'s only).
+- **Evidence:** `editor::surround_tests`.

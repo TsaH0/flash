@@ -330,3 +330,27 @@ pub(crate) fn find_nth_closest_pairs(
     }
     Err(PairError::NotFound)
 }
+
+/// Helix's `get_surround_pos`: for each range, the pair of `ch` around it
+/// (`None`: the closest bracket pair), `n` levels out, as two positions
+/// (open, close) per range; two ranges resolving to one pair overlap.
+pub fn surround_positions(
+    text: &Text,
+    sel: &crate::Selection,
+    ch: Option<char>,
+    n: usize,
+) -> Result<Vec<usize>, PairError> {
+    let mut out = Vec::with_capacity(sel.ranges().len() * 2);
+    for &r in sel.ranges() {
+        let (a, h) = match ch {
+            Some(ch) => find_nth_pairs_pos(text, ch, r, n)?,
+            None => find_nth_closest_pairs(text, r, n)?,
+        };
+        let (open, close) = (a.min(h), a.max(h));
+        if out.contains(&open) || out.contains(&close) {
+            return Err(PairError::CursorOverlap);
+        }
+        out.extend_from_slice(&[open, close]);
+    }
+    Ok(out)
+}

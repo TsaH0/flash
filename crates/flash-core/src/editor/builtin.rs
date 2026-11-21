@@ -22,6 +22,7 @@ mod find;
 mod goto;
 mod objects;
 mod selections;
+mod surround;
 mod windows;
 
 type Body = fn(&mut Editor, &Context<'_>) -> Effects;
@@ -951,6 +952,7 @@ pub(crate) fn register(ed: &mut Editor) {
         .chain(selections::COMMANDS)
         .chain(windows::COMMANDS)
         .chain(objects::COMMANDS)
+        .chain(surround::COMMANDS)
     {
         let run: Arc<CommandFn> = Arc::new(body);
         let registered = ed.commands.register(name, Owner::BUILTIN, doc, run);
