@@ -2,18 +2,26 @@
 """Joins keys.tsv (expand.py) with Stage 11b's classes and Flash's current
 default keymap into parity.tsv, the per-key acceptance manifest:
 
-mode  keys  helix-command  class  target  today  note
+mode  keys  helix-command  class  target  today  gate  note
 
 class: S (same: bound to Helix's behaviour by the end of 11b), E (owner
-exception or a PLAN deviation), D (deferred: unbound in 11b, reason in note).
-target: the Flash command the key must resolve to (S, E), "-" for D.
+exception or a PLAN deviation), D (deferred: unbound in 11b, reason in note),
+F (Flash-only: kept or added by the owner), R (removed: a Flash default
+binding today with no Helix row; unbound after 11b, its command kept).
+target: the Flash command the key must resolve to (S, E, F), "-" for D, R.
 today: Flash's default binding now: "bound" (already to the target; not yet
 verified by a behaviour test), "rebind" (bound to another command),
-"build" (unbound), "remove" (a deferred key Flash binds today), "unbound".
+"build" (unbound), "remove" (a D or R key Flash binds today), "unbound".
+gate: the gate after which the key must resolve to its target or be
+unbound: 11b-1 or 11b-2 (owner 2026-11-21: 11b is split), "-" for D rows.
 Verification is not recorded here: a key counts as same only with a
 behaviour test (PLAN 11b), named in the stage report.
+Empty fields are written "-" (owner 2026-11-21: git diff --check).
+The script fails if a default binding in normal, extend or insert mode has
+no row (the inventory check, one direction; the table test checks both).
 Run: python3 -I classify.py > parity.tsv
 """
+import sys
 import tomllib
 from pathlib import Path
 
@@ -112,11 +120,57 @@ BY_KEY = {
 # Flash-only bindings kept after 11b (owner 2026-11-21): mode, keys, command.
 FLASH_ONLY = [
     ("normal", "H", "move-line-first-nonblank"), ("normal", "L", "move-line-last-char"),
+    *[(m, d, f"count {d}") for m in ("normal", "select") for d in "1234567890"],
     ("insert", "C-space", "complete"), ("insert", "C-c", "normal-mode"),
+    # Insert navigation and selection keys (owner 2026-11-21, keep list).
+    ("insert", "C-left", "move-word-left"), ("insert", "C-right", "move-word-right"),
+    ("insert", "S-left", "extend-left"), ("insert", "S-right", "extend-right"),
+    ("insert", "S-up", "extend-up"), ("insert", "S-down", "extend-down"),
+    ("insert", "C-S-left", "extend-word-left"), ("insert", "C-S-right", "extend-word-right"),
+    ("insert", "S-home", "extend-line-start"), ("insert", "S-end", "extend-line-end"),
+    ("insert", "C-home", "move-document-start"), ("insert", "C-end", "move-document-end"),
+    ("insert", "C-S-home", "extend-document-start"), ("insert", "C-S-end", "extend-document-end"),
+    ("insert", "S-pageup", "extend-page-up"), ("insert", "S-pagedown", "extend-page-down"),
+    # Owner exceptions.
     ("normal", "V", "select-line-by-word-rule"), ("select", "V", "select-line-by-word-rule"),
     ("normal", "ret", "goto-word"), ("normal", "space v", "substitute"),
-    ("normal", "space x", "run-shell (11c)"),
+    ("select", "space v", "substitute"),  # owner 2026-11-21: as normal mode
 ]
+
+# Owner exceptions built in a later gate: (mode, keys, note). Class D here.
+FLASH_LATER = [
+    ("normal", "space x", "owner exception: the shell runner, built in 11c"),
+]
+
+# Flash default bindings that go (owner 2026-11-21; insert C-z decided the
+# same day). Only the binding goes; the command stays. (mode, keys): note.
+REMOVED_NOTE = "owner 2026-11-21: binding removed, command kept"
+PREFIX_NOTE = "becomes Helix's window prefix; command kept"
+REMOVED = {
+    **{("normal", k): REMOVED_NOTE for k in [
+        "C-left", "C-right", "C-home", "C-end", "space o", "space W", "space q",
+        "A-z", "A-y", "A-Z", "C-q", "C-v", "C-pageup", "C-pagedown"]},
+    ("normal", "C-w"): PREFIX_NOTE, ("normal", "space w"): PREFIX_NOTE,
+    ("select", "space w"): PREFIX_NOTE,
+    **{("select", k): REMOVED_NOTE for k in ["space o", "space W", "space q", "C-q"]},
+    **{("insert", k): REMOVED_NOTE for k in [
+        "C-f", "A-up", "A-down", "A-z", "A-y", "A-Z", "C-o", "C-q", "C-v",
+        "C-pageup", "C-pagedown"]},
+    ("insert", "C-z"): "owner 2026-11-21: binding removed (Helix has none in insert), command kept",
+}
+
+# Helix commands built in the second gate (owner 2026-11-21, design §6/§8):
+# text objects, surround, m m, the [ ] jumps, jump labels, comments.
+GATE2 = {
+    "goto_word", "extend_to_word", "match_brackets", "surround_add", "surround_replace",
+    "surround_delete", "select_textobject_around", "select_textobject_inner",
+    "toggle_comments", "toggle_line_comments",
+    *[f"goto_{d}_{o}" for d in ("prev", "next")
+      for o in ("diag", "function", "class", "parameter", "comment", "paragraph")],
+    "goto_first_diag", "goto_last_diag",
+}
+GATE2_KEYS = {("normal", "X"), ("select", "X"), ("normal", "V"), ("select", "V"),
+              ("normal", "ret"), ("normal", "space v"), ("select", "space v")}
 
 FLASH_MODE = {"normal": "normal", "select": "extend", "insert": "insert"}
 
@@ -126,10 +180,24 @@ def flash_bindings():
     return {m: {k: v for k, v in keys.get(FLASH_MODE[m], {}).items()} for m in FLASH_MODE}
 
 
+def gate(mode, keys, cmd, cls):
+    if cls == "D":
+        return "-"
+    return "11b-2" if cmd in GATE2 or (mode, keys) in GATE2_KEYS else "11b-1"
+
+
 def main():
     bound = flash_bindings()
     rows = [l.split("\t") for l in (HERE / "keys.tsv").read_text().splitlines()[1:]]
-    out = ["# mode\tkeys\thelix-command\tclass\ttarget\ttoday\tnote"]
+    out = ["# mode\tkeys\thelix-command\tclass\ttarget\ttoday\tgate\tnote"]
+    seen = set()
+
+    def emit(mode, keys, cmd, cls, target, today, note):
+        assert (mode, keys) not in seen, (mode, keys)
+        seen.add((mode, keys))
+        out.append("\t".join([mode, keys, cmd, cls, target, today,
+                              gate(mode, keys, cmd, cls), note or "-"]))
+
     for mode, keys, cmd, _sticky in rows:
         now = bound[mode].get(keys)
         if (mode, keys) in BY_KEY:
@@ -143,10 +211,19 @@ def main():
             today = "remove" if now else "unbound"
         else:
             today = "bound" if now == target else ("rebind" if now else "build")
-        out.append("\t".join([mode, keys, cmd, cls, target, today, note]))
+        emit(mode, keys, cmd, cls, target, today, note)
     out.append("# flash-only (kept or added; owner decisions)")
     for mode, keys, cmd in FLASH_ONLY:
-        out.append("\t".join([mode, keys, "-", "F", cmd, "bound" if bound[mode].get(keys) == cmd else "build", ""]))
+        now = bound[mode].get(keys)
+        emit(mode, keys, "-", "F", cmd, "bound" if now == cmd else ("rebind" if now else "build"), "")
+    for mode, keys, note in FLASH_LATER:
+        emit(mode, keys, "-", "D", "-", "remove" if bound[mode].get(keys) else "unbound", note)
+    out.append("# removed (Flash default bindings today with no Helix row)")
+    for (mode, keys), note in REMOVED.items():
+        emit(mode, keys, "-", "R", "-", "remove" if bound[mode].get(keys) else "unbound", note)
+    missing = [(m, k) for m in bound for k in bound[m] if (m, k) not in seen]
+    if missing:
+        sys.exit(f"default bindings without a manifest row: {missing}")
     print("\n".join(out))
 
 

@@ -7,9 +7,11 @@ scope. Nothing is bound yet.
 `docs/reference/helix-25.07.1/parity.tsv` has one line per concrete
 binding, keyed by mode and key sequence. Aliases, inherited select
 bindings, `space w`, `C-w` and sticky `Z` are all expanded: 322 normal,
-322 select and 27 insert bindings, plus 9 approved Flash-only rows. It
-holds each key's class, its target Flash command, and Flash's binding
-today.
+322 select and 27 insert bindings, plus 45 approved Flash-only rows, one
+owner exception deferred to 11c (`space x`) and 33 removed Flash
+bindings. It holds each key's class, its target Flash command, Flash's
+binding today, and the gate (11b-1 or 11b-2) after which the key must
+be ready.
 - **Source:** generated from the pinned file, which is committed for
   offline use (`keymap-default.rs.txt`, sha256 below), by `expand.py`
   and `classify.py` in the same directory.
@@ -311,7 +313,10 @@ range, two cursors, and two one-grapheme cursors.
 - **Removed as default bindings:** `A-z` `A-y` `A-Z`, `C-q`, `C-v`,
   insert `C-f` and `C-o`, `C-pageup` `C-pagedown`, `A-up` `A-down` (in
   normal and insert), `space o` `space W` `space q` `space s`, and
-  normal `C-left` `C-right` `C-home` `C-end`.
+  normal `C-left` `C-right` `C-home` `C-end`. Insert `C-z` too
+  (owner, later on 2026-11-21: Helix binds nothing there).
+  - Select mode's `space v` is `substitute`, as in normal mode (owner,
+    later on 2026-11-21).
   - Only the bindings go. The commands stay, so a custom keymap can
     still bind them.
   - Normal-mode `C-f` is Helix's page down; only the old insert `C-f`
@@ -344,14 +349,22 @@ without one gets a status message, never a guessed delimiter.
 
 ## 7. Counts (from the manifest)
 
-`parity.tsv` holds 671 Helix bindings plus 9 Flash-only rows:
+`parity.tsv` holds 671 Helix bindings, 45 Flash-only rows, `space x`
+(an owner exception deferred to 11c, class D) and 33 removed Flash
+bindings (class R):
 
-| Class | Keys | Flash today |
-|---|---|---|
-| S (same) | 500 | 85 bound to the target (unverified), 45 bound to another command, 370 to build |
-| E (exception or PLAN deviation) | 7 | 1 bound (`insert-tab`), 6 to build |
-| D (deferred) | 164 | 160 unbound; 4 bound today and to be removed (`A-up`, `A-down`, `space s` in normal and select) |
-| F (Flash-only, kept or added) | 9 | 4 bound, 5 to build |
+| Class | Keys | Flash today | Gate |
+|---|---|---|---|
+| S (same) | 500 | 85 bound to the target (unverified), 45 bound to another command, 370 to build | 456 in 11b-1, 44 in 11b-2 |
+| E (exception or PLAN deviation) | 7 | 1 bound (`insert-tab`), 6 to build | 1 in 11b-1, 6 in 11b-2 |
+| D (deferred) | 165 | 161 unbound; 4 bound today and to be removed (`A-up`, `A-down`, `space s` in normal and select) | - |
+| F (Flash-only, kept or added) | 45 | 40 bound, 2 bound to another command (`space v` in both modes), 3 to build | 40 in 11b-1, 5 in 11b-2 |
+| R (removed binding, command kept) | 33 | all bound today | unbound after 11b-1 |
+
+**Gates.** 11b-2 holds the text objects (`m a`, `m i`), `m m`,
+surround, every `[`/`]` jump except `[ space`/`] space`, the jump labels
+(`g w`, `ret`), the comment toggles, and `X`, `V`, `space v`. Every
+other S, E, F and R row is 11b-1's.
 
 Select mode repeats most normal keys (322 each), so the per-mode counts
 are larger than the readable table's rows.

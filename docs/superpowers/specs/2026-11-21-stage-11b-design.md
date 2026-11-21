@@ -11,7 +11,8 @@ Helix 25.07.1's default keymap as the parity table and its per-key
 manifest define it:
 - `docs/superpowers/specs/2026-11-21-stage-11b-parity.md`;
 - `docs/reference/helix-25.07.1/parity.tsv`, 500 same, 7 exception,
-  164 deferred and 9 Flash-only keys.
+  165 deferred, 45 Flash-only and 33 removed keys (after the manifest
+  fixes of §8).
 
 11b builds the commands and the shared machinery those keys need.
 
@@ -239,3 +240,10 @@ end.
     after the gate is bound.
   - **Explicit placeholders** instead of empty trailing fields, so
     `git diff --check` passes.
+- **Done (2026-11-21):** the manifest fixes above, in `classify.py` and
+  `parity.tsv`. The manifest gains a `gate` column (11b-1, 11b-2, or `-`
+  for deferred keys) and a class R for removed Flash bindings, so the
+  inventory is complete in both directions. `classify.py` fails if a
+  default binding has no row. Two more owner decisions: insert `C-z` is
+  removed (Helix binds nothing there), and select mode's `space v` is
+  `substitute`, as in normal mode.
