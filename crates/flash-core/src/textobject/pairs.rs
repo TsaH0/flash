@@ -293,7 +293,108 @@ pub(crate) fn oriented(r: Range, open: usize, close: usize) -> (usize, usize) {
 
 /// Helix's `find_nth_closest_pairs_plain`: the `skip`th bracket pair
 /// enclosing `r`, as (anchor, head) in `r`'s direction.
+///
+/// Each close bracket that does not close the innermost open one is
+/// matched by a backward search, as in Helix; those searches share what
+/// they learn, so many unmatched closes cost O(scanned), not O(closes ×
+/// scanned) (review of `b0e476b`: 32 000 unmatched `)` took 1.6 s). See
+/// [`OpenSearch`].
 pub(crate) fn find_nth_closest_pairs(
+    text: &Text,
+    r: Range,
+    mut skip: usize,
+) -> Result<(usize, usize), PairError> {
+    let mut stack: Vec<char> = Vec::with_capacity(2);
+    let mut search = OpenSearch::default();
+    let pos = r.start();
+    let after_start = chars_from(text, pos)
+        .next()
+        .map_or(pos, |(at, c)| at + c.len_utf8());
+    let before_end = chars_before(text, r.end()).next().map_or(0, |(at, _)| at);
+    for (close_pos, ch) in chars_from(text, pos) {
+        if is_open_bracket(ch) {
+            stack.push(ch);
+            continue;
+        }
+        if !is_close_bracket(ch) {
+            continue;
+        }
+        let (open, close) = get_pair(ch);
+        if stack.last() == Some(&open) {
+            stack.pop();
+            continue;
+        }
+        match search.open_for(text, open, close, close_pos) {
+            Some(open_pos) if open_pos <= after_start && close_pos >= before_end => {
+                if skip > 1 {
+                    skip -= 1;
+                    continue;
+                }
+                return Ok(oriented(r, open_pos, close_pos));
+            }
+            _ => continue,
+        }
+    }
+    Err(PairError::NotFound)
+}
+
+/// Backward searches for the open bracket of a close one
+/// ([`find_nth_open_pair`] with `n` = 1: nesting counts only that pair's
+/// brackets), sharing results between searches:
+/// - a close matched before is a balanced stretch for its pair, so a later
+///   search reaching it jumps to its open bracket;
+/// - a search that failed from a close fails from any later close of the
+///   same pair that reaches it (the stretch before it never has an open
+///   bracket at depth 0, and reaching it only adds depth).
+#[derive(Default)]
+struct OpenSearch {
+    /// Close bracket offset → its open bracket's, per search that found it.
+    matched: std::collections::HashMap<usize, usize>,
+    /// Per close char, the latest close whose search failed.
+    failed: Vec<(char, usize)>,
+}
+
+impl OpenSearch {
+    fn open_for(
+        &mut self,
+        text: &Text,
+        open: char,
+        close: char,
+        close_pos: usize,
+    ) -> Option<usize> {
+        let floor = self.failed.iter().find(|f| f.0 == close).map(|f| f.1);
+        let mut depth = 0usize;
+        let mut chars = chars_before(text, close_pos);
+        while let Some((at, ch)) = chars.next() {
+            if floor.is_some_and(|f| at <= f) {
+                break;
+            }
+            if ch == close {
+                match self.matched.get(&at) {
+                    // Its stretch is balanced: continue before its open.
+                    Some(&o) => chars = chars_before(text, o),
+                    None => depth += 1,
+                }
+            } else if ch == open {
+                if depth == 0 {
+                    self.matched.insert(close_pos, at);
+                    return Some(at);
+                }
+                depth -= 1;
+            }
+        }
+        match self.failed.iter_mut().find(|f| f.0 == close) {
+            Some(f) => f.1 = f.1.max(close_pos),
+            None => self.failed.push((close, close_pos)),
+        }
+        None
+    }
+}
+
+/// The search `find_nth_closest_pairs` replaced (a backward search per
+/// unmatched close), for its equivalence test.
+#[cfg(test)]
+pub(crate) fn find_nth_closest_pairs_by_search(
     text: &Text,
     r: Range,
     mut skip: usize,

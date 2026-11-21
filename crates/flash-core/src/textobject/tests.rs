@@ -621,3 +621,64 @@ mod seek_bracket_one_pass {
         );
     }
 }
+
+/// Review of `b0e476b`: the closest-pair search (`m i m`, `m d m`) ran a
+/// backward search per unmatched close, quadratic (32 000 `)` took 1.6 s
+/// in release). The searches now share results; this checks it against
+/// the old one.
+mod closest_pairs_shared_searches {
+    use super::super::pairs::{find_nth_closest_pairs, find_nth_closest_pairs_by_search};
+    use crate::{Range, Text};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn equals_a_search_per_close(
+            s in "[()\\[\\]{}x\\n]{1,48}",
+            a in any::<prop::sample::Index>(),
+            h in any::<prop::sample::Index>(),
+            skip in 1usize..4,
+        ) {
+            let text = Text::from(s.as_str());
+            let r = Range::new(a.index(s.len()), h.index(s.len() + 1));
+            prop_assert_eq!(
+                find_nth_closest_pairs(&text, r, skip),
+                find_nth_closest_pairs_by_search(&text, r, skip)
+            );
+        }
+    }
+
+    proptest! {
+        /// Parens only: deep nesting and many failed searches.
+        #[test]
+        fn equals_a_search_per_close_on_parens(
+            s in "[()x]{1,48}",
+            a in any::<prop::sample::Index>(),
+            h in any::<prop::sample::Index>(),
+            skip in 1usize..4,
+        ) {
+            let text = Text::from(s.as_str());
+            let r = Range::new(a.index(s.len()), h.index(s.len() + 1));
+            prop_assert_eq!(
+                find_nth_closest_pairs(&text, r, skip),
+                find_nth_closest_pairs_by_search(&text, r, skip)
+            );
+        }
+    }
+
+    #[test]
+    fn many_unmatched_closes_and_mixed_pairs() {
+        let s = format!("x{}\n", ")".repeat(32_000));
+        let text = Text::from(s.as_str());
+        assert!(find_nth_closest_pairs(&text, Range::new(0, 1), 1).is_err());
+        // Mixed pairs: `( [ ) ] )` around nothing; `( x )` found.
+        for (s, r) in [("( [ ) ] )", Range::new(2, 3)), ("(x)", Range::new(1, 2))] {
+            let text = Text::from(s);
+            assert_eq!(
+                find_nth_closest_pairs(&text, r, 1),
+                find_nth_closest_pairs_by_search(&text, r, 1),
+                "{s}"
+            );
+        }
+    }
+}
