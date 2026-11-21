@@ -10,6 +10,7 @@ pub mod changeset;
 pub mod document;
 pub mod editor;
 pub mod file;
+pub mod increment;
 pub mod layout;
 pub mod lsp;
 pub mod marker;

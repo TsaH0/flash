@@ -2294,3 +2294,61 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `mode::tests`.
 - **Reopen if:** the owner wants a `scrolloff`, or `g n` should cycle
   views.
+
+## 075 — Edits, selections, history and `space v` as Helix (and the owner)
+
+- **Date:** 2026-11-21 (Stage 11b-1 T4)
+- **Decision:** these keys follow Helix 25.07.1 (`commands.rs.txt`),
+  each test checking the text and selections:
+  - **Case:** `~` switches case (char by char, `ß` → `SS`); `` ` `` and
+    ``A-` `` lower- and uppercase.
+  - **Indent:** `>`/`<` by *count* levels, skipping blank lines. Flash has
+    no indent option, so the unit is a tab if any line starts with one,
+    else `tab-width` spaces (recorded difference: Helix detects the style
+    from the text with a language fallback).
+  - **Join:** `J`/`A-J` join with one space (none for a line of blanks),
+    and drop a joined line's repeated comment token. Helix's built-in
+    tokens are used until 11b-2's `comment-token`: Rust `//` `///` `//!`,
+    C `//`, Python and TOML `#`. `A-J` selects the spaces.
+  - **`C-a`/`C-x`** (class P): the selection's whole text as an integer
+    (Helix's `increment::integer`, ported verbatim with its tests): bases
+    2, 8, 10 and 16, `_` separators, by *count*, one more per selection
+    with register `#`. Dates and times are left alone with a message.
+    The design draft's "the integer under or after the cursor" is not
+    Helix's rule.
+  - **Other edits:** `&` aligns, `_` trims, `[ space`/`] space` add lines.
+  - **Insert mode:** `C-w`/`A-backspace` and `A-d`/`A-del` delete to
+    where `C-left`/`C-right` go, 11a's insertion points for Flash's point
+    cursor. `C-u`/`C-k` follow Helix's `kill_to_line_*`. `C-s` is an undo
+    checkpoint, `C-x` completion; `C-h`, `C-d`, `C-j`, `S-tab` and
+    `S-backspace` are Helix's aliases.
+  - **Selections:** `A-;` flips, `A-:` points forward, `A-minus` merges
+    all, `A-_` merges touching ones, `A-x` shrinks to whole lines, `A-,`
+    removes the primary, `A-(`/`A-)` rotate contents (in groups of
+    *count*), and `C`/`A-C` copy to the next or previous line at the same
+    columns, skipping short lines.
+  - **Search:** `*` searches the selections with `\b` where they start or
+    end a word, `A-*` without; several selections are joined with `|`.
+  - **History:** `A-u`/`A-U` step one state per count in creation order.
+  - **Modes:** `I` goes to the first non-blank (`insert-at-line-start`),
+    and `esc` in normal mode no longer collapses (owner confirmed).
+  - **`space v`** (owner, choice A): the command line opens as `s/` when
+    there is more than one range or any range is longer than one grapheme,
+    else as `%s/`. The text at Enter decides the scope. A leading `\v` in
+    the pattern is dropped, here and in `:s`; elsewhere it stays a
+    vertical tab. One undo step. `space v` no longer splits (`C-w v`
+    does, from Task 5).
+- **The blank-line case:** with the cursor on a blank line that has a
+  line after it, `x` takes that line too (Helix's `extend_line_below`), so
+  `space v` opens `s/`. Only a final blank line keeps one grapheme and
+  opens `%s/`, as the choice records.
+- **Changed:** insert `C-s` no longer saves and insert `C-x` no longer
+  cuts. The app's and the pty tests now save with `:w` (after insert
+  `C-c`) and quit with `:q`. Old tests are updated.
+- **Evidence:** `editor::edit_tests`, `editor::selections_tests`,
+  `editor::substitute_tests`, `increment::test` (Helix's cases), the
+  updated `commands_tests`, `find::tests`, app `requests_tests` and
+  `tests/pty.rs`. Every row in this task is claimed by a test that
+  pressed it (`editor::parity_tests`).
+- **Reopen if:** 11b-2's `comment-token` lands (`J` reads it), or the
+  owner wants an indent option or dates in `C-a`.

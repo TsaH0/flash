@@ -310,32 +310,6 @@ impl Editor {
         self.run_search(view, from_of(&selection, backward), backward, extend, false)
     }
 
-    /// `*`: the primary selection's text, escaped, becomes the pattern.
-    pub(crate) fn search_selection(&mut self, view: ViewId) -> Effects {
-        let Some((_, doc)) = self.view_document(view) else {
-            return Effects::default();
-        };
-        let Some(r) = doc.selection(view).map(|s| *s.primary()) else {
-            return Effects::default();
-        };
-        let Ok(slice) = doc.text().slice(r.start()..r.end()) else {
-            return Effects::default();
-        };
-        let selected = slice.to_string();
-        if selected.is_empty() {
-            return self.notify("nothing selected to search for");
-        }
-        let pattern = escape(&selected);
-        match Matcher::new(&pattern) {
-            Ok(m) => {
-                self.set_search(m);
-                let message = format!("search: {}", self.search.pattern);
-                self.notify(message)
-            }
-            Err(e) => self.notify(e),
-        }
-    }
-
     /// Makes `matcher` the current search, forward, highlighted (`*`, and
     /// writing the `/` register). A search still running is for the old
     /// pattern, so it is dropped.
@@ -630,6 +604,13 @@ fn parse_substitution(spec: &str) -> Option<(String, String)> {
         3 => (parts[0].clone(), parts[1].clone(), parts[2].clone()),
         _ => return None,
     };
+    // A leading `\v` (vim's very-magic) is accepted and dropped: the
+    // regex syntax already behaves that way, and in it `\v` is a vertical
+    // tab (owner, PLAN Stage 11; `space v`). Elsewhere it keeps that
+    // meaning.
+    let pattern = pattern
+        .strip_prefix("\\v")
+        .map_or(pattern.clone(), str::to_owned);
     if pattern.is_empty() || flags.chars().any(|f| f != 'i' && f != 'g') {
         return None;
     }

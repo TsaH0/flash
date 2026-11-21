@@ -314,7 +314,18 @@ impl Editor {
     }
 
     pub(crate) fn open_prompt(&mut self, kind: PromptKind, label: impl Into<String>) -> Effects {
-        let closed = self.show_prompt(Prompt::new(kind, label, String::new()));
+        self.open_prompt_with(kind, label, String::new())
+    }
+
+    /// [`open_prompt`](Self::open_prompt) with `input` already typed, the
+    /// cursor after it (`space v`'s `s/` or `%s/`).
+    pub(crate) fn open_prompt_with(
+        &mut self,
+        kind: PromptKind,
+        label: impl Into<String>,
+        input: String,
+    ) -> Effects {
+        let closed = self.show_prompt(Prompt::new(kind, label, input));
         closed.or(Effects {
             prompt: true,
             message: self.report(None::<String>),

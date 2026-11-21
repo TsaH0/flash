@@ -28,17 +28,18 @@ fn save_open_and_conflict_round_trip() {
     let view = ed.focus().unwrap();
     let doc = ed.view(view).unwrap().doc();
     assert!(ed.document(doc).unwrap().bom());
-    // Views start in normal mode: `i` to insert.
+    // Views start in normal mode: `i` to insert. Saving is the `save`
+    // command (`:w`); insert C-s is Helix's undo checkpoint (Stage 11b-1).
     ed.handle(&key('i', Modifiers::NONE));
     ed.handle(&key('x', Modifiers::NONE));
-    ed.handle(&key('s', Modifiers::CTRL));
+    ed.run_named("save", &flash_core::Context::default());
     run_requests(&mut ed);
     assert_eq!(fs::read(&path).unwrap(), "\u{feff}xone\r\n".as_bytes());
     assert!(!ed.document(doc).unwrap().is_modified());
     // Someone else edits; our save asks; 'y' overwrites.
     fs::write(&path, "theirs").unwrap();
     ed.handle(&key('y', Modifiers::NONE));
-    ed.handle(&key('s', Modifiers::CTRL));
+    ed.run_named("save", &flash_core::Context::default());
     run_requests(&mut ed);
     assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
     assert!(ed.prompt().is_some(), "{}", ed.message());
@@ -56,7 +57,7 @@ fn save_as_to_an_existing_file_is_a_conflict() {
     let mut ed = Editor::new(40, 10);
     let doc = ed.open(Text::from("new"), None);
     ed.open_view(doc).unwrap();
-    ed.handle(&key('s', Modifiers::CTRL));
+    ed.run_named("save", &flash_core::Context::default());
     ed.handle(&Event::Paste {
         text: taken.display().to_string(),
     });

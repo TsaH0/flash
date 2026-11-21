@@ -22,12 +22,14 @@ notice in its own file (for example `crates/flash-core/src/motion/word.rs`).
 | `view-register.rs.txt` | `helix-view/src/register.rs` | `1ba9a2ebf2287d623560664dd1cceb61fd8acd078bce137832ffc50415982589` |
 | `view-lib.rs.txt` | `helix-view/src/lib.rs` | `ada0da9dbd2da484d5ed2cee7a11d5b60c33fff7d5b86d6965fa084d809f1864` |
 | `core-history.rs.txt` | `helix-core/src/history.rs` | `27505615855e5a2d368d04b9cbb2f98bdf8d0cfa78d7191e504da49c0db5501c` |
+| `core-increment-integer.rs.txt` | `helix-core/src/increment/integer.rs` | `9ab5b79fa51406b17020a4ca01f1880afe14c2be52a6515c67e912e5b79a3655` |
 
 Fetched from `https://raw.githubusercontent.com/helix-editor/helix/<commit>/<path>`.
 The first was fetched for the 11b parity table; the others on 2026-11-21
 for the 11b-1 plan (macros, the jumplist, paste, window focus) and its
-Tasks 1–3 (finds, `put_cursor`, `repeat_last_motion`, registers,
-`align_view`, `last_edit_pos`).
+Tasks 1–4 (finds, `put_cursor`, `repeat_last_motion`, registers,
+`align_view`, `last_edit_pos`, integer increment; the last is ported
+verbatim to `crates/flash-core/src/increment.rs`).
 
 Generated here:
 - `keys.tsv` (`python3 -I expand.py > keys.tsv`): one line per binding.
