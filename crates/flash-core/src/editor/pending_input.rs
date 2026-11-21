@@ -69,6 +69,9 @@ pub(crate) struct PendingInput {
     view: ViewId,
     doc: DocumentId,
     mode: ModeId,
+    /// The document's revision when it was asked: an edit while it waits
+    /// (a paste) makes the offsets it holds stale, so it is dropped.
+    revision: crate::document::Revision,
     count: Option<NonZeroUsize>,
     /// The keys that asked for it, for the status line.
     keys: KeySeq,
@@ -114,11 +117,15 @@ impl Editor {
         let Some(v) = self.views.get(view) else {
             return Effects::default();
         };
+        let Some(revision) = self.documents.get(v.doc).map(|d| d.revision()) else {
+            return Effects::default();
+        };
         self.pending_input = Some(PendingInput {
             kind,
             view,
             doc: v.doc,
             mode: v.mode,
+            revision,
             count,
             keys: KeySeq::new(),
         });
@@ -151,6 +158,34 @@ impl Editor {
         self.pending_input.as_ref().map(|p| p.view)
     }
 
+    /// Whether the pending argument still belongs to what is shown: no
+    /// prompt, its view focused in its mode on its document, and that
+    /// document at its revision.
+    fn input_owned(&self, p: &PendingInput) -> bool {
+        self.prompt.is_none()
+            && self.focus == Some(p.view)
+            && self
+                .views
+                .get(p.view)
+                .is_some_and(|v| v.doc == p.doc && v.mode == p.mode)
+            && self
+                .documents
+                .get(p.doc)
+                .is_some_and(|d| d.revision() == p.revision)
+    }
+
+    /// Ends a pending argument the event made stale (an edit while it
+    /// waited, review of `9a8af5b`); whether it did.
+    pub(crate) fn drop_stale_input(&mut self) -> bool {
+        match &self.pending_input {
+            Some(p) if !self.input_owned(p) => {
+                self.cancel_input();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Drops a pending argument (a focus or mode change), and any jump
     /// labels waiting with it.
     pub(crate) fn cancel_input(&mut self) {
@@ -163,12 +198,7 @@ impl Editor {
     /// no longer owned (it is dropped and the key acts as usual).
     pub(crate) fn feed_input(&mut self, key: KeyEvent) -> Option<Effects> {
         let p = self.pending_input.take()?;
-        let owned = self.prompt.is_none()
-            && self.focus == Some(p.view)
-            && self
-                .views
-                .get(p.view)
-                .is_some_and(|v| v.doc == p.doc && v.mode == p.mode);
+        let owned = self.input_owned(&p);
         // Jump labels made stale (an edit, a paste, a new selection) are
         // not on screen: their wait is gone and the key acts as usual.
         let stale = matches!(p.kind, InputKind::JumpLabel { .. }) && !self.labels_current();

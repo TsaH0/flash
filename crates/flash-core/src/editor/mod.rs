@@ -1099,6 +1099,7 @@ impl Editor {
         // Jump labels the event made stale (a paste, a reply) stop
         // waiting (Stage 11b-2 review).
         fx.pending |= self.drop_stale_labels();
+        fx.pending |= self.drop_stale_input();
         // The search prompt's input changed: search again.
         fx = fx.or(self.search_incremental());
         if let Some(view) = self.focus {

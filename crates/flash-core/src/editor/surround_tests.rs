@@ -162,3 +162,26 @@ fn errors() {
     assert_eq!(ed.message(), "Cursor on ambiguous surround pair");
     assert_eq!(text(&ed, v), "x \"a\" y");
 }
+
+/// Review of `9a8af5b` (High): a paste while `m r` waits for the new pair
+/// moved the text, and the second key edited the pair's old offsets
+/// (`(ABCx)ABC` became `[A]Cx)ABC`). An edit while a key is awaited
+/// drops the wait; the next key acts as usual.
+#[test]
+fn review_a_paste_while_m_r_waits_drops_it() {
+    let (mut ed, v) = editor("(x)\n");
+    ed.set_selection(v, Selection::point(1)).unwrap();
+    press(&mut ed, "m r (");
+    assert!(ed.awaiting_input());
+    ed.handle(&Event::Paste { text: "ABC".into() });
+    assert!(!ed.awaiting_input(), "the wait is gone with the edit");
+    let after_paste = text(&ed, v);
+    press(&mut ed, "[");
+    assert_eq!(text(&ed, v), after_paste, "no edit at stale offsets");
+    // The same for a pending find (`f`): the key after the paste is a
+    // key of its own, not the find's argument.
+    let (mut ed, _) = editor("abc\n");
+    press(&mut ed, "f");
+    ed.handle(&Event::Paste { text: "Z".into() });
+    assert!(!ed.awaiting_input());
+}
