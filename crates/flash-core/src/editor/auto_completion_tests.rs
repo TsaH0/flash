@@ -267,3 +267,116 @@ fn review_a_slow_answer_does_not_swallow_the_next_pause() {
     next.extend(completions(&mut ed));
     assert_eq!(next, [11], "the latest pause asks, once");
 }
+
+// ---- Review of `b0e476b` ----
+
+/// A save conflict's question while insert mode waits for an answer.
+fn conflict_question(ed: &mut Editor, view: ViewId) {
+    let doc = ed.view(view).unwrap().doc();
+    let node = ed.document(doc).unwrap().history().head();
+    ed.saved_node(
+        doc,
+        "a.rs".into(),
+        node,
+        Err(crate::file::SaveError::Conflict),
+    );
+    assert_eq!(ed.input_mode(), ModeId::QUESTION);
+}
+
+/// High: a completion answered while the overwrite question was open
+/// opened its list over it, and `ret` accepted the completion instead of
+/// answering the question.
+#[test]
+fn review_a_late_completion_does_not_open_over_a_question() {
+    let (mut ed, doc, view) = typing(true);
+    key_at(&mut ed, "v e", ms(10));
+    ed.tick_at(ms(1_000));
+    let call = calls(&mut ed).pop().unwrap();
+    conflict_question(&mut ed, view);
+    assert_eq!(ed.view(view).unwrap().mode(), ModeId::INSERT);
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("vector", None)]),
+    ));
+    assert!(ed.popup().is_none(), "no list behind a question");
+    key_at(&mut ed, "ret", ms(1_100));
+    let text = ed.document(doc).unwrap().text().to_string();
+    assert_eq!(text, "let x = ve\n", "ret did not accept a completion");
+    // The question still has the keys (it binds y, n, esc, not ret).
+    assert_eq!(ed.input_mode(), ModeId::QUESTION);
+    // A list already open when the question comes is not used either.
+    let (mut ed, doc, view) = typing(true);
+    key_at(&mut ed, "v e", ms(10));
+    ed.tick_at(ms(1_000));
+    let call = calls(&mut ed).pop().unwrap();
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("vector", None)]),
+    ));
+    assert!(ed.popup().is_some());
+    conflict_question(&mut ed, view);
+    assert!(ed.popup().is_none());
+    key_at(&mut ed, "ret", ms(1_100));
+    let text = ed.document(doc).unwrap().text().to_string();
+    assert_eq!(text, "let x = ve\n");
+}
+
+/// The pause does not ask while a prompt or question covers insert mode.
+#[test]
+fn review_the_pause_does_not_ask_behind_a_prompt() {
+    let (mut ed, _, view) = typing(true);
+    key_at(&mut ed, "v e", ms(10));
+    conflict_question(&mut ed, view);
+    ed.tick_at(ms(1_000));
+    assert_eq!(completions(&mut ed), [] as [usize; 0]);
+}
+
+/// Medium: accepting a completion counted as typing, so a pause after it
+/// asked again and the next `ret` accepted a second item instead of
+/// starting a line.
+#[test]
+fn review_accepting_does_not_ask_again() {
+    let (mut ed, doc, _) = typing(true);
+    key_at(&mut ed, "v e", ms(10));
+    ed.tick_at(ms(1_000));
+    let call = calls(&mut ed).pop().unwrap();
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("vector", None)]),
+    ));
+    key_at(&mut ed, "ret", ms(1_100));
+    assert_eq!(
+        ed.document(doc).unwrap().text().to_string(),
+        "let x = vector\n"
+    );
+    assert_eq!(ed.deadline(), None, "no pause after an accept");
+    ed.tick_at(ms(2_000));
+    assert_eq!(completions(&mut ed), [] as [usize; 0]);
+    key_at(&mut ed, "ret", ms(2_100));
+    assert_eq!(
+        ed.document(doc).unwrap().text().to_string(),
+        "let x = vector\n\n"
+    );
+    // Typing after the accept asks again, as usual.
+    key_at(&mut ed, "a b", ms(2_200));
+    assert!(ed.deadline().is_some());
+}
+
+/// Leaving insert mode ends its outstanding completion: `esc i` with the
+/// cursor back where it was asked does not bring the old answer back.
+#[test]
+fn review_leaving_the_mode_ends_its_ask() {
+    let (mut ed, _, view) = typing(true);
+    key_at(&mut ed, "v e", ms(10));
+    ed.tick_at(ms(1_000));
+    let call = calls(&mut ed).pop().unwrap();
+    key_at(&mut ed, "esc i", ms(1_100));
+    ed.set_selection(view, Selection::point(call.offset))
+        .unwrap();
+    assert_eq!(ed.view(view).unwrap().mode(), ModeId::INSERT);
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("vector", None)]),
+    ));
+    assert!(ed.popup().is_none());
+}

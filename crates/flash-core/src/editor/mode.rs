@@ -306,6 +306,10 @@ impl Editor {
         let mut fx = Effects::default();
         if from != mode {
             fx.mode = true;
+            // Hover and completion were asked for in the old mode: their
+            // answers (and a pending automatic ask) are not for the new
+            // one, even after a mode change and back (review of `b0e476b`).
+            self.end_mode_calls(view);
             // The hook checkpoints the undo group (PLAN Stage 5); the
             // checkpoint is also made here so it holds without hooks.
             if let Ok(doc) = self.document_of_mut(view) {

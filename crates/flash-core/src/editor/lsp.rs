@@ -433,7 +433,9 @@ impl Editor {
         {
             return stale;
         }
-        let in_place = self.focus == Some(call.view)
+        // Not under a prompt or question: its keys are the prompt's.
+        let in_place = self.prompt.is_none()
+            && self.focus == Some(call.view)
             && self.views.get(call.view).map(|v| v.mode) == Some(call.mode)
             && self.cursor_position(call.view) == Some(call.at);
         use ReplyOutcome::{Empty, Failed, TimedOut, Used};
@@ -491,7 +493,8 @@ impl Editor {
     /// document at the same revision, the primary cursor where it was.
     pub fn popup(&self) -> Option<&Popup> {
         let p = self.popup.as_ref()?;
-        let current = self.focus == Some(p.view)
+        let current = self.prompt.is_none()
+            && self.focus == Some(p.view)
             && self
                 .views
                 .get(p.view)
@@ -520,6 +523,21 @@ impl Editor {
     }
 
     /// Whether the completion list is open (its key layer resolves first).
+    /// Ends `view`'s outstanding hover or completion call (its answer is
+    /// then stale), its popup, and a pending automatic ask: `view` left the
+    /// mode they were for.
+    pub(crate) fn end_mode_calls(&mut self, view: ViewId) {
+        if self.lsp_call.as_ref().is_some_and(|c| {
+            c.view == view && matches!(c.kind, CallKind::Hover | CallKind::Completion)
+        }) {
+            self.lsp_call = None;
+        }
+        if self.popup.as_ref().is_some_and(|p| p.view == view) {
+            self.popup = None;
+        }
+        self.drop_auto_completion(view);
+    }
+
     pub(crate) fn completion_open(&self) -> bool {
         self.popup()
             .is_some_and(|p| matches!(p.content, PopupContent::Completion { .. }))
@@ -563,6 +581,9 @@ impl Editor {
             return Effects::default();
         };
         self.popup = None;
+        // The accepted text is not typing: no automatic ask after it
+        // (review of `b0e476b`: the next `ret` accepted a second item).
+        self.completion_accepted = true;
         let fx = Effects {
             popup: true,
             ..Effects::default()
