@@ -1863,3 +1863,25 @@ fn a_wide_grapheme_under_the_cursor_at_the_gutters_edge_is_drawn() {
     assert_eq!(s.row(0), "1 234567日");
     assert_eq!(s.cursor, Some((2 + 7 - 1, 0)));
 }
+
+/// Stage 11b-1: a key waiting for its argument (`f`, `r`) shows on the
+/// status line like a pending sequence, and goes when the argument comes.
+#[test]
+fn a_pending_argument_shows_on_the_status_line() {
+    let mut ed = Editor::new(40, 3);
+    let doc = ed.open(Text::from("one two"), None);
+    ed.open_view(doc).unwrap();
+    ed.handle(&plain(KeyCode::Char('2')));
+    ed.handle(&plain(KeyCode::Char('f')));
+    assert!(
+        screen(&ed).row(2).starts_with("NORMAL f  "),
+        "{}",
+        screen(&ed).row(2)
+    );
+    ed.handle(&plain(KeyCode::Char('o')));
+    assert!(
+        screen(&ed).row(2).starts_with("NORMAL  "),
+        "{}",
+        screen(&ed).row(2)
+    );
+}

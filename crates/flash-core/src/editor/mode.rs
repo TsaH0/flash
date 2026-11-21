@@ -294,6 +294,10 @@ impl Editor {
         let from = v.mode;
         v.mode = mode;
         self.keymap.cancel();
+        if from != mode {
+            // A pending argument was asked for in the old mode (11b-1).
+            self.cancel_input();
+        }
         let mut fx = Effects::default();
         if from != mode {
             fx.mode = true;

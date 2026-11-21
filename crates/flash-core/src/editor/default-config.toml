@@ -111,6 +111,13 @@ N = "search-previous"
 "C-v" = "paste-after"
 "C-pageup" = "previous-view"
 "C-pagedown" = "next-view"
+# Helix 25.07.1: keys that read the next key (Stage 11b-1 T1; DECISIONS 072).
+t = "find-till-char"
+f = "find-next-char"
+T = "till-prev-char"
+F = "find-prev-char"
+r = "replace-char"
+"A-." = "repeat-last-motion"
 
 # Extend mode: the same motions, but they extend each selection.
 [keys.extend]
@@ -181,6 +188,13 @@ N = "extend-search-previous"
 "C-s" = "save"
 "C-q" = "quit"
 "C-z" = "suspend"
+# Helix 25.07.1: keys that read the next key (Stage 11b-1 T1; DECISIONS 072).
+t = "extend-till-char"
+f = "extend-next-char"
+T = "extend-till-prev-char"
+F = "extend-prev-char"
+r = "replace-char"
+"A-." = "repeat-last-motion"
 
 # Insert mode: unbound printable keys are typed. These are the Stage 6 keys.
 [keys.insert]

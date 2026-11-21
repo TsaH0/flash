@@ -11,7 +11,7 @@ normal	t	find_till_char	S	find-till-char	build	11b-1	-
 normal	f	find_next_char	S	find-next-char	build	11b-1	-
 normal	T	till_prev_char	S	till-prev-char	build	11b-1	-
 normal	F	find_prev_char	S	find-prev-char	build	11b-1	-
-normal	r	replace	S	replace	build	11b-1	-
+normal	r	replace	S	replace-char	build	11b-1	-
 normal	R	replace_with_yanked	S	replace-with-yanked	build	11b-1	-
 normal	A-.	repeat_last_motion	S	repeat-last-motion	build	11b-1	-
 normal	~	switch_case	S	switch-case	build	11b-1	-
@@ -333,7 +333,7 @@ select	t	extend_till_char	S	extend-till-char	build	11b-1	-
 select	f	extend_next_char	S	extend-next-char	build	11b-1	-
 select	T	extend_till_prev_char	S	extend-till-prev-char	build	11b-1	-
 select	F	extend_prev_char	S	extend-prev-char	build	11b-1	-
-select	r	replace	S	replace	build	11b-1	-
+select	r	replace	S	replace-char	build	11b-1	-
 select	R	replace_with_yanked	S	replace-with-yanked	build	11b-1	-
 select	A-.	repeat_last_motion	S	repeat-last-motion	build	11b-1	-
 select	~	switch_case	S	switch-case	build	11b-1	-

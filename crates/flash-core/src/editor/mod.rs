@@ -51,6 +51,7 @@ mod markers;
 mod mode;
 mod options;
 mod owner;
+mod pending_input;
 mod prompt;
 mod select;
 mod syntax;
@@ -92,6 +93,10 @@ mod lsp_calls_tests;
 mod lsp_tests;
 #[cfg(test)]
 mod markers_tests;
+#[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
+mod pending_input_tests;
 #[cfg(test)]
 pub(crate) mod proptests;
 #[cfg(test)]
@@ -307,6 +312,10 @@ pub struct Editor {
     lsp_call: Option<lsp::PendingCall>,
     popup: Option<crate::lsp::Popup>,
     lsp_goto: Option<lsp::PendingGoto>,
+    /// A command waiting for the next key (`f`, `r`; Stage 11b-1).
+    pending_input: Option<pending_input::PendingInput>,
+    /// The last repeatable motion, for `A-.`.
+    last_motion: Option<pending_input::LastMotion>,
 }
 
 impl Editor {
@@ -355,6 +364,8 @@ impl Editor {
             lsp_call: None,
             popup: None,
             lsp_goto: None,
+            pending_input: None,
+            last_motion: None,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -373,6 +384,7 @@ impl Editor {
             {
                 ed.keymap.cancel();
                 ed.count = None;
+                ed.cancel_input();
             }
             Effects::default()
         });
@@ -985,6 +997,13 @@ impl Editor {
     /// to; an unbound printable key is typed in a mode that inserts
     /// unbound keys. No key is handled anywhere else (PLAN 2.11).
     fn key(&mut self, key: KeyEvent) -> Effects {
+        // A command waiting for the next key takes it first (Stage 11b-1).
+        if let Some(fx) = self.feed_input(key) {
+            return fx;
+        }
+        // The keys so far, to label an argument this key may ask for.
+        let mut keys: KeySeq = self.keymap.pending().iter().copied().collect();
+        keys.push(normalize(key));
         let timeout_ns = self.sequence_timeout_ns();
         let mut fx = Effects::default();
         // Hover text is dismissed by the next key, which then acts as
@@ -1044,6 +1063,7 @@ impl Editor {
             Step::Pending => fx.pending = true,
             Step::Unbound => fx = fx.or(self.unbound(mode, key)),
         }
+        self.label_input(keys);
         fx
     }
 
@@ -1362,6 +1382,7 @@ impl Editor {
         if self.focus != view {
             self.keymap.cancel();
             self.count = None;
+            self.cancel_input();
         }
         self.focus = view;
     }

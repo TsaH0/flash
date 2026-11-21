@@ -2144,3 +2144,50 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   match shown. Pressing `n` again repeats it.
 - **Reopen if:** a command should apply a late result after the user
   moved, such as a jump the user asked to queue.
+
+## 072 — Keys that read the next key: pending input, owned by its pane
+
+- **Date:** 2026-11-21 (Stage 11b-1 T1; design §3 and §8)
+- **Decision:** `f t F T` (`find-next-char`, `find-till-char`,
+  `find-prev-char`, `till-prev-char`, and the `extend-…` forms in extend
+  mode), `r` (`replace-char`) and `A-.` (`repeat-last-motion`) work as
+  in Helix 25.07.1. They are built on one mechanism: a command records
+  what it waits for, and the next key goes to it before any keymap
+  lookup (`Editor::key`).
+  - **Keys:** a character key is taken whatever its modifiers (Helix's
+    `KeyCode::Char(ch), ..`). `ret` means a line ending: a find goes to
+    the line's end (`find_char_line_ending`, CRLF as one grapheme), and
+    `r ret` writes the document's line ending. `tab` is `\t`. Any other
+    key, `esc` included, cancels.
+  - **Ownership** (owner): the argument belongs to the pane, document and
+    mode it was asked for in. A focus change (`focus_to`), a mode change
+    (`set_mode`), or a closed view cancels it. A key arriving with a
+    prompt open, or in another pane, document or mode, drops it, and the
+    key then acts as usual. So `f` in one pane cannot be answered by a
+    key meant for another.
+  - **Finds** count chars over the whole document from the cursor, as
+    Helix does. The move form selects from the cursor to the found char,
+    and the extend form keeps the anchor (`put_cursor`).
+  - **`r`** replaces every grapheme of every selection, line endings
+    included (Helix's `replace`), as one undo step, and leaves extend
+    mode.
+  - **`A-.`** replays the last char find with its own count and extend
+    flag, `count` times (Helix's `last_motion`). `f ret` is not
+    repeatable, as in Helix.
+  - The status line shows the waiting keys like a pending sequence
+    (`Editor::awaiting_keys`).
+  - Helix's `replace` is `replace-char` here. Flash's `replace` (the
+    regex replace in the selections, `:replace /a/b/`) keeps its name;
+    existing commands stay (owner).
+- **Alternatives:** a binding per character (thousands of entries and no
+  Unicode); a prompt (visible where Helix shows nothing); keeping line
+  endings in `r` (the plan's first draft; Helix replaces them).
+- **Evidence:** `editor::pending_input_tests` (finds in both directions
+  and modes, counts, `ret` on LF and CRLF, `esc`, a modified key, `f i`,
+  no match, `A-.` with a count and in extend mode, `r` with `ret`, a
+  combining grapheme and extend mode, undo, and ownership across a
+  focus change, an API mode change and a closed document). Also
+  `render::tests::a_pending_argument_shows_on_the_status_line` and
+  `editor::parity_tests`.
+- **Reopen if:** a key needs a two-key argument (`m r` in 11b-2 extends
+  `InputKind`), or Helix changes how modifiers are read.
