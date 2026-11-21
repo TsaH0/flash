@@ -18,7 +18,7 @@
 //! [`Text`]'s line model).
 
 pub(crate) use cache::SpanCache;
-pub use cache::{Span, SyntaxDone, SyntaxJob, SyntaxSpan};
+pub use cache::{ObjectAnswer, ObjectKind, ObjectQuery, Span, SyntaxDone, SyntaxJob, SyntaxSpan};
 
 use crate::changeset::{ChangeSet, Group};
 use crate::document::Revision;

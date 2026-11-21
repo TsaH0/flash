@@ -1483,6 +1483,7 @@ fn highlighted(s: &str, w: u16, h: u16) -> Editor {
         spans,
         captures: std::sync::Arc::from(vec!["keyword".to_owned()]),
         error: None,
+        objects: None,
     });
     assert!(fx.syntax);
     ed

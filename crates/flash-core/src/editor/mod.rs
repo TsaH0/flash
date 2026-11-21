@@ -358,6 +358,10 @@ pub struct Editor {
     macros: macros::Macros,
     /// Each tile's jumplist, on the view the tile shows (Stage 11b-1 T6).
     jumps: slotmap::SecondaryMap<ViewId, jumps::Jumps>,
+    /// The tree-sitter object request waiting for the worker, and the
+    /// next request's number (Stage 11b-2).
+    object_request: Option<builtin::objects::PendingObjects>,
+    next_object_request: u64,
 }
 
 impl Editor {
@@ -415,6 +419,8 @@ impl Editor {
             next_opened: 0,
             macros: macros::Macros::default(),
             jumps: slotmap::SecondaryMap::new(),
+            object_request: None,
+            next_object_request: 1,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();

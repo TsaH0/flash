@@ -44,6 +44,8 @@ struct Compiled {
     language: Language,
     query: Query,
     captures: Arc<[String]>,
+    /// The textobject query, if the language has one that compiles.
+    objects: Option<Query>,
 }
 
 /// A parser, a query cursor, and the queries compiled so far (lazily: the
@@ -118,6 +120,7 @@ impl Syntax {
                     spans: Vec::new(),
                     captures: Arc::from(Vec::new()),
                     error: Some(message),
+                    objects: None,
                 });
             }
         };
@@ -157,6 +160,10 @@ impl Syntax {
             &job.text,
             &job.windows,
         );
+        let objects = job
+            .objects
+            .as_ref()
+            .map(|q| crate::objects::answer(compiled.objects.as_ref(), &tree, &job.text, q));
         *state = Some(DocState {
             tree,
             revision: job.revision,
@@ -171,6 +178,7 @@ impl Syntax {
             spans,
             captures: Arc::clone(&compiled.captures),
             error: None,
+            objects,
         })
     }
 
@@ -191,7 +199,10 @@ fn compiled<'a>(
     let entry = cache
         .entry(language.to_owned())
         .or_insert_with(|| match grammar(language) {
-            Some(g) => compile((g.language)(), g.highlights),
+            Some(g) => compile((g.language)(), g.highlights).map(|mut c| {
+                c.objects = crate::objects::query(g.name).and_then(Result::ok);
+                c
+            }),
             None => Err(Failed {
                 message: None,
                 reported: false,
@@ -222,6 +233,7 @@ fn compile(language: Language, highlights: &str) -> Result<Compiled, Failed> {
         language,
         query,
         captures,
+        objects: None,
     })
 }
 

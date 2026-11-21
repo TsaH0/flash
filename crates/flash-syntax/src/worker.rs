@@ -128,8 +128,12 @@ impl Drop for SyntaxWorker {
 /// reset if `new` does not start where `old` ends).
 pub(crate) fn merge(old: SyntaxJob, new: SyntaxJob) -> SyntaxJob {
     let continues = matches!(&new.edits, Edits::Incremental { base, .. } if *base == old.revision);
+    // A later highlight job keeps an object query still unanswered
+    // (Stage 11b-2).
+    let objects = new.objects.clone().or_else(|| old.objects.clone());
     SyntaxJob {
         edits: old.edits.then(new.edits, continues),
+        objects,
         ..new
     }
 }
