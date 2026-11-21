@@ -8,12 +8,14 @@
 
 use std::path::{Path, PathBuf};
 
+use super::mode::ModeId;
 use super::prompt::{Prompt, PromptKind};
 use super::{Context, DocumentId, Editor, EditorError, Effects, OptionError, Scope, ViewId};
 use crate::document::{Document, NodeId};
 use crate::file::{DiskState, LoadError, Loaded, SaveError, SaveMethod, Saved};
 use crate::text::Text;
 use crate::transaction::Transaction;
+use crate::{ChangeSet, Range, Selection};
 
 /// Something the editor needs the frontend to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,77 +464,225 @@ impl Editor {
         Effects::default()
     }
 
-    /// Copies every range's text into the register (and the system
-    /// clipboard, joined by the document's line ending); `cut` also
-    /// deletes it, as its own undo step.
-    pub(crate) fn copy(&mut self, view: ViewId, cut: bool) -> Effects {
-        let Ok(doc) = self.view_doc_id(view) else {
+    /// `y` (or `space y` with `+`): every range's text into `register`;
+    /// with `primary_only` (`space Y`), the primary range's (Helix's
+    /// `yank_impl` and `yank_primary_selection_impl`). Select mode ends.
+    pub(crate) fn yank(&mut self, view: ViewId, register: char, primary_only: bool) -> Effects {
+        let Some(pieces) = self.fragments(view, primary_only) else {
             return Effects::default();
         };
-        let document = &self.documents[doc];
-        let Some(selection) = document.selection(view) else {
-            return Effects::default();
-        };
-        if selection.ranges().iter().all(|r| r.is_empty()) {
+        if pieces.iter().all(String::is_empty) {
             return Effects {
                 message: self.report(Some("nothing selected")),
                 ..Effects::default()
             };
         }
-        let text = document.text();
-        let pieces: Vec<String> = selection
-            .ranges()
-            .iter()
-            .map(|r| {
-                text.slice(r.start()..r.end())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default()
-            })
-            .collect();
-        let joined = pieces.join(document.line_ending().as_str());
         let n = pieces.len();
-        self.register = pieces;
-        self.request(Request::Clipboard { text: joined });
-        let s = if n == 1 { "" } else { "s" };
-        let message = format!("{} {n} selection{s}", if cut { "cut" } else { "copied" });
-        let mut fx = Effects::default();
-        if cut {
-            // The delete first: it reports its own result, which would
-            // clear a message set before it (Stage 10b #13). Its error,
-            // if any, is the message.
-            let edit = self.edit(view, false, |t, sel, _| Transaction::delete(t, sel));
-            fx.text |= edit.text;
-            fx.selection |= edit.selection;
-            fx.message |= edit.message;
-            if !self.message.is_empty() {
-                return fx;
+        let message = match self.write_register(register, pieces) {
+            Ok(()) if primary_only => format!("yanked primary selection to register {register}"),
+            Ok(()) => {
+                let s = if n == 1 { "" } else { "s" };
+                format!("yanked {n} selection{s} to register {register}")
             }
+            Err(e) => e.to_string(),
+        };
+        let fx = Effects {
+            message: self.report(Some(message)),
+            requests: !self.requests.is_empty(),
+            ..Effects::default()
+        };
+        fx.or(self.exit_select(view))
+    }
+
+    /// `d`/`c` (and `A-d`/`A-c` without `yank`): the selections go to the
+    /// running command's register (unless it is `_`), then are deleted.
+    /// `d` ends select mode. `c` enters insert mode, or, when every range
+    /// is whole lines, opens a line in their place (Helix's
+    /// `delete_selection_impl`).
+    pub(crate) fn delete_selection(&mut self, view: ViewId, change: bool, yank: bool) -> Effects {
+        let register = self.take_register();
+        let Some((_, doc)) = self.view_document(view) else {
+            return Effects::default();
+        };
+        let linewise = doc
+            .selection(view)
+            .is_some_and(|s| selection_is_linewise(doc.text(), s));
+        let mut yanked = None;
+        if yank && register != '_' {
+            let Some(pieces) = self.fragments(view, false) else {
+                return Effects::default();
+            };
+            let n = pieces.len();
+            if let Err(e) = self.write_register(register, pieces) {
+                return self.notify(e);
+            }
+            yanked = Some(n);
         }
-        fx.message |= self.report(Some(message));
+        let mut fx = self.edit(view, false, |t, sel, _| Transaction::delete(t, sel));
+        // Say what was cut, after the delete, which reports its own result
+        // (Stage 10b #13); an error from the delete stays the message.
+        if let Some(n) = yanked.filter(|_| self.message.is_empty()) {
+            let s = if n == 1 { "" } else { "s" };
+            fx.message |= self.report(Some(format!("cut {n} selection{s} to register {register}")));
+        }
+        if !change {
+            return fx.or(self.exit_select(view));
+        }
+        if linewise {
+            let cx = Context {
+                view: Some(view),
+                ..Context::default()
+            };
+            fx.or(self.run_named("open-above", &cx))
+        } else {
+            fx.or(self.set_mode(view, ModeId::INSERT))
+        }
+    }
+
+    /// Pastes `register` `count` times, as Helix's `paste_impl`: piece `i`
+    /// at range `i`, the last piece repeated for any further ranges; at
+    /// each range's start (`Before`), end (`After`) or cursor (`Cursor`),
+    /// or, when any piece ends with a line ending, line-wise at the start
+    /// of the range's line or the next one. Line endings become the
+    /// document's. In normal mode the pasted text is selected. Its own
+    /// undo step.
+    pub(crate) fn paste(
+        &mut self,
+        view: ViewId,
+        register: char,
+        at: Paste,
+        count: usize,
+    ) -> Effects {
+        let values = match self.read_register(register, view) {
+            Ok(v) if !v.is_empty() => v,
+            Ok(_) => return Effects::default(),
+            Err(e) => return self.notify(e),
+        };
+        let Some(v) = self.views.get(view) else {
+            return Effects::default();
+        };
+        let mode = v.mode;
+        let block = self.block_cursor(view);
+        let insert = self.modes.flags(mode).insert_unbound;
+        if insert {
+            let _ = self.checkpoint(view);
+        }
+        let linewise = values.iter().any(|v| v.ends_with(['\n', '\r']));
+        let fx = self.edit(view, false, |text, sel, ending| {
+            let pieces: Vec<String> = values
+                .iter()
+                .map(|v| with_line_ending(v, ending.as_str()).repeat(count.max(1)))
+                .collect();
+            let last = pieces.last().cloned().unwrap_or_default();
+            let mut edits = Vec::with_capacity(sel.ranges().len());
+            let mut ranges = Vec::with_capacity(sel.ranges().len());
+            let mut offset = 0;
+            for (i, r) in sel.ranges().iter().enumerate() {
+                let pos = match (at, linewise) {
+                    (Paste::Before, true) => text.line_start(text.line_of_offset(r.start())?)?,
+                    (Paste::After, true) => {
+                        let last_grapheme = if r.end() > r.start() {
+                            super::mode::prev(text, r.end())
+                        } else {
+                            r.end()
+                        };
+                        let line = text.line_of_offset(last_grapheme)?;
+                        if line + 1 < text.line_count() {
+                            text.line_start(line + 1)?
+                        } else {
+                            text.byte_len()
+                        }
+                    }
+                    (Paste::Before, false) => r.start(),
+                    (Paste::After, false) => r.end(),
+                    (Paste::Cursor, _) if block => super::mode::cursor_grapheme(text, *r)?,
+                    (Paste::Cursor, _) => r.head(),
+                };
+                let piece = pieces.get(i).unwrap_or(&last).clone();
+                let anchor = offset + pos;
+                let head = anchor + piece.len();
+                ranges.push(if r.head() < r.anchor() {
+                    Range::new(head, anchor)
+                } else {
+                    Range::new(anchor, head)
+                });
+                offset += piece.len();
+                edits.push((pos..pos, piece));
+            }
+            let changes = ChangeSet::from_edits(text.byte_len(), edits)
+                .map_err(crate::transaction::TransactionError::from)?;
+            let selection = (mode == ModeId::NORMAL)
+                .then(|| Selection::new(ranges, sel.primary_index()).ok())
+                .flatten();
+            Ok(Transaction::new(changes, selection))
+        });
+        if insert {
+            let _ = self.checkpoint(view);
+        }
         fx
     }
 
-    /// Pastes the register: piece `i` at range `i` when the counts match,
-    /// else all pieces joined at every range. Its own undo step.
-    pub(crate) fn paste_register(&mut self, view: ViewId) -> Effects {
-        if self.register.is_empty() {
-            return Effects {
-                message: self.report(Some("nothing to paste")),
-                ..Effects::default()
-            };
-        }
-        let register = std::mem::take(&mut self.register);
-        let fx = self.edit(view, false, |t, sel, ending| {
-            let k = sel.ranges().len();
-            if register.len() == k {
-                Transaction::paste(t, sel, &register)
-            } else {
-                let joined = register.join(ending.as_str());
-                Transaction::paste(t, sel, &vec![joined; k])
-            }
+    /// `R`: each non-empty selection becomes the register's piece for it
+    /// (the last repeated), `count` times, as one step; select mode ends
+    /// (Helix's `replace_with_yanked_impl`).
+    pub(crate) fn replace_with_yanked(
+        &mut self,
+        view: ViewId,
+        register: char,
+        count: usize,
+    ) -> Effects {
+        let values = match self.read_register(register, view) {
+            Ok(v) if !v.is_empty() => v,
+            Ok(_) => return Effects::default(),
+            Err(e) => return self.notify(e),
+        };
+        let fx = self.edit(view, false, |text, sel, ending| {
+            let pieces: Vec<String> = values
+                .iter()
+                .map(|v| with_line_ending(v, ending.as_str()).repeat(count.max(1)))
+                .collect();
+            let last = pieces.last().cloned().unwrap_or_default();
+            let edits = sel
+                .ranges()
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| !r.is_empty())
+                .map(|(i, r)| (r.start()..r.end(), pieces.get(i).unwrap_or(&last).clone()));
+            let changes = ChangeSet::from_edits(text.byte_len(), edits)
+                .map_err(crate::transaction::TransactionError::from)?;
+            Ok(Transaction::new(changes, None))
         });
-        self.register = register;
-        fx
+        fx.or(self.exit_select(view))
+    }
+
+    /// Leaves select (extend) mode for normal mode, if `view` is in it.
+    pub(crate) fn exit_select(&mut self, view: ViewId) -> Effects {
+        if self
+            .views
+            .get(view)
+            .is_some_and(|v| v.mode == ModeId::EXTEND)
+        {
+            self.set_mode(view, ModeId::NORMAL)
+        } else {
+            Effects::default()
+        }
+    }
+
+    /// The text of every range of `view` (or the primary's alone).
+    fn fragments(&self, view: ViewId, primary_only: bool) -> Option<Vec<String>> {
+        let (_, doc) = self.view_document(view)?;
+        let selection = doc.selection(view)?;
+        let text = doc.text();
+        let piece = |r: &Range| {
+            text.slice(r.start()..r.end())
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        };
+        Some(if primary_only {
+            vec![piece(selection.primary())]
+        } else {
+            selection.ranges().iter().map(piece).collect()
+        })
     }
 
     /// Handles an event while the prompt is open.
@@ -722,4 +872,53 @@ impl Editor {
             .map(|v| v.doc)
             .ok_or(EditorError::NoSuchView(view))
     }
+}
+
+/// Where [`Editor::paste`] puts each piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Paste {
+    Before,
+    After,
+    Cursor,
+}
+
+/// `s` with every line ending (`\r\n`, `\r`, `\n`) written as `ending`.
+fn with_line_ending(s: &str, ending: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push_str(ending);
+            }
+            '\n' => out.push_str(ending),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether every range is whole lines: it spans a line break, starts at a
+/// line's start and ends at the next line's start or the text's end
+/// (Helix's `selection_is_linewise`).
+fn selection_is_linewise(text: &crate::Text, selection: &Selection) -> bool {
+    selection.ranges().iter().all(|r| {
+        let whole = || -> Result<bool, crate::TextError> {
+            let start_line = text.line_of_offset(r.start())?;
+            if r.is_empty() || start_line == text.line_of_offset(r.end())? {
+                return Ok(false);
+            }
+            let end_line = text.line_of_offset(super::mode::prev(text, r.end()))?;
+            let end = if end_line + 1 < text.line_count() {
+                text.line_start(end_line + 1)?
+            } else {
+                text.byte_len()
+            };
+            Ok(text.line_start(start_line)? == r.start() && end == r.end())
+        };
+        whole().unwrap_or(false)
+    })
 }

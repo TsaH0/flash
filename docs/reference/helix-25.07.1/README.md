@@ -19,11 +19,12 @@ notice in its own file (for example `crates/flash-core/src/motion/word.rs`).
 | `view-editor.rs.txt` | `helix-view/src/editor.rs` | `e9969abee5ba5aad6b8fb6e01d2d4b492262d754b8eac8756b9a041220f8ba48` |
 | `core-search.rs.txt` | `helix-core/src/search.rs` | `5ce8fcc19c4e12bf761b56cd1c37a9e969b95f3f9a1d4a70498cc9cf98275ac5` |
 | `core-selection.rs.txt` | `helix-core/src/selection.rs` | `3b19c1d040dfc63a94de5213987a3eedf68eaa9a48d80409005f179bedfd4097` |
+| `view-register.rs.txt` | `helix-view/src/register.rs` | `1ba9a2ebf2287d623560664dd1cceb61fd8acd078bce137832ffc50415982589` |
 
 Fetched from `https://raw.githubusercontent.com/helix-editor/helix/<commit>/<path>`.
 The first was fetched for the 11b parity table; the others on 2026-11-21
 for the 11b-1 plan (macros, the jumplist, paste, window focus) and its
-Task 1 (finds, `put_cursor`, `repeat_last_motion`).
+Tasks 1 and 2 (finds, `put_cursor`, `repeat_last_motion`, registers).
 
 Generated here:
 - `keys.tsv` (`python3 -I expand.py > keys.tsv`): one line per binding.

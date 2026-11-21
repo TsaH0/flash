@@ -328,17 +328,23 @@ impl Editor {
         let pattern = escape(&selected);
         match Matcher::new(&pattern) {
             Ok(m) => {
-                // A search still running is for the old pattern.
-                self.search.pending = None;
-                self.search.matcher = Some(m);
-                self.search.pattern = pattern;
-                self.search.backward = false;
-                self.search.highlight = true;
+                self.set_search(m);
                 let message = format!("search: {}", self.search.pattern);
                 self.notify(message)
             }
             Err(e) => self.notify(e),
         }
+    }
+
+    /// Makes `matcher` the current search, forward, highlighted (`*`, and
+    /// writing the `/` register). A search still running is for the old
+    /// pattern, so it is dropped.
+    pub(crate) fn set_search(&mut self, matcher: Matcher) {
+        self.search.pending = None;
+        self.search.pattern = matcher.pattern().to_owned();
+        self.search.matcher = Some(matcher);
+        self.search.backward = false;
+        self.search.highlight = true;
     }
 
     /// Stops highlighting matches (the pattern stays for `n`).

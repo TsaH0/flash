@@ -33,6 +33,17 @@ const READY_TARGETS: &[&str] = &[
     "extend-prev-char",
     "replace-char",
     "repeat-last-motion",
+    // Task 2: registers, yank and paste.
+    "select-register",
+    "copy",
+    "paste-after",
+    "paste-before",
+    "replace-with-yanked",
+    "delete-selection-noyank",
+    "change-selection-noyank",
+    "yank-to-clipboard",
+    "yank-main-selection-to-clipboard",
+    "insert-register",
 ];
 
 /// One manifest row.
@@ -296,18 +307,61 @@ fn claims() -> BTreeSet<(String, String)> {
         let mut rest = text.as_str();
         while let Some(at) = rest.find("covers(") {
             rest = &rest[at + "covers(".len()..];
-            let open = rest.find('[').expect("covers(…, &[…])");
-            let close = rest[open..].find(']').expect("covers(…, &[…])") + open;
-            for literal in rest[open + 1..close].split('"').skip(1).step_by(2) {
+            // Only `covers(<editor>, &[<literals>])` claims anything.
+            let Some(comma) = rest.find(',') else { break };
+            let after = rest[comma + 1..].trim_start();
+            let Some(list) = after.strip_prefix("&[") else {
+                panic!(
+                    "{}: covers needs a literal list: covers({}",
+                    path.display(),
+                    &rest[..comma + 1]
+                );
+            };
+            rest = list;
+            let open = 0;
+            let (literals, used) = string_literals(&rest[open..]);
+            for literal in literals {
                 let (mode, keys) = literal
                     .split_once(' ')
                     .unwrap_or_else(|| panic!("{}: claim {literal:?}", path.display()));
                 out.insert((mode.to_owned(), keys.to_owned()));
             }
-            rest = &rest[close..];
+            rest = &rest[open + used..];
         }
     }
     out
+}
+
+/// The string literals before the first `]` outside a literal in `s`
+/// (escapes `\"` and `\\` read as Rust does), and the bytes read.
+fn string_literals(s: &str) -> (Vec<String>, usize) {
+    let mut out = Vec::new();
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            ']' => return (out, i),
+            '"' => {
+                let mut lit = String::new();
+                loop {
+                    match chars.next().expect("unterminated literal") {
+                        (_, '\\') => lit.push(chars.next().expect("escape").1),
+                        (_, '"') => break,
+                        (_, c) => lit.push(c),
+                    }
+                }
+                out.push(lit);
+            }
+            _ => {}
+        }
+    }
+    panic!("covers(…, &[…]) without ]")
+}
+
+#[test]
+fn claims_read_escaped_literals() {
+    let (lits, used) = string_literals(r#""normal \"", "select ]"] tail"#);
+    assert_eq!(lits, ["normal \"", "select ]"]);
+    assert_eq!(&r#""normal \"", "select ]"] tail"#[used..], "] tail");
 }
 
 // ---- The tests ----

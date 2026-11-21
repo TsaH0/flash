@@ -2191,3 +2191,56 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `editor::parity_tests`.
 - **Reopen if:** a key needs a two-key argument (`m r` in 11b-2 extends
   `InputKind`), or Helix changes how modifiers are read.
+
+## 073 — Registers; yank no longer writes the clipboard; Helix's paste
+
+- **Date:** 2026-11-21 (Stage 11b-1 T2; owner confirmed the visible
+  changes on reviewing the plan)
+- **Decision:** registers as Helix 25.07.1 has them
+  (`docs/reference/helix-25.07.1/view-register.rs.txt`):
+  - `"` is the default. Any other char names a register.
+  - `_` discards what is written and reads empty.
+  - `.` (the selections' text), `#` (their indices from 1) and `%` (the
+    document's name) are read-only.
+  - `/` reads the search pattern, and writing it sets the pattern.
+  - `+` and `*` write the system clipboard through `Request::Clipboard`
+    (OSC 52). Reading them is an error until 11c, which needs an
+    external command.
+  - `"x` (`select-register`) selects `x` for the next command, which
+    consumes it whatever it is (Helix's `selected_register`): `" a l y`
+    yanks to `"`. It reaches the command through an editor slot
+    (`take_register`), not a new `Context` field.
+  - **Yank:** `y` writes the register only. The clipboard is
+    `space y` (every selection) and `space Y` (the primary), as Helix
+    does (visible change, owner). `y`, `d`, `p`, `P` and `R` leave select
+    mode.
+  - **Delete and change:** `d`/`c` yank unless the register is `_`;
+    `A-d`/`A-c` do not yank. `c` on whole lines deletes them and opens a
+    line in their place (Helix's `selection_is_linewise`), otherwise it
+    enters insert mode. A delete that yanks says `cut N selection(s) to
+    register X`, keeping Stage 10b #13; Helix says nothing.
+  - **Paste** ports `paste_impl`. Piece *i* goes to range *i*, and the
+    last piece is repeated for further ranges. A count repeats each
+    piece. When any piece ends with a line ending, the paste is line-wise:
+    at the line's start (`P`) or the next line's start (`p`, the text's
+    end on the last line). Line endings become the document's. In normal
+    mode the pasted text is selected. In insert mode (`C-r`), the paste is
+    its own undo step.
+  - **`R`** (`replace-with-yanked`) pairs pieces the same way, by count.
+- **Changed from Stage 6/7:** a copy sent OSC 52 every time, and a paste
+  with a different number of pieces put all of them, joined, at every
+  range. Old tests are updated to the new rules.
+- **Alternatives:** one register (today's), which cannot hold macros or
+  named yanks; reading `+` through OSC 52 queries, which terminals mostly
+  refuse.
+- **Evidence:** `editor::registers_tests` (named, consumed by the next
+  command, `_`, the read-only registers, special reads, `/` sets the
+  search, the clipboard registers and messages, `y` without OSC 52,
+  pairing and counts, line-wise in LF and CRLF documents, the no-yank
+  forms, line-wise change, `R`, select mode leaving, insert `C-r` with
+  `esc` and undo). The pairing, line-wise and consumption rules were each
+  shown to fail a test when broken. Also the updated
+  `editor::commands_tests` and `editor::mode::tests`.
+- **Reopen if:** 11c reads the clipboard (then `+`, `*`, `space p`,
+  `space P` and `space R` are bound), or the owner wants `y` to write the
+  clipboard again.
