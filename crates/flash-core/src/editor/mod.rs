@@ -37,6 +37,7 @@ use crate::selection::{Range, Selection};
 use crate::text::{Direction, Text, TextError};
 use crate::transaction::{Transaction, TransactionError};
 
+mod auto_completion;
 mod builtin;
 mod command;
 mod commands;
@@ -87,6 +88,8 @@ pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
 pub use select::RegexAction;
 pub use tiles::{Rect, Separator};
 
+#[cfg(test)]
+mod auto_completion_tests;
 #[cfg(test)]
 mod backlog_tests;
 #[cfg(test)]
@@ -378,6 +381,8 @@ pub struct Editor {
     next_object_request: u64,
     /// Jump labels waiting for their letters (Stage 11b-2).
     labels: Option<labels::JumpLabels>,
+    /// The completion `auto-completion` will ask for after a pause.
+    auto_completion: Option<auto_completion::AutoCompletion>,
 }
 
 impl Editor {
@@ -439,6 +444,7 @@ impl Editor {
             object_request: None,
             next_object_request: 1,
             labels: None,
+            auto_completion: None,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -1025,9 +1031,15 @@ impl Editor {
     /// [`handle`](Self::handle)s `event` as happening at `now` (nanoseconds
     /// since an epoch the frontend chooses; a trace's `t_ns`). Undo groups
     /// end when typing pauses for longer than the document's group pause.
+    ///
+    /// Anything due by `now` ([`deadline`](Self::deadline)) happens first,
+    /// as if [`tick_at`](Self::tick_at) had been called at its time: a
+    /// replay of the same events at the same times makes the same
+    /// requests, whether or not the frontend ticked.
     pub fn handle_at(&mut self, event: &Event, now: Timestamp) -> Effects {
+        let fx = self.fire_due(now);
         self.now = now;
-        self.handle(event)
+        fx.or(self.handle(event))
     }
 
     /// Applies one input event to the focused view (resizes and Ctrl+Q also
@@ -1098,6 +1110,9 @@ impl Editor {
         fx.scroll |= self.sync_visible();
         // A popup whose cursor, text, or view changed is gone.
         fx.popup |= self.drop_stale_popup();
+        // Typing in insert mode (re)starts auto-completion's pause; any
+        // other key or a paste ends it.
+        self.note_auto_completion(event, fx.text);
         fx.requests = !self.requests.is_empty();
         fx
     }

@@ -37,6 +37,9 @@ pub(crate) struct PendingCall {
     at: usize,
     session: u64,
     attachment: u64,
+    /// Asked by `auto-completion`, not a key: no message for an empty
+    /// answer, a failure, or no server.
+    auto: bool,
 }
 
 /// A definition in a file being loaded: where to put the cursor once it
@@ -320,6 +323,19 @@ impl Editor {
     /// outstanding one (its reply is then dropped). Completion is refused
     /// for several cursors (owner).
     pub(crate) fn lsp_request(&mut self, view: ViewId, kind: CallKind) -> Effects {
+        self.lsp_request_as(view, kind, false)
+    }
+
+    /// [`lsp_request`](Self::lsp_request); `auto`: asked by
+    /// `auto-completion`, so every refusal is quiet.
+    pub(crate) fn lsp_request_as(&mut self, view: ViewId, kind: CallKind, auto: bool) -> Effects {
+        let quiet = |ed: &mut Editor, message: &str| {
+            if auto {
+                Effects::default()
+            } else {
+                ed.notify(message.to_owned())
+            }
+        };
         let Some(doc) = self.views.get(view).map(|v| v.doc) else {
             return Effects::default();
         };
@@ -331,12 +347,12 @@ impl Editor {
         };
         let cursors = document.selection(view).map_or(0, |s| s.ranges().len());
         if kind == CallKind::Completion && cursors > 1 {
-            return self.notify("completion works with one cursor");
+            return quiet(self, "completion works with one cursor");
         }
         let revision = document.revision();
         let text = document.text().clone();
         let Some(lsp) = document.lsp_state_mut() else {
-            return self.notify("no language server for this document");
+            return quiet(self, "no language server for this document");
         };
         let attachment = lsp.attachment;
         let Some(session) = lsp.session else {
@@ -344,7 +360,7 @@ impl Editor {
                 Some(why) => format!("{}: not running ({why})", lsp.server),
                 None => format!("{}: starting", lsp.server),
             };
-            return self.notify(message);
+            return quiet(self, &message);
         };
         if let Some(sync) = lsp.take() {
             self.requests.push(Request::LspSync {
@@ -372,6 +388,7 @@ impl Editor {
             at,
             session,
             attachment,
+            auto,
         });
         Effects {
             requests: true,
@@ -409,6 +426,17 @@ impl Editor {
         let in_place =
             self.focus == Some(call.view) && self.cursor_position(call.view) == Some(call.at);
         use ReplyOutcome::{Empty, Failed, TimedOut, Used};
+        // Nobody pressed a key for an automatic ask: nothing to report.
+        if call.auto {
+            match &reply.body {
+                ReplyBody::Failed(_) => return (Effects::default(), Failed),
+                ReplyBody::TimedOut => return (Effects::default(), TimedOut),
+                ReplyBody::Completion(items) if items.is_empty() => {
+                    return (Effects::default(), Empty);
+                }
+                _ => {}
+            }
+        }
         match reply.body {
             ReplyBody::Failed(why) => (self.notify(format_args!("language server: {why}")), Failed),
             ReplyBody::TimedOut => (self.notify("language server: no answer in time"), TimedOut),

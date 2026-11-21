@@ -38,6 +38,8 @@ impl OptionId {
     pub const SYNTAX_MAX_BYTES: OptionId = OptionId(10);
     pub const LSP: OptionId = OptionId(11);
     pub const LINE_NUMBERS: OptionId = OptionId(12);
+    pub const AUTO_COMPLETION: OptionId = OptionId(13);
+    pub const AUTO_COMPLETION_DELAY_MS: OptionId = OptionId(14);
 }
 
 /// What values an option takes.
@@ -158,7 +160,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 13] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 15] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -248,6 +250,21 @@ impl Options {
                 "Line numbers in a column left of the text: off, absolute, or relative (distance in file lines from the primary cursor's line, which shows its own number). Hidden in a view too narrow to keep 8 text columns.",
                 OptionKind::Choice(&["off", "absolute", "relative"]),
                 OptionValue::Choice(0),
+            ),
+            (
+                "auto-completion",
+                "In insert mode, ask the language server for completions after a typing pause (auto-completion-delay-ms) once two word characters are before the cursor; C-space and C-x ask at once either way.",
+                OptionKind::Bool,
+                OptionValue::Bool(false),
+            ),
+            (
+                "auto-completion-delay-ms",
+                "The typing pause before auto-completion asks.",
+                OptionKind::Int {
+                    min: 0,
+                    max: 60_000,
+                },
+                OptionValue::Int(250),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
