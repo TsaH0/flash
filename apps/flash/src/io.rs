@@ -21,7 +21,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use flash_core::file::{self, LoadError, Loaded, SaveError, Saved};
-use flash_core::{DocumentId, Editor, Effects, NodeId, Request, SaveSnapshot};
+use flash_core::{DocumentId, Editor, Effects, NodeId, OpenTarget, Request, SaveSnapshot};
 
 /// Work for the worker thread.
 enum Job {
@@ -33,6 +33,8 @@ enum Job {
     },
     Open {
         path: PathBuf,
+        /// Where the file goes once loaded (Stage 11b-1).
+        target: OpenTarget,
     },
 }
 
@@ -47,6 +49,7 @@ pub enum Done {
     },
     Opened {
         path: PathBuf,
+        target: OpenTarget,
         result: Result<Loaded, LoadError>,
     },
 }
@@ -116,7 +119,7 @@ impl Io {
                     },
                 )))
             }
-            Request::Open { path } => Ok(self.send(editor, Job::Open { path })),
+            Request::Open { path, target } => Ok(self.send(editor, Job::Open { path, target })),
             other => Err(other),
         }
     }
@@ -141,7 +144,11 @@ impl Io {
     pub fn complete(&mut self, editor: &mut Editor, done: Done) -> Effects {
         self.in_flight = self.in_flight.saturating_sub(1);
         match done {
-            Done::Opened { path, result } => editor.opened(path, result),
+            Done::Opened {
+                path,
+                target,
+                result,
+            } => editor.opened_at(path, target, result),
             Done::Saved {
                 doc,
                 path,
@@ -218,9 +225,13 @@ fn run(job: Job) -> Done {
                 result,
             }
         }
-        Job::Open { path } => {
+        Job::Open { path, target } => {
             let result = file::load(&path);
-            Done::Opened { path, result }
+            Done::Opened {
+                path,
+                target,
+                result,
+            }
         }
     }
 }

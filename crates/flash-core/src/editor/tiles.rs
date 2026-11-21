@@ -166,6 +166,142 @@ impl Tiling {
 
 /// The view of a tile that touches the separator after it: the lowest of
 /// a stacked split, the leftmost of a side-by-side one.
+/// A direction to move the focus in (`C-w h j k l`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Side {
+    /// Whether moving this way crosses side-by-side splits.
+    fn across_columns(self) -> bool {
+        matches!(self, Side::Left | Side::Right)
+    }
+
+    fn forward(self) -> bool {
+        matches!(self, Side::Right | Side::Down)
+    }
+}
+
+/// `t`'s children with nested splits of the same orientation flattened,
+/// as Helix's n-ary containers hold them.
+fn children(t: &Tile) -> Vec<&Tile> {
+    fn walk<'a>(t: &'a Tile, vertical: bool, out: &mut Vec<&'a Tile>) {
+        match t {
+            Tile::Split {
+                vertical: v,
+                first,
+                second,
+            } if *v == vertical => {
+                walk(first, vertical, out);
+                walk(second, vertical, out);
+            }
+            other => out.push(other),
+        }
+    }
+    let mut out = Vec::new();
+    if let Tile::Split {
+        vertical,
+        first,
+        second,
+    } = t
+    {
+        walk(first, *vertical, &mut out);
+        walk(second, *vertical, &mut out);
+    }
+    out
+}
+
+fn contains(t: &Tile, view: ViewId) -> bool {
+    match t {
+        Tile::View(v) => *v == view,
+        Tile::Split { first, second, .. } => contains(first, view) || contains(second, view),
+    }
+}
+
+impl Tiling {
+    /// The view to focus moving `side` from `from` (Helix's
+    /// `Tree::find_split_in_direction`): in the nearest enclosing split of
+    /// the right orientation, the sibling on that side; if that is a split,
+    /// its child closest to `from`'s top-left (by x across columns, by y
+    /// down rows), repeatedly. `None` at an edge. `rects` gives every shown
+    /// view's area.
+    pub(crate) fn find_split_in_direction(
+        &self,
+        from: ViewId,
+        side: Side,
+        rects: &[(ViewId, Rect)],
+    ) -> Option<ViewId> {
+        let origin = rects.iter().find(|(v, _)| *v == from)?.1;
+        let corner = |t: &Tile| -> (u16, u16) {
+            fn leaves(t: &Tile, out: &mut Vec<ViewId>) {
+                match t {
+                    Tile::View(v) => out.push(*v),
+                    Tile::Split { first, second, .. } => {
+                        leaves(first, out);
+                        leaves(second, out);
+                    }
+                }
+            }
+            let mut views = Vec::new();
+            leaves(t, &mut views);
+            let mut x = u16::MAX;
+            let mut y = u16::MAX;
+            for (v, r) in rects {
+                if views.contains(v) {
+                    x = x.min(r.x);
+                    y = y.min(r.y);
+                }
+            }
+            (x, y)
+        };
+        // The splits from the root down to `from`.
+        let mut path: Vec<&Tile> = Vec::new();
+        let mut at = self.root.as_ref()?;
+        while let Tile::Split { first, second, .. } = at {
+            path.push(at);
+            at = if contains(first, from) { first } else { second };
+        }
+        for split in path.iter().rev() {
+            let Tile::Split { vertical, .. } = split else {
+                continue;
+            };
+            if *vertical != side.across_columns() {
+                continue;
+            }
+            let kids = children(split);
+            let i = kids.iter().position(|k| contains(k, from))?;
+            let next = if side.forward() {
+                i + 1
+            } else {
+                i.checked_sub(1).unwrap_or(usize::MAX)
+            };
+            let Some(mut target) = kids.get(next).copied() else {
+                continue;
+            };
+            // Into a split: the child closest to `from`'s corner.
+            while let Tile::Split { vertical, .. } = target {
+                let pick = children(target).into_iter().min_by_key(|k| {
+                    let (x, y) = corner(k);
+                    if *vertical {
+                        (i32::from(origin.x) - i32::from(x)).abs()
+                    } else {
+                        (i32::from(origin.y) - i32::from(y)).abs()
+                    }
+                })?;
+                target = pick;
+            }
+            if let Tile::View(v) = target {
+                return Some(*v);
+            }
+        }
+        None
+    }
+}
+
 fn first_view(t: &Tile) -> ViewId {
     match t {
         Tile::View(v) => *v,

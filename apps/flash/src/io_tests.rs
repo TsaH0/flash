@@ -102,8 +102,15 @@ fn an_open_runs_on_the_worker() {
     fs::write(&b, "bee").unwrap();
     let (mut ed, _) = editor_on(&a);
     let (mut io, rx) = worker();
-    io.submit(&mut ed, Request::Open { path: b.clone() })
-        .unwrap();
+    let target = flash_core::OpenTarget::default();
+    io.submit(
+        &mut ed,
+        Request::Open {
+            path: b.clone(),
+            target,
+        },
+    )
+    .unwrap();
     let done = rx.recv_timeout(WAIT).unwrap();
     io.complete(&mut ed, done);
     let doc = ed.view(ed.focus().unwrap()).unwrap().doc();

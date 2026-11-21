@@ -12,7 +12,7 @@ use super::commands::Paste;
 use super::mode::{self, ModeId};
 use super::owner::Owner;
 use super::pending_input::InputKind;
-use super::{Editor, Effects, Prompt, PromptKind, RegexAction, Request, ViewId};
+use super::{Editor, Effects, OpenTarget, Prompt, PromptKind, RegexAction, Request, ViewId};
 use crate::lsp::CallKind;
 use crate::motion::word::WordTarget;
 use crate::{Direction, Motion, Movement, Range, Selection, Transaction};
@@ -21,6 +21,7 @@ mod edit;
 mod find;
 mod goto;
 mod selections;
+mod windows;
 
 type Body = fn(&mut Editor, &Context<'_>) -> Effects;
 
@@ -343,6 +344,7 @@ static COMMANDS: &[(&str, &str, Body)] = &[
             Some(path) => {
                 ed.request(Request::Open {
                     path: PathBuf::from(path),
+                    target: OpenTarget::default(),
                 });
                 Effects::default()
             }
@@ -913,6 +915,7 @@ pub(crate) fn register(ed: &mut Editor) {
         .chain(goto::COMMANDS)
         .chain(edit::COMMANDS)
         .chain(selections::COMMANDS)
+        .chain(windows::COMMANDS)
     {
         let run: Arc<CommandFn> = Arc::new(body);
         let registered = ed.commands.register(name, Owner::BUILTIN, doc, run);

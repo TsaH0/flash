@@ -154,7 +154,8 @@ fn a_definition_in_a_file_not_open_moves_the_cursor_once_it_loads() {
             .filter(|r| matches!(r, Request::Open { .. }))
             .collect::<Vec<_>>(),
         [Request::Open {
-            path: "b.rs".into()
+            path: "b.rs".into(),
+            target: OpenTarget::default()
         }]
     );
     assert_eq!(ed.focus(), Some(view), "nothing moves before the load");

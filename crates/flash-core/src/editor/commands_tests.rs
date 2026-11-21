@@ -419,7 +419,13 @@ fn open_requests_and_results() {
     typed(&mut ed, "two.txt");
     ed.handle(&plain(KeyCode::Enter));
     let path = PathBuf::from("two.txt");
-    assert_eq!(ed.take_requests(), [Request::Open { path: path.clone() }]);
+    assert_eq!(
+        ed.take_requests(),
+        [Request::Open {
+            path: path.clone(),
+            target: OpenTarget::default()
+        }]
+    );
     let fx = ed.opened(path.clone(), Ok(loaded("two\n")));
     assert!(fx.needs_redraw());
     let focus = ed.focus().unwrap();

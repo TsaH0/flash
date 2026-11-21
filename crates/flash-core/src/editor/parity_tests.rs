@@ -22,7 +22,7 @@ const REMOVALS_PENDING: bool = true;
 
 /// Sticky `Z` rows share their targets with `z`; they come with Task 5's
 /// sticky layers.
-const STICKY_PENDING: bool = true;
+const STICKY_PENDING: bool = false;
 
 /// The targets whose rows must be ready (bound and claimed) by now. Each
 /// 11b-1 task adds its own; Task 6 replaces the list with the gate column.
@@ -198,6 +198,21 @@ const READY_TARGETS: &[&str] = &[
     "trim-selections",
     "undo",
     "unindent",
+    // Task 5: windows, sticky Z, opening files.
+    "next-tile",
+    "split",
+    "vsplit",
+    "close-view",
+    "only",
+    "jump-view-left",
+    "jump-view-right",
+    "jump-view-up",
+    "jump-view-down",
+    "hsplit-new",
+    "vsplit-new",
+    "goto-file",
+    "goto-file-hsplit",
+    "goto-file-vsplit",
 ];
 
 /// One manifest row.
@@ -475,6 +490,11 @@ fn claims() -> BTreeSet<(String, String)> {
             let open = 0;
             let (literals, used) = string_literals(&rest[open..]);
             for literal in literals {
+                assert!(
+                    !literal.contains('{'),
+                    "{}: covers takes literal rows (not format!): {literal:?}",
+                    path.display()
+                );
                 let (mode, keys) = literal
                     .split_once(' ')
                     .unwrap_or_else(|| panic!("{}: claim {literal:?}", path.display()));

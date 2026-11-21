@@ -59,7 +59,7 @@ mod syntax;
 mod tiles;
 
 pub use command::{CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
-pub use commands::{Request, SaveSnapshot};
+pub use commands::{OpenTarget, Place, Request, SaveSnapshot};
 pub use config::{ConfigError, DEFAULT_CONFIG};
 pub use event::{Event, KeyCode, KeyEvent, Modifiers};
 pub use find::{INLINE_MAX as SEARCH_INLINE_MAX, SearchDone, SearchJob};
@@ -117,6 +117,8 @@ mod syntax_tests;
 mod test_keys;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod windows_tests;
 #[cfg(test)]
 mod word_keys_tests;
 
@@ -479,6 +481,17 @@ impl Editor {
 
     /// Opens a view of `doc` with a cursor at 0 and focuses it.
     pub fn open_view(&mut self, doc: DocumentId) -> Result<ViewId, EditorError> {
+        let view = self.new_view(doc)?;
+        self.show(view);
+        self.focus_to(Some(view));
+        self.relayout();
+        self.emit(EditorEvent::ViewOpened { view });
+        self.enforce_min(view);
+        Ok(view)
+    }
+
+    /// A new view of `doc`, cursor at 0, not shown or focused yet.
+    pub(crate) fn new_view(&mut self, doc: DocumentId) -> Result<ViewId, EditorError> {
         let (width, height) = self.view_area();
         let document = self
             .documents
@@ -501,11 +514,6 @@ impl Editor {
             mode: ModeId::NORMAL,
         });
         document.add_view(view);
-        self.show(view);
-        self.focus_to(Some(view));
-        self.relayout();
-        self.emit(EditorEvent::ViewOpened { view });
-        self.enforce_min(view);
         Ok(view)
     }
 
@@ -1042,7 +1050,7 @@ impl Editor {
                 if self.completion_open() {
                     match resolved.step {
                         Step::Run(action) => return fx.or(self.run_action(&action)),
-                        Step::Pending => {
+                        Step::Pending | Step::Cancelled => {
                             fx.pending = true;
                             return fx;
                         }
@@ -1074,7 +1082,7 @@ impl Editor {
         }
         match resolved.step {
             Step::Run(action) => fx = fx.or(self.run_action(&action)),
-            Step::Pending => fx.pending = true,
+            Step::Pending | Step::Cancelled => fx.pending = true,
             Step::Unbound => fx = fx.or(self.unbound(mode, key)),
         }
         self.label_input(keys);

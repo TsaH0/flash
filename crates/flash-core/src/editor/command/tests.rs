@@ -174,7 +174,7 @@ fn builtins_do_what_their_names_say() {
     assert!(
         matches!(&requests[0], Request::Save { path, force: false, .. } if path.ends_with("out.txt"))
     );
-    assert!(matches!(&requests[1], Request::Open { path } if path.ends_with("in.txt")));
+    assert!(matches!(&requests[1], Request::Open { path, .. } if path.ends_with("in.txt")));
     let fx = ed.run_named("save", &cx(1, None));
     assert!(fx.prompt && ed.prompt().is_some(), "no path yet: asks");
     // An explicit view that does not exist is reported, not used.

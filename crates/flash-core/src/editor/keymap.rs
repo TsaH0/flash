@@ -45,6 +45,11 @@ pub enum Bind {
     },
     /// Explicitly unbound: hides lower layers' binding of this sequence.
     Unbound,
+    /// A sticky prefix (Helix's `sticky=true`, config `{ sticky = true }`):
+    /// after one of its keys runs, the prefix stays pending, with no
+    /// timeout; `esc` leaves it and any other key is swallowed (Stage
+    /// 11b-1, owner).
+    Sticky,
 }
 
 /// A resolved binding: what to run.
@@ -223,6 +228,8 @@ struct Node {
     /// Sorted by key.
     children: Vec<(u64, u32)>,
     action: Option<Action>,
+    /// A sticky prefix ([`Bind::Sticky`]).
+    sticky: bool,
 }
 
 /// One mode's compiled bindings.
@@ -292,6 +299,8 @@ pub enum Step {
     Pending,
     /// No binding (the pending sequence, if any, was dropped).
     Unbound,
+    /// `esc` left a sticky prefix: nothing runs.
+    Cancelled,
 }
 
 /// The result of feeding one key: an ambiguous prefix's action to run
@@ -387,13 +396,32 @@ impl Keymap {
                             ),
                         );
                     }
-                    Bind::Unbound => {
+                    // A sticky prefix has no action of its own.
+                    Bind::Unbound | Bind::Sticky => {
                         map.remove(&k);
                     }
                 }
             }
         }
         map.into_values().collect()
+    }
+
+    /// The sticky prefixes of `mode` (each sequence's highest layer).
+    fn sticky_prefixes(&self, mode: ModeId) -> Vec<Vec<u64>> {
+        let mut layers: Vec<&Layer> = self.layers.iter().filter(|l| l.mode == mode).collect();
+        layers.sort_by_key(|l| rank(l.owner));
+        let mut set: std::collections::BTreeSet<Vec<u64>> = std::collections::BTreeSet::new();
+        for layer in layers {
+            for (keys, bind) in &layer.binds {
+                let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
+                if matches!(bind, Bind::Sticky) {
+                    set.insert(k);
+                } else {
+                    set.remove(&k);
+                }
+            }
+        }
+        set.into_iter().collect()
     }
 
     /// The binding of exactly `keys` in `mode`, if any.
@@ -419,7 +447,23 @@ impl Keymap {
         self.tries[i] = if bindings.is_empty() {
             None
         } else {
-            Some(Trie::build(&bindings))
+            let mut trie = Trie::build(&bindings);
+            for prefix in self.sticky_prefixes(mode) {
+                let mut at = Some(0u32);
+                for &k in &prefix {
+                    at = at.and_then(|n| {
+                        let children = &trie.nodes[n as usize].children;
+                        children
+                            .binary_search_by_key(&k, |&(c, _)| c)
+                            .ok()
+                            .map(|i| children[i].1)
+                    });
+                }
+                if let Some(n) = at.filter(|&n| n != 0) {
+                    trie.nodes[n as usize].sticky = true;
+                }
+            }
+            Some(trie)
         };
         // The trie changed under a pending sequence: drop it.
         if self.pending.as_ref().is_some_and(|p| p.mode == mode) {
@@ -467,6 +511,9 @@ impl Keymap {
         };
         let mut first = None;
         if let Some(p) = self.pending.take() {
+            if p.mode == mode && trie.node(p.node).sticky {
+                return self.feed_sticky(mode, p, key, now);
+            }
             let expired = now.as_nanos().saturating_sub(p.at.as_nanos()) > timeout_ns;
             if p.mode == mode && !expired {
                 if let Some(next) = trie.child(p.node, key) {
@@ -503,6 +550,49 @@ impl Keymap {
                 first,
                 step: Step::Unbound,
             },
+        }
+    }
+
+    /// A key inside the sticky prefix `p`: a key it binds runs and the
+    /// prefix stays pending (a key leading deeper descends as usual);
+    /// `esc` leaves it; any other key is swallowed (owner, design §8).
+    fn feed_sticky(&mut self, mode: ModeId, p: Pending, key: KeyEvent, now: Timestamp) -> Resolved {
+        let Some(trie) = self.tries.get(mode.0 as usize).and_then(Option::as_ref) else {
+            return Resolved {
+                first: None,
+                step: Step::Unbound,
+            };
+        };
+        if let Some(next) = trie.child(p.node, key) {
+            let n = trie.node(next);
+            if n.children.is_empty() {
+                let action = n.action.clone();
+                #[cfg(test)]
+                {
+                    let mut keys = p.keys.clone();
+                    keys.push(normalize(key));
+                    self.resolved.insert((mode, keys));
+                }
+                self.pending = Some(Pending { at: now, ..p });
+                return Resolved {
+                    first: None,
+                    step: action.map_or(Step::Pending, Step::Run),
+                };
+            }
+            let mut keys = p.keys;
+            keys.push(normalize(key));
+            return self.descend(mode, next, now, keys);
+        }
+        if normalize(key) == KeyEvent::plain(KeyCode::Esc) {
+            return Resolved {
+                first: None,
+                step: Step::Cancelled,
+            };
+        }
+        self.pending = Some(p);
+        Resolved {
+            first: None,
+            step: Step::Pending,
         }
     }
 
