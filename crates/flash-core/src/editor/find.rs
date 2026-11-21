@@ -149,6 +149,11 @@ struct Pending {
     extend: bool,
     /// An incremental search: restore the origin if nothing matches.
     incremental: bool,
+    /// The view's [`selection_version`](crate::Document::selection_version)
+    /// when the search started: if the user has moved the selection
+    /// since, the result is dropped (a review on `stage-11b`: a late match
+    /// replaced the selection `l` had made, so the next `d` deleted it).
+    version: u64,
 }
 
 impl Editor {
@@ -332,6 +337,9 @@ impl Editor {
         ) else {
             return Effects::default();
         };
+        let Some(version) = doc.selection_version(view) else {
+            return Effects::default();
+        };
         self.search.next_id += 1;
         let id = self.search.next_id;
         self.search.pending = Some(Pending {
@@ -339,6 +347,7 @@ impl Editor {
             view,
             extend,
             incremental,
+            version,
         });
         let job = SearchJob {
             id,
@@ -362,9 +371,11 @@ impl Editor {
     }
 
     /// Reports a finished search (from [`Request::Search`]). Applied only
-    /// if it is the latest search and its view still shows the document;
-    /// a match computed against an older revision is mapped forward, or
-    /// dropped if the log no longer reaches back to it.
+    /// if it is the latest search, its view still shows the document, and
+    /// the user has not moved that view's selection since the search
+    /// started (edits from other views do not count); a match computed
+    /// against an older revision is mapped forward, or dropped if the log
+    /// no longer reaches back to it.
     pub fn search_done(&mut self, done: SearchDone) -> Effects {
         let Some(pending) = self.search.pending.filter(|p| p.id == done.id) else {
             return Effects::default();
@@ -377,6 +388,10 @@ impl Editor {
         let Some(doc) = self.documents.get(done.doc) else {
             return Effects::default();
         };
+        if doc.selection_version(view) != Some(pending.version) {
+            // The user moved on: their selection wins. Clear "searching…".
+            return self.notify("");
+        }
         let found = match done.found {
             Some((span, wrapped)) => {
                 let mut ends = [span.start, span.end];

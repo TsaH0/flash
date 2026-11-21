@@ -124,6 +124,9 @@ pub struct Document {
     path: Option<PathBuf>,
     line_ending: LineEnding,
     selections: SecondaryMap<ViewId, Selection>,
+    /// Per view: how many times the view's own actions changed its
+    /// selection ([`Document::selection_version`]).
+    selection_versions: SecondaryMap<ViewId, u64>,
     history: History,
     /// The file as last loaded or saved; `None` if not on disk yet.
     disk: Option<DiskState>,
@@ -182,6 +185,7 @@ impl Document {
             log: RevisionLog::new(),
             path,
             selections: SecondaryMap::new(),
+            selection_versions: SecondaryMap::new(),
             disk: None,
             bom: false,
             saved: NodeId::ROOT,
@@ -340,6 +344,22 @@ impl Document {
         self.selections.get(view)
     }
 
+    /// A number that changes whenever `view`'s own actions change its
+    /// selection: [`set_selection`](Self::set_selection) with a different
+    /// selection, or a commit on behalf of `view` that changes the text or
+    /// its selection (edits, undo, redo). Mapping through another view's
+    /// edit does not change it. A late result (a background search) uses
+    /// it to tell whether the user moved the selection since it started.
+    pub fn selection_version(&self, view: ViewId) -> Option<u64> {
+        self.selection_versions.get(view).copied()
+    }
+
+    fn bump_selection_version(&mut self, view: ViewId) {
+        if let Some(v) = self.selection_versions.get_mut(view) {
+            *v = v.wrapping_add(1);
+        }
+    }
+
     /// The document's language (detected or chosen), highlighted or not.
     pub fn language(&self) -> Option<LanguageId> {
         self.language
@@ -469,7 +489,11 @@ impl Document {
         selection
             .validate(&self.text)
             .map_err(TransactionError::from)?;
+        let changed = *slot != selection;
         *slot = selection;
+        if changed {
+            self.bump_selection_version(view);
+        }
         self.history.close_group();
         Ok(())
     }
@@ -595,6 +619,7 @@ impl Document {
         let origin = txn.prepare(&self.text, current)?;
         let changes = txn.into_changes();
         let identity = changes.is_identity();
+        let own_change = !identity || origin != *current;
         let mut mapped: SmallVec<[(ViewId, Selection); 4]> = SmallVec::new();
         if !identity {
             for (id, selection) in &self.selections {
@@ -627,6 +652,9 @@ impl Document {
             return Err(TransactionError::from(e).into());
         }
         self.selections[view] = origin;
+        if own_change {
+            self.bump_selection_version(view);
+        }
         for (id, selection) in mapped {
             self.selections[id] = selection;
         }
@@ -739,6 +767,7 @@ impl Document {
     /// Starts tracking a selection for `view`, at offset 0.
     pub(crate) fn add_view(&mut self, view: ViewId) {
         self.selections.insert(view, Selection::point(0));
+        self.selection_versions.insert(view, 0);
     }
 
     /// Stops tracking `view`; `false` if it was not tracked. Ends the open
@@ -747,6 +776,7 @@ impl Document {
         if self.history.open_group() == Some(view) {
             self.history.close_group();
         }
+        self.selection_versions.remove(view);
         self.selections.remove(view).is_some()
     }
 }
