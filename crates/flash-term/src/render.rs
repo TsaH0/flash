@@ -242,6 +242,17 @@ fn compose(
         let skip = if at >= cols { at + 1 - cols } else { 0 };
         grid.fill(0, bottom, width, ui.prompt);
         put_text(grid, 0, bottom, width, &line, skip, ui.prompt);
+        // What the editor says while the prompt is open (a pattern that
+        // does not compile, a lost origin), right-aligned after the
+        // input, which keeps its cells and the cursor (backlog B30).
+        let message = first_line(editor.message());
+        let used = text_width(&line).saturating_sub(skip).min(cols);
+        let room = cols.saturating_sub(used + PROMPT_GAP);
+        if !message.is_empty() && room > 0 {
+            let cells = text_width(message).min(room);
+            let x = (cols - cells) as u16;
+            put_text(grid, x, bottom, cells as u16, message, 0, ui.prompt);
+        }
         return Some(CursorState {
             x: (at - skip).min(cols - 1) as u16,
             y: bottom,
@@ -787,6 +798,10 @@ fn status_line(
         column + 1,
     )
 }
+
+/// Blank cells between the prompt's input (and its cursor) and a
+/// message drawn after it.
+const PROMPT_GAP: usize = 2;
 
 /// Most rows and text columns the popup takes.
 const POPUP_ROWS: usize = 10;

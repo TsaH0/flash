@@ -172,8 +172,12 @@ impl Editor {
         };
         for (index, &r) in sel.ranges().iter().enumerate() {
             let is_primary = index == sel.primary_index();
-            // Head exclusive: the range's last grapheme is its cursor.
-            let (head, anchor) = if r.anchor() < r.head() {
+            // Head exclusive: the range's last grapheme is its cursor. A
+            // point is copied as a point (backlog B25).
+            let point = r.is_empty();
+            let (head, anchor) = if point {
+                (r.head(), r.head())
+            } else if r.anchor() < r.head() {
                 (mode::prev(text, r.head()), r.anchor())
             } else {
                 (r.head(), mode::prev(text, r.anchor()))
@@ -207,7 +211,12 @@ impl Editor {
                 let fits =
                     coords(a).is_ok_and(|c| c.1 == ap.1) && coords(h).is_ok_and(|c| c.1 == hp.1);
                 if fits {
-                    if let Ok(copy) = mode::put_cursor(text, Range::point(a), h) {
+                    let copy = if point {
+                        Ok(Range::point(a))
+                    } else {
+                        mode::put_cursor(text, Range::point(a), h)
+                    };
+                    if let Ok(copy) = copy {
                         if is_primary {
                             primary = ranges.len();
                         }
@@ -260,12 +269,14 @@ impl Editor {
             Ok(m) => m,
             Err(e) => return self.notify(e),
         };
-        self.set_search(matcher);
+        // The register first: a refused write leaves the search as it was
+        // (backlog B13).
         if register != '/' {
             if let Err(e) = self.write_register(register, vec![pattern.clone()]) {
                 return self.notify(e);
             }
         }
+        self.set_search(matcher);
         self.notify(format_args!("register '{register}' set to '{pattern}'"))
     }
 }

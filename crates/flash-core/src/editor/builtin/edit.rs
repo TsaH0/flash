@@ -13,7 +13,61 @@ use crate::motion::Motion;
 use crate::selection::{Range, Selection};
 use crate::text::{Direction, Text, TextError};
 use crate::transaction::{Transaction, TransactionError};
-use crate::width::display_column;
+use crate::width::grapheme_width;
+
+/// The most passes `&` makes over one column while tabs move it.
+const ALIGN_ROUNDS: usize = 64;
+
+/// One row of `&`: its line's graphemes (offset, text) and the spaces
+/// inserted so far (offset, count), in offset order.
+struct AlignRow {
+    graphemes: Vec<(usize, String)>,
+    pads: Vec<(usize, usize)>,
+}
+
+impl AlignRow {
+    fn new(text: &Text, line: usize) -> Result<AlignRow, TextError> {
+        let range = text.line_range(line)?;
+        let mut graphemes = Vec::new();
+        let mut pos = range.start;
+        for g in text.graphemes(range.start, Direction::Forward)? {
+            if pos >= range.end {
+                break;
+            }
+            let len = g.len();
+            graphemes.push((pos, g.to_string()));
+            pos += len;
+        }
+        Ok(AlignRow {
+            graphemes,
+            pads: Vec::new(),
+        })
+    }
+
+    /// Adds `n` spaces at `at`.
+    fn pad(&mut self, at: usize, n: usize) {
+        match self.pads.binary_search_by_key(&at, |&(o, _)| o) {
+            Ok(i) => self.pads[i].1 += n,
+            Err(i) => self.pads.insert(i, (at, n)),
+        }
+    }
+
+    /// The display column of `pos` with the spaces put in before it.
+    fn column(&self, pos: usize, tab: std::num::NonZeroU8) -> usize {
+        let mut col = 0;
+        let mut pads = self.pads.iter().filter(|&&(at, _)| at <= pos).peekable();
+        for (o, g) in &self.graphemes {
+            while let Some(&(_, n)) = pads.next_if(|&&(at, _)| at <= *o) {
+                col += n;
+            }
+            if o + g.len() > pos {
+                return col;
+            }
+            col += grapheme_width(g, col, tab);
+        }
+        col + pads.map(|&(_, n)| n).sum::<usize>()
+    }
+}
 
 /// How `~`, `` ` `` and ``A-` `` change each char.
 #[derive(Debug, Clone, Copy)]
@@ -263,7 +317,7 @@ impl Editor {
     /// `C-a`/`C-x`: each selection's text as an integer, plus `amount`
     /// (one more per selection with register `#`); select mode ends.
     /// Dates and times are not incremented (class P).
-    fn increment(&mut self, view: ViewId, amount: i64) -> Effects {
+    fn increment(&mut self, view: ViewId, amount: i128) -> Effects {
         let step = if self.command_register.take() == Some('#') {
             amount.signum()
         } else {
@@ -313,7 +367,10 @@ impl Editor {
             });
         let mut multi_line = false;
         let fx = self.edit(view, false, |text, sel, _| {
-            let mut columns: Vec<Vec<(usize, usize)>> = Vec::new();
+            // Each row's graphemes and the spaces put in so far; each
+            // column's selections as (row, insert at, head).
+            let mut rows: Vec<AlignRow> = Vec::new();
+            let mut columns: Vec<Vec<(usize, usize, usize)>> = Vec::new();
             let mut last_line = usize::MAX;
             let mut col = 0;
             for &r in sel.ranges() {
@@ -322,31 +379,54 @@ impl Editor {
                     multi_line = true;
                     return Ok(Transaction::new(ChangeSet::identity(text.byte_len()), None));
                 }
-                col = if line == last_line { col + 1 } else { 0 };
+                if line == last_line {
+                    col += 1;
+                } else {
+                    col = 0;
+                    rows.push(AlignRow::new(text, line)?);
+                }
                 if col >= columns.len() {
                     columns.push(Vec::new());
                 }
-                columns[col].push((r.start(), display_column(text, r.head(), tab)?));
+                // The row's own index, so a row with fewer selections
+                // does not shift later rows' padding (backlog B19).
+                columns[col].push((rows.len() - 1, r.start(), r.head()));
                 last_line = line;
             }
-            let rows = columns.first().map_or(0, Vec::len);
-            let mut offs = vec![0; rows];
-            let mut edits = Vec::new();
             for column in columns {
-                let max = column
-                    .iter()
-                    .enumerate()
-                    .map(|(row, &(_, c))| c + offs[row])
-                    .max()
-                    .unwrap_or(0);
-                for (row, (at, c)) in column.into_iter().enumerate() {
-                    let n = max - (c + offs[row]);
-                    if n > 0 {
-                        offs[row] += n;
-                        edits.push((at..at, " ".repeat(n)));
+                // Columns are measured on the padded rows, so a tab that
+                // absorbs earlier padding is accounted for (backlog B18);
+                // a tab that grows past the target raises it.
+                for _ in 0..ALIGN_ROUNDS {
+                    let max = column
+                        .iter()
+                        .map(|&(row, _, head)| rows[row].column(head, tab))
+                        .max()
+                        .unwrap_or(0);
+                    let mut settled = true;
+                    for &(row, at, head) in &column {
+                        let row = &mut rows[row];
+                        let mut c = row.column(head, tab);
+                        if c < max {
+                            row.pad(at, max - c);
+                            c = row.column(head, tab);
+                            while c < max {
+                                row.pad(at, 1);
+                                c = row.column(head, tab);
+                            }
+                        }
+                        settled &= c == max;
+                    }
+                    if settled {
+                        break;
                     }
                 }
             }
+            let mut edits: Vec<(std::ops::Range<usize>, String)> = rows
+                .into_iter()
+                .flat_map(|row| row.pads)
+                .map(|(at, n)| (at..at, " ".repeat(n)))
+                .collect();
             edits.sort_unstable_by_key(|e| e.0.start);
             let set =
                 ChangeSet::from_edits(text.byte_len(), edits).map_err(TransactionError::from)?;
@@ -429,15 +509,23 @@ impl Editor {
         mut span: impl FnMut(&Text, usize) -> Result<(usize, usize), TextError>,
     ) -> Effects {
         self.edit(view, true, |text, sel, _| {
-            let mut edits = Vec::new();
+            let mut spans = Vec::new();
             for r in sel.ranges() {
                 let (a, b) = span(text, r.head())?;
                 if a < b {
-                    edits.push((a..b, ""));
+                    spans.push((a, b));
                 }
             }
-            edits.sort_by_key(|e| e.0.start);
-            edits.dedup();
+            // Cursors close together delete overlapping spans: merged,
+            // they are one deletion (backlog B04).
+            spans.sort_unstable();
+            let mut edits: Vec<(std::ops::Range<usize>, &str)> = Vec::with_capacity(spans.len());
+            for (a, b) in spans {
+                match edits.last_mut() {
+                    Some(last) if a <= last.0.end => last.0.end = last.0.end.max(b),
+                    _ => edits.push((a..b, "")),
+                }
+            }
             let set =
                 ChangeSet::from_edits(text.byte_len(), edits).map_err(TransactionError::from)?;
             Ok(Transaction::new(set, None))
@@ -542,11 +630,10 @@ impl Editor {
                 let which = if later { "newest" } else { "oldest" };
                 return fx.or(self.notify(format_args!("already at the {which} change")));
             }
-            let before = doc.revision();
+            // `Editor::goto` reports the change itself (backlog B09).
             if let Err(e) = self.goto(view, target) {
                 return fx.or(self.notify(e));
             }
-            self.emit_document(view, before, true);
             fx = fx.or(Effects {
                 text: true,
                 selection: true,
@@ -621,12 +708,12 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
     (
         "increment",
         "Add count to each selection's integer (C-a; dates and times are not done).",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.increment(v, cx.count() as i64)),
+        |ed, cx| on_view(ed, cx, |ed, v| ed.increment(v, cx.count() as i128)),
     ),
     (
         "decrement",
         "Subtract count from each selection's integer (C-x).",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.increment(v, -(cx.count() as i64))),
+        |ed, cx| on_view(ed, cx, |ed, v| ed.increment(v, -(cx.count() as i128))),
     ),
     (
         "align-selections",

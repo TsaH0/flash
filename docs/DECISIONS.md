@@ -2410,3 +2410,83 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `io_tests`/`requests_tests`.
 - **Reopen if:** the owner wants `close-view` to keep the buffer as Helix
   does, or `g f` should open URLs (11c's runner could).
+
+## 077 — The 11b-1 bug backlog: where Flash now differs from Helix
+
+- **Date:** 2026-11-21 (Stage 11b-1, between Tasks 5 and 6; the 30
+  entries of `docs/reviews/stage-11b-1-bug-backlog.md`, each fixed with a
+  regression test that failed on `202cdac`)
+- **Decision:** most entries are plain bugs fixed to the backlog's
+  stated behaviour. These choices are deliberate and worth recording:
+  - **`c` and the typing after it are one undo step** (B02), as one
+    Helix insert session is. `c` enters insert mode first (the mode
+    change closes the undo group), then deletes as a typing commit, so
+    the typed text merges into the deletion's node. Whole lines become
+    one empty line each in the same commit (Helix runs `open_above`). The
+    merge still follows Flash's group rules (DECISIONS 017–019): a pause
+    longer than `undo-group-pause-ms` before typing starts a new step.
+  - **Line-wise paste after an unterminated last line starts a line**
+    (B07). Helix 25.07.1 inserts at the end, joining the piece to the
+    last line; Flash prefixes the document's line ending once (and
+    selects the piece without it). Helix documents nearly always end in a
+    newline, so the difference rarely shows there.
+  - **A lone `\r` is content in paste** (B20), as everywhere in `Text`:
+    only `\n` and `\r\n` become the document's line ending, and only a
+    trailing `\n` makes a piece line-wise.
+  - **Integers** (B16, B17, B21, B24; `increment.rs` is Helix's
+    `integer.rs` with these changes): the amount is an `i128`, so a count
+    wider than `i64` keeps its sign; prefixed bases add and subtract as
+    `u128` (saturating), so values above `i128::MAX` stay positive; the
+    decimal width counts the separator-free digits once; adjacent
+    separators add no extra separators (Helix underflows, then loops).
+  - **`&`** (B18, B19) measures each column on the rows as padded so far,
+    so a tab that absorbs earlier padding is accounted for (a tab that
+    grows past the target raises it; at most 64 passes per column), and
+    each entry carries its own row (Helix's offsets list is indexed by
+    position in the column).
+  - **`n`/`N` take a count and a register** (B27, B28) as Helix's
+    `search_next_or_prev_impl`: `count` searches, each from the last
+    match; a register selected with `"x` holds the pattern for this
+    repeat only (the current search and its highlight stay); `/` or no
+    register is the current search; a pattern that does not compile is
+    reported and nothing moves. A counted repeat on a large document
+    sends one background search per step, each started when the last
+    result is applied; it stops early when a step lands where it was (a
+    single match).
+  - **`g f` expands `~`** (B23) to a home directory the frontend sets
+    (`Editor::set_home_dir`; the app passes `$HOME`, a trace replay passes
+    nothing): `~` and `~/…` only, not `~user`. The core still reads no
+    environment.
+  - **Prefixes belong to the pane and the sequence** (B10, B11, B15, B22,
+    B26): a count and a selected register are both prefixes of the next
+    command, in either order; a real focus change, an unbound key or
+    `esc` leaving a sticky layer drops both; an ambiguous prefix whose
+    own action waits for an argument (`f` beside `f z`) receives the key;
+    a chord nested in a sticky prefix returns to that prefix when it
+    completes or is not continued (`esc` inside it drops the chord only,
+    as Helix keeps `Keymap::sticky`); `set_mode` on another pane keeps
+    the focused pane's pending keys and argument.
+  - **Graphemes** (B03, B12): `r` widens a range to whole graphemes
+    before counting; `f t F T` that match a char inside a grapheme (a
+    combining mark) land on the whole grapheme.
+  - **Opening order** (B06, B29): documents carry an opening sequence
+    number (slot keys are reused); a buffer cycle that comes back to the
+    current document keeps the view.
+  - **A second load of an open path** (B01) shows the open document; the
+    loaded copy is dropped.
+  - **The prompt shows the editor's message** (B30) right-aligned after
+    the input, two cells clear of it; the input and cursor win the room.
+  - **`classify.py`** (B14) reads sticky declarations apart from command
+    bindings and checks each against keys.tsv's sticky column. The
+    committed `parity.tsv` is unchanged: its `today` column records the
+    bindings from before 11b-1, and only that column would differ.
+- **Alternatives:** matching Helix's joins and wrap-arounds (B07, B16) for
+  parity's sake; the owner's backlog asked for the fixes. Rejecting
+  adjacent separators (B17) instead of formatting them: Helix accepts the
+  text, so Flash still increments it.
+- **Evidence:** `editor::backlog_tests` (one test per entry), the
+  `increment` unit tests, `flash-term` `render::tests::the_prompt_shows_*`,
+  and `python3 -I classify.py` exiting 0. Two older assertions that pinned
+  Helix's B07 join were updated (`mode::tests`, `registers_tests`).
+- **Reopen if:** the owner prefers Helix's paste join at an unterminated
+  end, or wants `c` to stay one step across a pause.

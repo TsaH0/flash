@@ -288,6 +288,25 @@ struct Pending {
     /// Time of the last key of the sequence.
     at: Timestamp,
     keys: KeySeq,
+    /// A chord nested in a sticky prefix: that prefix's node and how
+    /// many of `keys` lead to it. Finishing the chord (or a key that does
+    /// not continue it) goes back to the sticky layer (Helix keeps
+    /// `Keymap::sticky` across the chord).
+    sticky: Option<(u32, usize)>,
+}
+
+impl Pending {
+    /// The sticky prefix this chord is nested in, pending again.
+    fn sticky_ancestor(&self, now: Timestamp) -> Option<Pending> {
+        let (node, len) = self.sticky?;
+        Some(Pending {
+            mode: self.mode,
+            node,
+            at: now,
+            keys: self.keys.iter().take(len).copied().collect(),
+            sticky: None,
+        })
+    }
 }
 
 /// What one key did.
@@ -517,9 +536,33 @@ impl Keymap {
             let expired = now.as_nanos().saturating_sub(p.at.as_nanos()) > timeout_ns;
             if p.mode == mode && !expired {
                 if let Some(next) = trie.child(p.node, key) {
+                    let sticky = p.sticky;
                     let mut keys = p.keys;
                     keys.push(normalize(key));
-                    return self.descend(mode, next, now, keys);
+                    return self.descend(mode, next, now, keys, sticky);
+                }
+            }
+            // A chord nested in a sticky prefix, not continued: its own
+            // action (if any) runs and the key goes to the sticky layer.
+            if p.mode == mode {
+                if let Some(ancestor) = p.sticky_ancestor(now) {
+                    // `esc` drops the chord only (Helix: the sticky layer
+                    // stays while keys are pending).
+                    if normalize(key) == KeyEvent::plain(KeyCode::Esc) {
+                        self.pending = Some(ancestor);
+                        return Resolved {
+                            first: None,
+                            step: Step::Pending,
+                        };
+                    }
+                    let action = trie.node(p.node).action.clone();
+                    #[cfg(test)]
+                    if action.is_some() {
+                        self.resolved.insert((mode, p.keys.clone()));
+                    }
+                    let mut r = self.feed_sticky(mode, ancestor, key, now);
+                    r.first = action;
+                    return r;
                 }
             }
             // Not continued (or too late, or the mode changed): an
@@ -542,7 +585,7 @@ impl Keymap {
             Some(next) => {
                 let mut keys = KeySeq::new();
                 keys.push(normalize(key));
-                let mut r = self.descend(mode, next, now, keys);
+                let mut r = self.descend(mode, next, now, keys, None);
                 r.first = first;
                 r
             }
@@ -579,9 +622,10 @@ impl Keymap {
                     step: action.map_or(Step::Pending, Step::Run),
                 };
             }
+            let sticky = Some((p.node, p.keys.len()));
             let mut keys = p.keys;
             keys.push(normalize(key));
-            return self.descend(mode, next, now, keys);
+            return self.descend(mode, next, now, keys, sticky);
         }
         if normalize(key) == KeyEvent::plain(KeyCode::Esc) {
             return Resolved {
@@ -596,7 +640,16 @@ impl Keymap {
         }
     }
 
-    fn descend(&mut self, mode: ModeId, node: u32, now: Timestamp, keys: KeySeq) -> Resolved {
+    /// Moves to `node` after `keys`: a leaf runs (back in the sticky
+    /// layer `sticky` names, if any), an inner node waits.
+    fn descend(
+        &mut self,
+        mode: ModeId,
+        node: u32,
+        now: Timestamp,
+        keys: KeySeq,
+        sticky: Option<(u32, usize)>,
+    ) -> Resolved {
         let Some(trie) = self.tries.get(mode.0 as usize).and_then(Option::as_ref) else {
             return Resolved {
                 first: None,
@@ -608,8 +661,21 @@ impl Keymap {
             let step = n.action.clone().map_or(Step::Unbound, Step::Run);
             #[cfg(test)]
             if matches!(step, Step::Run(_)) {
-                self.resolved.insert((mode, keys));
+                self.resolved.insert((mode, keys.clone()));
             }
+            let chord = Pending {
+                mode,
+                node,
+                at: now,
+                keys,
+                sticky,
+            };
+            self.pending = chord.sticky_ancestor(now);
+            // Back in the sticky layer, an unbound leaf is swallowed.
+            let step = match step {
+                Step::Unbound if self.pending.is_some() => Step::Pending,
+                step => step,
+            };
             Resolved { first: None, step }
         } else {
             self.pending = Some(Pending {
@@ -617,6 +683,7 @@ impl Keymap {
                 node,
                 at: now,
                 keys,
+                sticky,
             });
             Resolved {
                 first: None,

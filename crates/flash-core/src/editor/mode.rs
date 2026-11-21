@@ -293,8 +293,13 @@ impl Editor {
         }
         let from = v.mode;
         v.mode = mode;
-        self.keymap.cancel();
-        if from != mode {
+        // Pending keys belong to the focused pane, a pending argument to
+        // the pane that asked: another pane's mode change keeps them
+        // (backlog B26).
+        if self.focus == Some(view) {
+            self.keymap.cancel();
+        }
+        if from != mode && self.pending_input_view() == Some(view) {
             // A pending argument was asked for in the old mode (11b-1).
             self.cancel_input();
         }
@@ -484,6 +489,24 @@ pub(crate) fn next(text: &Text, pos: usize) -> usize {
 pub(crate) fn prev(text: &Text, pos: usize) -> usize {
     text.move_graphemes(pos, 1, Direction::Backward)
         .unwrap_or(pos)
+}
+
+/// The start of the grapheme containing `pos` (`pos` on a boundary).
+pub(crate) fn floor_grapheme(text: &Text, pos: usize) -> usize {
+    if text.is_grapheme_boundary(pos) {
+        pos
+    } else {
+        prev(text, pos)
+    }
+}
+
+/// The end of the grapheme containing `pos` (`pos` on a boundary).
+pub(crate) fn ceil_grapheme(text: &Text, pos: usize) -> usize {
+    if text.is_grapheme_boundary(pos) {
+        pos
+    } else {
+        next(text, pos)
+    }
 }
 
 /// The range covering the grapheme at `pos` (empty at the end).

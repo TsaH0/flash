@@ -171,9 +171,10 @@ fn selecting_lines_and_everything_and_operating() {
     assert_eq!(text(&ed, v), "three");
     assert_eq!(ed.register(), ["one\ntwo\n"]);
     // Whole lines paste line-wise (Helix, Stage 11b-1 T2): after the
-    // cursor's line, which is the last, so at the end.
+    // cursor's line, which is the last and unterminated, so on a line of
+    // their own (backlog B07; Helix joins them, DECISIONS 077).
     keys(&mut ed, "p");
-    assert_eq!(text(&ed, v), "threeone\ntwo\n", "after the line");
+    assert_eq!(text(&ed, v), "three\none\ntwo\n", "after the line");
     keys(&mut ed, "u u %");
     assert_eq!(text(&ed, v), "one\ntwo\nthree");
     assert_eq!(ranges(&ed, v), [(0, 13)]);

@@ -256,22 +256,22 @@ static COMMANDS: &[(&str, &str, Body)] = &[
     (
         "search-next",
         "Select the next match of the search pattern.",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.search_next(v, false, false)),
+        |ed, cx| on_view(ed, cx, |ed, v| ed.search_next(v, false, false, cx.count())),
     ),
     (
         "search-previous",
         "Select the match of the search pattern the other way.",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.search_next(v, true, false)),
+        |ed, cx| on_view(ed, cx, |ed, v| ed.search_next(v, true, false, cx.count())),
     ),
     (
         "extend-search-next",
         "Add the next match of the search pattern as a selection.",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.search_next(v, false, true)),
+        |ed, cx| on_view(ed, cx, |ed, v| ed.search_next(v, false, true, cx.count())),
     ),
     (
         "extend-search-previous",
         "Add the match the other way as a selection.",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.search_next(v, true, true)),
+        |ed, cx| on_view(ed, cx, |ed, v| ed.search_next(v, true, true, cx.count())),
     ),
     (
         "search-selection",
@@ -749,7 +749,7 @@ static MODAL: &[(&str, &str, Body)] = &[
         "Use the next key's register for the next command (\").",
         |ed, cx| {
             on_view(ed, cx, |ed, v| {
-                ed.await_input(v, InputKind::SelectRegister, None)
+                ed.await_input(v, InputKind::SelectRegister, cx.count)
             })
         },
     ),
@@ -773,6 +773,9 @@ static MODAL: &[(&str, &str, Body)] = &[
             let (Some(digit), prev) = (digit, cx.count.map(NonZeroUsize::get)) else {
                 return ed.notify("count: expected a digit");
             };
+            // A count does not use the register `"x` selected: it stays
+            // for the command the count is for (backlog B10).
+            ed.selected_register = ed.command_register;
             ed.count = prev
                 .unwrap_or(0)
                 .checked_mul(10)

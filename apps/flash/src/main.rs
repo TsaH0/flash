@@ -241,6 +241,13 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     // The config first: options such as the default line ending apply to
     // the document as it opens.
     let mut editor = Editor::new(width, height);
+    // `~` in a file name (`g f`); a replay leaves it literal, so it does
+    // not depend on the machine.
+    editor.set_home_dir(
+        env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(Into::into),
+    );
     // Languages parsed on the syntax worker (Stage 9).
     for info in flash_syntax::languages() {
         editor.register_language(info, Owner::BUILTIN);

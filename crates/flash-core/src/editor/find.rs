@@ -136,6 +136,31 @@ pub(crate) struct Search {
     /// The search whose result is awaited.
     pending: Option<Pending>,
     next_id: u64,
+    /// A counted `n` that has more matches to go (set by a result,
+    /// taken by whoever runs the next search).
+    again: Option<Again>,
+}
+
+/// The rest of a counted `n`/`N` (Helix repeats the search `count`
+/// times; backlog B27).
+#[derive(Debug, Clone)]
+struct Again {
+    view: ViewId,
+    backward: bool,
+    extend: bool,
+    matcher: Matcher,
+    repeat: usize,
+}
+
+/// A search to start ([`Editor::run_search`]).
+struct Run {
+    view: ViewId,
+    from: usize,
+    backward: bool,
+    extend: bool,
+    incremental: bool,
+    matcher: Matcher,
+    repeat: usize,
 }
 
 /// A selection to put back, with the revision it is valid for: other
@@ -173,6 +198,11 @@ struct Pending {
     /// since, the result is dropped (a review on `stage-11b`: a late match
     /// replaced the selection `l` had made, so the next `d` deleted it).
     version: u64,
+    /// The pattern searched for (a register's for `" x n`), its
+    /// direction, and how many more times to search after this one.
+    matcher: Matcher,
+    backward: bool,
+    repeat: usize,
 }
 
 impl Editor {
@@ -244,14 +274,23 @@ impl Editor {
         match Matcher::new(&self.search.typed) {
             Ok(m) => {
                 self.search.pattern = self.search.typed.clone();
-                self.search.matcher = Some(m);
+                self.search.matcher = Some(m.clone());
                 self.search.highlight = true;
                 let backward = self.search.backward;
                 // Where the search starts: the origin as it is now.
                 let Some(origin) = self.origin_now(view, &origin) else {
                     return self.notify(ORIGIN_LOST);
                 };
-                self.run_search(view, from_of(&origin, backward), backward, false, true)
+                let search = Run {
+                    view,
+                    from: from_of(&origin, backward),
+                    backward,
+                    extend: false,
+                    incremental: true,
+                    matcher: m,
+                    repeat: 0,
+                };
+                self.run_search(search)
             }
             // Not yet a valid pattern: say why, keep what is selected.
             Err(e) => self.notify(e),
@@ -296,18 +335,51 @@ impl Editor {
     }
 
     /// `n` (or `N` with `reverse`): the next match of the current pattern
-    /// from the primary selection; with `extend`, added as a new primary
-    /// selection.
-    pub(crate) fn search_next(&mut self, view: ViewId, reverse: bool, extend: bool) -> Effects {
-        if self.search.matcher.is_none() {
-            return self.notify("no search pattern");
-        }
+    /// from the primary selection, `count` times; with `extend`, each
+    /// added as a new primary selection. A register selected with `"x`
+    /// holds the pattern for this repeat only (Helix's
+    /// `search_next_or_prev_impl`; backlog B27, B28); `/` is the current
+    /// search.
+    pub(crate) fn search_next(
+        &mut self,
+        view: ViewId,
+        reverse: bool,
+        extend: bool,
+        count: usize,
+    ) -> Effects {
+        let matcher = match self.command_register.take().filter(|&r| r != '/') {
+            Some(register) => {
+                let values = match self.read_register(register, view) {
+                    Ok(v) => v,
+                    Err(e) => return self.notify(e),
+                };
+                let Some(pattern) = values.first() else {
+                    return self.notify(format_args!("register {register} is empty"));
+                };
+                match Matcher::new(pattern) {
+                    Ok(m) => m,
+                    Err(e) => return self.notify(format_args!("invalid regex: {e}")),
+                }
+            }
+            None => match self.search.matcher.clone() {
+                Some(m) => m,
+                None => return self.notify("no search pattern"),
+            },
+        };
         let Some(selection) = self.selection(view).cloned() else {
             return Effects::default();
         };
         let backward = self.search.backward != reverse;
         self.search.highlight = true;
-        self.run_search(view, from_of(&selection, backward), backward, extend, false)
+        self.run_search(Run {
+            view,
+            from: from_of(&selection, backward),
+            backward,
+            extend,
+            incremental: false,
+            matcher,
+            repeat: count.max(1) - 1,
+        })
     }
 
     /// Makes `matcher` the current search, forward, highlighted (`*`, and
@@ -330,69 +402,99 @@ impl Editor {
         }
     }
 
-    /// Searches `view`'s document from `from` with the current pattern,
-    /// `backward` or forward: at once for a short document, else by a
-    /// request.
-    fn run_search(
-        &mut self,
-        view: ViewId,
-        from: usize,
-        backward: bool,
-        extend: bool,
-        incremental: bool,
-    ) -> Effects {
-        let (Some(matcher), Some((doc_id, doc))) = (
-            self.search.matcher.clone(),
-            self.views
-                .get(view)
-                .and_then(|v| Some((v.doc, self.documents.get(v.doc)?))),
-        ) else {
-            return Effects::default();
-        };
-        let Some(version) = doc.selection_version(view) else {
-            return Effects::default();
-        };
+    /// Searches the document of `run.view` from `run.from` with
+    /// `run.matcher`: at once for a short document, else by a request. A
+    /// counted search goes on from each match it lands on (short
+    /// documents in this loop, long ones as each result comes back).
+    fn run_search(&mut self, run: Run) -> Effects {
+        let mut fx = Effects::default();
+        let mut next = Some(run);
+        while let Some(run) = next.take() {
+            let Some(job) = self.queue_search(run) else {
+                break;
+            };
+            if job.text.byte_len() < INLINE_MAX {
+                fx = fx.or(self.apply_search(job.run()));
+                next = self.search.again.take().and_then(|a| self.run_again(a));
+            } else {
+                self.request(Request::Search(job));
+                fx = fx.or(Effects {
+                    requests: true,
+                    ..self.notify("searching…")
+                });
+            }
+        }
+        fx
+    }
+
+    /// The next search of a counted `n`, from where the last one landed.
+    fn run_again(&self, a: Again) -> Option<Run> {
+        let selection = self.selection(a.view)?;
+        Some(Run {
+            view: a.view,
+            from: from_of(selection, a.backward),
+            backward: a.backward,
+            extend: a.extend,
+            incremental: false,
+            matcher: a.matcher,
+            repeat: a.repeat,
+        })
+    }
+
+    /// Makes `run` the awaited search and returns its job.
+    fn queue_search(&mut self, run: Run) -> Option<SearchJob> {
+        let (doc_id, doc) = self
+            .views
+            .get(run.view)
+            .and_then(|v| Some((v.doc, self.documents.get(v.doc)?)))?;
+        let version = doc.selection_version(run.view)?;
         let restore = match &self.search.origin {
-            Some((v, origin)) if incremental && *v == view => Some(origin.clone()),
+            Some((v, origin)) if run.incremental && *v == run.view => Some(origin.clone()),
             _ => None,
         };
         self.search.next_id += 1;
         let id = self.search.next_id;
-        self.search.pending = Some(Pending {
-            id,
-            view,
-            extend,
-            restore,
-            version,
-        });
         let job = SearchJob {
             id,
             doc: doc_id,
             revision: doc.revision(),
             text: doc.text().clone(),
-            matcher,
-            from,
-            backward,
+            matcher: run.matcher.clone(),
+            from: run.from,
+            backward: run.backward,
         };
-        if doc.text().byte_len() < INLINE_MAX {
-            let done = job.run();
-            self.search_done(done)
-        } else {
-            self.request(Request::Search(job));
-            Effects {
-                requests: true,
-                ..self.notify("searching…")
-            }
+        self.search.again = None;
+        self.search.pending = Some(Pending {
+            id,
+            view: run.view,
+            extend: run.extend,
+            restore,
+            version,
+            matcher: run.matcher,
+            backward: run.backward,
+            repeat: run.repeat,
+        });
+        Some(job)
+    }
+
+    /// Reports a finished search (from [`Request::Search`]): see
+    /// [`apply_search`](Self::apply_search). A counted `n` then searches
+    /// again from the match.
+    pub fn search_done(&mut self, done: SearchDone) -> Effects {
+        let fx = self.apply_search(done);
+        match self.search.again.take().and_then(|a| self.run_again(a)) {
+            Some(run) => fx.or(self.run_search(run)),
+            None => fx,
         }
     }
 
-    /// Reports a finished search (from [`Request::Search`]). Applied only
+    /// Applies a finished search. Applied only
     /// if it is the latest search, its view still shows the document, and
     /// the user has not moved that view's selection since the search
     /// started (edits from other views do not count); a match computed
     /// against an older revision is mapped forward, or dropped if the log
     /// no longer reaches back to it.
-    pub fn search_done(&mut self, done: SearchDone) -> Effects {
+    fn apply_search(&mut self, done: SearchDone) -> Effects {
         let Some(pending) = self.search.pending.take_if(|p| p.id == done.id) else {
             return Effects::default();
         };
@@ -425,12 +527,7 @@ impl Editor {
                 // the pending search, so the current matcher is the
                 // job's).
                 let still = |span: &Span<usize>| {
-                    current
-                        || self
-                            .search
-                            .matcher
-                            .as_ref()
-                            .is_some_and(|m| m.matches_at(doc.text(), span.clone()))
+                    current || pending.matcher.matches_at(doc.text(), span.clone())
                 };
                 match mapped {
                     Ok(()) if ends[0] < ends[1] && still(&(ends[0]..ends[1])) => {
@@ -442,7 +539,7 @@ impl Editor {
             None => None,
         };
         let Some((span, wrapped)) = found else {
-            let message = format!("no match for {}", self.search.pattern);
+            let message = format!("no match for {}", pending.matcher.pattern());
             let mut fx = self.notify(message);
             if let Some(origin) = pending.restore {
                 fx = fx.or(self.restore(view, origin));
@@ -458,6 +555,7 @@ impl Editor {
         } else {
             Selection::single(range)
         };
+        let moved = next != current;
         let mut fx = match self.set_selection(view, next) {
             Ok(()) => Effects {
                 selection: true,
@@ -465,6 +563,16 @@ impl Editor {
             },
             Err(e) => return self.notify(e),
         };
+        // More to go, unless this search found nothing new (one match).
+        if pending.repeat > 0 && moved {
+            self.search.again = Some(Again {
+                view,
+                backward: pending.backward,
+                extend: pending.extend,
+                matcher: pending.matcher.clone(),
+                repeat: pending.repeat - 1,
+            });
+        }
         fx = fx.or(if wrapped {
             self.notify("search wrapped around")
         } else {

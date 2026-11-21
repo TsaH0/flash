@@ -351,18 +351,28 @@ impl Editor {
         target: OpenTarget,
         result: Result<Loaded, LoadError>,
     ) -> Effects {
-        let (document, message) = match result {
-            Ok(loaded) => (Some(Document::from_loaded(loaded, path.clone())), None),
-            Err(LoadError::NotFound) => (
+        // Another load of this path finished first (two `C-w f` before
+        // either completed): show that document, so the panes share its
+        // text and history (backlog B01).
+        let open = self
+            .documents
+            .iter()
+            .find(|(_, d)| d.path() == Some(path.as_path()))
+            .map(|(id, _)| id);
+        let (document, message) = match (open, result) {
+            (Some(_), Ok(_) | Err(LoadError::NotFound)) => (None, None),
+            (None, Ok(loaded)) => (Some(Document::from_loaded(loaded, path.clone())), None),
+            (None, Err(LoadError::NotFound)) => (
                 Some(self.new_document(Some(path.clone()))),
                 Some(format!("{}: new file", display(&path))),
             ),
-            Err(e) => (None, Some(format!("{}: {e}", display(&path)))),
+            (_, Err(e)) => (None, Some(format!("{}: {e}", display(&path)))),
         };
-        let view = document.and_then(|d| {
-            let doc = self.insert_document(d);
-            self.place_document(doc, target).ok()
-        });
+        let doc = match document {
+            Some(d) => Some(self.insert_document(d)),
+            None => open.filter(|_| message.is_none()),
+        };
+        let view = doc.and_then(|doc| self.place_document(doc, target).ok());
         let mut fx = Effects {
             text: true,
             selection: true,
@@ -601,24 +611,45 @@ impl Editor {
             }
             yanked = Some(n);
         }
-        let mut fx = self.edit(view, false, |t, sel, _| Transaction::delete(t, sel));
+        // `c` enters insert mode first (the mode change closes the undo
+        // group), then deletes as a typing edit: what is typed next joins
+        // the deletion's undo step, as in Helix, where the whole insert is
+        // one step (backlog B02).
+        let mut fx = if change {
+            self.set_mode(view, ModeId::INSERT)
+        } else {
+            Effects::default()
+        };
+        fx = fx.or(if change && linewise {
+            // Whole lines become one empty line each, the cursor on it
+            // (Helix opens a line above the deleted ones).
+            self.edit(view, true, |t, sel, ending| {
+                let e = ending.as_str();
+                let mut cursors = Vec::with_capacity(sel.ranges().len());
+                let mut shift = 0isize;
+                for r in sel.ranges() {
+                    cursors.push(Range::point((r.start() as isize + shift) as usize));
+                    shift += e.len() as isize - (r.end() - r.start()) as isize;
+                }
+                let edits = sel.ranges().iter().map(|r| (r.start()..r.end(), e));
+                let changes = ChangeSet::from_edits(t.byte_len(), edits)
+                    .map_err(crate::transaction::TransactionError::from)?;
+                let cursors = Selection::new(cursors, sel.primary_index()).ok();
+                Ok(Transaction::new(changes, cursors))
+            })
+        } else {
+            self.edit(view, change, |t, sel, _| Transaction::delete(t, sel))
+        });
         // Say what was cut, after the delete, which reports its own result
         // (Stage 10b #13); an error from the delete stays the message.
         if let Some(n) = yanked.filter(|_| self.message.is_empty()) {
             let s = if n == 1 { "" } else { "s" };
             fx.message |= self.report(Some(format!("cut {n} selection{s} to register {register}")));
         }
-        if !change {
-            return fx.or(self.exit_select(view));
-        }
-        if linewise {
-            let cx = Context {
-                view: Some(view),
-                ..Context::default()
-            };
-            fx.or(self.run_named("open-above", &cx))
+        if change {
+            fx
         } else {
-            fx.or(self.set_mode(view, ModeId::INSERT))
+            fx.or(self.exit_select(view))
         }
     }
 
@@ -650,7 +681,8 @@ impl Editor {
         if insert {
             let _ = self.checkpoint(view);
         }
-        let linewise = values.iter().any(|v| v.ends_with(['\n', '\r']));
+        // A line ending is `\n` or `\r\n`; a lone `\r` is content (B20).
+        let linewise = values.iter().any(|v| v.ends_with('\n'));
         let fx = self.edit(view, false, |text, sel, ending| {
             let pieces: Vec<String> = values
                 .iter()
@@ -660,6 +692,9 @@ impl Editor {
             let mut edits = Vec::with_capacity(sel.ranges().len());
             let mut ranges = Vec::with_capacity(sel.ranges().len());
             let mut offset = 0;
+            // A line-wise paste after an unterminated last line starts a
+            // line of its own (backlog B07; Helix joins it, DECISIONS 077).
+            let mut unterminated = linewise && text.byte_len() > 0 && !ends_with_line_break(text);
             for (i, r) in sel.ranges().iter().enumerate() {
                 let pos = match (at, linewise) {
                     (Paste::Before, true) => text.line_start(text.line_of_offset(r.start())?)?,
@@ -681,9 +716,15 @@ impl Editor {
                     (Paste::Cursor, _) if block => super::mode::cursor_grapheme(text, *r)?,
                     (Paste::Cursor, _) => r.head(),
                 };
-                let piece = pieces.get(i).unwrap_or(&last).clone();
-                let anchor = offset + pos;
-                let head = anchor + piece.len();
+                let mut piece = pieces.get(i).unwrap_or(&last).clone();
+                let mut separator = 0;
+                if unterminated && at == Paste::After && pos == text.byte_len() {
+                    separator = ending.as_str().len();
+                    piece.insert_str(0, ending.as_str());
+                    unterminated = !piece.ends_with('\n');
+                }
+                let anchor = offset + pos + separator;
+                let head = offset + pos + piece.len();
                 ranges.push(if r.head() < r.anchor() {
                     Range::new(head, anchor)
                 } else {
@@ -725,11 +766,13 @@ impl Editor {
                 .map(|v| with_line_ending(v, ending.as_str()).repeat(count.max(1)))
                 .collect();
             let last = pieces.last().cloned().unwrap_or_default();
+            // Empty ranges take no piece (Helix skips them before taking
+            // the next; backlog B08).
             let edits = sel
                 .ranges()
                 .iter()
+                .filter(|r| !r.is_empty())
                 .enumerate()
-                .filter(|(_, r)| !r.is_empty())
                 .map(|(i, r)| (r.start()..r.end(), pieces.get(i).unwrap_or(&last).clone()));
             let changes = ChangeSet::from_edits(text.byte_len(), edits)
                 .map_err(crate::transaction::TransactionError::from)?;
@@ -968,16 +1011,15 @@ pub(crate) enum Paste {
     Cursor,
 }
 
-/// `s` with every line ending (`\r\n`, `\r`, `\n`) written as `ending`.
+/// `s` with every line ending (`\r\n`, `\n`) written as `ending`. A
+/// lone `\r` is content, as everywhere in `Text` (backlog B20).
 fn with_line_ending(s: &str, ending: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
+            '\r' if chars.peek() == Some(&'\n') => {
+                chars.next();
                 out.push_str(ending);
             }
             '\n' => out.push_str(ending),
@@ -985,6 +1027,13 @@ fn with_line_ending(s: &str, ending: &str) -> String {
         }
     }
     out
+}
+
+/// Whether `text` ends with a line break (`\n` or `\r\n`): its last
+/// line, the row after the break, is empty.
+fn ends_with_line_break(text: &crate::Text) -> bool {
+    let last = text.line_count() - 1;
+    last > 0 && text.line_range(last).is_ok_and(|r| r.is_empty())
 }
 
 /// Whether every range is whole lines: it spans a line break, starts at a

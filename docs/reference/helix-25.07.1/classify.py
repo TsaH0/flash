@@ -194,8 +194,18 @@ FLASH_MODE = {"normal": "normal", "select": "extend", "insert": "insert"}
 
 
 def flash_bindings():
+    """The default config's command bindings by mode, and its sticky
+    prefix declarations (`Z = { sticky = true }`), which bind no command."""
     keys = tomllib.loads(CONFIG.read_text())["keys"]
-    return {m: {k: v for k, v in keys.get(FLASH_MODE[m], {}).items()} for m in FLASH_MODE}
+    bound, sticky = {}, set()
+    for m in FLASH_MODE:
+        bound[m] = {}
+        for k, v in keys.get(FLASH_MODE[m], {}).items():
+            if isinstance(v, dict) and v.get("sticky") is True:
+                sticky.add((m, k))
+            else:
+                bound[m][k] = v
+    return bound, sticky
 
 
 def gate(mode, keys, cmd, cls):
@@ -205,8 +215,17 @@ def gate(mode, keys, cmd, cls):
 
 
 def main():
-    bound = flash_bindings()
+    bound, sticky = flash_bindings()
     rows = [l.split("\t") for l in (HERE / "keys.tsv").read_text().splitlines()[1:]]
+    # A sticky declaration must be a prefix Helix makes sticky too: some
+    # row under it carries keys.tsv's sticky mark.
+    helix_sticky = {(m, k) for m, k, _c, st in rows if st == "sticky"}
+    lone = sorted(
+        (m, p) for m, p in sticky
+        if not any(m == hm and hk.startswith(p + " ") for hm, hk in helix_sticky)
+    )
+    if lone:
+        sys.exit(f"sticky prefixes Helix does not make sticky: {lone}")
     out = ["# mode\tkeys\thelix-command\tclass\ttarget\ttoday\tgate\tnote"]
     seen = set()
 
