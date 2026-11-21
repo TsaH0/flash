@@ -163,11 +163,26 @@ pub fn save_document(
     save(path, text, bom, expected, force)
 }
 
-/// Whether `a` and `b` name the same file: equal, or equal once resolved
-/// as a save resolves its target (symlinks followed, `.` and `..` gone).
-/// A path that cannot be resolved is only itself.
+/// Whether `a` and `b` name the same file: equal, equal once resolved as
+/// a save resolves its target (symlinks followed, `.` and `..` gone), or
+/// (Unix) two existing names of one inode, as hard links are (review of
+/// `9a8af5b`). A path that cannot be resolved is only itself.
 pub fn same_path_target(a: &Path, b: &Path) -> bool {
-    a == b || matches!((resolve(a), resolve(b)), (Ok(x), Ok(y)) if x == y)
+    a == b || matches!((resolve(a), resolve(b)), (Ok(x), Ok(y)) if x == y) || same_inode(a, b)
+}
+
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(x), Ok(y)) => (x.dev(), x.ino()) == (y.dev(), y.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_inode(_: &Path, _: &Path) -> bool {
+    false
 }
 
 /// [`save`] with `hook` called before each [`Phase`]; an error from it

@@ -1096,3 +1096,29 @@ fn a_document_saved_under_another_spelling_of_its_path_is_not_a_conflict() {
     // A path that does not exist yet is not the same file.
     assert!(!same_path_target(&p, &d.path().join("nope")));
 }
+
+/// Review of `9a8af5b` (Low): a hard link to the open file is the same
+/// file without resolving to the same path; saving through it was a
+/// conflict. It is written in place (it has two links) with no question.
+#[cfg(unix)]
+#[test]
+fn review_a_hard_link_to_the_open_file_is_the_same_file() {
+    let d = dir();
+    let (original, loaded) = existing(&d, "original", "before");
+    let alias = d.path().join("alias");
+    fs::hard_link(&original, &alias).unwrap();
+    assert!(same_path_target(&original, &alias));
+    let saved = save_document(
+        &alias,
+        &text("after"),
+        false,
+        Some((&original, &loaded.disk)),
+        false,
+    )
+    .unwrap();
+    assert_eq!(saved.method, SaveMethod::InPlaceHardLinks(2));
+    assert_eq!(fs::read_to_string(&original).unwrap(), "after");
+    // A separate file with the same content is not the same file.
+    let (copy, _) = existing(&d, "copy", "after");
+    assert!(!same_path_target(&original, &copy));
+}
