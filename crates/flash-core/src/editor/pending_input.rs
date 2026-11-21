@@ -327,7 +327,13 @@ impl Editor {
         };
         let mut fx = Effects::default();
         for _ in 0..count {
+            let before = self.selection(view).cloned();
             fx = fx.or(self.apply_motion(view, motion));
+            // Nothing moved: more of the same would not either (a huge
+            // count; review of `26d75ed`).
+            if self.selection(view) == before.as_ref() {
+                break;
+            }
         }
         fx
     }

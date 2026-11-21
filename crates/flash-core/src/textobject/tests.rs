@@ -682,3 +682,22 @@ mod closest_pairs_shared_searches {
         }
     }
 }
+
+/// Review of `26d75ed` (Medium): a counted paragraph object kept looping
+/// after the text's end (`100000000 m i p` took 54 ms in release and
+/// gave `m i p`'s range). It stops once there is nothing left: even the
+/// largest count ends at once.
+#[test]
+fn review_a_huge_paragraph_count_stops_at_the_end() {
+    for s in ["abc\n", "a\n\nb\n\nc", ""] {
+        let text = Text::from(s);
+        for object in [Object::Inside, Object::Around] {
+            let r = Range::new(0, s.len().min(1));
+            assert_eq!(
+                paragraph(&text, r, object, usize::MAX).unwrap(),
+                paragraph(&text, r, object, 3).unwrap(),
+                "{s:?} {object:?}"
+            );
+        }
+    }
+}

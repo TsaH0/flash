@@ -164,6 +164,11 @@ pub fn paragraph(text: &Text, r: Range, object: Object, count: usize) -> Result<
     }
     let mut count_done = 0;
     for _ in 0..count {
+        // Past the last line every step does nothing (review of
+        // `26d75ed`: a huge count kept looping).
+        if line >= n {
+            break;
+        }
         let mut done = false;
         while line < n && !blank(text, line) {
             line += 1;
