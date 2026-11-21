@@ -2,10 +2,12 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** draft for the owner's approval. Nothing in it is built.
+**Status:** draft for the owner's approval, revised after the owner's
+review of 2026-11-21 (four plan findings, the daily-key changes
+confirmed). Nothing in it is built.
 
-**Goal:** every 11b-1 row of `parity.tsv` resolves to its target with a
-behaviour test, or is unbound. The keys need four new pieces of shared
+**Goal:** every 11b-1 row of `parity.tsv` is either unbound or resolves
+to its target and is claimed by a behaviour test that pressed it. The keys need four new pieces of shared
 machinery: pending input, registers, macros and the jumplist. Sticky `Z`
 and directional window focus are built on top of them.
 
@@ -71,21 +73,42 @@ refer to those files.
 Flash differs on purpose in one place: a macro replay is **one undo step
 per document** (owner, design §8). This is recorded in DECISIONS.
 
-## Visible changes to daily keys (consequences of "Helix wins")
+## Visible changes to daily keys (confirmed by the owner, 2026-11-21)
 
-These follow from the manifest. They are listed for the owner's
-attention before building:
+These follow from "Helix wins". The owner confirmed them on review:
 1. `y`, `d` and `c` write the `"` register only, and no longer the
-   system clipboard. Clipboard writes are `space y` / `space Y` (and the
-   `+` register). Today every copy also sends OSC 52.
-2. `esc` in normal mode no longer collapses the selection (Helix: no-op;
+   system clipboard. `space y` copies every selection to the clipboard
+   and `space Y` the primary one (also the `+` register). Today every
+   copy also sends OSC 52.
+2. Reading the clipboard is deferred to 11c: `space p`, `space P` and
+   `space R` stay unbound (class D in the manifest), and `" + p` reports
+   that reading the clipboard comes with 11c.
+3. `esc` in normal mode no longer collapses the selection (Helix: no-op;
    `;` collapses).
-3. `j`/`k`/`up`/`down` move by visual rows; `g j`/`g k` move by file lines.
-4. `C-w` is the window prefix, and `C-s`/`C-o`/`C-x` take Helix's
+4. `j`/`k`/`up`/`down` move by visual rows; `g j`/`g k` move by file lines.
+5. `C-w` is the window prefix, and `C-s`/`C-o`/`C-x` take Helix's
    meanings (jumplist, decrement).
-5. `p`/`P` follow Helix's paste: line-wise for pieces ending in a newline,
+6. `p`/`P` follow Helix's paste: line-wise for pieces ending in a newline,
    and the last piece repeated for extra cursors. Flash pastes all pieces
    joined today.
+
+## Key coverage: how a row counts as tested
+
+A row counts as built only if it is bound to its target **and** a
+behaviour test pressed it:
+- In test builds, `Editor` records every binding it resolves, as
+  `(mode, key sequence)`, in a per-editor set (`#[cfg(test)]`). This
+  needs no global state, so tests stay parallel.
+- `test_keys::covers(&ed, &["normal f", "select f"])` asserts that this
+  editor resolved each named row. A behaviour test calls it after its
+  assertions on the text and selection. A claim it did not exercise
+  therefore fails the test.
+- The table test reads every `.rs` file under `crates/flash-core/src`
+  at run time (`CARGO_MANIFEST_DIR`; test code may read files) and
+  collects the string literals in `covers(` calls. Every S, E, P and F
+  row whose gate is due must be claimed at least once, and every claimed
+  row must exist in the manifest.
+- The stage report's key → test table is generated from the same scan.
 
 ## Macro semantics (the owner asked for these to be defined first)
 
@@ -104,9 +127,14 @@ attention before building:
   - An empty register gives `register [@] is empty`, and a bad notation
     gives `invalid macro: …`. Nothing runs in either case.
 - **One undo step:**
-  - For each document the replay edits, all its commits during the replay
-    form one history node.
+  - The merge belongs to the replay and the document, not to a view. For
+    each document the replay edits, every commit to it during the replay
+    forms one history node, from whichever pane made it: a macro that
+    edits one document through two splits is still one step there.
   - Edits in two documents give one step in each.
+  - The merged node's selections are those of the pane that started the
+    replay: its selection before the replay and after it. Undo from
+    another pane maps that pane's selection, as for any undo.
   - If the macro contains an undo, redo or `A-u`/`A-U`, the merge ends at
     that point, and the edits after it form a new step. The promise does
     not cover such macros. The status line says nothing; the stage report
@@ -126,16 +154,17 @@ attention before building:
    later `C-w w` does), then `x`: `x` acts in the new pane as `x`
    (select line), not as the char for `f`. Test in Task 1.
 2. A macro that records `i`, typed text, `esc`, `j`, `i`, more text,
-   `esc` replays as **one** undo step. `u` restores the text exactly. Test
-   in Task 5.
+   `esc` replays as **one** undo step. `u` restores the text exactly. A
+   macro that edits one document through two splits (`C-w w` between the
+   edits) is also one step. Tests in Task 6.
 3. A jump entry whose text was deleted: `C-o` lands on the collapsed
-   marker's position, not an offset past the end. Test in Task 5.
+   marker's position, not an offset past the end. Test in Task 6.
 4. `p` with three cursors and a two-piece register gives pieces 1, 2, 2
    (the last repeated), and `3p` repeats each piece three times. Test in
    Task 2.
 5. Sticky `Z`: `Z`, then an unbound key, then `j` scrolls. The unbound key
    neither leaves the layer nor types or moves. `esc` leaves. Test in
-   Task 6.
+   Task 5.
 
 ---
 
@@ -145,7 +174,7 @@ attention before building:
 - Create: `crates/flash-core/src/editor/parity_tests.rs`
 - Create: `crates/flash-core/src/editor/pending_input.rs`, `pending_input_tests.rs`
 - Create: `crates/flash-core/src/editor/builtin/find.rs`
-- Modify: `editor/mod.rs` (`key()`: pending input before the keymap; `focus_to` and `set_mode` cancel it), `editor/builtin.rs` (chain `builtin::find::COMMANDS` in `register()`), `default-config.toml`
+- Modify: `editor/mod.rs` (`key()`: pending input before the keymap; `focus_to` and `set_mode` cancel it; the test-build resolution record), `editor/test_keys.rs` (`covers`), `editor/builtin.rs` (chain `builtin::find::COMMANDS` in `register()`), `default-config.toml`
 
 **Interfaces:**
 - Produces:
@@ -163,6 +192,12 @@ attention before building:
   }
   pub(crate) enum LastMotion { FindChar { till: bool, backward: bool, ch: char } }
   ```
+- Coverage (all later tasks use it):
+  ```rust
+  #[cfg(test)] resolved: RefCell<HashSet<(ModeId, KeySeq)>>   // in Editor, filled in key()
+  pub(crate) fn covers(ed: &Editor, rows: &[&str]);            // "normal f", "select g g"
+  ```
+  The mode names are the manifest's (`select` is the extend mode).
 - The table test's row type (later tasks read it):
   `struct Row { mode: &'static str, keys: String, class: char, target: String, gate: String }`.
   Also `fn helix_keys() -> Vec<(String, String, String)>` (mode, keys,
@@ -179,11 +214,15 @@ attention before building:
     manifest row (`select` ↔ `extend`).
   - `deferred_and_removed_keys_are_unbound`: rows of class D and R
     resolve to nothing in their mode.
-  - `rows_report_their_state`: for each S/E/F row, the state is `ready`
-    (resolves to the target), `old` (resolves to something else) or
-    `unbound`. Every row that is not ready is listed in the failure
-    message. In this task it is asserted only for the rows this task
-    binds; Task 6 asserts it for every 11b-1 row.
+  - `rows_report_their_state`: for each S/E/P/F row, the state is
+    `ready` (resolves to the target and is claimed by a `covers` call),
+    `bound` (resolves to the target, no claim), `old` (resolves to
+    something else) or `unbound`. Every row that is not ready is listed
+    in the failure message. Each task asserts `ready` for the rows it
+    binds (the task's own list in the test); Task 6 asserts it for every
+    11b-1 row.
+  - `claims_name_real_rows`: every row named in a `covers(` call exists
+    in the manifest.
 - [ ] **Step 2: Run it.**
   `cargo test -p flash-core parity_tests`.
   Expected: PASS. `deferred_and_removed_keys_are_unbound` allows exactly
@@ -201,16 +240,23 @@ attention before building:
     `\n` at 14); on CRLF text it takes both bytes.
   - `esc_cancels`: `f esc`, then `l` moves (not a find).
     `f C-o` searches for `o`, as Helix does.
+  - `f_i_searches_for_i`: on `"one bit"`, `f i` selects `0..6`. The
+    pending argument takes the key before the keymap, so `i` is the
+    character, not insert mode.
   - `no_match_keeps_the_selection`: `f z` changes nothing.
   - `alt_dot_repeats_the_last_find`: `f o`, then `A-.` goes on to the
     next `o`. With a count it repeats that many times.
   - `r_replaces_every_grapheme`: `x r -` on the first line gives
     `--------------\nfour`; line ends are kept; `r ret` replaces with a
     newline per grapheme.
-  - `pending_input_is_owned` (Review Focus 1): `f`, then a focus change,
-    then `x` acts as `x`. `f` then `i` (mode change) is cancelled too.
-- [ ] **Step 4: Run them** (`cargo test -p flash-core pending_input`).
-  Expected: FAIL (commands do not exist).
+  - `pending_input_is_owned` (Review Focus 1): `f`, then a focus change
+    (`set_focus`), then `x` acts as `x`. `f`, then a mode change through
+    the API (`set_mode(view, ModeId::INSERT)`), then `o` types `o` and
+    finds nothing. `f`, then the view's document closed, then a key acts
+    as usual.
+  - Each test ends with `covers(&ed, &[...])` for the rows it pressed.
+- [ ] **Step 4: Run them:** `cargo test -p flash-core pending_input`.
+  Expected: FAIL (the commands do not exist).
 - [ ] **Step 5: Implement.**
   - `feed_input` runs first in `key()`, before hover and completion. On a
     focus, document or mode mismatch it drops the input and returns
@@ -274,6 +320,7 @@ attention before building:
     pieces.
   - `insert_ctrl_r`: in insert mode `C-r a` inserts register `a` at each
     cursor; `C-r` then `esc` inserts nothing.
+  - Each test ends with `covers(&ed, &[...])`.
 - [ ] **Step 2: Run** `cargo test -p flash-core registers`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
   - `"` is `select-register` (pending input `SelectRegister`); the next
@@ -282,9 +329,11 @@ attention before building:
     `insert-register` call `take_register()`.
   - Paste ports `paste_impl` (lines 4631-4708). Its own undo step; in
     insert mode, a checkpoint before it.
-- [ ] **Step 4: Bind** `" R A-d A-c space y space Y space p space P
-  space R` and insert `C-r`, per the manifest. Run the tests and the
-  table test: PASS.
+- [ ] **Step 4: Bind** `" R A-d A-c space y space Y` and insert `C-r`,
+  per the manifest. `space p`, `space P` and `space R` stay unbound
+  (class D: reading the clipboard is 11c's), and the table test checks
+  it. Run `cargo test -p flash-core registers`, then
+  `cargo test -p flash-core parity_tests`: PASS.
 - [ ] **Step 5: DECISIONS 073** (registers; `y` and the clipboard; paste
   rules), then commit: `11b-1 T2: registers, yank and paste`.
 
@@ -298,10 +347,10 @@ attention before building:
 - Consumes: `Motion::Row` (existing), `View::geometry`, `Editor::scroll`.
 - Produces:
   - `pub(crate) fn scroll_view_by(&mut self, view: ViewId, rows: isize, move_cursor: bool) -> Effects`
-    (also used by Task 6's sticky `Z`);
+    (also used by Task 5's sticky `Z`);
   - `pub(crate) fn align_view(&mut self, view: ViewId, at: Align) -> Effects`
     with `enum Align { Top, Center, Bottom }`.
-  - Task 5 adds the jump pushes to `goto-line`, `goto-file-start` and
+  - Task 6 adds the jump pushes to `goto-line`, `goto-file-start` and
     `goto-last-line`.
 
 - [ ] **Step 1: Failing tests** (`goto_tests.rs`). Each checks the
@@ -317,7 +366,7 @@ attention before building:
   - `g n`/`g p` show the next and previous document, in open order, in
     the focused tile. It reuses a view of that document that is not on
     screen, else opens one. Flash binds a view to one document, so
-    switching documents means switching the tile's view; Task 5's
+    switching documents means switching the tile's view; Task 6's
     jumplist moves with it.
   - `j`/`k` by visual rows with wrap on: a wrapped line takes two `j`.
     `g j`/`g k` go by file lines. With wrap off the two agree.
@@ -327,14 +376,16 @@ attention before building:
   - `z z`/`z c`, `z t`, `z b` align; `z j`/`z k` scroll one row and keep
     the cursor in view.
   - Insert `end` goes after the last char (`goto_line_end_newline`).
+  - Each test ends with `covers(&ed, &[...])`.
 - [ ] **Step 2: Run** `cargo test -p flash-core goto_tests`. Expected: FAIL.
 - [ ] **Step 3: Implement** the commands named in the manifest's
   `target` column for these keys. Paging uses the view's height. `G` and
   `g g` read the count as a line number.
 - [ ] **Step 4: Bind** per the manifest: normal, extend and insert rows
   for `G g g e | s t c b . n p j k` and the arrows, `C-b C-f C-u C-d`,
-  `pageup pagedown`, and the `z` layer. Run the tests and the table
-  test: PASS.
+  `pageup pagedown`, and the `z` layer. Run
+  `cargo test -p flash-core goto_tests`, then
+  `cargo test -p flash-core parity_tests`: PASS.
 - [ ] **Step 5: DECISIONS 074**, then commit:
   `11b-1 T3: goto, visual-row motions, paging, view mode z`.
 
@@ -356,8 +407,9 @@ attention before building:
     - `>` `<` (the view's indent, by count; blank lines untouched as
       Helix);
     - `J` and `A-J` (join, with and without a space);
-    - `C-a`/`C-x` (partial P: decimal, `0x`, `0b`, `0o`, sign, by count;
-      a date is left unchanged with a status message);
+    - `C-a`/`C-x` (class P, in normal and select: decimal, `0x`, `0b`,
+      `0o`, sign, by count; a date is left unchanged with a status
+      message, the part not built);
     - `&` (align), `_` (trim), `[ space`/`] space` (add newlines, by
       count);
     - insert-mode `C-w`/`A-backspace` and `A-d`/`A-del` (at 11a's
@@ -375,102 +427,25 @@ attention before building:
   - Kept high-use bindings (design §5; PLAN 11b): `x`, `d`, `c`, `y`/`p`,
     `u`/`U`, `/`, `n`/`N`, `s`, `;`, `,`. One behaviour test each
     (`kept_bindings_tests` in `edit_tests.rs`), checking the selection
-    as text and what `d` deletes. The word keys keep their 11a tests.
-- [ ] **Step 2: Run** `cargo test -p flash-core edit_tests selections_tests`.
-  Expected: FAIL.
+    as text and what `d` deletes. The word keys keep their 11a tests and
+    gain `covers` calls.
+  - Each test ends with `covers(&ed, &[...])`.
+- [ ] **Step 2: Run** `cargo test -p flash-core edit_tests`, then
+  `cargo test -p flash-core selections_tests`. Expected: FAIL.
 - [ ] **Step 3: Implement**, reading each Helix function in
   `commands.rs.txt` before writing its Flash command. A difference found
   there is either matched or listed as a deviation in the report, never
   left silent.
-- [ ] **Step 4: Bind** per the manifest. Run the tests and the table
-  test: PASS.
+- [ ] **Step 4: Bind** per the manifest. Run the two commands of Step 2,
+  then `cargo test -p flash-core parity_tests`: PASS.
 - [ ] **Step 5: DECISIONS 075** (with the partial-parity rows `C-a`/`C-x`),
   then commit: `11b-1 T4: edits, selections, history`.
 
-### Task 5: Macros and the jumplist
-
-**Files:**
-- Create: `crates/flash-core/src/editor/macros.rs`, `macros_tests.rs`
-- Create: `crates/flash-core/src/editor/jumps.rs`, `jumps_tests.rs`
-- Modify: `document/mod.rs`, `document/history.rs` (a replay merge),
-  `editor/mod.rs` (record in `key()`), `editor/find.rs` (inline search
-  while replaying), `editor/lsp.rs` (`goto_location` pushes a jump),
-  `editor/builtin/goto.rs` (pushes), `default-config.toml`
-
-**Interfaces:**
-- Produces:
-  ```rust
-  // macros.rs
-  impl Editor {
-      pub(crate) fn record_macro(&mut self) -> Effects;
-      pub(crate) fn replay_macro(&mut self, count: usize) -> Effects;
-      pub fn recording(&self) -> Option<char>;   // status line
-  }
-  pub(crate) fn macro_notation(keys: &[KeyEvent]) -> String;   // "ab<C-x><ret>"
-  pub(crate) fn parse_macro(text: &str) -> Result<Vec<KeyEvent>, KeyError>;
-  // document: one history node per document for the replay
-  impl Document {
-      pub(crate) fn begin_merge(&mut self, view: ViewId);
-      pub(crate) fn end_merge(&mut self);
-  }
-  // jumps.rs: per view; capacity 30, as Helix
-  pub(crate) struct Jumps { /* VecDeque<Jump>, current: usize */ }
-  pub(crate) struct Jump { doc: DocumentId, markers: SmallVec<[MarkerId; 1]>,
-                           backward: SmallVec<[bool; 1]>, primary: usize }
-  impl Editor {
-      pub(crate) fn push_jump(&mut self, view: ViewId);
-      pub(crate) fn jump(&mut self, view: ViewId, forward: bool, count: usize) -> Effects;
-  }
-  ```
-- Jump markers live in the namespace `jumps` with `OnDelete::Collapse`.
-  Evicting or truncating an entry removes its markers. Closing a document
-  drops its entries (Helix `JumpList::remove`).
-- While a merge is open, `plan_record` merges every commit by that view
-  into the open node, ignoring the pause and the size cap. Selection
-  changes do not close it; a history move (undo, redo, goto) does.
-
-- [ ] **Step 1: Failing tests.**
-  - `macros_tests.rs`:
-    - `record_and_replay`: `Q`, `i x esc`, `Q`, then `q` inserts again.
-      The register holds `ix<esc>`; `3 q` inserts three more.
-    - `default_register_is_at`, and `" a Q … Q` / `" a q`.
-    - `replay_is_one_undo_step` (Review Focus 2): the two-insert macro,
-      then one `u`, restores the text before the replay exactly.
-    - `replay_over_two_documents_is_one_step_each`.
-    - `several_cursors`: a macro on three cursors edits all three.
-    - `recursive_replay_is_refused`: a macro containing `q` of its own
-      register gives `already replaying`, and the rest still runs.
-    - `empty_and_invalid_registers`.
-    - `search_inside_a_macro_is_inline`: on a document of `INLINE_MAX`
-      bytes, `n` inside a replay selects before the next key, and no
-      `Request::Search` is queued.
-    - `paste_events_are_not_recorded`.
-  - `jumps_tests.rs`:
-    - `goto_pushes_and_ctrl_o_returns`: `5 G`, then `C-o` returns, and
-      `C-i` and `tab` go forward again.
-    - `ctrl_s_saves`; `push_truncates_forward`; `duplicate_not_pushed`.
-    - `capacity_is_30`: the 31st push drops the first entry.
-    - `entries_follow_edits`: an insertion before a jump shifts it.
-    - `deleted_text_collapses` (Review Focus 3).
-    - `cross_document_jump`: `g d` into another document, then `C-o`
-      comes back. The tile shows the original document again, and the
-      list moved with the tile.
-    - `search_does_not_push` (Helix 25.07.1).
-- [ ] **Step 2: Run** `cargo test -p flash-core macros_tests jumps_tests`.
-  Expected: FAIL.
-- [ ] **Step 3: Implement** per the macro semantics above and the pinned
-  `JumpList`.
-- [ ] **Step 4: Bind** `Q q C-o C-i tab C-s` (normal and extend) per the
-  manifest. Run the tests and the table test: PASS.
-- [ ] **Step 5: DECISIONS 076** (macros and the one-undo-step difference
-  from Helix; the jumplist), then commit:
-  `11b-1 T5: macros and the jumplist`.
-
-### Task 6: Windows, sticky `Z`, files, removals and the full table
+### Task 5: Windows, sticky `Z`, and opening files in place or in a split
 
 **Files:**
 - Create: `crates/flash-core/src/editor/builtin/windows.rs`, `windows_tests.rs`
-- Modify: `editor/keymap.rs` (sticky nodes), `editor/config.rs` (the sticky notation), `editor/tiles.rs` (`find_split_in_direction`), `editor/commands.rs` (`g f`), `default-config.toml`, `editor/parity_tests.rs`
+- Modify: `editor/keymap.rs` (sticky nodes), `editor/config.rs` (the sticky notation), `editor/tiles.rs` (`find_split_in_direction`), `editor/commands.rs` (`Request::Open` target, `opened`), `apps/flash/src/` (the request handler passes the target back), `default-config.toml`
 
 **Interfaces:**
 - Config notation for a sticky prefix: `"Z" = { sticky = true }`. Any
@@ -485,32 +460,167 @@ attention before building:
   `pub(crate) fn find_split_in_direction(&self, from: ViewId, side: Side, rects: &[(ViewId, Rect)]) -> Option<ViewId>`
   in `tiles.rs`, ported from `tree.rs.txt:449-530`. The rects give each
   view's top-left, as Helix's `area`.
-- `g f` (local files, partial P) opens each selection's text as a path,
-  relative to the document's directory. `C-w f` / `C-w F` do the same in
-  a horizontal or vertical split.
+- Opening carries where the file goes, through the asynchronous load:
+  ```rust
+  pub struct OpenTarget { pub origin: Option<ViewId>, pub place: Place }
+  pub enum Place { Focused, Split { vertical: bool } }
+  Request::Open { path: PathBuf, target: OpenTarget }
+  pub fn opened(&mut self, path: PathBuf, target: OpenTarget,
+                result: Result<Loaded, LoadError>) -> Effects
+  ```
+  - `Place::Focused` is today's behaviour (`:open`, LSP jumps).
+  - `Place::Split` splits `origin` if that view still exists and is on
+    screen, else the focused view. The new view is focused only if the
+    focus is still on `origin` (or `origin` is gone); if the user moved
+    the focus while the file loaded, the focus stays where they put it.
+  - A path already open in the editor needs no request: the split (or
+    the focused tile) shows a view of that document at once.
+- `g f` (class P: local files only) opens each selection's text as a
+  path, relative to the document's directory, with `Place::Focused`.
+  `C-w f` / `C-w F` (and `space w f` / `space w F`) use
+  `Place::Split { vertical: false }` / `{ vertical: true }`.
 
 - [ ] **Step 1: Failing tests** (`windows_tests.rs`):
   - `C-w s`, `C-w v`, `C-w q`, `C-w o`, `C-w w` split, close, only and
-    rotate. Each `space w …` form resolves to the same command.
+    rotate. Each `space w …` form is pressed and claimed too.
   - `C-w n s`/`C-w n v` open a new scratch document in a split.
   - Directional focus `C-w h j k l`, the arrow aliases and `C-w C-h` …,
     on the layout of Helix's `find_split_in_direction` test
     (`tree.rs.txt:732`), with the same expected views.
   - `sticky_z` (Review Focus 5); `Z` + `esc` leaves; `Z` does not time
     out (an input time past `sequence-timeout`).
-  - `g f` opens `src/a.rs` relative to the document;
-    `C-w f`/`C-w F` open it in a split (Request::Open with the path).
-- [ ] **Step 2: Run** `cargo test -p flash-core windows_tests keymap`.
-  Expected: FAIL.
-- [ ] **Step 3: Implement**, then bind the window, `Z` and `g f` rows.
+  - `g f` queues `Request::Open` for `src/a.rs` relative to the
+    document, with `Place::Focused`. Completing it with `opened` shows
+    the file in the focused tile.
+  - `ctrl_w_f_opens_in_a_split`: `C-w f` (and `C-w F`) queue
+    `Place::Split`. After `opened` completes, `tiles()` has two tiles
+    side by side (or stacked for `F`), the new one showing the file and
+    focused, the origin unchanged.
+  - `a_focus_change_while_loading_keeps_the_focus`: two panes A and B;
+    `C-w f` in A, then focus B, then `opened`: A is split, the file
+    shows beside A, and B keeps the focus.
+  - `the_origin_closed_while_loading`: `C-w f` in A, A closed, then
+    `opened`: the focused view is split instead.
+  - `an_open_file_needs_no_request`: `C-w f` on the path of a document
+    already open splits at once, and queues no `Request::Open`.
+  - Each test ends with `covers(&ed, &[...])`.
+- [ ] **Step 2: Run** `cargo test -p flash-core windows_tests`, then
+  `cargo test -p flash-core keymap`. Expected: FAIL.
+- [ ] **Step 3: Implement.** Update every `Request::Open` producer
+  (`:open`, the open prompt, LSP's `goto_location`) and the app's
+  handler, whose tests (`apps/flash/src/requests_tests.rs`) are adjusted
+  to the new field. Then bind the window, `Z` and `g f` rows.
+- [ ] **Step 4: Run** `cargo test --workspace`: PASS.
+- [ ] **Step 5: DECISIONS 076** (windows, sticky layers and their
+  notation, where an opened file goes), then commit:
+  `11b-1 T5: windows, sticky Z, opening files in place or in a split`.
+
+### Task 6: Macros, the jumplist, removed bindings and the full table
+
+**Files:**
+- Create: `crates/flash-core/src/editor/macros.rs`, `macros_tests.rs`
+- Create: `crates/flash-core/src/editor/jumps.rs`, `jumps_tests.rs`
+- Modify: `document/mod.rs`, `document/history.rs` (a replay merge),
+  `editor/mod.rs` (record in `key()`), `editor/find.rs` (inline search
+  while replaying), `editor/lsp.rs` (`goto_location` pushes a jump),
+  `editor/builtin/goto.rs` (pushes), `editor/parity_tests.rs`,
+  `default-config.toml`
+
+**Interfaces:**
+- Produces:
+  ```rust
+  // macros.rs
+  impl Editor {
+      pub(crate) fn record_macro(&mut self) -> Effects;
+      pub(crate) fn replay_macro(&mut self, count: usize) -> Effects;
+      pub fn recording(&self) -> Option<char>;   // status line
+  }
+  pub(crate) fn macro_notation(keys: &[KeyEvent]) -> String;   // "ab<C-x><ret>"
+  pub(crate) fn parse_macro(text: &str) -> Result<Vec<KeyEvent>, KeyError>;
+  // document/history: the replay's merge, owned by the replay
+  pub(crate) struct ReplayId(u64);
+  impl Document {
+      /// Until `end_replay`, every commit to this document, from any
+      /// view, merges into one node. `before` is the starting pane's
+      /// selection when the replay began (the node's `before`).
+      pub(crate) fn begin_replay(&mut self, replay: ReplayId, before: Selection);
+      /// Closes the merge; `after` (the starting pane's selection now)
+      /// becomes the node's `after`.
+      pub(crate) fn end_replay(&mut self, replay: ReplayId, after: Option<Selection>);
+  }
+  // jumps.rs: one list per tile, kept on the view the tile shows;
+  // capacity 30, as Helix
+  pub(crate) struct Jumps { /* VecDeque<Jump>, current: usize */ }
+  pub(crate) struct Jump { doc: DocumentId, markers: SmallVec<[MarkerId; 1]>,
+                           backward: SmallVec<[bool; 1]>, primary: usize }
+  impl Editor {
+      pub(crate) fn push_jump(&mut self, view: ViewId);
+      pub(crate) fn jump(&mut self, view: ViewId, forward: bool, count: usize) -> Effects;
+  }
+  ```
+- The editor opens a replay's merge lazily, on the first commit to each
+  document during the replay, and closes every open one when the replay
+  ends. The history's open group is owned by
+  `GroupOwner::View(ViewId)` (today's typing groups) or
+  `GroupOwner::Replay(ReplayId)`. A replay group ignores the pause and
+  the size cap, and selection changes do not close it. A history move
+  (undo, redo, goto) closes it, and later commits open a new node, as the
+  macro semantics above say.
+- Jump markers live in the namespace `jumps` with `OnDelete::Collapse`.
+  Evicting or truncating an entry removes its markers. Closing a document
+  drops its entries (Helix `JumpList::remove`). When a jump or `g n`/`g p`
+  makes a tile show another view, the list moves to that view.
+
+- [ ] **Step 1: Failing tests.**
+  - `macros_tests.rs`:
+    - `record_and_replay`: `Q`, `i x esc`, `Q`, then `q` inserts again.
+      The register holds `ix<esc>`; `3 q` inserts three more.
+    - `default_register_is_at`, and `" a Q … Q` / `" a q`.
+    - `replay_is_one_undo_step` (Review Focus 2): the two-insert macro,
+      then one `u`, restores the text before the replay exactly.
+    - `two_panes_of_one_document_are_one_step` (Review Focus 2): a split
+      of one document; a macro that inserts in pane A, `C-w w`, inserts
+      in pane B. After the replay, one `u` (from either pane) restores
+      the text before it; one `U` redoes both edits.
+    - `replay_over_two_documents_is_one_step_each`.
+    - `an_undo_inside_a_macro_splits_the_step`: a macro `i a esc u i b
+      esc` leaves two steps (recorded limit of the promise).
+    - `several_cursors`: a macro on three cursors edits all three.
+    - `recursive_replay_is_refused`: a macro containing `q` of its own
+      register gives `already replaying`, and the rest still runs.
+    - `empty_and_invalid_registers`.
+    - `search_inside_a_macro_is_inline`: on a document of `INLINE_MAX`
+      bytes, `n` inside a replay selects before the next key, and no
+      `Request::Search` is queued.
+    - `paste_events_are_not_recorded`.
+  - `jumps_tests.rs`:
+    - `goto_pushes_and_ctrl_o_returns`: `5 G`, then `C-o` returns, and
+      `C-i` and `tab` go forward again (`tab` is what a terminal sends
+      for `C-i`).
+    - `ctrl_s_saves`; `push_truncates_forward`; `duplicate_not_pushed`.
+    - `capacity_is_30`: the 31st push drops the first entry.
+    - `entries_follow_edits`: an insertion before a jump shifts it.
+    - `deleted_text_collapses` (Review Focus 3).
+    - `cross_document_jump`: `g d` into another document, then `C-o`
+      comes back. The tile shows the original document again, and the
+      list moved with the tile.
+    - `search_does_not_push` (Helix 25.07.1).
+  - Each test ends with `covers(&ed, &[...])`.
+- [ ] **Step 2: Run** `cargo test -p flash-core macros_tests`, then
+  `cargo test -p flash-core jumps_tests`. Expected: FAIL.
+- [ ] **Step 3: Implement** per the macro semantics above and the pinned
+  `JumpList`. Bind `Q q C-o C-i tab C-s` (normal and extend) per the
+  manifest.
 - [ ] **Step 4: Remove** every R row's binding and the D rows bound
-  today (`A-up`, `A-down`, `space s` in normal and select).
+  today (`A-up`, `A-down`, `space s` in normal and select), and drop the
+  table test's allowance for them.
 - [ ] **Step 5: Strengthen the table test.** `rows_report_their_state`
-  now asserts that every S/E/F row with gate `11b-1` is ready and every
-  11b-2 row is not, plus no D or R row bound. Run the whole suite: PASS.
-- [ ] **Step 6: DECISIONS 077** (windows, sticky layers and their
-  notation, `g f`), then commit:
-  `11b-1 T6: windows, sticky Z, g f, removed bindings, the full table`.
+  now asserts that every S/E/P/F row with gate `11b-1` is `ready`
+  (bound to its target and claimed), that no 11b-2 row is claimed, and
+  that no D or R row is bound. Run `cargo test --workspace`: PASS.
+- [ ] **Step 6: DECISIONS 077** (macros and the one-undo-step difference
+  from Helix; the replay-owned merge; the jumplist), then commit:
+  `11b-1 T6: macros, the jumplist, removed bindings, the full table`.
 
 ---
 
@@ -527,9 +637,9 @@ attention before building:
    CLAUDE.md: no delegation without an explicit request). Findings are
    fixed or accepted with a severity.
 5. `docs/stages/stage-11b-1.md`: the report and review packet. It maps
-   each same, exception and Flash-only key to the test that verifies it
-   (generated from the table test's row list plus each test's
-   `// keys:` comment). It lists deviations and partial rows, and the
-   macro undo difference.
+   each S, E, P and F key to the tests that claim it (generated from the
+   table test's scan of `covers` calls, each of which the suite proves
+   was pressed). It lists the deviations, each P row with its missing
+   part, and the macro undo difference.
 6. `docs/DECISIONS.md` and `docs/STATUS.md`, then stop for the owner's
    approval.
