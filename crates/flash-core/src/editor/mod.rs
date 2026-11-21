@@ -40,6 +40,7 @@ use crate::transaction::{Transaction, TransactionError};
 mod builtin;
 mod command;
 mod commands;
+mod comments;
 mod config;
 mod event;
 mod find;
@@ -90,6 +91,10 @@ pub use tiles::{Rect, Separator};
 mod backlog_tests;
 #[cfg(test)]
 mod commands_tests;
+#[cfg(test)]
+mod comments_tests;
+#[cfg(test)]
+mod diagnostics_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
@@ -331,6 +336,9 @@ pub struct Editor {
     /// layer: 0 the defaults, 1 the user's (Stage 10).
     lsp_servers: [std::collections::BTreeMap<String, crate::lsp::ServerConfig>; 2],
     lsp_languages: [std::collections::BTreeMap<String, Vec<String>>; 2],
+    /// `[languages.<name>] comment-token`: the defaults', the user's
+    /// (Stage 11b-2).
+    comment_tokens: [std::collections::BTreeMap<String, String>; 2],
     /// The number of the next syntax job (editor-wide, from 1).
     next_syntax_job: u64,
     /// Each language's capture scopes, by language name.
@@ -411,6 +419,7 @@ impl Editor {
             next_syntax_job: 1,
             lsp_servers: Default::default(),
             lsp_languages: Default::default(),
+            comment_tokens: Default::default(),
             capture_scopes: std::collections::HashMap::new(),
             scope_styles: Vec::new(),
             next_lsp_call: 1,

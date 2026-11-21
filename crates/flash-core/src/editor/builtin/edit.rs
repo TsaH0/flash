@@ -110,7 +110,7 @@ fn line_range(text: &Text, r: Range) -> Result<(usize, usize), TextError> {
 }
 
 /// Helix's built-in comment tokens for Flash's bundled languages, longest
-/// first (11b-2 makes them configurable as `comment-token`).
+/// first, for `J` (a configured `comment-token` is tried after them).
 fn comment_tokens(language: Option<&str>) -> &'static [&'static str] {
     match language {
         Some("rust") => &["///", "//!", "//"],
@@ -190,7 +190,7 @@ impl Editor {
     }
 
     /// The lines of every selection, in order, each once.
-    fn selected_lines(text: &Text, sel: &Selection) -> Result<Vec<usize>, TextError> {
+    pub(crate) fn selected_lines(text: &Text, sel: &Selection) -> Result<Vec<usize>, TextError> {
         let mut lines = Vec::new();
         for &r in sel.ranges() {
             let (a, b) = line_range(text, r)?;
@@ -258,15 +258,18 @@ impl Editor {
     /// replaced by one space (none for a line of blanks); `A-J` selects
     /// the spaces (Helix's `join_selections_impl`).
     fn join_lines(&mut self, view: ViewId, select_space: bool) -> Effects {
-        let tokens = self
-            .views
-            .get(view)
-            .map(|v| v.doc)
+        let doc = self.views.get(view).map(|v| v.doc);
+        let mut tokens: Vec<&str> = doc
             .and_then(|d| self.language_name(d))
-            .map_or(&[][..], |name| comment_tokens(Some(name)));
+            .map_or(&[][..], |name| comment_tokens(Some(name)))
+            .to_vec();
+        let configured = doc.and_then(|d| self.comment_token(d)).map(str::to_owned);
+        if let Some(t) = configured.as_deref().filter(|t| !tokens.contains(t)) {
+            tokens.push(t);
+        }
         self.edit(view, false, |text, sel, _| {
             let last_line = text.line_count().saturating_sub(1);
-            let mut changes: Vec<(usize, usize, Option<&'static str>)> = Vec::new();
+            let mut changes: Vec<(usize, usize, Option<&str>)> = Vec::new();
             for &r in sel.ranges() {
                 let (start, mut end) = line_range(text, r)?;
                 if start == end {
