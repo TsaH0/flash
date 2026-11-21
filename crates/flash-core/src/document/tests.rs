@@ -520,3 +520,31 @@ fn review_markers_added_after_a_clone_have_distinct_ids() {
         "the original's new marker resolves in the copy"
     );
 }
+
+/// The selection version counts a view's own selection changes: a
+/// different selection set, or a commit on its behalf (edits, undo). An
+/// equal selection, an identity commit that keeps it, and another view's
+/// edit (which only maps it) do not count.
+#[test]
+fn selection_version_counts_only_a_views_own_changes() {
+    let (mut doc, v) = doc_with_views("abc", 2);
+    let version = |doc: &Document, i: usize| doc.selection_version(v[i]).unwrap();
+    assert_eq!((version(&doc, 0), version(&doc, 1)), (0, 0));
+    doc.set_selection(v[0], Selection::point(0)).unwrap();
+    assert_eq!(version(&doc, 0), 0, "the same selection");
+    doc.set_selection(v[0], Selection::point(2)).unwrap();
+    assert_eq!(version(&doc, 0), 1);
+    let keep = Transaction::new(ChangeSet::identity(3), None);
+    doc.commit(v[0], keep).unwrap();
+    assert_eq!(version(&doc, 0), 1, "an identity commit that keeps it");
+    // v[1] edits: v[0]'s selection is mapped, not moved by v[0].
+    let txn = Transaction::insert(doc.text(), doc.selection(v[1]).unwrap(), "x").unwrap();
+    doc.commit(v[1], txn).unwrap();
+    assert_eq!(doc.selection(v[0]), Some(&Selection::point(3)));
+    assert_eq!((version(&doc, 0), version(&doc, 1)), (1, 1));
+    doc.undo(v[0]).unwrap();
+    assert_eq!(version(&doc, 0), 2, "undo on behalf of v[0]");
+    assert_eq!(version(&doc, 1), 1);
+    assert!(doc.remove_view(v[1]));
+    assert_eq!(doc.selection_version(v[1]), None);
+}

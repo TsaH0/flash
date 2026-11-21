@@ -24,6 +24,18 @@ fn editor(s: &str) -> (Editor, ViewId) {
     (ed, view)
 }
 
+/// Types `keys` (then Esc) in a second view of `view`'s document, and
+/// focuses `view` again: an edit that maps `view`'s selection without
+/// moving it.
+fn edit_in_other_view(ed: &mut Editor, view: ViewId, keys: &str) {
+    let doc = ed.view(view).unwrap().doc();
+    let other = ed.open_view(doc).unwrap();
+    ed.set_focus(other).unwrap();
+    press(ed, keys);
+    special(ed, KeyCode::Esc);
+    ed.set_focus(view).unwrap();
+}
+
 fn primary(ed: &Editor, view: ViewId) -> (usize, usize) {
     let r = *ed.selection(view).unwrap().primary();
     (r.start(), r.end())
@@ -203,8 +215,9 @@ fn large_documents_are_searched_by_request() {
         Some(Request::Search(job)) => job,
         other => panic!("{other:?}"),
     };
-    press(&mut ed, "iab");
-    special(&mut ed, KeyCode::Esc);
+    // Edited from another view: this view's selection is only mapped (an
+    // edit here moves it, and then the result is dropped).
+    edit_in_other_view(&mut ed, v, "iab");
     ed.search_done(job.run());
     assert_eq!(primary(&ed, v), (INLINE_MAX + 2, INLINE_MAX + 8));
 
@@ -281,7 +294,8 @@ fn replace_drops_a_pending_search() {
 
 /// A match whose text was edited while it was searched for is not
 /// selected: mapping its ends forward does not prove it still matches
-/// (review finding, Stage 7).
+/// (review finding, Stage 7). Edited from another view, so this view's
+/// selection is only mapped.
 #[test]
 fn a_match_edited_during_the_search_is_dropped() {
     let (mut ed, v) = editor(&big_with("a\nneedle\n"));
@@ -289,26 +303,12 @@ fn a_match_edited_during_the_search_is_dropped() {
     let job = search_job(&mut ed);
     special(&mut ed, KeyCode::Enter);
     // Insert inside the match: "nQeedle".
-    press(&mut ed, "jliQ");
-    special(&mut ed, KeyCode::Esc);
+    edit_in_other_view(&mut ed, v, "jliQ");
     assert!(text(&ed, v).starts_with("a\nnQeedle\n"));
     let before = primary(&ed, v);
     ed.search_done(job.run());
     assert_eq!(primary(&ed, v), before, "the edited text is not selected");
     assert!(ed.message().contains("changed"), "{}", ed.message());
-}
-
-/// An edit around the match (not in it) keeps it valid.
-#[test]
-fn a_match_edited_around_is_still_selected() {
-    let (mut ed, v) = editor(&big_with("a\nneedle\n"));
-    press(&mut ed, "/needle");
-    let job = search_job(&mut ed);
-    special(&mut ed, KeyCode::Enter);
-    press(&mut ed, "jiQ");
-    special(&mut ed, KeyCode::Esc);
-    ed.search_done(job.run());
-    assert_eq!(primary(&ed, v), (3, 9));
 }
 
 /// Esc restores whether highlights were shown, with the old pattern
@@ -408,4 +408,70 @@ fn a_doubled_backslash_in_a_replacement_is_one_backslash() {
     assert_eq!(ed.document(doc).unwrap().text().to_string(), "C:/dir");
     ed.command_line(r"%s|/|\\|");
     assert_eq!(ed.document(doc).unwrap().text().to_string(), r"C:\dir");
+}
+
+/// A review on `stage-11b` (P2): a background search's late result must
+/// not replace a selection the user moved after starting it. `n`, then
+/// `l` before the result: the result is dropped, so the next `d` deletes
+/// what `l` selected, not the match.
+#[test]
+fn a_late_result_does_not_replace_a_selection_the_user_moved() {
+    let (mut ed, v) = editor(&big_with("ab needle "));
+    press(&mut ed, "/needle");
+    let job = search_job(&mut ed);
+    ed.search_done(job.run());
+    special(&mut ed, KeyCode::Enter);
+    assert_eq!(primary(&ed, v), (3, 9));
+    press(&mut ed, "n");
+    let job = search_job(&mut ed);
+    press(&mut ed, "l");
+    let moved = primary(&ed, v);
+    assert_ne!(moved, (3, 9));
+    ed.search_done(job.run());
+    assert_eq!(primary(&ed, v), moved, "the late result is dropped");
+    press(&mut ed, "d");
+    assert!(
+        text(&ed, v).starts_with("ab needle"),
+        "d did not delete the match"
+    );
+}
+
+/// An edit around the match (not in it), made in another view of the
+/// same document, keeps it valid: the match (and this view's selection)
+/// are mapped forward.
+#[test]
+fn a_match_edited_around_from_another_view_is_still_selected() {
+    let (mut ed, v) = editor(&big_with("a\nneedle\n"));
+    press(&mut ed, "/needle");
+    let job = search_job(&mut ed);
+    special(&mut ed, KeyCode::Enter);
+    edit_in_other_view(&mut ed, v, "iQ");
+    assert!(text(&ed, v).starts_with("Qa\nneedle\n"));
+    ed.search_done(job.run());
+    assert_eq!(primary(&ed, v), (3, 9));
+}
+
+/// Typing in the view after `n` moves its selection too: the late result
+/// is dropped, so the next key types where the user was typing.
+#[test]
+fn a_late_result_does_not_redirect_typing_in_the_same_view() {
+    let (mut ed, v) = editor(&big_with("ab needle "));
+    press(&mut ed, "/needle");
+    let job = search_job(&mut ed);
+    ed.search_done(job.run());
+    special(&mut ed, KeyCode::Enter);
+    press(&mut ed, "gg");
+    press(&mut ed, "n");
+    let job = search_job(&mut ed);
+    press(&mut ed, "iQ");
+    let typing = primary(&ed, v);
+    ed.search_done(job.run());
+    assert_eq!(primary(&ed, v), typing);
+    press(&mut ed, "R");
+    special(&mut ed, KeyCode::Esc);
+    assert!(
+        text(&ed, v).starts_with("QRab needle "),
+        "{:?}",
+        &text(&ed, v)[..12]
+    );
 }
