@@ -6,8 +6,9 @@ branch `stage-9` (from `stage-8`), awaiting approval. Stage 10 done on
 branch `stage-10` (from `stage-9`), awaiting approval. Stage 10b (review
 fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
 Stage 11a (keymap correctness, line numbers) approved by the owner
-(2026-11-21), branch `stage-11a` (from `stage-10b`). Stage 11b next;
-`space v` decided (choice A).
+(2026-11-21), branch `stage-11a` (from `stage-10b`). Stage 11b-1 (the
+engine and the plain keys) done on branch `stage-11b`, awaiting the
+owner's approval and its independent review; 11b-2 next.
 
 ## Completed and tested
 
@@ -190,6 +191,17 @@ Stage 11a (keymap correctness, line numbers) approved by the owner
   for layout, scrolling, syntax windows and rendering, hidden under 8
   text columns. Key p99 with relative numbers 0.25–0.27 ms.
 
+- **Stage 11b-1** (2026-11-21, [stage-11b-1.md](stages/stage-11b-1.md),
+  DECISIONS 072–078, branch `stage-11b`): Helix 25.07.1's plain keys, all
+  499 S/E/P/F rows of gate `11b-1` bound and claimed by behaviour tests
+  (`editor::parity_tests`): pending input (`f t F T r`), registers and
+  Helix's paste, goto and visual rows, view mode `z` and sticky `Z`,
+  edits and history, `space v`, windows and `g f`/`C-w f`, macros (`Q`,
+  `q`; a replay is one undo step per document, unlike Helix), the
+  jumplist (`C-o C-i tab C-s`). Daily-key removals: `C-s` save, `C-q`
+  quit, `C-o` open, `A-z`/`A-y` undo (use `:w`, `:q`, `:o`, `u`/`U`).
+  The 30-entry bug backlog is fixed (DECISIONS 077). Key p99 250–268 µs.
+
 ## Implemented but not fully verified
 
 - Stage 3 had no independent fresh-context review; the owner approved it
@@ -232,6 +244,10 @@ Stage 11a (keymap correctness, line numbers) approved by the owner
   (needs root).
 
 ## In progress
+
+- Stage 11b-1: done, awaiting the owner's approval. Its independent
+  adversarial review (gate step 4) has not run: it waits for the
+  owner's go-ahead.
 
 - Stages 7b and 7c: complete, awaiting the owner's approval; committed
   on `main` as `c399783`.
