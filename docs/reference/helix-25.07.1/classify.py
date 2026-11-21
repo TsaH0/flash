@@ -149,7 +149,7 @@ FLASH_ONLY = [
 
 # Owner exceptions built in a later gate: (mode, keys, note). Class D here.
 FLASH_LATER = [
-    ("normal", "space x", "owner exception: the shell runner, built in 11c"),
+    ("normal", "space x", "owner exception: the shell runner, like Emacs's M-x compile (PLAN 11c), built in 11c"),
 ]
 
 # Flash default bindings that go (owner 2026-11-21; insert C-z decided the
@@ -179,8 +179,10 @@ GATE2 = {
       for o in ("diag", "function", "class", "parameter", "comment", "paragraph")],
     "goto_first_diag", "goto_last_diag",
 }
+# `space v` (substitute) moved to 11b-1 (owner 2026-11-21): it needs none
+# of 11b-2's machinery, and its old vsplit binding would linger otherwise.
 GATE2_KEYS = {("normal", "X"), ("select", "X"), ("normal", "V"), ("select", "V"),
-              ("normal", "ret"), ("normal", "space v"), ("select", "space v")}
+              ("normal", "ret")}
 
 FLASH_MODE = {"normal": "normal", "select": "extend", "insert": "insert"}
 

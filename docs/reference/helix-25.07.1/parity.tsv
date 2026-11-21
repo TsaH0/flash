@@ -714,9 +714,9 @@ insert	S-pagedown	-	F	extend-page-down	bound	11b-1	-
 normal	V	-	F	select-line-by-word-rule	build	11b-2	-
 select	V	-	F	select-line-by-word-rule	build	11b-2	-
 normal	ret	-	F	goto-word	build	11b-2	-
-normal	space v	-	F	substitute	rebind	11b-2	-
-select	space v	-	F	substitute	rebind	11b-2	-
-normal	space x	-	D	-	unbound	-	owner exception: the shell runner, built in 11c
+normal	space v	-	F	substitute	rebind	11b-1	-
+select	space v	-	F	substitute	rebind	11b-1	-
+normal	space x	-	D	-	unbound	-	owner exception: the shell runner, like Emacs's M-x compile (PLAN 11c), built in 11c
 # removed (Flash default bindings today with no Helix row)
 normal	C-left	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 normal	C-right	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept

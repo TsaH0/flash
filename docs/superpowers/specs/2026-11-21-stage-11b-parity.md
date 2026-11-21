@@ -359,7 +359,7 @@ bindings (class R):
 | P (partial, the missing part named) | 18 | 2 bound to another command (`C-c`, `C-x` in normal mode), 16 to build | 14 in 11b-1, 4 in 11b-2 |
 | E (exception or PLAN deviation) | 7 | 1 bound (`insert-tab`), 6 to build | 1 in 11b-1, 6 in 11b-2 |
 | D (deferred) | 165 | 161 unbound; 4 bound today and to be removed (`A-up`, `A-down`, `space s` in normal and select) | - |
-| F (Flash-only, kept or added) | 45 | 40 bound, 2 bound to another command (`space v` in both modes), 3 to build | 40 in 11b-1, 5 in 11b-2 |
+| F (Flash-only, kept or added) | 45 | 40 bound, 2 bound to another command (`space v` in both modes), 3 to build | 42 in 11b-1, 3 in 11b-2 |
 | R (removed binding, command kept) | 33 | all bound today | unbound after 11b-1 |
 
 **Partial rows (P, owner 2026-11-21).** Every key bound to `increment`
@@ -372,8 +372,10 @@ that is built.
 
 **Gates.** 11b-2 holds the text objects (`m a`, `m i`), `m m`,
 surround, every `[`/`]` jump except `[ space`/`] space`, the jump labels
-(`g w`, `ret`), the comment toggles, and `X`, `V`, `space v`. Every
-other S, E, F and R row is 11b-1's.
+(`g w`, `ret`), the comment toggles, and `X`, `V`. Every other S, E, P,
+F and R row is 11b-1's. `space v` (substitute, both modes) moved to
+11b-1 (owner, 2026-11-21): it needs none of 11b-2's machinery, and its
+old `vsplit` binding would otherwise stay for the whole gate.
 
 Select mode repeats most normal keys (322 each), so the per-mode counts
 are larger than the readable table's rows.

@@ -247,3 +247,8 @@ end.
   default binding has no row. Two more owner decisions: insert `C-z` is
   removed (Helix binds nothing there), and select mode's `space v` is
   `substitute`, as in normal mode.
+- **`space v` moves to 11b-1** (owner, 2026-11-21, on reviewing the
+  11b-1 plan): it is a prefilled command-line prompt over the existing
+  `:s`/`:%s`, needs none of 11b-2's machinery, and today's `space v` →
+  `vsplit` would otherwise stay through 11b-1. 11b-2 keeps `X`, `V` and
+  the rest of §6's list.
