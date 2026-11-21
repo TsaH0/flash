@@ -7,8 +7,8 @@ branch `stage-10` (from `stage-9`), awaiting approval. Stage 10b (review
 fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
 Stage 11a (keymap correctness, line numbers) approved by the owner
 (2026-11-21), branch `stage-11a` (from `stage-10b`). Stage 11b-1 (the
-engine and the plain keys) done on branch `stage-11b`, awaiting the
-owner's approval and its independent review; 11b-2 next.
+engine and the plain keys) is reviewed and verified on branch
+`stage-11b`; 11b-2 stays on hold pending owner approval.
 
 ## Completed and tested
 
@@ -245,9 +245,8 @@ owner's approval and its independent review; 11b-2 next.
 
 ## In progress
 
-- Stage 11b-1: done, awaiting the owner's approval. Its independent
-  adversarial review (gate step 4) has not run: it waits for the
-  owner's go-ahead.
+- Stage 11b-1: adversarial review findings fixed and verified; awaiting
+  owner approval. See [the stage report](stages/stage-11b-1.md#review).
 
 - Stages 7b and 7c: complete, awaiting the owner's approval; committed
   on `main` as `c399783`.

@@ -1,9 +1,7 @@
 # Stage 11b-1 — The engine and the plain keys
 
-Status: **done, awaiting the owner's approval.** Branch `stage-11b`. The
-independent adversarial review (gate step 4) has **not** run: it is a
-fresh-context reviewer, started only with the owner's go-ahead (global
-CLAUDE.md).
+Status: **Review findings fixed and verified; awaiting owner approval.**
+Branch `stage-11b`. Stage 11b-2 has not started.
 
 - Design: `docs/superpowers/specs/2026-11-21-stage-11b-design.md` (§8
   owner decisions win over §3 and §6).
@@ -636,14 +634,40 @@ fails if any row here is unbound, bound elsewhere or unclaimed.
   and fixed, before the commits, a closed-pane test that did not isolate
   the mapping, and an ignored pty test (`interactive_latency`) whose quit
   would have typed into the buffer.
-- Independent adversarial review (PLAN §3): **not run**; waits for the
-  owner's go-ahead.
+- Adversarial follow-up, confirmed with failing tests before fixes:
+  - **Medium:** An in-flight `2n` could move the selection after a newer
+    `/` prompt opened, and could queue the next stale search. Opening a
+    search prompt now invalidates that pending result.
+  - **Low:** Accepting an empty `?` reversed the direction of the
+    previous pattern. Empty prompts now restore the prior search state.
+  - **Medium:** `q` on a multi-piece register silently executed its
+    first piece. It now refuses the register, matching Helix's
+    single-value requirement.
+- Independent fresh-context review (PLAN §3), with both counterexamples
+  reproduced before fixing:
+  - **Medium:** A successful motion in a macro could hide an earlier
+    read-only register error. The last nonempty message produced by the
+    replay (including nested calls) now stays visible after it ends.
+  - **Low:** `" + q` reported an empty register instead of explaining
+    that clipboard reads are deferred until 11c. Replay now reports the
+    actual register error.
+- **Test/measurement fixes:** Release runs now explicitly ignore the
+  three PTY tests requiring debug-only hooks; debug runs still execute
+  them. `apps/flash/benches/editor.rs` restores insert `A-down` in the
+  benchmark's own config, keeping cursor-add in the historical trace
+  without changing the default keymap. `cargo bench -p flash --bench
+  editor --offline` completed after that repair.
+- Final verification: `cargo fmt --all -- --check`, `cargo clippy
+  --workspace --all-targets --offline -- -D warnings`, and `cargo test
+  --workspace --offline --no-fail-fast` passed. The same workspace tests
+  passed with `PROPTEST_CASES=4096` and `--release` (707 `flash-core`
+  tests in both profiles; three additional PTY tests explicitly ignored
+  in release and passed in debug). A fresh `interactive_latency` run
+  (`FLASH_PTY_EXT=rs`, release, cells) measured p50/p99/max of
+  119/228/291 µs, below the 2 ms p99 gate.
 
 ## Known limitations
 
-- `apps/flash/benches/editor.rs`'s 20-event pattern sends insert `A-down`
-  (add a cursor), now unbound: that event no longer adds a cursor, so
-  that bench is not strictly comparable with earlier runs.
 - A `c` followed by a pause longer than `undo-group-pause-ms` before
   typing is two steps (Flash's group rule).
 - The owner's untracked `bench/pty_latency.py` sends `C-s` to save and

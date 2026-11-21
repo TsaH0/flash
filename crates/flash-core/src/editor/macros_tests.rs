@@ -303,6 +303,38 @@ fn empty_and_invalid_registers() {
 }
 
 #[test]
+fn replay_keeps_the_last_message_even_after_a_successful_motion() {
+    let (mut ed, v) = editor("abc");
+    set_macro(&mut ed, '@', "\".yl");
+    press(&mut ed, "q");
+    assert_eq!(spans(&ed, v), [(1, 2)], "the motion still ran");
+    assert_eq!(ed.message(), "register [.] is read-only");
+}
+
+#[test]
+fn replay_reports_clipboard_read_errors() {
+    let (mut ed, _) = editor("abc");
+    press(&mut ed, "\" + q");
+    assert!(
+        ed.message()
+            .contains("reading the system clipboard comes with 11c")
+    );
+}
+
+#[test]
+fn replay_refuses_a_multi_piece_register() {
+    let (mut ed, v) = editor("abc");
+    ed.write_register('a', vec!["iX<esc>".into(), "iY<esc>".into()])
+        .unwrap();
+    press(&mut ed, "\" a q");
+    assert_eq!(
+        text(&ed, v),
+        "abc",
+        "a macro must be a single register value"
+    );
+}
+
+#[test]
 fn search_inside_a_macro_is_inline() {
     let s = "x ".repeat(find::INLINE_MAX / 2);
     let (mut ed, v) = editor(&s);
