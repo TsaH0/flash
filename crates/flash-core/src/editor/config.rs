@@ -70,6 +70,8 @@ struct Checked {
     servers: BTreeMap<String, crate::lsp::ServerConfig>,
     /// `[languages.<name>] language-servers`.
     languages: BTreeMap<String, Vec<String>>,
+    /// `[languages.<name>] comment-token` (Stage 11b-2).
+    comment_tokens: BTreeMap<String, String>,
 }
 
 impl Editor {
@@ -130,6 +132,7 @@ impl Editor {
         let layer = usize::from(owner == Owner::CONFIG);
         self.lsp_servers[layer] = checked.servers;
         self.lsp_languages[layer] = checked.languages;
+        self.comment_tokens[layer] = checked.comment_tokens;
         self.refresh_scope_styles();
         self.refresh_options();
         errors
@@ -142,6 +145,7 @@ impl Editor {
             theme: BTreeMap::new(),
             servers: BTreeMap::new(),
             languages: BTreeMap::new(),
+            comment_tokens: BTreeMap::new(),
         };
         let error = |entry: String, reason: String| ConfigError {
             source: source.to_owned(),
@@ -242,23 +246,46 @@ impl Editor {
                 ("languages", toml::Value::Table(languages)) => {
                     for (name, value) in languages {
                         let entry = format!("languages.{name}");
-                        let servers = value
-                            .as_table()
-                            .and_then(|t| t.get("language-servers"))
-                            .and_then(toml::Value::as_array)
-                            .and_then(|a| {
-                                a.iter()
-                                    .map(|v| v.as_str().map(str::to_owned))
-                                    .collect::<Option<Vec<String>>>()
-                            });
-                        match servers {
-                            Some(servers) => {
-                                checked.languages.insert(name.clone(), servers);
-                            }
-                            None => errors.push(error(
+                        let Some(table) = value.as_table().filter(|t| !t.is_empty()) else {
+                            errors.push(error(
                                 entry,
-                                "expected language-servers = [\"name\", ...]".into(),
-                            )),
+                                "expected language-servers = [\"name\", ...] or comment-token = \"token\"".into(),
+                            ));
+                            continue;
+                        };
+                        for (key, value) in table {
+                            let entry = format!("{entry}.{key}");
+                            match key.as_str() {
+                                "language-servers" => {
+                                    let servers = value.as_array().and_then(|a| {
+                                        a.iter()
+                                            .map(|v| v.as_str().map(str::to_owned))
+                                            .collect::<Option<Vec<String>>>()
+                                    });
+                                    match servers {
+                                        Some(servers) => {
+                                            checked.languages.insert(name.clone(), servers);
+                                        }
+                                        None => errors.push(error(
+                                            entry,
+                                            "expected language-servers = [\"name\", ...]".into(),
+                                        )),
+                                    }
+                                }
+                                "comment-token" => match value.as_str() {
+                                    Some(token) if !token.trim().is_empty() => {
+                                        checked.comment_tokens.insert(name.clone(), token.to_owned());
+                                    }
+                                    _ => errors.push(error(
+                                        entry,
+                                        "expected comment-token = \"token\" (not blank)".into(),
+                                    )),
+                                },
+                                _ => errors.push(error(
+                                    entry,
+                                    "unknown key (expected language-servers or comment-token)".into(),
+                                )),
+                            }
                         }
                     }
                 }

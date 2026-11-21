@@ -22,7 +22,7 @@ use crate::lsp::{
     ReplyBody, ReplyOutcome, ServerConfig, Severity, offset_of_position,
 };
 use crate::marker::{MarkerSpec, OnDelete};
-use crate::{Assoc, ChangeSet, Selection, Transaction};
+use crate::{Assoc, ChangeSet, Range, Selection, Transaction};
 
 /// The call waiting for its reply: what it was asked for, so the reply
 /// can be checked against what is current (session, revision, view,
@@ -670,3 +670,84 @@ impl Editor {
         fx
     }
 }
+
+/// Which diagnostic a jump goes to (Stage 11b-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiagnosticJump {
+    First,
+    Last,
+    /// The first starting after the cursor.
+    Next,
+    /// The last starting before it, selected end to start.
+    Prev,
+}
+
+impl Editor {
+    /// `[ D`, `] D`, `] d`, `[ d`: selects a diagnostic of `view`'s
+    /// document as Helix 25.07.1's `goto_*_diag` do (in select mode too:
+    /// the selection is replaced). None there: nothing changes, quietly.
+    pub(crate) fn goto_diagnostic(&mut self, view: ViewId, which: DiagnosticJump) -> Effects {
+        let Some(ns) = self.namespace(LSP_NAMESPACE) else {
+            return Effects::default();
+        };
+        let found = (|| {
+            let (_, document) = self.view_document(view)?;
+            let text = document.text();
+            let cursor =
+                super::mode::cursor_grapheme(text, *document.selection(view)?.primary()).ok()?;
+            let mut diagnostics = document.markers().iter().filter(|m| m.namespace == ns);
+            match which {
+                DiagnosticJump::First => diagnostics.next().map(|m| Range::new(m.start, m.end)),
+                DiagnosticJump::Last => diagnostics.last().map(|m| Range::new(m.start, m.end)),
+                DiagnosticJump::Next => diagnostics
+                    .find(|m| m.start > cursor)
+                    .map(|m| Range::new(m.start, m.end)),
+                DiagnosticJump::Prev => diagnostics
+                    .filter(|m| m.start < cursor)
+                    .last()
+                    .map(|m| Range::new(m.end, m.start)),
+            }
+        })();
+        let Some(range) = found else {
+            return Effects::default();
+        };
+        match self.set_selection(view, Selection::single(range)) {
+            Ok(()) => Effects {
+                selection: true,
+                ..Effects::default()
+            },
+            Err(e) => self.notify(e),
+        }
+    }
+}
+
+pub(super) const DIAGNOSTIC_COMMANDS: &[(&str, &str, super::builtin::Body)] = &[
+    (
+        "goto-first-diag",
+        "Select the first diagnostic ([ D).",
+        |ed, cx| {
+            super::builtin::on_view(ed, cx, |ed, v| ed.goto_diagnostic(v, DiagnosticJump::First))
+        },
+    ),
+    (
+        "goto-last-diag",
+        "Select the last diagnostic (] D).",
+        |ed, cx| {
+            super::builtin::on_view(ed, cx, |ed, v| ed.goto_diagnostic(v, DiagnosticJump::Last))
+        },
+    ),
+    (
+        "goto-next-diag",
+        "Select the next diagnostic after the cursor (] d).",
+        |ed, cx| {
+            super::builtin::on_view(ed, cx, |ed, v| ed.goto_diagnostic(v, DiagnosticJump::Next))
+        },
+    ),
+    (
+        "goto-prev-diag",
+        "Select the previous diagnostic before the cursor ([ d).",
+        |ed, cx| {
+            super::builtin::on_view(ed, cx, |ed, v| ed.goto_diagnostic(v, DiagnosticJump::Prev))
+        },
+    ),
+];

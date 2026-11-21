@@ -983,11 +983,13 @@ fn h_l_and_ctrl_c_defaults() {
     ed.handle(&plain(KeyCode::Char('L')));
     // Normal mode's block covers the last character before the newline.
     assert_eq!(ed.cursor_position(view), Some(13), "L: line end");
-    // Ctrl+C in normal mode copies the selection.
+    // Ctrl+C in normal mode toggles comments (Helix; Stage 11b-2 T5, it
+    // copied before): no language, so it says so and copies nothing.
     ed.set_selection(view, Selection::single(Range::new(4, 7)))
         .unwrap();
     ed.handle(&ctrl(KeyCode::Char('c')));
-    assert_eq!(ed.register(), ["let"]);
+    assert_eq!(ed.register(), [] as [&str; 0]);
+    assert_eq!(ed.message(), "no comment token for this document");
     // In insert mode it returns to normal mode, typing nothing.
     ed.handle(&plain(KeyCode::Char('i')));
     assert_eq!(ed.view(view).unwrap().mode(), ModeId::INSERT);

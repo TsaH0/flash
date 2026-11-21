@@ -92,7 +92,6 @@ N = "search-previous"
 "C-s" = "save-selection"
 "C-o" = "jump-backward"
 "C-z" = "suspend"
-"C-c" = "copy"
 "C-x" = "decrement"
 # Helix 25.07.1: keys that read the next key (Stage 11b-1 T1; DECISIONS 072).
 t = "find-till-char"
@@ -128,6 +127,15 @@ q = "replay-macro"
 "[ T" = "goto-prev-test"
 # Helix 25.07.1: jump labels (Stage 11b-2 T4; DECISIONS 082); ret: owner.
 "g w" = "goto-word"
+# Helix 25.07.1: comments and diagnostic jumps (Stage 11b-2 T5;
+# DECISIONS 083). Normal C-c was copy (Flash); y copies.
+"C-c" = "toggle-comments"
+"space c" = "toggle-comments"
+"space A-c" = "toggle-line-comments"
+"] d" = "goto-next-diag"
+"[ d" = "goto-prev-diag"
+"] D" = "goto-last-diag"
+"[ D" = "goto-first-diag"
 ret = "goto-word"
 "] p" = "goto-next-paragraph"
 "[ p" = "goto-prev-paragraph"
@@ -379,6 +387,15 @@ q = "replay-macro"
 "[ T" = "goto-prev-test"
 # Helix 25.07.1: jump labels (Stage 11b-2 T4; DECISIONS 082).
 "g w" = "extend-to-word"
+# Helix 25.07.1: comments and diagnostic jumps (Stage 11b-2 T5;
+# DECISIONS 083). Normal C-c was copy (Flash); y copies.
+"C-c" = "toggle-comments"
+"space c" = "toggle-comments"
+"space A-c" = "toggle-line-comments"
+"] d" = "goto-next-diag"
+"[ d" = "goto-prev-diag"
+"] D" = "goto-last-diag"
+"[ D" = "goto-first-diag"
 "] p" = "goto-next-paragraph"
 "[ p" = "goto-prev-paragraph"
 # Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).
@@ -680,3 +697,14 @@ roots = ["Cargo.toml"]
 
 [languages.rust]
 language-servers = ["rust-analyzer"]
+# Line comment tokens (Stage 11b-2; DECISIONS 083): `C-c`, `space c`.
+comment-token = "//"
+
+[languages.c]
+comment-token = "//"
+
+[languages.python]
+comment-token = "#"
+
+[languages.toml]
+comment-token = "#"

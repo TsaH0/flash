@@ -95,7 +95,7 @@ fn servers_and_languages_come_from_config() {
     let errors: Vec<String> = ed.config_errors().iter().map(|e| e.entry.clone()).collect();
     assert_eq!(
         errors,
-        ["language-server.bad", "languages.toml2"],
+        ["language-server.bad", "languages.toml2.language-servers"],
         "{:?}",
         ed.config_errors()
     );
@@ -305,7 +305,7 @@ pub(super) fn attached_editor(text: &str) -> (Editor, DocumentId, ViewId) {
     (ed, doc, view)
 }
 
-fn batch(
+pub(super) fn batch(
     ed: &Editor,
     doc: DocumentId,
     session: u64,

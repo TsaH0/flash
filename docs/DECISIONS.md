@@ -2720,3 +2720,46 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   words sideways and below a wrapped screen, each failing first);
   `flash-term` `render::tests::jump_labels_are_drawn_over_their_targets`
   (soft wrap, gutter, wide grapheme, one pane of two).
+
+## 083 — Comment toggles and the diagnostic jumps
+
+- **Date:** 2026-11-22 (Stage 11b-2 T5)
+- **Decision:**
+  - `toggle-comments` (normal and select `C-c`, `space c`; class P: line
+    comments only, Helix can choose block comments) and
+    `toggle-line-comments` (`space A-c`) port Helix 25.07.1's
+    `toggle_line_comments`: if every non-blank selected line has the
+    token at its first non-blank, each loses it with one following space
+    (none if any line lacks the space); otherwise each gets `<token> ` at
+    the lines' smallest indent. Blank lines stay; a line under several
+    ranges counts once; one undo step; select mode ends.
+  - **Where Flash differs from Helix:** uncommenting removes each line's
+    token where that line has it (Helix removes at the smallest indent,
+    which cuts into a deeper line's indent: `  // a` / `    // b` became
+    `  a` / `  /b`-like text); a language without a token gets
+    `no comment token for <language>` (or `for this document`) and no
+    change (Helix falls back to `#`; owner: no guessing).
+  - The token is `[languages.<name>] comment-token` (a non-blank string),
+    the user's over the defaults'. The defaults (`default-config.toml`):
+    rust `//`, c `//`, python `#`, toml `#`; json has none. A
+    `[languages.<name>]` entry now takes `language-servers` and/or
+    `comment-token`, each checked on its own (an error names
+    `languages.<name>.<key>`; an unknown key is an error). `J` uses the
+    built-in token lists and also the configured token.
+  - Normal `C-c` stops being `copy` (Flash, Stage 7) and toggles
+    comments (Helix); `y` copies. Insert `C-c` still leaves insert mode
+    (DECISIONS 060).
+  - `] d` / `[ d` / `] D` / `[ D` (normal and select) select a diagnostic
+    marker of the `lsp` namespace as Helix's `goto_*_diag`: the first
+    starting after the primary cursor, the last starting before it
+    (selected end to start), the first, the last; no wrap; none, no change
+    and no message. Select mode replaces the selection as Helix does.
+    Not repeatable with `A-.` (Flash's last motion is find-char only).
+- **Alternatives:** Helix's removal at the smallest indent (corrupts
+  mixed-indent blocks); the `#` fallback (comments JSON with `#`).
+- **Evidence:** `editor::comments_tests` (indent, blank lines, mixed
+  indents, the margin rule, ranges on one line, CRLF, each language, the
+  config override and error, no token, select mode, one undo, `J`);
+  `editor::diagnostics_tests` (every jump in both modes, none, no
+  message); `editor::tests::h_l_and_ctrl_c_defaults` updated for normal
+  `C-c`.
