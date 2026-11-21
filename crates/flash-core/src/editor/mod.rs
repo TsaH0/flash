@@ -109,6 +109,8 @@ mod jumps_tests;
 #[cfg(test)]
 mod labels_tests;
 #[cfg(test)]
+mod line_keys_tests;
+#[cfg(test)]
 mod lsp_calls_tests;
 #[cfg(test)]
 mod lsp_tests;

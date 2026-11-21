@@ -2736,7 +2736,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   - **Where Flash differs from Helix:** uncommenting removes each line's
     token where that line has it (Helix removes at the smallest indent,
     which cuts into a deeper line's indent: `  // a` / `    // b` became
-    `  a` / `  /b`-like text); a language without a token gets
+    `  a` / `  / b`); a language without a token gets
     `no comment token for <language>` (or `for this document`) and no
     change (Helix falls back to `#`; owner: no guessing).
   - The token is `[languages.<name>] comment-token` (a non-blank string),
@@ -2763,3 +2763,38 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `editor::diagnostics_tests` (every jump in both modes, none, no
   message); `editor::tests::h_l_and_ctrl_c_defaults` updated for normal
   `C-c`.
+
+## 084 — `X`, `V`, and both gates in the table test
+
+- **Date:** 2026-11-22 (Stage 11b-2 T6)
+- **Decision:**
+  - `select-line-upward` (normal and select `X`; owner: `x` mirrored) is
+    Helix 25.07.1's `extend_line_above` (a command Helix leaves unbound):
+    a range that is not whole lines becomes its whole lines facing
+    backward (head at the first line's start) and `count - 1` more lines
+    up; whole lines grow by `count` lines up; at the first line,
+    unchanged. Select mode keeps the anchor (`put_cursor`): the head goes
+    to its line's start, then up by lines.
+  - `select-line-by-word-rule` (normal and select `V`; owner: lines like
+    `w`): the cursor's grapheme through its line's end, the break
+    included (to the text's end on an unterminated last line); a range
+    already ending just after a line break with its head there, or whole
+    lines, becomes the whole next line (it moves, it does not extend);
+    `count` steps; no line after: unchanged. Select mode keeps the anchor
+    and moves the head to the step's end.
+  - **Where this differs from the plan's wording:** the plan made a
+    "whole line" (starting at a line start) the only case that moves on,
+    so `V V` from mid-line would have shrunk to the line break; a step is
+    "taken" when it ends just after a break with its head there. A
+    cursor on an empty line is the same range as that line selected, so
+    `V` there takes the next line (otherwise `V` could never leave an
+    empty line).
+  - `GATE` in `editor::parity_tests` is `["11b-1", "11b-2"]`: every S, E,
+    P and F row of both gates (61 in 11b-2) is bound to its target and
+    claimed by a behaviour test that pressed it; a claim outside them
+    fails `later_gates_are_not_claimed`.
+- **Evidence:** `editor::line_keys_tests` (`X` mid-line, `X X`, `3 X`,
+  `x 2 X`, the first line, CRLF, select mode; `V` mid-line, `V V`, an
+  empty line, the unterminated and terminated last lines, `2 V`, `x V`,
+  select mode); `editor::parity_tests::rows_report_their_state` with
+  both gates.

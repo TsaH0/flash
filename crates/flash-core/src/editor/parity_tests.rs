@@ -16,14 +16,11 @@ use super::*;
 const MANIFEST: &str = include_str!("../../../../docs/reference/helix-25.07.1/parity.tsv");
 const HELIX: &str = include_str!("../../../../docs/reference/helix-25.07.1/keymap-default.rs.txt");
 
-/// The gate whose S, E, P and F rows must all be ready: bound to their
+/// The gates whose S, E, P and F rows must all be ready: bound to their
 /// target and claimed by a behaviour test (Stage 11b-1 Task 6 replaced
-/// the per-task target list with the manifest's gate column).
-const GATE: &str = "11b-1";
-
-/// The gate being built: its rows may be claimed before they are all
-/// ready (Stage 11b-2; its Task 6 adds it to `GATE`'s readiness check).
-const BUILDING: &str = "11b-2";
+/// the per-task target list with the manifest's gate column; 11b-2 Task
+/// 6 added its own gate).
+const GATE: &[&str] = &["11b-1", "11b-2"];
 
 /// One manifest row.
 #[derive(Debug, Clone)]
@@ -415,7 +412,7 @@ fn rows_report_their_state() {
         .iter()
         .filter(|r| matches!(r.class, 'S' | 'E' | 'P' | 'F'))
     {
-        if r.gate != GATE {
+        if !GATE.contains(&r.gate.as_str()) {
             continue;
         }
         let state = match resolve(&ed, r.mode, &r.keys) {
@@ -460,9 +457,7 @@ fn later_gates_are_not_claimed() {
     let claims = claims();
     let early: Vec<String> = manifest()
         .iter()
-        .filter(|r| {
-            matches!(r.class, 'S' | 'E' | 'P' | 'F') && r.gate != GATE && r.gate != BUILDING
-        })
+        .filter(|r| matches!(r.class, 'S' | 'E' | 'P' | 'F') && !GATE.contains(&r.gate.as_str()))
         .filter(|r| claims.contains(&(r.mode.to_owned(), r.keys.clone())))
         .map(|r| format!("{} {} (gate {})", r.mode, r.keys, r.gate))
         .collect();

@@ -44,6 +44,10 @@ end = "move-line-last-char"
 pageup = "page-up"
 pagedown = "page-down"
 x = "select-line"
+# The owner's X (lines upward) and V (lines like w) (Stage 11b-2 T6;
+# DECISIONS 084).
+X = "select-line-upward"
+V = "select-line-by-word-rule"
 "%" = "select-all"
 i = "insert-mode"
 a = "append-mode"
@@ -317,6 +321,10 @@ end = "extend-line-last-char"
 pageup = "page-up"
 pagedown = "page-down"
 x = "select-line"
+# The owner's X (lines upward) and V (lines like w) (Stage 11b-2 T6;
+# DECISIONS 084).
+X = "select-line-upward"
+V = "select-line-by-word-rule"
 "%" = "select-all"
 v = "normal-mode"
 esc = "normal-mode"
