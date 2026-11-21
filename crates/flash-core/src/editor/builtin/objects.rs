@@ -230,7 +230,8 @@ impl Editor {
                 .is_some_and(|v| v.doc == p.doc && v.mode == p.mode)
             && self.documents.get(p.doc).is_some_and(|d| {
                 d.revision() == p.revision && d.selection_version(p.view) == Some(p.version)
-            });
+            })
+            && self.syntax_session_has(done);
         if !current {
             return Effects::default();
         }

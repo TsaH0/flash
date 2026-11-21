@@ -472,3 +472,30 @@ fn refused_in_a_replay() {
     }
     assert_eq!(spans_of(&ed, v), [(13, 14)]);
 }
+
+/// Review of `9a8af5b` (Medium): an object answer arriving after `syntax`
+/// was turned off (or the language changed) still moved the selection;
+/// highlighting drops such a job by its session, objects did not.
+#[test]
+fn review_an_answer_after_syntax_is_turned_off_is_dropped() {
+    let (mut ed, v) = lang_editor("fn x() {}\n", "a.rs");
+    ed.set_selection(v, Selection::point(3)).unwrap();
+    press(&mut ed, "m a f");
+    let (job, q) = object_job(&mut ed).unwrap();
+    ed.load_config("test", Some("[options]\nsyntax = false\n"));
+    let before = ed.selection(v).cloned();
+    ed.syntax_done(answer(&job, &q, vec![Some((0, 9))], false));
+    assert_eq!(ed.selection(v), before.as_ref(), "syntax off");
+    // A language change: a new session, so the old answer is not its.
+    let (mut ed, v) = lang_editor("fn x() {}\n", "a.rs");
+    ed.set_selection(v, Selection::point(3)).unwrap();
+    press(&mut ed, "m a f");
+    let (job, q) = object_job(&mut ed).unwrap();
+    let doc = ed.view(v).unwrap().doc();
+    ed.set_language(doc, Some("toml")).unwrap();
+    ed.set_language(doc, Some("rust")).unwrap();
+    ed.take_requests();
+    let before = ed.selection(v).cloned();
+    ed.syntax_done(answer(&job, &q, vec![Some((0, 9))], false));
+    assert_eq!(ed.selection(v), before.as_ref(), "a new syntax session");
+}
