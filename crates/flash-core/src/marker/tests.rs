@@ -255,3 +255,66 @@ fn review_a_collapse_marker_replaced_exactly_is_empty() {
         "a Collapse marker whose whole text was replaced should be empty, got {exact:?}"
     );
 }
+
+/// Stage 11c-1: a batch after every marker is appended; the chunks
+/// before the last one are left as they were (no rebuild).
+#[test]
+fn a_batch_after_every_marker_is_appended() {
+    let t = text(&"x".repeat(100));
+    let mut m = Markers::with_chunk_max(4);
+    let first = m.add_all(&t, (0..10).map(|i| spec(i, i + 1))).unwrap();
+    let before: Vec<ChunkKey> = m.order.clone();
+    let second = m
+        .add_all(&t, (0..10).map(|i| spec(20 + i, 21 + i)))
+        .unwrap();
+    m.assert_consistent();
+    let n = before.len();
+    assert_eq!(
+        m.order[..n - 1],
+        before[..n - 1],
+        "earlier chunks untouched"
+    );
+    for (i, &id) in first.iter().chain(&second).enumerate() {
+        let at = if i < 10 { i } else { 10 + i };
+        assert_eq!(range(&m, id), Some((at, at + 1)), "marker {i}");
+    }
+    assert_eq!(in_range(&m, 9, 20), [(8, 9), (9, 10), (20, 21)]);
+}
+
+/// The append path folds the last chunk's pending shift in first: an
+/// edit before the markers, then a batch after them.
+#[test]
+fn an_append_after_a_shift_keeps_both_positions() {
+    let t = text(&"x".repeat(50));
+    let mut m = Markers::with_chunk_max(8);
+    let old = m.add_all(&t, [spec(10, 12), spec(20, 22)]).unwrap();
+    m.map(&change(50, &[(0..0, "abc")]));
+    let t = text(&"x".repeat(53));
+    let new = m.add_all(&t, [spec(40, 41), spec(30, 31)]).unwrap();
+    m.assert_consistent();
+    assert_eq!(range(&m, old[0]), Some((13, 15)));
+    assert_eq!(range(&m, old[1]), Some((23, 25)));
+    assert_eq!(range(&m, new[0]), Some((40, 41)));
+    assert_eq!(range(&m, new[1]), Some((30, 31)));
+    assert_eq!(in_range(&m, 24, 35), [(23, 25), (30, 31)]);
+}
+
+/// A batch with any marker at or before the last one is rebuilt into
+/// order, ties included (a reused key may sort before the last one).
+#[test]
+fn a_batch_not_after_every_marker_is_rebuilt() {
+    let t = text(&"x".repeat(100));
+    let mut m = Markers::with_chunk_max(4);
+    let ids = m
+        .add_all(&t, (0..12).map(|i| spec(i * 5, i * 5 + 1)))
+        .unwrap();
+    m.remove(ids[3]);
+    let tie = m.add_all(&t, [spec(55, 56), spec(90, 91)]).unwrap();
+    m.assert_consistent();
+    let inside = m.add_all(&t, [spec(80, 80), spec(2, 3)]).unwrap();
+    m.assert_consistent();
+    assert_eq!(m.len(), 15);
+    assert_eq!(range(&m, tie[0]), Some((55, 56)));
+    assert_eq!(range(&m, inside[1]), Some((2, 3)));
+    assert_eq!(in_range(&m, 54, 81), [(55, 56), (55, 56), (80, 80)]);
+}

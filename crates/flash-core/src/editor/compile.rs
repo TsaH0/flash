@@ -18,6 +18,7 @@
 //! [`Document::append_untracked`]: crate::Document::append_untracked
 //! [`Document::reset_untracked`]: crate::Document::reset_untracked
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::builtin::Body;
@@ -27,7 +28,7 @@ use super::{
     Request, ViewId,
 };
 use crate::Assoc;
-use crate::marker::{MarkerId, MarkerSpec, OnDelete};
+use crate::marker::{MarkerId, MarkerSpec, Namespace, OnDelete, ScopeId};
 use crate::run::{
     CompileJob, ERROR_SCAN_MAX, RUN_OUTPUT_CAP, RunEnd, RunExit, RunId, RunUpdate, format_elapsed,
     parse_error_line,
@@ -67,6 +68,9 @@ pub(crate) struct Compilation {
     errors: Vec<OutputError>,
     /// The error `] q` / `[ q` / `ret` last went to.
     current: Option<usize>,
+    /// The path text of the last error line and its file: output that
+    /// names one file line after line resolves it once.
+    last_path: Option<(String, PathBuf)>,
 }
 
 /// An output line that names a place.
@@ -113,9 +117,17 @@ impl Compilation {
             }
             let line = &self.pending_line;
             if let Some(place) = parse_error_line(line.strip_suffix('\r').unwrap_or(line)) {
+                let path = match &mut self.last_path {
+                    Some((text, path)) if text == place.path => path.clone(),
+                    last => {
+                        let path = error_path(&self.dir, place.path);
+                        *last = Some((place.path.to_owned(), path.clone()));
+                        path
+                    }
+                };
                 found.push(Found {
                     line: self.open_line,
-                    path: error_path(&self.dir, place.path),
+                    path,
                     at: LineCol {
                         line: place.line,
                         col: place.col,
@@ -137,6 +149,18 @@ fn error_path(dir: &Path, path: &str) -> PathBuf {
         path.to_path_buf()
     } else {
         dir.join(path).components().collect()
+    }
+}
+
+/// An error line's marker over `range` (a line's content) in `ns`,
+/// decorated with `decoration`.
+fn line_marker(range: Range<usize>, ns: Namespace, decoration: ScopeId) -> MarkerSpec {
+    MarkerSpec {
+        start_gravity: Assoc::After,
+        end_gravity: Assoc::Before,
+        on_delete: OnDelete::Invalidate,
+        decoration: Some(decoration),
+        ..MarkerSpec::new(range.start, range.end, ns, Owner::BUILTIN)
     }
 }
 
@@ -347,6 +371,7 @@ impl Editor {
             open_line: 1,
             errors: Vec::new(),
             current: None,
+            last_path: None,
         });
         self.request(Request::Compile(CompileJob { id, command, dir }));
         let resize = self.show_compilation(doc);
@@ -456,9 +481,25 @@ impl Editor {
     /// Records the errors `found` in `doc`'s output, each line decorated
     /// with `ui.compile.error`. Whether a marker was added.
     fn add_errors(&mut self, doc: DocumentId, found: Vec<Found>) -> bool {
-        let specs: Vec<MarkerSpec> = found
-            .iter()
-            .filter_map(|f| self.error_spec(doc, f.line, ERROR_SCOPE))
+        if found.is_empty() {
+            return false;
+        }
+        // The namespace and the scope once, not per line.
+        let Some(ns) = self.namespace(COMPILE_NAMESPACE) else {
+            return false;
+        };
+        let decoration = self.scope(ERROR_SCOPE);
+        let Some(text) = self.documents.get(doc).map(|d| d.text()) else {
+            return false;
+        };
+        // Found in output order: the lines' ranges in one pass over the
+        // text just appended.
+        let lines: Vec<usize> = found.iter().map(|f| f.line).collect();
+        let specs: Vec<MarkerSpec> = text
+            .line_ranges(&lines)
+            .into_iter()
+            .flatten()
+            .map(|range| line_marker(range, ns, decoration))
             .collect();
         if specs.is_empty() || specs.len() != found.len() {
             debug_assert!(specs.is_empty(), "an error line outside the output");
@@ -490,14 +531,8 @@ impl Editor {
     fn error_spec(&mut self, doc: DocumentId, line: usize, scope: &str) -> Option<MarkerSpec> {
         let ns = self.namespace(COMPILE_NAMESPACE)?;
         let range = self.documents.get(doc)?.text().line_range(line).ok()?;
-        let decoration = Some(self.scope(scope));
-        Some(MarkerSpec {
-            start_gravity: Assoc::After,
-            end_gravity: Assoc::Before,
-            on_delete: OnDelete::Invalidate,
-            decoration,
-            ..MarkerSpec::new(range.start, range.end, ns, Owner::BUILTIN)
-        })
+        let decoration = self.scope(scope);
+        Some(line_marker(range, ns, decoration))
     }
 
     /// Redraws error `index` of the compilation with `scope`: its marker

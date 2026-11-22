@@ -555,6 +555,44 @@ impl Text {
         Ok(full.start..end)
     }
 
+    /// [`Text::line_range`] of each of `lines` (ascending), or `None` for
+    /// a line past the last, found in one forward pass from the first
+    /// line's start: O(log n + bytes up to the last line's end). For runs
+    /// of nearby lines, such as output just appended (Stage 11c-1).
+    pub(crate) fn line_ranges(&self, lines: &[usize]) -> Vec<Option<Range<usize>>> {
+        debug_assert!(lines.is_sorted(), "lines in ascending order");
+        let mut out = Vec::with_capacity(lines.len());
+        let mut want = lines.iter().copied().peekable();
+        let first = want.peek().copied();
+        if let Some((first, Ok(mut start))) = first.map(|f| (f, self.line_start(f))) {
+            let (mut line, mut at, mut cr) = (first, start, false);
+            'scan: for chunk in self.byte_chunks(start..self.byte_len()) {
+                for &b in chunk {
+                    if b == b'\n' {
+                        // A '\r' just before the '\n', inside the line,
+                        // is part of its terminator.
+                        let end = if cr && at > start { at - 1 } else { at };
+                        while want.next_if_eq(&line).is_some() {
+                            out.push(Some(start..end));
+                        }
+                        if want.peek().is_none() {
+                            break 'scan;
+                        }
+                        (line, start) = (line + 1, at + 1);
+                    }
+                    cr = b == b'\r';
+                    at += 1;
+                }
+            }
+            // The last line, without a terminator.
+            while want.next_if_eq(&line).is_some() {
+                out.push(Some(start..at));
+            }
+        }
+        out.resize(lines.len(), None);
+        out
+    }
+
     /// Byte range of `line` including its terminator, if any. The ranges of
     /// all lines tile `0..byte_len()` without gaps. O(log n).
     pub fn line_range_with_terminator(&self, line: usize) -> Result<Range<usize>, TextError> {
