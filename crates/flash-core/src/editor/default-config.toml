@@ -79,6 +79,9 @@ N = "search-previous"
 "*" = "search-selection-detect-word-boundaries"
 "space v" = "substitute"
 "space k" = "hover"
+# The shell runner, like Emacs's M-x compile (owner exception; Stage
+# 11c-1, DECISIONS 093).
+"space x" = "compile"
 "A-K" = "remove-matching"
 "(" = "rotate-primary-backward"
 ")" = "rotate-primary-forward"
@@ -628,6 +631,13 @@ down = "completion-next"
 tab = "completion-accept"
 ret = "completion-accept"
 esc = "completion-dismiss"
+
+# The `*compilation*` output pane, in normal mode: it resolves before the
+# view's mode; any other key acts as usual (Stage 11c-1, DECISIONS 093).
+[keys.compilation]
+ret = "compile-goto-error"
+R = "recompile"
+"C-c" = "compile-stop"
 
 # The one-line prompt (file names, the command line): unbound printable
 # keys are typed into it.

@@ -42,6 +42,7 @@ mod builtin;
 mod command;
 mod commands;
 mod comments;
+mod compile;
 mod config;
 mod event;
 mod find;
@@ -83,7 +84,7 @@ pub use options::{
     OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Scope, ViewOptions,
 };
 pub use owner::Owner;
-pub use prompt::{Prompt, PromptKind};
+pub use prompt::{Prompt, PromptKind, ShellAction};
 pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
 pub use select::RegexAction;
 pub use tiles::{Rect, Separator};
@@ -96,6 +97,8 @@ mod backlog_tests;
 mod commands_tests;
 #[cfg(test)]
 mod comments_tests;
+#[cfg(test)]
+mod compile_tests;
 #[cfg(test)]
 mod diagnostics_tests;
 #[cfg(test)]
@@ -385,6 +388,11 @@ pub struct Editor {
     auto_completion: Option<auto_completion::AutoCompletion>,
     /// A completion was accepted during this event: it starts no pause.
     completion_accepted: bool,
+    /// The last compile (Stage 11c-1), the directory a command runs in
+    /// when the focused document has none, and the next run's number.
+    compilation: Option<compile::Compilation>,
+    working_dir: Option<PathBuf>,
+    next_run: u64,
 }
 
 impl Editor {
@@ -448,6 +456,9 @@ impl Editor {
             labels: None,
             auto_completion: None,
             completion_accepted: false,
+            compilation: None,
+            working_dir: None,
+            next_run: 1,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -1171,6 +1182,27 @@ impl Editor {
             }
             fx.popup |= self.close_popup();
         }
+        // The output pane's layer (Stage 11c-1) resolves before normal
+        // mode, as the completion list's does; a key it does not bind acts
+        // as usual. A sequence pending in normal mode goes on there.
+        if self.compilation_layer()
+            && matches!(self.keymap.pending_mode(), None | Some(ModeId::COMPILATION))
+        {
+            let resolved = self
+                .keymap
+                .feed(ModeId::COMPILATION, key, self.now, timeout_ns);
+            if let Some(action) = resolved.first {
+                fx = fx.or(self.run_action(&action));
+            }
+            match resolved.step {
+                Step::Run(action) => return fx.or(self.run_action(&action)),
+                Step::Pending | Step::Cancelled => {
+                    fx.pending = true;
+                    return fx;
+                }
+                Step::Unbound => {}
+            }
+        }
         // Read after the completion layer, whose prefix may change it.
         let mut mode = self.input_mode();
         let focus = self.focus;
@@ -1301,10 +1333,11 @@ impl Editor {
         if changed {
             self.emit_document(view, before, true);
         }
+        let error = result.err().map(|e| self.commit_error_text(view, &e));
         Effects {
             text: changed,
             selection: changed,
-            message: self.report(result.err()),
+            message: self.report(error),
             ..Effects::default()
         }
     }
@@ -1403,7 +1436,7 @@ impl Editor {
             Ok(Some(_)) => None,
             Ok(None) if redo => Some("already at the newest change".to_owned()),
             Ok(None) => Some("already at the oldest change".to_owned()),
-            Err(e) => Some(e.to_string()),
+            Err(e) => Some(self.commit_error_text(view, &e)),
         };
         Effects {
             text: changed,

@@ -9,10 +9,10 @@
 //! close, Ctrl+PageUp/PageDown switch views; Ctrl+Z suspend; Ctrl+Q quit.
 //!
 //! Main loop (PLAN 2.8): the loop blocks in one `poll` over the terminal
-//! and a wake pipe (DECISIONS 045); the signal, search and I/O threads
-//! send down one channel and wake it. It takes one message, drains what
-//! is already queued (up to a time budget), carries out the editor's
-//! requests, then renders once.
+//! and a wake pipe (DECISIONS 045); the signal, search, I/O and shell
+//! runner threads send down one channel and wake it. It takes one
+//! message, drains what is already queued (up to a time budget), carries
+//! out the editor's requests, then renders once.
 //!
 //! Environment:
 //! - `FLASH_INPUT=thread`: read keys on an input thread that sends them
@@ -44,13 +44,14 @@ use crossterm::terminal;
 use flash_app::io::{Done, Io};
 use flash_app::latency::{Frame, LspTimes, MAX_SAMPLES, Stages, Timing, event_time};
 use flash_app::requests::{self, Outcome, Settings};
+use flash_app::runner::Runner;
 use flash_app::searcher::Searcher;
 use flash_app::source::{Polled, Source, Threaded, Waited, Waker};
 use flash_core::trace::{
     self, DEFAULT_MAX_LINE, TRACE_VERSION, TraceEntry, TraceHeader, TraceReader, TraceSource,
     TraceWriter,
 };
-use flash_core::{Document, Editor, Effects, Owner, Request, Text, Timestamp, file};
+use flash_core::{Document, Editor, Effects, Owner, RUN_TAKE_MAX, Request, Text, Timestamp, file};
 use flash_lsp::{Lsp, LspEvent};
 use flash_syntax::SyntaxWorker;
 use flash_term::{Renderer, Strategy, convert, terminal as term};
@@ -186,6 +187,9 @@ enum Msg {
     Syntax(flash_core::syntax::SyntaxDone),
     /// From the language servers (Stage 10).
     Lsp(LspEvent),
+    /// The runner has output or results (Stage 11c-1): at most one is
+    /// queued at a time.
+    Run,
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -248,6 +252,9 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             .filter(|h| !h.is_empty())
             .map(Into::into),
     );
+    // Where a command runs when the focused document has no directory
+    // (Stage 11c-1).
+    editor.set_working_dir(env::current_dir().ok());
     // Languages parsed on the syntax worker (Stage 9).
     for info in flash_syntax::languages() {
         editor.register_language(info, Owner::BUILTIN);
@@ -332,6 +339,12 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         let send = sender(&tx);
         Io::spawn(move |done| send(Msg::Io(done))).map_err(|e| format!("I/O thread: {e}"))?
     };
+    // Shell runs (Stage 11c-1). Its wake runs under the runner's lock:
+    // the send never blocks and never calls back into the runner.
+    let mut runner = {
+        let send = sender(&tx);
+        Runner::new(move || send(Msg::Run))
+    };
     // With a polling loop, a resize must also wake it (crossterm sees it
     // through its own SIGWINCH pipe, which the poll does not watch).
     let mut wanted = vec![SIGTSTP, SIGCONT, SIGTERM, SIGHUP, SIGINT];
@@ -399,6 +412,7 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             syntax: &syntax,
             lsp: &lsp,
             lsp_times: &mut lsp_times,
+            runner: &mut runner,
         },
         &mut stages,
         &mut recording,
@@ -412,6 +426,8 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     // a save still being written finishes before the process exits, with
     // a line saying so (Stage 10b).
     drop(guard);
+    // Every run still going is killed (its process group), at once.
+    drop(runner);
     let busy = io_worker.busy();
     if busy {
         warn!(
@@ -512,6 +528,7 @@ struct Workers<'a> {
     syntax: &'a SyntaxWorker,
     lsp: &'a Lsp,
     lsp_times: &'a mut LspTimes,
+    runner: &'a mut Runner,
 }
 
 /// What handling the editor's requests did.
@@ -542,6 +559,18 @@ fn handle_requests(
             }
             Request::SyntaxClose(doc) => {
                 workers.syntax.close(doc);
+                continue;
+            }
+            Request::Compile(job) => {
+                workers.runner.compile(job);
+                continue;
+            }
+            Request::Filter(job) => {
+                workers.runner.filter(job);
+                continue;
+            }
+            Request::StopRun(id) => {
+                workers.runner.stop(id);
                 continue;
             }
             other => other,
@@ -617,11 +646,21 @@ fn run_loop(
     let mut batch: Vec<(Instant, Instant, Instant, u64)> = Vec::new();
     // Whether a worker's panic has been reported (Stage 10b #7).
     let mut panic_reported = false;
+    // The runner still had something after the last take: the next frame
+    // takes again without waiting for a new wake (Stage 11c-1).
+    let mut run_due = false;
     loop {
         // The editor's next deadline (an automatic completion's typing
         // pause) on the session's clock.
         let deadline = editor.deadline();
-        let until = deadline.map(|t| session + Duration::from_nanos(t.as_nanos()));
+        let due_at = deadline.map(|t| session + Duration::from_nanos(t.as_nanos()));
+        // Keys still come first: the wait returns a queued message before
+        // it times out.
+        let until = if run_due {
+            Some(Instant::now())
+        } else {
+            due_at
+        };
         let first = match source.wait(until)? {
             Waited::Msg(m) => Some(m),
             Waited::Closed => return Ok(Exit::Quit),
@@ -630,11 +669,21 @@ fn run_loop(
         let start = Instant::now();
         let mut redraw = false;
         let mut full_redraw = false;
+        // Whether this frame took from the runner.
+        let mut took = false;
         if first.is_none() {
             // At the deadline's own time, as a replay of the trace (whose
-            // next event fires it first) does.
-            if let Some(t) = deadline {
+            // next event fires it first) does; a wait cut short for the
+            // runner fires nothing early.
+            if let Some(t) = deadline.filter(|_| due_at.is_some_and(|d| d <= Instant::now())) {
                 redraw |= editor.tick_at(t).needs_redraw();
+                let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+                redraw |= handled.redraw;
+                full_redraw |= handled.suspended;
+            }
+            if run_due {
+                redraw |= take_runs(editor, workers.runner).needs_redraw();
+                took = true;
                 let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
                 redraw |= handled.redraw;
                 full_redraw |= handled.suspended;
@@ -682,6 +731,10 @@ fn run_loop(
                     let fx = lsp_event(editor, workers.lsp, workers.lsp_times, event);
                     redraw |= fx.needs_redraw();
                 }
+                Msg::Run => {
+                    redraw |= take_runs(editor, workers.runner).needs_redraw();
+                    took = true;
+                }
             }
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
             redraw |= handled.redraw;
@@ -693,6 +746,11 @@ fn run_loop(
             if start.elapsed() < DRAIN_BUDGET {
                 next = source.try_next()?;
             }
+        }
+        // Only a frame that took decides: a frame of other input leaves
+        // the runner alone (its one-wake bound depends on it).
+        if took {
+            run_due = workers.runner.has_more();
         }
         if !panic_reported && term::worker_panicked() {
             panic_reported = true;
@@ -740,6 +798,22 @@ fn run_loop(
         }
         record(entries, recording);
     }
+}
+
+/// Takes what the runner has for the editor (Stage 11c-1): at most
+/// [`RUN_TAKE_MAX`] bytes of compile output, then every finished filter.
+/// Called only for a [`Msg::Run`] or while [`Runner::has_more`] holds
+/// after such a take: the runner's one-wake bound depends on it (a take
+/// clears the wake flag only once compile output, its end and the filter
+/// results are all taken).
+fn take_runs(editor: &mut Editor, runner: &Runner) -> Effects {
+    let mut fx = runner
+        .take(RUN_TAKE_MAX)
+        .map_or_else(Effects::default, |update| editor.run_output(update));
+    for done in runner.take_filters() {
+        fx = fx.or(editor.filter_done(done));
+    }
+    fx
 }
 
 /// Hands a language-server event to the editor (which drops anything
@@ -826,7 +900,8 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
             renderer.invalidate();
         }
         // Searches run here, synchronously, so the replay is exact; every
-        // other request is dropped (a replay never touches a file).
+        // other request is dropped (a replay never touches a file and
+        // runs no shell command).
         for request in editor.take_requests() {
             if let Request::Search(job) = request {
                 fx = fx.or(editor.search_done(job.run()));

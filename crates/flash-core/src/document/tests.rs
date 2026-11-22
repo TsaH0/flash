@@ -621,8 +621,9 @@ fn append_untracked_maps_selections_and_leaves_no_history() {
         doc.selection(v[0]),
         Some(&Selection::single(Range::new(0, 1)))
     );
-    let end = doc.selection(v[1]).unwrap().primary();
-    assert!(end.head() == end.anchor() && end.head() <= 7);
+    // A cursor at the very end stays: an output pane does not follow its
+    // output (Stage 11c-1).
+    assert_eq!(doc.selection(v[1]), Some(&Selection::point(3)));
     let m = doc.markers().get(id).unwrap();
     assert_eq!((m.start, m.end), (1, 2));
     assert_eq!(doc.history().len(), 1);

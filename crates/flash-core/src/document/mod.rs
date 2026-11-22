@@ -243,7 +243,7 @@ impl Document {
         self.read_only
     }
 
-    pub fn set_read_only(&mut self, on: bool) {
+    pub(crate) fn set_read_only(&mut self, on: bool) {
         self.read_only = on;
     }
 
@@ -252,7 +252,7 @@ impl Document {
         self.name.as_deref()
     }
 
-    pub fn set_name(&mut self, name: Option<String>) {
+    pub(crate) fn set_name(&mut self, name: Option<String>) {
         self.name = name;
     }
 
@@ -846,44 +846,50 @@ impl Document {
     }
 
     /// Appends `piece` at the end without a view and without history; maps
-    /// every view's selection and the markers; advances the revision.
-    /// An empty `piece` changes nothing.
-    pub fn append_untracked(&mut self, piece: &str) -> Revision {
+    /// the markers; advances the revision. Every view's selection stays
+    /// where it was, a cursor at the very end included: an output pane
+    /// does not follow its output (Stage 11c-1, Emacs's default). An empty
+    /// `piece` changes nothing.
+    pub(crate) fn append_untracked(&mut self, piece: &str) -> Revision {
         if piece.is_empty() {
             return self.revision;
         }
         let len = self.text.byte_len();
         let mut b = ChangeSetBuilder::new(len);
         b.retain(len).insert(piece);
-        self.apply_untracked(b.finish().expect("a change set that fits the text"))
+        self.apply_untracked(b.finish().expect("a change set that fits the text"), false)
     }
 
     /// Replaces the whole text with `text`; history reset to one root node.
-    pub fn reset_untracked(&mut self, text: &str) -> Revision {
+    pub(crate) fn reset_untracked(&mut self, text: &str) -> Revision {
         let len = self.text.byte_len();
         let changes = ChangeSet::from_edits(len, [(0..len, text)])
             .expect("a replacement of the whole text fits");
-        let revision = self.apply_untracked(changes);
+        let revision = self.apply_untracked(changes, true);
         self.history = History::new(self.text.byte_len());
         self.saved = NodeId::ROOT;
         self.saving.clear();
         revision
     }
 
-    /// Applies `changes` (valid for the text) outside history: selections,
-    /// markers, syntax and the log follow it, as in a commit.
-    fn apply_untracked(&mut self, changes: ChangeSet) -> Revision {
+    /// Applies `changes` (valid for the text) outside history: markers,
+    /// syntax and the log follow it, as in a commit, and with
+    /// `map_selections` the selections. Without it the change must only
+    /// insert at the end, so every selection still fits the text.
+    fn apply_untracked(&mut self, changes: ChangeSet, map_selections: bool) -> Revision {
         if changes.is_identity() {
             return self.revision;
         }
         let before = (self.syntax.is_some() || self.lsp.is_some()).then(|| self.text.clone());
         let mut mapped: SmallVec<[(ViewId, Selection); 4]> = SmallVec::new();
-        for (id, selection) in &self.selections {
-            match selection.map(&changes) {
-                Ok(s) => mapped.push((id, s)),
-                Err(e) => {
-                    debug_assert!(false, "valid selection failed to map: {e}");
-                    mapped.push((id, Selection::point(0)));
+        if map_selections {
+            for (id, selection) in &self.selections {
+                match selection.map(&changes) {
+                    Ok(s) => mapped.push((id, s)),
+                    Err(e) => {
+                        debug_assert!(false, "valid selection failed to map: {e}");
+                        mapped.push((id, Selection::point(0)));
+                    }
                 }
             }
         }

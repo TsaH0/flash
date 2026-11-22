@@ -2039,3 +2039,42 @@ fn jump_labels_are_drawn_over_their_targets() {
     );
     assert!(rows.iter().any(|r| r == "aa bb cc"), "{rows:?}");
 }
+
+/// A document without a path shows its own name (`*compilation*`, Stage
+/// 11c-1) where the path would be, on the status and separator lines.
+#[test]
+fn a_named_document_shows_its_name() {
+    let mut ed = Editor::new(40, 10);
+    ed.set_working_dir(Some(PathBuf::from("/work")));
+    let doc = ed.open(Text::from("x"), None);
+    ed.open_view(doc).unwrap();
+    for key in [plain(KeyCode::Char(' ')), plain(KeyCode::Char('x'))] {
+        ed.handle(&key);
+    }
+    for c in "ls".chars() {
+        ed.handle(&plain(KeyCode::Char(c)));
+    }
+    ed.handle(&plain(KeyCode::Enter));
+    let s = screen(&ed);
+    assert!(
+        s.row(9).contains("[scratch]"),
+        "focus stays: {:?}",
+        s.row(9)
+    );
+    assert_eq!(s.row(4), " [scratch]", "the separator names the pane above");
+    assert_eq!(s.row(5), "$ ls  # in /work", "the output pane below");
+    // Focus the output pane: the status line names it.
+    for key in [
+        plain(KeyCode::Char(' ')),
+        plain(KeyCode::Char('w')),
+        plain(KeyCode::Char('w')),
+    ] {
+        ed.handle(&key);
+    }
+    let s = screen(&ed);
+    assert!(
+        s.row(9).starts_with("NORMAL  *compilation*"),
+        "{:?}",
+        s.row(9)
+    );
+}

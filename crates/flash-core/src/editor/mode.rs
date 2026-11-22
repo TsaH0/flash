@@ -44,6 +44,10 @@ impl ModeId {
     /// The completion list (Stage 10): a key layer only, resolved before
     /// the view's mode while the list is open; no view is ever in it.
     pub const COMPLETION: ModeId = ModeId(5);
+    /// The `*compilation*` output pane (Stage 11c-1): a key layer only,
+    /// resolved before normal mode while the focused view shows the
+    /// compilation's document; no view is ever in it.
+    pub const COMPILATION: ModeId = ModeId(6);
 }
 
 /// How a mode treats keys and selections.
@@ -247,6 +251,7 @@ impl Editor {
             ),
             ("question", ModeFlags::default(), CursorShape::Block),
             ("completion", ModeFlags::default(), CursorShape::Bar),
+            ("compilation", ModeFlags::default(), CursorShape::Block),
         ];
         for (i, (name, flags, cursor)) in modes.into_iter().enumerate() {
             let id = self.register_mode(name, Owner::BUILTIN, flags, cursor);

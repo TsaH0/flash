@@ -47,8 +47,8 @@ pub use editor::{
     LineNumbers, MIN_TEXT_WIDTH, MarkerApiError, ModeError, ModeFlags, ModeId, ModeInfo, Modes,
     Modifiers, OpenTarget, OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options,
     Owner, Place, Prompt, PromptKind, Rect, Request, Resolved, SEARCH_INLINE_MAX, SaveSnapshot,
-    Scope, SearchDone, SearchJob, Separator, Step, View, ViewId, ViewOptions, file_lines, key_name,
-    parse_key, parse_sequence,
+    Scope, SearchDone, SearchJob, Separator, ShellAction, Step, View, ViewId, ViewOptions,
+    file_lines, key_name, parse_key, parse_sequence,
 };
 pub use layout::{Layout, LayoutConfig, Location, Row};
 pub use motion::{Columns, Motion, Movement, NoColumns};
