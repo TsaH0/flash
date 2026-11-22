@@ -3,8 +3,8 @@
 use proptest::prelude::*;
 
 /// Pieces chosen to hit the interesting cases: multi-byte chars of every
-/// width, combining marks, ZWJ sequences, regional indicators, every line
-/// ending, and a long run.
+/// width, combining marks, ZWJ sequences, regional indicators, a Prepend,
+/// every line ending, and a long run.
 pub(crate) fn piece() -> impl Strategy<Value = String> {
     prop_oneof![
         4 => Just("a".to_owned()),
@@ -22,6 +22,11 @@ pub(crate) fn piece() -> impl Strategy<Value = String> {
         1 => Just("\u{1F1EF}".to_owned()),          // lone regional indicator
         1 => Just("\u{200D}".to_owned()),           // stray ZWJ
         1 => Just("\u{301}".to_owned()),            // stray combining mark
+        // Prepend (GB9b), which joins what follows unless it is a control
+        // (GB5): unicode-segmentation 1.13.3 got that wrong at a chunk
+        // start (independent review of `c3843d6`).
+        1 => Just("\u{600}".to_owned()),
+        1 => Just("\u{600}\r\n".to_owned()),
         1 => "[a-z\u{e9}\u{8001}\n]{50,300}",        // longer mixed run
     ]
 }

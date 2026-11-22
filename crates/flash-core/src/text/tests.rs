@@ -588,3 +588,35 @@ fn byte_chunks_are_the_bytes_of_any_range() {
     }
     assert!(t.byte_chunks(0..b.len()).all(|c| !c.is_empty()));
 }
+
+/// Independent review of `c3843d6` (pre-existing): `is_grapheme_boundary`
+/// said a Prepend char (U+0600) before CR, LF or a control does not break
+/// when the offset began a rope chunk, against UAX #29 GB5 and against
+/// `graphemes` (unicode-segmentation 1.13.3 decides GB9b first in
+/// `provide_context`). Checked at every offset with chunks of every size.
+#[test]
+fn review_a_prepend_before_a_control_breaks_at_any_chunk_start() {
+    for s in [
+        "'a\u{600}\r\n",
+        "\u{600}\n",
+        "x\u{600}\u{1}y",
+        "\u{600}\r",
+        "\u{600}a\u{600}\r\n",
+    ] {
+        let t = Text::from(s);
+        let mut bounds = vec![0];
+        for g in t.graphemes(0, Direction::Forward).unwrap() {
+            bounds.push(bounds[bounds.len() - 1] + g.len());
+        }
+        let checked: Vec<usize> = (0..=s.len())
+            .filter(|&b| t.is_grapheme_boundary(b))
+            .collect();
+        assert_eq!(checked, bounds, "{s:?}");
+        let by_str: Vec<usize> =
+            unicode_segmentation::UnicodeSegmentation::grapheme_indices(s, true)
+                .map(|(i, _)| i)
+                .chain([s.len()])
+                .collect();
+        assert_eq!(bounds, by_str, "{s:?}: UAX #29");
+    }
+}
