@@ -8,10 +8,11 @@ fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
 Stage 11a (keymap correctness, line numbers) approved by the owner
 (2026-11-21), branch `stage-11a` (from `stage-10b`). Stage 11b-1 (the
 engine and the plain keys) approved by the owner (2026-11-21) at
-`e202912`, branch `stage-11b`. Stage 11b-2 (objects and overlays) done
-on `stage-11b`, awaiting approval; its independent review waits for the
-owner's go-ahead. Automatic LSP completion (a feature request) was built
-alongside it.
+`e202912`, branch `stage-11b`. Stage 11b-2 (objects and overlays)
+approved by the owner (2026-11-22) at `84b7b55`, branch `stage-11b`;
+automatic LSP completion (a feature request) was built alongside it.
+Stage 11c (shell commands and pickers) next: its plan is written for the
+owner's approval before it is built.
 
 ## Completed and tested
 
@@ -226,7 +227,8 @@ alongside it.
   fixed (DECISIONS 089). The independent fresh-context review
   (`c3843d6`) found five (two Medium: highlights lost under an object
   job, `g w` on long lines; one pre-existing grapheme-boundary bug at
-  chunk starts); all fixed (DECISIONS 090). Awaiting final approval.
+  chunk starts); all fixed (DECISIONS 090). Approved by the owner
+  (2026-11-22) at `84b7b55`.
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input
