@@ -5,7 +5,9 @@ Status: **done, awaiting the owner's approval** (2026-11-22). Branch
 with seven findings, a quadratic seek and a layout bug; all fixed
 (DECISIONS 087). The second review (`b0e476b`) found five more; all
 fixed (DECISIONS 088). The third (`26d75ed`) found four; all fixed
-(DECISIONS 089). All in section "Owner's review".
+(DECISIONS 089). All in section "Owner's review". The independent
+fresh-context review (`c3843d6`) found five, one of them pre-existing;
+all fixed (DECISIONS 090, section "Independent review").
 
 - Design: `docs/superpowers/specs/2026-11-21-stage-11b-design.md`.
 - Plan: `docs/superpowers/plans/2026-11-21-stage-11b-2-objects-and-overlays.md`
@@ -39,7 +41,12 @@ fixed (DECISIONS 088). The third (`26d75ed`) found four; all fixed
 | Review 2 | `96c9e51` | Completion lists stay out of prompts, accepts and old modes |
 | Review 2 | `ea2535a` | No line breaks or control chars in `comment-token` |
 | Review 2 | `b746417` | The closest-pair search shares its backward searches (1.6 s → 0.8 ms) |
-| Review 3 | see DECISIONS 089 | Select-mode `X` on the head's line; counts stop when nothing is left; jump letters need a cell and no prompt over them |
+| Review 3 | `a1cc7b2`, `cf36d67`, `8d47edc` | Select-mode `X` on the head's line; counts stop when nothing is left; jump letters need a cell and no prompt over them |
+| Independent | `903b56f` | An object job keeps the highlight windows it replaces |
+| Independent | `acbc67c` | Object answers sort once (1.2 s → 87 ms) |
+| Independent | `05b048e` | `g w` skips what is hidden sideways (1.3 s → 0.1 ms) |
+| Independent | `5987cf2` | An interrupted `m r` puts the selection back |
+| Independent | `e3de6d0` | Grapheme boundaries at chunk starts follow UAX #29 (pre-existing) |
 
 ## What changed for the user
 
@@ -279,8 +286,28 @@ before).
   (`flash-core` lib 799 of 799) and `PROPTEST_CASES=4096 cargo test
   --workspace --offline --release --no-fail-fast` (finished, syntax
   proptests included) pass; the reviewer's 18 tests pass unchanged.
-- **Independent adversarial review** (gate step 4): the owner approved
-  starting it (2026-11-22); not yet run.
+- **Independent review** (gate step 3; a fresh-context reviewer given
+  only this report and the code, over `0732165..c3843d6`; 2026-11-22).
+  Each finding came with a reproducer that failed at `c3843d6`; each fix
+  has its own failing-first test (DECISIONS 090):
+
+| Priority | Finding | Fix |
+|---|---|---|
+| Medium | an object job merged over a queued highlight job dropped its windows; stale highlights until the next edit | the merge keeps them (`903b56f`) |
+| Medium | `g w` walked every hidden word of long lines (3 MB: 1.3 s) | skips to line starts and category boundaries at the edges (0.1 ms; `05b048e`) |
+| Low | an `m r` wait ended by a question left the brackets selected; `d` deleted them | the selection is put back (`5987cf2`) |
+| Low | object answers quadratic on the worker (`99999 ] f`, 40 000 functions: 1.2 s) | sorted once (87 ms; `acbc67c`) |
+| Low, pre-existing | `is_grapheme_boundary` disagreed with UAX #29 at chunk starts (Prepend before CR); the chunked iterator split a Prepend + flag | windowed query, confirmed steps (`e3de6d0`) |
+
+  The reviewer also found no defect in: the pair searches (60 000
+  differential cases against a Helix port each), the seek rule, quotes,
+  `m m`, words, paragraphs, surround, `X`/`V`, huge counts, comments,
+  diagnostic jumps, label staleness, auto-completion, the save path, the
+  layout change, and an editor-level fuzz (3 000 cases × 40 steps).
+  After the fixes: fmt, clippy, `cargo test --workspace --offline`
+  (`flash-core` lib 803 of 803, also with `--features small-chunks`),
+  `PROPTEST_CASES=4096 cargo test --workspace --offline --release
+  --no-fail-fast`; key p50 / p99 89–101 / 185–249 µs (three pty runs).
 
 ## Known limitations
 
