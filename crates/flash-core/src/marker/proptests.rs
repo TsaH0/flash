@@ -269,3 +269,94 @@ proptest! {
         }
     }
 }
+
+/// What a marker is, without its store's tag: its key, range, gravities,
+/// deletion policy and data.
+type Seen = (Key, usize, usize, Assoc, Assoc, OnDelete, u64);
+
+fn seen(k: Marker) -> Seen {
+    (
+        k.id.key,
+        k.start,
+        k.end,
+        k.start_gravity,
+        k.end_gravity,
+        k.on_delete,
+        k.data,
+    )
+}
+
+fn seen_in(m: &Markers, a: usize, b: usize) -> Vec<Seen> {
+    let mut out = Vec::new();
+    m.for_each_in(a..=b, |k| out.push(seen(k)));
+    out
+}
+
+proptest! {
+    /// Stage 11c-1: `add_all`'s append path gives the store the rebuild
+    /// gives: the same ids, markers, queries and largest ends, before and
+    /// after an edit. Batches often lie after every marker (`tail`), as
+    /// appended output does; removals let keys be reused.
+    #[test]
+    fn appending_matches_rebuilding(
+        batches in prop::collection::vec(
+            (prop::collection::vec((0usize..300, 0usize..40, want()), 0..30), any::<bool>()),
+            1..8,
+        ),
+        removals in prop::collection::vec(any::<usize>(), 0..10),
+        queries in prop::collection::vec((0usize..2400, 0usize..400), 1..10),
+        chunk in prop_oneof![Just(2usize), Just(3), Just(8), Just(512)],
+        c in changeset_for(&"x".repeat(2400)),
+    ) {
+        let s = "x".repeat(2400);
+        let t = Text::from(s.as_str());
+        let (mut fast, mut slow) = (Markers::with_chunk_max(chunk), Markers::with_chunk_max(chunk));
+        let mut ids: Vec<(MarkerId, MarkerId)> = Vec::new();
+        let mut end = 0;
+        for (i, (spans, tail)) in batches.iter().enumerate() {
+            // A tail batch starts at or after the last start so far.
+            let base = if *tail { end } else { 0 };
+            let specs: Vec<MarkerSpec> = spans
+                .iter()
+                .map(|&(start, len, w)| {
+                    let start = (base + start).min(2000);
+                    MarkerSpec {
+                        data: w.a as u64,
+                        ..spec_for(&s, Want { a: start, b: start + len, ..w })
+                    }
+                })
+                .collect();
+            end = specs.iter().map(|k| k.start).fold(end, usize::max);
+            let a = fast.add_all(&t, specs.iter().copied()).unwrap();
+            let b = slow.add_all_rebuilding(&t, specs.iter().copied()).unwrap();
+            prop_assert_eq!(
+                a.iter().map(|id| id.key).collect::<Vec<_>>(),
+                b.iter().map(|id| id.key).collect::<Vec<_>>()
+            );
+            ids.extend(a.into_iter().zip(b));
+            if let Some(&r) = removals.get(i).filter(|_| !ids.is_empty()) {
+                let (x, y) = ids.swap_remove(r % ids.len());
+                prop_assert_eq!(fast.remove(x), slow.remove(y));
+            }
+            fast.assert_consistent();
+            slow.assert_consistent();
+        }
+        // Before an edit, then after it (ids of invalidated markers gone
+        // from both).
+        for round in 0..2 {
+            prop_assert_eq!(fast.iter().map(seen).collect::<Vec<_>>(), slow.iter().map(seen).collect::<Vec<_>>(), "round {}", round);
+            for &(x, y) in &ids {
+                prop_assert_eq!(fast.get(x).map(seen), slow.get(y).map(seen));
+            }
+            for &(a, l) in &queries {
+                prop_assert_eq!(seen_in(&fast, a, a + l), seen_in(&slow, a, a + l));
+            }
+            if round == 0 {
+                fast.map(&c);
+                slow.map(&c);
+                fast.assert_consistent();
+                slow.assert_consistent();
+            }
+        }
+    }
+}

@@ -269,3 +269,20 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    /// Stage 11c-1: `line_ranges` gives each line what `line_range` gives
+    /// it (`None` past the last line), for ascending lines with repeats
+    /// and gaps, across rope leaves.
+    #[test]
+    fn line_ranges_match_line_range(
+        s in prop_oneof![text_strategy(40), text_strategy(400)],
+        mut lines in prop::collection::vec(0usize..80, 0..30),
+    ) {
+        let t = Text::from(s.as_str());
+        lines.sort_unstable();
+        let expected: Vec<Option<std::ops::Range<usize>>> =
+            lines.iter().map(|&l| t.line_range(l).ok()).collect();
+        prop_assert_eq!(t.line_ranges(&lines), expected);
+    }
+}

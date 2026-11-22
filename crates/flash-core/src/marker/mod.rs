@@ -373,26 +373,61 @@ impl Markers {
         Ok(self.id(key))
     }
 
-    /// Adds many markers: all, or none if any range is invalid.
-    /// O((markers + new) log(markers + new)).
+    /// Adds many markers: all, or none if any range is invalid. When
+    /// every new marker sorts after every marker already here (output
+    /// appended at the end, Stage 11c-1), they are appended: O(new log
+    /// new + chunk size). Otherwise the store is rebuilt: O((markers +
+    /// new) log(markers + new)).
     pub fn add_all(
         &mut self,
         text: &Text,
         specs: impl IntoIterator<Item = MarkerSpec>,
     ) -> Result<Vec<MarkerId>, MarkerError> {
+        self.add_all_with(text, specs, true)
+    }
+
+    /// [`Markers::add_all`], with the append path allowed or not (the
+    /// tests compare both).
+    fn add_all_with(
+        &mut self,
+        text: &Text,
+        specs: impl IntoIterator<Item = MarkerSpec>,
+        may_append: bool,
+    ) -> Result<Vec<MarkerId>, MarkerError> {
         let specs: Vec<MarkerSpec> = specs.into_iter().collect();
         for spec in &specs {
             check(text, spec)?;
         }
-        let mut all = self.take_all();
+        let mut new = Vec::with_capacity(specs.len());
         let mut ids = Vec::with_capacity(specs.len());
         for spec in specs {
             let key = self.insert_entry(text, spec)?;
-            all.push(slot_for(key, &spec));
+            new.push(slot_for(key, &spec));
             ids.push(self.id(key));
         }
-        self.rebuild(all);
+        new.sort_unstable_by_key(Slot::key);
+        let last = self.order.last().map(|&c| self.chunks[c].last_key());
+        let after = new
+            .first()
+            .is_some_and(|first| last.is_none_or(|last| last < first.key()));
+        if may_append && after {
+            self.append(&new);
+        } else {
+            let mut all = self.take_all();
+            all.append(&mut new);
+            self.rebuild(all);
+        }
         Ok(ids)
+    }
+
+    /// [`Markers::add_all`] that always rebuilds (the tests' reference).
+    #[cfg(test)]
+    pub(crate) fn add_all_rebuilding(
+        &mut self,
+        text: &Text,
+        specs: impl IntoIterator<Item = MarkerSpec>,
+    ) -> Result<Vec<MarkerId>, MarkerError> {
+        self.add_all_with(text, specs, false)
     }
 
     /// Removes a marker; whether it existed. O(chunk size).
@@ -587,6 +622,42 @@ impl Markers {
         self.touched = touched;
     }
 
+    /// Checks the store's own bookkeeping (tests): chunks in order and
+    /// never empty or over the maximum, each chunk's `max_end` its
+    /// largest end, and each entry pointing at its slot.
+    #[cfg(test)]
+    pub(crate) fn assert_consistent(&self) {
+        let keys: Vec<(usize, usize, Key)> = self
+            .order
+            .iter()
+            .flat_map(|&c| {
+                let chunk = &self.chunks[c];
+                chunk
+                    .slots
+                    .iter()
+                    .map(move |s| (chunk.abs(s.start), chunk.abs(s.end), s.id))
+            })
+            .collect();
+        assert!(keys.windows(2).all(|w| w[0] < w[1]), "unsorted: {keys:?}");
+        assert_eq!(keys.len(), self.entries.len(), "every entry has a slot");
+        assert_eq!(
+            self.order.len(),
+            self.chunks.len(),
+            "every chunk is ordered"
+        );
+        for &c in &self.order {
+            let chunk = &self.chunks[c];
+            assert!(!chunk.slots.is_empty(), "an empty chunk");
+            assert!(chunk.slots.len() <= self.max(), "an overfull chunk");
+            let max = chunk.slots.iter().map(|s| s.end).max().unwrap();
+            assert_eq!(chunk.max_end, max, "max_end");
+            for (i, s) in chunk.slots.iter().enumerate() {
+                let e = &self.entries[s.id];
+                assert_eq!((e.chunk, e.index), (c, i), "entry index");
+            }
+        }
+    }
+
     /// `id`'s key if it names a marker of this store.
     fn own(&self, id: MarkerId) -> Option<Key> {
         (self.tag != 0 && id.store == self.tag).then_some(id.key)
@@ -658,8 +729,36 @@ impl Markers {
     /// Sorts `all` into fresh chunks of half the maximum.
     fn rebuild(&mut self, mut all: Vec<Slot>) {
         all.sort_unstable_by_key(Slot::key);
+        self.push_chunks(&all);
+    }
+
+    /// Adds `new` (sorted, each after every marker here) at the end
+    /// without touching the earlier chunks: the last chunk is filled up
+    /// to the maximum, the rest go into fresh chunks of half of it.
+    fn append(&mut self, new: &[Slot]) {
+        let mut rest = new;
+        let max = self.max();
+        if let Some(&c) = self.order.last() {
+            let chunk = &mut self.chunks[c];
+            let room = max.saturating_sub(chunk.slots.len()).min(rest.len());
+            if room > 0 {
+                chunk.normalize();
+                let from = chunk.slots.len();
+                let (head, tail) = rest.split_at(room);
+                chunk.slots.extend_from_slice(head);
+                chunk.max_end = head.iter().map(|s| s.end).fold(chunk.max_end, usize::max);
+                self.reindex(c, from);
+                rest = tail;
+            }
+        }
+        self.push_chunks(rest);
+    }
+
+    /// Puts `sorted` (each after every marker here) into fresh chunks of
+    /// half the maximum, at the end of the order.
+    fn push_chunks(&mut self, sorted: &[Slot]) {
         let size = (self.max() / 2).max(1);
-        for piece in all.chunks(size) {
+        for piece in sorted.chunks(size) {
             let mut chunk = Chunk {
                 slots: piece.to_vec(),
                 ..Chunk::default()

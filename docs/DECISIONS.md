@@ -3282,3 +3282,76 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **What would reopen it:** a user who wants a filter's result kept
   through typing, more than one filter per document, or Helix's stderr
   rule.
+
+## 096 — Stage 11c-1 gate: flood takes stay off key frames; the gate's numbers
+
+- **Date:** 2026-11-22 (Task 6 of the 11c-1 plan; the fix is ruling T6-a,
+  the acceptance bounds being binding)
+- **Problem:** in the gate's first runs a command flooding error lines
+  missed both bounds. The app's log gave a key p99 of 51.2 ms (p50
+  10 ms), and in debug `a_flooding_command_keeps_typing_responsive` drew
+  one key in 2.37 s. There were two causes:
+  - **A take in a key's frame.** Each time the main loop caught up with
+    the output, the runner queued a new wake. The drain loop picked that
+    `Msg::Run` up right after a key and took in the same frame, so the
+    take's cost was added to the key's latency.
+  - **A take of error lines was expensive.** 256 KiB holds about 16 400
+    error lines. A take of them cost 17–49 ms in release and 0.7–1 s in
+    debug, against 1.4 ms (release) for the same bytes with no errors.
+    In release the cost rose with every marker the run had made, because
+    `Markers::add_all` sorted the whole store again on each call. In
+    debug most of it was `Text::line_range` once per line, at about
+    37 µs each.
+- **Decision:**
+  - **A frame that handled keys does not take.** A `Msg::Run` drained
+    after a key sets `run_due`, and the next frame takes; `run_due`
+    stays set until a take happens, so a deferred take is never lost.
+    The one-wake bound and the take rule hold: a take still follows a
+    received wake (in its frame or the next) or a take after which
+    `has_more()` held, and the runner queues no new wake until a take.
+  - **`Markers::add_all` appends** when every new marker sorts after
+    every marker already in the store. The new markers are sorted, the
+    last chunk is filled up to the chunk maximum, and the rest go into
+    new chunks of half that size: O(new log new + one chunk). Any other
+    batch rebuilds the store as before.
+  - **An error line costs less.**
+    - The `compile` namespace and the `ui.compile.error` scope are
+      looked up once per take, not once per line.
+    - An error whose path text is the same as the previous error's
+      reuses that resolved path.
+    - A new `Text::line_ranges` gives the lines' ranges in one forward
+      pass from the first line. It returns what `Text::line_range` gives
+      for each line.
+  - **Unchanged:** `RUN_TAKE_MAX` (256 KiB), `RUN_OUTPUT_CAP`, the
+    one-wake bound, `STOP_GRACE`, every error line marked (no cap), and
+    the tests' 2 ms and 2 s bounds.
+- **Evidence:**
+  - **Before and after:** one 256 KiB take of error lines went from
+    17–49 ms to 7–11 ms in release and from 0.68–0.97 s to 80–145 ms in
+    debug.
+  - **The release flood bench** (`interactive_latency`,
+    `FLASH_PTY_RUN=flood`, with its setup typed key by key): the log's
+    key p99 was 55–69 ms before the fix (three runs) and is 0.34 ms
+    after it. The first byte on the terminal's side went from a p99 of
+    5–42 ms, with only 88–154 of the 500 keys drawn on their own, to
+    0.57 ms with all 500 drawn on their own.
+  - **The debug flood pty test** failed before the fix. Now the slowest
+    key takes 0.15–0.35 s, with or without 12 CPU hogs (bound 2 s).
+  - **New tests:**
+    - `marker::tests::a_batch_after_every_marker_is_appended`,
+      `an_append_after_a_shift_keeps_both_positions` and
+      `a_batch_not_after_every_marker_is_rebuilt`;
+    - `marker::proptests::appending_matches_rebuilding`: the same ids,
+      markers, queries and chunk bookkeeping as the rebuild, before and
+      after an edit;
+    - `text::proptests::line_ranges_match_line_range`.
+  - **Mutation checks:** mutating the append path four ways, and
+    `line_ranges` two ways, each fails these tests.
+- **Alternatives:**
+  - bounding each frame's work by error lines or by time (not needed
+    once a take is cheap and no key waits for one);
+  - a cap on error markers per run (it changes behaviour; for the owner);
+  - an O(1) chunk append for every batch whatever its order.
+- **What would reopen it:**
+  - output whose error lines are not appended in order;
+  - a take that again costs more than a frame's budget for keys.

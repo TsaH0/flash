@@ -646,8 +646,9 @@ fn run_loop(
     let mut batch: Vec<(Instant, Instant, Instant, u64)> = Vec::new();
     // Whether a worker's panic has been reported (Stage 10b #7).
     let mut panic_reported = false;
-    // The runner still had something after the last take: the next frame
-    // takes again without waiting for a new wake (Stage 11c-1).
+    // The runner still had something after the last take, or its wake
+    // came in a frame of keys: the next frame takes without waiting for a
+    // new wake (Stage 11c-1).
     let mut run_due = false;
     loop {
         // The editor's next deadline (an automatic completion's typing
@@ -731,6 +732,12 @@ fn run_loop(
                     let fx = lsp_event(editor, workers.lsp, workers.lsp_times, event);
                     redraw |= fx.needs_redraw();
                 }
+                // A frame that handled keys leaves the take to the next
+                // frame, so a flood's output never delays a key's frame.
+                // The wake is received: the next frame takes for it
+                // (`run_due`, kept until a take), and the runner queues no
+                // other wake until then.
+                Msg::Run if !batch.is_empty() => run_due = true,
                 Msg::Run => {
                     redraw |= take_runs(editor, workers.runner).needs_redraw();
                     took = true;
@@ -802,8 +809,9 @@ fn run_loop(
 
 /// Takes what the runner has for the editor (Stage 11c-1): at most
 /// [`RUN_TAKE_MAX`] bytes of compile output, then every finished filter.
-/// Called only for a [`Msg::Run`] or while [`Runner::has_more`] holds
-/// after such a take: the runner's one-wake bound depends on it (a take
+/// Called only for a [`Msg::Run`] (in its frame, or the next one when its
+/// frame handled keys) or while [`Runner::has_more`] holds after such a
+/// take: the runner's one-wake bound depends on it (a take
 /// clears the wake flag only once compile output, its end and the filter
 /// results are all taken).
 fn take_runs(editor: &mut Editor, runner: &Runner) -> Effects {
