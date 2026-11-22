@@ -802,3 +802,48 @@ fn review_an_object_job_keeps_the_highlight_windows_it_replaces() {
     assert_eq!(merge(highlight, later).windows, expected);
     let _ = view;
 }
+
+/// Independent review of `c3843d6` (Low): object answers scanned every
+/// node per range and per count step, quadratic on the shared worker.
+/// `resolve` sorts once; it gives what the scans gave.
+mod resolve_equivalence {
+    use crate::objects::{resolve, resolve_by_scan};
+    use flash_core::Text;
+    use flash_core::syntax::ObjectKind;
+    use proptest::prelude::*;
+
+    fn kind() -> impl Strategy<Value = ObjectKind> {
+        prop_oneof![
+            any::<bool>().prop_map(|around| ObjectKind::Select { around }),
+            any::<bool>().prop_map(|forward| ObjectKind::Goto { forward }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 4000, ..ProptestConfig::default() })]
+        #[test]
+        fn resolve_equals_the_scans(
+            len in 1usize..40,
+            raw_nodes in prop::collection::vec((0usize..45, 0usize..45), 0..30),
+            raw_ranges in prop::collection::vec((0usize..45, 0usize..45), 1..8),
+            kind in kind(),
+            count in 1usize..6,
+        ) {
+            // ASCII, so every offset is a grapheme boundary.
+            let text = Text::from("a".repeat(len).as_str());
+            let nodes: Vec<(usize, usize)> = raw_nodes
+                .into_iter()
+                .map(|(a, b)| (a.min(b).min(len), a.max(b).min(len + 2)))
+                .filter(|&(s, e)| s < e)
+                .collect();
+            let ranges: Vec<(usize, usize)> = raw_ranges
+                .into_iter()
+                .map(|(a, h)| (a.min(len), h.min(len)))
+                .collect();
+            prop_assert_eq!(
+                resolve(&text, nodes.clone(), &ranges, kind, count),
+                resolve_by_scan(&text, nodes, &ranges, kind, count)
+            );
+        }
+    }
+}
