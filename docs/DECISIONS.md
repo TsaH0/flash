@@ -3051,3 +3051,35 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   gate; adding rename and code actions.
 - **What would reopen it:** a user who must build on Rust older than
   1.89.
+
+## 092 — Stage 11c-1: the runner's keys, shell, failure rule, bounds and panes
+
+- **Date:** 2026-11-22 (owner, before 11c-1's plan; each as proposed)
+- **Decision:**
+  - **Keys:** `] q` / `[ q` next and previous error from any pane
+    (normal and select; free in Helix 25.07.1). In the output pane
+    (`[keys.compilation]`, resolved first): `ret` opens the error, `R`
+    recompiles, `C-c` stops; `C-c` stays the comment toggle elsewhere.
+    Named commands `compile`, `recompile`, `compile-stop`,
+    `compile-goto-error`, `next-error`, `previous-error`.
+  - **Shell:** `sh -c`, fixed in 11c-1 (Helix's default).
+  - **Filters read stdout only;** a non-zero exit fails, applies nothing
+    and shows stderr's first line; `$` keeps the ranges that exit 0.
+    Helix substitutes stderr when it is non-empty; the manifest rows are
+    class P for this.
+  - **Finish line:** the elapsed time, not the wall-clock time.
+  - **Bounds:** 16 MiB of output per run with a note when cut; at most
+    256 KiB taken per frame; one wake message per runner; filter output
+    capped at 16 MiB, a cut result a failure; stop = SIGTERM to the
+    process group, SIGKILL after 2 s; `space x` merges stdout and stderr.
+  - **Panes:** the output is a horizontal split below, focus stays; an
+    error opens in the last focused pane that is not the output pane.
+  - **Run directory:** the focused document's directory, else Flash's
+    working directory; recompile reuses the last run's.
+- **Alternatives:** `A-g n` / `A-g p`; `g` for recompile (Emacs); Helix's
+  stderr rule; focusing the output; always the working directory;
+  wall-clock time; 4 MiB caps.
+- **Still open:** a stop key for a running filter (plan decision 8,
+  proposed `esc` in normal mode).
+- **What would reopen it:** a user who needs another shell, or a tool
+  whose errors only reach stderr on success.
