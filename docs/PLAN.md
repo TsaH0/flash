@@ -843,7 +843,8 @@ stage; the decisions already made are recorded here.
   `space v`'s prefilled prompt text for each case in the open item below, as well as the
   substitution result. `C-i` sent as Tab.
 
-**11c — Shell commands and pickers**
+**11c — Shell commands and pickers** *(two gates, owner 2026-11-22, DECISIONS 091: 11c-1 the
+runner, compile features and selection filters; 11c-2 the picker component and the pickers)*
 
 - `space x`: a prompt for a shell command (the last one prefilled), run off the main thread in
   the document's directory. Its output streams into a read-only output document shown in a
@@ -951,7 +952,8 @@ and a command streaming output at once.
   - (B, the review's) `s/` whenever it is ambiguous, so `%s/` is always typed. That reverses the
     owner's choice for the plain cursor, the common case.
   - (C) `s/` always. The whole file is `%` (Helix's select-all) then `space v`.
-- `frizbee` and the Rust minimum, **decided before 11c is built**. 0.13.0 (the version in the
+- `frizbee` and the Rust minimum: **decided 2026-11-22 (owner): the build minimum becomes
+  1.89 and `frizbee` 0.13.0 is used** (DECISIONS 091). The analysis follows. 0.13.0 (the version in the
   local cache) declares Rust 1.89. Flash's libraries and binary build on 1.85 (DECISIONS 053).
   Older releases are not checked here, and one that declares no minimum is not shown to build
   on 1.85. Either:
@@ -961,10 +963,9 @@ and a command streaming output at once.
     install one (DECISIONS 053), so the owner runs this check or provides the toolchain.
   Its only runtime dependency is optional (`serde`); it uses `unsafe` for SIMD (allowed outside
   `flash-core`).
-- The file picker's walk: the `ignore` crate (in the local cache) for `.gitignore`, or written
-  here. Needs the owner's approval as a dependency.
-- LSP rename and code actions (Helix's `space r`, `space a`) were Stage 10 non-goals. They are
-  in this stage only if the owner adds them.
+- The file picker's walk: **decided 2026-11-22 (owner): the `ignore` crate** (DECISIONS 091).
+- LSP rename and code actions (Helix's `space r`, `space a`): **not in 11c** (owner
+  2026-11-22, DECISIONS 091).
 
 ### Stage 12 — Luau scripting and plugins
 
