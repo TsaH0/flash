@@ -131,9 +131,28 @@ pub(crate) fn merge(old: SyntaxJob, new: SyntaxJob) -> SyntaxJob {
     // A later highlight job keeps an object query still unanswered
     // (Stage 11b-2).
     let objects = new.objects.clone().or_else(|| old.objects.clone());
+    // An object job asks for no windows; the highlight job it replaces
+    // still needs its own, or they never arrive (the editor counts them as
+    // asked for; independent review of `c3843d6`). Same revision in
+    // practice (every edit queues its highlight job in its event); kept
+    // within the newer text if not.
+    let windows = if new.windows.is_empty() {
+        let len = new.text.byte_len();
+        let mut kept: Vec<_> = old
+            .windows
+            .iter()
+            .map(|w| w.start.min(len)..w.end.min(len))
+            .filter(|w| !w.is_empty())
+            .collect();
+        kept.dedup();
+        kept
+    } else {
+        new.windows
+    };
     SyntaxJob {
         edits: old.edits.then(new.edits, continues),
         objects,
+        windows,
         ..new
     }
 }
