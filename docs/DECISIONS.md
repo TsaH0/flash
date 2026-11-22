@@ -3154,3 +3154,63 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   bound).
 - **What would reopen it:** a user who wants the pane focused or
   following its output, or a key the layer shadows that they need there.
+
+## 094 — Stage 11c-1 Task 4: error lines, `ret`, next and previous error
+
+- **Date:** 2026-11-22 (Task 4 of the 11c-1 plan, within DECISIONS 092)
+- **Decision:**
+  - **Keys:** `] q` → `next-error` and `[ q` → `previous-error` in normal
+    and select mode (four manifest rows, class F, gate `11c-1`; both
+    free in Helix 25.07.1). `ret` in the output pane (`[keys.compilation]`)
+    runs `compile-goto-error` on the cursor's line, or says `no error on
+    this line`.
+  - **Error lines:** each line of a run's output is parsed once, when its
+    line break arrives (or the run ends, which closes an open line), from
+    its first `ERROR_SCAN_MAX` bytes (`parse_error_line`: rustc `-->`,
+    Python `File "…", line N`, then `path:line[:col]` at column 0). The
+    first line and the cut and finish lines are never parsed. A relative
+    path is joined to the run's directory without `.` components; an
+    absolute one is kept. Each error line carries a marker in namespace
+    `compile` over the line's text (without its line break), decorated
+    `ui.compile.error` (default: underline); the current error's marker
+    is `ui.compile.current` (default: bold and underline, so it does not
+    look like a selection). A new run drops the old markers. The two
+    scopes are decorations, drawn through `Editor::scope_style` as
+    `ui.mark` is; they join `UI_SCOPES` (so a theme may set them) but
+    not `UiStyles`, which holds only styles the renderer reads directly
+    (a deviation from the plan's wording, which named both).
+  - **Going to an error:** `] q` goes to the error after the current one
+    (the first if none), `[ q` to the one before; past the ends they say
+    `no more errors` / `no earlier errors` and nothing moves; with no
+    compilation, `no compilation output`. The error becomes current, every
+    view of `*compilation*` puts its cursor at the start of its line (a
+    hidden output pane is shown again, below the source pane), and its
+    file is shown at its place in the source pane, which takes the focus
+    (Emacs's `next-error` selects the window).
+  - **The source pane** is the last focused pane not showing
+    `*compilation*` (tracked in `focus_to`), if still on screen; else the
+    first such pane on screen; else (the output pane alone) the file
+    opens in a split above the output pane (`Place::Above`). The choice
+    is made again when a loaded file arrives if the pane it was asked for
+    is gone or shows the output, so an error never opens in the output
+    pane.
+  - **The file:** a document already open whose path names the same file
+    (a relative path taken under Flash's working directory, `.`
+    components dropped; links are not followed, the core reads no files)
+    is shown in the source pane with no request: in its own view if that
+    pane shows it, else as `g f` shows a document. Otherwise
+    `Request::Open` carries `OpenTarget.at: Some(LineCol)`; with `at`,
+    `opened_at` places the cursor, and a missing file says `{path}: no
+    such file` and opens nothing (without `at` it still opens a new
+    file).
+  - **The place** (`LineCol`, 1-based, the column counting characters):
+    a line past the last goes to the last line (not the empty one after a
+    final line break), a column past the line's end to its last
+    character, an empty line or no column to the line's start.
+- **Alternatives:** parsing the whole output on each piece (quadratic);
+  a separate current marker beside the error marker; following links
+  with `canonicalize` in the core (it reads no files); opening a missing
+  file as a new one (an error's file is never made up).
+- **What would reopen it:** output whose errors the parser misses or
+  misplaces, a user who wants the focus kept in the output pane, or
+  duplicate documents of one file reached through a link.

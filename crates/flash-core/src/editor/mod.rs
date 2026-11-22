@@ -65,7 +65,7 @@ mod syntax;
 mod tiles;
 
 pub use command::{CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
-pub use commands::{OpenTarget, Place, Request, SaveSnapshot};
+pub use commands::{LineCol, OpenTarget, Place, Request, SaveSnapshot};
 pub use config::{ConfigError, DEFAULT_CONFIG};
 pub use event::{Event, KeyCode, KeyEvent, Modifiers};
 pub use find::{INLINE_MAX as SEARCH_INLINE_MAX, SearchDone, SearchJob};
@@ -393,6 +393,9 @@ pub struct Editor {
     compilation: Option<compile::Compilation>,
     working_dir: Option<PathBuf>,
     next_run: u64,
+    /// The view last focused that does not show `*compilation*`: where an
+    /// error opens (decision 6 of Stage 11c-1).
+    source_view: Option<ViewId>,
 }
 
 impl Editor {
@@ -459,6 +462,7 @@ impl Editor {
             compilation: None,
             working_dir: None,
             next_run: 1,
+            source_view: None,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -470,6 +474,8 @@ impl Editor {
         debug_assert!(lsp.is_ok());
         let jumps = editor.register_namespace(jumps::JUMPS_NAMESPACE, Owner::BUILTIN);
         debug_assert!(jumps.is_ok());
+        let compile = editor.register_namespace(compile::COMPILE_NAMESPACE, Owner::BUILTIN);
+        debug_assert!(compile.is_ok());
         // The native hook consumer: when a view closes, a key sequence or
         // count typed for it does not carry over to the next view.
         editor.subscribe(EventKinds::VIEW, Owner::BUILTIN, |ed, events| {
@@ -1563,7 +1569,8 @@ impl Editor {
     /// The only writer of `self.focus` (Stage 11a). A real change of focus,
     /// to another view or to none, drops a pending key sequence, the
     /// count and a selected register: they were typed for the pane that
-    /// had focus.
+    /// had focus. A view that does not show `*compilation*` becomes the
+    /// source pane, where errors open (Stage 11c-1).
     fn focus_to(&mut self, view: Option<ViewId>) {
         if self.focus != view {
             self.keymap.cancel();
@@ -1572,6 +1579,15 @@ impl Editor {
             self.cancel_input();
         }
         self.focus = view;
+        if let Some(v) = view {
+            if self
+                .views
+                .get(v)
+                .is_some_and(|shown| !self.is_compilation(shown.doc))
+            {
+                self.source_view = Some(v);
+            }
+        }
     }
 
     /// Focus a remaining view if the focused one is gone: one on screen if

@@ -1,6 +1,7 @@
-//! The compile runner's editor side (Stage 11c-1; DECISIONS 092, 093):
+//! The compile runner's editor side (Stage 11c-1; DECISIONS 092-094):
 //! `space x`, the read-only `*compilation*` document, recompile and stop,
-//! like Emacs's `M-x compile`.
+//! and its error lines with `ret`, `] q` and `[ q`, like Emacs's
+//! `M-x compile` and `next-error`.
 //!
 //! The core runs nothing. Starting a run queues [`Request::Compile`];
 //! the frontend's runner sends the output back through
@@ -21,19 +22,31 @@ use std::path::{Path, PathBuf};
 
 use super::builtin::Body;
 use super::prompt::{PromptKind, ShellAction};
-use super::{DocumentId, Editor, EditorEvent, Effects, Request, ViewId};
+use super::{
+    DocumentId, Editor, EditorError, EditorEvent, Effects, LineCol, OpenTarget, Owner, Place,
+    Request, ViewId,
+};
+use crate::Assoc;
+use crate::marker::{MarkerId, MarkerSpec, OnDelete};
 use crate::run::{
     CompileJob, ERROR_SCAN_MAX, FilterDone, RUN_OUTPUT_CAP, RunEnd, RunExit, RunId, RunUpdate,
-    format_elapsed,
+    format_elapsed, parse_error_line,
 };
 use crate::selection::Selection;
 
 /// The output document's name (shown where a path would be).
 pub(crate) const COMPILATION_NAME: &str = "*compilation*";
 
+/// The namespace of the output's error markers.
+pub(crate) const COMPILE_NAMESPACE: &str = "compile";
+
 /// What a shell command says during a macro replay, which cannot wait
 /// for it (as tree-sitter objects, DECISIONS 079).
 const REFUSED_IN_MACRO: &str = "shell commands do not run in macros";
+
+/// The decoration of the output's error lines, and of the current one.
+const ERROR_SCOPE: &str = "ui.compile.error";
+const CURRENT_SCOPE: &str = "ui.compile.current";
 
 /// The last compile: the one running, or the one that ran.
 #[derive(Debug, Clone)]
@@ -47,27 +60,83 @@ pub(crate) struct Compilation {
     /// to [`ERROR_SCAN_MAX`] bytes: empty exactly when the output so far
     /// ends with a newline (or is empty).
     pending_line: String,
+    /// The output line `pending_line` belongs to (line 0 is the command
+    /// line, never parsed).
+    open_line: usize,
+    /// The error lines found so far, in output order.
+    errors: Vec<OutputError>,
+    /// The error `] q` / `[ q` / `ret` last went to.
+    current: Option<usize>,
+}
+
+/// An output line that names a place.
+#[derive(Debug, Clone)]
+pub(crate) struct OutputError {
+    /// The output line.
+    line: usize,
+    /// The file: a relative path joined to the run's directory.
+    path: PathBuf,
+    line_no: u32,
+    col: Option<u32>,
+    /// The line's decoration (`ui.compile.error`, or `ui.compile.current`).
+    marker: MarkerId,
+}
+
+/// A place found in a line of output, before its marker exists.
+struct Found {
+    line: usize,
+    path: PathBuf,
+    at: LineCol,
 }
 
 impl Compilation {
-    /// Notes `text`, the next piece of output, for the line it leaves
-    /// open.
-    fn note_output(&mut self, text: &str) {
-        let tail = match text.rfind('\n') {
-            Some(at) => {
-                self.pending_line.clear();
-                &text[at + 1..]
+    /// Takes `text`, the next piece of output: each line it completes is
+    /// parsed once, from its first [`ERROR_SCAN_MAX`] bytes, and the
+    /// places found are returned.
+    fn take_lines(&mut self, text: &str) -> Vec<Found> {
+        let mut found = Vec::new();
+        for segment in text.split_inclusive('\n') {
+            let (body, done) = match segment.strip_suffix('\n') {
+                Some(body) => (body, true),
+                None => (segment, false),
+            };
+            let room = ERROR_SCAN_MAX.saturating_sub(self.pending_line.len());
+            let mut end = body.len().min(room);
+            while !body.is_char_boundary(end) {
+                end -= 1;
             }
-            None => text,
-        };
-        let room = ERROR_SCAN_MAX.saturating_sub(self.pending_line.len());
-        let mut end = tail.len().min(room);
-        while !tail.is_char_boundary(end) {
-            end -= 1;
+            // Empty, the room is the whole cap, so an open line's first
+            // character always fits: the line stays non-empty while open.
+            self.pending_line.push_str(&body[..end]);
+            if !done {
+                continue;
+            }
+            let line = &self.pending_line;
+            if let Some(place) = parse_error_line(line.strip_suffix('\r').unwrap_or(line)) {
+                found.push(Found {
+                    line: self.open_line,
+                    path: error_path(&self.dir, place.path),
+                    at: LineCol {
+                        line: place.line,
+                        col: place.col,
+                    },
+                });
+            }
+            self.pending_line.clear();
+            self.open_line += 1;
         }
-        // Empty, the room is the whole cap, so an open line's first
-        // character always fits: the line stays non-empty while open.
-        self.pending_line.push_str(&tail[..end]);
+        found
+    }
+}
+
+/// An error's file: `path` as it is if absolute, else joined to the run's
+/// directory `dir`, without `.` components.
+fn error_path(dir: &Path, path: &str) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        dir.join(path).components().collect()
     }
 }
 
@@ -182,9 +251,27 @@ impl Editor {
         }
     }
 
-    /// `ret` in the output pane. Error lines are found in Task 4.
+    /// `ret` in the output pane: the error on the cursor's line.
     fn compile_goto_error(&mut self) -> Effects {
-        self.notify("no error on this line")
+        let line = self
+            .focus
+            .filter(|&v| {
+                self.views
+                    .get(v)
+                    .is_some_and(|v| self.is_compilation(v.doc))
+            })
+            .and_then(|v| {
+                let at = self.cursor_position(v)?;
+                self.view_document(v)?.1.text().line_of_offset(at).ok()
+            });
+        let index = line.and_then(|line| {
+            let c = self.compilation.as_ref()?;
+            c.errors.binary_search_by_key(&line, |e| e.line).ok()
+        });
+        match index {
+            Some(index) => self.visit_error(index),
+            None => self.notify("no error on this line"),
+        }
     }
 
     /// Runs `command` in `dir`, asking first if a compile is running.
@@ -230,7 +317,11 @@ impl Editor {
             }
         };
         let mut views = Vec::new();
+        let ns = self.namespace(COMPILE_NAMESPACE);
+        let mut markers = false;
         if let Some(d) = self.documents.get_mut(doc) {
+            // The old run's error lines go with its text.
+            markers = d.remove_markers_where(|m| Some(m.namespace) == ns) > 0;
             let from = d.revision();
             let to = d.reset_untracked(&first);
             views.extend(d.views());
@@ -253,6 +344,9 @@ impl Editor {
             dir: dir.clone(),
             running: true,
             pending_line: String::new(),
+            open_line: 1,
+            errors: Vec::new(),
+            current: None,
         });
         self.request(Request::Compile(CompileJob { id, command, dir }));
         let resize = self.show_compilation(doc);
@@ -262,6 +356,7 @@ impl Editor {
             scroll: true,
             resize,
             requests: true,
+            markers,
             ..Effects::default()
         }
     }
@@ -318,13 +413,15 @@ impl Editor {
         };
         let doc = c.doc;
         let mut piece = update.text;
-        c.note_output(&piece);
+        let mut found = c.take_lines(&piece);
         let mut message = None;
         if let Some(end) = &update.end {
             c.running = false;
+            // The end closes the open line, which is parsed then; the cut
+            // note and the finish line are not.
             if !c.pending_line.is_empty() {
                 piece.push('\n');
-                c.pending_line.clear();
+                found.extend(c.take_lines("\n"));
             }
             if end.dropped > 0 {
                 piece.push_str(&format!(
@@ -347,10 +444,255 @@ impl Editor {
                 self.emit(EditorEvent::DocumentChanged { doc, from, to });
             }
         }
+        let markers = self.add_errors(doc, found);
         Effects {
             text: changed && self.shown(doc),
             message: message.is_some() && self.report(message),
+            markers,
             ..Effects::default()
+        }
+    }
+
+    /// Records the errors `found` in `doc`'s output, each line decorated
+    /// with `ui.compile.error`. Whether a marker was added.
+    fn add_errors(&mut self, doc: DocumentId, found: Vec<Found>) -> bool {
+        let specs: Vec<MarkerSpec> = found
+            .iter()
+            .filter_map(|f| self.error_spec(doc, f.line, ERROR_SCOPE))
+            .collect();
+        if specs.is_empty() || specs.len() != found.len() {
+            debug_assert!(specs.is_empty(), "an error line outside the output");
+            return false;
+        }
+        let ids = match self.add_markers(doc, specs) {
+            Ok(ids) => ids,
+            Err(e) => {
+                debug_assert!(false, "error markers refused: {e}");
+                return false;
+            }
+        };
+        let Some(c) = self.compilation.as_mut() else {
+            return false;
+        };
+        c.errors
+            .extend(found.into_iter().zip(ids).map(|(f, marker)| OutputError {
+                line: f.line,
+                path: f.path,
+                line_no: f.at.line,
+                col: f.at.col,
+                marker,
+            }));
+        true
+    }
+
+    /// A marker over output line `line` of `doc`, decorated with `scope`.
+    /// `None` if the line or the namespace is gone.
+    fn error_spec(&mut self, doc: DocumentId, line: usize, scope: &str) -> Option<MarkerSpec> {
+        let ns = self.namespace(COMPILE_NAMESPACE)?;
+        let range = self.documents.get(doc)?.text().line_range(line).ok()?;
+        let decoration = Some(self.scope(scope));
+        Some(MarkerSpec {
+            start_gravity: Assoc::After,
+            end_gravity: Assoc::Before,
+            on_delete: OnDelete::Invalidate,
+            decoration,
+            ..MarkerSpec::new(range.start, range.end, ns, Owner::BUILTIN)
+        })
+    }
+
+    /// Redraws error `index` of the compilation with `scope`: its marker
+    /// is replaced (a marker's decoration is fixed).
+    fn decorate_error(&mut self, index: usize, scope: &str) {
+        let Some((doc, line, old)) = self.compilation.as_ref().and_then(|c| {
+            let e = c.errors.get(index)?;
+            Some((c.doc, e.line, e.marker))
+        }) else {
+            return;
+        };
+        self.remove_marker(doc, old);
+        let Some(spec) = self.error_spec(doc, line, scope) else {
+            return;
+        };
+        match self.add_marker(doc, spec) {
+            Ok(id) => {
+                if let Some(e) = self
+                    .compilation
+                    .as_mut()
+                    .and_then(|c| c.errors.get_mut(index))
+                {
+                    e.marker = id;
+                }
+            }
+            Err(e) => debug_assert!(false, "error marker refused: {e}"),
+        }
+    }
+
+    /// `] q` (`forward`) and `[ q`: the next or the previous error of the
+    /// last compile.
+    fn step_error(&mut self, forward: bool) -> Effects {
+        let Some(c) = self
+            .compilation
+            .as_ref()
+            .filter(|c| self.documents.contains_key(c.doc))
+        else {
+            return self.notify("no compilation output");
+        };
+        let next = if forward {
+            Some(c.current.map_or(0, |i| i + 1)).filter(|&i| i < c.errors.len())
+        } else {
+            c.current.and_then(|i| i.checked_sub(1))
+        };
+        match next {
+            Some(index) => self.visit_error(index),
+            None if forward => self.notify("no more errors"),
+            None => self.notify("no earlier errors"),
+        }
+    }
+
+    /// Goes to error `index`: it becomes the current error, the output
+    /// panes' cursors go to its line (the pane shown again if hidden), and
+    /// its file is shown at its place in the source pane (decision 6),
+    /// which takes the focus. A file not open yet is loaded
+    /// ([`Request::Open`] with [`OpenTarget::at`]).
+    fn visit_error(&mut self, index: usize) -> Effects {
+        let Some(c) = self.compilation.as_mut() else {
+            return Effects::default();
+        };
+        let Some(e) = c.errors.get(index) else {
+            return Effects::default();
+        };
+        let (doc, line, path) = (c.doc, e.line, e.path.clone());
+        let at = LineCol {
+            line: e.line_no,
+            col: e.col,
+        };
+        let old = c.current.replace(index);
+        if let Some(old) = old.filter(|&o| o != index) {
+            self.decorate_error(old, ERROR_SCOPE);
+        }
+        self.decorate_error(index, CURRENT_SCOPE);
+        let target = self.error_target(at);
+        let mut fx = Effects {
+            text: true,
+            selection: true,
+            scroll: true,
+            markers: true,
+            ..Effects::default()
+        };
+        if let Some(source) = target.origin.filter(|_| target.place == Place::Focused) {
+            if self.focus != Some(source) {
+                let _ = self.set_focus(source);
+            }
+        }
+        fx.resize |= self.show_compilation(doc);
+        if let Some(start) = self
+            .documents
+            .get(doc)
+            .and_then(|d| d.text().line_start(line).ok())
+        {
+            let views: Vec<ViewId> = self.documents[doc].views().collect();
+            for v in views {
+                let _ = self.set_selection(v, Selection::point(start));
+            }
+        }
+        match self.document_at(&path) {
+            Some(file) => match self.show_at(file, target, at) {
+                Ok(_) => fx.resize = true,
+                Err(e) => return fx.or(self.notify(e)),
+            },
+            None => {
+                self.request(Request::Open { path, target });
+                fx.requests = true;
+            }
+        }
+        fx
+    }
+
+    /// Where an error's file opens (decision 6): in the source pane, the
+    /// last focused pane not showing `*compilation*` if it is still on
+    /// screen, else the first such pane on screen; else in a split above
+    /// the output pane.
+    fn error_target(&self, at: LineCol) -> OpenTarget {
+        let source = self.source_view.filter(|&v| self.is_source(v)).or_else(|| {
+            self.tiles
+                .iter()
+                .map(|&(v, _)| v)
+                .find(|&v| self.is_source(v))
+        });
+        match source {
+            Some(v) => OpenTarget {
+                origin: Some(v),
+                place: Place::Focused,
+                at: Some(at),
+            },
+            None => OpenTarget {
+                origin: self
+                    .focus
+                    .filter(|&f| self.tiling.contains(f))
+                    .or_else(|| self.tiles.first().map(|&(v, _)| v)),
+                place: Place::Above,
+                at: Some(at),
+            },
+        }
+    }
+
+    /// Whether `view` can show an error's file: on screen, not showing
+    /// `*compilation*`.
+    fn is_source(&self, view: ViewId) -> bool {
+        self.tiling.contains(view)
+            && self
+                .views
+                .get(view)
+                .is_some_and(|v| !self.is_compilation(v.doc))
+    }
+
+    /// Shows `doc` where `target` says with the cursor at `at`, clamped
+    /// ([`LineCol`]). In place, the source pane must still be one (else
+    /// [`error_target`](Self::error_target) picks again) and takes the
+    /// focus; a source pane showing `doc` already keeps its view.
+    pub(crate) fn show_at(
+        &mut self,
+        doc: DocumentId,
+        target: OpenTarget,
+        at: LineCol,
+    ) -> Result<ViewId, EditorError> {
+        let target = match target.place {
+            Place::Focused if !target.origin.is_some_and(|o| self.is_source(o)) => {
+                self.error_target(at)
+            }
+            _ => target,
+        };
+        let view = match (target.place, target.origin) {
+            (Place::Focused, Some(source)) => {
+                self.set_focus(source)?;
+                if self.views.get(source).is_some_and(|v| v.doc == doc) {
+                    source
+                } else {
+                    self.place_document(doc, target)?
+                }
+            }
+            _ => self.place_document(doc, target)?,
+        };
+        let offset = at.offset_in(self.documents[doc].text());
+        self.set_selection(view, Selection::point(offset))?;
+        Ok(view)
+    }
+
+    /// The open document of file `path`: paths compared with relative ones
+    /// under the working directory, without `.` components (the core reads
+    /// no files, so links are not followed).
+    fn document_at(&self, path: &Path) -> Option<DocumentId> {
+        let want = self.absolute(path);
+        self.documents
+            .iter()
+            .find(|(_, d)| d.path().is_some_and(|p| self.absolute(p) == want))
+            .map(|(id, _)| id)
+    }
+
+    fn absolute(&self, path: &Path) -> PathBuf {
+        match &self.working_dir {
+            Some(base) if path.is_relative() => base.join(path).components().collect(),
+            _ => path.components().collect(),
         }
     }
 
@@ -430,5 +772,15 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
         "compile-goto-error",
         "Open the error named on the cursor's line of *compilation*.",
         |ed, _| ed.compile_goto_error(),
+    ),
+    (
+        "next-error",
+        "Go to the next error of the last compile, in the source pane (] q).",
+        |ed, _| ed.step_error(true),
+    ),
+    (
+        "previous-error",
+        "Go to the previous error of the last compile, in the source pane ([ q).",
+        |ed, _| ed.step_error(false),
     ),
 ];

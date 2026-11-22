@@ -23,10 +23,59 @@ pub struct OpenTarget {
     /// The view that asked (a split goes beside it).
     pub origin: Option<ViewId>,
     pub place: Place,
+    /// Where the cursor goes (an error's place, Stage 11c-1). With it, a
+    /// missing file is reported (`{path}: no such file`) and nothing
+    /// opens; without it, a missing file opens as a new one.
+    pub at: Option<LineCol>,
+}
+
+/// A place in a file: 1-based, the column counting characters
+/// (DECISIONS 094). A line past the last goes to the last line (the one
+/// before a final line break), a column past the line's end to its last
+/// character; no column is the line's start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineCol {
+    pub line: u32,
+    pub col: Option<u32>,
+}
+
+impl LineCol {
+    /// The byte offset in `text` this place lands on, clamped.
+    pub(crate) fn offset_in(self, text: &Text) -> usize {
+        let last = text.line_count() - 1;
+        // The empty line after a final line break is not a line of the
+        // file (as Helix's `goto_line`).
+        let last = match text.line_range(last) {
+            Ok(r) if r.is_empty() && last > 0 => last - 1,
+            _ => last,
+        };
+        let line = (self.line.saturating_sub(1) as usize).min(last);
+        let Ok(range) = text.line_range(line) else {
+            return 0;
+        };
+        let Ok(slice) = text.slice(range.clone()) else {
+            return range.start;
+        };
+        let want = self.col.unwrap_or(1).saturating_sub(1) as usize;
+        let (mut at, mut seen, mut last_char) = (range.start, 0, range.start);
+        for chunk in slice.chunks() {
+            for (i, _) in chunk.char_indices() {
+                if seen == want {
+                    return at + i;
+                }
+                last_char = at + i;
+                seen += 1;
+            }
+            at += chunk.len();
+        }
+        last_char
+    }
 }
 
 /// In the focused tile, or in a split: stacked (`vertical: false`, `C-w f`)
-/// or side by side (`vertical: true`, `C-w F`).
+/// or side by side (`vertical: true`, `C-w F`), or stacked above the
+/// origin (an error opened while the output pane is the only pane,
+/// Stage 11c-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Place {
     #[default]
@@ -34,6 +83,7 @@ pub enum Place {
     Split {
         vertical: bool,
     },
+    Above,
 }
 
 /// Something the editor needs the frontend to do.
@@ -188,13 +238,17 @@ impl Editor {
                     None => self.open_view(doc),
                 }
             }
-            Place::Split { vertical } => {
+            Place::Split { .. } | Place::Above => {
+                let (vertical, above) = match target.place {
+                    Place::Split { vertical } => (vertical, false),
+                    _ => (false, true),
+                };
                 let origin = target.origin.filter(|&o| self.views.contains_key(o));
                 let at = origin.filter(|&o| self.tiling.contains(o)).or(self.focus);
                 let keep = self.focus.filter(|&f| origin.is_some_and(|o| o != f));
                 let view = self.new_view(doc)?;
                 match at {
-                    Some(at) if self.tiling.split(at, view, vertical) => {}
+                    Some(at) if self.tiling.split_beside(at, view, vertical, above) => {}
                     _ => self.tiling.set_only(view),
                 }
                 self.focus_to(Some(keep.unwrap_or(view)));
@@ -353,7 +407,8 @@ impl Editor {
 
     /// Reports the outcome of a [`Request::Open`] of `path`: opens the
     /// file (a missing file as a new empty document) where `target` says,
-    /// or shows the error.
+    /// or shows the error. With [`OpenTarget::at`] (an error's place) the
+    /// cursor goes there, and a missing file is reported, not made.
     pub fn opened_at(
         &mut self,
         path: PathBuf,
@@ -371,6 +426,10 @@ impl Editor {
         let (document, message) = match (open, result) {
             (Some(_), Ok(_) | Err(LoadError::NotFound)) => (None, None),
             (None, Ok(loaded)) => (Some(Document::from_loaded(loaded, path.clone())), None),
+            // An error's file (Stage 11c-1) is never made up.
+            (None, Err(LoadError::NotFound)) if target.at.is_some() => {
+                (None, Some(format!("{}: no such file", display(&path))))
+            }
             (None, Err(LoadError::NotFound)) => (
                 Some(self.new_document(Some(path.clone()))),
                 Some(format!("{}: new file", display(&path))),
@@ -381,7 +440,10 @@ impl Editor {
             Some(d) => Some(self.insert_document(d)),
             None => open.filter(|_| message.is_none()),
         };
-        let view = doc.and_then(|doc| self.place_document(doc, target).ok());
+        let view = doc.and_then(|doc| match target.at {
+            Some(at) => self.show_at(doc, target, at).ok(),
+            None => self.place_document(doc, target).ok(),
+        });
         let mut fx = Effects {
             text: true,
             selection: true,
