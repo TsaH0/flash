@@ -29,8 +29,8 @@ use super::{
 use crate::Assoc;
 use crate::marker::{MarkerId, MarkerSpec, OnDelete};
 use crate::run::{
-    CompileJob, ERROR_SCAN_MAX, FilterDone, RUN_OUTPUT_CAP, RunEnd, RunExit, RunId, RunUpdate,
-    format_elapsed, parse_error_line,
+    CompileJob, ERROR_SCAN_MAX, RUN_OUTPUT_CAP, RunEnd, RunExit, RunId, RunUpdate, format_elapsed,
+    parse_error_line,
 };
 use crate::selection::Selection;
 
@@ -42,7 +42,7 @@ pub(crate) const COMPILE_NAMESPACE: &str = "compile";
 
 /// What a shell command says during a macro replay, which cannot wait
 /// for it (as tree-sitter objects, DECISIONS 079).
-const REFUSED_IN_MACRO: &str = "shell commands do not run in macros";
+pub(super) const REFUSED_IN_MACRO: &str = "shell commands do not run in macros";
 
 /// The decoration of the output's error lines, and of the current one.
 const ERROR_SCOPE: &str = "ui.compile.error";
@@ -186,10 +186,11 @@ impl Editor {
         self.delivering(|ed| ed.apply_run_output(update))
     }
 
-    /// A selection filter's result ([`Request::Filter`]). Filters arrive
-    /// in Stage 11c-1 Task 5; until then every result is ignored.
-    pub fn filter_done(&mut self, _done: FilterDone) -> Effects {
-        Effects::default()
+    /// A new run's number: compiles and filters share the count.
+    pub(super) fn next_run_id(&mut self) -> RunId {
+        let id = RunId(self.next_run);
+        self.next_run += 1;
+        id
     }
 
     /// Whether `doc` is the compilation's output.
@@ -304,8 +305,7 @@ impl Editor {
     /// (made, or emptied, for it), and shows the output pane below the
     /// focused pane without focusing it (decision 6).
     fn start_compile(&mut self, command: String, dir: PathBuf) -> Effects {
-        let id = RunId(self.next_run);
-        self.next_run += 1;
+        let id = self.next_run_id();
         let first = format!("$ {command}  # in {}\n", self.shown_dir(&dir));
         let doc = match self.compilation_doc() {
             Some(doc) => doc,
@@ -699,7 +699,7 @@ impl Editor {
     /// Where a command typed now runs: the focused document's directory,
     /// relative paths under the working directory; else the working
     /// directory. In the output pane, the last run's directory.
-    fn run_dir(&self) -> PathBuf {
+    pub(super) fn run_dir(&self) -> PathBuf {
         let focused = self.focus.and_then(|v| self.views.get(v)).map(|v| v.doc);
         if let Some(c) = self.compilation.as_ref().filter(|c| Some(c.doc) == focused) {
             return c.dir.clone();

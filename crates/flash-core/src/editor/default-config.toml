@@ -65,7 +65,9 @@ u = "undo"
 U = "redo"
 ";" = "collapse"
 "," = "keep-primary"
-esc = "normal-mode"
+# Stops the focused document's running filter first, else normal-mode
+# (Stage 11c-1, DECISIONS 092 decision 8, 095).
+esc = "filter-stop"
 C = "copy-selection-on-next-line"
 "A-C" = "copy-selection-on-prev-line"
 s = "select-regex"
@@ -82,6 +84,13 @@ N = "search-previous"
 # The shell runner, like Emacs's M-x compile (owner exception; Stage
 # 11c-1, DECISIONS 093).
 "space x" = "compile"
+# Helix 25.07.1's selection filters (Stage 11c-1, DECISIONS 095): stdout
+# only, and a non-zero exit applies nothing (DECISIONS 092).
+"|" = "shell-pipe"
+"A-|" = "shell-pipe-to"
+"!" = "shell-insert-output"
+"A-!" = "shell-append-output"
+"$" = "shell-keep-pipe"
 "A-K" = "remove-matching"
 "(" = "rotate-primary-backward"
 ")" = "rotate-primary-forward"
@@ -414,6 +423,13 @@ q = "replay-macro"
 # The next and previous error (Stage 11c-1, DECISIONS 094).
 "] q" = "next-error"
 "[ q" = "previous-error"
+# Helix 25.07.1's selection filters (Stage 11c-1, DECISIONS 095): stdout
+# only, as in normal mode (DECISIONS 092).
+"|" = "shell-pipe"
+"A-|" = "shell-pipe-to"
+"!" = "shell-insert-output"
+"A-!" = "shell-append-output"
+"$" = "shell-keep-pipe"
 "] p" = "goto-next-paragraph"
 "[ p" = "goto-prev-paragraph"
 # Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).

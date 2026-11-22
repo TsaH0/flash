@@ -1083,6 +1083,7 @@ pub(crate) fn register(ed: &mut Editor) {
         .chain(super::labels::COMMANDS)
         .chain(super::comments::COMMANDS)
         .chain(super::compile::COMMANDS)
+        .chain(super::filter::COMMANDS)
         .chain(super::lsp::DIAGNOSTIC_COMMANDS)
     {
         let run: Arc<CommandFn> = Arc::new(body);

@@ -3214,3 +3214,71 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **What would reopen it:** output whose errors the parser misses or
   misplaces, a user who wants the focus kept in the output pane, or
   duplicate documents of one file reached through a link.
+
+## 095 — Stage 11c-1 Task 5: selection filters and the stale-edit rule
+
+- **Date:** 2026-11-22 (Task 5 of the 11c-1 plan, within DECISIONS 092)
+- **Decision:**
+  - **Keys:** in normal and select mode, `|` → `shell-pipe`, `A-|` →
+    `shell-pipe-to`, `!` → `shell-insert-output`, `A-!` →
+    `shell-append-output`, `$` → `shell-keep-pipe` (ten manifest rows,
+    class P, gate `11c-1`: stdout only, a non-zero exit fails). Normal
+    `esc` → `filter-stop` (class P, gate `11c-1`); insert and select
+    `esc` stay `normal-mode`.
+  - **Prompts:** Helix's labels with Flash's space: `pipe: `,
+    `pipe-to: `, `insert-output: `, `append-output: `, `keep-pipe: `.
+    Enter on an empty (or blank) command runs nothing; the command runs
+    trimmed, as `space x`'s does, in the same directory (decision 7).
+  - **Runs:** `|`, `A-|` and `$` feed each range's text to one run of
+    its own; `!` and `A-!` run once with no input and use the one output
+    for every range (Helix). While it runs the status line says
+    `{command}: running`.
+  - **The stale-edit rule:** Enter captures the document, the view, the
+    document's revision and the selection. The result applies only if
+    the document is still open at that revision; otherwise nothing
+    applies and the status line says `{command}: the document changed;
+    nothing applied` (a closed document counts as changed). The edit is
+    never mapped or retargeted. A selection change alone does not make a
+    result stale: it applies to the captured ranges.
+  - **Applying:** `|`, `!` and `A-!` are one transaction through
+    `Document::commit` (one undo step). Each output loses one trailing
+    `\n` (and a `\r` before it) when its input did not end in `\n` (for
+    `!` and `A-!`, the first range's text). Each range becomes its
+    inserted output in its direction, the primary kept; the mode stays
+    (Helix). If the filter's view is gone, another view of the document
+    commits the edit and no selection is set (that view's is mapped).
+    `A-|` changes nothing. `$` keeps the ranges whose run exited 0, the
+    primary the first kept at or after the old primary, else the last;
+    none kept says `no selections remaining` and keeps the selection.
+    Success clears the status line.
+  - **Failures** apply nothing and leave the selection:
+    `{command}: exited with status {n}: {stderr_line}` (`killed by signal
+    {n}` for a signal; without `: {stderr_line}` when stderr is empty),
+    `{command}: output is not UTF-8`, `{command}: output over 16 MiB;
+    nothing applied`, `{command}: could not start sh: {e}`,
+    `{command}: stopped; nothing applied`.
+  - **One filter per document; stopping** (decision 8): normal `esc` and
+    `:filter-stop` stop the focused document's filter (`StopRun`, then
+    `{command}: stopped; nothing applied`); with none they run
+    `normal-mode`. A second filter on the same document queues
+    `StopRun(old)` then `Filter(new)`. Each stop removes the capture at
+    once, and `filter_done` applies only a result whose capture exists,
+    so a success the worker queued before the stop is discarded and the
+    later `Stopped` result says nothing. Filters on other documents are
+    untouched.
+  - **Refusals:** `|`, `!` and `A-!` on a read-only document
+    (`*compilation*`) say `*compilation* is read-only` before the prompt
+    opens (and again at Enter); `A-|` and `$`, which change no text, run
+    there. During a macro replay Enter says `shell commands do not run in
+    macros` (as `space x`, DECISIONS 093), and `esc` / `:filter-stop`
+    stop nothing (a replay starts no filter, so its `esc` must not stop
+    the user's): they run `normal-mode`.
+  - **Run numbers:** compiles and filters share one counter.
+- **Alternatives:** mapping a stale result through the edits made
+  meanwhile (Helix runs filters synchronously, so it never has to);
+  asking before stopping a document's running filter, as `space x`
+  asks; refusing `A-|` and `$` on read-only documents; applying a
+  success queued before a stop (rejected by the owner, decision 8).
+- **What would reopen it:** a user who wants a filter's result kept
+  through typing, more than one filter per document, or Helix's stderr
+  rule.

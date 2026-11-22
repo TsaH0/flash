@@ -873,7 +873,7 @@ impl Editor {
     }
 
     /// The text of every range of `view` (or the primary's alone).
-    fn fragments(&self, view: ViewId, primary_only: bool) -> Option<Vec<String>> {
+    pub(super) fn fragments(&self, view: ViewId, primary_only: bool) -> Option<Vec<String>> {
         let (_, doc) = self.view_document(view)?;
         let selection = doc.selection(view)?;
         let text = doc.text();
@@ -1054,11 +1054,13 @@ impl Editor {
                     });
                 }
             }
-            PromptKind::Shell(super::ShellAction::Compile) if !input.trim().is_empty() => {
-                fx = fx.or(self.compile_command(input.trim()));
+            PromptKind::Shell(action) if !input.trim().is_empty() => {
+                fx = fx.or(match action {
+                    super::ShellAction::Compile => self.compile_command(input.trim()),
+                    action => self.filter_command(action, input.trim()),
+                });
             }
-            // Enter on an empty command runs nothing (Helix); the filters
-            // arrive in Stage 11c-1 Task 5.
+            // Enter on an empty command runs nothing (Helix).
             PromptKind::Shell(_) => {}
             PromptKind::StopRun { command, dir } => {
                 fx = fx.or(self.stop_and_compile(command, dir));

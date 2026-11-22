@@ -45,6 +45,7 @@ mod comments;
 mod compile;
 mod config;
 mod event;
+mod filter;
 mod find;
 mod hooks;
 mod ids;
@@ -103,6 +104,8 @@ mod compile_tests;
 mod diagnostics_tests;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod filter_tests;
 #[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
@@ -396,6 +399,9 @@ pub struct Editor {
     /// The view last focused that does not show `*compilation*`: where an
     /// error opens (decision 6 of Stage 11c-1).
     source_view: Option<ViewId>,
+    /// The selection filters running, at most one per document (Stage
+    /// 11c-1 Task 5).
+    filters: Vec<filter::FilterCapture>,
 }
 
 impl Editor {
@@ -463,6 +469,7 @@ impl Editor {
             working_dir: None,
             next_run: 1,
             source_view: None,
+            filters: Vec::new(),
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
