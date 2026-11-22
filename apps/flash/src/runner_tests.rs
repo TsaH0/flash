@@ -4,8 +4,8 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -378,25 +378,139 @@ fn a_split_character_is_decoded_once() {
     assert_eq!(finish(&runner, id).0, "\u{FFFD}a\n");
 }
 
-#[test]
-fn a_new_compile_wakes_though_the_old_output_was_not_taken() {
-    // Replacing a slot the main loop never drained must not leave the wake
-    // flag set with nothing to take.
-    let (mut runner, wakes) = runner();
-    compile(&mut runner, 1, "echo old");
+/// Waits until compile output's end is waiting to be taken.
+fn wait_end_waiting(runner: &Runner) {
     let deadline = Instant::now() + WAIT;
     while !runner.end_waiting() {
         assert!(Instant::now() < deadline, "no end in {WAIT:?}");
         thread::sleep(TICK);
     }
+}
+
+#[test]
+fn a_new_compile_over_untaken_output_keeps_one_wake() {
+    // The first wake may still be in the channel when a new compile
+    // replaces the output it announced: no second wake until a take.
+    let (mut runner, wakes) = runner();
+    compile(&mut runner, 1, "echo old");
+    wait_end_waiting(&runner);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
     let id = compile(&mut runner, 2, "echo new");
+    wait_end_waiting(&runner);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1, "one wake outstanding");
+    assert!(
+        runner.has_more(),
+        "the outstanding wake has something to take"
+    );
+    assert_eq!(finish(&runner, id).0, "new\n");
+    assert!(!runner.has_more());
+
+    // Taken: the next output wakes again.
+    let id = compile(&mut runner, 3, "echo again");
     let deadline = Instant::now() + WAIT;
     while wakes.load(Ordering::SeqCst) < 2 {
-        assert!(Instant::now() < deadline, "no wake for the new run");
+        assert!(Instant::now() < deadline, "no wake for the next run");
         thread::sleep(TICK);
     }
-    assert_eq!(finish(&runner, id).0, "new\n");
+    assert_eq!(finish(&runner, id).0, "again\n");
+}
+
+#[test]
+fn a_take_waits_for_a_wake_being_sent() {
+    // The flag is set and the wake sent under one lock: a take cannot
+    // clear the flag before the wake it stands for is in the channel.
+    let entered = Arc::new(AtomicUsize::new(0));
+    let sent_at = Arc::new(Mutex::new(None));
+    let (wake_entered, wake_sent) = (Arc::clone(&entered), Arc::clone(&sent_at));
+    let mut runner = Runner::new(move || {
+        wake_entered.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(300));
+        *lock(&wake_sent) = Some(Instant::now());
+        true
+    });
+    let id = compile(&mut runner, 1, "echo x");
+    let deadline = Instant::now() + WAIT;
+    while entered.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "no wake in {WAIT:?}");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let first = runner.take(RUN_TAKE_MAX);
+    let took_at = Instant::now();
+    let sent = *lock(&sent_at);
+    assert!(
+        sent.is_some_and(|sent| sent <= took_at),
+        "the take returned while the wake was being sent"
+    );
+    // The end may have come with the first take.
+    let text = match first {
+        Some(RunUpdate {
+            text, end: Some(_), ..
+        }) => text,
+        first => first.map(|u| u.text).unwrap_or_default() + &finish(&runner, id).0,
+    };
+    assert_eq!(text, "x\n");
+}
+
+/// The app's channel as a wake sees it: messages waiting, and the most
+/// that were ever waiting at once.
+#[derive(Default)]
+struct Channel {
+    queued: AtomicUsize,
+    most: AtomicUsize,
+}
+
+#[test]
+fn at_most_one_wake_is_queued() {
+    // A main loop that takes only after it receives a wake, then until
+    // nothing is left. Output, filter results and a compile that replaces
+    // a run whose wake is still queued interleave with its takes.
+    let channel = Arc::new(Channel::default());
+    let tx = Arc::clone(&channel);
+    let mut runner = Runner::new(move || {
+        // A slow send widens any gap between the flag and the message.
+        thread::sleep(Duration::from_micros(200));
+        let queued = tx.queued.fetch_add(1, Ordering::SeqCst) + 1;
+        tx.most.fetch_max(queued, Ordering::SeqCst);
+        true
+    });
+    compile(&mut runner, 1, "seq 1 50000");
+    let deadline = Instant::now() + WAIT;
+    let (mut takes, mut replaced, mut ended, mut filters) = (0, false, false, 0);
+    while !(ended && filters == 3) {
+        assert!(Instant::now() < deadline, "not done in {WAIT:?}");
+        if channel.queued.load(Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_micros(500));
+            continue;
+        }
+        if !replaced {
+            // A key press handled before the first wake is received: a
+            // new compile replaces the output that wake announced.
+            replaced = true;
+            compile(&mut runner, 2, "seq 1 50000");
+            for n in 0..3 {
+                runner.filter(FilterJob {
+                    id: RunId(100 + n),
+                    command: "echo f".to_owned(),
+                    dir: here(),
+                    input: FilterInput::Once,
+                    status_only: false,
+                });
+            }
+            // A slow frame: the new runs produce before the wake is
+            // received.
+            thread::sleep(Duration::from_millis(100));
+        }
+        channel.queued.fetch_sub(1, Ordering::SeqCst);
+        while runner.has_more() {
+            if let Some(update) = runner.take(4096) {
+                takes += 1;
+                ended |= update.id == RunId(2) && update.end.is_some();
+            }
+            filters += runner.take_filters().len();
+        }
+    }
+    assert!(takes > 10, "output came in pieces ({takes} takes)");
+    assert_eq!(channel.most.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -429,6 +543,15 @@ fn dropping_the_runner_kills_the_group() {
         gone_within(shell, Duration::from_secs(1)),
         "sh {shell} runs"
     );
+    // Drop does not wait: the waiter reaps (and logs it) on its own.
+    let deadline = Instant::now() + WAIT;
+    while !signal_log(shell).contains(&Logged::Reaped) {
+        assert!(
+            Instant::now() < deadline,
+            "sh {shell} not reaped in {WAIT:?}"
+        );
+        thread::sleep(TICK);
+    }
     assert_signals_before_reap(shell);
 }
 
