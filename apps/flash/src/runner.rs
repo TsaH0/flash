@@ -31,11 +31,15 @@
 //! (`FIONREAD`) and no more, and reports the end. Output written after
 //! that is not shown.
 //!
-//! Wakes. One wake is outstanding at a time: a run that adds output while
-//! none is outstanding calls `wake`; the flag clears only when the main
-//! loop has taken everything (compile output, its end, and filter
-//! results). So the main loop takes both [`Runner::take`] and
-//! [`Runner::take_filters`] while [`Runner::has_more`] holds.
+//! Wakes. One wake is outstanding at a time. A run that adds output while
+//! none is outstanding sets the flag and calls `wake` under the outbox
+//! lock, so no take can clear the flag before the message is sent. The
+//! flag clears only in [`Runner::take`] and [`Runner::take_filters`], once
+//! everything is taken (compile output, its end, and filter results);
+//! never when a new compile replaces untaken output, since that output's
+//! wake may still be in the channel. [`Runner::has_more`] holds while
+//! anything is left or the flag is set, and the main loop takes both
+//! `take` and `take_filters` while it holds.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -79,7 +83,8 @@ pub struct Runner {
 
 impl Runner {
     /// `wake` sends one wake message (returns false once the app is gone).
-    /// It is called only when no wake is outstanding.
+    /// It is called only when no wake is outstanding, under the runner's
+    /// lock: it must not block or call back into the runner.
     pub fn new(wake: impl Fn() -> bool + Send + Sync + 'static) -> Runner {
         Runner {
             shared: Arc::new(Shared {
@@ -99,13 +104,10 @@ impl Runner {
             run.stop();
         }
         self.compiles.retain(|(_, run)| !run.is_reaped());
-        {
-            // The old run's untaken output goes; if that was all, the
-            // wake flag clears, or the new run's output would never wake.
-            let mut out = lock(&self.shared.out);
-            out.compile = Some(CompileOut::new(job.id));
-            out.taken();
-        }
+        // The old run's untaken output goes. The wake flag stays: the
+        // wake that announced that output may still be in the channel, and
+        // `has_more` holds until a take clears the flag.
+        lock(&self.shared.out).compile = Some(CompileOut::new(job.id));
         let started = Instant::now();
         match start_compile(&job, &self.shared) {
             Ok(run) => self.compiles.push((job.id, run)),
@@ -173,10 +175,11 @@ impl Runner {
         update
     }
 
-    /// Whether anything waits to be taken: compile output, its end, or a
-    /// filter result.
+    /// Whether to take again: compile output, its end, or a filter result
+    /// waits, or a wake is outstanding (a take then clears it).
     pub fn has_more(&self) -> bool {
-        !lock(&self.shared.out).is_empty()
+        let out = lock(&self.shared.out);
+        out.woken || !out.is_empty()
     }
 
     /// The filters finished since the last call. Clears the wake flag only
@@ -307,16 +310,14 @@ impl CompileOut {
 
 impl Shared {
     /// Changes the outbox; if `add` added something and no wake is
-    /// outstanding, wakes the app (outside the lock).
+    /// outstanding, sets the flag and wakes the app, both under the lock.
     fn deliver(&self, add: impl FnOnce(&mut Outbox) -> bool) {
-        let wake = {
-            let mut out = lock(&self.out);
-            let wake = add(&mut out) && !out.woken && !out.closed;
-            out.woken |= wake;
-            wake
-        };
-        if wake && !(self.wake)() {
-            lock(&self.out).closed = true;
+        let mut out = lock(&self.out);
+        if add(&mut out) && !out.woken && !out.closed {
+            out.woken = true;
+            if !(self.wake)() {
+                out.closed = true;
+            }
         }
     }
 
