@@ -206,3 +206,32 @@ fn review_a_new_selection_while_m_r_waits_drops_it() {
     press(&mut ed, "m r ( [");
     assert_eq!(text(&ed, v), "[x]\n");
 }
+
+/// Independent review of `c3843d6` (Low): an `m r` wait ended by a
+/// question (the save conflict) or a mode change left the two brackets
+/// selected, so a following `d` deleted them. A wait that ends with the
+/// text and selection as it left them puts the selection back.
+#[test]
+fn review_an_interrupted_m_r_puts_the_selection_back() {
+    let (mut ed, v) = editor("(abc) [x]\n");
+    let doc = ed.view(v).unwrap().doc();
+    ed.set_selection(v, Selection::single(Range::new(1, 4)))
+        .unwrap();
+    press(&mut ed, "m r (");
+    assert_eq!(starts(&ed, v), [0, 4], "the pair shown while it waits");
+    let node = ed.document(doc).unwrap().history().head();
+    ed.saved_node(doc, "a".into(), node, Err(crate::file::SaveError::Conflict));
+    press(&mut ed, "n");
+    assert!(!ed.awaiting_input());
+    assert_eq!(selected(&ed, v), ["abc"], "the selection before m r");
+    press(&mut ed, "d");
+    assert_eq!(text(&ed, v), "() [x]\n");
+    // A mode change while it waits (a command run by name) does the same.
+    let (mut ed, v) = editor("(abc)\n");
+    ed.set_selection(v, Selection::single(Range::new(1, 4)))
+        .unwrap();
+    press(&mut ed, "m r (");
+    ed.set_mode(v, ModeId::INSERT);
+    assert!(!ed.awaiting_input());
+    assert_eq!(selected(&ed, v), ["abc"]);
+}

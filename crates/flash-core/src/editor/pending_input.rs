@@ -210,8 +210,30 @@ impl Editor {
     /// Drops a pending argument (a focus or mode change), and any jump
     /// labels waiting with it.
     pub(crate) fn cancel_input(&mut self) {
-        self.pending_input = None;
+        if let Some(p) = self.pending_input.take() {
+            self.abandon(p);
+        }
         self.labels = None;
+    }
+
+    /// Ends `p` without its key. An `m r` wait puts back the selection it
+    /// replaced with the pair's positions, if the document and the view's
+    /// selection are still as it left them (a question or a mode change
+    /// ended it; independent review of `c3843d6`: a following `d` deleted
+    /// the brackets). After an edit or a new selection, nothing is put
+    /// back over them.
+    fn abandon(&mut self, p: PendingInput) {
+        self.labels = None;
+        let InputKind::SurroundReplaceTo { restore, .. } = p.kind else {
+            return;
+        };
+        let untouched = self.views.get(p.view).is_some_and(|v| v.doc == p.doc)
+            && self.documents.get(p.doc).is_some_and(|d| {
+                d.revision() == p.revision && d.selection_version(p.view) == p.selection
+            });
+        if untouched {
+            let _ = self.set_selection(p.view, restore);
+        }
     }
 
     /// Gives `key` to a pending argument: `Some` if it took the key
@@ -224,7 +246,7 @@ impl Editor {
         // not on screen: their wait is gone and the key acts as usual.
         let stale = matches!(p.kind, InputKind::JumpLabel { .. }) && !self.labels_current();
         if !owned || stale {
-            self.labels = None;
+            self.abandon(p);
             return None;
         }
         let done = Effects {
