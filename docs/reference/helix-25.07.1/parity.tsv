@@ -148,7 +148,7 @@ normal	)	rotate_selections_forward	S	rotate-primary-forward	bound	11b-1	-
 normal	A-(	rotate_selection_contents_backward	S	rotate-selection-contents-backward	build	11b-1	-
 normal	A-)	rotate_selection_contents_forward	S	rotate-selection-contents-forward	build	11b-1	-
 normal	A-:	ensure_selections_forward	S	ensure-selections-forward	build	11b-1	-
-normal	esc	normal_mode	S	normal-mode	rebind	11b-1	-
+normal	esc	normal_mode	P	filter-stop	bound	11c-1	stops a running filter first, else `normal-mode` (DECISIONS 092)
 normal	C-b	page_up	S	page-up	bound	11b-1	-
 normal	pageup	page_up	S	page-up	bound	11b-1	-
 normal	C-f	page_down	S	page-down	bound	11b-1	-
@@ -313,11 +313,11 @@ normal	Z ?	rsearch	S	search-backward	build	11b-1	-
 normal	Z n	search_next	S	search-next	build	11b-1	-
 normal	Z N	search_prev	S	search-previous	build	11b-1	-
 normal	"	select_register	S	select-register	bound	11b-1	-
-normal	|	shell_pipe	D	-	unbound	-	11c (the shell runner)
-normal	A-|	shell_pipe_to	D	-	unbound	-	11c (the shell runner)
-normal	!	shell_insert_output	D	-	unbound	-	11c (the shell runner)
-normal	A-!	shell_append_output	D	-	unbound	-	11c (the shell runner)
-normal	$	shell_keep_pipe	D	-	unbound	-	11c (the shell runner)
+normal	|	shell_pipe	P	shell-pipe	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+normal	A-|	shell_pipe_to	P	shell-pipe-to	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+normal	!	shell_insert_output	P	shell-insert-output	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+normal	A-!	shell_append_output	P	shell-append-output	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+normal	$	shell_keep_pipe	P	shell-keep-pipe	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
 normal	C-z	suspend	S	suspend	bound	11b-1	-
 normal	C-a	increment	P	increment	build	11b-1	integers only; Helix also increments dates and times
 normal	C-x	decrement	P	decrement	rebind	11b-1	integers only; Helix also decrements dates and times
@@ -635,11 +635,11 @@ select	Z ?	rsearch	S	search-backward	build	11b-1	-
 select	Z n	search_next	S	search-next	build	11b-1	-
 select	Z N	search_prev	S	search-previous	build	11b-1	-
 select	"	select_register	S	select-register	bound	11b-1	-
-select	|	shell_pipe	D	-	unbound	-	11c (the shell runner)
-select	A-|	shell_pipe_to	D	-	unbound	-	11c (the shell runner)
-select	!	shell_insert_output	D	-	unbound	-	11c (the shell runner)
-select	A-!	shell_append_output	D	-	unbound	-	11c (the shell runner)
-select	$	shell_keep_pipe	D	-	unbound	-	11c (the shell runner)
+select	|	shell_pipe	P	shell-pipe	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+select	A-|	shell_pipe_to	P	shell-pipe-to	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+select	!	shell_insert_output	P	shell-insert-output	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+select	A-!	shell_append_output	P	shell-append-output	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+select	$	shell_keep_pipe	P	shell-keep-pipe	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
 select	C-z	suspend	S	suspend	bound	11b-1	-
 select	C-a	increment	P	increment	build	11b-1	integers only; Helix also increments dates and times
 select	C-x	decrement	P	decrement	build	11b-1	integers only; Helix also decrements dates and times

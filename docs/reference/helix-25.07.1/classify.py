@@ -46,9 +46,6 @@ DEFER = {
     **{c: LSP for c in [
         "format_selections", "goto_declaration", "goto_type_definition", "goto_implementation",
         "rename_symbol", "code_action", "select_references_to_symbol_under_cursor"]},
-    **{c: "11c (the shell runner)" for c in [
-        "shell_pipe", "shell_pipe_to", "shell_insert_output", "shell_append_output",
-        "shell_keep_pipe"]},
     **{c: "11c (pickers)" for c in [
         "goto_reference", "file_picker", "file_picker_in_current_directory", "buffer_picker",
         "jumplist_picker", "symbol_picker", "workspace_symbol_picker", "diagnostics_picker",
@@ -105,6 +102,10 @@ EXISTING = {
         "extend_next_long_word_start", "extend_prev_long_word_start", "extend_next_long_word_end"]},
 }
 
+# Helix's selection filters, built in Stage 11c-1 (DECISIONS 095).
+SHELL_FILTERS = ["shell_pipe", "shell_pipe_to", "shell_insert_output", "shell_append_output",
+                 "shell_keep_pipe"]
+
 # Partial parity (class P, owner 2026-11-21): built in part; every key
 # bound to these commands, aliases included, takes the class.
 PARTIAL = {
@@ -116,6 +117,9 @@ PARTIAL = {
     "toggle_comments": "line comments only; Helix can choose block comments where a language has them",
     # Owner 2026-11-21 (11b-2 plan, decision 1).
     "match_brackets": "plain-text matching; Helix uses the syntax tree where it has one, so brackets inside strings and comments count here",
+    # Stage 11c-1 (DECISIONS 092 decision 3, 095): Helix substitutes
+    # stderr when it is non-empty.
+    **{c: "stdout only; a non-zero exit fails (DECISIONS 092)" for c in SHELL_FILTERS},
 }
 
 NOTES = {
@@ -131,6 +135,8 @@ BY_KEY = {
     ("normal", "m i"): ("E", "select-textobject-inner", "owner: seek forward on the line"),
     ("select", "m a"): ("E", "select-textobject-around", "owner: seek forward on the line"),
     ("select", "m i"): ("E", "select-textobject-inner", "owner: seek forward on the line"),
+    # Stage 11c-1 (DECISIONS 092 decision 8, 095).
+    ("normal", "esc"): ("P", "filter-stop", "stops a running filter first, else `normal-mode` (DECISIONS 092)"),
     ("insert", "tab"): ("E", "insert-tab", "PLAN 11b: Flash keeps insert-tab (the completion layer keeps tab); smart_tab (snippet tabstops, parent node end) is not matched"),
 }
 
@@ -197,7 +203,7 @@ GATE2_KEYS = {("normal", "X"), ("select", "X"), ("normal", "V"), ("select", "V")
               ("normal", "ret")}
 # Keys built in Stage 11c-1 (the runner).
 GATE_11C1_KEYS = {("normal", "space x"), ("normal", "] q"), ("normal", "[ q"),
-                  ("select", "] q"), ("select", "[ q")}
+                  ("select", "] q"), ("select", "[ q"), ("normal", "esc")}
 
 FLASH_MODE = {"normal": "normal", "select": "extend", "insert": "insert"}
 
@@ -220,7 +226,7 @@ def flash_bindings():
 def gate(mode, keys, cmd, cls):
     if cls == "D":
         return "-"
-    if (mode, keys) in GATE_11C1_KEYS:
+    if (mode, keys) in GATE_11C1_KEYS or cmd in SHELL_FILTERS:
         return "11c-1"
     return "11b-2" if cmd in GATE2 or (mode, keys) in GATE2_KEYS else "11b-1"
 
