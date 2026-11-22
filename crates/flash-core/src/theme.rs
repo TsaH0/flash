@@ -235,8 +235,9 @@ pub struct Theme {
 }
 
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
-/// `ui.mark`.
-pub const UI_SCOPES: [&str; 15] = [
+/// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
+/// (drawn through [`crate::Editor::scope_style`]).
+pub const UI_SCOPES: [&str; 17] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -244,6 +245,9 @@ pub const UI_SCOPES: [&str; 15] = [
     "ui.search",
     // The `mark` command's default decoration (Stage 8).
     "ui.mark",
+    // The output's error lines, and the current error (Stage 11c-1).
+    "ui.compile.error",
+    "ui.compile.current",
     "ui.statusline",
     "ui.prompt",
     "ui.separator",

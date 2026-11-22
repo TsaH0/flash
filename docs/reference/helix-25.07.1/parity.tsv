@@ -717,6 +717,10 @@ normal	ret	-	F	goto-word	build	11b-2	-
 normal	space v	-	F	substitute	rebind	11b-1	-
 select	space v	-	F	substitute	rebind	11b-1	-
 normal	space x	-	F	compile	bound	11c-1	-
+normal	] q	-	F	next-error	bound	11c-1	-
+normal	[ q	-	F	previous-error	bound	11c-1	-
+select	] q	-	F	next-error	bound	11c-1	-
+select	[ q	-	F	previous-error	bound	11c-1	-
 # removed (Flash default bindings today with no Helix row)
 normal	C-left	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 normal	C-right	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept

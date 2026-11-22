@@ -143,6 +143,10 @@ q = "replay-macro"
 "[ d" = "goto-prev-diag"
 "] D" = "goto-last-diag"
 "[ D" = "goto-first-diag"
+# The next and previous error of the last compile, from any pane (Stage
+# 11c-1, DECISIONS 094; free in Helix 25.07.1).
+"] q" = "next-error"
+"[ q" = "previous-error"
 ret = "goto-word"
 "] p" = "goto-next-paragraph"
 "[ p" = "goto-prev-paragraph"
@@ -407,6 +411,9 @@ q = "replay-macro"
 "[ d" = "goto-prev-diag"
 "] D" = "goto-last-diag"
 "[ D" = "goto-first-diag"
+# The next and previous error (Stage 11c-1, DECISIONS 094).
+"] q" = "next-error"
+"[ q" = "previous-error"
 "] p" = "goto-next-paragraph"
 "[ p" = "goto-prev-paragraph"
 # Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).
@@ -669,6 +676,10 @@ esc = "prompt-no"
 "ui.cursor" = "reverse"
 "ui.search" = "underline"
 "ui.mark" = "underline"
+# The compile output's error lines, and the current error: bold as well,
+# so it does not look like a selection (Stage 11c-1).
+"ui.compile.error" = "underline"
+"ui.compile.current" = { modifiers = ["bold", "underline"] }
 # Language-server diagnostics (Stage 10).
 "diagnostic.error" = { fg = "red", modifiers = ["underline"] }
 "diagnostic.warning" = { fg = "yellow", modifiers = ["underline"] }

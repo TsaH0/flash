@@ -155,6 +155,10 @@ FLASH_ONLY = [
     # Owner exception: the shell runner, like Emacs's M-x compile (PLAN
     # 11c), built in 11c-1 (DECISIONS 093).
     ("normal", "space x", "compile"),
+    # The next and previous error of the last compile, from any pane
+    # (DECISIONS 092 decision 1, 094; free in Helix 25.07.1).
+    ("normal", "] q", "next-error"), ("normal", "[ q", "previous-error"),
+    ("select", "] q", "next-error"), ("select", "[ q", "previous-error"),
 ]
 
 # Flash default bindings that go (owner 2026-11-21; insert C-z decided the
@@ -192,7 +196,8 @@ GATE2 = {
 GATE2_KEYS = {("normal", "X"), ("select", "X"), ("normal", "V"), ("select", "V"),
               ("normal", "ret")}
 # Keys built in Stage 11c-1 (the runner).
-GATE_11C1_KEYS = {("normal", "space x")}
+GATE_11C1_KEYS = {("normal", "space x"), ("normal", "] q"), ("normal", "[ q"),
+                  ("select", "] q"), ("select", "[ q")}
 
 FLASH_MODE = {"normal": "normal", "select": "extend", "insert": "insert"}
 

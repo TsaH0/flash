@@ -370,7 +370,8 @@ fn g_f_opens_the_path_in_place() {
             want.clone(),
             OpenTarget {
                 origin: Some(v),
-                place: Place::Focused
+                place: Place::Focused,
+                at: None,
             }
         )]
     );
@@ -379,6 +380,7 @@ fn g_f_opens_the_path_in_place() {
         OpenTarget {
             origin: Some(v),
             place: Place::Focused,
+            at: None,
         },
         Ok(loaded("fn a() {}\n")),
     );
@@ -419,6 +421,7 @@ fn ctrl_w_f_opens_in_a_split() {
         let target = OpenTarget {
             origin: Some(a),
             place: Place::Split { vertical },
+            at: None,
         };
         assert_eq!(opens(&mut ed), [(PathBuf::from("b.txt"), target)], "{keys}");
         ed.opened_at(PathBuf::from("b.txt"), target, Ok(loaded("B\n")));

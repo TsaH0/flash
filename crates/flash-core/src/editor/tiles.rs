@@ -96,25 +96,39 @@ impl Tiling {
     /// Splits `at`'s tile: `at` first, `new` second. `false` if `at` is
     /// not shown.
     pub(crate) fn split(&mut self, at: ViewId, new: ViewId, vertical: bool) -> bool {
-        fn walk(t: &mut Tile, at: ViewId, new: ViewId, vertical: bool) -> bool {
+        self.split_beside(at, new, vertical, false)
+    }
+
+    /// [`split`](Self::split), or with `before` `new` first (above or
+    /// left of `at`).
+    pub(crate) fn split_beside(
+        &mut self,
+        at: ViewId,
+        new: ViewId,
+        vertical: bool,
+        before: bool,
+    ) -> bool {
+        fn walk(t: &mut Tile, at: ViewId, new: ViewId, vertical: bool, before: bool) -> bool {
             match t {
                 Tile::View(v) if *v == at => {
+                    let (first, second) = if before { (new, at) } else { (at, new) };
                     *t = Tile::Split {
                         vertical,
-                        first: Box::new(Tile::View(at)),
-                        second: Box::new(Tile::View(new)),
+                        first: Box::new(Tile::View(first)),
+                        second: Box::new(Tile::View(second)),
                     };
                     true
                 }
                 Tile::View(_) => false,
                 Tile::Split { first, second, .. } => {
-                    walk(first, at, new, vertical) || walk(second, at, new, vertical)
+                    walk(first, at, new, vertical, before)
+                        || walk(second, at, new, vertical, before)
                 }
             }
         }
         self.root
             .as_mut()
-            .is_some_and(|r| walk(r, at, new, vertical))
+            .is_some_and(|r| walk(r, at, new, vertical, before))
     }
 
     /// Stops showing `view`: its sibling takes the split's place. `false`
