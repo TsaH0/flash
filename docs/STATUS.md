@@ -11,8 +11,9 @@ engine and the plain keys) approved by the owner (2026-11-21) at
 `e202912`, branch `stage-11b`. Stage 11b-2 (objects and overlays)
 approved by the owner (2026-11-22) at `84b7b55`, branch `stage-11b`;
 automatic LSP completion (a feature request) was built alongside it.
-Stage 11c (shell commands and pickers) next: its plan is written for the
-owner's approval before it is built.
+Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
+11c-1 (the shell runner) is done on branch `stage-11c` and awaits the
+owner's approval; 11c-2 (the pickers) follows.
 
 ## Completed and tested
 
@@ -229,6 +230,25 @@ owner's approval before it is built.
   job, `g w` on long lines; one pre-existing grapheme-boundary bug at
   chunk starts); all fixed (DECISIONS 090). Approved by the owner
   (2026-11-22) at `84b7b55`.
+- **Stage 11c-1** (2026-11-22, [stage-11c-1.md](stages/stage-11c-1.md),
+  DECISIONS 092–096, branch `stage-11c`): all 16 rows of gate `11c-1`
+  are bound and claimed, and the table test holds all three gates.
+  - `space x` runs a command with `sh -c` into `*compilation*`, a
+    read-only pane below. Output is capped at 16 MiB, and a finish line
+    shows the elapsed time.
+  - In that pane, `ret` opens the error on the cursor's line, `R` runs
+    the command again and `C-c` stops the run (its process group, SIGKILL
+    after 2 s).
+  - `] q` / `[ q` go to the next or previous error across files.
+  - The selection filters `| A-| ! A-! $` use the stale-edit rule; a
+    filter edit is one undo step, and `esc` / `:filter-stop` stop the
+    focused document's filter.
+  - The gate's fix (DECISIONS 096): takes stay off key frames, error
+    markers are appended, and each error line costs less. Before it a
+    flood took the key p99 to 51–69 ms.
+  - Real pty, 1 MB fixture as Rust: the log's key p99 is 333–579 µs with
+    no command, a flood or a hang.
+  - Awaiting the owner's approval.
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input
@@ -392,3 +412,12 @@ Stage 10b and one on 2026-11-22, as marked.
   (2026-11-22): `a_resize_back_to_the_same_size_redraws_everything`
   timed out once during `cargo test --workspace` and passed in 5 runs
   alone and 2 full pty-suite runs; not reproduced, not fixed.
+- **Test reliability — pty tests under load** (2026-11-22,
+  stage-11c-1.md):
+  - `a_terminal_that_hangs_up_ends_the_editor` fails now and then under
+    CPU load, at pre-11c and at 11c-1 alike (pre-existing; not fixed).
+  - `ctrl_z_suspends_and_continuing_resumes` failed once under a full
+    workspace run during 11c-1. It did not fail again in 279 runs at
+    either commit; it is not a regression.
+  - `a_signal_is_served_while_keys_keep_arriving` is still flaky
+    (stage-10b.md).

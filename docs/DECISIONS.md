@@ -3347,6 +3347,29 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     - `text::proptests::line_ranges_match_line_range`.
   - **Mutation checks:** mutating the append path four ways, and
     `line_ranges` two ways, each fails these tests.
+- **The gate** (Task 6, after the fix):
+  - **The bench types its setup.** In `interactive_latency`, the
+    `space x` command is typed one key every 5 ms, as the measured keys
+    are. Sent in one write, its 40-odd keys were handled as one batch,
+    and their wait for each other set the log's p95 and p99 (about
+    1–1.6 ms) without telling us anything about typing during a flood.
+    The 500 measured keys and the 2 ms target are unchanged.
+  - **The numbers:** three release runs each of no command, a flood and
+    a hang. Each used the 1 MB fixture as Rust, `cells`, 500 keys 5 ms
+    apart (`bench/results/stage-11c-1-interactive.jsonl`):
+    - none: log key p99 381–410 µs;
+    - flood: 342–353 µs;
+    - hang: 333–579 µs;
+    - the first byte on the terminal's side: p99 621–1476 µs.
+
+    The target (under 2 ms) holds in every run. The no-run baseline is
+    the same at pre-11c the same hour (362–420 µs).
+  - **Gate checks:** `keytable.py . 11c-1` gives 16 rows, 0 unclaimed,
+    and `editor::parity_tests` holds `11b-1`, `11b-2` and `11c-1`. The
+    pty tests `space_x_shows_output_and_the_finish_line`,
+    `a_hung_command_keeps_typing_responsive`,
+    `a_flooding_command_keeps_typing_responsive` and
+    `a_pipe_filter_replaces_the_selection` pass in debug and release.
 - **Alternatives:**
   - bounding each frame's work by error lines or by time (not needed
     once a take is cheap and no key waits for one);
