@@ -3024,3 +3024,30 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `text::tests::review_a_prepend_before_a_control_breaks_at_any_chunk_start`
   and the text proptests with `small-chunks`. The reviewer's five
   reproducers pass.
+
+## 091 — Stage 11c: Rust 1.89, the `ignore` walker, two gates, no LSP extras
+
+- **Date:** 2026-11-22 (owner, before 11c's plan)
+- **Decision:**
+  - **The build minimum becomes Rust 1.89** (amends DECISIONS 053), so
+    the pickers can use `frizbee` 0.13.0 (the owner's matcher, DECISIONS
+    in PLAN Stage 11; the only version cached; `rust-version = "1.89.0"`).
+    `rust-version` changes with the dependency in 11c-2; tests keep their
+    1.88 note, now below the build minimum. The let-chain question of
+    DECISIONS 053 goes away (1.88+ accepts them in edition 2024).
+  - **The file picker walks with the `ignore` crate** (ripgrep's walker:
+    `.gitignore`, `.ignore`, global excludes, parallel walking), a new
+    dependency in 11c-2 with `globset` and `walkdir`; 0.4.34 (cached,
+    1.88).
+  - **11c is two gates**: 11c-1, the runner (`space x` as Emacs's
+    `M-x compile`, error navigation, recompile, the selection filters
+    `| ! A-| A-! $`); 11c-2, the picker component and the pickers. Each
+    has its own plan, gate and approval, as 11b-1 and 11b-2.
+  - **LSP rename and code actions stay out of 11c** (`space r`, `space a`:
+    workspace edits across files are a feature of their own).
+- **Alternatives:** keeping 1.85 with a matcher written here, or with an
+  older `frizbee` the owner verifies on a 1.85 toolchain (none installed
+  here); a walker written here (misses `.gitignore` edge cases); one 11c
+  gate; adding rename and code actions.
+- **What would reopen it:** a user who must build on Rust older than
+  1.89.
