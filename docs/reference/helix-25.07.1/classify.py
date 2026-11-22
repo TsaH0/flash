@@ -16,7 +16,8 @@ today: Flash's default binding now: "bound" (already to the target; not yet
 verified by a behaviour test), "rebind" (bound to another command),
 "build" (unbound), "remove" (a D or R key Flash binds today), "unbound".
 gate: the gate after which the key must resolve to its target or be
-unbound: 11b-1 or 11b-2 (owner 2026-11-21: 11b is split), "-" for D rows.
+unbound: 11b-1 or 11b-2 (owner 2026-11-21: 11b is split), 11c-1 (the
+shell runner, Stage 11c-1), "-" for D rows.
 Verification is not recorded here: a key counts as same only with a
 behaviour test (PLAN 11b), named in the stage report.
 Empty fields are written "-" (owner 2026-11-21: git diff --check).
@@ -151,11 +152,9 @@ FLASH_ONLY = [
     ("normal", "V", "select-line-by-word-rule"), ("select", "V", "select-line-by-word-rule"),
     ("normal", "ret", "goto-word"), ("normal", "space v", "substitute"),
     ("select", "space v", "substitute"),  # owner 2026-11-21: as normal mode
-]
-
-# Owner exceptions built in a later gate: (mode, keys, note). Class D here.
-FLASH_LATER = [
-    ("normal", "space x", "owner exception: the shell runner, like Emacs's M-x compile (PLAN 11c), built in 11c"),
+    # Owner exception: the shell runner, like Emacs's M-x compile (PLAN
+    # 11c), built in 11c-1 (DECISIONS 093).
+    ("normal", "space x", "compile"),
 ]
 
 # Flash default bindings that go (owner 2026-11-21; insert C-z decided the
@@ -192,6 +191,8 @@ GATE2 = {
 # of 11b-2's machinery, and its old vsplit binding would linger otherwise.
 GATE2_KEYS = {("normal", "X"), ("select", "X"), ("normal", "V"), ("select", "V"),
               ("normal", "ret")}
+# Keys built in Stage 11c-1 (the runner).
+GATE_11C1_KEYS = {("normal", "space x")}
 
 FLASH_MODE = {"normal": "normal", "select": "extend", "insert": "insert"}
 
@@ -214,6 +215,8 @@ def flash_bindings():
 def gate(mode, keys, cmd, cls):
     if cls == "D":
         return "-"
+    if (mode, keys) in GATE_11C1_KEYS:
+        return "11c-1"
     return "11b-2" if cmd in GATE2 or (mode, keys) in GATE2_KEYS else "11b-1"
 
 
@@ -258,8 +261,6 @@ def main():
     for mode, keys, cmd in FLASH_ONLY:
         now = bound[mode].get(keys)
         emit(mode, keys, "-", "F", cmd, "bound" if now == cmd else ("rebind" if now else "build"), "")
-    for mode, keys, note in FLASH_LATER:
-        emit(mode, keys, "-", "D", "-", "remove" if bound[mode].get(keys) else "unbound", note)
     out.append("# removed (Flash default bindings today with no Helix row)")
     for (mode, keys), note in REMOVED.items():
         emit(mode, keys, "-", "R", "-", "remove" if bound[mode].get(keys) else "unbound", note)

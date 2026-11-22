@@ -762,9 +762,11 @@ fn per_char_width(g: &str) -> usize {
 
 /// A document's name for the status and separator lines.
 fn document_name(doc: &Document) -> String {
+    // A path, else a document's own name (`*compilation*`), else scratch.
     let name = doc
         .path()
         .map(|p| p.display().to_string())
+        .or_else(|| doc.name().map(str::to_owned))
         .unwrap_or_else(|| "[scratch]".to_owned());
     let modified = if doc.is_modified() { " [+]" } else { "" };
     format!("{name}{modified}")

@@ -96,6 +96,16 @@ pub enum Request {
     /// Ask `call.doc`'s server (definition, hover, completion); the answer
     /// goes to [`Editor::lsp_reply`].
     LspCall(crate::lsp::Call),
+    /// Run this compile (`sh -c` in its own process group, stdout and
+    /// stderr merged) and pass its output to [`Editor::run_output`]
+    /// (Stage 11c-1). A compile already running is stopped first.
+    Compile(crate::run::CompileJob),
+    /// Run this selection filter and pass its result to
+    /// [`Editor::filter_done`] (Stage 11c-1).
+    Filter(crate::run::FilterJob),
+    /// Stop this run: SIGTERM to its process group, SIGKILL after
+    /// [`STOP_GRACE`](crate::run::STOP_GRACE). Its end is still reported.
+    StopRun(crate::run::RunId),
 }
 
 /// What a save off the main thread writes: taken by
@@ -489,8 +499,9 @@ impl Editor {
     }
 
     /// Closes `view`, asking first if it is the last view of a modified
-    /// document. Closing a document's last view closes the document;
-    /// closing the editor's last view quits.
+    /// document. Closing a document's last view closes the document,
+    /// except `*compilation*`, which stays hidden; closing the editor's
+    /// last view quits.
     pub(crate) fn close_view_command(&mut self, view: ViewId) -> Effects {
         let Ok(doc) = self.view_doc_id(view) else {
             return Effects::default();
@@ -514,10 +525,12 @@ impl Editor {
             return Effects::default();
         };
         let _ = self.close_view(view);
-        if self
-            .documents
-            .get(doc)
-            .is_some_and(|d| d.views().next().is_none())
+        // `*compilation*` stays, hidden, with its run (Stage 11c-1).
+        if !self.is_compilation(doc)
+            && self
+                .documents
+                .get(doc)
+                .is_some_and(|d| d.views().next().is_none())
         {
             let _ = self.close_document(doc);
         }
@@ -978,6 +991,15 @@ impl Editor {
                         force: true,
                     });
                 }
+            }
+            PromptKind::Shell(super::ShellAction::Compile) if !input.trim().is_empty() => {
+                fx = fx.or(self.compile_command(input.trim()));
+            }
+            // Enter on an empty command runs nothing (Helix); the filters
+            // arrive in Stage 11c-1 Task 5.
+            PromptKind::Shell(_) => {}
+            PromptKind::StopRun { command, dir } => {
+                fx = fx.or(self.stop_and_compile(command, dir));
             }
             PromptKind::Quit => return self.quit_now(),
             PromptKind::CloseView(view) => {

@@ -3091,3 +3091,66 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     refused during a macro replay.
 - **What would reopen it:** a user who needs another shell, or a tool
   whose errors only reach stderr on success.
+
+## 093 — Stage 11c-1 Task 3: `space x`, `*compilation*`, recompile and stop
+
+- **Date:** 2026-11-22 (Task 3 of the 11c-1 plan, within DECISIONS 092)
+- **Decision:**
+  - **Keys:** normal `space x` runs `compile` (manifest row class F,
+    gate `11c-1`). The output pane's layer `[keys.compilation]` (mode
+    `compilation`, a key layer only, as `[keys.completion]`) resolves
+    before normal mode while the focused view shows `*compilation*` in
+    normal mode; any key it does not bind acts as usual, and a sequence
+    already pending in normal mode goes on there. It binds `ret` →
+    `compile-goto-error` (Task 4 finds the error; until then `no error on
+    this line`), `R` → `recompile`, `C-c` → `compile-stop`. The layer
+    keys have no manifest rows (the manifest covers normal, select and
+    insert only); behaviour tests cover them.
+  - **Named commands:** `compile` (the prompt), `recompile`,
+    `compile-stop`, `compile-goto-error`.
+  - **The prompt:** `compile: `, prefilled with the last command; Enter
+    on an empty command runs nothing (Helix). The command runs in the
+    focused document's directory (a relative path under Flash's working
+    directory), else the working directory; from the output pane, in
+    the last run's directory. `R` and `:recompile` rerun the last
+    command in its directory, without a prompt, or say `no command to
+    run again`.
+  - **`*compilation*`:** a read-only document with no path, named
+    `*compilation*` on the status and separator lines. A run replaces
+    its text with `$ {command}  # in {dir}` (the home directory as `~`)
+    and one history root; output is appended outside history, no view
+    follows it (a cursor at the very end stays too), and every view of
+    it starts at the top. The end adds, after a newline if the output
+    did not end with one, `output cut at 16 MiB: {n} bytes not shown`
+    when output was dropped, then one of `finished in {t}`, `exited with
+    status {n} in {t}`, `stopped in {t}`, `killed by signal {n} in {t}`,
+    `could not start sh: {error}`; the status line shows `{command}: `
+    and that text. An edit, undo or paste in it says `*compilation* is
+    read-only`.
+  - **The pane:** shown by a run in a split below the focused pane, focus
+    staying; a pane already showing it is reused. Closing its last view
+    keeps the document and the run, hidden; the next run shows it again.
+    Quitting never asks about it.
+  - **One run at a time:** a run while one is going asks `a command is
+    running; stop it? (y/n) `. No keeps the old run; yes queues
+    `StopRun(old)` then `Compile(new)`, and later output of the old run
+    is ignored by its id. `C-c` in the pane and `:compile-stop` stop the
+    run, or say `no command is running`.
+  - **Macros:** accepting the prompt and recompiling say `shell commands
+    do not run in macros` during a replay and run nothing.
+  - **The main loop** routes `Compile`, `Filter` and `StopRun` to the
+    runner. It takes from the runner only on a `Msg::Run` (the wake), or
+    while `has_more()` still holds after such a take: then the next wait
+    returns at once (queued keys first) and that frame takes again. A
+    take is `take(RUN_TAKE_MAX)` into `run_output`, then every
+    `take_filters()` result into `filter_done` (a stub until Task 5).
+    Quitting drops the runner, killing every run's process group, before
+    waiting for saves. A replay drops the run requests.
+- **Alternatives:** the decision-7 rule taken literally in the output
+  pane (the working directory); a focusing split; a cursor at the end
+  that follows output (`compilation-scroll-output` t); refusing at the
+  prompt's opening in a macro (the rest of the macro's keys would then
+  edit the document); taking on every frame (it breaks the one-wake
+  bound).
+- **What would reopen it:** a user who wants the pane focused or
+  following its output, or a key the layer shadows that they need there.

@@ -1,5 +1,6 @@
-//! The one-line prompt: file names for open and save-as, and yes/no
-//! questions before overwriting a changed file or discarding changes.
+//! The one-line prompt: file names for open and save-as, shell commands,
+//! and yes/no questions before overwriting a changed file, discarding
+//! changes, or stopping a running command.
 //!
 //! The prompt is editor state, so traces record and replay it like any
 //! other input. While it is open every key goes to it; nothing reaches a
@@ -30,6 +31,29 @@ pub enum PromptKind {
     Quit,
     /// Yes/no: close this view, the last of a modified document.
     CloseView(ViewId),
+    /// A shell command for `space x` or a selection filter (Stage 11c-1).
+    Shell(ShellAction),
+    /// Yes/no: stop the running compile and run `command` in `dir`
+    /// instead (Stage 11c-1).
+    StopRun { command: String, dir: PathBuf },
+}
+
+/// What a shell command typed in the prompt is for (Stage 11c-1): the
+/// compile behind `space x`, or one of Helix's selection filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellAction {
+    /// `space x`: the output fills `*compilation*`.
+    Compile,
+    /// `|`: each selection replaced with the command's output for it.
+    Pipe,
+    /// `A-|`: each selection fed to the command; nothing changes.
+    PipeTo,
+    /// `!`: the output inserted before each selection.
+    Insert,
+    /// `A-!`: the output appended after each selection.
+    Append,
+    /// `$`: the selections whose command exits 0 are kept.
+    Keep,
 }
 
 impl PromptKind {
@@ -37,7 +61,10 @@ impl PromptKind {
     pub fn is_question(&self) -> bool {
         matches!(
             self,
-            PromptKind::Overwrite { .. } | PromptKind::Quit | PromptKind::CloseView(_)
+            PromptKind::Overwrite { .. }
+                | PromptKind::Quit
+                | PromptKind::CloseView(_)
+                | PromptKind::StopRun { .. }
         )
     }
 }
