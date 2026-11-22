@@ -1,6 +1,6 @@
 # Stage 11b-2 — Objects and overlays
 
-Status: **done, awaiting the owner's approval** (2026-11-22). Branch
+Status: **approved by the owner, 2026-11-22**, at `84b7b55`. Branch
 `stage-11b`. The owner's review of the gate (`9a8af5b`) held approval
 with seven findings, a quadratic seek and a layout bug; all fixed
 (DECISIONS 087). The second review (`b0e476b`) found five more; all
