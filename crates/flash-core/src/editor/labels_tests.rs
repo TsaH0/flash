@@ -308,3 +308,80 @@ fn review_labels_are_not_shown_under_a_question() {
     press(&mut ed, "n");
     assert!(!ed.awaiting_input());
 }
+
+/// Independent review of `c3843d6` (Medium): with wrap off, `g w` walked
+/// every hidden word of each long line on screen (a 3 MB line: a second).
+/// The scan now skips hidden stretches; it finds exactly the labels the
+/// word-by-word scan finds.
+mod skips {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn targets_with(s: &str, w: u16, h: u16, cursor: usize, wrap: bool, skips: bool) -> Vec<Range> {
+        let (mut ed, v) = editor(s, w, h);
+        if wrap {
+            ed.set_option(Scope::Global, OptionId::SOFT_WRAP, OptionValue::Bool(true))
+                .unwrap();
+        }
+        let r = Range::new(
+            cursor,
+            mode::next(ed.view_document(v).unwrap().1.text(), cursor),
+        );
+        ed.set_selection(v, Selection::single(r)).unwrap();
+        ed.handle(&Event::Resize {
+            width: w,
+            height: h,
+        });
+        ed.start_jump_labels_with(v, false, skips);
+        ed.labels
+            .as_ref()
+            .map(|l| l.targets.clone())
+            .unwrap_or_default()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 2000, ..ProptestConfig::default() })]
+        #[test]
+        fn skipping_finds_the_same_labels(
+            s in "[ab .,\\n\u{e9}\u{6f22}]{1,120}",
+            w in 6u16..24,
+            h in 3u16..8,
+            c in any::<prop::sample::Index>(),
+            wrap in any::<bool>(),
+        ) {
+            let text = Text::from(s.as_str());
+            let mut bounds = vec![0];
+            for g in text.graphemes(0, crate::Direction::Forward).unwrap() {
+                bounds.push(bounds[bounds.len() - 1] + g.len());
+            }
+            bounds.pop();
+            let cursor = bounds[c.index(bounds.len())];
+            prop_assert_eq!(
+                targets_with(&s, w, h, cursor, wrap, true),
+                targets_with(&s, w, h, cursor, wrap, false)
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_line_on_screen_is_not_walked() {
+        let s = format!("x\n{}\nyy zz\n", "ab ".repeat(1_000_000));
+        let (mut ed, v) = editor(&s, 80, 24);
+        at(&mut ed, v, 0, 1);
+        let started = std::time::Instant::now();
+        press(&mut ed, "g w");
+        let took = started.elapsed();
+        let t = targets(&ed, v);
+        assert!(
+            t.contains(&"yy".to_owned()) && t.contains(&"ab".to_owned()),
+            "{t:?}"
+        );
+        assert!(t.len() < 60, "{}", t.len());
+        // Walking the 3 MB line word by word takes seconds in a debug
+        // build; skipping its hidden part, milliseconds.
+        assert!(
+            took < std::time::Duration::from_secs(1),
+            "g w took {took:?}"
+        );
+    }
+}
