@@ -23,8 +23,9 @@ crossterm.workspace = true
 # through crossterm).
 signal-hook.workspace = true
 # poll(2) and a wake pipe for the main-thread input experiment
-# (DECISIONS 045); already in the tree for the pty tests.
-rustix = { workspace = true, features = ["event", "pipe"] }
+# (DECISIONS 045); already in the tree for the pty tests. Process groups,
+# signals and `waitid` for the shell runner (Stage 11c-1).
+rustix = { workspace = true, features = ["event", "pipe", "process"] }
 
 [dev-dependencies]
 tempfile.workspace = true
