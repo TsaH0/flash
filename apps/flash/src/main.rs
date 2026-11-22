@@ -21,8 +21,10 @@
 //!   `cells`, DECISIONS 044).
 //! - `FLASH_LATENCY_LOG=<file>`: on exit, append one JSON line with the
 //!   per-event latency (event read → frame flushed) and its stages (frame
-//!   stages per frame), over the most recent `MAX_SAMPLES` events.
-//!   Without it no per-event history is kept.
+//!   stages per frame), over the most recent `MAX_SAMPLES` events, then
+//!   the language servers' answer times and the runner's counts
+//!   (`"source":"run"`, Stage 11c-1). Without it no per-event history is
+//!   kept.
 //! - `FLASH_TRACE=<file>`: record the session's input as a trace
 //!   (`flash_core::trace`), replayable with `--replay`. The trace contains
 //!   everything typed or pasted; the document is referenced by path,
@@ -42,7 +44,7 @@ use std::time::{Duration, Instant};
 use crossterm::event as ct;
 use crossterm::terminal;
 use flash_app::io::{Done, Io};
-use flash_app::latency::{Frame, LspTimes, MAX_SAMPLES, Stages, Timing, event_time};
+use flash_app::latency::{Frame, LspTimes, MAX_SAMPLES, RunCounts, Stages, Timing, event_time};
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::runner::Runner;
 use flash_app::searcher::Searcher;
@@ -403,6 +405,8 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     } else {
         0
     });
+    // What the runner's output did to the frames (Stage 11c-1).
+    let mut run_counts = RunCounts::default();
     let result = event_loop(
         &mut editor,
         &mut *source,
@@ -412,6 +416,7 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             syntax: &syntax,
             lsp: &lsp,
             lsp_times: &mut lsp_times,
+            run_counts: &mut run_counts,
             runner: &mut runner,
         },
         &mut stages,
@@ -458,6 +463,10 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
                 warn!("flash: could not write latency log: {e}");
             }
             let line = lsp_times.to_json(r#""source":"lsp""#);
+            if let Err(e) = append_line(Path::new(&log), &line) {
+                warn!("flash: could not write latency log: {e}");
+            }
+            let line = run_counts.to_json(r#""source":"run""#);
             if let Err(e) = append_line(Path::new(&log), &line) {
                 warn!("flash: could not write latency log: {e}");
             }
@@ -528,6 +537,7 @@ struct Workers<'a> {
     syntax: &'a SyntaxWorker,
     lsp: &'a Lsp,
     lsp_times: &'a mut LspTimes,
+    run_counts: &'a mut RunCounts,
     runner: &'a mut Runner,
 }
 
@@ -650,6 +660,8 @@ fn run_loop(
     // came in a frame of keys: the next frame takes without waiting for a
     // new wake (Stage 11c-1).
     let mut run_due = false;
+    // The last take left output behind (counted for the latency log).
+    let mut backlog = false;
     loop {
         // The editor's next deadline (an automatic completion's typing
         // pause) on the session's clock.
@@ -670,8 +682,10 @@ fn run_loop(
         let start = Instant::now();
         let mut redraw = false;
         let mut full_redraw = false;
-        // Whether this frame took from the runner.
+        // Whether this frame took from the runner, and whether a take was
+        // due when it began.
         let mut took = false;
+        let (due, backlogged) = (run_due, backlog);
         if first.is_none() {
             // At the deadline's own time, as a replay of the trace (whose
             // next event fires it first) does; a wait cut short for the
@@ -683,7 +697,7 @@ fn run_loop(
                 full_redraw |= handled.suspended;
             }
             if run_due {
-                redraw |= take_runs(editor, workers.runner).needs_redraw();
+                redraw |= take_runs(editor, workers.runner, workers.run_counts).needs_redraw();
                 took = true;
                 let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
                 redraw |= handled.redraw;
@@ -739,7 +753,7 @@ fn run_loop(
                 // other wake until then.
                 Msg::Run if !batch.is_empty() => run_due = true,
                 Msg::Run => {
-                    redraw |= take_runs(editor, workers.runner).needs_redraw();
+                    redraw |= take_runs(editor, workers.runner, workers.run_counts).needs_redraw();
                     took = true;
                 }
             }
@@ -758,6 +772,8 @@ fn run_loop(
         // the runner alone (its one-wake bound depends on it).
         if took {
             run_due = workers.runner.has_more();
+            backlog = run_due;
+            workers.run_counts.backlogged_takes += u64::from(backlog);
         }
         if !panic_reported && term::worker_panicked() {
             panic_reported = true;
@@ -795,6 +811,14 @@ fn run_loop(
                 cells,
             });
         }
+        // Output waited at the frame's start, was taken in it, or is
+        // still due after it (a wake deferred by this frame's keys).
+        if due || took || run_due {
+            workers.run_counts.events_while_waiting += batch.len() as u64;
+        }
+        if backlogged {
+            workers.run_counts.events_while_backlogged += batch.len() as u64;
+        }
         for (read, dequeued, handled, commit) in batch.drain(..) {
             stages.push(Timing {
                 total: nanos(done - read),
@@ -814,10 +838,14 @@ fn run_loop(
 /// take: the runner's one-wake bound depends on it (a take
 /// clears the wake flag only once compile output, its end and the filter
 /// results are all taken).
-fn take_runs(editor: &mut Editor, runner: &Runner) -> Effects {
+fn take_runs(editor: &mut Editor, runner: &Runner, counts: &mut RunCounts) -> Effects {
+    counts.takes += 1;
     let mut fx = runner
         .take(RUN_TAKE_MAX)
-        .map_or_else(Effects::default, |update| editor.run_output(update));
+        .map_or_else(Effects::default, |update| {
+            counts.bytes += update.text.len() as u64;
+            editor.run_output(update)
+        });
     for done in runner.take_filters() {
         fx = fx.or(editor.filter_done(done));
     }

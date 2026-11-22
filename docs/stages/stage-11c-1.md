@@ -19,7 +19,8 @@ Status: **done, awaiting the owner's approval** (2026-11-22). Branch
 | T4 | `ad9574e` | Error lines, `ret`, next and previous error (DECISIONS 094) |
 | T5 | `afb0274` | Selection filters with the stale-edit rule (DECISIONS 095) |
 | T6 fix | `d0668be` | A flood's takes stay off key frames (DECISIONS 096) |
-| T6 | this commit | pty tests, latency, the gate (DECISIONS 096) |
+| T6 | `db14e97` | pty tests, latency, the gate (DECISIONS 096) |
+| T6 fix 1 | this commit | The measured keys overlap the flood, counted in the log |
 
 ## What changed for the user
 
@@ -115,9 +116,12 @@ This is the PLAN's real-pty check. Each run uses release, the 1 MB
 fixture as Rust (`FLASH_PTY_EXT=rs`), an 80×24 terminal, the `cells`
 renderer, and 500 keys sent 5 ms apart in insert mode.
 
-- **The runs:** three runs each of no command, a flood
-  (`FLASH_PTY_RUN=flood`: `while :; do echo 'a.rs:1:1: flood'; done`)
-  and a hang (`FLASH_PTY_RUN=hang`: `sleep 600`).
+- **The runs:** three runs each of:
+  - no command;
+  - the brief's flood (`FLASH_PTY_RUN=flood`: `while :; do echo
+    'a.rs:1:1: flood'; done`);
+  - a faster flood (`FLASH_PTY_RUN=yes`: `yes 'a.rs:1:1: flood'`);
+  - a hang (`FLASH_PTY_RUN=hang`: `sleep 600`).
 - **The command** is started with `space x` before the keys, and focus
   stays in the source pane.
 - **The log** is the app's own: from reading a key to flushing its
@@ -126,32 +130,74 @@ renderer, and 500 keys sent 5 ms apart in insert mode.
   first output byte after it.
 - **Results** are in `bench/results/stage-11c-1-interactive.jsonl`. Each
   run writes the app's line, its LSP line, and a `pty-side` line that
-  repeats the log's p99.
+  repeats the log's p99. The flood and yes runs also write the app's
+  `"source":"run"` line (fix 1), whose counts the pty-side line repeats:
+  - `takes`: frames that took from the runner;
+  - `bytes_taken`;
+  - `backlogged_takes`: takes that left output behind, because it came
+    faster than one take per frame;
+  - `events_while_waiting`: input events handled while output waited to
+    be taken;
+  - `events_while_backlogged`: input events handled in frames that began
+    with such a backlog.
+
+  These events are the measured keys plus the `i` before them.
 
 | run | log key p50 / p99 / max (µs) | pty-side first byte p50 / p99 (µs) | frame cells p50 / p99 | layout p99 (µs) |
 |---|---|---|---|---|
 | none 1 | 243 / 400 / 459 | 561 / 839 | 5 / 292 | 281 |
 | none 2 | 181 / 410 / 551 | 535 / 779 | 5 / 292 | 313 |
 | none 3 | 227 / 381 / 547 | 541 / 784 | 5 / 290 | 277 |
-| flood 1 | 222 / 353 / 886 | 379 / 695 | 0 / 148 | 224 |
-| flood 2 | 201 / 342 / 728 | 351 / 1476 | 0 / 80 | 204 |
-| flood 3 | 234 / 344 / 1069 | 394 / 621 | 0 / 258 | 254 |
+| flood 1 | 236 / 375 / 1892 | 378 / 2944 | 0 / 161 | 241 |
+| flood 2 | 230 / 354 / 767 | 383 / 652 | 0 / 237 | 267 |
+| flood 3 | 239 / 342 / 1221 | 421 / 703 | 0 / 258 | 267 |
+| yes 1 | 274 / 414 / 864 | 506 / 5043 | 5 / 262 | 282 |
+| yes 2 | 258 / 426 / 776 | 511 / 4662 | 5 / 263 | 277 |
+| yes 3 | 267 / 431 / 1075 | 496 / 4876 | 5 / 263 | 307 |
 | hang 1 | 177 / 387 / 998 | 522 / 800 | 5 / 262 | 206 |
 | hang 2 | 233 / 579 / 1630 | 531 / 844 | 5 / 262 | 398 |
 | hang 3 | 195 / 333 / 856 | 548 / 739 | 5 / 262 | 213 |
 
+How much the measured keys overlapped the output, from the app's
+`run` line:
+
+| run | takes | bytes taken | backlogged takes | events while output waited | events during a backlog | keys drawn on their own |
+|---|---|---|---|---|---|---|
+| flood 1 | 151 478 | 8 996 704 | 1 910 | 497 | 261 | 500 |
+| flood 2 | 164 470 | 15 848 144 | 1 322 | 505 | 369 | 500 |
+| flood 3 | 99 964 | 16 777 216 | 1 057 | 504 | 407 | 500 |
+| yes 1 | 65 | 16 777 216 | 64 | 108 | 106 | 456 |
+| yes 2 | 66 | 16 777 216 | 64 | 155 | 155 | 407 |
+| yes 3 | 65 | 16 777 216 | 63 | 109 | 109 | 454 |
+
 - **The target holds in every run:** the log's key p99 is under 2 ms.
-- **Every key was drawn on its own:** the flood runs drew 500, 499 and
-  500 of the 500 keys in their own frames.
-- **The flood runs keep the take rule** under a command that writes
-  faster than one 256 KiB take per frame. They are the evidence for it.
+- **The brief's flood overlaps the whole typing window.**
+  - It writes in bursts: output waited to be taken for 497–505 of the
+    events.
+  - Its output came faster than one take per frame 1 057–1 910 times,
+    and 261–407 events were typed during such a backlog.
+  - Its output stays under the 16 MiB cap for most of the window:
+    runs 1 and 2 took 9.0 and 15.8 MB and never reached it.
+- **`yes` floods far faster than a take per frame.**
+  - It reaches the cap at once.
+  - Its backlog then drains in about 64 full 256 KiB takes. The bounds
+    allow no more: 64 × 256 KiB = 16 MiB.
+  - 106–155 of the measured keys were typed during that backlog. The
+    rest came after it, when the run had nothing left to take.
+  - Those keys waited in the kernel for the take under way (at most
+    one, 7–11 ms). That is why the pty side's p99 is 4.7–5.0 ms and
+    some keys shared a frame (407–456 drawn on their own). The log,
+    which starts when a key is read, stays at 414–431 µs.
+- **Both floods are the evidence for the take rule:** keys stay off the
+  frames that take, and the deferred takes still happen.
 - **The no-run baseline is higher than 11b-2's** recorded 87–99 / 191–243
   µs. The same bench at pre-11c (`e6a2500`, built from `git archive` in
   a temporary directory) measured 176–247 / 362–420 µs the same hour. So
   the machine is slower today, not 11c.
 
 **Before the T6 fix (DECISIONS 096):**
-- The flood runs gave a log key p99 of 51–69 ms (p50 4–16 ms).
+- The flood runs (before fix 1's counts existed) gave a log key p99 of
+  51–69 ms (p50 4–16 ms).
 - On the pty side, only 88–154 of the 500 keys were drawn on their own,
   with a first-byte p99 of 5–42 ms.
 - In debug the flood pty test drew one key in 2.37 s.
@@ -226,8 +272,9 @@ the log's p99 for those runs while saying nothing about typing.
     `a_hung_command_keeps_typing_responsive`,
     `a_flooding_command_keeps_typing_responsive` and
     `a_pipe_filter_replaces_the_selection`;
-  - `interactive_latency` gains `FLASH_PTY_RUN=flood|hang` and its
-    `pty-side` line;
+  - `interactive_latency` gains `FLASH_PTY_RUN=flood|yes|hang` and its
+    `pty-side` line, and the app's latency log gains a `run` line of the
+    runner's counts (fix 1; `latency::tests::run_counts_json`);
   - for the fix, `marker::tests::a_batch_after_every_marker_is_appended`,
     `an_append_after_a_shift_keeps_both_positions` and
     `a_batch_not_after_every_marker_is_rebuilt`, the proptest

@@ -3354,16 +3354,33 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     and their wait for each other set the log's p95 and p99 (about
     1–1.6 ms) without telling us anything about typing during a flood.
     The 500 measured keys and the 2 ms target are unchanged.
-  - **The numbers:** three release runs each of no command, a flood and
-    a hang. Each used the 1 MB fixture as Rust, `cells`, 500 keys 5 ms
-    apart (`bench/results/stage-11c-1-interactive.jsonl`):
+  - **The numbers:** three release runs each of no command, the brief's
+    flood, a `yes` flood and a hang. Each used the 1 MB fixture as Rust,
+    `cells`, 500 keys 5 ms apart
+    (`bench/results/stage-11c-1-interactive.jsonl`):
     - none: log key p99 381–410 µs;
-    - flood: 342–353 µs;
+    - flood: 342–375 µs;
+    - yes: 414–431 µs;
     - hang: 333–579 µs;
-    - the first byte on the terminal's side: p99 621–1476 µs.
+    - the first byte on the terminal's side: p99 0.65–2.9 ms, and
+      4.7–5.0 ms for yes, where a key waits in the kernel for the take
+      under way.
 
     The target (under 2 ms) holds in every run. The no-run baseline is
     the same at pre-11c the same hour (362–420 µs).
+  - **The overlap is measured (fix 1).** The app's latency log has a
+    `"source":"run"` line with the runner's counts: takes, bytes taken,
+    takes that left a backlog, and input events handled while output
+    waited or during a backlog. The bench repeats them in its pty-side
+    line.
+    - **The brief's flood** (`while :; do echo …; done`): output waited
+      for 497–505 events. 1 057–1 910 takes left a backlog, and 261–407
+      events were typed during one. It took 9.0–16.8 MB, reaching the
+      cap only in one run, late.
+    - **`yes`** (`FLASH_PTY_RUN=yes`): it reaches the 16 MiB cap at once,
+      and its backlog drains in 63–64 full takes. Since 64 × 256 KiB =
+      16 MiB, no flood can overlap more full takes under the bounds.
+      106–155 measured keys were typed during that backlog.
   - **Gate checks:** `keytable.py . 11c-1` gives 16 rows, 0 unclaimed,
     and `editor::parity_tests` holds `11b-1`, `11b-2` and `11c-1`. The
     pty tests `space_x_shows_output_and_the_finish_line`,

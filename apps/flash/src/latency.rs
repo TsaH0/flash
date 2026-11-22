@@ -198,6 +198,40 @@ impl Stages {
     }
 }
 
+/// What the shell runner's output did to the frames (Stage 11c-1), so a
+/// latency run shows whether its keys were typed while output was being
+/// taken.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RunCounts {
+    /// Frames that took from the runner.
+    pub takes: u64,
+    /// The compile output they took, in bytes.
+    pub bytes: u64,
+    /// Takes that left output behind (`has_more` after them): output
+    /// arriving faster than one take per frame.
+    pub backlogged_takes: u64,
+    /// Input events handled in frames where output was waiting (a take
+    /// due at the frame's start or after it, or taken in it).
+    pub events_while_waiting: u64,
+    /// Input events handled in frames that began with a backlog left by
+    /// the last take.
+    pub events_while_backlogged: u64,
+}
+
+impl RunCounts {
+    /// One JSON object: `fields`, then the counts.
+    pub fn to_json(&self, fields: &str) -> String {
+        format!(
+            r#"{{{fields},"takes":{},"bytes":{},"backlogged_takes":{},"events_while_waiting":{},"events_while_backlogged":{}}}"#,
+            self.takes,
+            self.bytes,
+            self.backlogged_takes,
+            self.events_while_waiting,
+            self.events_while_backlogged
+        )
+    }
+}
+
 /// Language-server answer times (Stage 10), kept apart from key latency:
 /// from a call being queued to its reply reaching the main loop, by what
 /// the editor made of the reply (used, empty, stale, failed, timed out),
@@ -301,6 +335,22 @@ impl LspTimes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stage 11c-1: the runner's counts, after the given fields.
+    #[test]
+    fn run_counts_json() {
+        let c = RunCounts {
+            takes: 70,
+            bytes: 16 << 20,
+            backlogged_takes: 63,
+            events_while_waiting: 130,
+            events_while_backlogged: 120,
+        };
+        assert_eq!(
+            c.to_json(r#""source":"run""#),
+            r#"{"source":"run","takes":70,"bytes":16777216,"backlogged_takes":63,"events_while_waiting":130,"events_while_backlogged":120}"#
+        );
+    }
 
     #[test]
     fn lsp_times_are_by_outcome() {

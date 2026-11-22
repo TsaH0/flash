@@ -1040,16 +1040,20 @@ fn interactive_latency() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     thread::sleep(Duration::from_secs(settle));
-    // `FLASH_PTY_RUN=flood|hang` (Stage 11c-1): before the keys, `space x`
-    // runs a command that floods output or never ends; focus stays in the
-    // source pane (DECISIONS 092, decision 6).
+    // `FLASH_PTY_RUN=flood|yes|hang` (Stage 11c-1): before the keys,
+    // `space x` runs a command that streams output, floods it, or never
+    // ends; focus stays in the source pane (DECISIONS 092, decision 6).
     let run = std::env::var("FLASH_PTY_RUN").ok();
     if let Some(run) = &run {
         assert!(!server, "FLASH_PTY_RUN is for runs without FLASH_PTY_LSP");
         let command = match run.as_str() {
             "flood" => "while :; do echo 'a.rs:1:1: flood'; done",
+            // As fast as a pipe takes it: far more than one 256 KiB take
+            // per frame, so the 16 MiB cap is reached and its backlog
+            // drained over about 64 takes.
+            "yes" => "yes 'a.rs:1:1: flood'",
             "hang" => "sleep 600",
-            other => panic!("FLASH_PTY_RUN={other}: expected flood or hang"),
+            other => panic!("FLASH_PTY_RUN={other}: expected flood, yes or hang"),
         };
         // Typed as the keys below are, 5 ms apart: in one write, the
         // command's 40-odd keys are handled as one batch and their wait
@@ -1129,27 +1133,42 @@ fn interactive_latency() {
     s.send(b"y");
     assert!(s.wait_exit().success());
     s.assert_restored();
-    // After the app's own line (written at exit), with its key p99 beside
-    // the terminal's.
+    // After the app's own lines (written at exit): its key p99 beside the
+    // terminal's, and the runner's counts: how many input events (the
+    // measured keys, and `i`) were handled while the run's output waited
+    // to be taken, and while a take had left a backlog (output faster
+    // than one take per frame).
     let log = fs::read_to_string(&out).unwrap();
-    let log_p99 = log
-        .lines()
-        .rev()
-        .find(|l| l.contains(r#""source":"interactive""#))
-        .and_then(|l| {
-            let at = l.find(r#""p99_ns":"#)? + r#""p99_ns":"#.len();
-            l[at..]
-                .split(|c: char| !c.is_ascii_digit())
-                .next()?
-                .parse::<u64>()
-                .ok()
-        })
-        .expect("the app's latency line");
+    let last_line = |source: &str| {
+        let tag = format!(r#""source":"{source}""#);
+        log.lines()
+            .rev()
+            .find(|l| l.contains(&tag))
+            .unwrap_or_else(|| panic!("the app's {source} line"))
+            .to_owned()
+    };
+    let interactive = last_line("interactive");
+    let counts = last_line("run");
+    let field = |line: &str, key: &str| -> u64 {
+        let key = format!(r#""{key}":"#);
+        let at = line.find(&key).expect(&key) + key.len();
+        line[at..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|n| n.parse().ok())
+            .expect(&key)
+    };
     let mut f = OpenOptions::new().append(true).open(&out).unwrap();
     writeln!(
         f,
-        r#"{{"source":"pty-side","run":"{}","render":"{render}","ext":"{ext}","log_p99_ns":{log_p99},"first_byte":{},"last_byte":{}}}"#,
+        r#"{{"source":"pty-side","run":"{}","render":"{render}","ext":"{ext}","log_p99_ns":{},"takes":{},"bytes_taken":{},"backlogged_takes":{},"events_while_waiting":{},"events_while_backlogged":{},"first_byte":{},"last_byte":{}}}"#,
         run.as_deref().unwrap_or("none"),
+        field(&interactive, "p99_ns"),
+        field(&counts, "takes"),
+        field(&counts, "bytes"),
+        field(&counts, "backlogged_takes"),
+        field(&counts, "events_while_waiting"),
+        field(&counts, "events_while_backlogged"),
         percentiles(first),
         percentiles(last)
     )

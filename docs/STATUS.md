@@ -247,7 +247,8 @@ owner's approval; 11c-2 (the pickers) follows.
     markers are appended, and each error line costs less. Before it a
     flood took the key p99 to 51–69 ms.
   - Real pty, 1 MB fixture as Rust: the log's key p99 is 333–579 µs with
-    no command, a flood or a hang.
+    no command, a flood, a `yes` flood or a hang. The keys' overlap with
+    the output is counted in the log.
   - Awaiting the owner's approval.
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
