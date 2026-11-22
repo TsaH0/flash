@@ -1,0 +1,896 @@
+//! Shell runs off the main thread (Stage 11c-1): the compile run behind
+//! `space x`, and the selection filters (`|`, `A-|`, `!`, `A-!`, `$`).
+//!
+//! Every run is `sh -c <command>` in a process group of its own, whose ID
+//! is the shell's pid.
+//!
+//! Threads. A compile has a waiter thread (observes the shell's exit and
+//! reaps it) and a reader thread (reads the merged stdout and stderr pipe
+//! and reports the end). A filter has one worker thread that runs its
+//! inputs in turn; each input's process has a waiter, a stderr reader and,
+//! with input, a stdin writer, and the worker reads stdout itself. A
+//! stopped run gets one more thread, its stop timer.
+//!
+//! Reaping and signalling (fix 1, owner 2026-11-22). The group ID is safe
+//! to signal only while the shell is unreaped: until then its pid, and so
+//! its group ID, cannot be reused. The waiter observes the exit with
+//! `waitid(EXITED | NOWAIT)`, which leaves the shell a zombie, and reaps it
+//! only under the run's state lock. Every group signal goes through
+//! [`signal_group`] under that same lock, and only while `reaped` is
+//! false. A stop sends SIGTERM and sets a deadline `STOP_GRACE` away. A
+//! stopped shell that exits is held unreaped until the deadline; then the
+//! group gets SIGKILL unless it is empty, and only then is the shell
+//! reaped. The stop timer does the same if the shell still runs at the
+//! deadline. A run that was never stopped is reaped as soon as it exits;
+//! descendants it left running are not signalled (a recorded limit).
+//!
+//! The end of a run. A descendant can keep the output pipe open after the
+//! shell has gone, so the reader does not wait for end-of-file alone: it
+//! reads until end-of-file or until the shell is reaped (a pipe the waiter
+//! closes after the reap), then reads what the pipe already holds
+//! (`FIONREAD`) and no more, and reports the end. Output written after
+//! that is not shown.
+//!
+//! Wakes. One wake is outstanding at a time: a run that adds output while
+//! none is outstanding calls `wake`; the flag clears only when the main
+//! loop has taken everything (compile output, its end, and filter
+//! results). So the main loop takes both [`Runner::take`] and
+//! [`Runner::take_filters`] while [`Runner::has_more`] holds.
+
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::mem;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use flash_core::{
+    CompileJob, FILTER_OUTPUT_CAP, FilterDone, FilterError, FilterInput, FilterJob, FilterOutput,
+    RUN_OUTPUT_CAP, RunEnd, RunExit, RunId, RunUpdate, STOP_GRACE,
+};
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::{Errno, ioctl_fionread, read};
+use rustix::pipe::{PipeFlags, pipe_with};
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, kill_process_group, test_kill_process_group, waitid,
+};
+
+/// Bytes per read from a run's pipes.
+const READ_CHUNK: usize = 64 << 10;
+/// The most stderr a filter keeps (its first line is all that is shown).
+const STDERR_CAP: usize = 64 << 10;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The shell runs. Dropping it sends SIGKILL to every group still running
+/// and does not wait.
+pub struct Runner {
+    shared: Arc<Shared>,
+    /// Compiles not known to be reaped; the current one last.
+    compiles: Vec<(RunId, Arc<Run>)>,
+    filters: HashMap<RunId, Arc<Mutex<FilterCtl>>>,
+}
+
+impl Runner {
+    /// `wake` sends one wake message (returns false once the app is gone).
+    /// It is called only when no wake is outstanding.
+    pub fn new(wake: impl Fn() -> bool + Send + Sync + 'static) -> Runner {
+        Runner {
+            shared: Arc::new(Shared {
+                wake: Box::new(wake),
+                out: Mutex::default(),
+            }),
+            compiles: Vec::new(),
+            filters: HashMap::new(),
+        }
+    }
+
+    /// Starts a compile; a spawn failure arrives as an update whose end is
+    /// `SpawnFailed`. A compile already running is stopped first, and its
+    /// output from then on is not reported.
+    pub fn compile(&mut self, job: CompileJob) {
+        for (_, run) in &self.compiles {
+            run.stop();
+        }
+        self.compiles.retain(|(_, run)| !run.is_reaped());
+        {
+            // The old run's untaken output goes; if that was all, the
+            // wake flag clears, or the new run's output would never wake.
+            let mut out = lock(&self.shared.out);
+            out.compile = Some(CompileOut::new(job.id));
+            out.taken();
+        }
+        let started = Instant::now();
+        match start_compile(&job, &self.shared) {
+            Ok(run) => self.compiles.push((job.id, run)),
+            Err(e) => {
+                let end = RunEnd {
+                    exit: RunExit::SpawnFailed(e.to_string()),
+                    elapsed: started.elapsed(),
+                    dropped: 0,
+                };
+                self.shared.push_end(job.id, "", end);
+            }
+        }
+    }
+
+    /// Starts a filter; its result arrives through [`Runner::take_filters`].
+    pub fn filter(&mut self, job: FilterJob) {
+        self.filters.retain(|_, ctl| !lock(ctl).done);
+        let id = job.id;
+        let ctl = Arc::new(Mutex::new(FilterCtl::default()));
+        self.filters.insert(id, Arc::clone(&ctl));
+        let shared = Arc::clone(&self.shared);
+        let worker = Arc::clone(&ctl);
+        let spawned = thread::Builder::new()
+            .name("flash-filter".to_owned())
+            .spawn(move || {
+                let result = run_filter(job, &worker);
+                lock(&worker).done = true;
+                shared.push_filter(FilterDone { id, result });
+            });
+        if let Err(e) = spawned {
+            lock(&ctl).done = true;
+            self.shared.push_filter(FilterDone {
+                id,
+                result: Err(FilterError::Spawn(e.to_string())),
+            });
+        }
+    }
+
+    /// SIGTERM to the group; at STOP_GRACE, SIGKILL to the group unless it
+    /// is empty; only then is the leader reaped and the end (`Stopped`)
+    /// reported. Unknown or already-reaped ids send nothing. A stopped
+    /// filter runs no further inputs.
+    pub fn stop(&mut self, id: RunId) {
+        if let Some((_, run)) = self.compiles.iter().find(|(run_id, _)| *run_id == id) {
+            run.stop();
+        } else if let Some(ctl) = self.filters.get(&id) {
+            let mut ctl = lock(ctl);
+            ctl.stopped = true;
+            if let Some(run) = &ctl.current {
+                run.stop();
+            }
+        }
+    }
+
+    /// At most `max` bytes of the compile's text (never splitting a char)
+    /// plus its end once all text is taken. Clears the wake flag only when
+    /// nothing is left.
+    pub fn take(&self, max: usize) -> Option<RunUpdate> {
+        let mut out = lock(&self.shared.out);
+        let update = out.compile.as_mut().and_then(|c| c.take(max));
+        if update.as_ref().is_some_and(|u| u.end.is_some()) {
+            out.compile = None;
+        }
+        out.taken();
+        update
+    }
+
+    /// Whether anything waits to be taken: compile output, its end, or a
+    /// filter result.
+    pub fn has_more(&self) -> bool {
+        !lock(&self.shared.out).is_empty()
+    }
+
+    /// The filters finished since the last call. Clears the wake flag only
+    /// when nothing is left.
+    pub fn take_filters(&self) -> Vec<FilterDone> {
+        let mut out = lock(&self.shared.out);
+        let done = mem::take(&mut out.filters);
+        out.taken();
+        done
+    }
+
+    /// The current compile's end waits to be taken (tests).
+    #[cfg(test)]
+    fn end_waiting(&self) -> bool {
+        lock(&self.shared.out)
+            .compile
+            .as_ref()
+            .is_some_and(|c| c.end.is_some())
+    }
+
+    /// The process group of compile `id`, while it is not pruned (tests).
+    #[cfg(test)]
+    fn pgid(&self, id: RunId) -> Option<Pid> {
+        let (_, run) = self.compiles.iter().find(|(run_id, _)| *run_id == id)?;
+        Some(lock(&run.state).pgid)
+    }
+}
+
+impl Drop for Runner {
+    /// SIGKILL to every running group (each only while its leader is
+    /// unreaped), without waiting.
+    fn drop(&mut self) {
+        lock(&self.shared.out).closed = true;
+        for (_, run) in &self.compiles {
+            run.kill();
+        }
+        for ctl in self.filters.values() {
+            let mut ctl = lock(ctl);
+            ctl.stopped = true;
+            if let Some(run) = &ctl.current {
+                run.kill();
+            }
+        }
+    }
+}
+
+/// What the runs hand the main loop.
+struct Shared {
+    wake: Box<dyn Fn() -> bool + Send + Sync>,
+    out: Mutex<Outbox>,
+}
+
+#[derive(Default)]
+struct Outbox {
+    /// The current compile's untaken output; `None` once its end is taken.
+    compile: Option<CompileOut>,
+    filters: Vec<FilterDone>,
+    /// A wake is outstanding.
+    woken: bool,
+    /// The runner or the app is gone: no more wakes.
+    closed: bool,
+}
+
+impl Outbox {
+    fn is_empty(&self) -> bool {
+        self.filters.is_empty()
+            && self
+                .compile
+                .as_ref()
+                .is_none_or(|c| c.taken == c.text.len() && c.end.is_none())
+    }
+
+    /// After a take: the wake flag clears once nothing is left.
+    fn taken(&mut self) {
+        if self.is_empty() {
+            self.woken = false;
+        }
+    }
+}
+
+struct CompileOut {
+    id: RunId,
+    text: String,
+    /// Bytes of `text` already taken.
+    taken: usize,
+    end: Option<RunEnd>,
+}
+
+impl CompileOut {
+    fn new(id: RunId) -> CompileOut {
+        CompileOut {
+            id,
+            text: String::new(),
+            taken: 0,
+            end: None,
+        }
+    }
+
+    fn take(&mut self, max: usize) -> Option<RunUpdate> {
+        let rest = &self.text[self.taken..];
+        let mut n = rest.len().min(max);
+        while !rest.is_char_boundary(n) {
+            n -= 1;
+        }
+        let text = rest[..n].to_owned();
+        self.taken += n;
+        let end = if self.taken == self.text.len() {
+            self.text.clear();
+            self.taken = 0;
+            self.end.take()
+        } else {
+            if self.taken > self.text.len() / 2 {
+                self.text.drain(..self.taken);
+                self.taken = 0;
+            }
+            None
+        };
+        if text.is_empty() && end.is_none() {
+            return None;
+        }
+        Some(RunUpdate {
+            id: self.id,
+            text,
+            end,
+        })
+    }
+}
+
+impl Shared {
+    /// Changes the outbox; if `add` added something and no wake is
+    /// outstanding, wakes the app (outside the lock).
+    fn deliver(&self, add: impl FnOnce(&mut Outbox) -> bool) {
+        let wake = {
+            let mut out = lock(&self.out);
+            let wake = add(&mut out) && !out.woken && !out.closed;
+            out.woken |= wake;
+            wake
+        };
+        if wake && !(self.wake)() {
+            lock(&self.out).closed = true;
+        }
+    }
+
+    /// Output of compile `id`, if it is still the current one.
+    fn push_text(&self, id: RunId, text: &str) {
+        self.deliver(|out| match &mut out.compile {
+            Some(c) if c.id == id && !text.is_empty() => {
+                c.text.push_str(text);
+                true
+            }
+            _ => false,
+        });
+    }
+
+    /// The last output and the end of compile `id`, if it is still the
+    /// current one.
+    fn push_end(&self, id: RunId, text: &str, end: RunEnd) {
+        self.deliver(|out| match &mut out.compile {
+            Some(c) if c.id == id => {
+                c.text.push_str(text);
+                c.end = Some(end);
+                true
+            }
+            _ => false,
+        });
+    }
+
+    fn push_filter(&self, done: FilterDone) {
+        self.deliver(|out| {
+            out.filters.push(done);
+            true
+        });
+    }
+}
+
+/// One process group: the shell and what it starts.
+struct Run {
+    state: Mutex<RunState>,
+    /// Signalled when the shell is reaped.
+    changed: Condvar,
+}
+
+struct RunState {
+    child: Child,
+    /// The shell's pid, which is the group's ID.
+    pgid: Pid,
+    started: Instant,
+    reaped: bool,
+    /// Set by a stop: when SIGKILL follows SIGTERM.
+    stop_deadline: Option<Instant>,
+    killed: bool,
+    /// How the run ended and how long it took; set at the reap.
+    end: Option<(RunExit, Duration)>,
+}
+
+/// Every group signal goes through here, under the run's state lock, and
+/// is sent only while the leader is unreaped. Tests log each call.
+fn signal_group(state: &RunState, sig: Signal) {
+    #[cfg(test)]
+    log(state.pgid, Logged::Signal(sig, state.reaped));
+    if !state.reaped {
+        let _ = kill_process_group(state.pgid, sig);
+    }
+}
+
+/// At the stop deadline: SIGKILL to the group unless it is empty. Once.
+fn escalate(state: &mut RunState) {
+    if state.reaped || state.killed {
+        return;
+    }
+    state.killed = true;
+    if test_kill_process_group(state.pgid).is_ok() {
+        signal_group(state, Signal::KILL);
+    }
+}
+
+/// Reaps the shell (it has exited) and records the end. Under the lock.
+fn reap(state: &mut RunState) {
+    let status = state.child.wait();
+    state.reaped = true;
+    #[cfg(test)]
+    log(state.pgid, Logged::Reaped);
+    let exit = match status {
+        _ if state.stop_deadline.is_some() => RunExit::Stopped,
+        Ok(status) => exit_of(status),
+        Err(e) => RunExit::SpawnFailed(format!("waiting for sh: {e}")),
+    };
+    state.end = Some((exit, state.started.elapsed()));
+}
+
+fn exit_of(status: ExitStatus) -> RunExit {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => RunExit::Code(code),
+        (None, Some(sig)) => RunExit::Signal(sig),
+        (None, None) => RunExit::Code(-1),
+    }
+}
+
+/// `sh -c command` in `dir`, in a new process group.
+fn shell(command: &str, dir: &Path) -> Command {
+    let mut sh = Command::new("sh");
+    sh.arg("-c").arg(command).current_dir(dir).process_group(0);
+    sh
+}
+
+impl Run {
+    /// Spawns `command` (built by [`shell`]) and its waiter thread. Also
+    /// returns the read end of a pipe that hangs up once the shell is
+    /// reaped.
+    fn spawn(mut command: Command) -> io::Result<(Arc<Run>, OwnedFd)> {
+        let (reaped_rx, reaped_tx) = pipe_with(PipeFlags::CLOEXEC)?;
+        let started = Instant::now();
+        let child = command.spawn()?;
+        // The child's ends of its pipes, as this process holds them.
+        drop(command);
+        let run = Arc::new(Run {
+            state: Mutex::new(RunState {
+                pgid: Pid::from_child(&child),
+                child,
+                started,
+                reaped: false,
+                stop_deadline: None,
+                killed: false,
+                end: None,
+            }),
+            changed: Condvar::new(),
+        });
+        let waiter = Arc::clone(&run);
+        let spawned = thread::Builder::new()
+            .name("flash-run-wait".to_owned())
+            .spawn(move || {
+                waiter.wait_exit();
+                drop(reaped_tx);
+            });
+        if let Err(e) = spawned {
+            let mut state = lock(&run.state);
+            signal_group(&state, Signal::KILL);
+            reap(&mut state);
+            return Err(e);
+        }
+        Ok((run, reaped_rx))
+    }
+
+    /// The waiter: observes the exit without reaping, holds a stopped
+    /// shell until its deadline (then escalates), and reaps.
+    fn wait_exit(&self) {
+        let pid = lock(&self.state).pgid;
+        while let Err(Errno::INTR) = waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ) {}
+        let mut state = lock(&self.state);
+        while let Some(deadline) = state.stop_deadline {
+            let now = Instant::now();
+            if now >= deadline {
+                escalate(&mut state);
+                break;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        reap(&mut state);
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// SIGTERM to the group and the stop deadline, once, while unreaped.
+    fn stop(self: &Arc<Self>) {
+        let mut state = lock(&self.state);
+        if state.reaped || state.stop_deadline.is_some() {
+            return;
+        }
+        signal_group(&state, Signal::TERM);
+        state.stop_deadline = Some(Instant::now() + STOP_GRACE);
+        drop(state);
+        let run = Arc::clone(self);
+        let timer = thread::Builder::new()
+            .name("flash-run-stop".to_owned())
+            .spawn(move || run.stop_timer());
+        if timer.is_err() {
+            // Without a timer a shell ignoring SIGTERM would never end.
+            escalate(&mut lock(&self.state));
+        }
+    }
+
+    /// The stop timer: escalates at the deadline if the shell is not
+    /// reaped by then.
+    fn stop_timer(&self) {
+        let mut state = lock(&self.state);
+        while let (false, Some(deadline)) = (state.reaped, state.stop_deadline) {
+            let now = Instant::now();
+            if now >= deadline {
+                escalate(&mut state);
+                return;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// SIGKILL to the group now, while unreaped.
+    fn kill(&self) {
+        let mut state = lock(&self.state);
+        if !state.reaped {
+            state.killed = true;
+            signal_group(&state, Signal::KILL);
+        }
+    }
+
+    fn is_reaped(&self) -> bool {
+        lock(&self.state).reaped
+    }
+
+    /// Waits for the reap; how the run ended and how long it took.
+    fn wait_end(&self) -> (RunExit, Duration) {
+        let mut state = lock(&self.state);
+        loop {
+            if let Some(end) = &state.end {
+                return end.clone();
+            }
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Reads `data` until end-of-file, or until `reaped` hangs up; then what
+/// the pipe already holds, and no more. A descendant holding the pipe open
+/// cannot hold the run's end back.
+fn read_until_reaped(data: BorrowedFd<'_>, reaped: BorrowedFd<'_>, mut sink: impl FnMut(&[u8])) {
+    let mut buf = vec![0; READ_CHUNK];
+    loop {
+        let mut fds = [
+            PollFd::new(&data, PollFlags::IN),
+            PollFd::new(&reaped, PollFlags::IN),
+        ];
+        match poll(&mut fds, None) {
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
+            Err(_) => break,
+        }
+        let ready = !fds[0].revents().is_empty();
+        let is_reaped = !fds[1].revents().is_empty();
+        if ready {
+            match read(data, &mut buf) {
+                Ok(0) => return,
+                Ok(n) => sink(&buf[..n]),
+                Err(Errno::INTR | Errno::AGAIN) => {}
+                Err(_) => return,
+            }
+        }
+        if is_reaped {
+            break;
+        }
+    }
+    let mut left = ioctl_fionread(data).unwrap_or(0);
+    while left > 0 {
+        let want = usize::try_from(left).map_or(READ_CHUNK, |l| l.min(READ_CHUNK));
+        match read(data, &mut buf[..want]) {
+            Ok(0) => return,
+            Ok(n) => {
+                sink(&buf[..n]);
+                left = left.saturating_sub(n as u64);
+            }
+            Err(Errno::INTR) => {}
+            Err(_) => return,
+        }
+    }
+}
+
+/// Decodes UTF-8 that arrives in pieces: a character split between two
+/// reads is decoded once, whole; invalid bytes become U+FFFD.
+#[derive(Default)]
+struct Utf8Stream {
+    /// The start of a character whose rest has not arrived.
+    pending: Vec<u8>,
+}
+
+impl Utf8Stream {
+    fn push(&mut self, bytes: &[u8], out: &mut String) {
+        let joined;
+        let mut rest = if self.pending.is_empty() {
+            bytes
+        } else {
+            self.pending.extend_from_slice(bytes);
+            joined = mem::take(&mut self.pending);
+            &joined[..]
+        };
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(text) => {
+                    out.push_str(text);
+                    return;
+                }
+                Err(e) => {
+                    let (good, bad) = rest.split_at(e.valid_up_to());
+                    out.push_str(std::str::from_utf8(good).unwrap_or_default());
+                    match e.error_len() {
+                        Some(n) => {
+                            out.push(char::REPLACEMENT_CHARACTER);
+                            rest = &bad[n..];
+                        }
+                        None => {
+                            self.pending.extend_from_slice(bad);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Forgets the start of a character whose rest has not arrived; its
+    /// length.
+    fn discard(&mut self) -> usize {
+        mem::take(&mut self.pending).len()
+    }
+
+    /// The end of the stream: a character cut short becomes U+FFFD.
+    fn finish(&mut self, out: &mut String) {
+        if !self.pending.is_empty() {
+            out.push_str(&String::from_utf8_lossy(&self.pending));
+            self.pending.clear();
+        }
+    }
+}
+
+/// Spawns a compile: stdin null, stdout and stderr on one pipe, and the
+/// reader thread.
+fn start_compile(job: &CompileJob, shared: &Arc<Shared>) -> io::Result<Arc<Run>> {
+    let (rx, tx) = pipe_with(PipeFlags::CLOEXEC)?;
+    let tx_err = tx.try_clone()?;
+    let mut command = shell(&job.command, &job.dir);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(tx))
+        .stderr(Stdio::from(tx_err));
+    let (run, reaped) = Run::spawn(command)?;
+    let reader = Arc::clone(&run);
+    let shared = Arc::clone(shared);
+    let id = job.id;
+    let spawned = thread::Builder::new()
+        .name("flash-run-read".to_owned())
+        .spawn(move || read_compile(id, &rx, &reaped, &reader, &shared));
+    if let Err(e) = spawned {
+        run.kill();
+        return Err(e);
+    }
+    Ok(run)
+}
+
+/// The compile reader: keeps up to [`RUN_OUTPUT_CAP`] bytes and counts the
+/// rest, then reports the end.
+fn read_compile(id: RunId, data: &OwnedFd, reaped: &OwnedFd, run: &Run, shared: &Shared) {
+    let mut kept = 0;
+    let mut dropped = 0;
+    let mut utf8 = Utf8Stream::default();
+    let mut text = String::new();
+    read_until_reaped(data.as_fd(), reaped.as_fd(), |bytes| {
+        let (keep, cut) = bytes.split_at(bytes.len().min(RUN_OUTPUT_CAP - kept));
+        kept += keep.len();
+        dropped += cut.len() as u64;
+        if !keep.is_empty() {
+            text.clear();
+            utf8.push(keep, &mut text);
+            shared.push_text(id, &text);
+        }
+    });
+    text.clear();
+    if dropped > 0 {
+        // A character the cap cut in two is dropped, not shown as U+FFFD.
+        dropped += utf8.discard() as u64;
+    }
+    utf8.finish(&mut text);
+    let (exit, elapsed) = run.wait_end();
+    let end = RunEnd {
+        exit,
+        elapsed,
+        dropped,
+    };
+    shared.push_end(id, &text, end);
+}
+
+/// A running filter, as `stop` and `Drop` see it.
+#[derive(Default)]
+struct FilterCtl {
+    stopped: bool,
+    /// The process of the input being run.
+    current: Option<Arc<Run>>,
+    done: bool,
+}
+
+/// One input's run.
+struct FilterRun {
+    exit: RunExit,
+    stdout: Vec<u8>,
+    /// Stdout went past the room it was given.
+    cut: bool,
+    stderr: Vec<u8>,
+}
+
+/// The filter worker: runs each input in turn, stopping at the first
+/// failure.
+fn run_filter(job: FilterJob, ctl: &Mutex<FilterCtl>) -> Result<FilterOutput, FilterError> {
+    let inputs: Vec<Option<String>> = match job.input {
+        FilterInput::Each(texts) => texts.into_iter().map(Some).collect(),
+        FilterInput::Once => vec![None],
+    };
+    let mut room = FILTER_OUTPUT_CAP;
+    let mut texts = Vec::new();
+    let mut statuses = Vec::new();
+    for (index, input) in inputs.into_iter().enumerate() {
+        let cap = if job.status_only { 0 } else { room };
+        let one = filter_once(&job.command, &job.dir, input, cap, ctl)?;
+        if one.exit == RunExit::Stopped {
+            return Err(FilterError::Stopped);
+        }
+        if job.status_only {
+            statuses.push(one.exit == RunExit::Code(0));
+            continue;
+        }
+        if one.cut {
+            return Err(FilterError::Truncated);
+        }
+        room -= one.stdout.len();
+        if one.exit != RunExit::Code(0) {
+            let stderr = String::from_utf8_lossy(&one.stderr);
+            return Err(FilterError::Exit {
+                index,
+                exit: one.exit,
+                stderr_line: stderr.lines().next().unwrap_or("").to_owned(),
+            });
+        }
+        let text = String::from_utf8(one.stdout).map_err(|_| FilterError::NotUtf8 { index })?;
+        texts.push(text);
+    }
+    Ok(if job.status_only {
+        FilterOutput::Statuses(statuses)
+    } else {
+        FilterOutput::Texts(texts)
+    })
+}
+
+/// Runs the filter's command once: `input` on stdin (none: stdin null),
+/// at most `cap` bytes of stdout kept.
+fn filter_once(
+    command: &str,
+    dir: &Path,
+    input: Option<String>,
+    cap: usize,
+    ctl: &Mutex<FilterCtl>,
+) -> Result<FilterRun, FilterError> {
+    let mut sh = shell(command, dir);
+    sh.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let (run, reaped) = {
+        let mut ctl = lock(ctl);
+        if ctl.stopped {
+            return Err(FilterError::Stopped);
+        }
+        let (run, reaped) = Run::spawn(sh).map_err(|e| FilterError::Spawn(e.to_string()))?;
+        ctl.current = Some(Arc::clone(&run));
+        (run, reaped)
+    };
+    let result = collect_filter(&run, &reaped, input, cap).map_err(|e| {
+        run.kill();
+        run.wait_end();
+        FilterError::Spawn(e.to_string())
+    });
+    lock(ctl).current = None;
+    result
+}
+
+/// Feeds and reads one filter process until it is reaped.
+fn collect_filter(
+    run: &Run,
+    reaped: &OwnedFd,
+    input: Option<String>,
+    cap: usize,
+) -> io::Result<FilterRun> {
+    let (stdin, stdout, stderr) = {
+        let mut state = lock(&run.state);
+        let child = &mut state.child;
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    };
+    if let (Some(mut stdin), Some(input)) = (stdin, input) {
+        // Its own thread, so a large input cannot deadlock against a full
+        // stdout pipe. Errors (the command did not read it all) are fine.
+        thread::Builder::new()
+            .name("flash-filter-in".to_owned())
+            .spawn(move || {
+                let _ = stdin.write_all(input.as_bytes());
+            })?;
+    }
+    let stderr_reader = match stderr {
+        Some(stderr) => {
+            let reaped = reaped.try_clone()?;
+            Some(
+                thread::Builder::new()
+                    .name("flash-filter-err".to_owned())
+                    .spawn(move || {
+                        let mut kept = Vec::new();
+                        read_until_reaped(stderr.as_fd(), reaped.as_fd(), |bytes| {
+                            let room = STDERR_CAP - kept.len();
+                            kept.extend_from_slice(&bytes[..bytes.len().min(room)]);
+                        });
+                        kept
+                    })?,
+            )
+        }
+        None => None,
+    };
+    let mut out = Vec::new();
+    let mut cut = false;
+    if let Some(stdout) = stdout {
+        read_until_reaped(stdout.as_fd(), reaped.as_fd(), |bytes| {
+            let room = cap - out.len();
+            cut |= bytes.len() > room;
+            out.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        });
+    }
+    let stderr = stderr_reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    let (exit, _) = run.wait_end();
+    Ok(FilterRun {
+        exit,
+        stdout: out,
+        cut,
+        stderr,
+    })
+}
+
+/// What [`signal_group`] and [`reap`] did, per group (tests).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Logged {
+    /// A group signal and whether the leader was reaped when it was asked
+    /// for (it is sent only if not).
+    Signal(Signal, bool),
+    Reaped,
+}
+
+#[cfg(test)]
+static SIGNAL_LOG: Mutex<Vec<(Pid, Logged)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn log(pgid: Pid, entry: Logged) {
+    lock(&SIGNAL_LOG).push((pgid, entry));
+}
+
+/// The log of group `pgid`, oldest first (tests).
+#[cfg(test)]
+fn signal_log(pgid: Pid) -> Vec<Logged> {
+    lock(&SIGNAL_LOG)
+        .iter()
+        .filter(|(p, _)| *p == pgid)
+        .map(|&(_, entry)| entry)
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "runner_tests.rs"]
+mod tests;

@@ -1,0 +1,603 @@
+//! The runner against real `sh`. Every wait is bounded by [`WAIT`]; a test
+//! that fails drops its runner while unwinding, which kills the groups it
+//! still runs.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use flash_core::{
+    CompileJob, FILTER_OUTPUT_CAP, FilterDone, FilterError, FilterInput, FilterJob, FilterOutput,
+    RUN_OUTPUT_CAP, RUN_TAKE_MAX, RunEnd, RunExit, RunId, STOP_GRACE,
+};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+
+use super::*;
+
+const WAIT: Duration = Duration::from_secs(10);
+const TICK: Duration = Duration::from_millis(5);
+
+/// A runner whose `wake` counts its calls.
+fn runner() -> (Runner, Arc<AtomicUsize>) {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&wakes);
+    let runner = Runner::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        true
+    });
+    (runner, wakes)
+}
+
+fn here() -> PathBuf {
+    PathBuf::from(".")
+}
+
+fn compile(runner: &mut Runner, id: u64, command: &str) -> RunId {
+    let id = RunId(id);
+    runner.compile(CompileJob {
+        id,
+        command: command.to_owned(),
+        dir: here(),
+    });
+    id
+}
+
+/// Takes `runner`'s output with `max` per take until the end arrives.
+fn finish_with(runner: &Runner, id: RunId, max: usize) -> (String, RunEnd) {
+    let deadline = Instant::now() + WAIT;
+    let mut text = String::new();
+    loop {
+        match runner.take(max) {
+            Some(update) => {
+                assert_eq!(update.id, id);
+                assert!(update.text.len() <= max, "a take is at most {max} bytes");
+                text.push_str(&update.text);
+                if let Some(end) = update.end {
+                    return (text, end);
+                }
+            }
+            None => {
+                assert!(
+                    Instant::now() < deadline,
+                    "no end in {WAIT:?}; text {text:?}"
+                );
+                thread::sleep(TICK);
+            }
+        }
+    }
+}
+
+fn finish(runner: &Runner, id: RunId) -> (String, RunEnd) {
+    finish_with(runner, id, RUN_TAKE_MAX)
+}
+
+/// Takes output until it has `lines` whole lines (the end must not come).
+fn lines(runner: &Runner, lines: usize) -> Vec<String> {
+    let deadline = Instant::now() + WAIT;
+    let mut text = String::new();
+    while text.matches('\n').count() < lines {
+        match runner.take(RUN_TAKE_MAX) {
+            Some(update) => {
+                assert!(update.end.is_none(), "ended early: {text:?}{update:?}");
+                text.push_str(&update.text);
+            }
+            None => {
+                assert!(Instant::now() < deadline, "no {lines} lines in {WAIT:?}");
+                thread::sleep(TICK);
+            }
+        }
+    }
+    text.lines().map(str::to_owned).collect()
+}
+
+fn pid(line: &str) -> Pid {
+    Pid::from_raw(line.trim().parse().expect("a pid")).expect("a positive pid")
+}
+
+/// The state letter in `/proc/<pid>/stat` (`Z` for a zombie).
+fn proc_state(pid: Pid) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
+    stat.rsplit_once(')')?.1.trim_start().chars().next()
+}
+
+/// The process no longer runs: it does not exist, or it is a zombie
+/// waiting for its parent.
+fn gone(pid: Pid) -> bool {
+    match test_kill_process(pid) {
+        Err(e) => e == Errno::SRCH,
+        Ok(()) => proc_state(pid) == Some('Z'),
+    }
+}
+
+fn gone_within(pid: Pid, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    loop {
+        if gone(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(TICK);
+    }
+}
+
+/// Kills a process a test left running on purpose.
+fn cleanup(pid: Pid) {
+    if !gone(pid) {
+        let _ = kill_process(pid, Signal::KILL);
+    }
+}
+
+#[test]
+fn output_and_exit_status() {
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, r"printf 'a\nb\n'; exit 3");
+    let (text, end) = finish(&runner, id);
+    assert_eq!(text, "a\nb\n");
+    assert_eq!(end.exit, RunExit::Code(3));
+    assert_eq!(end.dropped, 0);
+    assert!(end.elapsed < WAIT);
+}
+
+#[test]
+fn stderr_is_merged() {
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, "echo out; echo err >&2");
+    let (text, end) = finish(&runner, id);
+    assert_eq!(text, "out\nerr\n");
+    assert_eq!(end.exit, RunExit::Code(0));
+}
+
+#[test]
+fn a_signal_is_reported() {
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, "kill -9 $$");
+    let (_, end) = finish(&runner, id);
+    assert_eq!(end.exit, RunExit::Signal(9));
+}
+
+#[test]
+fn stop_ends_a_run_and_its_children() {
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, "sleep 600 & echo $!; wait");
+    let sleep = pid(&lines(&runner, 1)[0]);
+    let stopped_at = Instant::now();
+    runner.stop(id);
+    let (_, end) = finish(&runner, id);
+    assert_eq!(end.exit, RunExit::Stopped);
+    assert!(stopped_at.elapsed() < STOP_GRACE + Duration::from_secs(1));
+    assert!(
+        gone_within(sleep, Duration::from_secs(1)),
+        "sleep {sleep} runs"
+    );
+}
+
+#[test]
+fn a_term_ignoring_command_is_killed() {
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, "trap '' TERM; echo $$; sleep 600");
+    let shell = pid(&lines(&runner, 1)[0]);
+    let stopped_at = Instant::now();
+    runner.stop(id);
+    let (_, end) = finish(&runner, id);
+    let took = stopped_at.elapsed();
+    assert_eq!(end.exit, RunExit::Stopped);
+    assert!(took >= STOP_GRACE, "ended after {took:?}");
+    assert!(
+        took < STOP_GRACE + Duration::from_secs(1),
+        "ended after {took:?}"
+    );
+    assert!(
+        signal_log(shell).contains(&Logged::Signal(Signal::KILL, false)),
+        "{:?}",
+        signal_log(shell)
+    );
+}
+
+#[test]
+fn stop_kills_a_descendant_the_shell_leaves_behind() {
+    let (mut runner, _) = runner();
+    let id = compile(
+        &mut runner,
+        1,
+        "echo $$; (trap '' TERM; exec sleep 600) & echo $!; wait",
+    );
+    let pids = lines(&runner, 2);
+    let (shell, sleep) = (pid(&pids[0]), pid(&pids[1]));
+    let stopped_at = Instant::now();
+    runner.stop(id);
+
+    // The shell exits on SIGTERM at once; the sleep ignores it. While the
+    // grace runs the shell is held unreaped, so its group stays ours.
+    thread::sleep(STOP_GRACE / 2);
+    assert_eq!(
+        proc_state(shell),
+        Some('Z'),
+        "the shell is held as a zombie"
+    );
+    assert!(!gone(sleep), "the sleep ignores SIGTERM");
+    let early = runner.take(RUN_TAKE_MAX);
+    assert!(
+        early.as_ref().is_none_or(|u| u.end.is_none()),
+        "no end before the grace: {early:?}"
+    );
+
+    let (_, end) = finish(&runner, id);
+    let took = stopped_at.elapsed();
+    assert_eq!(end.exit, RunExit::Stopped);
+    assert!(took >= STOP_GRACE, "the end came after {took:?}");
+    assert!(
+        gone_within(
+            sleep,
+            (STOP_GRACE + Duration::from_secs(1)).saturating_sub(took)
+        ),
+        "sleep {sleep} survived the stop"
+    );
+    let log = signal_log(shell);
+    assert_eq!(
+        log,
+        [
+            Logged::Signal(Signal::TERM, false),
+            Logged::Signal(Signal::KILL, false),
+            Logged::Reaped,
+        ],
+        "the group got SIGKILL before the shell was reaped"
+    );
+}
+
+/// Every signal sent to `pgid` came before its leader's single reap.
+fn assert_signals_before_reap(pgid: Pid) -> Vec<Logged> {
+    let log = signal_log(pgid);
+    let reaps: Vec<usize> = (0..log.len())
+        .filter(|&i| log[i] == Logged::Reaped)
+        .collect();
+    assert_eq!(reaps.len(), 1, "one reap of {pgid}: {log:?}");
+    for (i, entry) in log.iter().enumerate() {
+        if let Logged::Signal(_, reaped) = entry {
+            assert!(!reaped && i < reaps[0], "a signal after the reap: {log:?}");
+        }
+    }
+    log
+}
+
+#[test]
+fn escalation_never_signals_after_the_leader_is_reaped() {
+    // A stopped run whose whole group exits on SIGTERM.
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, "echo $$; exec sleep 600");
+    let leader = pid(&lines(&runner, 1)[0]);
+    runner.stop(id);
+    let (_, end) = finish(&runner, id);
+    assert_eq!(end.exit, RunExit::Stopped);
+    let log = assert_signals_before_reap(leader);
+    assert_eq!(log[0], Logged::Signal(Signal::TERM, false));
+    runner.stop(id);
+    assert_eq!(signal_log(leader), log, "a second stop sends nothing");
+
+    // A run that finishes by itself while a stop races in: before its
+    // exit, between its exit and its reap, or after the reap. A stop that
+    // signalled makes the end `Stopped`; one that came late sends nothing.
+    for (n, delay) in [0, 1, 2, 3, 5, 200].into_iter().enumerate() {
+        let id = compile(&mut runner, 10 + n as u64, "exit 0");
+        let leader = runner.pgid(id).expect("a running compile");
+        thread::sleep(Duration::from_millis(delay));
+        runner.stop(id);
+        let (_, end) = finish(&runner, id);
+        let log = assert_signals_before_reap(leader);
+        let signalled = log.iter().any(|e| matches!(e, Logged::Signal(..)));
+        assert_eq!(
+            signalled,
+            end.exit == RunExit::Stopped,
+            "delay {delay} ms: {log:?}, {end:?}"
+        );
+    }
+
+    // A stop after the end was reported.
+    let id = compile(&mut runner, 20, "echo $$");
+    let (text, end) = finish(&runner, id);
+    assert_eq!(end.exit, RunExit::Code(0));
+    runner.stop(id);
+    assert_eq!(signal_log(pid(&text)), [Logged::Reaped]);
+}
+
+#[test]
+fn the_output_is_capped() {
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, r"head -c 20000000 /dev/zero | tr '\0' x");
+    let (text, end) = finish(&runner, id);
+    assert_eq!(text.len(), RUN_OUTPUT_CAP);
+    assert!(text.bytes().all(|b| b == b'x'));
+    assert_eq!(end.dropped, (20_000_000 - RUN_OUTPUT_CAP) as u64);
+    assert_eq!(end.exit, RunExit::Code(0));
+}
+
+#[test]
+fn a_character_cut_by_the_cap_is_dropped() {
+    let (mut runner, _) = runner();
+    let fill = RUN_OUTPUT_CAP - 1;
+    let command = format!(r"head -c {fill} /dev/zero | tr '\0' x; printf '\303\251abc'");
+    let id = compile(&mut runner, 1, &command);
+    let (text, end) = finish(&runner, id);
+    assert_eq!(text.len(), fill, "the cut 'é' is not shown");
+    assert!(text.bytes().all(|b| b == b'x'));
+    assert_eq!(end.dropped, 5, "both bytes of 'é', and 'abc'");
+}
+
+#[test]
+fn one_wake_while_output_waits() {
+    let (mut runner, wakes) = runner();
+    let id = compile(&mut runner, 1, "seq 1 200000");
+    let deadline = Instant::now() + WAIT;
+    while !runner.end_waiting() {
+        assert!(Instant::now() < deadline, "no end in {WAIT:?}");
+        thread::sleep(TICK);
+    }
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert!(runner.has_more());
+    let (text, _) = finish(&runner, id);
+    assert_eq!(text.lines().count(), 200_000);
+    assert!(!runner.has_more());
+    assert_eq!(wakes.load(Ordering::SeqCst), 1, "taking does not wake");
+
+    // Drained, so the next output wakes again.
+    let id = compile(&mut runner, 2, "echo again");
+    let deadline = Instant::now() + WAIT;
+    while wakes.load(Ordering::SeqCst) < 2 {
+        assert!(Instant::now() < deadline, "no second wake in {WAIT:?}");
+        thread::sleep(TICK);
+    }
+    assert_eq!(finish(&runner, id).0, "again\n");
+}
+
+#[test]
+fn take_respects_max() {
+    let (mut runner, _) = runner();
+    let line = "aé€😀\n";
+    let id = compile(&mut runner, 1, "yes 'aé€😀' | head -n 100000");
+    let (text, _) = finish(&runner, id);
+    assert_eq!(text, line.repeat(100_000));
+
+    // A small max lands inside characters; each take stays whole.
+    let id = compile(&mut runner, 2, "yes 'aé€😀' | head -n 1000");
+    let (text, _) = finish_with(&runner, id, 7);
+    assert_eq!(text, line.repeat(1000));
+}
+
+#[test]
+fn a_split_character_is_decoded_once() {
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, r"printf '\303'; sleep 0.2; printf '\251\n'");
+    assert_eq!(finish(&runner, id).0, "é\n");
+
+    let id = compile(&mut runner, 2, r"printf '\377a\n'");
+    assert_eq!(finish(&runner, id).0, "\u{FFFD}a\n");
+}
+
+#[test]
+fn a_new_compile_wakes_though_the_old_output_was_not_taken() {
+    // Replacing a slot the main loop never drained must not leave the wake
+    // flag set with nothing to take.
+    let (mut runner, wakes) = runner();
+    compile(&mut runner, 1, "echo old");
+    let deadline = Instant::now() + WAIT;
+    while !runner.end_waiting() {
+        assert!(Instant::now() < deadline, "no end in {WAIT:?}");
+        thread::sleep(TICK);
+    }
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    let id = compile(&mut runner, 2, "echo new");
+    let deadline = Instant::now() + WAIT;
+    while wakes.load(Ordering::SeqCst) < 2 {
+        assert!(Instant::now() < deadline, "no wake for the new run");
+        thread::sleep(TICK);
+    }
+    assert_eq!(finish(&runner, id).0, "new\n");
+}
+
+#[test]
+fn a_spawn_error_is_an_end() {
+    let (mut runner, wakes) = runner();
+    let id = RunId(1);
+    runner.compile(CompileJob {
+        id,
+        command: "true".to_owned(),
+        dir: PathBuf::from("/nonexistent/flash-runner-test"),
+    });
+    let (text, end) = finish(&runner, id);
+    assert_eq!(text, "");
+    assert!(matches!(end.exit, RunExit::SpawnFailed(_)), "{end:?}");
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn dropping_the_runner_kills_the_group() {
+    let (mut runner, _) = runner();
+    compile(&mut runner, 1, "echo $$; sleep 600 & echo $!; wait");
+    let pids = lines(&runner, 2);
+    let (shell, sleep) = (pid(&pids[0]), pid(&pids[1]));
+    drop(runner);
+    assert!(
+        gone_within(sleep, Duration::from_secs(1)),
+        "sleep {sleep} runs"
+    );
+    assert!(
+        gone_within(shell, Duration::from_secs(1)),
+        "sh {shell} runs"
+    );
+    assert_signals_before_reap(shell);
+}
+
+#[test]
+fn a_new_compile_stops_the_old_one() {
+    let (mut runner, _) = runner();
+    compile(&mut runner, 1, "sleep 600 & echo $!; wait");
+    let sleep = pid(&lines(&runner, 1)[0]);
+    let id = compile(&mut runner, 2, "echo two");
+    let (text, end) = finish(&runner, id);
+    assert_eq!((text.as_str(), end.exit), ("two\n", RunExit::Code(0)));
+    assert!(gone_within(sleep, STOP_GRACE + Duration::from_secs(1)));
+}
+
+#[test]
+fn the_end_does_not_wait_for_a_descendant_holding_the_pipe() {
+    // A run that was never stopped leaves its descendants alone (they are
+    // not known to be ours once the shell is reaped); its end still comes.
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, "sleep 30 & echo $!");
+    let (text, end) = finish(&runner, id);
+    let sleep = pid(&text);
+    let alive = !gone(sleep);
+    cleanup(sleep);
+    assert_eq!(end.exit, RunExit::Code(0));
+    assert!(alive, "the descendant was not signalled");
+}
+
+fn filter(runner: &mut Runner, command: &str, input: FilterInput, status_only: bool) -> RunId {
+    let id = RunId(1);
+    runner.filter(FilterJob {
+        id,
+        command: command.to_owned(),
+        dir: here(),
+        input,
+        status_only,
+    });
+    id
+}
+
+fn each(texts: &[&str]) -> FilterInput {
+    FilterInput::Each(texts.iter().map(|&t| t.to_owned()).collect())
+}
+
+fn filter_done(runner: &Runner) -> FilterDone {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let mut done = runner.take_filters();
+        if let Some(first) = done.pop() {
+            assert!(done.is_empty(), "one filter, one result");
+            return first;
+        }
+        assert!(Instant::now() < deadline, "no filter result in {WAIT:?}");
+        thread::sleep(TICK);
+    }
+}
+
+#[test]
+fn filters_pipe_each_input() {
+    let (mut runner, wakes) = runner();
+    let id = filter(&mut runner, "tr a-z A-Z", each(&["ab", "cd\n"]), false);
+    let done = filter_done(&runner);
+    assert_eq!(done.id, id);
+    assert_eq!(
+        done.result,
+        Ok(FilterOutput::Texts(vec!["AB".into(), "CD\n".into()]))
+    );
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert!(!runner.has_more());
+}
+
+#[test]
+fn a_filter_spawn_error_is_reported() {
+    let (mut runner, _) = runner();
+    runner.filter(FilterJob {
+        id: RunId(1),
+        command: "true".to_owned(),
+        dir: PathBuf::from("/nonexistent/flash-runner-test"),
+        input: FilterInput::Once,
+        status_only: false,
+    });
+    let done = filter_done(&runner);
+    assert!(
+        matches!(done.result, Err(FilterError::Spawn(_))),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn filter_once_runs_once() {
+    let (mut runner, _) = runner();
+    filter(&mut runner, "echo $$", FilterInput::Once, false);
+    match filter_done(&runner).result {
+        Ok(FilterOutput::Texts(texts)) => {
+            assert_eq!(texts.len(), 1);
+            pid(&texts[0]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn filter_nonzero_fails_with_stderr() {
+    let (mut runner, _) = runner();
+    filter(
+        &mut runner,
+        "echo bad >&2; exit 1",
+        FilterInput::Once,
+        false,
+    );
+    assert_eq!(
+        filter_done(&runner).result,
+        Err(FilterError::Exit {
+            index: 0,
+            exit: RunExit::Code(1),
+            stderr_line: "bad".into(),
+        })
+    );
+}
+
+#[test]
+fn status_only_reports_each() {
+    let (mut runner, _) = runner();
+    filter(&mut runner, "grep -q a", each(&["a", "b"]), true);
+    assert_eq!(
+        filter_done(&runner).result,
+        Ok(FilterOutput::Statuses(vec![true, false]))
+    );
+}
+
+#[test]
+fn filter_truncated() {
+    // The cap counts across the filter's selections.
+    let half = FILTER_OUTPUT_CAP / 2 + 1;
+    let (mut runner, _) = runner();
+    let command = format!(r"head -c {half} /dev/zero | tr '\0' x");
+    filter(&mut runner, &command, each(&["", ""]), false);
+    assert_eq!(filter_done(&runner).result, Err(FilterError::Truncated));
+}
+
+#[test]
+fn filter_not_utf8() {
+    let (mut runner, _) = runner();
+    filter(&mut runner, r"printf '\377'", FilterInput::Once, false);
+    assert_eq!(
+        filter_done(&runner).result,
+        Err(FilterError::NotUtf8 { index: 0 })
+    );
+}
+
+#[test]
+fn filter_stop() {
+    let (mut runner, _) = runner();
+    let id = filter(&mut runner, "sleep 600", FilterInput::Once, false);
+    thread::sleep(Duration::from_millis(200));
+    let stopped_at = Instant::now();
+    runner.stop(id);
+    assert_eq!(filter_done(&runner).result, Err(FilterError::Stopped));
+    assert!(stopped_at.elapsed() < STOP_GRACE + Duration::from_secs(1));
+}
+
+#[test]
+fn a_filter_input_larger_than_the_pipe_does_not_block() {
+    let input: String = (0..110_000).map(|i| format!("{i:09}\n")).collect();
+    assert!(input.len() >= 1 << 20);
+    let (mut runner, _) = runner();
+    filter(&mut runner, "cat", each(&[&input]), false);
+    assert_eq!(
+        filter_done(&runner).result,
+        Ok(FilterOutput::Texts(vec![input]))
+    );
+}
