@@ -223,7 +223,10 @@ alongside it.
   (two High: a completion over the save question, `m r` after a
   definition jump); all fixed (DECISIONS 088). Its third (`26d75ed`)
   found four (select-mode `X`, counts past the end, two label cases); all
-  fixed (DECISIONS 089). The independent review may start (owner).
+  fixed (DECISIONS 089). The independent fresh-context review
+  (`c3843d6`) found five (two Medium: highlights lost under an object
+  job, `g w` on long lines; one pre-existing grapheme-boundary bug at
+  chunk starts); all fixed (DECISIONS 090). Awaiting final approval.
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input

@@ -2973,3 +2973,54 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `editor::labels_tests::review_a_zero_width_grapheme_takes_no_letter`,
   `review_labels_are_not_shown_under_a_question`. The reviewer's 18
   tests from the three rounds pass unchanged.
+
+## 090 — The independent review (`c3843d6`): windows, hidden words, answers, boundaries
+
+- **Date:** 2026-11-22 (gate step 3, a fresh-context reviewer given only
+  the stage report and the code; owner: fix all, the faster way where
+  there is a choice)
+- **Decision:**
+  - **An object job keeps the highlight windows it replaces** (Medium).
+    The worker merges jobs per document; an object job has no windows,
+    so merging it over an unstarted highlight job dropped the edit's
+    highlights, and the editor, counting them as asked for, never asked
+    again. The merge keeps the replaced job's windows when the later job
+    asks for none (the same revision in practice; clamped to the text if
+    not). No cost on the key path.
+  - **`g w` skips what is hidden sideways** (Medium). The word scan
+    restarts past hidden stretches instead of walking them: forward, at
+    the next line once a word is right of the edge, or at the category
+    boundary before the left edge; backward, at the line start once a
+    word is left of the edge, or at the category boundary after the right
+    edge (`Layout::offset_at_column` finds the edge from the marks). The
+    restart points are word boundaries, so the labels are the
+    word-by-word scan's (a proptest compares them, 60 000 release cases).
+    A 3 MB line on screen: 1.3 s → 0.1 ms in release.
+  - **An interrupted `m r` puts the selection back** (Low): a wait ended
+    without its key (a question, a mode change) restores the selection it
+    replaced, if the document and the view's selection are still as it
+    left them; after an edit or a new selection, nothing is put back.
+  - **Object answers sort once** (Low): the captured nodes are sorted
+    once; gotos are binary searches per step, selects one sweep of the
+    cursors with a heap keyed by (length, match order), which keeps the
+    first-match tie-break. `99999 ] f` over 40 000 functions: 1.2 s → 87 ms
+    on the worker (the query itself, as in Helix; restricting it to a byte
+    range could cut grouped captures at the edge, so it is not done). A
+    proptest compares it with the scans (200 000 cases).
+  - **Grapheme boundaries at chunk starts follow UAX #29** (pre-existing):
+    unicode-segmentation 1.13.3 applies GB9b before GB5 in
+    `provide_context` (a Prepend before CR said "no break" at a chunk
+    start), and its chunked `next_boundary` can stop inside a Prepend +
+    regional-indicator cluster. `is_grapheme_boundary` asks over a stack
+    window of the chars on both sides when the offset starts a chunk; a
+    grapheme step landing on a chunk start (only a step that crossed
+    chunks can) is confirmed and stepped past. Prepend pieces join the
+    text strategies, which found the second case. No dependency change;
+    key p99 unchanged (185–249 µs).
+- **Evidence:** `flash-syntax` `tests::review_an_object_job_keeps_the_highlight_windows_it_replaces`,
+  `resolve_equivalence`; `editor::labels_tests::skips` (the equivalence
+  proptest, and a 3 MB line that took 61 s in debug without the skips);
+  `editor::surround_tests::review_an_interrupted_m_r_puts_the_selection_back`;
+  `text::tests::review_a_prepend_before_a_control_breaks_at_any_chunk_start`
+  and the text proptests with `small-chunks`. The reviewer's five
+  reproducers pass.
