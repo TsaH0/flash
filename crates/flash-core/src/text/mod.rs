@@ -292,11 +292,53 @@ impl Text {
         }
 
         let mut cursor = GraphemeCursor::new(offset, len, true);
-        let found = self.chunk_at(offset).and_then(|mut chunk| {
-            self.run_grapheme_query(&mut cursor, &mut chunk, GraphemeCursor::is_boundary)
-        });
+        let Some(mut chunk) = self.chunk_at(offset) else {
+            debug_assert!(false, "grapheme query left the text");
+            return true;
+        };
+        // At a chunk start, unicode-segmentation 1.13.3 asks for the chunk
+        // before as context and then applies GB9b (a Prepend joins what
+        // follows) before GB5 (a break before CR, LF or a control). So the
+        // query is put to a window holding the char before and the char
+        // at `offset` instead (contiguous text, `offset` inside it); any
+        // further context comes from the rope as usual (independent review
+        // of `c3843d6`: `'a\u{600}\r\n` at 4).
+        if chunk.start == offset {
+            if let Some(found) = self.boundary_in_window(&mut cursor, offset) {
+                return found;
+            }
+            cursor = GraphemeCursor::new(offset, len, true);
+        }
+        let found = self.run_grapheme_query(&mut cursor, &mut chunk, GraphemeCursor::is_boundary);
         debug_assert!(found.is_some(), "grapheme query left the text");
         found.unwrap_or(true)
+    }
+
+    /// `cursor` (at `offset`, a char boundary strictly inside the text)
+    /// asked over the window of the char before `offset` and the char at
+    /// it, copied into a stack buffer; context before the window from the
+    /// rope. `None` if the query wants anything else (the caller asks the
+    /// rope's chunks instead). No allocation.
+    fn boundary_in_window(&self, cursor: &mut GraphemeCursor, offset: usize) -> Option<bool> {
+        let before = self.chunk_at(offset - 1)?;
+        let prev = before.text[..offset - before.start].chars().next_back()?;
+        let at = self.chunk_at(offset)?;
+        let next = at.text[offset - at.start..].chars().next()?;
+        let mut buf = [0u8; 8];
+        let n = prev.encode_utf8(&mut buf).len();
+        let m = next.encode_utf8(&mut buf[n..]).len();
+        let window = std::str::from_utf8(&buf[..n + m]).ok()?;
+        let start = offset - n;
+        loop {
+            match cursor.is_boundary(window, start) {
+                Ok(found) => return Some(found),
+                Err(GraphemeIncomplete::PreContext(end)) => {
+                    let context = self.chunk_at(end.checked_sub(1)?)?;
+                    cursor.provide_context(&context.text[..end - context.start], context.start);
+                }
+                Err(_) => return None,
+            }
+        }
     }
 
     /// Moves `count` extended grapheme clusters from `offset` in
@@ -414,6 +456,25 @@ impl Text {
     /// the text in `direction`, with a fresh cursor. `None` only if the
     /// grapheme cursor misbehaves.
     fn grapheme_step(&self, position: usize, direction: Direction) -> Option<usize> {
+        let len = self.byte_len();
+        let mut at = self.grapheme_step_once(position, direction)?;
+        // unicode-segmentation 1.13.3's chunked `next_boundary` can stop at
+        // a chunk start that is not a boundary (a Prepend before regional
+        // indicators: `\u{600}🇺|🇸`), though its `is_boundary` there is
+        // right; such a stop is confirmed and stepped past (independent
+        // review of `c3843d6`). Only a step crossing chunks lands on a
+        // chunk start, so a step within a chunk pays nothing.
+        while at > 0
+            && at < len
+            && self.chunk_at(at).is_some_and(|c| c.start == at)
+            && !self.is_grapheme_boundary(at)
+        {
+            at = self.grapheme_step_once(at, direction)?;
+        }
+        Some(at)
+    }
+
+    fn grapheme_step_once(&self, position: usize, direction: Direction) -> Option<usize> {
         let mut cursor = GraphemeCursor::new(position, self.byte_len(), true);
         let mut chunk = self.step_chunk(position, direction)?;
         let found = match direction {
