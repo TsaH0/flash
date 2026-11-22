@@ -95,13 +95,120 @@ pub(crate) fn answer(
         return missing();
     };
     let nodes = captured(query, tree, text, index);
+    let ranges = resolve(text, nodes, &q.ranges, q.kind, q.count);
+    ObjectAnswer {
+        id: q.id,
+        ranges,
+        missing: false,
+    }
+}
+
+/// The answer for each of `ranges` from the captured `nodes` (in match
+/// order), as Helix 25.07.1's rules:
+/// - select: the smallest node containing the range's cursor (the first
+///   in match order among equally small ones);
+/// - goto forward: `count` times, the node with the least start after the
+///   cursor (ties: the longer); backward: the greatest end before it
+///   (ties: the earlier start); a step that finds nothing new stops.
+///
+/// A node ending at (or starting past) the text's end is refused.
+///
+/// O((nodes + ranges) log nodes + steps log nodes): the nodes are sorted
+/// once and each answer is a binary search, or for selects one sweep of
+/// the cursors in order with a heap of the nodes open there
+/// (independent review of `c3843d6`: scanning every node per range and
+/// per step was quadratic, 1.2 s for `99999 ] f` over 40 000 functions,
+/// on the worker that highlights every document).
+pub(crate) fn resolve(
+    text: &Text,
+    nodes: Vec<(usize, usize)>,
+    ranges: &[(usize, usize)],
+    kind: ObjectKind,
+    count: usize,
+) -> Vec<Option<(usize, usize)>> {
     let len = text.byte_len();
-    // Helix refuses a node that ends at (or starts past) the text's end.
     let usable = |&(s, e): &(usize, usize)| s < len && e < len;
-    let ranges = q
-        .ranges
+    match kind {
+        ObjectKind::Select { .. } => {
+            use std::collections::BinaryHeap;
+            // Node indices by start; cursors by position.
+            let mut by_start: Vec<usize> = (0..nodes.len()).collect();
+            by_start.sort_by_key(|&i| nodes[i].0);
+            let mut cursors: Vec<(usize, usize)> = ranges
+                .iter()
+                .enumerate()
+                .map(|(i, &r)| (cursor_of(text, r), i))
+                .collect();
+            cursors.sort_unstable();
+            let mut out = vec![None; ranges.len()];
+            // The open nodes, smallest (then first matched) on top; a node
+            // ending at or before the cursor is popped when it surfaces
+            // (cursors only move on, so it stays closed).
+            let mut open: BinaryHeap<Reverse<(usize, usize)>> = BinaryHeap::new();
+            let mut next = 0;
+            for (pos, i) in cursors {
+                while next < by_start.len() && nodes[by_start[next]].0 <= pos {
+                    let n = by_start[next];
+                    open.push(Reverse((nodes[n].1 - nodes[n].0, n)));
+                    next += 1;
+                }
+                while let Some(&Reverse((_, n))) = open.peek() {
+                    if nodes[n].1 > pos {
+                        break;
+                    }
+                    open.pop();
+                }
+                out[i] = open.peek().map(|&Reverse((_, n))| nodes[n]).filter(usable);
+            }
+            out
+        }
+        ObjectKind::Goto { forward } => {
+            let mut sorted = nodes;
+            if forward {
+                sorted.sort_unstable_by_key(|&(s, e)| (s, Reverse(e)));
+            } else {
+                sorted.sort_unstable_by_key(|&(s, e)| (e, Reverse(s)));
+            }
+            ranges
+                .iter()
+                .map(|&range| {
+                    let mut last = range;
+                    for _ in 0..count.max(1) {
+                        let pos = cursor_of(text, last);
+                        let next = if forward {
+                            let i = sorted.partition_point(|&(s, _)| s <= pos);
+                            sorted.get(i).copied()
+                        } else {
+                            let i = sorted.partition_point(|&(_, e)| e < pos);
+                            i.checked_sub(1).map(|i| sorted[i])
+                        };
+                        match next.filter(usable) {
+                            Some(r) if r != last => last = r,
+                            _ => break,
+                        }
+                    }
+                    (last != range).then_some(last)
+                })
+                .collect()
+        }
+    }
+}
+
+/// The scans [`resolve`] replaced (every node per range and per step), for
+/// its equivalence test.
+#[cfg(test)]
+pub(crate) fn resolve_by_scan(
+    text: &Text,
+    nodes: Vec<(usize, usize)>,
+    ranges: &[(usize, usize)],
+    kind: ObjectKind,
+    count: usize,
+) -> Vec<Option<(usize, usize)>> {
+    let len = text.byte_len();
+    let usable = |&(s, e): &(usize, usize)| s < len && e < len;
+    ranges
         .iter()
-        .map(|&range| match q.kind {
+        .map(|&range| match kind {
             ObjectKind::Select { .. } => {
                 let pos = cursor_of(text, range);
                 nodes
@@ -113,7 +220,7 @@ pub(crate) fn answer(
             }
             ObjectKind::Goto { forward } => {
                 let mut last = range;
-                for _ in 0..q.count.max(1) {
+                for _ in 0..count.max(1) {
                     let pos = cursor_of(text, last);
                     let next = if forward {
                         nodes
@@ -136,10 +243,5 @@ pub(crate) fn answer(
                 (last != range).then_some(last)
             }
         })
-        .collect();
-    ObjectAnswer {
-        id: q.id,
-        ranges,
-        missing: false,
-    }
+        .collect()
 }
