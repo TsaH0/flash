@@ -572,3 +572,70 @@ fn map_selection_from_maps_like_a_commit_or_gives_none() {
     insert(&mut doc, "Q");
     assert_eq!(doc.map_selection_from(rev(0), &saved), None, "evicted");
 }
+
+#[test]
+fn a_read_only_document_refuses_commits() {
+    let (mut doc, v) = doc_with_views("abc", 1);
+    let txn = || Transaction::new(ChangeSet::from_edits(3, [(0..0, "x")]).unwrap(), None);
+    doc.commit(v[0], txn()).unwrap();
+    doc.undo(v[0]).unwrap();
+    assert!(!doc.is_read_only());
+    doc.set_read_only(true);
+    assert!(doc.is_read_only());
+    let (text, revision, head) = (doc.text().to_string(), doc.revision(), doc.history().head());
+    assert_eq!(doc.commit(v[0], txn()), Err(CommitError::ReadOnly));
+    assert_eq!(
+        doc.commit_with(v[0], txn(), Record::step(Timestamp::ZERO)),
+        Err(CommitError::ReadOnly)
+    );
+    assert_eq!(doc.undo(v[0]), Err(CommitError::ReadOnly));
+    assert_eq!(doc.redo(v[0]), Err(CommitError::ReadOnly));
+    assert_eq!(doc.goto(v[0], NodeId::ROOT), Err(CommitError::ReadOnly));
+    assert_eq!(doc.text().to_string(), text);
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.history().head(), head);
+    doc.set_read_only(false);
+    doc.redo(v[0]).unwrap();
+}
+
+#[test]
+fn append_untracked_maps_selections_and_leaves_no_history() {
+    let (mut doc, v) = doc_with_views("abc", 2);
+    doc.set_selection(v[0], Selection::single(Range::new(0, 1)))
+        .unwrap();
+    doc.set_selection(v[1], Selection::point(3)).unwrap();
+    let id = doc
+        .add_marker(MarkerSpec::new(
+            1,
+            2,
+            crate::marker::Namespace(7),
+            crate::editor::Owner::CONFIG,
+        ))
+        .expect("marker in range");
+    let before = doc.revision();
+    let rev = doc.append_untracked("def\n");
+    assert_eq!(doc.text().to_string(), "abcdef\n");
+    assert_eq!(rev, doc.revision());
+    assert_eq!(rev, before.next());
+    assert_eq!(
+        doc.selection(v[0]),
+        Some(&Selection::single(Range::new(0, 1)))
+    );
+    let end = doc.selection(v[1]).unwrap().primary();
+    assert!(end.head() == end.anchor() && end.head() <= 7);
+    let m = doc.markers().get(id).unwrap();
+    assert_eq!((m.start, m.end), (1, 2));
+    assert_eq!(doc.history().len(), 1);
+    assert_eq!(doc.history().head(), NodeId::ROOT);
+    assert!(!doc.is_modified());
+    // The empty piece changes nothing.
+    assert_eq!(doc.append_untracked(""), rev);
+
+    let rev2 = doc.reset_untracked("xy");
+    assert_eq!(doc.text().to_string(), "xy");
+    assert_eq!(rev2, rev.next());
+    assert_eq!(doc.history().len(), 1);
+    for &id in &v {
+        doc.selection(id).unwrap().validate(doc.text()).unwrap();
+    }
+}

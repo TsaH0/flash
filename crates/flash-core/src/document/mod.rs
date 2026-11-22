@@ -21,7 +21,7 @@ use std::time::Duration;
 use slotmap::SecondaryMap;
 use smallvec::SmallVec;
 
-use crate::changeset::{Assoc, ChangeSet, ChangeSetError};
+use crate::changeset::{Assoc, ChangeSet, ChangeSetBuilder, ChangeSetError};
 use crate::editor::ViewId;
 use crate::file::{DiskState, Loaded};
 use crate::lsp::{Change, DocLsp};
@@ -148,6 +148,10 @@ pub struct Document {
     syntax: Option<DocSyntax>,
     /// The language server attachment and its change log (Stage 10).
     lsp: Option<DocLsp>,
+    /// Refuses every edit and history move (the compilation output).
+    read_only: bool,
+    /// A name to show instead of a path (`*compilation*`).
+    name: Option<String>,
 }
 
 /// What a commit does to history.
@@ -195,6 +199,8 @@ impl Document {
             language: None,
             syntax: None,
             lsp: None,
+            read_only: false,
+            name: None,
         }
     }
 
@@ -230,6 +236,24 @@ impl Document {
 
     pub fn line_ending(&self) -> LineEnding {
         self.line_ending
+    }
+
+    /// Whether commits, undo, redo and goto are refused.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
+    }
+
+    /// The name shown instead of a path, if any.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub fn set_name(&mut self, name: Option<String>) {
+        self.name = name;
     }
 
     /// The undo tree.
@@ -558,7 +582,7 @@ impl Document {
     /// mapped through the inverse. Returns the revision afterwards, or
     /// `None` at the root (nothing changes). A one-step [`goto`](Self::goto).
     pub fn undo(&mut self, view: ViewId) -> Result<Option<Revision>, CommitError> {
-        self.check_view(view)?;
+        self.check_writable(view)?;
         match self.history.head_node().parent() {
             Some(parent) => self.goto(view, parent),
             None => Ok(None),
@@ -569,7 +593,7 @@ impl Document {
     /// behalf of `view`, which gets the selection stored after it. `None`
     /// if the head has no children. A one-step [`goto`](Self::goto).
     pub fn redo(&mut self, view: ViewId) -> Result<Option<Revision>, CommitError> {
-        self.check_view(view)?;
+        self.check_writable(view)?;
         match self.history.head_node().last_child() {
             Some(child) => self.goto(view, child),
             None => Ok(None),
@@ -583,7 +607,7 @@ impl Document {
     /// `target` is the head. The steps are composed by reference; they are
     /// copied only when markers must be mapped through each in turn.
     pub fn goto(&mut self, view: ViewId, target: NodeId) -> Result<Option<Revision>, CommitError> {
-        self.check_view(view)?;
+        self.check_writable(view)?;
         if self.history.node(target).is_none() {
             return Err(CommitError::NoSuchNode(target));
         }
@@ -632,6 +656,9 @@ impl Document {
         txn: Transaction,
         mut step: Step,
     ) -> Result<Revision, CommitError> {
+        if self.read_only {
+            return Err(CommitError::ReadOnly);
+        }
         let marker_steps = match &mut step {
             Step::Move { steps, .. } => std::mem::take(steps),
             Step::Record(_) => Vec::new(),
@@ -767,6 +794,13 @@ impl Document {
         }
     }
 
+    fn check_writable(&self, view: ViewId) -> Result<(), CommitError> {
+        if self.read_only {
+            return Err(CommitError::ReadOnly);
+        }
+        self.check_view(view)
+    }
+
     fn check_view(&self, view: ViewId) -> Result<(), CommitError> {
         if self.selections.contains_key(view) {
             Ok(())
@@ -811,6 +845,71 @@ impl Document {
         Ok(())
     }
 
+    /// Appends `piece` at the end without a view and without history; maps
+    /// every view's selection and the markers; advances the revision.
+    /// An empty `piece` changes nothing.
+    pub fn append_untracked(&mut self, piece: &str) -> Revision {
+        if piece.is_empty() {
+            return self.revision;
+        }
+        let len = self.text.byte_len();
+        let mut b = ChangeSetBuilder::new(len);
+        b.retain(len).insert(piece);
+        self.apply_untracked(b.finish().expect("a change set that fits the text"))
+    }
+
+    /// Replaces the whole text with `text`; history reset to one root node.
+    pub fn reset_untracked(&mut self, text: &str) -> Revision {
+        let len = self.text.byte_len();
+        let changes = ChangeSet::from_edits(len, [(0..len, text)])
+            .expect("a replacement of the whole text fits");
+        let revision = self.apply_untracked(changes);
+        self.history = History::new(self.text.byte_len());
+        self.saved = NodeId::ROOT;
+        self.saving.clear();
+        revision
+    }
+
+    /// Applies `changes` (valid for the text) outside history: selections,
+    /// markers, syntax and the log follow it, as in a commit.
+    fn apply_untracked(&mut self, changes: ChangeSet) -> Revision {
+        if changes.is_identity() {
+            return self.revision;
+        }
+        let before = (self.syntax.is_some() || self.lsp.is_some()).then(|| self.text.clone());
+        let mut mapped: SmallVec<[(ViewId, Selection); 4]> = SmallVec::new();
+        for (id, selection) in &self.selections {
+            match selection.map(&changes) {
+                Ok(s) => mapped.push((id, s)),
+                Err(e) => {
+                    debug_assert!(false, "valid selection failed to map: {e}");
+                    mapped.push((id, Selection::point(0)));
+                }
+            }
+        }
+        if let Err(e) = changes.apply_validated(&mut self.text) {
+            debug_assert!(false, "change set failed after validation: {e}");
+            return self.revision;
+        }
+        for (id, selection) in mapped {
+            self.selections[id] = selection;
+        }
+        self.markers.map(&changes);
+        if let (Some(syntax), Some(before)) = (&mut self.syntax, &before) {
+            syntax.record(before, &changes, &self.text);
+        }
+        self.revision = self.revision.next();
+        if let (Some(lsp), Some(before)) = (&mut self.lsp, &before) {
+            lsp.record(Change {
+                revision: self.revision,
+                before: before.clone(),
+                changes: changes.clone(),
+            });
+        }
+        self.log.push(self.revision, changes);
+        self.revision
+    }
+
     /// Starts tracking a selection for `view`, at offset 0.
     pub(crate) fn add_view(&mut self, view: ViewId) {
         self.selections.insert(view, Selection::point(0));
@@ -845,6 +944,8 @@ pub enum CommitError {
     NoSuchNode(NodeId),
     /// The transaction or selection does not fit the text.
     Transaction(TransactionError),
+    /// The document is read-only.
+    ReadOnly,
 }
 
 impl From<TransactionError> for CommitError {
@@ -859,6 +960,7 @@ impl fmt::Display for CommitError {
             Self::NoSuchView(v) => write!(f, "view {v:?} does not show this document"),
             Self::NoSuchNode(n) => write!(f, "no history node {}", n.index()),
             Self::Transaction(e) => e.fmt(f),
+            Self::ReadOnly => f.write_str("document is read-only"),
         }
     }
 }
@@ -867,7 +969,7 @@ impl std::error::Error for CommitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transaction(e) => Some(e),
-            Self::NoSuchView(_) | Self::NoSuchNode(_) => None,
+            Self::NoSuchView(_) | Self::NoSuchNode(_) | Self::ReadOnly => None,
         }
     }
 }

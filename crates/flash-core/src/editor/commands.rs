@@ -460,10 +460,14 @@ impl Editor {
         let modified = self
             .documents
             .values()
-            .filter(|d| d.is_modified() && !d.is_being_saved())
+            .filter(|d| !d.is_read_only() && d.is_modified() && !d.is_being_saved())
             .count();
         if modified == 0 {
-            if self.documents.values().any(|d| d.is_modified()) {
+            if self
+                .documents
+                .values()
+                .any(|d| !d.is_read_only() && d.is_modified())
+            {
                 self.quit_after = Some(QuitAfter::Saves);
                 return self.notify("waiting for the save to finish before quitting");
             }
@@ -492,7 +496,7 @@ impl Editor {
             return Effects::default();
         };
         let document = &self.documents[doc];
-        if document.views().count() == 1 && document.is_modified() {
+        if document.views().count() == 1 && !document.is_read_only() && document.is_modified() {
             let name = document
                 .path()
                 .map(display)

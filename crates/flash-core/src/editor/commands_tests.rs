@@ -918,3 +918,13 @@ fn cmd(ed: &mut Editor, name: &str) -> Effects {
     fx.requests |= !ed.requests.is_empty();
     fx
 }
+
+#[test]
+fn quit_ignores_read_only_documents() {
+    let (mut ed, doc, _) = editor_with("abc", None);
+    typed(&mut ed, "x");
+    ed.documents[doc].set_read_only(true);
+    assert!(ed.documents[doc].is_modified());
+    let fx = ed.handle(&ctrl('q'));
+    assert!(fx.quit && !fx.prompt, "a read-only document never asks");
+}
