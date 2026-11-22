@@ -421,6 +421,39 @@ impl Layout {
         }
     }
 
+    /// Without wrapping: the offset of the grapheme of `line` drawn over
+    /// logical column `column` (the first whose cells reach past it), or
+    /// the line's content end if none does. Walks from the nearest mark,
+    /// extending a long line's marks to `column` first, so a long line
+    /// costs about the marks' spacing once they reach it.
+    pub(crate) fn offset_at_column(
+        &mut self,
+        text: &Text,
+        line: usize,
+        column: usize,
+    ) -> Option<usize> {
+        let range = text.line_range(line).ok()?;
+        self.extend_to_column(text, line, column);
+        let tab = self.config.tab_width;
+        let marks = self.marks_mut(range.start, range.end);
+        let i = marks.partition_point(|m| m.column <= column);
+        let m = marks[i.saturating_sub(1)];
+        let (mut pos, mut col) = (m.offset, m.column);
+        for g in text.graphemes(pos, Direction::Forward).ok()? {
+            if pos >= range.end {
+                break;
+            }
+            walked();
+            let w = grapheme_width(&g, col, tab);
+            if col + w > column {
+                break;
+            }
+            col += w;
+            pos += g.len();
+        }
+        Some(pos.min(range.end))
+    }
+
     /// Without wrapping: [`extend_to_column`](Self::extend_to_column) for
     /// the long lines among `height` lines from `top`. Short lines are
     /// skipped by scanning their bytes for the newline (at most [`LONG`]

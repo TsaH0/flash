@@ -105,8 +105,58 @@ enum Seen {
     Shown,
     /// Off screen sideways, on a visible line.
     Hidden,
+    /// Hidden, and so is everything up to this offset in the scan's
+    /// direction: the scan restarts there (a line start, or where one
+    /// grapheme category gives way to another, so the words found from it
+    /// are those the scan would have reached).
+    Skip(usize),
     /// Past the screen in the scan's direction: nothing further is shown.
     Past,
+}
+
+/// Where a grapheme is drawn relative to the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Shown,
+    /// Left of the left edge, or right of the right edge (no wrap).
+    Left,
+    Right,
+    /// Past the screen in the scan's direction.
+    Past,
+}
+
+/// The start of the run of graphemes of `pos`'s category that holds `pos`
+/// (a word boundary at or before it).
+fn run_start(text: &Text, pos: usize) -> usize {
+    let Some(c) = text
+        .graphemes(pos, Direction::Forward)
+        .ok()
+        .and_then(|mut g| g.next())
+        .map(|g| category(&g))
+    else {
+        return pos;
+    };
+    let back: usize = text.graphemes(pos, Direction::Backward).map_or(0, |g| {
+        g.take_while(|g| category(g) == c).map(|g| g.len()).sum()
+    });
+    pos - back
+}
+
+/// The end of the run of graphemes of `pos`'s category that starts at or
+/// holds `pos` (a word boundary at or after it).
+fn run_end(text: &Text, pos: usize) -> usize {
+    let mut g = match text.graphemes(pos, Direction::Forward) {
+        Ok(g) => g,
+        Err(_) => return pos,
+    };
+    let Some(first) = g.next() else {
+        return pos;
+    };
+    let c = category(&first);
+    pos + first.len()
+        + g.take_while(|g| category(g) == c)
+            .map(|g| g.len())
+            .sum::<usize>()
 }
 
 /// Helix's `jump_to_word` candidates between `start` and `end` around
@@ -158,6 +208,12 @@ fn candidates(
             match seen(fwd.start(), true) {
                 Seen::Shown => {}
                 Seen::Hidden => continue,
+                Seen::Skip(to) => {
+                    if to > fwd.head() {
+                        fwd = Range::point(to);
+                    }
+                    continue;
+                }
                 Seen::Past => {
                     fwd_done = true;
                     break;
@@ -182,6 +238,12 @@ fn candidates(
             match seen(rev.start(), false) {
                 Seen::Shown => {}
                 Seen::Hidden => continue,
+                Seen::Skip(to) => {
+                    if to < rev.head() {
+                        rev = Range::point(to);
+                    }
+                    continue;
+                }
                 Seen::Past => {
                     rev_done = true;
                     break;
@@ -237,6 +299,19 @@ impl Editor {
     /// `g w`: labels the words on `view`'s visible lines and waits for two
     /// letters (Helix's `jump_to_word`).
     pub(crate) fn start_jump_labels(&mut self, view: ViewId, extend: bool) -> Effects {
+        self.start_jump_labels_with(view, extend, true)
+    }
+
+    /// [`start_jump_labels`](Self::start_jump_labels); `skips`: off, the
+    /// scan walks hidden stretches word by word (the reference the skips
+    /// are tested against).
+    pub(crate) fn start_jump_labels_with(
+        &mut self,
+        view: ViewId,
+        extend: bool,
+        skips: bool,
+    ) -> Effects {
+        let skip = |s: Seen| if skips { s } else { Seen::Hidden };
         self.scroll(view);
         let Some(v) = self.views.get_mut(view) else {
             return Effects::default();
@@ -267,10 +342,8 @@ impl Editor {
             }
         }
         let layout = &mut v.layout;
-        let mut place = |at: usize, forward: bool| {
-            let Some(loc) = layout.locate(text, at) else {
-                return Seen::Hidden;
-            };
+        let place = |layout: &mut crate::layout::Layout, at: usize, forward: bool| {
+            let loc = layout.locate(text, at)?;
             let row = (loc.line, loc.row);
             let (before, after) = (loc.column < left, loc.column >= left + width);
             // Forward: below the last row, or right of the last line's
@@ -280,16 +353,17 @@ impl Editor {
             } else {
                 row < first || (row.0 == first.0 && !wrap && before)
             };
-            if past {
-                Seen::Past
-            } else if !wrap && (before || after) {
-                Seen::Hidden
+            let place = if past {
+                Place::Past
+            } else if !wrap && before {
+                Place::Left
+            } else if !wrap && after {
+                Place::Right
             } else {
-                Seen::Shown
-            }
+                Place::Shown
+            };
+            Some((place, loc.line))
         };
-        // Both letters must be drawn: the word's first grapheme and its
-        // second (a review of `9a8af5b`: a four-column pane showed one).
         // A letter needs a cell: a zero-width grapheme (U+1160) gets none
         // drawn (review of `26d75ed`). Word graphemes are never tabs, so
         // the column does not matter.
@@ -299,15 +373,40 @@ impl Editor {
                 .and_then(|mut g| g.next())
                 .is_some_and(|g| crate::width::grapheme_width(&g, 0, NonZeroU8::MIN) > 0)
         };
-        let mut seen = |at: usize, forward: bool| match place(at, forward) {
-            Seen::Shown => {
-                let second = mode::next(text, at);
-                match place(second, forward) {
-                    Seen::Shown if has_cell(at) && has_cell(second) => Seen::Shown,
-                    _ => Seen::Hidden,
+        // What follows a hidden word on its line, in the scan's direction,
+        // is hidden too as far as the visible part: the scan skips there
+        // instead of walking it (independent review of `c3843d6`: a 3 MB
+        // line on screen made `g w` take a second).
+        let next_line = |line: usize| line_to_offset(text, line + 1);
+        let mut seen = |at: usize, forward: bool| {
+            let Some((first_place, line)) = place(layout, at, forward) else {
+                return Seen::Hidden;
+            };
+            match (first_place, forward) {
+                (Place::Past, _) => Seen::Past,
+                (Place::Right, true) => skip(Seen::Skip(next_line(line))),
+                (Place::Left, true) => skip(
+                    layout
+                        .offset_at_column(text, line, left)
+                        .map_or(Seen::Hidden, |o| Seen::Skip(run_start(text, o))),
+                ),
+                (Place::Left, false) => skip(Seen::Skip(line_to_offset(text, line))),
+                (Place::Right, false) => skip(
+                    layout
+                        .offset_at_column(text, line, left + width)
+                        .map_or(Seen::Hidden, |o| Seen::Skip(run_end(text, o))),
+                ),
+                (Place::Shown, _) => {
+                    // Both letters must be drawn: the word's first grapheme
+                    // and its second (a review of `9a8af5b`).
+                    let second = mode::next(text, at);
+                    match place(layout, second, forward).map(|p| p.0) {
+                        Some(Place::Shown) if has_cell(at) && has_cell(second) => Seen::Shown,
+                        Some(Place::Right) if forward => skip(Seen::Skip(next_line(line))),
+                        _ => Seen::Hidden,
+                    }
                 }
             }
-            other => other,
         };
         let start = line_to_offset(text, first.0);
         let end = line_to_offset(text, last.0 + 1);
