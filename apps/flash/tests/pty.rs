@@ -966,7 +966,9 @@ fn a_config_file_binds_keys_and_reloads_at_runtime() {
 /// Not a check: measures the whole interactive path (input thread,
 /// channel, command, frame, write to a pty) for 500 keys typed 5 ms apart
 /// into a 1 MB file, and appends the latency log line to
-/// `$FLASH_PTY_LATENCY_OUT`. Run with `--ignored`. The renderer writes
+/// `$FLASH_PTY_LATENCY_OUT`, then a `pty-side` line: the delay from
+/// writing each key to the pty to the first and the last byte after it,
+/// beside the log's key p99. Run with `--ignored`. The renderer writes
 /// what changed (`$FLASH_PTY_RENDER`: `full`, `rows`, or `cells`, the
 /// default).
 #[test]
@@ -1038,6 +1040,26 @@ fn interactive_latency() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     thread::sleep(Duration::from_secs(settle));
+    // `FLASH_PTY_RUN=flood|hang` (Stage 11c-1): before the keys, `space x`
+    // runs a command that floods output or never ends; focus stays in the
+    // source pane (DECISIONS 092, decision 6).
+    let run = std::env::var("FLASH_PTY_RUN").ok();
+    if let Some(run) = &run {
+        assert!(!server, "FLASH_PTY_RUN is for runs without FLASH_PTY_LSP");
+        let command = match run.as_str() {
+            "flood" => "while :; do echo 'a.rs:1:1: flood'; done",
+            "hang" => "sleep 600",
+            other => panic!("FLASH_PTY_RUN={other}: expected flood or hang"),
+        };
+        // Typed as the keys below are, 5 ms apart: in one write, the
+        // command's 40-odd keys are handled as one batch and their wait
+        // for each other would be in the log as key latency.
+        for &b in format!(" x{command}\r").as_bytes() {
+            s.send(&[b]);
+            thread::sleep(Duration::from_millis(5));
+        }
+        s.wait_until("the output pane", |s| unstyled(&s.text()).contains("# in"));
+    }
     // Typing is measured in insert mode.
     s.send(b"i");
     let keys: &[&[u8]] = &[
@@ -1052,7 +1074,9 @@ fn interactive_latency() {
         !(labels && server),
         "FLASH_PTY_LABELS is for runs without FLASH_PTY_LSP"
     );
+    let mut sent = Vec::with_capacity(500);
     for i in 0..500 {
+        sent.push(Instant::now());
         if server && i % 25 == 24 {
             // Ctrl+Space: a completion (the next key closes the list).
             s.send(b"\x00");
@@ -1081,6 +1105,22 @@ fn interactive_latency() {
         s.send(b"\x1b");
         thread::sleep(Duration::from_millis(100));
     }
+    // The terminal's side (Stage 11c-1, both numbers): from writing each
+    // key to the first and the last byte of output after it, up to 300 ms
+    // past the last key.
+    let until = *sent.last().unwrap() + Duration::from_millis(300);
+    while Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let arrivals: Vec<Instant> = s
+        .arrivals
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .filter(|&a| a <= until)
+        .collect();
+    let (first, last) = key_delays(&sent, &arrivals);
     // Quit without saving: C-c leaves insert mode, `:q`, then confirm (the
     // output may hold only the changed cells of the question, so it is
     // not looked for).
@@ -1089,6 +1129,31 @@ fn interactive_latency() {
     s.send(b"y");
     assert!(s.wait_exit().success());
     s.assert_restored();
+    // After the app's own line (written at exit), with its key p99 beside
+    // the terminal's.
+    let log = fs::read_to_string(&out).unwrap();
+    let log_p99 = log
+        .lines()
+        .rev()
+        .find(|l| l.contains(r#""source":"interactive""#))
+        .and_then(|l| {
+            let at = l.find(r#""p99_ns":"#)? + r#""p99_ns":"#.len();
+            l[at..]
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .expect("the app's latency line");
+    let mut f = OpenOptions::new().append(true).open(&out).unwrap();
+    writeln!(
+        f,
+        r#"{{"source":"pty-side","run":"{}","render":"{render}","ext":"{ext}","log_p99_ns":{log_p99},"first_byte":{},"last_byte":{}}}"#,
+        run.as_deref().unwrap_or("none"),
+        percentiles(first),
+        percentiles(last)
+    )
+    .unwrap();
 }
 
 /// For each key sent at `sent[i]`: when the first and the last output
@@ -1470,6 +1535,214 @@ fn auto_completion_shows_the_list_after_a_pause() {
         "beta_value\nfn main() {}\n"
     );
     s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
+// ---- Stage 11c-1: the runner ----
+
+/// `space x` from normal mode with `command`, then waits for the output
+/// pane's first line (`$ command  # in dir`; `# in` is drawn nowhere
+/// else).
+fn compile(s: &mut Session, command: &str) {
+    s.send(format!(" x{command}\r").as_bytes());
+    s.wait_until("the output pane", |s| unstyled(&s.text()).contains("# in"));
+}
+
+/// The number the command printed after `pid ` (the command itself,
+/// drawn too, shows `pid $$`).
+fn printed_pid(s: &mut Session) -> u32 {
+    let mut pid = None;
+    s.wait_until("the printed pid", |s| {
+        let t = unstyled(&s.text());
+        pid = t.match_indices("pid ").find_map(|(i, m)| {
+            let digits: String = t[i + m.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().ok()
+        });
+        pid.is_some()
+    });
+    pid.unwrap()
+}
+
+/// Whether `pid` is a live process named `comm` (not a zombie).
+fn runs(pid: u32, comm: &str) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim_end() == comm)
+        && !matches!(state(pid), 'Z' | '?')
+}
+
+/// A run's process, killed when dropped if it still runs: a test that
+/// fails leaves no `sleep 600` or `yes` behind.
+struct Stray(u32, &'static str);
+
+impl Drop for Stray {
+    fn drop(&mut self) {
+        if runs(self.0, self.1) {
+            let _ = Command::new("kill")
+                .args(["-KILL", &self.0.to_string()])
+                .status();
+        }
+    }
+}
+
+/// Types `a` to `z` in insert mode before `rest` (the line's text), each
+/// key drawn within 2 s, as in
+/// `a_server_flooding_diagnostics_does_not_hold_up_typing`; then `esc`.
+fn type_the_alphabet(s: &mut Session, rest: &str) {
+    s.send(b"i");
+    let mut typed = String::new();
+    for c in 'a'..='z' {
+        let before = s.text().len();
+        let start = Instant::now();
+        s.send(c.to_string().as_bytes());
+        typed.push(c);
+        let line = format!("{typed}{rest}");
+        s.wait_until("the key", |s| unstyled(&s.text()[before..]).contains(&line));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "key {c} took {:?}",
+            start.elapsed()
+        );
+    }
+    // Esc alone: with the next bytes in one read it would be Alt.
+    let before = s.text().len();
+    s.send(b"\x1b");
+    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
+}
+
+/// The last whole frame in `text` (a synchronized update), unstyled.
+fn last_frame(text: &str) -> String {
+    let Some(end) = text.rfind("\x1b[?2026l") else {
+        return String::new();
+    };
+    let start = text[..end].rfind("\x1b[?2026h").unwrap_or(0);
+    unstyled(&text[start..end])
+}
+
+/// Whether each of `words` is in `frame`, in this order.
+fn in_order(frame: &str, words: &[&str]) -> bool {
+    let at: Vec<Option<usize>> = words.iter().map(|w| frame.find(w)).collect();
+    at.iter().all(Option::is_some) && at.windows(2).all(|w| w[0] < w[1])
+}
+
+/// `space x`: the output and the finish line in the pane below, the exit
+/// status and the time; `] q` then opens the error's file (relative to
+/// the run's directory) on its line in the source pane.
+#[test]
+fn space_x_shows_output_and_the_finish_line() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("doc.txt"), "abc\n").unwrap();
+    fs::write(dir.path().join("x.txt"), "first\nsecond\nthird\n").unwrap();
+    let mut s = Session::start_in(dir.path(), &[Path::new("doc.txt")], &[]);
+    s.wait_ready();
+    // The error line is printed, not typed: it is drawn only as output.
+    compile(&mut s, r"printf 'x.txt:%d:1: bad\n' 2; exit 2");
+    s.wait_until("the output and the finish line", |s| {
+        let t = unstyled(&s.text());
+        t.contains("x.txt:2:1: bad") && t.contains("exited with status 2 in ")
+    });
+    let before = s.text().len();
+    s.send(b"]q");
+    s.wait_until("x.txt on line 2", |s| {
+        let t = unstyled(&s.text()[before..]);
+        t.contains("x.txt  2:1") && t.contains("second")
+    });
+    s.send(b":q\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
+/// A command that never ends (`sleep 600`) holds nothing up: each key is
+/// drawn within the bound; `:q!` exits at once, the sleep is killed and
+/// the terminal restored.
+#[test]
+fn a_hung_command_keeps_typing_responsive() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("doc.txt"), "abc\n").unwrap();
+    let mut s = Session::start_in(dir.path(), &[Path::new("doc.txt")], &[]);
+    s.wait_ready();
+    // The shell prints its pid, then becomes the sleep.
+    compile(&mut s, "echo pid $$; exec sleep 600");
+    let pid = printed_pid(&mut s);
+    let _stray = Stray(pid, "sleep");
+    s.wait_until("the sleep", |_| runs(pid, "sleep"));
+    type_the_alphabet(&mut s, "abc");
+    let start = Instant::now();
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+    s.wait_until("the sleep gone", |_| !runs(pid, "sleep"));
+    s.assert_restored();
+}
+
+/// A command flooding output (`yes`) holds nothing up: it writes far more
+/// than the 256 KiB a frame takes, so the main loop is still taking its
+/// output (frame after frame, without a new wake) while the keys arrive.
+/// Each key is drawn within the bound. Stopped from the pane (`C-c`),
+/// the end shows the note that the output was cut at 16 MiB.
+#[test]
+fn a_flooding_command_keeps_typing_responsive() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("doc.txt"), "abc\n").unwrap();
+    let mut s = Session::start_in(dir.path(), &[Path::new("doc.txt")], &[]);
+    s.wait_ready();
+    compile(&mut s, "echo pid $$; exec yes 'a.c:1:1: flood'");
+    let pid = printed_pid(&mut s);
+    let _stray = Stray(pid, "yes");
+    type_the_alphabet(&mut s, "abc");
+    assert!(runs(pid, "yes"), "still flooding after the keys");
+    // Into the pane below (`C-w j`), and `C-c` stops the run there.
+    let before = s.text().len();
+    s.send(b"\x17j");
+    s.wait_until("the pane focused", |s| {
+        unstyled(&s.text()[before..]).contains("*compilation*")
+    });
+    s.send(b"\x03");
+    s.wait_until("the stop", |s| {
+        unstyled(&s.text()[before..]).contains("stopped in ")
+    });
+    assert!(!runs(pid, "yes"), "yes stopped");
+    // The view stays at the top (Emacs's default): `g e` shows the end,
+    // the note above the finish line.
+    let before = s.text().len();
+    s.send(b"ge");
+    s.wait_until("the cut note", |s| {
+        unstyled(&s.text()[before..]).contains("output cut at 16 MiB: ")
+    });
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
+/// `% | sort`: the selection is replaced with the command's output; one
+/// `u` puts the text back.
+#[test]
+fn a_pipe_filter_replaces_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("fruit.txt"), "cherry\nbanana\napple\n").unwrap();
+    let mut s = Session::start_in(dir.path(), &[Path::new("fruit.txt")], &[]);
+    s.wait_ready();
+    s.send(b"%|sort\r");
+    s.wait_until("the sorted text", |s| {
+        let f = last_frame(&s.text());
+        in_order(&f, &["apple", "banana", "cherry"]) && f.contains("[+]")
+    });
+    s.send(b"u");
+    s.wait_until("the text back", |s| {
+        let f = last_frame(&s.text());
+        in_order(&f, &["cherry", "banana", "apple"]) && !f.contains("[+]")
+    });
+    s.send(b":q\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
     s.assert_restored();
