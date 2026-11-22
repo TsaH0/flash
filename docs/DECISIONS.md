@@ -3079,7 +3079,15 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Alternatives:** `A-g n` / `A-g p`; `g` for recompile (Emacs); Helix's
   stderr rule; focusing the output; always the working directory;
   wall-clock time; 4 MiB caps.
-- **Still open:** a stop key for a running filter (plan decision 8,
-  proposed `esc` in normal mode).
+  - **Stopping a filter** (owner's review of the plan, same day): normal
+    `esc` (`filter-stop`, which falls back to `normal-mode`) and
+    `:filter-stop`. An accepted stop discards that run's result, even
+    one the worker queued already.
+  - **A stop covers the whole process group** (same review). The shell
+    stays unreaped until the escalation has run, so a delayed SIGKILL
+    can never reach a reused group ID.
+  - **Defaults kept:** `*compilation*`; the output view does not follow
+    new output; `next-error` focuses the source pane; shell commands are
+    refused during a macro replay.
 - **What would reopen it:** a user who needs another shell, or a tool
   whose errors only reach stderr on success.

@@ -2,9 +2,15 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written 2026-11-22, awaiting the owner's review. Decisions 1–7
-below were approved by the owner on 2026-11-22, before the plan was
-written. Decision 8 is proposed and needs the owner's answer in review.
+**Status:** approved by the owner on 2026-11-22, with two fixes now
+written in:
+- a stop covers the whole process group, and delayed escalation never
+  signals a reused group ID (Task 2);
+- a stopped filter's result never applies, even if it was already
+  queued (Task 5).
+
+Decisions 1–8 and the four defaults are approved. Execution:
+subagent-driven, with a fresh implementer and reviewer per task.
 
 **Goal:** `space x` works like Emacs's `M-x compile`: a read-only output
 pane, error navigation from any pane, recompile, stop, and one run at a
@@ -95,15 +101,14 @@ Decisions 1–7 were approved as proposed on 2026-11-22.
    is not the output pane.
 7. **Run directory:** the focused document's directory, else Flash's
    working directory. Recompile reuses the directory of the last run.
-8. *(proposed, needs the owner's answer)* **Stopping a filter.** A
-   filter's results apply only when it finishes, so a slow filter needs
-   a stop key in the source pane. *Recommended:* `esc` in normal mode
-   stops the focused document's running filter. With no filter running,
-   `esc` does what it does today (nothing; a pending key sequence is
-   cancelled by the keymap first). The named command is `filter-stop`.
-   *Otherwise:* `:filter-stop` only, with no key.
+8. **Stopping a filter** (owner 2026-11-22). `esc` in normal mode and
+   `:filter-stop` both stop the focused document's running filter. With
+   no filter running, `esc` does what it does today (nothing; the keymap
+   cancels a pending key sequence first). Once the editor accepts the
+   stop, that run's result is discarded, even if the worker already
+   queued a success.
 
-Defaults set by this plan that the owner can change in review:
+Defaults set by this plan (the owner kept all four, 2026-11-22):
 - The output document is named `*compilation*`.
 - Its view stays where it is while output arrives, as Emacs's default
   (`compilation-scroll-output` nil).
@@ -134,10 +139,15 @@ Defaults set by this plan that the owner can change in review:
    the document stays (hidden). `space x`, `] q` and `R` show it again
    in a new split. Quitting never asks about `*compilation*`. Test in
    Task 3 (`closing_the_output_pane_keeps_the_run`).
-3. **No orphan processes.** Quitting, or dropping the runner, with
-   `sh -c 'sleep 600 & wait'` running kills the whole group, so no
-   `sleep` survives. Tests in Task 2 (`dropping_the_runner_kills_the_group`)
-   and Task 6 (pty).
+3. **No orphan processes, and no stray signals.** Stopping kills the
+   whole group, including a descendant that ignores SIGTERM after the
+   shell has exited on it. Quitting, or dropping the runner, with `sh -c
+   'sleep 600 & wait'` running leaves no `sleep` behind. No signal is ever
+   sent to a group whose leader has been reaped, so a reused group ID
+   cannot be hit. Tests in Task 2
+   (`stop_kills_a_descendant_the_shell_leaves_behind`,
+   `escalation_never_signals_after_the_leader_is_reaped`,
+   `dropping_the_runner_kills_the_group`) and Task 6 (pty).
 4. **Error places that do not fit.** A path relative to a run directory
    that is not Flash's working directory, a path that does not exist, a
    line past the end, and a column past the line's end. The place opens
@@ -262,8 +272,9 @@ Defaults set by this plan that the owner can change in review:
       /// `SpawnFailed`. A compile already running is stopped first.
       pub fn compile(&mut self, job: CompileJob);
       pub fn filter(&mut self, job: FilterJob);
-      /// SIGTERM to the group, SIGKILL after STOP_GRACE (a timer thread);
-      /// the run ends with `RunExit::Stopped`. Unknown ids are ignored.
+      /// SIGTERM to the group; at STOP_GRACE, SIGKILL to the group unless it
+      /// is empty; only then is the leader reaped and the end (`Stopped`)
+      /// reported. Unknown or already-reaped ids send nothing.
       pub fn stop(&mut self, id: RunId);
       /// At most `max` bytes of the compile's text (never splitting a char)
       /// plus its end once all text is taken. Clears the wake flag only when
@@ -287,6 +298,21 @@ Defaults set by this plan that the owner can change in review:
     first) is gone (`rustix::process::test_kill_process`).
   - `a_term_ignoring_command_is_killed`: `trap '' TERM; sleep 600` →
     `Stopped` after ≥ `STOP_GRACE`.
+  - `stop_kills_a_descendant_the_shell_leaves_behind`: `(trap '' TERM;
+    exec sleep 600) & echo $!; wait`. The shell exits on SIGTERM at once
+    and the `sleep` ignores it. Expected: the `sleep` (its pid read from
+    the output) is gone within `STOP_GRACE + 1 s`, and the end is
+    `Stopped`, reported only after the group's SIGKILL. While the grace
+    runs, the shell's pid is still held as an unreaped zombie
+    (`/proc/<pid>/stat` state `Z`).
+  - `escalation_never_signals_after_the_leader_is_reaped`: with the
+    runner's signal log (below) on, three cases:
+    - a stopped run whose whole group exits on SIGTERM;
+    - a run that finishes normally while a `stop` for it races in;
+    - `stop` called after the end was reported.
+
+    In every case, each logged `(pgid, signal)` is sent before that
+    leader's reap, and the last case logs nothing.
   - `the_output_is_capped`: `head -c 20000000 /dev/zero | tr '\0' x` →
     taken text totals exactly `RUN_OUTPUT_CAP`, `dropped == 20000000 -
     RUN_OUTPUT_CAP`, end `Code(0)`.
@@ -329,9 +355,30 @@ Defaults set by this plan that the owner can change in review:
     on a full pipe.
   - A waiter thread records the exit and the elapsed time (`Instant` at
     spawn).
-  - Stop: `kill_process_group(pid, Term)`, then a 2 s timer thread sends
-    `Kill` if the waiter has not finished. A run that was stopped reports
-    `Stopped`, whatever signal ended it.
+  - Reaping and signalling (fix 1, owner 2026-11-22):
+    - The group ID is the shell's pid, and it is safe to signal only
+      while the shell is unreaped.
+    - The waiter thread observes the shell's exit with
+      `rustix::process::waitid(WaitId::Pid(pid), EXITED | NOWAIT)`, which
+      leaves it a zombie, and reaps it (`Child::wait`) only under the
+      run's state lock.
+    - Every group signal is sent under that same lock, and only while
+      `reaped` is false.
+    - Stop sends `Term` to the group and records the stop deadline (now
+      + `STOP_GRACE`).
+    - When the shell has exited and a stop is pending, the waiter holds
+      it unreaped until the deadline. It then sends `Kill` to the group
+      unless `test_kill_process_group` says the group is empty, and only
+      then reaps. A stop timer does the same if the shell is still
+      running at the deadline.
+    - A run that was never stopped is reaped when it exits. Descendants
+      it left running are not signalled: the group ID is no longer
+      known to be ours. This is a recorded limit in the stage report.
+    - A stopped run reports `Stopped`, whatever signal ended it.
+    - All group signals go through one function,
+      `fn signal_group(state: &RunState, sig: Signal)`. Under
+      `#[cfg(test)]` it appends `(pgid, sig, reaped)` to a log the tests
+      read.
 
 - [ ] **Step 4:** Run the tests until they pass, then the global checks.
 
@@ -513,12 +560,14 @@ Defaults set by this plan that the owner can change in review:
 **Files:**
 - Create: `crates/flash-core/src/editor/filter.rs`, `editor/filter_tests.rs`
 - Modify: `editor/builtin.rs` (`shell-pipe`, `shell-pipe-to`,
-  `shell-insert-output`, `shell-append-output`, `shell-keep-pipe`, and
-  `filter-stop` if decision 8 is taken), `default-config.toml` (`|`,
-  `A-|`, `!`, `A-!`, `$` in normal and select; `esc` → `filter-stop`
-  per decision 8), `classify.py` / `parity.tsv` (the ten rows become P,
+  `shell-insert-output`, `shell-append-output`, `shell-keep-pipe`,
+  `filter-stop`), `default-config.toml` (`|`, `A-|`, `!`, `A-!`, `$` in
+  normal and select; normal `esc` → `filter-stop`, which runs
+  `normal-mode` when no filter is running on the focused document; insert
+  and select `esc` stay `normal-mode`), `classify.py` / `parity.tsv` (the ten rows become P,
   gate `11c-1`, note "stdout only; a non-zero exit fails (DECISIONS
-  092)"), `docs/DECISIONS.md` (095)
+  092)"; the `normal esc` row becomes P, target `filter-stop`, note
+  "stops a running filter first, else `normal-mode` (DECISIONS 092)"), `docs/DECISIONS.md` (095)
 
 **Interfaces:**
 - Consumes: `FilterJob`, `FilterDone`, `ShellAction`, the Task 3 routing.
@@ -555,8 +604,18 @@ Defaults set by this plan that the owner can change in review:
   - `the_view_closed_still_applies_to_the_document`: the edit lands, and
     no selection update is attempted.
   - `one_failing_selection_applies_nothing`, with the stderr line shown.
-  - `stop_applies_nothing`: `esc` gives `StopRun(id)` per decision 8,
-    and the `Stopped` result changes nothing.
+  - `stop_applies_nothing`: `esc` and `:filter-stop` each give
+    `StopRun(id)` and `{command}: stopped; nothing applied`; the later
+    `Stopped` result changes nothing.
+  - `a_stopped_filter_ignores_a_success_already_queued` (fix 2): start
+    `|`, then press `esc`. Then deliver a hand-built `FilterDone{id,
+    Ok(Texts(..))}`, as if the worker had queued its success before the
+    stop arrived. Expected: text, revision and selections unchanged, and
+    no second message.
+  - `esc_without_a_filter_does_what_it_did`: the same result as
+    `normal-mode` (no request, selection unchanged), and `esc` in insert
+    and select mode still returns to normal mode without stopping a
+    filter that is running.
   - `a_truncated_result_applies_nothing`.
   - `a_second_filter_on_the_same_document_stops_the_first`: `StopRun(old)`
     then `Filter(new)`; the old result is ignored.
@@ -565,10 +624,14 @@ Defaults set by this plan that the owner can change in review:
 
 - [ ] **Step 2:** Run the tests; they fail.
 
-- [ ] **Step 3: Implement** with the pinned Helix facts. The stale check
-  compares the document id (still open) and `revision()`; it never maps
-  or retargets the edit. A spawn error and a stop leave the selections
-  as they were.
+- [ ] **Step 3: Implement** with the pinned Helix facts.
+  - The stale check compares the document id (still open) and
+    `revision()`. It never maps or retargets the edit.
+  - A spawn error and a stop leave the selections as they were.
+  - Accepting a stop (`esc`, `:filter-stop`, or a second filter on the
+    same document) removes the document's `FilterCapture` at that
+    moment. `filter_done` applies a result only if a capture with its
+    `id` exists, so a result queued before the stop is discarded.
 
 - [ ] **Step 4:** Run the tests until they pass. Run `classify.py` and
   check the diff. Then the global checks.
@@ -617,7 +680,7 @@ Defaults set by this plan that the owner can change in review:
   - Write `docs/stages/stage-11c-1.md` in the 11b-2 report's layout: what
     was built, the acceptance list item by item with its tests, the
     latency table, and deviations and limits (decisions 3 and 8, the
-    Emacs defaults). Update STATUS, and add DECISIONS 096.
+    Emacs defaults, and descendants of a run that finished normally). Update STATUS, and add DECISIONS 096.
 
 - [ ] **Step 4: Commit** `11c-1 T6: pty tests, latency, gate (DECISIONS 096)`.
   Then stop for the owner's approval, and for an independent review if
