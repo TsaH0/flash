@@ -773,3 +773,32 @@ fn merge_keeps_an_object_query() {
     );
     let _ = view;
 }
+
+/// Independent review of `c3843d6` (Medium): an object job merged over an
+/// unstarted highlight job took its empty windows, so the edit's
+/// highlights never arrived (and were not asked for again). The merge
+/// keeps the highlight job's windows when the later job asks for none.
+#[test]
+fn review_an_object_job_keeps_the_highlight_windows_it_replaces() {
+    let (mut ed, view, _, _) = objects_editor("fn a() {}\n", "a.rs", 3);
+    press(&mut ed, "m i f");
+    let object = job_of(&mut ed).unwrap();
+    assert!(object.windows.is_empty() && object.objects.is_some());
+    let highlight = SyntaxJob {
+        job: object.job - 1,
+        objects: None,
+        windows: std::iter::once(0..10).collect(),
+        ..object.clone()
+    };
+    let merged = merge(highlight.clone(), object.clone());
+    assert_eq!(merged.windows, highlight.windows, "the windows stay");
+    assert_eq!(merged.objects, object.objects, "and the query");
+    // A later job with windows of its own uses them.
+    let later = SyntaxJob {
+        windows: std::iter::once(2..4).collect(),
+        ..object.clone()
+    };
+    let expected: Vec<std::ops::Range<usize>> = std::iter::once(2..4).collect();
+    assert_eq!(merge(highlight, later).windows, expected);
+    let _ = view;
+}
