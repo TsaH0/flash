@@ -15,6 +15,7 @@ pub mod layout;
 pub mod lsp;
 pub mod marker;
 pub mod motion;
+pub mod run;
 pub mod search;
 pub mod selection;
 pub mod syntax;
@@ -51,6 +52,11 @@ pub use editor::{
 };
 pub use layout::{Layout, LayoutConfig, Location, Row};
 pub use motion::{Columns, Motion, Movement, NoColumns};
+pub use run::{
+    CompileJob, ERROR_SCAN_MAX, ErrorPlace, FILTER_OUTPUT_CAP, FilterDone, FilterError,
+    FilterInput, FilterJob, FilterOutput, RUN_OUTPUT_CAP, RUN_TAKE_MAX, RunEnd, RunExit, RunId,
+    RunUpdate, STOP_GRACE, format_elapsed, parse_error_line,
+};
 pub use selection::{Range, Selection, SelectionError};
 pub use text::{ByteChunks, Direction, Text, TextBuilder, TextError, TextSlice};
 pub use transaction::{Transaction, TransactionError};
