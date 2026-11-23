@@ -667,6 +667,20 @@ fn consecutive_errors_share_one_path() {
 }
 
 #[test]
+fn review_alternating_errors_share_their_paths() {
+    // The owner's reproducer: two files named in turn made a copy of the
+    // (long) joined path for every error, 74 MiB against 11 MiB for one.
+    let (mut ed, _) = editor();
+    let job = compile(&mut ed, "make");
+    ed.run_output(update(job.id, "a.c:1: x\nb.c:1: y\na.c:2: z\nb.c:2: w\n"));
+    let c = ed.compilation.as_ref().unwrap();
+    let paths: Vec<&Path> = c.error_paths().collect();
+    let at = |p: &Path| p.as_os_str().as_encoded_bytes().as_ptr();
+    assert_eq!(at(paths[0]), at(paths[2]), "a.c, one allocation");
+    assert_eq!(at(paths[1]), at(paths[3]), "b.c, one allocation");
+}
+
+#[test]
 fn each_format_is_found_and_styled() {
     let (mut ed, _) = editor();
     let job = compile(&mut ed, "make");

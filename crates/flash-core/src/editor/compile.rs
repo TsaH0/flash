@@ -18,6 +18,7 @@
 //! [`Document::append_untracked`]: crate::Document::append_untracked
 //! [`Document::reset_untracked`]: crate::Document::reset_untracked
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -72,10 +73,9 @@ pub(crate) struct Compilation {
     errors: Vec<OutputError>,
     /// The error `] q` / `[ q` / `ret` last went to.
     current: Option<usize>,
-    /// The path text of the last error line and its file: output that
-    /// names one file line after line resolves it once, and its errors
-    /// share one copy of it.
-    last_path: Option<(String, Rc<Path>)>,
+    /// Each path text the run's error lines named, and its file: each is
+    /// resolved once, and the errors naming it share one copy of it.
+    paths: HashMap<Box<str>, Rc<Path>>,
 }
 
 #[cfg(test)]
@@ -140,11 +140,11 @@ impl Compilation {
                 (cut, _) => (line.as_str(), cut == Some(true)),
             };
             if let Some(place) = parse_error_prefix(line, digit_follows) {
-                let path = match &mut self.last_path {
-                    Some((text, path)) if text == place.path => Rc::clone(path),
-                    last => {
+                let path = match self.paths.get(place.path) {
+                    Some(path) => Rc::clone(path),
+                    None => {
                         let path: Rc<Path> = error_path(&self.dir, place.path).into();
-                        *last = Some((place.path.to_owned(), Rc::clone(&path)));
+                        self.paths.insert(place.path.into(), Rc::clone(&path));
                         path
                     }
                 };
@@ -398,7 +398,7 @@ impl Editor {
             open_line: 1,
             errors: Vec::new(),
             current: None,
-            last_path: None,
+            paths: HashMap::new(),
         });
         self.request(Request::Compile(CompileJob { id, command, dir }));
         let resize = self.show_compilation(doc);
