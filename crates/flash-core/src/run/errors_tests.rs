@@ -42,6 +42,30 @@ fn rejects_lookalikes() {
 }
 
 #[test]
+fn review_a_number_cut_by_the_scan_cap_is_not_read() {
+    // The owner's reproducer: the cap fell inside `42`, and the column
+    // was read as 4. A number that ends at the cap is taken only if what
+    // follows it was seen.
+    let place_at_cap = |tail: &str| {
+        let head = format!("a.c:1:{tail}");
+        let path = format!("{}{head}", "d".repeat(ERROR_SCAN_MAX - head.len()));
+        assert_eq!(path.len(), ERROR_SCAN_MAX);
+        path
+    };
+    let cut = place_at_cap("4") + "2: error";
+    let path = &cut[..ERROR_SCAN_MAX - "a.c:1:4".len() + 3];
+    assert_eq!(place(&cut), Some((path, 1, None)), "the column is unknown");
+    let cut = place_at_cap("4") + ": error";
+    assert_eq!(
+        place(&cut),
+        Some((path, 1, Some(4))),
+        "its delimiter was seen"
+    );
+    // A line that ends at the cap is whole.
+    assert_eq!(place(&place_at_cap("4")), Some((path, 1, Some(4))));
+}
+
+#[test]
 fn formats_elapsed_time() {
     assert_eq!(format_elapsed(Duration::from_millis(3200)), "3.2s");
     assert_eq!(format_elapsed(Duration::from_millis(59_940)), "59.9s");
