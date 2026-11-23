@@ -464,6 +464,40 @@ fn a_truncated_result_applies_nothing() {
 }
 
 #[test]
+fn review_one_output_for_many_selections_is_capped_in_total() {
+    // `!` and `A-!` insert one output at every range: the copies count
+    // toward the filter cap together, checked before any copy is made.
+    let half = crate::run::FILTER_OUTPUT_CAP / 2;
+    for keys in ["!", "A-!"] {
+        let (mut ed, v) = editor("ab cd\n");
+        select(&mut ed, v, &[(0, 2), (3, 5)], 0);
+        let label = if keys == "!" {
+            "insert-output: "
+        } else {
+            "append-output: "
+        };
+        let job = start(&mut ed, keys, label, "big");
+        let before = (revision(&ed, v), ranges(&ed, v));
+        ed.filter_done(texts(job.id, &[&"x".repeat(half + 1)]));
+        let text = text_of(&ed, v);
+        assert!(text == "ab cd\n", "{keys}: {} bytes", text.len());
+        assert_eq!((revision(&ed, v), ranges(&ed, v)), before, "{keys}");
+        assert_eq!(
+            ed.message(),
+            "big: 2 copies of the output are over 16 MiB; nothing applied",
+            "{keys}"
+        );
+    }
+    // At the cap exactly (the dropped final newline does not count), it
+    // applies.
+    let (mut ed, v) = editor("ab cd\n");
+    select(&mut ed, v, &[(0, 2), (3, 5)], 0);
+    let job = start(&mut ed, "!", "insert-output: ", "big");
+    ed.filter_done(texts(job.id, &[&("x".repeat(half) + "\n")]));
+    assert_eq!(text_of(&ed, v).len(), 6 + 2 * half);
+}
+
+#[test]
 fn stop_applies_nothing() {
     // `esc` in normal mode.
     let (mut ed, v) = editor("abc\n");
