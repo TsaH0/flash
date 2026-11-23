@@ -3472,3 +3472,83 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     stable);
   - a flood whose error memory matters in practice (a cap on error
     markers is the owner's call).
+
+## 098 — Stage 11c-1 owner review: a capped filter edit, the wake race, coalescing and 64 KiB takes
+
+- **Date:** 2026-11-24 (the owner's review of 11c-1 at `c22e437`, with
+  reproducers; approval held)
+- **Problem:**
+  - **A capped filter result could be multiplied.** `!` and `A-!`
+    insert one output at every range: a 16 MiB result on three
+    selections inserted 48 MiB, about 1 s on the editor thread and a
+    153 MiB peak in the owner's reproducer.
+  - **The one-wake bound had a race.** The main loop drained compile
+    output and filter results in two calls. A filter finishing between
+    them queued a wake, and the second call took its result and cleared
+    the flag while that wake was still queued; the owner reproduced two
+    queued wakes. A frame taking while `has_more` held could do the same
+    after any take that emptied the outbox.
+  - **A line-by-line flood cost a take per write:** 92k–269k takes per
+    bench run, and the busy core recorded as M-2.
+  - **A 256 KiB take of dense error lines** cost a p99 of 4.1 ms on the
+    editor thread (the owner's microbenchmark; 1.3 ms at 64 KiB, for the
+    same total).
+- **Decision:**
+  - **The copies count toward `FILTER_OUTPUT_CAP` together.** For `!`
+    and `A-!`, the trimmed output's length times the number of ranges
+    is checked before any copy is made; over the cap nothing is applied,
+    and the message says `{command}: N copies of the output are over 16
+    MiB; nothing applied`.
+  - **One take, under one lock:** `Runner::take` returns the compile
+    update and every finished filter (`Taken`); `take_filters` is gone.
+  - **A wake's flag clears only after its receipt.** The main loop calls
+    `Runner::received` as it dequeues a `Msg::Run`; only a take after
+    that, once nothing is left, clears the flag. So at most one wake is
+    ever in the channel, whatever order takes and results come in.
+  - **Small compile output is coalesced.** Output less than a take waits
+    up to `RUN_COALESCE` (4 ms) before its wake; a take's worth of
+    output, the end and a filter result wake at once. The compile reader
+    keeps the deadline, and a passed deadline is met between reads too,
+    so output that never pauses (a pipe that is always readable) still
+    gets its wake.
+  - **`has_more` holds only while a received wake's take left
+    something.** Small output that arrives after an emptying take brings
+    its own coalesced wake, not an immediate take in the next frame.
+  - **`RUN_TAKE_MAX` is 64 KiB** (was 256 KiB), by the owner's
+    suggestion. A 16 MiB backlog now drains in 256 takes.
+  - **Measured:** `Taken::waited` (how long the oldest output taken had
+    waited) feeds `output_wait_mean_ns` and `output_wait_max_ns` in the
+    app's `run` line; the bench's `pty-side` line repeats them and adds
+    `cpu_ms`, Flash's CPU time over the keys and the 300 ms after them.
+- **Evidence:**
+  - Each change has a test that failed first: filter
+    `review_one_output_for_many_selections_is_capped_in_total` (48 MiB
+    inserted), runner
+    `review_a_take_before_its_wake_is_received_keeps_the_flag` (two wakes
+    queued), `small_output_waits_for_the_coalesce_delay` (woken after 2
+    ms), `a_flood_of_small_writes_is_taken_in_batches` (3 014 takes in
+    0.5 s), `a_passed_deadline_is_met_while_data_never_pauses` (four reads,
+    no deadline), `a_take_says_how_long_its_oldest_output_waited`, and
+    `latency::tests::run_counts_json`. `a_full_take_and_the_end_wake_at_once`
+    guards the bypasses.
+  - The interactive bench (release, three runs each,
+    `bench/results/stage-11c-1-review-*.jsonl`) at `c22e437`, with
+    coalescing at 256 KiB, and with both:
+    - the log's key p99 stays 0.19–0.30 ms in every run;
+    - flood: takes 92 632–269 143 → 414–435; Flash's CPU 5.94–7.19 s →
+      5.33–5.40 s (a no-run window costs 2.71–2.79 s); output waited 4.1
+      ms on average, 8.3 ms at most; the pty side's first-byte p99 rose
+      from 0.46–0.52 ms to 0.78–1.22 ms (fewer, larger takes);
+    - yes: the pty side's first-byte p99 4.12–4.84 ms → 1.89–1.92 ms at
+      64 KiB (3.17–4.85 ms with coalescing alone); CPU unchanged
+      (5.90–6.04 s); the cap's backlog drains over 256 takes, so its
+      oldest output waits up to 436–438 ms (208–384 ms at 256 KiB).
+- **Alternatives:**
+  - coalescing in the main loop (a deadline before taking): the wake
+    itself would still be sent per write;
+  - a longer delay (fewer takes, later output) or none for the first
+    write after a pause (more takes); 4 ms is under a 60 Hz frame;
+  - 32 KiB takes: the microbenchmark's p99 halves again, but the yes
+    backlog would drain over 512 frames.
+- **What would reopen it:** output that must show sooner than 4 ms, or
+  a flood whose CPU matters in practice.
