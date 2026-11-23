@@ -414,6 +414,30 @@ fn the_output_document_is_read_only() {
 }
 
 #[test]
+fn review_a_multiline_paste_into_a_shell_prompt_is_refused() {
+    // The owner's reproducer: two lines pasted into `compile: ` became
+    // `printf oneprintf two`, the line break dropped as in a path.
+    for keys in ["space x", "|", "!"] {
+        let (mut ed, _) = editor();
+        press(&mut ed, keys);
+        ed.handle(&Event::Paste {
+            text: "printf one\r\nprintf two\n".into(),
+        });
+        assert_eq!(ed.prompt().unwrap().input(), "", "{keys}");
+        assert_eq!(
+            ed.message(),
+            "a shell command is one line; the paste has 2, nothing pasted",
+            "{keys}"
+        );
+        // One final line break, as a copied line has, is dropped.
+        ed.handle(&Event::Paste {
+            text: "printf one\n".into(),
+        });
+        assert_eq!(ed.prompt().unwrap().input(), "printf one", "{keys}");
+    }
+}
+
+#[test]
 fn closing_the_output_pane_keeps_the_run() {
     let (mut ed, v) = editor();
     let job = compile(&mut ed, "make");

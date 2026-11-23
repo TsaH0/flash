@@ -1112,13 +1112,18 @@ impl Editor {
             // A paste is one transaction and its own undo step (PLAN 2.9);
             // into the prompt, its text (not into a yes/no question).
             Event::Paste { text } => match self.prompt.as_mut() {
-                Some(p) if !p.kind().is_question() => {
-                    p.insert(text);
-                    Effects {
-                        prompt: true,
-                        ..Effects::default()
+                Some(p) if !p.kind().is_question() => match prompt_paste(p.kind(), text) {
+                    Ok(text) => {
+                        p.insert(text);
+                        Effects {
+                            prompt: true,
+                            ..Effects::default()
+                        }
                     }
-                }
+                    Err(lines) => self.notify(format_args!(
+                        "a shell command is one line; the paste has {lines}, nothing pasted"
+                    )),
+                },
                 Some(_) => Effects::default(),
                 None => match self.focus {
                     Some(view) => {
@@ -1798,5 +1803,23 @@ impl std::error::Error for EditorError {
             Self::Commit(e) => Some(e),
             _ => None,
         }
+    }
+}
+
+/// What a paste puts in a prompt of `kind`: its text, whose line breaks
+/// the prompt drops. A shell prompt (Stage 11c-1) would run the lines
+/// together, so it drops one final line break (a copied line's) and
+/// refuses a paste of more lines (`Err` with their count).
+fn prompt_paste<'a>(kind: &PromptKind, text: &'a str) -> Result<&'a str, usize> {
+    if !matches!(kind, PromptKind::Shell(_)) {
+        return Ok(text);
+    }
+    let one = text
+        .strip_suffix('\n')
+        .map_or(text, |t| t.strip_suffix('\r').unwrap_or(t));
+    if one.contains(['\n', '\r']) {
+        Err(one.lines().count())
+    } else {
+        Ok(one)
     }
 }
