@@ -632,7 +632,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Closes `doc` and every view of it.
+    /// Closes `doc` and every view of it, and stops its running filter
+    /// ([`Request::StopRun`]).
     pub fn close_document(&mut self, doc: DocumentId) -> Result<(), EditorError> {
         let removed = self
             .documents
@@ -643,6 +644,10 @@ impl Editor {
         }
         if removed.lsp_server().is_some() {
             self.requests.push(Request::LspDetach { doc });
+        }
+        // Its running filter has nothing left to apply to (Stage 11c-1).
+        if let Some(filter) = self.take_filter(doc) {
+            self.requests.push(Request::StopRun(filter.id()));
         }
         for view in removed.views() {
             self.views.remove(view);

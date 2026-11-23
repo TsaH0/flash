@@ -3,7 +3,7 @@
 //! 094). The tests answer the editor's requests by hand: no process runs,
 //! and every `RunUpdate` and loaded file is built here.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::test_keys::{covers, press};
@@ -196,7 +196,7 @@ fn output_appends_and_the_finish_line_ends_it() {
         (RunExit::Signal(9), "killed by signal 9 in 1.5s"),
         (
             RunExit::SpawnFailed("No such file or directory".into()),
-            "could not start sh: No such file or directory",
+            "could not start sh in /proj: No such file or directory",
         ),
     ];
     for (exit, finish) in cases {
@@ -562,6 +562,24 @@ fn target(origin: ViewId, line: u32, col: Option<u32>) -> OpenTarget {
         place: Place::Focused,
         at: Some(LineCol { line, col }),
     }
+}
+
+#[test]
+fn consecutive_errors_share_one_path() {
+    // A flood naming one file line after line keeps one copy of its path.
+    let (mut ed, _) = editor();
+    let job = compile(&mut ed, "make");
+    ed.run_output(update(job.id, "a.c:1: x\na.c:2: y\n"));
+    ed.run_output(update(job.id, "a.c:3: z\nb.c:1: w\n"));
+    let c = ed.compilation.as_ref().unwrap();
+    let paths: Vec<&Path> = c.error_paths().collect();
+    assert_eq!(
+        paths,
+        ["/proj/a.c", "/proj/a.c", "/proj/a.c", "/proj/b.c"].map(Path::new)
+    );
+    let at = |p: &Path| p.as_os_str().as_encoded_bytes().as_ptr();
+    assert_eq!(at(paths[0]), at(paths[1]), "one allocation within a take");
+    assert_eq!(at(paths[1]), at(paths[2]), "one allocation across takes");
 }
 
 #[test]

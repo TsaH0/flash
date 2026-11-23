@@ -200,6 +200,45 @@ fn a_term_ignoring_command_is_killed() {
 }
 
 #[test]
+fn stop_continues_a_stopped_group_so_it_acts_on_sigterm() {
+    // A command stopped by job control (as one reading Flash's terminal
+    // from the background is, by SIGTTIN) does not act on SIGTERM until
+    // it is continued. The stop sends SIGCONT after SIGTERM, so the shell
+    // dies of the SIGTERM at once instead of waiting for the SIGKILL.
+    let (mut runner, _) = runner();
+    let id = compile(&mut runner, 1, "echo $$; kill -STOP $$; echo resumed");
+    let shell = pid(&lines(&runner, 1)[0]);
+    let deadline = Instant::now() + WAIT;
+    while proc_state(shell) != Some('T') {
+        assert!(Instant::now() < deadline, "sh {shell} never stopped");
+        thread::sleep(TICK);
+    }
+    let stopped_at = Instant::now();
+    runner.stop(id);
+    assert!(
+        gone_within(shell, STOP_GRACE / 4),
+        "sh {shell} still {:?} after {:?}",
+        proc_state(shell),
+        stopped_at.elapsed()
+    );
+    let (text, end) = finish(&runner, id);
+    assert_eq!(end.exit, RunExit::Stopped);
+    assert!(!text.contains("resumed"), "{text:?}");
+    let log = signal_log(shell);
+    assert_eq!(
+        log,
+        [
+            Logged::Signal(Signal::TERM, false),
+            Logged::Signal(Signal::CONT, false),
+            // The group still holds the zombie shell at the deadline.
+            Logged::Signal(Signal::KILL, false),
+            Logged::Reaped,
+        ],
+        "SIGCONT follows SIGTERM, all before the reap"
+    );
+}
+
+#[test]
 fn stop_kills_a_descendant_the_shell_leaves_behind() {
     let (mut runner, _) = runner();
     let id = compile(
@@ -243,6 +282,7 @@ fn stop_kills_a_descendant_the_shell_leaves_behind() {
         log,
         [
             Logged::Signal(Signal::TERM, false),
+            Logged::Signal(Signal::CONT, false),
             Logged::Signal(Signal::KILL, false),
             Logged::Reaped,
         ],

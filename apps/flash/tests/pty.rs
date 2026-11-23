@@ -1704,15 +1704,22 @@ fn a_hung_command_keeps_typing_responsive() {
 }
 
 /// A command flooding output (`yes`) holds nothing up: it writes far more
-/// than the 256 KiB a frame takes, so the main loop is still taking its
-/// output (frame after frame, without a new wake) while the keys arrive.
-/// Each key is drawn within the bound. Stopped from the pane (`C-c`),
-/// the end shows the note that the output was cut at 16 MiB.
+/// than the 256 KiB a frame takes, so the main loop can still be taking
+/// its output (frame after frame, without a new wake) while the keys
+/// arrive. Each key is drawn within the bound. Stopped from the pane
+/// (`C-c`), the end shows the note that the output was cut at 16 MiB.
+/// The app's latency log shows that the real main loop never had more
+/// than one runner wake queued (the one-wake bound).
 #[test]
 fn a_flooding_command_keeps_typing_responsive() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("doc.txt"), "abc\n").unwrap();
-    let mut s = Session::start_in(dir.path(), &[Path::new("doc.txt")], &[]);
+    let log = dir.path().join("latency.jsonl");
+    let mut s = Session::start_in(
+        dir.path(),
+        &[Path::new("doc.txt")],
+        &[("FLASH_LATENCY_LOG", log.to_str().unwrap())],
+    );
     s.wait_ready();
     compile(&mut s, "echo pid $$; exec yes 'a.c:1:1: flood'");
     let pid = printed_pid(&mut s);
@@ -1737,6 +1744,51 @@ fn a_flooding_command_keeps_typing_responsive() {
     s.wait_until("the cut note", |s| {
         unstyled(&s.text()[before..]).contains("output cut at 16 MiB: ")
     });
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+    let log = fs::read_to_string(&log).unwrap();
+    let run = log
+        .lines()
+        .find(|l| l.contains(r#""source":"run""#))
+        .unwrap_or_else(|| panic!("no run line in {log:?}"));
+    assert!(
+        run.contains(r#""most_wakes_queued":1}"#),
+        "one wake was queued, never two: {run}"
+    );
+}
+
+/// A command that writes to Flash's terminal (`/dev/tty`, as a password
+/// prompt does) puts text on the screen that is in no pane. When the run
+/// ends, the next frame clears the screen and draws everything again.
+#[test]
+fn a_run_that_wrote_to_the_terminal_is_cleared_when_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("doc.txt"), "abc\n").unwrap();
+    // The pty must be the editor's controlling terminal for `/dev/tty`.
+    let mut s = Session::spawn(&[Path::new("doc.txt")], &[], None, true, Some(dir.path()));
+    s.wait_ready();
+    // The command waits for `go`, so its write comes after the frame that
+    // shows the output pane (which clears the screen itself: a resize).
+    compile(
+        &mut s,
+        "while [ ! -e go ]; do sleep 0.01; done; printf STRAY >/dev/tty",
+    );
+    let before = s.text().len();
+    fs::write(dir.path().join("go"), "").unwrap();
+    s.wait_until("the finish line", |s| {
+        unstyled(&s.text()[before..]).contains("finished in ")
+    });
+    // The child wrote before it exited, so before the frame of the end,
+    // which has arrived and clears the screen first.
+    let text = s.text();
+    let stray = before + text[before..].find("STRAY").expect("STRAY written");
+    assert!(
+        text[stray..].contains("\x1b[2J"),
+        "no clear after STRAY: {:?}",
+        &text[stray..]
+    );
     s.send(b":q!\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());

@@ -8,9 +8,13 @@
 //! capture exists and the document is still open at the captured
 //! revision (the stale-edit rule): an edit made meanwhile is never mapped
 //! or retargeted, so nothing applies. At most one filter runs per
-//! document. A stop (`esc` in normal mode, `:filter-stop`, or a second
-//! filter on the document) drops the capture at once, so a result the
-//! worker queued before the stop reached it is discarded too.
+//! document. A stop (`esc` in normal mode, `:filter-stop`, a second
+//! filter on the document, or closing the document) drops the capture at
+//! once, so a result the worker queued before the stop reached it is
+//! discarded too. A failure says its own reason even if the document
+//! changed meanwhile.
+
+use std::path::{Path, PathBuf};
 
 use super::builtin::{Body, on_view};
 use super::compile::REFUSED_IN_MACRO;
@@ -31,6 +35,8 @@ pub(crate) struct FilterCapture {
     action: ShellAction,
     /// The command as typed (trimmed), for the status line.
     command: String,
+    /// Where it runs, for the status line if it cannot start.
+    dir: PathBuf,
     doc: DocumentId,
     view: ViewId,
     revision: Revision,
@@ -39,6 +45,13 @@ pub(crate) struct FilterCapture {
     /// For `!` and `A-!`, whose one run has no input: whether the first
     /// range's text ends in `\n` (Helix's trailing-newline rule).
     first_input_ends_in_newline: bool,
+}
+
+impl FilterCapture {
+    /// The run to stop when the capture is dropped.
+    pub(super) fn id(&self) -> RunId {
+        self.id
+    }
 }
 
 /// The prompt's label for `action` (Helix's, with Flash's space).
@@ -81,10 +94,11 @@ fn ends_in_newline(text: &Text, range: &Range) -> bool {
             .is_ok_and(|s| s == "\n")
 }
 
-/// What the status line says about a failed filter.
-fn failure_text(command: &str, error: &FilterError) -> String {
+/// What the status line says about a failed filter, run in `dir`.
+fn failure_text(command: &str, dir: &Path, error: &FilterError) -> String {
+    let dir = dir.display();
     match error {
-        FilterError::Spawn(e) => format!("{command}: could not start sh: {e}"),
+        FilterError::Spawn(e) => format!("{command}: could not start sh in {dir}: {e}"),
         FilterError::Exit {
             exit, stderr_line, ..
         } => {
@@ -92,7 +106,7 @@ fn failure_text(command: &str, error: &FilterError) -> String {
                 RunExit::Code(n) => format!("exited with status {n}"),
                 RunExit::Signal(n) => format!("killed by signal {n}"),
                 RunExit::Stopped => "stopped; nothing applied".to_owned(),
-                RunExit::SpawnFailed(e) => format!("could not start sh: {e}"),
+                RunExit::SpawnFailed(e) => format!("could not start sh in {dir}: {e}"),
             };
             if stderr_line.is_empty() {
                 format!("{command}: {how}")
@@ -173,6 +187,7 @@ impl Editor {
             id,
             action,
             command: command.to_owned(),
+            dir: dir.clone(),
             doc,
             view,
             revision,
@@ -194,7 +209,7 @@ impl Editor {
     }
 
     /// Removes and returns `doc`'s running filter.
-    fn take_filter(&mut self, doc: DocumentId) -> Option<FilterCapture> {
+    pub(super) fn take_filter(&mut self, doc: DocumentId) -> Option<FilterCapture> {
         let at = self.filters.iter().position(|c| c.doc == doc)?;
         Some(self.filters.swap_remove(at))
     }
@@ -225,6 +240,12 @@ impl Editor {
             return Effects::default();
         };
         let c = self.filters.swap_remove(at);
+        // A failure applies nothing whatever the document did meanwhile,
+        // so it says its own reason; the stale-edit rule is for results.
+        let output = match done.result {
+            Err(e) => return self.notify(failure_text(&c.command, &c.dir, &e)),
+            Ok(output) => output,
+        };
         let current = self.documents.get(c.doc).map(|d| d.revision());
         if current != Some(c.revision) {
             return self.notify(format_args!(
@@ -232,17 +253,16 @@ impl Editor {
                 c.command
             ));
         }
-        match (done.result, c.action) {
-            (Err(e), _) => self.notify(failure_text(&c.command, &e)),
-            (Ok(FilterOutput::Statuses(ok)), ShellAction::Keep) => self.keep_ranges(&c, &ok),
-            (Ok(FilterOutput::Texts(_)), ShellAction::PipeTo) => Effects {
+        match (output, c.action) {
+            (FilterOutput::Statuses(ok), ShellAction::Keep) => self.keep_ranges(&c, &ok),
+            (FilterOutput::Texts(_), ShellAction::PipeTo) => Effects {
                 message: self.report(None::<String>),
                 ..Effects::default()
             },
-            (Ok(FilterOutput::Texts(outputs)), action) if edits_text(action) => {
+            (FilterOutput::Texts(outputs), action) if edits_text(action) => {
                 self.apply_outputs(&c, outputs)
             }
-            (Ok(output), action) => {
+            (output, action) => {
                 debug_assert!(false, "{action:?} got {output:?}");
                 Effects::default()
             }
