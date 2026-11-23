@@ -504,7 +504,7 @@ fn loaded(s: &str) -> Loaded {
 }
 
 /// The opens queued since the last call (other requests dropped).
-fn opens(ed: &mut Editor) -> Vec<(PathBuf, OpenTarget)> {
+fn tagged_opens(ed: &mut Editor) -> Vec<(PathBuf, OpenTarget)> {
     ed.take_requests()
         .into_iter()
         .filter_map(|r| match r {
@@ -512,6 +512,18 @@ fn opens(ed: &mut Editor) -> Vec<(PathBuf, OpenTarget)> {
             _ => None,
         })
         .collect()
+}
+
+/// The opens queued, without their visit tags (an untagged load is
+/// never dropped; `review_a_late_load_for_an_older_run_or_visit_is_dropped`
+/// checks the tags).
+fn opens(ed: &mut Editor) -> Vec<(PathBuf, OpenTarget)> {
+    let mut opens = tagged_opens(ed);
+    for (_, target) in &mut opens {
+        assert!(target.visit.is_some(), "an error's open is tagged");
+        target.visit = None;
+    }
+    opens
 }
 
 /// The output's error markers: each one's text and decoration scope, in
@@ -561,7 +573,55 @@ fn target(origin: ViewId, line: u32, col: Option<u32>) -> OpenTarget {
         origin: Some(origin),
         place: Place::Focused,
         at: Some(LineCol { line, col }),
+        visit: None,
     }
+}
+
+/// Whether a document of `path` is open.
+fn is_open(ed: &Editor, path: &Path) -> bool {
+    ed.documents.iter().any(|(_, d)| d.path() == Some(path))
+}
+
+#[test]
+fn review_a_late_load_for_an_older_run_or_visit_is_dropped() {
+    // The owner's reproducer: an error's file was still loading when a
+    // new run started; the late load still put that file in the source
+    // pane. A newer visit supersedes it the same way.
+    let (mut ed, v) = editor();
+    let job = compile(&mut ed, "make");
+    ed.run_output(ended(
+        job.id,
+        "a.c:3: one\nb.c:1: two\n",
+        RunExit::Code(2),
+        0,
+    ));
+    let a = PathBuf::from("/proj/a.c");
+    press(&mut ed, "] q");
+    let [(path, old)]: [(PathBuf, OpenTarget); 1] = tagged_opens(&mut ed)
+        .try_into()
+        .unwrap_or_else(|o: Vec<_>| panic!("one open: {o:?}"));
+    assert_eq!(path, a);
+    let job = compile(&mut ed, "make");
+    ed.opened_at(a.clone(), old, Ok(loaded("l1\nl2\nl3\n")));
+    assert_eq!(path_of(&ed, v), Some(PathBuf::from("/proj/main.rs")));
+    assert!(!is_open(&ed, &a), "the old load is dropped");
+
+    // `] q` twice before the first load comes back: only the second shows.
+    ed.run_output(ended(
+        job.id,
+        "a.c:3: one\nb.c:1: two\n",
+        RunExit::Code(2),
+        0,
+    ));
+    press(&mut ed, "] q");
+    press(&mut ed, "] q");
+    let [(_, first), (b, second)]: [(PathBuf, OpenTarget); 2] = tagged_opens(&mut ed)
+        .try_into()
+        .unwrap_or_else(|o: Vec<_>| panic!("two opens: {o:?}"));
+    ed.opened_at(a.clone(), first, Ok(loaded("l1\nl2\nl3\n")));
+    assert!(!is_open(&ed, &a), "the first load is dropped");
+    ed.opened_at(b.clone(), second, Ok(loaded("bb\n")));
+    assert_eq!(path_of(&ed, ed.focus().unwrap()), Some(b));
 }
 
 #[test]
@@ -786,6 +846,7 @@ fn next_error_from_the_output_pane_opens_in_the_source_pane() {
         origin: Some(out),
         place: Place::Above,
         at: Some(LineCol { line: 3, col: None }),
+        visit: None,
     };
     assert_eq!(opens(&mut ed), [(c.clone(), above)]);
     ed.opened_at(c.clone(), above, Ok(loaded("1\n2\nthree\n")));

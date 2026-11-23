@@ -27,6 +27,9 @@ pub struct OpenTarget {
     /// missing file is reported (`{path}: no such file`) and nothing
     /// opens; without it, a missing file opens as a new one.
     pub at: Option<LineCol>,
+    /// The error visit that asked (Stage 11c-1): a load that comes back
+    /// after a newer visit or a newer run is dropped.
+    pub visit: Option<u64>,
 }
 
 /// A place in a file: 1-based, the column counting characters
@@ -415,6 +418,11 @@ impl Editor {
         target: OpenTarget,
         result: Result<Loaded, LoadError>,
     ) -> Effects {
+        // An error's file whose visit was superseded (another error
+        // visited, or a new run started) while it loaded: nothing opens.
+        if target.visit.is_some_and(|v| v != self.error_visit) {
+            return Effects::default();
+        }
         // Another load of this path finished first (two `C-w f` before
         // either completed): show that document, so the panes share its
         // text and history (backlog B01).

@@ -372,6 +372,8 @@ impl Editor {
             }
             self.emit(EditorEvent::SelectionChanged { view: v });
         }
+        // A load still under way for the last run's errors is superseded.
+        self.error_visit += 1;
         self.compilation = Some(Compilation {
             id,
             doc,
@@ -617,6 +619,7 @@ impl Editor {
             self.decorate_error(old, ERROR_SCOPE);
         }
         self.decorate_error(index, CURRENT_SCOPE);
+        self.error_visit += 1;
         let target = self.error_target(at);
         let mut fx = Effects {
             text: true,
@@ -673,6 +676,7 @@ impl Editor {
                 origin: Some(v),
                 place: Place::Focused,
                 at: Some(at),
+                visit: Some(self.error_visit),
             },
             None => OpenTarget {
                 origin: self
@@ -681,6 +685,7 @@ impl Editor {
                     .or_else(|| self.tiles.first().map(|&(v, _)| v)),
                 place: Place::Above,
                 at: Some(at),
+                visit: Some(self.error_visit),
             },
         }
     }
