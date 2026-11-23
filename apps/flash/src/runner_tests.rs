@@ -51,7 +51,7 @@ fn finish_with(runner: &Runner, id: RunId, max: usize) -> (String, RunEnd) {
     let deadline = Instant::now() + WAIT;
     let mut text = String::new();
     loop {
-        match runner.take(max) {
+        match runner.take(max).update {
             Some(update) => {
                 assert_eq!(update.id, id);
                 assert!(update.text.len() <= max, "a take is at most {max} bytes");
@@ -80,7 +80,7 @@ fn lines(runner: &Runner, lines: usize) -> Vec<String> {
     let deadline = Instant::now() + WAIT;
     let mut text = String::new();
     while text.matches('\n').count() < lines {
-        match runner.take(RUN_TAKE_MAX) {
+        match runner.take(RUN_TAKE_MAX).update {
             Some(update) => {
                 assert!(update.end.is_none(), "ended early: {text:?}{update:?}");
                 text.push_str(&update.text);
@@ -260,7 +260,7 @@ fn stop_kills_a_descendant_the_shell_leaves_behind() {
         "the shell is held as a zombie"
     );
     assert!(!gone(sleep), "the sleep ignores SIGTERM");
-    let early = runner.take(RUN_TAKE_MAX);
+    let early = runner.take(RUN_TAKE_MAX).update;
     assert!(
         early.as_ref().is_none_or(|u| u.end.is_none()),
         "no end before the grace: {early:?}"
@@ -379,6 +379,7 @@ fn one_wake_while_output_waits() {
     }
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
     assert!(runner.has_more());
+    runner.received();
     let (text, _) = finish(&runner, id);
     assert_eq!(text.lines().count(), 200_000);
     assert!(!runner.has_more());
@@ -442,6 +443,7 @@ fn a_new_compile_over_untaken_output_keeps_one_wake() {
         runner.has_more(),
         "the outstanding wake has something to take"
     );
+    runner.received();
     assert_eq!(finish(&runner, id).0, "new\n");
     assert!(!runner.has_more());
 
@@ -474,7 +476,7 @@ fn a_take_waits_for_a_wake_being_sent() {
         assert!(Instant::now() < deadline, "no wake in {WAIT:?}");
         thread::sleep(Duration::from_millis(1));
     }
-    let first = runner.take(RUN_TAKE_MAX);
+    let first = runner.take(RUN_TAKE_MAX).update;
     let took_at = Instant::now();
     let sent = *lock(&sent_at);
     assert!(
@@ -540,17 +542,87 @@ fn at_most_one_wake_is_queued() {
             // received.
             thread::sleep(Duration::from_millis(100));
         }
-        channel.queued.fetch_sub(1, Ordering::SeqCst);
+        receive(&runner, &channel);
         while runner.has_more() {
-            if let Some(update) = runner.take(4096) {
+            let taken = runner.take(4096);
+            if let Some(update) = taken.update {
                 takes += 1;
                 ended |= update.id == RunId(2) && update.end.is_some();
             }
-            filters += runner.take_filters().len();
+            filters += taken.filters.len();
         }
     }
     assert!(takes > 10, "output came in pieces ({takes} takes)");
     assert_eq!(channel.most.load(Ordering::SeqCst), 1);
+}
+
+/// Waits until `channel` holds `n` wakes.
+fn queued(channel: &Channel, n: usize) {
+    let deadline = Instant::now() + WAIT;
+    while channel.queued.load(Ordering::SeqCst) != n {
+        assert!(
+            Instant::now() < deadline,
+            "not {n} wakes queued in {WAIT:?}"
+        );
+        thread::sleep(TICK);
+    }
+}
+
+/// The main loop dequeues one wake.
+fn receive(runner: &Runner, channel: &Channel) {
+    channel.queued.fetch_sub(1, Ordering::SeqCst);
+    runner.received();
+}
+
+#[test]
+fn review_a_take_before_its_wake_is_received_keeps_the_flag() {
+    // The owner's reproducer (11c-1 review): a take that empties the
+    // outbox while its wake is still queued must not clear the flag, or
+    // the next result queues a second wake.
+    let channel = Arc::new(Channel::default());
+    let tx = Arc::clone(&channel);
+    let mut runner = Runner::new(move || {
+        let queued = tx.queued.fetch_add(1, Ordering::SeqCst) + 1;
+        tx.most.fetch_max(queued, Ordering::SeqCst);
+        true
+    });
+    let job = |id| FilterJob {
+        id: RunId(id),
+        command: "true".to_owned(),
+        dir: here(),
+        input: FilterInput::Once,
+        status_only: false,
+    };
+    // A wake, received; its take empties the outbox.
+    let id = compile(&mut runner, 1, "true");
+    queued(&channel, 1);
+    receive(&runner, &channel);
+    finish(&runner, id);
+    // A filter's wake is queued when a take (a filter result taken
+    // between compile output and filters, or a frame taking while
+    // `has_more`) consumes its result.
+    runner.filter(job(2));
+    queued(&channel, 1);
+    let deadline = Instant::now() + WAIT;
+    let mut taken = 0;
+    while taken == 0 {
+        assert!(Instant::now() < deadline, "no filter result in {WAIT:?}");
+        taken = runner.take(RUN_TAKE_MAX).filters.len();
+    }
+    // Another result before that wake is received: no second wake.
+    runner.filter(job(3));
+    let deadline = Instant::now() + WAIT;
+    while !runner.has_more() {
+        assert!(Instant::now() < deadline, "no filter result in {WAIT:?}");
+        thread::sleep(TICK);
+    }
+    assert_eq!(channel.most.load(Ordering::SeqCst), 1, "two wakes queued");
+    // Received: its take clears the flag, and the next result wakes.
+    receive(&runner, &channel);
+    assert_eq!(runner.take(RUN_TAKE_MAX).filters.len(), 1);
+    assert!(!runner.has_more());
+    runner.filter(job(4));
+    queued(&channel, 1);
 }
 
 #[test]
@@ -639,7 +711,7 @@ fn each(texts: &[&str]) -> FilterInput {
 fn filter_done(runner: &Runner) -> FilterDone {
     let deadline = Instant::now() + WAIT;
     loop {
-        let mut done = runner.take_filters();
+        let mut done = runner.take(RUN_TAKE_MAX).filters;
         if let Some(first) = done.pop() {
             assert!(done.is_empty(), "one filter, one result");
             return first;
