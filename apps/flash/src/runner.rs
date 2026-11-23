@@ -40,9 +40,13 @@
 //! taken (compile output, its end, and filter results). A take before the
 //! receipt (a frame taking while [`Runner::has_more`] holds) leaves the
 //! flag set, since the wake is still in the channel; so does a new compile
-//! replacing untaken output. [`Runner::has_more`] holds while anything is
-//! left or a received wake's flag is set, and the main loop takes while it
-//! holds.
+//! replacing untaken output. [`Runner::has_more`] holds while a received
+//! wake's take left something, and the main loop takes while it holds.
+//!
+//! Coalescing. Compile output less than a take ([`RUN_TAKE_MAX`]) is held
+//! up to [`RUN_COALESCE`] before its wake, so a flood of small writes is
+//! taken in batches rather than one take (and one frame) per write. A
+//! take's worth of output, the end and a filter result wake at once.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -57,9 +61,9 @@ use std::time::{Duration, Instant};
 
 use flash_core::{
     CompileJob, FILTER_OUTPUT_CAP, FilterDone, FilterError, FilterInput, FilterJob, FilterOutput,
-    RUN_OUTPUT_CAP, RunEnd, RunExit, RunId, RunUpdate, STOP_GRACE,
+    RUN_OUTPUT_CAP, RUN_TAKE_MAX, RunEnd, RunExit, RunId, RunUpdate, STOP_GRACE,
 };
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{Errno, ioctl_fionread, read};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{
@@ -68,6 +72,11 @@ use rustix::process::{
 
 /// Bytes per read from a run's pipes.
 const READ_CHUNK: usize = 64 << 10;
+/// How long a compile's output, while less than a take, waits before
+/// its wake: a flood of small writes is taken in batches, not one take
+/// per write. A full take's worth, the end and a filter result wake at
+/// once.
+const RUN_COALESCE: Duration = Duration::from_millis(4);
 /// The most stderr a filter keeps (its first line is all that is shown).
 const STDERR_CAP: usize = 64 << 10;
 
@@ -89,10 +98,20 @@ impl Runner {
     /// It is called only when no wake is outstanding, under the runner's
     /// lock: it must not block or call back into the runner.
     pub fn new(wake: impl Fn() -> bool + Send + Sync + 'static) -> Runner {
+        Runner::with_coalesce(wake, RUN_COALESCE)
+    }
+
+    /// [`Runner::new`], with small compile output held up to `coalesce`
+    /// before its wake.
+    fn with_coalesce(
+        wake: impl Fn() -> bool + Send + Sync + 'static,
+        coalesce: Duration,
+    ) -> Runner {
         Runner {
             shared: Arc::new(Shared {
                 wake: Box::new(wake),
                 out: Mutex::default(),
+                coalesce,
             }),
             compiles: Vec::new(),
             filters: HashMap::new(),
@@ -171,13 +190,23 @@ impl Runner {
     /// take. Clears the wake flag only when nothing is left.
     pub fn take(&self, max: usize) -> Taken {
         let mut out = lock(&self.shared.out);
+        let since = out.compile.as_ref().and_then(|c| c.since);
         let update = out.compile.as_mut().and_then(|c| c.take(max));
+        let waited = update
+            .as_ref()
+            .filter(|u| !u.text.is_empty())
+            .and(since)
+            .map(|t| t.elapsed());
         if update.as_ref().is_some_and(|u| u.end.is_some()) {
             out.compile = None;
         }
         let filters = mem::take(&mut out.filters);
         out.taken();
-        Taken { update, filters }
+        Taken {
+            update,
+            filters,
+            waited,
+        }
     }
 
     /// The main loop received the outstanding wake (the message
@@ -189,12 +218,19 @@ impl Runner {
         out.received = out.woken;
     }
 
-    /// Whether to take again: compile output, its end, or a filter result
-    /// waits, or a received wake's flag is still set (a take then clears
-    /// it). A wake not yet received brings its own take.
+    /// Whether to take again without a new wake: the take after a
+    /// received wake left something (a full take's worth; a take clears
+    /// the flag once nothing is left). Anything that arrives once the flag
+    /// is clear brings its own wake, and a wake not yet received its own
+    /// take.
     pub fn has_more(&self) -> bool {
-        let out = lock(&self.shared.out);
-        out.received || !out.is_empty()
+        lock(&self.shared.out).received
+    }
+
+    /// Something waits to be taken (tests).
+    #[cfg(test)]
+    fn waiting(&self) -> bool {
+        !lock(&self.shared.out).is_empty()
     }
 
     /// The current compile's end waits to be taken (tests).
@@ -237,12 +273,26 @@ impl Drop for Runner {
 pub struct Taken {
     pub update: Option<RunUpdate>,
     pub filters: Vec<FilterDone>,
+    /// How long the oldest compile output taken had waited since it
+    /// arrived (`None` if no output was taken).
+    pub waited: Option<Duration>,
 }
 
 /// What the runs hand the main loop.
 struct Shared {
     wake: Box<dyn Fn() -> bool + Send + Sync>,
     out: Mutex<Outbox>,
+    /// How long small compile output waits for its wake ([`RUN_COALESCE`]).
+    coalesce: Duration,
+}
+
+/// What a change to the outbox added, for its wake.
+enum Added {
+    Nothing,
+    /// Small compile output: woken after the coalesce delay.
+    Later,
+    /// A take's worth of compile output, its end, or a filter result.
+    Now,
 }
 
 #[derive(Default)]
@@ -260,6 +310,11 @@ struct Outbox {
 }
 
 impl Outbox {
+    /// Compile text not yet taken.
+    fn untaken(&self) -> usize {
+        self.compile.as_ref().map_or(0, |c| c.text.len() - c.taken)
+    }
+
     fn is_empty(&self) -> bool {
         self.filters.is_empty()
             && self
@@ -284,6 +339,9 @@ struct CompileOut {
     /// Bytes of `text` already taken.
     taken: usize,
     end: Option<RunEnd>,
+    /// When the oldest untaken text arrived (kept until all of it is
+    /// taken, so a backlog's later bytes count from then too).
+    since: Option<Instant>,
 }
 
 impl CompileOut {
@@ -293,6 +351,7 @@ impl CompileOut {
             text: String::new(),
             taken: 0,
             end: None,
+            since: None,
         }
     }
 
@@ -307,6 +366,7 @@ impl CompileOut {
         let end = if self.taken == self.text.len() {
             self.text.clear();
             self.taken = 0;
+            self.since = None;
             self.end.take()
         } else {
             if self.taken > self.text.len() / 2 {
@@ -327,27 +387,59 @@ impl CompileOut {
 }
 
 impl Shared {
-    /// Changes the outbox; if `add` added something and no wake is
-    /// outstanding, sets the flag and wakes the app, both under the lock.
-    fn deliver(&self, add: impl FnOnce(&mut Outbox) -> bool) {
+    /// Changes the outbox. If `add` added something and no wake is
+    /// outstanding, sets the flag and wakes the app, both under the lock;
+    /// for [`Added::Later`] it only returns true: the caller owes a wake
+    /// ([`Shared::wake_owed`]) once the coalesce delay has passed.
+    fn deliver(&self, add: impl FnOnce(&mut Outbox) -> Added) -> bool {
         let mut out = lock(&self.out);
-        if add(&mut out) && !out.woken && !out.closed {
-            out.woken = true;
-            if !(self.wake)() {
-                out.closed = true;
+        let added = add(&mut out);
+        if out.woken || out.closed {
+            return false;
+        }
+        match added {
+            Added::Nothing => false,
+            Added::Later => true,
+            Added::Now => {
+                Shared::wake(&self.wake, &mut out);
+                false
             }
         }
     }
 
-    /// Output of compile `id`, if it is still the current one.
-    fn push_text(&self, id: RunId, text: &str) {
+    fn wake(wake: &(dyn Fn() -> bool + Send + Sync), out: &mut Outbox) {
+        out.woken = true;
+        if !wake() {
+            out.closed = true;
+        }
+    }
+
+    /// The wake [`Shared::push_text`] left owed for compile `id`: sent if
+    /// none is outstanding and its output still waits.
+    fn wake_owed(&self, id: RunId) {
+        let mut out = lock(&self.out);
+        let current = out.compile.as_ref().is_some_and(|c| c.id == id);
+        if current && !out.woken && !out.closed && !out.is_empty() {
+            Shared::wake(&self.wake, &mut out);
+        }
+    }
+
+    /// Output of compile `id`, if it is still the current one. Returns
+    /// true if a wake is owed after the coalesce delay: the output is less
+    /// than a take and no wake is outstanding.
+    fn push_text(&self, id: RunId, text: &str) -> bool {
         self.deliver(|out| match &mut out.compile {
             Some(c) if c.id == id && !text.is_empty() => {
                 c.text.push_str(text);
-                true
+                c.since.get_or_insert_with(Instant::now);
+                if out.untaken() >= RUN_TAKE_MAX {
+                    Added::Now
+                } else {
+                    Added::Later
+                }
             }
-            _ => false,
-        });
+            _ => Added::Nothing,
+        })
     }
 
     /// The last output and the end of compile `id`, if it is still the
@@ -357,16 +449,16 @@ impl Shared {
             Some(c) if c.id == id => {
                 c.text.push_str(text);
                 c.end = Some(end);
-                true
+                Added::Now
             }
-            _ => false,
+            _ => Added::Nothing,
         });
     }
 
     fn push_filter(&self, done: FilterDone) {
         self.deliver(|out| {
             out.filters.push(done);
-            true
+            Added::Now
         });
     }
 }
@@ -578,13 +670,40 @@ impl Run {
 /// the pipe already holds, and no more. A descendant holding the pipe open
 /// cannot hold the run's end back.
 fn read_until_reaped(data: BorrowedFd<'_>, reaped: BorrowedFd<'_>, mut sink: impl FnMut(&[u8])) {
+    read_until_reaped_or(data, reaped, |bytes| {
+        if let Some(bytes) = bytes {
+            sink(bytes);
+        }
+        None
+    });
+}
+
+/// [`read_until_reaped`], with a deadline: `sink` gets `Some` bytes as
+/// they are read, and `None` once the deadline it last returned has
+/// passed (between reads, or when nothing came by then).
+fn read_until_reaped_or(
+    data: BorrowedFd<'_>,
+    reaped: BorrowedFd<'_>,
+    mut sink: impl FnMut(Option<&[u8]>) -> Option<Instant>,
+) {
     let mut buf = vec![0; READ_CHUNK];
+    let mut until = None;
     loop {
         let mut fds = [
             PollFd::new(&data, PollFlags::IN),
             PollFd::new(&reaped, PollFlags::IN),
         ];
-        match poll(&mut fds, None) {
+        let timeout = until.map(|t: Instant| {
+            Timespec::try_from(t.saturating_duration_since(Instant::now())).unwrap_or(Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            })
+        });
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(0) => {
+                until = sink(None);
+                continue;
+            }
             Ok(_) => {}
             Err(Errno::INTR) => continue,
             Err(_) => break,
@@ -594,13 +713,17 @@ fn read_until_reaped(data: BorrowedFd<'_>, reaped: BorrowedFd<'_>, mut sink: imp
         if ready {
             match read(data, &mut buf) {
                 Ok(0) => return,
-                Ok(n) => sink(&buf[..n]),
+                Ok(n) => until = sink(Some(&buf[..n])),
                 Err(Errno::INTR | Errno::AGAIN) => {}
                 Err(_) => return,
             }
         }
         if is_reaped {
             break;
+        }
+        // Data that never pauses never lets the poll time out.
+        if until.is_some_and(|t| t <= Instant::now()) {
+            until = sink(None);
         }
     }
     let mut left = ioctl_fionread(data).unwrap_or(0);
@@ -609,7 +732,7 @@ fn read_until_reaped(data: BorrowedFd<'_>, reaped: BorrowedFd<'_>, mut sink: imp
         match read(data, &mut buf[..want]) {
             Ok(0) => return,
             Ok(n) => {
-                sink(&buf[..n]);
+                sink(Some(&buf[..n]));
                 left = left.saturating_sub(n as u64);
             }
             Err(Errno::INTR) => {}
@@ -706,15 +829,30 @@ fn read_compile(id: RunId, data: &OwnedFd, reaped: &OwnedFd, run: &Run, shared: 
     let mut dropped = 0;
     let mut utf8 = Utf8Stream::default();
     let mut text = String::new();
-    read_until_reaped(data.as_fd(), reaped.as_fd(), |bytes| {
+    // When the wake small output left owed is due.
+    let mut owed: Option<Instant> = None;
+    read_until_reaped_or(data.as_fd(), reaped.as_fd(), |bytes| {
+        let Some(bytes) = bytes else {
+            if owed.is_some_and(|t| t <= Instant::now()) {
+                owed = None;
+                shared.wake_owed(id);
+            }
+            return owed;
+        };
         let (keep, cut) = bytes.split_at(bytes.len().min(RUN_OUTPUT_CAP - kept));
         kept += keep.len();
         dropped += cut.len() as u64;
         if !keep.is_empty() {
             text.clear();
             utf8.push(keep, &mut text);
-            shared.push_text(id, &text);
+            if shared.push_text(id, &text) {
+                owed.get_or_insert_with(|| Instant::now() + shared.coalesce);
+            } else {
+                // Woken, now or before: nothing is owed.
+                owed = None;
+            }
         }
+        owed
     });
     text.clear();
     if dropped > 0 {

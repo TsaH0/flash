@@ -1079,6 +1079,9 @@ fn interactive_latency() {
         "FLASH_PTY_LABELS is for runs without FLASH_PTY_LSP"
     );
     let mut sent = Vec::with_capacity(500);
+    // Flash's own CPU time over the keys and the 300 ms after them (the
+    // run's processes are not counted).
+    let cpu_before = cpu_ms(s.child.id());
     for i in 0..500 {
         sent.push(Instant::now());
         if server && i % 25 == 24 {
@@ -1116,6 +1119,7 @@ fn interactive_latency() {
     while Instant::now() < until {
         thread::sleep(Duration::from_millis(10));
     }
+    let cpu = cpu_ms(s.child.id()) - cpu_before;
     let arrivals: Vec<Instant> = s
         .arrivals
         .lock()
@@ -1161,7 +1165,7 @@ fn interactive_latency() {
     let mut f = OpenOptions::new().append(true).open(&out).unwrap();
     writeln!(
         f,
-        r#"{{"source":"pty-side","run":"{}","render":"{render}","ext":"{ext}","log_p99_ns":{},"takes":{},"bytes_taken":{},"backlogged_takes":{},"events_while_waiting":{},"events_while_backlogged":{},"first_byte":{},"last_byte":{}}}"#,
+        r#"{{"source":"pty-side","run":"{}","render":"{render}","ext":"{ext}","log_p99_ns":{},"takes":{},"bytes_taken":{},"backlogged_takes":{},"events_while_waiting":{},"events_while_backlogged":{},"output_wait_mean_ns":{},"output_wait_max_ns":{},"cpu_ms":{cpu},"first_byte":{},"last_byte":{}}}"#,
         run.as_deref().unwrap_or("none"),
         field(&interactive, "p99_ns"),
         field(&counts, "takes"),
@@ -1169,10 +1173,36 @@ fn interactive_latency() {
         field(&counts, "backlogged_takes"),
         field(&counts, "events_while_waiting"),
         field(&counts, "events_while_backlogged"),
+        field(&counts, "output_wait_mean_ns"),
+        field(&counts, "output_wait_max_ns"),
         percentiles(first),
         percentiles(last)
     )
     .unwrap();
+}
+
+/// The user and system CPU time process `pid` has used, in milliseconds
+/// (`/proc/<pid>/stat`, in clock ticks of `getconf CLK_TCK`).
+fn cpu_ms(pid: u32) -> u64 {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("/proc/<pid>/stat");
+    // Fields after the command name, which is in parentheses: utime and
+    // stime are the 12th and 13th.
+    let rest = &stat[stat.rfind(')').expect("(comm)") + 1..];
+    let ticks: u64 = rest
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .map(|f| f.parse::<u64>().expect("a tick count"))
+        .sum();
+    let out = Command::new("getconf")
+        .arg("CLK_TCK")
+        .output()
+        .expect("getconf");
+    let hz: u64 = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .expect("CLK_TCK");
+    ticks * 1000 / hz
 }
 
 /// For each key sent at `sent[i]`: when the first and the last output
@@ -1754,7 +1784,7 @@ fn a_flooding_command_keeps_typing_responsive() {
         .find(|l| l.contains(r#""source":"run""#))
         .unwrap_or_else(|| panic!("no run line in {log:?}"));
     assert!(
-        run.contains(r#""most_wakes_queued":1}"#),
+        run.contains(r#""most_wakes_queued":1,"#),
         "one wake was queued, never two: {run}"
     );
 }
