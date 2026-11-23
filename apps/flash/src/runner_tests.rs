@@ -921,6 +921,41 @@ fn review_a_queued_compile_that_is_stopped_or_dropped_never_starts() {
     );
 }
 
+/// This process's threads named `name` (`/proc/self/task/*/comm`).
+fn threads_named(name: &str) -> usize {
+    fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|t| fs::read_to_string(t.ok()?.path().join("comm")).ok())
+        .filter(|comm| comm.trim_end() == name)
+        .count()
+}
+
+#[test]
+fn review_queued_compiles_share_one_waiting_thread() {
+    // The owner's reproducer: 64 recompiles, each stopped while queued
+    // behind a run that ignores SIGTERM, left 64 threads waiting for it.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut runner, _) = runner();
+    compile_in(
+        &mut runner,
+        1,
+        "trap '' TERM; echo ready; sleep 600",
+        dir.path(),
+    );
+    assert_eq!(lines(&runner, 1), ["ready"]);
+    let before = threads_named("flash-run-queue");
+    for n in 2..66 {
+        let id = compile_in(&mut runner, n, "touch ran", dir.path());
+        runner.stop(id);
+    }
+    let last = compile_in(&mut runner, 66, "echo last", dir.path());
+    let waiting = threads_named("flash-run-queue") - before;
+    assert!(waiting <= 1, "{waiting} threads wait for the old run");
+    let (text, end) = finish(&runner, last);
+    assert_eq!((text.as_str(), end.exit), ("last\n", RunExit::Code(0)));
+    assert!(!dir.path().join("ran").exists(), "a stopped compile ran");
+}
+
 #[test]
 fn the_end_does_not_wait_for_a_descendant_holding_the_pipe() {
     // A run that was never stopped leaves its descendants alone (they are
