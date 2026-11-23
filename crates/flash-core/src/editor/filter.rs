@@ -307,7 +307,7 @@ impl Editor {
     /// range becomes its output, in its direction, the primary kept; if
     /// the view is gone, another view of the document commits it and no
     /// selection is set.
-    fn apply_outputs(&mut self, c: &FilterCapture, outputs: Vec<String>) -> Effects {
+    fn apply_outputs(&mut self, c: &FilterCapture, mut outputs: Vec<String>) -> Effects {
         let want = match c.action {
             ShellAction::Pipe => c.ranges.len(),
             _ => 1,
@@ -323,18 +323,36 @@ impl Editor {
         else {
             return Effects::default();
         };
+        // `!` and `A-!` insert one output at every range: the copies
+        // together stay within the filter cap, or nothing is copied.
+        let once = match c.action {
+            ShellAction::Pipe => None,
+            _ => {
+                // One output (checked above).
+                let out = trimmed(
+                    outputs.pop().unwrap_or_default(),
+                    c.first_input_ends_in_newline,
+                );
+                let n = c.ranges.len();
+                if out.len().saturating_mul(n) > FILTER_OUTPUT_CAP {
+                    return self.notify(format_args!(
+                        "{}: {n} copies of the output are over {} MiB; nothing applied",
+                        c.command,
+                        FILTER_OUTPUT_CAP >> 20
+                    ));
+                }
+                Some(out)
+            }
+        };
         let fx = self.edit(view, false, |text, _, _| {
-            let pieces: Vec<String> = match c.action {
-                ShellAction::Pipe => c
+            let pieces: Vec<String> = match once {
+                None => c
                     .ranges
                     .iter()
                     .zip(outputs)
                     .map(|(r, out)| trimmed(out, ends_in_newline(text, r)))
                     .collect(),
-                _ => {
-                    let out = outputs.into_iter().next().unwrap_or_default();
-                    vec![trimmed(out, c.first_input_ends_in_newline); c.ranges.len()]
-                }
+                Some(out) => vec![out; c.ranges.len()],
             };
             let mut edits = Vec::with_capacity(c.ranges.len());
             let mut ranges = Vec::with_capacity(c.ranges.len());
