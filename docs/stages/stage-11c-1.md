@@ -22,6 +22,7 @@ Status: **done, awaiting the owner's approval** (2026-11-22). Branch
 | T6 | `db14e97` | pty tests, latency, the gate (DECISIONS 096) |
 | T6 fix 1 | `d5f36fe` | The measured keys overlap the flood, counted in the log |
 | Final review | `4074a22` | SIGCONT on stop, a redraw when a run ends, closed documents stop their filter, failures before the stale check, the run directory in spawn errors, shared error paths, wakes counted (DECISIONS 097) |
+| Final review docs | `7d6f914` | The limits, ruling T4-c, DECISIONS 096's figure and 097 (this table's last row is added by the commit after it) |
 
 ## What changed for the user
 
