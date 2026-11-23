@@ -9,5 +9,6 @@ pub mod io;
 pub mod latency;
 pub mod requests;
 pub mod runner;
+pub mod schedule;
 pub mod searcher;
 pub mod source;

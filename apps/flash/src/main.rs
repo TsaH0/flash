@@ -49,6 +49,7 @@ use flash_app::latency::{
 };
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::runner::Runner;
+use flash_app::schedule::RunSchedule;
 use flash_app::searcher::Searcher;
 use flash_app::source::{Polled, Source, Threaded, Waited, Waker};
 use flash_core::trace::{
@@ -668,10 +669,9 @@ fn run_loop(
     let mut batch: Vec<(Instant, Instant, Instant, u64)> = Vec::new();
     // Whether a worker's panic has been reported (Stage 10b #7).
     let mut panic_reported = false;
-    // The runner still had something after the last take, or its wake
-    // came in a frame of keys: the next frame takes without waiting for a
-    // new wake (Stage 11c-1).
-    let mut run_due = false;
+    // When to take from the runner (Stage 11c-1): one take per frame, off
+    // the frames of keys, but never more than RUN_DUE_MAX behind input.
+    let mut schedule = RunSchedule::default();
     // The last take left output behind (counted for the latency log).
     let mut backlog = false;
     loop {
@@ -681,7 +681,7 @@ fn run_loop(
         let due_at = deadline.map(|t| session + Duration::from_nanos(t.as_nanos()));
         // Keys still come first: the wait returns a queued message before
         // it times out.
-        let until = if run_due {
+        let until = if schedule.is_due() {
             Some(Instant::now())
         } else {
             due_at
@@ -694,10 +694,9 @@ fn run_loop(
         let start = Instant::now();
         let mut redraw = false;
         let mut full_redraw = false;
-        // Whether this frame took from the runner, and whether a take was
-        // due when it began.
-        let mut took = false;
-        let (due, backlogged) = (run_due, backlog);
+        // Whether a take was due when the frame began, and whether the last
+        // take left a backlog.
+        let (due, backlogged) = (schedule.is_due(), backlog);
         if first.is_none() {
             // At the deadline's own time, as a replay of the trace (whose
             // next event fires it first) does; a wait cut short for the
@@ -708,15 +707,17 @@ fn run_loop(
                 redraw |= handled.redraw;
                 full_redraw |= handled.suspended;
             }
-            if run_due {
-                let (fx, ended) = take_runs(editor, workers.runner, workers.run_counts);
-                redraw |= fx.needs_redraw();
-                full_redraw |= ended;
-                took = true;
-                let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
-                redraw |= handled.redraw;
-                full_redraw |= handled.suspended;
-            }
+        }
+        // A take due from the last frame: now if no input is waiting, or
+        // if it has waited RUN_DUE_MAX behind input.
+        if schedule.begin(Instant::now(), first.is_some()) {
+            let (fx, ended) = take_runs(editor, workers.runner, workers.run_counts);
+            redraw |= fx.needs_redraw();
+            full_redraw |= ended;
+            backlog = took(&mut schedule, workers.runner, workers.run_counts);
+            let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+            redraw |= handled.redraw;
+            full_redraw |= handled.suspended;
         }
         let mut next = first;
         while let Some(msg) = next.take() {
@@ -760,21 +761,19 @@ fn run_loop(
                     let fx = lsp_event(editor, workers.lsp, workers.lsp_times, event);
                     redraw |= fx.needs_redraw();
                 }
-                // A frame that handled keys leaves the take to the next
-                // frame, so a flood's output never delays a key's frame.
-                // The wake is received: the next frame takes for it
-                // (`run_due`, kept until a take), and the runner queues no
-                // other wake until then.
+                // A frame that handled keys or already took leaves the take
+                // to a later frame (`schedule`), so a flood's output never
+                // delays a key's frame and a frame takes at most once. The
+                // wake is received: the runner queues no other wake until a
+                // take clears its flag.
                 Msg::Run => {
                     workers.wakes.received();
                     workers.runner.received();
-                    if batch.is_empty() {
+                    if schedule.woken(Instant::now(), !batch.is_empty()) {
                         let (fx, ended) = take_runs(editor, workers.runner, workers.run_counts);
                         redraw |= fx.needs_redraw();
                         full_redraw |= ended;
-                        took = true;
-                    } else {
-                        run_due = true;
+                        backlog = took(&mut schedule, workers.runner, workers.run_counts);
                     }
                 }
             }
@@ -788,13 +787,6 @@ fn run_loop(
             if start.elapsed() < DRAIN_BUDGET {
                 next = source.try_next()?;
             }
-        }
-        // Only a frame that took decides: a frame of other input leaves
-        // the runner alone (its one-wake bound depends on it).
-        if took {
-            run_due = workers.runner.has_more();
-            backlog = run_due;
-            workers.run_counts.backlogged_takes += u64::from(backlog);
         }
         if !panic_reported && term::worker_panicked() {
             panic_reported = true;
@@ -835,7 +827,7 @@ fn run_loop(
         }
         // Output waited at the frame's start, was taken in it, or is
         // still due after it (a wake deferred by this frame's keys).
-        if due || took || run_due {
+        if due || schedule.took_this_frame() || schedule.is_due() {
             workers.run_counts.events_while_waiting += batch.len() as u64;
         }
         if backlogged {
@@ -855,9 +847,10 @@ fn run_loop(
 
 /// Takes what the runner has for the editor (Stage 11c-1): at most
 /// [`RUN_TAKE_MAX`] bytes of compile output, then every finished filter.
-/// Called only for a [`Msg::Run`] (in its frame, or the next one when its
-/// frame handled keys) or while [`Runner::has_more`] holds after such a
-/// take: the runner's one-wake bound depends on it (a take
+/// Called at most once a frame, when [`RunSchedule`] says: for a
+/// [`Msg::Run`] (in its frame, or a later one when its frame handled keys
+/// or already took) or while [`Runner::has_more`] holds after such a
+/// take. The runner's one-wake bound depends on it (a take
 /// clears the wake flag only once compile output, its end and the filter
 /// results are all taken).
 ///
@@ -884,6 +877,15 @@ fn take_runs(editor: &mut Editor, runner: &Runner, counts: &mut RunCounts) -> (E
         fx = fx.or(editor.filter_done(done));
     }
     (fx, ended)
+}
+
+/// After a take: the schedule learns whether it left output behind (a
+/// take is then due again), counted as a backlog; returns that.
+fn took(schedule: &mut RunSchedule, runner: &Runner, counts: &mut RunCounts) -> bool {
+    let backlog = runner.has_more();
+    schedule.took(Instant::now(), backlog);
+    counts.backlogged_takes += u64::from(backlog);
+    backlog
 }
 
 /// Hands a language-server event to the editor (which drops anything
