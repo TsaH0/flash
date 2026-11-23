@@ -1019,10 +1019,8 @@ fn run_filter(job: FilterJob, ctl: &Mutex<FilterCtl>) -> Result<FilterOutput, Fi
             statuses.push(one.exit == RunExit::Code(0));
             continue;
         }
-        if one.cut {
-            return Err(FilterError::Truncated);
-        }
-        room -= one.stdout.len();
+        // A failure says why before a cut does: the cut matters only for
+        // output that would be applied.
         if one.exit != RunExit::Code(0) {
             let stderr = String::from_utf8_lossy(&one.stderr);
             return Err(FilterError::Exit {
@@ -1031,6 +1029,10 @@ fn run_filter(job: FilterJob, ctl: &Mutex<FilterCtl>) -> Result<FilterOutput, Fi
                 stderr_line: stderr.lines().next().unwrap_or("").to_owned(),
             });
         }
+        if one.cut {
+            return Err(FilterError::Truncated);
+        }
+        room -= one.stdout.len();
         let text = String::from_utf8(one.stdout).map_err(|_| FilterError::NotUtf8 { index })?;
         texts.push(text);
     }
