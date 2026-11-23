@@ -853,6 +853,74 @@ fn a_new_compile_stops_the_old_one() {
     assert!(gone_within(sleep, STOP_GRACE + Duration::from_secs(1)));
 }
 
+/// A compile of `command` in `dir`.
+fn compile_in(runner: &mut Runner, id: u64, command: &str, dir: &std::path::Path) -> RunId {
+    let id = RunId(id);
+    runner.compile(CompileJob {
+        id,
+        command: command.to_owned(),
+        dir: dir.to_owned(),
+    });
+    id
+}
+
+#[test]
+fn review_a_recompile_starts_once_the_old_run_has_stopped() {
+    // The owner's reproducer: the old run's SIGTERM cleanup (a trap) was
+    // still running when its replacement started, so two builds could
+    // touch the same files at once.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut runner, _) = runner();
+    let old = "trap 'sleep 0.3; echo cleaned > old; exit 0' TERM; \
+               echo ready; while :; do sleep 0.01; done";
+    compile_in(&mut runner, 1, old, dir.path());
+    assert_eq!(lines(&runner, 1), ["ready"]);
+    let start = Instant::now();
+    let id = compile_in(&mut runner, 2, "cat old || echo not cleaned", dir.path());
+    let queued = start.elapsed();
+    assert!(
+        queued < Duration::from_millis(200),
+        "compile blocked {queued:?}"
+    );
+    let (text, end) = finish(&runner, id);
+    assert_eq!((text.as_str(), end.exit), ("cleaned\n", RunExit::Code(0)));
+}
+
+#[test]
+fn review_a_queued_compile_that_is_stopped_or_dropped_never_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    // The old run ignores SIGTERM, so it stops only at STOP_GRACE.
+    let old = "trap '' TERM; echo ready; sleep 600";
+    let (mut runner, _) = runner();
+    compile_in(&mut runner, 1, old, dir.path());
+    assert_eq!(lines(&runner, 1), ["ready"]);
+    let id = compile_in(&mut runner, 2, "touch stopped", dir.path());
+    runner.stop(id);
+    let start = Instant::now();
+    let (text, end) = finish(&runner, id);
+    assert_eq!((text.as_str(), end.exit), ("", RunExit::Stopped));
+    assert!(
+        start.elapsed() < STOP_GRACE,
+        "the stop waited for the old run"
+    );
+
+    let (mut second, _) = self::runner();
+    compile_in(&mut second, 1, old, dir.path());
+    assert_eq!(lines(&second, 1), ["ready"]);
+    compile_in(&mut second, 2, "touch dropped", dir.path());
+    drop(second);
+
+    thread::sleep(STOP_GRACE + Duration::from_millis(500));
+    assert!(
+        !dir.path().join("stopped").exists(),
+        "the stopped compile ran"
+    );
+    assert!(
+        !dir.path().join("dropped").exists(),
+        "the dropped compile ran"
+    );
+}
+
 #[test]
 fn the_end_does_not_wait_for_a_descendant_holding_the_pipe() {
     // A run that was never stopped leaves its descendants alone (they are

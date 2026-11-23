@@ -88,8 +88,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// and does not wait.
 pub struct Runner {
     shared: Arc<Shared>,
-    /// Compiles not known to be reaped; the current one last.
-    compiles: Vec<(RunId, Arc<Run>)>,
+    /// Compiles not known to be finished; the current one last.
+    compiles: Vec<Compile>,
     filters: HashMap<RunId, Arc<Mutex<FilterCtl>>>,
 }
 
@@ -120,28 +120,51 @@ impl Runner {
 
     /// Starts a compile; a spawn failure arrives as an update whose end is
     /// `SpawnFailed`. A compile already running is stopped first, and its
-    /// output from then on is not reported.
+    /// output from then on is not reported. The new one is queued until
+    /// every run it replaces has stopped (is reaped), so two builds never
+    /// run at once; a thread waits for that, not the caller.
     pub fn compile(&mut self, job: CompileJob) {
-        for (_, run) in &self.compiles {
-            run.stop();
+        for c in &self.compiles {
+            c.stop(&self.shared);
         }
-        self.compiles.retain(|(_, run)| !run.is_reaped());
+        self.compiles.retain(|c| !c.is_finished());
         // The old run's untaken output goes. The wake flag stays: the
         // wake that announced that output may still be in the channel, and
         // `has_more` holds until a take clears the flag.
         lock(&self.shared.out).compile = Some(CompileOut::new(job.id));
-        let started = Instant::now();
-        match start_compile(&job, &self.shared) {
-            Ok(run) => self.compiles.push((job.id, run)),
-            Err(e) => {
+        let stopping: Vec<Arc<Run>> = self.compiles.iter().filter_map(Compile::running).collect();
+        let since = Instant::now();
+        let id = job.id;
+        let slot = if stopping.is_empty() {
+            Arc::new(Mutex::new(start_slot(&job, &self.shared, since)))
+        } else {
+            let slot = Arc::new(Mutex::new(Slot::Queued { since }));
+            let (queued, shared) = (Arc::clone(&slot), Arc::clone(&self.shared));
+            let spawned = thread::Builder::new()
+                .name("flash-run-queue".to_owned())
+                .spawn(move || {
+                    for run in &stopping {
+                        run.wait_end();
+                    }
+                    // Started under the slot's lock: a stop sees it queued
+                    // (and cancels it) or started (and stops it).
+                    let mut slot = lock(&queued);
+                    if matches!(*slot, Slot::Queued { .. }) {
+                        *slot = start_slot(&job, &shared, since);
+                    }
+                });
+            if let Err(e) = spawned {
                 let end = RunEnd {
-                    exit: RunExit::SpawnFailed(e.to_string()),
-                    elapsed: started.elapsed(),
+                    exit: RunExit::SpawnFailed(format!("could not queue the run: {e}")),
+                    elapsed: since.elapsed(),
                     dropped: 0,
                 };
-                self.shared.push_end(job.id, "", end);
+                self.shared.push_end(id, "", end);
+                *lock(&slot) = Slot::Finished;
             }
-        }
+            slot
+        };
+        self.compiles.push(Compile { id, slot });
     }
 
     /// Starts a filter; its result arrives through [`Runner::take`].
@@ -172,9 +195,11 @@ impl Runner {
     /// group unless it is empty; only then is the leader reaped and the
     /// end (`Stopped`) reported. Unknown or already-reaped ids send nothing. A stopped
     /// filter runs no further inputs.
+    /// A compile still queued is cancelled: it never starts, and its end
+    /// (`Stopped`) is reported at once.
     pub fn stop(&mut self, id: RunId) {
-        if let Some((_, run)) = self.compiles.iter().find(|(run_id, _)| *run_id == id) {
-            run.stop();
+        if let Some(c) = self.compiles.iter().find(|c| c.id == id) {
+            c.stop(&self.shared);
         } else if let Some(ctl) = self.filters.get(&id) {
             let mut ctl = lock(ctl);
             ctl.stopped = true;
@@ -245,7 +270,8 @@ impl Runner {
     /// The process group of compile `id`, while it is not pruned (tests).
     #[cfg(test)]
     fn pgid(&self, id: RunId) -> Option<Pid> {
-        let (_, run) = self.compiles.iter().find(|(run_id, _)| *run_id == id)?;
+        let c = self.compiles.iter().find(|c| c.id == id)?;
+        let run = c.running()?;
         Some(lock(&run.state).pgid)
     }
 }
@@ -255,8 +281,8 @@ impl Drop for Runner {
     /// unreaped), without waiting.
     fn drop(&mut self) {
         lock(&self.shared.out).closed = true;
-        for (_, run) in &self.compiles {
-            run.kill();
+        for c in &self.compiles {
+            c.kill();
         }
         for ctl in self.filters.values() {
             let mut ctl = lock(ctl);
@@ -276,6 +302,87 @@ pub struct Taken {
     /// How long the oldest compile output taken had waited since it
     /// arrived (`None` if no output was taken).
     pub waited: Option<Duration>,
+}
+
+/// A compile: queued until the runs it replaces have stopped, then
+/// running.
+struct Compile {
+    id: RunId,
+    slot: Arc<Mutex<Slot>>,
+}
+
+enum Slot {
+    /// Waiting for the runs it replaces to be reaped.
+    Queued {
+        since: Instant,
+    },
+    Started(Arc<Run>),
+    /// Cancelled while queued, or its start failed: it never runs, and its
+    /// end was reported.
+    Finished,
+}
+
+impl Compile {
+    /// Stops it: a queued compile is cancelled and reports `Stopped`.
+    fn stop(&self, shared: &Shared) {
+        let mut slot = lock(&self.slot);
+        match &*slot {
+            Slot::Queued { since } => {
+                let end = RunEnd {
+                    exit: RunExit::Stopped,
+                    elapsed: since.elapsed(),
+                    dropped: 0,
+                };
+                *slot = Slot::Finished;
+                drop(slot);
+                shared.push_end(self.id, "", end);
+            }
+            Slot::Started(run) => run.stop(),
+            Slot::Finished => {}
+        }
+    }
+
+    /// SIGKILL to its group, or, while queued, never starting it.
+    fn kill(&self) {
+        let mut slot = lock(&self.slot);
+        match &*slot {
+            Slot::Queued { .. } => *slot = Slot::Finished,
+            Slot::Started(run) => run.kill(),
+            Slot::Finished => {}
+        }
+    }
+
+    /// Its run, while it has started and is not reaped.
+    fn running(&self) -> Option<Arc<Run>> {
+        match &*lock(&self.slot) {
+            Slot::Started(run) if !run.is_reaped() => Some(Arc::clone(run)),
+            _ => None,
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        match &*lock(&self.slot) {
+            Slot::Queued { .. } => false,
+            Slot::Started(run) => run.is_reaped(),
+            Slot::Finished => true,
+        }
+    }
+}
+
+/// Starts `job` now; a spawn failure is reported as its end.
+fn start_slot(job: &CompileJob, shared: &Arc<Shared>, since: Instant) -> Slot {
+    match start_compile(job, shared) {
+        Ok(run) => Slot::Started(run),
+        Err(e) => {
+            let end = RunEnd {
+                exit: RunExit::SpawnFailed(e.to_string()),
+                elapsed: since.elapsed(),
+                dropped: 0,
+            };
+            shared.push_end(job.id, "", end);
+            Slot::Finished
+        }
+    }
 }
 
 /// What the runs hand the main loop.
