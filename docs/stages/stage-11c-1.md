@@ -1,7 +1,8 @@
 # Stage 11c-1 — The shell runner
 
-Status: **done, awaiting the owner's approval** (2026-11-22). Branch
-`stage-11c`, local commits.
+Status: **done, awaiting the owner's approval** (2026-11-22; the owner's
+review fixes 2026-11-24, DECISIONS 098). Branch `stage-11c`, local
+commits.
 
 - Plan: `docs/superpowers/plans/2026-11-22-stage-11c-1-runner.md`, with
   the owner's decisions (DECISIONS 091, 092).
@@ -23,6 +24,11 @@ Status: **done, awaiting the owner's approval** (2026-11-22). Branch
 | T6 fix 1 | `d5f36fe` | The measured keys overlap the flood, counted in the log |
 | Final review | `4074a22` | SIGCONT on stop, a redraw when a run ends, closed documents stop their filter, failures before the stale check, the run directory in spawn errors, shared error paths, wakes counted (DECISIONS 097) |
 | Final review docs | `7d6f914` | The limits, ruling T4-c, DECISIONS 096's figure and 097 (this table's last row is added by the commit after it) |
+| Final review table | `c22e437` | The docs commit in this table |
+| Owner review | `6d5d216` | One output for many selections is capped in total |
+| Owner review | `cbcaed5` | One take under one lock; a wake's flag clears only after its receipt |
+| Owner review | `25e0b69` | Small compile output is coalesced; output wait and CPU measured |
+| Owner review | the commit after `25e0b69` | 64 KiB takes, the bench results, these docs and DECISIONS 098 |
 
 ## What changed for the user
 
@@ -224,6 +230,38 @@ with every marker the run had made.
 and the slowest key in the debug flood test takes 0.15–0.35 s, also
 under 12 CPU hogs.
 
+**After the owner's review (2026-11-24, DECISIONS 098).** The same
+bench, three runs each, at `c22e437` (built from `git archive` in a
+temporary directory, with this commit's bench), with coalescing alone
+(256 KiB takes), and with coalescing and 64 KiB takes. The results are
+in `bench/results/stage-11c-1-review-base.jsonl`,
+`-coalesce-256k.jsonl` and `-interactive.jsonl`. "Waited" is how long
+the oldest output each take took had waited since it arrived; "CPU" is
+Flash's user and system time over the keys and the 300 ms after them.
+
+| run | log key p99 (µs) | pty first byte p99 (µs) | takes | waited mean / max (ms) | CPU (s) |
+|---|---|---|---|---|---|
+| flood, `c22e437` | 224–255 | 455–524 | 92 632–269 143 | — | 5.94–7.19 |
+| flood, coalesced, 256 KiB | 213–303 | 632–1 208 | 422–435 | 4.1 / 4.3 | 5.32–5.38 |
+| flood, coalesced, 64 KiB | 231–268 | 775–1 222 | 414–419 | 4.1 / 8.3 | 5.33–5.40 |
+| yes, `c22e437` | 226–247 | 4 121–4 843 | 65–66 | — | 5.90–5.97 |
+| yes, coalesced, 256 KiB | 212–228 | 3 166–4 846 | 64 | 105–189 / 209–384 | 5.86–6.00 |
+| yes, coalesced, 64 KiB | 202–233 | 1 890–1 917 | 256 | 215–219 / 436–438 | 5.98–6.04 |
+| none, 64 KiB | 234–247 | 624–657 | 0 | — | 2.71–2.77 |
+| hang, 64 KiB | 203–221 | 618–652 | 0 | — | 2.74–2.76 |
+
+- **Coalescing** cuts the line-by-line flood's takes 200–600-fold and
+  its CPU above the no-run window (2.7 s) from 3.2–4.4 s to 2.6 s.
+  Output then shows about 4 ms after it is written. The pty side's
+  p99 rises to 0.8–1.2 ms, since a key that lands on a take frame waits
+  for a larger take.
+- **64 KiB takes** halve the pty side's p99 under `yes` (1.9 ms). The cap's
+  16 MiB backlog drains over 256 frames instead of 64, so its oldest
+  output waits up to 0.44 s.
+- **The no-run CPU is syntax work.** The same run with the fixture as
+  `.txt` used 0.11 s; the 2.7 s is the 1 MB Rust fixture's highlighting
+  per key (Stage 9), not the runner.
+
 **How the bench types its setup:** the `space x` command is typed one
 key every 5 ms, as the measured keys are. Sent in one write, its 40-odd
 keys were one batch, whose wait for each other was 1–1.6 ms. That set
@@ -297,12 +335,14 @@ the log's p99 for those runs while saying nothing about typing.
     `unsafe` (banned by `forbid(unsafe_code)`), and exec-ing through
     `setsid(1)` works on Linux only. It could be revisited when 11c-2
     raises the build minimum, or by owner exception.
-- **A line-by-line flood keeps one core busy** (final review M-2). Each
-  small write wakes a frame, and each frame takes and redraws while the
-  output pane is shown: 30–45 k takes a second for as long as a command
-  writes in small pieces. Key latency is unaffected (the gate above).
-  Coalescing takes when there is no backlog would not change any owner
-  bound; it is left for later.
+- **A flood still costs CPU while it lasts** (final review M-2,
+  reduced by DECISIONS 098). Small output is coalesced for 4 ms, so a
+  line-by-line flood is at most one take per 4 ms and a frame (about 420
+  in a 3 s bench run), not 30–45 k a second; each take parses its error
+  lines and redraws while the output pane is shown.
+- **Output shows up to 4 ms late** (`RUN_COALESCE`) while it is less
+  than a take; a cap's backlog drains at 64 KiB a frame, so its last
+  bytes can wait about 0.4 s.
 - **Error lines keep their markers until the next run.** A flood of
   error lines (`yes 'a.c:1:1: x'`) makes about 1 M errors within the
   16 MiB cap, each with a marker. Consecutive errors naming one file
@@ -350,6 +390,16 @@ the log's p99 for those runs while saying nothing about typing.
   - pty `a_run_that_wrote_to_the_terminal_is_cleared_when_it_ends`, with
     the pty as the editor's controlling terminal (no screen clear after
     the command's `/dev/tty` write before).
+- **Owner review fixes** (DECISIONS 098), each failing first: filter
+  `review_one_output_for_many_selections_is_capped_in_total`; runner
+  `review_a_take_before_its_wake_is_received_keeps_the_flag`,
+  `small_output_waits_for_the_coalesce_delay`,
+  `a_flood_of_small_writes_is_taken_in_batches`,
+  `a_passed_deadline_is_met_while_data_never_pauses` and
+  `a_take_says_how_long_its_oldest_output_waited`;
+  `latency::tests::run_counts_json`. `a_full_take_and_the_end_wake_at_once`
+  guards the bypasses. The runner tests that model the main loop now
+  call `Runner::received` as it does.
 - **Tasks 1–5:** see their commits and DECISIONS 093–095:
   `run::errors_tests`, `runner_tests`, `editor::compile_tests` and
   `editor::filter_tests`, plus `document::tests` for read-only
@@ -369,6 +419,12 @@ the log's p99 for those runs while saying nothing about typing.
   (`flash_app` lib 50, `flash-core` lib 859 of 859; pty 33 of 33, 2
   ignored). The release proptest suite and the latency bench were not
   run again.
+- **After the owner's review fixes (2026-11-24):** `cargo fmt --all --
+  --check`, `cargo clippy --workspace --all-targets --offline -- -D
+  warnings` and `cargo test --workspace --offline`: pass (`flash_app`
+  lib 56, `flash-core` lib 860, pty 33 of 33, 2 ignored). The latency
+  bench above was run at `c22e437`, `25e0b69` (256 KiB) and the 64 KiB
+  tree.
 
 ## pty test reliability
 
@@ -410,6 +466,11 @@ the log's p99 for those runs while saying nothing about typing.
   `4074a22` and the docs that follow it: fixed in code (I-1's
   mitigations, M-1, M-3–M-6) or recorded here (I-1's limit, M-2, M-7,
   M-8). DECISIONS 097.
+- **The owner's review** (2026-11-24, at `c22e437`, with reproducers):
+  approval held for a filter edit that multiplied a capped result and a
+  race in the one-wake bound; it also asked for 64 KiB takes and
+  coalesced small writes. All four are in DECISIONS 098. Its choice for
+  I-1 is `process-wrap`'s session wrapper (option 3), not yet built.
 
 ## Known limitations
 

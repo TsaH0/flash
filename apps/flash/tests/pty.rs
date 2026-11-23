@@ -1048,9 +1048,9 @@ fn interactive_latency() {
         assert!(!server, "FLASH_PTY_RUN is for runs without FLASH_PTY_LSP");
         let command = match run.as_str() {
             "flood" => "while :; do echo 'a.rs:1:1: flood'; done",
-            // As fast as a pipe takes it: far more than one 256 KiB take
+            // As fast as a pipe takes it: far more than one 64 KiB take
             // per frame, so the 16 MiB cap is reached and its backlog
-            // drained over about 64 takes.
+            // drained over about 256 takes.
             "yes" => "yes 'a.rs:1:1: flood'",
             "hang" => "sleep 600",
             other => panic!("FLASH_PTY_RUN={other}: expected flood, yes or hang"),
@@ -1734,7 +1734,7 @@ fn a_hung_command_keeps_typing_responsive() {
 }
 
 /// A command flooding output (`yes`) holds nothing up: it writes far more
-/// than the 256 KiB a frame takes, so the main loop can still be taking
+/// than the 64 KiB a frame takes, so the main loop can still be taking
 /// its output (frame after frame, without a new wake) while the keys
 /// arrive. Each key is drawn within the bound. Stopped from the pane
 /// (`C-c`), the end shows the note that the output was cut at 16 MiB.

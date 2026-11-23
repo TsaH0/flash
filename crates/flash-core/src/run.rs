@@ -12,7 +12,7 @@ pub use errors::{ERROR_SCAN_MAX, ErrorPlace, format_elapsed, parse_error_line};
 /// The most output one run keeps; the rest is cut with a note.
 pub const RUN_OUTPUT_CAP: usize = 16 << 20;
 /// The most output the main loop takes from a run per frame.
-pub const RUN_TAKE_MAX: usize = 256 << 10;
+pub const RUN_TAKE_MAX: usize = 64 << 10;
 /// The most output a filter produces across all its selections.
 pub const FILTER_OUTPUT_CAP: usize = 16 << 20;
 /// How long a stopped run has between SIGTERM and SIGKILL.
