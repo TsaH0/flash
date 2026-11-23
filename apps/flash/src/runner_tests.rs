@@ -1048,6 +1048,25 @@ fn filter_truncated() {
 }
 
 #[test]
+fn review_a_failing_filter_over_the_cap_reports_its_failure() {
+    // The owner's reproducer: past the cap, an error on stderr, exit 7.
+    // The failure is what the user needs; the cut only matters for
+    // output that would be applied.
+    let (mut runner, _) = runner();
+    let over = FILTER_OUTPUT_CAP + 1;
+    let command = format!(r"head -c {over} /dev/zero | tr '\0' x; echo oops >&2; exit 7");
+    filter(&mut runner, &command, FilterInput::Once, false);
+    assert_eq!(
+        filter_done(&runner).result,
+        Err(FilterError::Exit {
+            index: 0,
+            exit: RunExit::Code(7),
+            stderr_line: "oops".into(),
+        })
+    );
+}
+
+#[test]
 fn filter_not_utf8() {
     let (mut runner, _) = runner();
     filter(&mut runner, r"printf '\377'", FilterInput::Once, false);
