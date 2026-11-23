@@ -37,14 +37,16 @@ use std::io::{self, BufReader, BufWriter, IsTerminal, Write};
 use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event as ct;
 use crossterm::terminal;
 use flash_app::io::{Done, Io};
-use flash_app::latency::{Frame, LspTimes, MAX_SAMPLES, RunCounts, Stages, Timing, event_time};
+use flash_app::latency::{
+    Frame, LspTimes, MAX_SAMPLES, RunCounts, Stages, Timing, WakeCount, event_time,
+};
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::runner::Runner;
 use flash_app::searcher::Searcher;
@@ -342,10 +344,16 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         Io::spawn(move |done| send(Msg::Io(done))).map_err(|e| format!("I/O thread: {e}"))?
     };
     // Shell runs (Stage 11c-1). Its wake runs under the runner's lock:
-    // the send never blocks and never calls back into the runner.
+    // the send never blocks and never calls back into the runner. Each
+    // wake is counted as it is sent and as the main loop receives it.
+    let wakes = Arc::new(WakeCount::default());
     let mut runner = {
         let send = sender(&tx);
-        Runner::new(move || send(Msg::Run))
+        let wakes = Arc::clone(&wakes);
+        Runner::new(move || {
+            wakes.sent();
+            send(Msg::Run)
+        })
     };
     // With a polling loop, a resize must also wake it (crossterm sees it
     // through its own SIGWINCH pipe, which the poll does not watch).
@@ -417,6 +425,7 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             lsp: &lsp,
             lsp_times: &mut lsp_times,
             run_counts: &mut run_counts,
+            wakes: &wakes,
             runner: &mut runner,
         },
         &mut stages,
@@ -466,6 +475,7 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             if let Err(e) = append_line(Path::new(&log), &line) {
                 warn!("flash: could not write latency log: {e}");
             }
+            run_counts.most_wakes_queued = wakes.most();
             let line = run_counts.to_json(r#""source":"run""#);
             if let Err(e) = append_line(Path::new(&log), &line) {
                 warn!("flash: could not write latency log: {e}");
@@ -538,6 +548,8 @@ struct Workers<'a> {
     lsp: &'a Lsp,
     lsp_times: &'a mut LspTimes,
     run_counts: &'a mut RunCounts,
+    /// The runner's wakes sent and received.
+    wakes: &'a WakeCount,
     runner: &'a mut Runner,
 }
 
@@ -697,7 +709,9 @@ fn run_loop(
                 full_redraw |= handled.suspended;
             }
             if run_due {
-                redraw |= take_runs(editor, workers.runner, workers.run_counts).needs_redraw();
+                let (fx, ended) = take_runs(editor, workers.runner, workers.run_counts);
+                redraw |= fx.needs_redraw();
+                full_redraw |= ended;
                 took = true;
                 let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
                 redraw |= handled.redraw;
@@ -751,10 +765,16 @@ fn run_loop(
                 // The wake is received: the next frame takes for it
                 // (`run_due`, kept until a take), and the runner queues no
                 // other wake until then.
-                Msg::Run if !batch.is_empty() => run_due = true,
                 Msg::Run => {
-                    redraw |= take_runs(editor, workers.runner, workers.run_counts).needs_redraw();
-                    took = true;
+                    workers.wakes.received();
+                    if batch.is_empty() {
+                        let (fx, ended) = take_runs(editor, workers.runner, workers.run_counts);
+                        redraw |= fx.needs_redraw();
+                        full_redraw |= ended;
+                        took = true;
+                    } else {
+                        run_due = true;
+                    }
                 }
             }
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
@@ -782,8 +802,9 @@ fn run_loop(
                 .needs_redraw();
         }
         if full_redraw {
-            // After a suspend the screen is the shell's: the next frame
-            // clears it and writes everything.
+            // After a suspend the screen is the shell's, and a run that
+            // ended may have written on it: the next frame clears it and
+            // writes everything.
             renderer.invalidate();
         }
         let (mut layout, mut flush, mut bytes, mut cells) = (0, 0, 0, 0);
@@ -838,18 +859,25 @@ fn run_loop(
 /// take: the runner's one-wake bound depends on it (a take
 /// clears the wake flag only once compile output, its end and the filter
 /// results are all taken).
-fn take_runs(editor: &mut Editor, runner: &Runner, counts: &mut RunCounts) -> Effects {
+///
+/// Also returns whether a run ended (a compile's end or a filter's
+/// result): its frame then redraws everything, because a run shares
+/// Flash's terminal and may have written over the screen (`/dev/tty`).
+fn take_runs(editor: &mut Editor, runner: &Runner, counts: &mut RunCounts) -> (Effects, bool) {
     counts.takes += 1;
+    let mut ended = false;
     let mut fx = runner
         .take(RUN_TAKE_MAX)
         .map_or_else(Effects::default, |update| {
             counts.bytes += update.text.len() as u64;
+            ended |= update.end.is_some();
             editor.run_output(update)
         });
     for done in runner.take_filters() {
+        ended = true;
         fx = fx.or(editor.filter_done(done));
     }
-    fx
+    (fx, ended)
 }
 
 /// Hands a language-server event to the editor (which drops anything

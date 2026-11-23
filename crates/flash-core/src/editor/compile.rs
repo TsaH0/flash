@@ -20,6 +20,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::builtin::Body;
 use super::prompt::{PromptKind, ShellAction};
@@ -69,8 +70,17 @@ pub(crate) struct Compilation {
     /// The error `] q` / `[ q` / `ret` last went to.
     current: Option<usize>,
     /// The path text of the last error line and its file: output that
-    /// names one file line after line resolves it once.
-    last_path: Option<(String, PathBuf)>,
+    /// names one file line after line resolves it once, and its errors
+    /// share one copy of it.
+    last_path: Option<(String, Rc<Path>)>,
+}
+
+#[cfg(test)]
+impl Compilation {
+    /// The errors' files, in output order (tests).
+    pub(super) fn error_paths(&self) -> impl Iterator<Item = &Path> {
+        self.errors.iter().map(|e| &*e.path)
+    }
 }
 
 /// An output line that names a place.
@@ -78,8 +88,9 @@ pub(crate) struct Compilation {
 pub(crate) struct OutputError {
     /// The output line.
     line: usize,
-    /// The file: a relative path joined to the run's directory.
-    path: PathBuf,
+    /// The file: a relative path joined to the run's directory, shared
+    /// with the errors before and after it that name the same file.
+    path: Rc<Path>,
     line_no: u32,
     col: Option<u32>,
     /// The line's decoration (`ui.compile.error`, or `ui.compile.current`).
@@ -89,7 +100,7 @@ pub(crate) struct OutputError {
 /// A place found in a line of output, before its marker exists.
 struct Found {
     line: usize,
-    path: PathBuf,
+    path: Rc<Path>,
     at: LineCol,
 }
 
@@ -118,10 +129,10 @@ impl Compilation {
             let line = &self.pending_line;
             if let Some(place) = parse_error_line(line.strip_suffix('\r').unwrap_or(line)) {
                 let path = match &mut self.last_path {
-                    Some((text, path)) if text == place.path => path.clone(),
+                    Some((text, path)) if text == place.path => Rc::clone(path),
                     last => {
-                        let path = error_path(&self.dir, place.path);
-                        *last = Some((place.path.to_owned(), path.clone()));
+                        let path: Rc<Path> = error_path(&self.dir, place.path).into();
+                        *last = Some((place.path.to_owned(), Rc::clone(&path)));
                         path
                     }
                 };
@@ -164,15 +175,15 @@ fn line_marker(range: Range<usize>, ns: Namespace, decoration: ScopeId) -> Marke
     }
 }
 
-/// The finish line's text for `end`.
-fn finish_text(end: &RunEnd) -> String {
+/// The finish line's text for `end`, of a run in `dir`.
+fn finish_text(end: &RunEnd, dir: &Path) -> String {
     let t = format_elapsed(end.elapsed);
     match &end.exit {
         RunExit::Code(0) => format!("finished in {t}"),
         RunExit::Code(n) => format!("exited with status {n} in {t}"),
         RunExit::Stopped => format!("stopped in {t}"),
         RunExit::Signal(n) => format!("killed by signal {n} in {t}"),
-        RunExit::SpawnFailed(e) => format!("could not start sh: {e}"),
+        RunExit::SpawnFailed(e) => format!("could not start sh in {}: {e}", dir.display()),
     }
 }
 
@@ -455,7 +466,7 @@ impl Editor {
                     end.dropped
                 ));
             }
-            let finish = finish_text(end);
+            let finish = finish_text(end, &c.dir);
             message = Some(format!("{}: {finish}", c.command));
             piece.push_str(&finish);
             piece.push('\n');
@@ -596,7 +607,7 @@ impl Editor {
         let Some(e) = c.errors.get(index) else {
             return Effects::default();
         };
-        let (doc, line, path) = (c.doc, e.line, e.path.clone());
+        let (doc, line, path) = (c.doc, e.line, Rc::clone(&e.path));
         let at = LineCol {
             line: e.line_no,
             col: e.col,
@@ -636,7 +647,10 @@ impl Editor {
                 Err(e) => return fx.or(self.notify(e)),
             },
             None => {
-                self.request(Request::Open { path, target });
+                self.request(Request::Open {
+                    path: path.to_path_buf(),
+                    target,
+                });
                 fx.requests = true;
             }
         }

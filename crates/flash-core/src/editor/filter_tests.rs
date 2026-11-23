@@ -305,19 +305,64 @@ fn a_stale_revision_applies_nothing() {
 }
 
 #[test]
+fn a_failure_says_why_even_after_an_edit() {
+    // The stale-edit rule is for results that would apply; a failure
+    // applies nothing either way and reports its own reason.
+    let (mut ed, v) = editor("abc\n");
+    select(&mut ed, v, &[(0, 3)], 0);
+    let job = start(&mut ed, "|", "pipe: ", "rev");
+    press(&mut ed, "i x esc");
+    let before = (text_of(&ed, v), revision(&ed, v), ranges(&ed, v));
+    let error = FilterError::Exit {
+        index: 0,
+        exit: RunExit::Code(1),
+        stderr_line: "rev: bad".into(),
+    };
+    let fx = ed.filter_done(failed(job.id, error));
+    assert!(!fx.text);
+    assert_eq!(ed.message(), "rev: exited with status 1: rev: bad");
+    assert_eq!((text_of(&ed, v), revision(&ed, v), ranges(&ed, v)), before);
+    // `A-|` edits nothing, so only its own failure is ever reported.
+    let job = start(&mut ed, "A-|", "pipe-to: ", "missing");
+    press(&mut ed, "i y esc");
+    ed.filter_done(failed(job.id, FilterError::Spawn("No such file".into())));
+    assert_eq!(
+        ed.message(),
+        "missing: could not start sh in /proj: No such file"
+    );
+}
+
+#[test]
 fn a_filter_on_a_closed_document_applies_nothing() {
     let (mut ed, other) = editor("other\n");
     let doc = ed.open(Text::from("abc\n"), Some(PathBuf::from("/proj/b.txt")));
     let v = ed.open_view(doc).unwrap();
     assert_eq!(ed.focus(), Some(v));
     let job = start(&mut ed, "|", "pipe: ", "rev");
+    let message = ed.message().to_owned();
     ed.close_document(doc).unwrap();
     assert!(ed.document(doc).is_none());
     assert!(ed.view(v).is_none());
+    // Closing the document stops its filter and drops the capture.
+    let stops = runs(&mut ed);
+    assert!(
+        matches!(stops.as_slice(), [Request::StopRun(id)] if *id == job.id),
+        "{stops:?}"
+    );
+    // So a result that was already on its way is discarded.
     let fx = ed.filter_done(texts(job.id, &["cba"]));
-    assert!(!fx.text);
+    assert!(!fx.text && !fx.message);
     assert_eq!(text_of(&ed, other), "other\n");
-    assert_eq!(ed.message(), "rev: the document changed; nothing applied");
+    assert_eq!(ed.message(), message);
+    // Closing another document stops nothing.
+    assert_eq!(ed.focus(), Some(other));
+    select(&mut ed, other, &[(0, 6)], 0);
+    let job = start(&mut ed, "|", "pipe: ", "rev");
+    let third = ed.open(Text::from("x\n"), Some(PathBuf::from("/proj/c.txt")));
+    ed.close_document(third).unwrap();
+    assert!(runs(&mut ed).is_empty());
+    ed.filter_done(texts(job.id, &["rehto\n"]));
+    assert_eq!(text_of(&ed, other), "rehto\n");
 }
 
 #[test]
@@ -390,7 +435,7 @@ fn every_failure_says_why() {
         ),
         (
             FilterError::Spawn("No such file or directory".into()),
-            "cmd: could not start sh: No such file or directory",
+            "cmd: could not start sh in /proj: No such file or directory",
         ),
         (FilterError::Stopped, "cmd: stopped; nothing applied"),
     ];

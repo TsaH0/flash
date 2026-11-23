@@ -17,10 +17,11 @@
 //! `waitid(EXITED | NOWAIT)`, which leaves the shell a zombie, and reaps it
 //! only under the run's state lock. Every group signal goes through
 //! [`signal_group`] under that same lock, and only while `reaped` is
-//! false. A stop sends SIGTERM and sets a deadline `STOP_GRACE` away. A
-//! stopped shell that exits is held unreaped until the deadline; then the
-//! group gets SIGKILL unless it is empty, and only then is the shell
-//! reaped. The stop timer does the same if the shell still runs at the
+//! false. A stop sends SIGTERM, then SIGCONT (a group stopped by job
+//! control acts on the SIGTERM only once continued), and sets a deadline
+//! `STOP_GRACE` away. A stopped shell that exits is held unreaped until
+//! the deadline; then the group gets SIGKILL unless it is empty, and only
+//! then is the shell reaped. The stop timer does the same if the shell still runs at the
 //! deadline. A run that was never stopped is reaped as soon as it exits;
 //! descendants it left running are not signalled (a recorded limit).
 //!
@@ -146,9 +147,9 @@ impl Runner {
         }
     }
 
-    /// SIGTERM to the group; at STOP_GRACE, SIGKILL to the group unless it
-    /// is empty; only then is the leader reaped and the end (`Stopped`)
-    /// reported. Unknown or already-reaped ids send nothing. A stopped
+    /// SIGTERM and SIGCONT to the group; at STOP_GRACE, SIGKILL to the
+    /// group unless it is empty; only then is the leader reaped and the
+    /// end (`Stopped`) reported. Unknown or already-reaped ids send nothing. A stopped
     /// filter runs no further inputs.
     pub fn stop(&mut self, id: RunId) {
         if let Some((_, run)) = self.compiles.iter().find(|(run_id, _)| *run_id == id) {
@@ -487,13 +488,17 @@ impl Run {
         self.changed.notify_all();
     }
 
-    /// SIGTERM to the group and the stop deadline, once, while unreaped.
+    /// SIGTERM to the group, then SIGCONT, and the stop deadline, once,
+    /// while unreaped. The SIGCONT lets a group stopped by job control (a
+    /// command that read Flash's terminal from the background got SIGTTIN)
+    /// act on the SIGTERM instead of waiting for the SIGKILL.
     fn stop(self: &Arc<Self>) {
         let mut state = lock(&self.state);
         if state.reaped || state.stop_deadline.is_some() {
             return;
         }
         signal_group(&state, Signal::TERM);
+        signal_group(&state, Signal::CONT);
         state.stop_deadline = Some(Instant::now() + STOP_GRACE);
         drop(state);
         let run = Arc::clone(self);

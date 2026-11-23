@@ -1,6 +1,7 @@
 //! Latency summaries over per-event samples (nanoseconds), and event times.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// An input event's time for the editor and the trace: nanoseconds from
@@ -216,19 +217,57 @@ pub struct RunCounts {
     /// Input events handled in frames that began with a backlog left by
     /// the last take.
     pub events_while_backlogged: u64,
+    /// The most runner wakes ([`WakeCount`]) ever queued at once: the
+    /// one-wake bound holds while it is at most 1.
+    pub most_wakes_queued: u64,
 }
 
 impl RunCounts {
     /// One JSON object: `fields`, then the counts.
     pub fn to_json(&self, fields: &str) -> String {
         format!(
-            r#"{{{fields},"takes":{},"bytes":{},"backlogged_takes":{},"events_while_waiting":{},"events_while_backlogged":{}}}"#,
+            r#"{{{fields},"takes":{},"bytes":{},"backlogged_takes":{},"events_while_waiting":{},"events_while_backlogged":{},"most_wakes_queued":{}}}"#,
             self.takes,
             self.bytes,
             self.backlogged_takes,
             self.events_while_waiting,
-            self.events_while_backlogged
+            self.events_while_backlogged,
+            self.most_wakes_queued
         )
+    }
+}
+
+/// The runner's wake messages (Stage 11c-1), counted where the real main
+/// loop sends and receives them: the runner's wake calls
+/// [`WakeCount::sent`] just before sending, and the main loop calls
+/// [`WakeCount::received`] as it dequeues one. A wake is queued from its
+/// send to its receipt.
+#[derive(Debug, Default)]
+pub struct WakeCount {
+    sent: AtomicU64,
+    received: AtomicU64,
+    most: AtomicU64,
+}
+
+impl WakeCount {
+    /// A wake is about to be sent: the number queued with it counts
+    /// toward [`WakeCount::most`]. A receipt not yet seen here can only
+    /// make the count higher, never lower.
+    pub fn sent(&self) {
+        let sent = self.sent.fetch_add(1, Ordering::SeqCst) + 1;
+        let received = self.received.load(Ordering::SeqCst);
+        self.most
+            .fetch_max(sent.saturating_sub(received), Ordering::SeqCst);
+    }
+
+    /// The main loop dequeued a wake.
+    pub fn received(&self) {
+        self.received.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The most wakes queued at once so far.
+    pub fn most(&self) -> u64 {
+        self.most.load(Ordering::SeqCst)
     }
 }
 
@@ -345,11 +384,29 @@ mod tests {
             backlogged_takes: 63,
             events_while_waiting: 130,
             events_while_backlogged: 120,
+            most_wakes_queued: 1,
         };
         assert_eq!(
             c.to_json(r#""source":"run""#),
-            r#"{"source":"run","takes":70,"bytes":16777216,"backlogged_takes":63,"events_while_waiting":130,"events_while_backlogged":120}"#
+            r#"{"source":"run","takes":70,"bytes":16777216,"backlogged_takes":63,"events_while_waiting":130,"events_while_backlogged":120,"most_wakes_queued":1}"#
         );
+    }
+
+    /// Stage 11c-1: the most wakes queued at once, sent minus received.
+    #[test]
+    fn wake_count_keeps_the_most_queued() {
+        let w = WakeCount::default();
+        assert_eq!(w.most(), 0);
+        w.sent();
+        w.received();
+        w.sent();
+        assert_eq!(w.most(), 1);
+        w.sent();
+        assert_eq!(w.most(), 2, "two sent, neither received");
+        w.received();
+        w.received();
+        w.sent();
+        assert_eq!(w.most(), 2, "the most so far stays");
     }
 
     #[test]
