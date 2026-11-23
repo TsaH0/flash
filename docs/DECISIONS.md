@@ -3334,7 +3334,8 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     key p99 was 55–69 ms before the fix (three runs) and is 0.34 ms
     after it. The first byte on the terminal's side went from a p99 of
     5–42 ms, with only 88–154 of the 500 keys drawn on their own, to
-    0.57 ms with all 500 drawn on their own.
+    0.65–2.94 ms (runs 1–3: 2.94, 0.65 and 0.70 ms), with all 500 drawn
+    on their own.
   - **The debug flood pty test** failed before the fix. Now the slowest
     key takes 0.15–0.35 s, with or without 12 CPU hogs (bound 2 s).
   - **New tests:**
@@ -3376,7 +3377,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     - **The brief's flood** (`while :; do echo …; done`): output waited
       for 497–505 events. 1 057–1 910 takes left a backlog, and 261–407
       events were typed during one. It took 9.0–16.8 MB, reaching the
-      cap only in one run, late.
+      cap in one run (flood 3).
     - **`yes`** (`FLASH_PTY_RUN=yes`): it reaches the 16 MiB cap at once,
       and its backlog drains in 63–64 full takes. Since 64 × 256 KiB =
       16 MiB, no flood can overlap more full takes under the bounds.
@@ -3395,3 +3396,79 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **What would reopen it:**
   - output whose error lines are not appended in order;
   - a take that again costs more than a frame's budget for keys.
+
+## 097 — Stage 11c-1 final review fixes
+
+- **Date:** 2026-11-23 (the final whole-branch review of 11c-1,
+  `final-review-report.md`; the controller's rulings on I-1 and M-1–M-8)
+- **Problem:** the review found one Important issue and eight Minor ones:
+  - **I-1:** a run keeps Flash's controlling terminal. A command that
+    opens `/dev/tty` writes over the screen, and its first read stops
+    it (SIGTTIN). A stopped group does not act on SIGTERM, so its stop
+    waited for the SIGKILL.
+  - **M-1:** each error line owned a copy of its path.
+  - **M-2:** a line-by-line flood keeps one core busy taking and
+    drawing.
+  - **M-3:** a filter on a closed document ran until it exited.
+  - **M-4:** a filter's failure was reported as `the document changed`
+    if the user had edited meanwhile.
+  - **M-5:** a missing run directory read as a missing `sh`.
+  - **M-6:** no test checked the one-wake bound in the real main loop.
+  - **M-7, M-8:** two doc inaccuracies, and ruling T4-c unrecorded.
+- **Decision (behaviour):**
+  - **A stop sends SIGCONT right after SIGTERM**, through `signal_group`
+    under the run's lock and only while the shell is unreaped (fix 1),
+    so a group stopped by job control acts on the SIGTERM. The end is
+    still `Stopped` at `STOP_GRACE` (ruling T2-a): the zombie shell
+    keeps the group, which then gets the (harmless) SIGKILL.
+  - **A run's end redraws everything.** A frame that takes a compile's
+    end or a filter's result invalidates the renderer, as after a
+    suspend, so the next frame clears the screen and text a command
+    wrote to `/dev/tty` goes.
+  - **Closing a document stops its filter:** `close_document` queues
+    `Request::StopRun` for the document's filter and drops its capture,
+    so a result on its way is discarded.
+  - **A filter's failure comes before the stale check.** A spawn failure,
+    a non-zero exit, a cut or non-UTF-8 output says its own reason even
+    if the document changed; only an `Ok` result is checked against the
+    captured revision.
+  - **Spawn errors name the run directory:** `could not start sh in
+    {dir}: …`, for compiles and filters (the core formats it from the
+    run's directory).
+  - **Consecutive error lines share one `Rc<Path>`** (the core starts no
+    threads, so `Rc`). Behaviour is unchanged.
+  - **The real main loop counts runner wakes:** the wake closure counts
+    each send, the main loop each receipt of a `Msg::Run`, and the
+    latency log's `"source":"run"` line gains `most_wakes_queued`, the
+    most queued at once. The flood pty test asserts it is 1.
+- **Decision (recorded, not changed):**
+  - I-1's limit and its workaround (`C-c` in the pane; avoid commands
+    that prompt). The real fix is a new session for the child
+    (`setsid`), which needs an owner decision: `pre_exec` is `unsafe`
+    and `CommandExt::setsid` is unstable. No `setsid`, `unsafe` or
+    `GIT_TERMINAL_PROMPT` was added.
+  - M-2's busy core, as a limit; take coalescing is unchanged.
+  - The memory of a flood's errors and markers, as a limit (M-1 shrinks
+    it but does not bound it).
+  - Ruling T4-c, as a deviation: error visits (`] q`, `[ q`, `ret`) do
+    not use the jumplist, and `[ q` with no current error says `no
+    earlier errors`; the owner may revise both.
+  - M-7: DECISIONS 096's first-byte figure is now the data's 0.65–2.94
+    ms, and the stage report's commit table names `d5f36fe`.
+- **Evidence:** each behaviour change has a test that failed first (the
+  stage report's Tests section lists them with their failures). `cargo
+  fmt --check`, `cargo clippy -D warnings` and `cargo test --workspace`
+  pass at `4074a22`.
+- **Alternatives:**
+  - `GIT_TERMINAL_PROMPT=0` for every run (not done, by the
+    controller's ruling for this wave; it would change what a user's
+    command does);
+  - checking the run directory before spawning (naming it in the error
+    says the same with no extra file access);
+  - a path table indexed by `u32` for the errors (more code for the same
+    sharing).
+- **What would reopen it:**
+  - an owner decision on `setsid` (or a build minimum where it is
+    stable);
+  - a flood whose error memory matters in practice (a cap on error
+    markers is the owner's call).
