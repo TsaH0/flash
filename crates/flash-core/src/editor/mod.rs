@@ -399,6 +399,9 @@ pub struct Editor {
     /// The view last focused that does not show `*compilation*`: where an
     /// error opens (decision 6 of Stage 11c-1).
     source_view: Option<ViewId>,
+    /// The latest error visit, counted up by each visit and each new run;
+    /// an error's file that loads for an older one is dropped.
+    error_visit: u64,
     /// The selection filters running, at most one per document (Stage
     /// 11c-1 Task 5).
     filters: Vec<filter::FilterCapture>,
@@ -469,6 +472,7 @@ impl Editor {
             working_dir: None,
             next_run: 1,
             source_view: None,
+            error_visit: 0,
             filters: Vec::new(),
         };
         builtin::register(&mut editor);

@@ -73,6 +73,7 @@ impl Editor {
             origin: Some(view),
             place: Place::Split { vertical },
             at: None,
+            visit: None,
         };
         match self.place_document(doc, target) {
             Ok(_) => Effects {
@@ -123,6 +124,7 @@ impl Editor {
             origin: Some(view),
             place,
             at: None,
+            visit: None,
         };
         let mut fx = Effects::default();
         let mut skipped_url = false;

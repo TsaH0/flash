@@ -372,6 +372,7 @@ fn g_f_opens_the_path_in_place() {
                 origin: Some(v),
                 place: Place::Focused,
                 at: None,
+                visit: None,
             }
         )]
     );
@@ -381,6 +382,7 @@ fn g_f_opens_the_path_in_place() {
             origin: Some(v),
             place: Place::Focused,
             at: None,
+            visit: None,
         },
         Ok(loaded("fn a() {}\n")),
     );
@@ -422,6 +424,7 @@ fn ctrl_w_f_opens_in_a_split() {
             origin: Some(a),
             place: Place::Split { vertical },
             at: None,
+            visit: None,
         };
         assert_eq!(opens(&mut ed), [(PathBuf::from("b.txt"), target)], "{keys}");
         ed.opened_at(PathBuf::from("b.txt"), target, Ok(loaded("B\n")));
