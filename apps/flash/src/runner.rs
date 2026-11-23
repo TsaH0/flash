@@ -35,12 +35,14 @@
 //! Wakes. One wake is outstanding at a time. A run that adds output while
 //! none is outstanding sets the flag and calls `wake` under the outbox
 //! lock, so no take can clear the flag before the message is sent. The
-//! flag clears only in [`Runner::take`] and [`Runner::take_filters`], once
-//! everything is taken (compile output, its end, and filter results);
-//! never when a new compile replaces untaken output, since that output's
-//! wake may still be in the channel. [`Runner::has_more`] holds while
-//! anything is left or the flag is set, and the main loop takes both
-//! `take` and `take_filters` while it holds.
+//! main loop calls [`Runner::received`] as it dequeues the wake, and the
+//! flag clears only in a [`Runner::take`] after that, once everything is
+//! taken (compile output, its end, and filter results). A take before the
+//! receipt (a frame taking while [`Runner::has_more`] holds) leaves the
+//! flag set, since the wake is still in the channel; so does a new compile
+//! replacing untaken output. [`Runner::has_more`] holds while anything is
+//! left or a received wake's flag is set, and the main loop takes while it
+//! holds.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -123,7 +125,7 @@ impl Runner {
         }
     }
 
-    /// Starts a filter; its result arrives through [`Runner::take_filters`].
+    /// Starts a filter; its result arrives through [`Runner::take`].
     pub fn filter(&mut self, job: FilterJob) {
         self.filters.retain(|_, ctl| !lock(ctl).done);
         let id = job.id;
@@ -163,33 +165,36 @@ impl Runner {
         }
     }
 
-    /// At most `max` bytes of the compile's text (never splitting a char)
-    /// plus its end once all text is taken. Clears the wake flag only when
-    /// nothing is left.
-    pub fn take(&self, max: usize) -> Option<RunUpdate> {
+    /// Everything waiting for the editor, under one lock: at most `max`
+    /// bytes of the compile's text (never splitting a char), plus its end
+    /// once all text is taken, and every filter finished since the last
+    /// take. Clears the wake flag only when nothing is left.
+    pub fn take(&self, max: usize) -> Taken {
         let mut out = lock(&self.shared.out);
         let update = out.compile.as_mut().and_then(|c| c.take(max));
         if update.as_ref().is_some_and(|u| u.end.is_some()) {
             out.compile = None;
         }
+        let filters = mem::take(&mut out.filters);
         out.taken();
-        update
+        Taken { update, filters }
+    }
+
+    /// The main loop received the outstanding wake (the message
+    /// [`Runner::new`]'s `wake` sent). Only a take after this clears the
+    /// wake flag: a take before it may run while the wake is still in the
+    /// channel.
+    pub fn received(&self) {
+        let mut out = lock(&self.shared.out);
+        out.received = out.woken;
     }
 
     /// Whether to take again: compile output, its end, or a filter result
-    /// waits, or a wake is outstanding (a take then clears it).
+    /// waits, or a received wake's flag is still set (a take then clears
+    /// it). A wake not yet received brings its own take.
     pub fn has_more(&self) -> bool {
         let out = lock(&self.shared.out);
-        out.woken || !out.is_empty()
-    }
-
-    /// The filters finished since the last call. Clears the wake flag only
-    /// when nothing is left.
-    pub fn take_filters(&self) -> Vec<FilterDone> {
-        let mut out = lock(&self.shared.out);
-        let done = mem::take(&mut out.filters);
-        out.taken();
-        done
+        out.received || !out.is_empty()
     }
 
     /// The current compile's end waits to be taken (tests).
@@ -227,6 +232,13 @@ impl Drop for Runner {
     }
 }
 
+/// One take: the compile's update, if any, and the finished filters.
+#[derive(Debug, Default)]
+pub struct Taken {
+    pub update: Option<RunUpdate>,
+    pub filters: Vec<FilterDone>,
+}
+
 /// What the runs hand the main loop.
 struct Shared {
     wake: Box<dyn Fn() -> bool + Send + Sync>,
@@ -238,8 +250,11 @@ struct Outbox {
     /// The current compile's untaken output; `None` once its end is taken.
     compile: Option<CompileOut>,
     filters: Vec<FilterDone>,
-    /// A wake is outstanding.
+    /// A wake is outstanding: sent, and not yet cleared by a take after
+    /// its receipt.
     woken: bool,
+    /// The main loop received the outstanding wake.
+    received: bool,
     /// The runner or the app is gone: no more wakes.
     closed: bool,
 }
@@ -253,10 +268,12 @@ impl Outbox {
                 .is_none_or(|c| c.taken == c.text.len() && c.end.is_none())
     }
 
-    /// After a take: the wake flag clears once nothing is left.
+    /// After a take: the wake flag clears once nothing is left and the
+    /// wake was received, so at most one wake is ever in the channel.
     fn taken(&mut self) {
-        if self.is_empty() {
+        if self.received && self.is_empty() {
             self.woken = false;
+            self.received = false;
         }
     }
 }

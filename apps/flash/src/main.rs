@@ -767,6 +767,7 @@ fn run_loop(
                 // other wake until then.
                 Msg::Run => {
                     workers.wakes.received();
+                    workers.runner.received();
                     if batch.is_empty() {
                         let (fx, ended) = take_runs(editor, workers.runner, workers.run_counts);
                         redraw |= fx.needs_redraw();
@@ -866,14 +867,13 @@ fn run_loop(
 fn take_runs(editor: &mut Editor, runner: &Runner, counts: &mut RunCounts) -> (Effects, bool) {
     counts.takes += 1;
     let mut ended = false;
-    let mut fx = runner
-        .take(RUN_TAKE_MAX)
-        .map_or_else(Effects::default, |update| {
-            counts.bytes += update.text.len() as u64;
-            ended |= update.end.is_some();
-            editor.run_output(update)
-        });
-    for done in runner.take_filters() {
+    let taken = runner.take(RUN_TAKE_MAX);
+    let mut fx = taken.update.map_or_else(Effects::default, |update| {
+        counts.bytes += update.text.len() as u64;
+        ended |= update.end.is_some();
+        editor.run_output(update)
+    });
+    for done in taken.filters {
         ended = true;
         fx = fx.or(editor.filter_done(done));
     }
