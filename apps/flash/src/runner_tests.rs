@@ -682,6 +682,35 @@ fn a_take_says_how_long_its_oldest_output_waited() {
 }
 
 #[test]
+fn review_owed_output_wakes_before_the_exit_when_the_pipe_closes() {
+    // The owner's reproducer: a line, stdout and stderr closed, then a
+    // long sleep. The line's wake is owed; it must not wait for the exit.
+    let (mut runner, times) = timed_runner(Duration::from_millis(300));
+    let start = Instant::now();
+    compile(&mut runner, 1, "echo x; exec >&- 2>&-; sleep 5");
+    let woken = first_wake(&times) - start;
+    assert!(woken < Duration::from_secs(3), "woken after {woken:?}");
+    runner.received();
+    let taken = runner.take(RUN_TAKE_MAX).update.expect("the line");
+    assert_eq!((taken.text.as_str(), taken.end), ("x\n", None));
+}
+
+#[test]
+fn review_a_split_character_keeps_the_wake_owed_for_earlier_text() {
+    // The owner's reproducer: a line, then the first byte of a two-byte
+    // character in a later write. That read decodes nothing new, and the
+    // line's wake must still come.
+    let (mut runner, times) = timed_runner(Duration::from_millis(300));
+    let start = Instant::now();
+    compile(&mut runner, 1, r"echo x; sleep 0.1; printf '\303'; sleep 5");
+    let woken = first_wake(&times) - start;
+    assert!(woken < Duration::from_secs(3), "woken after {woken:?}");
+    runner.received();
+    let taken = runner.take(RUN_TAKE_MAX).update.expect("the line");
+    assert_eq!(taken.text, "x\n");
+}
+
+#[test]
 fn a_full_take_and_the_end_wake_at_once() {
     // A take's worth of output.
     let (mut runner, times) = timed_runner(Duration::from_secs(60));

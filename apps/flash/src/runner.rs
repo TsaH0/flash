@@ -842,9 +842,11 @@ fn read_compile(id: RunId, data: &OwnedFd, reaped: &OwnedFd, run: &Run, shared: 
         let (keep, cut) = bytes.split_at(bytes.len().min(RUN_OUTPUT_CAP - kept));
         kept += keep.len();
         dropped += cut.len() as u64;
-        if !keep.is_empty() {
-            text.clear();
-            utf8.push(keep, &mut text);
+        text.clear();
+        utf8.push(keep, &mut text);
+        // A read that decodes nothing new (the start of a character whose
+        // rest has not come) leaves a wake owed for earlier text alone.
+        if !text.is_empty() {
             if shared.push_text(id, &text) {
                 owed.get_or_insert_with(|| Instant::now() + shared.coalesce);
             } else {
@@ -854,6 +856,9 @@ fn read_compile(id: RunId, data: &OwnedFd, reaped: &OwnedFd, run: &Run, shared: 
         }
         owed
     });
+    // The pipe closed (or the shell was reaped): a wake still owed is sent
+    // now, not after the shell exits, which may be much later.
+    shared.wake_owed(id);
     text.clear();
     if dropped > 0 {
         // A character the cap cut in two is dropped, not shown as U+FFFD.
