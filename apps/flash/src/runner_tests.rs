@@ -378,7 +378,7 @@ fn one_wake_while_output_waits() {
         thread::sleep(TICK);
     }
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
-    assert!(runner.has_more());
+    assert!(runner.waiting());
     runner.received();
     let (text, _) = finish(&runner, id);
     assert_eq!(text.lines().count(), 200_000);
@@ -440,7 +440,7 @@ fn a_new_compile_over_untaken_output_keeps_one_wake() {
     wait_end_waiting(&runner);
     assert_eq!(wakes.load(Ordering::SeqCst), 1, "one wake outstanding");
     assert!(
-        runner.has_more(),
+        runner.waiting(),
         "the outstanding wake has something to take"
     );
     runner.received();
@@ -612,7 +612,7 @@ fn review_a_take_before_its_wake_is_received_keeps_the_flag() {
     // Another result before that wake is received: no second wake.
     runner.filter(job(3));
     let deadline = Instant::now() + WAIT;
-    while !runner.has_more() {
+    while !runner.waiting() {
         assert!(Instant::now() < deadline, "no filter result in {WAIT:?}");
         thread::sleep(TICK);
     }
@@ -623,6 +623,152 @@ fn review_a_take_before_its_wake_is_received_keeps_the_flag() {
     assert!(!runner.has_more());
     runner.filter(job(4));
     queued(&channel, 1);
+}
+
+/// A runner holding small output up to `coalesce`, and the times of its
+/// wakes.
+fn timed_runner(coalesce: Duration) -> (Runner, Arc<Mutex<Vec<Instant>>>) {
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&times);
+    let runner = Runner::with_coalesce(
+        move || {
+            lock(&log).push(Instant::now());
+            true
+        },
+        coalesce,
+    );
+    (runner, times)
+}
+
+/// The time of the first wake.
+fn first_wake(times: &Mutex<Vec<Instant>>) -> Instant {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(&t) = lock(times).first() {
+            return t;
+        }
+        assert!(Instant::now() < deadline, "no wake in {WAIT:?}");
+        thread::sleep(TICK);
+    }
+}
+
+#[test]
+fn small_output_waits_for_the_coalesce_delay() {
+    let (mut runner, times) = timed_runner(Duration::from_secs(1));
+    let start = Instant::now();
+    compile(&mut runner, 1, "echo x; sleep 5");
+    let woken = first_wake(&times) - start;
+    assert!(woken >= Duration::from_secs(1), "woken after {woken:?}");
+    runner.received();
+    let taken = runner.take(RUN_TAKE_MAX).update.expect("the output");
+    assert_eq!((taken.text.as_str(), taken.end), ("x\n", None));
+}
+
+#[test]
+fn a_take_says_how_long_its_oldest_output_waited() {
+    let (mut runner, times) = timed_runner(Duration::from_millis(300));
+    compile(&mut runner, 1, "echo x; sleep 5");
+    first_wake(&times);
+    runner.received();
+    let taken = runner.take(RUN_TAKE_MAX);
+    let waited = taken.waited.expect("output was taken");
+    assert!(
+        waited >= Duration::from_millis(300) && waited < WAIT,
+        "waited {waited:?}"
+    );
+    assert_eq!(taken.update.map(|u| u.text), Some("x\n".to_owned()));
+    // Nothing left: the next take waited for nothing.
+    assert_eq!(runner.take(RUN_TAKE_MAX).waited, None);
+}
+
+#[test]
+fn a_full_take_and_the_end_wake_at_once() {
+    // A take's worth of output.
+    let (mut runner, times) = timed_runner(Duration::from_secs(60));
+    let start = Instant::now();
+    let fill = RUN_TAKE_MAX + 10;
+    compile(
+        &mut runner,
+        1,
+        &format!(r"head -c {fill} /dev/zero | tr '\0' x; sleep 5"),
+    );
+    let woken = first_wake(&times) - start;
+    assert!(woken < Duration::from_secs(5), "woken after {woken:?}");
+
+    // The end, after small output.
+    let (mut runner, times) = timed_runner(Duration::from_secs(60));
+    let start = Instant::now();
+    let id = compile(&mut runner, 1, "echo x");
+    let woken = first_wake(&times) - start;
+    assert!(woken < Duration::from_secs(5), "woken after {woken:?}");
+    runner.received();
+    let (text, end) = finish(&runner, id);
+    assert_eq!((text.as_str(), end.exit), ("x\n", RunExit::Code(0)));
+}
+
+#[test]
+fn a_passed_deadline_is_met_while_data_never_pauses() {
+    // A pipe that holds several reads' worth: every poll finds data, so
+    // none times out, and the deadline is still met between reads.
+    let (rx, tx) = pipe_with(PipeFlags::CLOEXEC).unwrap();
+    let (reaped, _reaped_tx) = pipe_with(PipeFlags::CLOEXEC).unwrap();
+    let size = rustix::pipe::fcntl_setpipe_size(&tx, 8 * READ_CHUNK).unwrap();
+    assert!(size >= 4 * READ_CHUNK, "pipe of {size} bytes");
+    rustix::io::write(&tx, &vec![b'x'; 4 * READ_CHUNK]).unwrap();
+    drop(tx);
+    let mut calls = Vec::new();
+    read_until_reaped_or(rx.as_fd(), reaped.as_fd(), |bytes| {
+        calls.push(bytes.map(<[u8]>::len));
+        // A deadline that has passed, after data only.
+        bytes.map(|_| Instant::now())
+    });
+    assert_eq!(
+        calls.get(..2),
+        Some(&[Some(READ_CHUNK), None][..]),
+        "the deadline is met before the next read: {calls:?}"
+    );
+}
+
+#[test]
+fn a_flood_of_small_writes_is_taken_in_batches() {
+    // A main loop that takes after each wake until nothing is left, as
+    // the app does. Without coalescing, each small write is a take.
+    let channel = Arc::new(Channel::default());
+    let tx = Arc::clone(&channel);
+    let mut runner = Runner::new(move || {
+        let queued = tx.queued.fetch_add(1, Ordering::SeqCst) + 1;
+        tx.most.fetch_max(queued, Ordering::SeqCst);
+        true
+    });
+    let span = Duration::from_millis(500);
+    compile(&mut runner, 1, "while :; do echo 'a.rs:1:1: flood'; done");
+    let (start, mut takes, mut bytes) = (Instant::now(), 0_u64, 0);
+    while start.elapsed() < span {
+        if channel.queued.load(Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_micros(200));
+            continue;
+        }
+        receive(&runner, &channel);
+        loop {
+            let taken = runner.take(RUN_TAKE_MAX);
+            if let Some(update) = taken.update {
+                takes += 1;
+                bytes += update.text.len();
+            }
+            if !runner.has_more() {
+                break;
+            }
+        }
+    }
+    assert!(bytes > 0, "no output in {span:?}");
+    // One take per delay, plus the takes a full batch brings.
+    let most =
+        (span.as_millis() / RUN_COALESCE.as_millis()) as u64 * 2 + (bytes / RUN_TAKE_MAX) as u64;
+    assert!(
+        takes <= most,
+        "{takes} takes of {bytes} bytes in {span:?} (at most {most})"
+    );
+    assert_eq!(channel.most.load(Ordering::SeqCst), 1);
 }
 
 #[test]

@@ -868,6 +868,12 @@ fn take_runs(editor: &mut Editor, runner: &Runner, counts: &mut RunCounts) -> (E
     counts.takes += 1;
     let mut ended = false;
     let taken = runner.take(RUN_TAKE_MAX);
+    if let Some(waited) = taken.waited {
+        let waited = nanos(waited);
+        counts.output_waits += 1;
+        counts.output_wait_total_ns += waited;
+        counts.output_wait_max_ns = counts.output_wait_max_ns.max(waited);
+    }
     let mut fx = taken.update.map_or_else(Effects::default, |update| {
         counts.bytes += update.text.len() as u64;
         ended |= update.end.is_some();

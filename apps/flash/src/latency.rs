@@ -220,19 +220,29 @@ pub struct RunCounts {
     /// The most runner wakes ([`WakeCount`]) ever queued at once: the
     /// one-wake bound holds while it is at most 1.
     pub most_wakes_queued: u64,
+    /// Takes of compile output, and how long the oldest output each took
+    /// had waited since it arrived (in total, and the most): from a run's
+    /// write to its frame, less the frame's own time.
+    pub output_waits: u64,
+    pub output_wait_total_ns: u64,
+    pub output_wait_max_ns: u64,
 }
 
 impl RunCounts {
     /// One JSON object: `fields`, then the counts.
     pub fn to_json(&self, fields: &str) -> String {
         format!(
-            r#"{{{fields},"takes":{},"bytes":{},"backlogged_takes":{},"events_while_waiting":{},"events_while_backlogged":{},"most_wakes_queued":{}}}"#,
+            r#"{{{fields},"takes":{},"bytes":{},"backlogged_takes":{},"events_while_waiting":{},"events_while_backlogged":{},"most_wakes_queued":{},"output_wait_mean_ns":{},"output_wait_max_ns":{}}}"#,
             self.takes,
             self.bytes,
             self.backlogged_takes,
             self.events_while_waiting,
             self.events_while_backlogged,
-            self.most_wakes_queued
+            self.most_wakes_queued,
+            self.output_wait_total_ns
+                .checked_div(self.output_waits)
+                .unwrap_or(0),
+            self.output_wait_max_ns
         )
     }
 }
@@ -385,10 +395,18 @@ mod tests {
             events_while_waiting: 130,
             events_while_backlogged: 120,
             most_wakes_queued: 1,
+            output_waits: 4,
+            output_wait_total_ns: 10_000,
+            output_wait_max_ns: 7_000,
         };
         assert_eq!(
             c.to_json(r#""source":"run""#),
-            r#"{"source":"run","takes":70,"bytes":16777216,"backlogged_takes":63,"events_while_waiting":130,"events_while_backlogged":120,"most_wakes_queued":1}"#
+            r#"{"source":"run","takes":70,"bytes":16777216,"backlogged_takes":63,"events_while_waiting":130,"events_while_backlogged":120,"most_wakes_queued":1,"output_wait_mean_ns":2500,"output_wait_max_ns":7000}"#
+        );
+        assert!(
+            RunCounts::default()
+                .to_json("")
+                .contains(r#""output_wait_mean_ns":0,"#)
         );
     }
 
