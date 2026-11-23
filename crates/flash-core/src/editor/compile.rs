@@ -32,7 +32,7 @@ use crate::Assoc;
 use crate::marker::{MarkerId, MarkerSpec, Namespace, OnDelete, ScopeId};
 use crate::run::{
     CompileJob, ERROR_SCAN_MAX, RUN_OUTPUT_CAP, RunEnd, RunExit, RunId, RunUpdate, format_elapsed,
-    parse_error_line,
+    parse_error_prefix,
 };
 use crate::selection::Selection;
 
@@ -62,6 +62,9 @@ pub(crate) struct Compilation {
     /// to [`ERROR_SCAN_MAX`] bytes: empty exactly when the output so far
     /// ends with a newline (or is empty).
     pending_line: String,
+    /// More of the open line came than `pending_line` keeps (from then on
+    /// none of it is kept), and whether that more began with a digit.
+    pending_cut: Option<bool>,
     /// The output line `pending_line` belongs to (line 0 is the command
     /// line, never parsed).
     open_line: usize,
@@ -115,19 +118,28 @@ impl Compilation {
                 Some(body) => (body, true),
                 None => (segment, false),
             };
-            let room = ERROR_SCAN_MAX.saturating_sub(self.pending_line.len());
-            let mut end = body.len().min(room);
-            while !body.is_char_boundary(end) {
-                end -= 1;
+            if self.pending_cut.is_none() {
+                let room = ERROR_SCAN_MAX.saturating_sub(self.pending_line.len());
+                let mut end = body.len().min(room);
+                while !body.is_char_boundary(end) {
+                    end -= 1;
+                }
+                // Empty, the room is the whole cap, so an open line's first
+                // character always fits: the line stays non-empty while open.
+                self.pending_line.push_str(&body[..end]);
+                if end < body.len() {
+                    self.pending_cut = Some(body.as_bytes()[end].is_ascii_digit());
+                }
             }
-            // Empty, the room is the whole cap, so an open line's first
-            // character always fits: the line stays non-empty while open.
-            self.pending_line.push_str(&body[..end]);
             if !done {
                 continue;
             }
             let line = &self.pending_line;
-            if let Some(place) = parse_error_line(line.strip_suffix('\r').unwrap_or(line)) {
+            let (line, digit_follows) = match (self.pending_cut, line.strip_suffix('\r')) {
+                (None, Some(body)) => (body, false),
+                (cut, _) => (line.as_str(), cut == Some(true)),
+            };
+            if let Some(place) = parse_error_prefix(line, digit_follows) {
                 let path = match &mut self.last_path {
                     Some((text, path)) if text == place.path => Rc::clone(path),
                     last => {
@@ -146,6 +158,7 @@ impl Compilation {
                 });
             }
             self.pending_line.clear();
+            self.pending_cut = None;
             self.open_line += 1;
         }
         found
@@ -381,6 +394,7 @@ impl Editor {
             dir: dir.clone(),
             running: true,
             pending_line: String::new(),
+            pending_cut: None,
             open_line: 1,
             errors: Vec::new(),
             current: None,

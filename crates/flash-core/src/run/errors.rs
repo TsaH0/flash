@@ -23,7 +23,20 @@ pub fn parse_error_line(line: &str) -> Option<ErrorPlace<'_>> {
     while !line.is_char_boundary(end) {
         end -= 1;
     }
-    let line = &line[..end];
+    let digit_follows = line.as_bytes().get(end).is_some_and(u8::is_ascii_digit);
+    parse_error_prefix(&line[..end], digit_follows)
+}
+
+/// [`parse_error_line`] of the first part of a line; `digit_follows` says
+/// the line went on with a digit after it. A number at the end of the
+/// prefix is then cut (`4` of `42`), so it is not read: the place ends
+/// before it.
+pub fn parse_error_prefix(line: &str, digit_follows: bool) -> Option<ErrorPlace<'_>> {
+    let line = if digit_follows {
+        line.trim_end_matches(|c: char| c.is_ascii_digit())
+    } else {
+        line
+    };
     let indented = line.trim_start();
     if let Some(rest) = indented.strip_prefix("--> ") {
         return rustc(rest);

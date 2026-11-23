@@ -942,6 +942,24 @@ fn ret_on_an_error_line_opens_it() {
 }
 
 #[test]
+fn review_a_column_cut_by_the_scan_cap_is_not_read() {
+    // The same through the output's line buffer, which keeps only the
+    // cap's worth of a long line: the column `42` is cut, so it is left
+    // out rather than read as 4.
+    let (mut ed, _) = editor();
+    let job = compile(&mut ed, "make");
+    let head = "a.c:1:4";
+    let path = "d".repeat(ERROR_SCAN_MAX - head.len());
+    assert_eq!(path.len() + head.len(), ERROR_SCAN_MAX);
+    ed.run_output(update(job.id, &format!("{path}{head}")));
+    ed.run_output(update(job.id, "2: error\n"));
+    press(&mut ed, "] q");
+    let opened = opens(&mut ed);
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].1.at, Some(LineCol { line: 1, col: None }));
+}
+
+#[test]
 fn error_places_are_resolved_and_clamped() {
     // The run directory is not Flash's working directory (`/work`).
     let (mut ed, v) = editor();

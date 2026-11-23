@@ -7,7 +7,9 @@ use std::time::Duration;
 
 pub mod errors;
 
-pub use errors::{ERROR_SCAN_MAX, ErrorPlace, format_elapsed, parse_error_line};
+pub use errors::{
+    ERROR_SCAN_MAX, ErrorPlace, format_elapsed, parse_error_line, parse_error_prefix,
+};
 
 /// The most output one run keeps; the rest is cut with a note.
 pub const RUN_OUTPUT_CAP: usize = 16 << 20;
