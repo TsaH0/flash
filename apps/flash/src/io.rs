@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flash_core::file::{self, LoadError, Loaded, SaveError, Saved};
 use flash_core::{DocumentId, Editor, Effects, NodeId, OpenTarget, Request, SaveSnapshot};
@@ -180,9 +180,31 @@ impl Io {
 
     /// Stops taking jobs and waits up to `timeout` for the worker to finish
     /// the ones it has (a save in progress must not be cut off by exit).
-    /// Returns whether it finished in time.
-    pub fn finish(mut self, timeout: Duration) -> bool {
+    /// While saves wait their turn behind one in progress, each finished
+    /// job is taken from `next_done` (waiting at most the time left) and
+    /// completed into `editor`, which starts the next: none is lost at
+    /// exit (owner audit), and each starts from the last one's disk state.
+    /// Returns whether everything finished in time.
+    pub fn finish(
+        mut self,
+        editor: &mut Editor,
+        mut next_done: impl FnMut(Duration) -> Option<Done>,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        while !self.deferred.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(done) = (!left.is_zero()).then(|| next_done(left)).flatten() else {
+                break;
+            };
+            self.complete(editor, done);
+        }
+        let left_over = !self.deferred.is_empty();
         self.jobs = None;
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        if left_over {
+            return false;
+        }
         match self.exited.recv_timeout(timeout) {
             Err(RecvTimeoutError::Disconnected) => {
                 if let Some(worker) = self.worker.take() {

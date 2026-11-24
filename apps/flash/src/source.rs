@@ -58,6 +58,10 @@ pub trait Source<M> {
     fn wait(&mut self, until: Option<Instant>) -> io::Result<Waited<M>>;
     /// The next message if one is ready.
     fn try_next(&mut self) -> io::Result<Option<M>>;
+    /// The next message from the channel, never the terminal, waiting
+    /// until `until`: for exit, after the terminal is the shell's again
+    /// (its keys must not be read).
+    fn recv_until(&mut self, until: Instant) -> Option<M>;
 }
 
 /// Messages from the channel only (an input thread sends the keys).
@@ -66,6 +70,10 @@ pub struct Threaded<M> {
 }
 
 impl<M> Source<M> for Threaded<M> {
+    fn recv_until(&mut self, until: Instant) -> Option<M> {
+        self.rx.recv_timeout(left(until)).ok()
+    }
+
     fn wait(&mut self, until: Option<Instant>) -> io::Result<Waited<M>> {
         Ok(match until {
             None => self.rx.recv().map_or(Waited::Closed, Waited::Msg),
@@ -206,6 +214,10 @@ impl<M> Polled<M> {
 }
 
 impl<M> Source<M> for Polled<M> {
+    fn recv_until(&mut self, until: Instant) -> Option<M> {
+        self.rx.recv_timeout(left(until)).ok()
+    }
+
     fn wait(&mut self, until: Option<Instant>) -> io::Result<Waited<M>> {
         loop {
             if let Some(m) = self.try_next()? {

@@ -62,7 +62,7 @@ fn a_save_runs_on_the_worker_and_reports_back() {
         ed.document(doc).unwrap().is_modified(),
         "the y is not saved"
     );
-    assert!(io.finish(WAIT));
+    assert!(io.finish(&mut ed, |_| None, WAIT));
 }
 
 #[test]
@@ -91,6 +91,27 @@ fn a_second_save_waits_for_the_first_without_a_false_conflict() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "12abc");
     assert!(!ed.document(doc).unwrap().is_modified());
     assert!(!io.busy());
+}
+
+#[test]
+fn review_a_deferred_save_is_written_before_exit() {
+    // Owner audit: a second save of a document waits for the first in
+    // `deferred`, which only `complete` on the main loop promotes; exit
+    // dropped it silently. `finish` completes the saves still coming, so
+    // each waiting save starts in turn (and with the first's disk state,
+    // so no false conflict).
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    fs::write(&a, "abc").unwrap();
+    let (mut ed, doc) = editor_on(&a);
+    let (mut io, rx) = worker();
+    ed.handle(&key('1'));
+    save(&mut ed, &mut io, doc, &a);
+    ed.handle(&key('2'));
+    save(&mut ed, &mut io, doc, &a);
+    assert!(io.finish(&mut ed, |left| rx.recv_timeout(left).ok(), WAIT));
+    assert_eq!(fs::read_to_string(&a).unwrap(), "12abc");
+    assert!(ed.prompt().is_none(), "no conflict: {}", ed.message());
 }
 
 #[test]
@@ -132,10 +153,10 @@ fn finish_waits_for_a_save_in_progress() {
     ed.handle(&Event::Paste { text: big.clone() });
     let (mut io, _rx) = worker();
     save(&mut ed, &mut io, doc, &path);
-    assert!(io.finish(WAIT));
+    assert!(io.finish(&mut ed, |_| None, WAIT));
     assert_eq!(fs::read(&path).unwrap().len(), big.len());
     // A worker whose receiver is gone still finishes.
     let (io, rx) = worker();
     drop(rx);
-    assert!(io.finish(WAIT));
+    assert!(io.finish(&mut ed, |_| None, WAIT));
 }
