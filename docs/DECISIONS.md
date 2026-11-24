@@ -3629,3 +3629,89 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   - keeping `A-|`'s output for a message: Helix shows none.
 - **What would reopen it:** a build whose stop must not delay the next
   one, or a need to see `A-|`'s output.
+
+## 100 — Stage 11c-1 owner reviews 4–6 and the syntax review: quitting, opening, LSP lines and shutdown, rendering, syntax scheduling, editing
+
+- **Date:** 2026-11-24 (the owner's fourth review at `aa9663f`, the
+  terminal/LSP/syntax review, the syntax-scheduling review, and the
+  sixth review at `073114b`; each with reproducers; approval held)
+- **Problem:** twenty-two findings, each reproduced by the owner:
+  - **Quitting:** `:wq second.txt` quit when an earlier `:w first.txt`
+    finished; `:wq keep.txt` quit while its overwrite question was open
+    when a queued `:w other.txt` succeeded. Both exited 0 without the
+    save asked for.
+  - **Opening:** a delayed `g f` replaced the pane the focus had moved
+    to; one file opened by an absolute and a relative path became two
+    documents; an older Go to Definition that loaded a file took the
+    focus back after a newer jump.
+  - **Language servers:** positions after a lone `\r` were off (`(0, 4)`
+    for `(1, 0)` in `foo\rbar`; Stage 10b's S2b); `exit` was sent before
+    the `shutdown` answer.
+  - **Rendering:** a search match over a line break was underlined on its
+    first line only; a grapheme wider than two cells was left half drawn
+    when overwritten.
+  - **Syntax:** the request missed rows of a long wrapped line of emoji;
+    a result for other lines blanked valid colors (scroll away and back);
+    closing a file did not cancel its highlight or object query (about
+    480 ms); a late text-object answer changed the selection under a
+    prompt; installing a result 500 revisions old took about 11 ms; edit
+    points scanned a 7.8 MB deletion (6–9 ms).
+  - **Correctness elsewhere:** a trace could hold a line its reader
+    refuses (a 3 MiB paste of NULs); `file.c:7x` cut after the `7` by the
+    scan cap read as line 7; an offset inside a deleted character mapped
+    to a valid-looking one; `r` refused two selections in one grapheme;
+    `&` added 128 spaces a line and still did not align; a replayed `Q`
+    stopped a live recording; `-99_999` decremented to `-_100_000`.
+- **Decision:**
+  - **`:wq` knows its own save.** The editor counts each document's
+    saves asked and not yet reported; `:wq` records how many are ahead of
+    it (a frontend reports one document's saves in order:
+    `Request::Save` says so). A conflict moves it to `Asking`, where no
+    save quits; yes re-arms it for the forced save.
+  - **Loads go where they were asked.** A late `g f` opens in the pane
+    that asked and leaves the focus alone; open documents are found by
+    `document_at` (relative paths under the working directory, no `.`)
+    for loads, `g f`, definitions and error visits; the error-visit
+    count becomes a navigation count, so a newer jump drops an older
+    definition's load and its pending cursor.
+  - **LSP positions follow the protocol's lines** (DECISIONS 003 is
+    unchanged for Flash's own lines). A document that may hold a lone CR
+    (`has_lone_cr` at attach, kept by `may_add_lone_cr`, never cleared)
+    has positions counted from the start; others are converted per line
+    as before. **`exit` waits for the `shutdown` answer** within the
+    same kill budget.
+  - **Rendering:** a line's search window looks back up to `OVERRUN`
+    bytes across line starts; the grid repairs a whole grapheme of any
+    width, and the emitter counts all its cells.
+  - **Syntax** keeps its architecture (incremental parse on the worker,
+    the renderer reading cached spans): with long lines in view the
+    request is the rows the view shows, laid out as the renderer does; a
+    result replaces spans in its own windows only (64 Ki spans kept at
+    most); the highlight and object queries stop on the worker's cancel
+    flag (close and session change; not newer revisions); a prompt drops
+    a pending object answer; a result over `STALE_MAP_BUDGET` (2^18
+    span-revisions) is skipped; edit points come from the line index.
+  - **Smaller fixes:** the trace writer refuses a line over its reader's
+    limit (recording stops and says why); a number at the scan cap is
+    read only if the next byte can end it (`ends_a_number`); the revision
+    log keeps each revision's text (an O(1) rope snapshot) so mapping
+    checks offsets at `from`; `r` merges ranges that widen into one
+    grapheme; `&` that cannot settle applies nothing and says so; `Q` in
+    a replay does nothing; a decimal's minus sign is not a digit.
+- **Evidence:** each fix has a test that failed first (listed in
+  `docs/stages/stage-11c-1.md`, Tests); the LSP fixes also run through
+  the fake server, which now follows the protocol's line rule and can
+  record the shutdown order.
+- **Alternatives:**
+  - per-save tickets on `Request::Save` for `:wq`: a frontend API change
+    for what the order already tells;
+  - escaping lone CRs out of the LSP text, or reopening DECISIONS 003
+    (Flash's lines): both change what the user's file is or how it is
+    drawn;
+  - a regex check for patterns that can match a line break, to keep the
+    old lookback: not sound (`[\x00-\x7f]` matches one);
+  - `&` by character columns as Helix does: reopens B18;
+  - cancelling the worker on every newer revision: starves a large file.
+- **What would reopen it:** a frontend that reports saves out of order;
+  LSP work on files with lone CRs that are large enough for the exact
+  path to cost; a measured flicker past the 64 Ki-span cap.
