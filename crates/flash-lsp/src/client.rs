@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -359,6 +359,64 @@ struct Proc {
     queued: Arc<AtomicUsize>,
     /// The writer queue's capacity.
     capacity: usize,
+    /// The `shutdown` answer [`stop_process`] waits for before `exit`.
+    shutdown: Arc<ShutdownReply>,
+}
+
+/// Whether a stopping server has answered `shutdown` (owner review 5:
+/// the protocol sends `exit` only after the answer). Set by the reader
+/// thread, which also sets it when the server's output ends.
+#[derive(Default)]
+struct ShutdownReply {
+    state: Mutex<ShutdownState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct ShutdownState {
+    /// The `shutdown` request's id, once it is about to be sent.
+    id: Option<i64>,
+    /// Answered, or the server's output ended.
+    done: bool,
+}
+
+impl ShutdownReply {
+    fn expect(&self, id: i64) {
+        lock(&self.state).id = Some(id);
+    }
+
+    /// A message read from the server: the answer, if its id is the one
+    /// expected.
+    fn read(&self, m: &Value) {
+        if m.get("method").is_some() {
+            return;
+        }
+        let mut state = lock(&self.state);
+        if state.id.is_some() && m["id"].as_i64() == state.id {
+            state.done = true;
+            self.changed.notify_all();
+        }
+    }
+
+    fn ended(&self) {
+        lock(&self.state).done = true;
+        self.changed.notify_all();
+    }
+
+    /// Waits until answered or `deadline`.
+    fn wait(&self, deadline: Instant) {
+        let mut state = lock(&self.state);
+        while !state.done {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            state = match self.changed.wait_timeout(state, left) {
+                Ok((s, _)) => s,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+    }
 }
 
 impl Proc {
@@ -1540,8 +1598,9 @@ impl Manager {
     }
 }
 
-/// Sends `shutdown` and `exit` to a server and kills it if it is still
-/// running after `kill_after`.
+/// Sends `shutdown`, then `exit` once the server has answered, and kills
+/// it if it is still running after `kill_after` (the wait for the answer
+/// included).
 fn stop(server: Server, kill_after: Duration) {
     if let State::Starting { process, .. } | State::Running { process, .. } = server.state {
         stop_process(process, server.next_id, kill_after);
@@ -1550,15 +1609,19 @@ fn stop(server: Server, kill_after: Duration) {
 
 /// [`stop`] for a process alone (`id`: the `shutdown` request's).
 fn stop_process(process: Proc, id: i64, kill_after: Duration) {
+    let deadline = Instant::now() + kill_after;
     // Into the writer's queue if there is room; a backed-up server is
     // killed after `kill_after` anyway.
-    let _ = process.try_send(request_body(id, "shutdown", Value::Null));
+    process.shutdown.expect(id);
+    if process.try_send(request_body(id, "shutdown", Value::Null)) {
+        // `exit` only after the answer (the protocol's order).
+        process.shutdown.wait(deadline);
+    }
     let _ = process.try_send(to_bytes(
         &json!({ "jsonrpc": "2.0", "method": "exit", "params": Value::Null }),
     ));
     let mut child = process.child;
     drop(process.writer);
-    let deadline = Instant::now() + kill_after;
     while Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return;
@@ -1653,6 +1716,8 @@ fn spawn_process(
     let (writer, outbound) = mpsc::sync_channel::<Vec<u8>>(capacity);
     let queued = Arc::new(AtomicUsize::new(0));
     let taken = Arc::clone(&queued);
+    let shutdown = Arc::new(ShutdownReply::default());
+    let answered = Arc::clone(&shutdown);
     thread::Builder::new()
         .name("flash-lsp-write".to_owned())
         .spawn(move || {
@@ -1671,6 +1736,7 @@ fn spawn_process(
                 let Ok(m) = serde_json::from_slice::<Value>(&body) else {
                     continue;
                 };
+                answered.read(&m);
                 if m["method"] == "textDocument/publishDiagnostics" {
                     queue_publish(
                         lock(&shared.raw).entry(session).or_default(),
@@ -1687,6 +1753,7 @@ fn spawn_process(
                     return;
                 }
             }
+            answered.ended();
             let _ = tx.send(Input::Exited(session));
         })?;
     Ok(Proc {
@@ -1694,6 +1761,7 @@ fn spawn_process(
         writer,
         queued,
         capacity,
+        shutdown,
     })
 }
 
