@@ -815,6 +815,73 @@ fn merge_keeps_an_object_query() {
     let _ = view;
 }
 
+/// Owner audit: an object job (no windows) merged over an unstarted
+/// highlight job kept that job's windows only clamped to the new text,
+/// not moved through the edits between them, so they could land inside
+/// a character; and an object query from an older revision was answered
+/// against the newer text (and then dropped by the editor).
+#[test]
+fn review_merged_windows_follow_the_edits_and_objects_their_revision() {
+    use flash_core::Revision;
+    use flash_core::syntax::{ObjectKind, ObjectQuery, Point, SyntaxEdit};
+    let (mut ed, _, _, _) = objects_editor("fn a() {}\n", "a.rs", 3);
+    press(&mut ed, "m i f");
+    let base = job_of(&mut ed).unwrap();
+    let at = |r: u64, text: &str, windows: Vec<std::ops::Range<usize>>| SyntaxJob {
+        revision: Revision::from_raw(r),
+        text: Text::from(text),
+        windows,
+        objects: None,
+        edits: Edits::Reset,
+        ..base.clone()
+    };
+    let p = |column| Point { row: 0, column };
+    // Two bytes inserted at 0: the window moves with its text.
+    let old = at(1, "abcdef", std::iter::once(2..4).collect());
+    let new = SyntaxJob {
+        edits: Edits::Incremental {
+            base: Revision::from_raw(1),
+            edits: vec![SyntaxEdit {
+                start_byte: 0,
+                old_end_byte: 0,
+                new_end_byte: 2,
+                start: p(0),
+                old_end: p(0),
+                new_end: p(2),
+            }],
+        },
+        ..at(2, "XXabcdef", Vec::new())
+    };
+    let moved: Vec<std::ops::Range<usize>> = std::iter::once(4..6).collect();
+    assert_eq!(merge(old, new).windows, moved);
+    // A reset: clamped, and never inside a character.
+    let old = at(1, "aaaaaa", std::iter::once(0..2).collect());
+    let new = at(2, "a\u{e9}", Vec::new());
+    let whole: Vec<std::ops::Range<usize>> = std::iter::once(0..3).collect();
+    assert_eq!(merge(old, new).windows, whole);
+    // An older revision's object query is not carried to the newer text.
+    let query = Some(Box::new(ObjectQuery {
+        id: 9,
+        object: "function",
+        kind: ObjectKind::Select { around: false },
+        ranges: vec![(0, 0)],
+        count: 1,
+    }));
+    let old = SyntaxJob {
+        objects: query.clone(),
+        ..at(1, "abc", Vec::new())
+    };
+    assert_eq!(
+        merge(old.clone(), at(2, "abcd", std::iter::once(0..4).collect())).objects,
+        None
+    );
+    // At the same revision it is (`merge_keeps_an_object_query`).
+    assert_eq!(
+        merge(old, at(1, "abc", std::iter::once(0..3).collect())).objects,
+        query
+    );
+}
+
 /// Independent review of `c3843d6` (Medium): an object job merged over an
 /// unstarted highlight job took its empty windows, so the edit's
 /// highlights never arrived (and were not asked for again). The merge

@@ -129,19 +129,31 @@ impl Drop for SyntaxWorker {
 pub(crate) fn merge(old: SyntaxJob, new: SyntaxJob) -> SyntaxJob {
     let continues = matches!(&new.edits, Edits::Incremental { base, .. } if *base == old.revision);
     // A later highlight job keeps an object query still unanswered
-    // (Stage 11b-2).
-    let objects = new.objects.clone().or_else(|| old.objects.clone());
+    // (Stage 11b-2), but only at its own revision: the query's ranges are
+    // offsets in that text, and the editor drops an answer for another
+    // (owner audit).
+    let objects = new
+        .objects
+        .clone()
+        .or_else(|| old.objects.clone().filter(|_| old.revision == new.revision));
     // An object job asks for no windows; the highlight job it replaces
     // still needs its own, or they never arrive (the editor counts them as
-    // asked for; independent review of `c3843d6`). Same revision in
-    // practice (every edit queues its highlight job in its event); kept
-    // within the newer text if not.
+    // asked for; independent review of `c3843d6`). They are moved through
+    // the edits between the two texts and kept on character boundaries
+    // (owner audit: only clamped, they could cut a character).
     let windows = if new.windows.is_empty() {
-        let len = new.text.byte_len();
+        let edits = match (&new.edits, continues) {
+            (Edits::Incremental { edits, .. }, true) => edits.as_slice(),
+            _ => &[],
+        };
         let mut kept: Vec<_> = old
             .windows
             .iter()
-            .map(|w| w.start.min(len)..w.end.min(len))
+            .map(|w| {
+                let start = floor_boundary(&new.text, map_through(edits, w.start, false));
+                let end = ceil_boundary(&new.text, map_through(edits, w.end, true));
+                start..end.max(start)
+            })
             .filter(|w| !w.is_empty())
             .collect();
         kept.dedup();
@@ -155,6 +167,34 @@ pub(crate) fn merge(old: SyntaxJob, new: SyntaxJob) -> SyntaxJob {
         windows,
         ..new
     }
+}
+
+/// Byte `at` of the text before `edits` (in Tree-sitter's order, each in
+/// the text the ones before it left), in the text after them. A byte an
+/// edit replaced goes to the edit's end (`end`) or start.
+fn map_through(edits: &[flash_core::syntax::SyntaxEdit], mut at: usize, end: bool) -> usize {
+    for e in edits {
+        if at >= e.old_end_byte && (at > e.start_byte || e.old_end_byte > e.start_byte) {
+            at = at - e.old_end_byte + e.new_end_byte;
+        } else if at > e.start_byte {
+            at = if end { e.new_end_byte } else { e.start_byte };
+        }
+    }
+    at
+}
+
+/// `at` clamped to `text` and moved back to a character boundary.
+fn floor_boundary(text: &flash_core::Text, at: usize) -> usize {
+    text.floor_char_boundary(at.min(text.byte_len()))
+}
+
+/// `at` clamped to `text` and moved on to a character boundary.
+fn ceil_boundary(text: &flash_core::Text, at: usize) -> usize {
+    let mut at = at.min(text.byte_len());
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    at
 }
 
 fn lock(slots: &Mutex<Slots>) -> std::sync::MutexGuard<'_, Slots> {
