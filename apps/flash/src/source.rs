@@ -151,6 +151,13 @@ pub struct Polled<M> {
     error: fn(io::Error) -> M,
     /// Terminal events taken in a row ([`INPUT_RUN`]).
     run: u32,
+    /// Whether standard input is the terminal read (false only in tests).
+    terminal: bool,
+    /// Every sender is gone: once nothing is left, `wait` says `Closed`.
+    closed: bool,
+    /// Every [`Waker`] is gone: the pipe reads as hung up forever, so it
+    /// is no longer polled (it would spin).
+    wakers_gone: bool,
 }
 
 impl<M> Polled<M> {
@@ -168,9 +175,27 @@ impl<M> Polled<M> {
                 input,
                 error,
                 run: 0,
+                terminal: true,
+                closed: false,
+                wakers_gone: false,
             },
             Waker(Arc::new(write)),
         ))
+    }
+
+    /// A source that reads no terminal: only the channel and the wake
+    /// pipe (tests, which must not read the test runner's stdin).
+    #[cfg(test)]
+    fn without_terminal(rx: Receiver<M>) -> io::Result<(Polled<M>, Waker)> {
+        fn no_input<M>(_: ct::Event, _: Instant) -> M {
+            unreachable!("no terminal")
+        }
+        fn no_error<M>(_: io::Error) -> M {
+            unreachable!("no terminal")
+        }
+        let (mut source, waker) = Polled::new(rx, no_input, no_error)?;
+        source.terminal = false;
+        Ok((source, waker))
     }
 
     /// Empties the wake pipe (it only says "look").
@@ -186,6 +211,11 @@ impl<M> Source<M> for Polled<M> {
             if let Some(m) = self.try_next()? {
                 return Ok(Waited::Msg(m));
             }
+            // As `Threaded`: no sender and nothing queued is the end
+            // (owner audit: it spun here at full CPU).
+            if self.closed {
+                return Ok(Waited::Closed);
+            }
             let timeout = match until.map(left) {
                 Some(d) if d.is_zero() => return Ok(Waited::Timeout),
                 Some(d) => Some(rustix::event::Timespec {
@@ -197,16 +227,30 @@ impl<M> Source<M> for Polled<M> {
             let stdin = io::stdin();
             let stdin = stdin.as_fd();
             let mut fds = [
-                PollFd::new(&stdin, PollFlags::IN),
                 PollFd::new(&self.wake_read, PollFlags::IN),
+                PollFd::new(&stdin, PollFlags::IN),
             ];
-            match poll(&mut fds, timeout.as_ref()) {
+            let watched = match (self.wakers_gone, self.terminal) {
+                (false, true) => &mut fds[..],
+                (false, false) => &mut fds[..1],
+                (true, true) => &mut fds[1..],
+                // Nothing can wake it: only the deadline.
+                (true, false) => &mut fds[..0],
+            };
+            match poll(watched, timeout.as_ref()) {
                 Ok(_) => {}
                 Err(rustix::io::Errno::INTR) => {}
                 Err(e) => return Err(e.into()),
             }
-            if !fds[1].revents().is_empty() {
-                self.drain_wakes();
+            if !self.wakers_gone {
+                let woken = fds[0].revents();
+                if woken.intersects(PollFlags::HUP | PollFlags::ERR)
+                    && !woken.contains(PollFlags::IN)
+                {
+                    self.wakers_gone = true;
+                } else if !woken.is_empty() {
+                    self.drain_wakes();
+                }
             }
         }
     }
@@ -215,11 +259,15 @@ impl<M> Source<M> for Polled<M> {
         // Input first: crossterm may hold parsed events from an earlier
         // read, and a key is what latency is about; but never more than
         // `INPUT_RUN` in a row while the channel waits.
-        let (input, error) = (self.input, self.error);
+        let (input, error, terminal) = (self.input, self.error, self.terminal);
         let rx = &self.rx;
+        let closed = &mut self.closed;
         next_fairly(
             &mut self.run,
             || {
+                if !terminal {
+                    return Ok(None);
+                }
                 // Never into crossterm on a hung-up terminal: it would
                 // spin there (module docs).
                 if terminal_hung_up() {
@@ -234,7 +282,14 @@ impl<M> Source<M> for Polled<M> {
                     Err(e) => Ok(Some(error(e))),
                 }
             },
-            || rx.try_recv().ok(),
+            || match rx.try_recv() {
+                Ok(m) => Some(m),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    *closed = true;
+                    None
+                }
+            },
         )
     }
 }
@@ -285,6 +340,30 @@ mod tests {
         let mut run = 0;
         let next = next_fairly(&mut run, || Ok(None::<&str>), || Some("done")).unwrap();
         assert_eq!(next, Some("done"));
+    }
+
+    /// Owner audit: with every sender and waker gone, the wake pipe reads
+    /// as hung up at once and `try_recv().ok()` hid the disconnection, so
+    /// `wait` spun at full CPU instead of returning `Closed` as
+    /// `Threaded` does.
+    #[test]
+    fn review_a_closed_channel_ends_the_wait() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        let (mut source, waker) = Polled::without_terminal(rx).unwrap();
+        tx.send(5).unwrap();
+        drop(tx);
+        drop(waker);
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let first = source.wait(None).map(|w| matches!(w, Waited::Msg(5)));
+            let then = source.wait(None).map(|w| matches!(w, Waited::Closed));
+            let _ = done_tx.send((first.unwrap_or(false), then.unwrap_or(false)));
+        });
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(5)),
+            Ok((true, true)),
+            "the queued message, then Closed"
+        );
     }
 
     #[test]
