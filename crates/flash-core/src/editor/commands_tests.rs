@@ -745,6 +745,35 @@ fn wq_quits_after_its_own_save_succeeds() {
     assert!(ed.should_quit());
 }
 
+/// Owner review 4: `:wq second.txt` while `:w first.txt` was still
+/// saving quit when first.txt's save finished, so second.txt was never
+/// written. A frontend runs one save of a document at a time and reports
+/// them in order, so `:wq` waits for the saves asked before it.
+#[test]
+fn review_wq_does_not_quit_on_an_earlier_save() {
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    ed.command_line("w first.txt");
+    let first = saved_path(&mut ed);
+    ed.command_line("wq second.txt");
+    let second = saved_path(&mut ed);
+    ed.saved(doc, first, ok_saved(3));
+    assert!(!ed.should_quit(), "first.txt's save is not :wq's");
+    ed.saved(doc, second, ok_saved(3));
+    assert!(ed.should_quit());
+
+    // The same path: the earlier save wrote older text.
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    ed.command_line("w");
+    let older = saved_path(&mut ed);
+    typed(&mut ed, "x");
+    ed.command_line("wq");
+    let newer = saved_path(&mut ed);
+    ed.saved(doc, older, ok_saved(3));
+    assert!(!ed.should_quit(), "the older text's save is not :wq's");
+    ed.saved(doc, newer, ok_saved(4));
+    assert!(ed.should_quit());
+}
+
 /// Typing while `:wq`'s save runs: the saved text is not the current
 /// one, so quitting asks instead of dropping the edit.
 #[test]
