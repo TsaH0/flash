@@ -450,7 +450,22 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             IO_EXIT_WAIT.as_secs()
         );
     }
-    let finished = io_worker.finish(IO_EXIT_WAIT);
+    // Saves waiting behind one in progress start as it completes: their
+    // results come on the channel (never the terminal, which is the
+    // shell's now).
+    let finished = io_worker.finish(
+        &mut editor,
+        |left| {
+            let until = Instant::now() + left;
+            while let Some(m) = source.recv_until(until) {
+                if let Msg::Io(done) = m {
+                    return Some(done);
+                }
+            }
+            None
+        },
+        IO_EXIT_WAIT,
+    );
     if busy && !finished {
         warn!("flash: a save was still running after {IO_EXIT_WAIT:?}; it may be incomplete");
     }
