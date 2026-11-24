@@ -28,7 +28,22 @@ commits.
 | Owner review | `6d5d216` | One output for many selections is capped in total |
 | Owner review | `cbcaed5` | One take under one lock; a wake's flag clears only after its receipt |
 | Owner review | `25e0b69` | Small compile output is coalesced; output wait and CPU measured |
-| Owner review | the commit after `25e0b69` | 64 KiB takes, the bench results, these docs and DECISIONS 098 |
+| Owner review | `51d7a56` | 64 KiB takes, the bench results, these docs and DECISIONS 098 |
+| Owner review 2 | `d9a90b7` | Owed wakes survive a closed pipe and a split character |
+| Owner review 2 | `6bf421e` | A recompile waits for the old run to stop |
+| Owner review 2 | `09d4d46` | A late load for an older error visit is dropped |
+| Owner review 2 | `38410da` | A filter's failure is reported before its cut |
+| Owner review 2 | `e7f1e73` | A multiline paste into a shell prompt is refused |
+| Owner review 2 | `ba1cabe` | A number cut by the error scan cap is not read |
+| Owner review 2 | `d0e824f` | One take per frame, and a bounded wait behind input |
+| Owner review 3 | `d2549f0` | Error paths are shared across the run |
+| Owner review 3 | `8f554ed` | One queued compile and one thread waiting |
+| Owner review 3 | `120fc88` | Saving the output exports it |
+| Owner review 3 | `6248f25` | Pipe-to discards the output it never uses |
+| Owner review 3 | `fa5b42b` | The compile cap bounds the decoded text |
+| Owner review 3 | `52186fc` | A newline in the run directory keeps error lines in place |
+| Owner review 3 | `c9e068e` | A line cut by the output cap is not an error |
+| Owner reviews 2–3 | the commit after `c9e068e` | These docs and DECISIONS 099 |
 
 ## What changed for the user
 
@@ -41,8 +56,10 @@ commits.
   - The run ends with a finish line: `finished in 3.2s`, `exited with
     status 2 in 0.1s`, `stopped in 2.0s`, `killed by signal 9 in …` or
     `could not start sh in /the/dir: …`. The status line repeats it.
-  - A run keeps 16 MiB of output. Past that it says `output cut at 16
-    MiB: N bytes not shown`.
+  - A run keeps 16 MiB of output text. Past that it says `output cut at
+    16 MiB: N bytes not shown`.
+  - Saving `*compilation*` (`:w path`) writes a copy (`wrote path, N
+    bytes`); the output pane stays the live output.
 - **In the output pane:** `ret` opens the error on the cursor's line,
   `R` runs the command again (no prompt), and `C-c` stops the run
   (SIGTERM and SIGCONT to its process group, then SIGKILL after 2 s).
@@ -55,10 +72,14 @@ commits.
     `File "…", line N`. A relative path is relative to the run's
     directory.
 - **A run while one is going** asks `a command is running; stop it?
-  (y/n)`.
+  (y/n)`. A recompile starts once the old run has stopped (about 2 s
+  after a stop).
+- **A shell prompt takes one line.** A pasted line's final line break
+  is dropped; a paste of more lines is refused (`a shell command is one
+  line; the paste has N, nothing pasted`).
 - **Selection filters** (normal and select):
   - `|` replaces each selection with the command's output; `A-|` runs it
-    and changes nothing.
+    on each selection, discards its output and changes nothing.
   - `!` and `A-!` insert one output before or after every selection.
   - `$` keeps the selections whose run exits 0.
   - Each filter edit is one undo step. A result whose document changed
@@ -340,6 +361,9 @@ the log's p99 for those runs while saying nothing about typing.
   line-by-line flood is at most one take per 4 ms and a frame (about 420
   in a 3 s bench run), not 30–45 k a second; each take parses its error
   lines and redraws while the output pane is shown.
+- **A recompile after a stop waits for the old run** (DECISIONS 099):
+  the new build starts once the old one is reaped, about `STOP_GRACE`
+  (2 s) after the stop. The editor does not wait.
 - **Output shows up to 4 ms late** (`RUN_COALESCE`) while it is less
   than a take; a cap's backlog drains at 64 KiB a frame, so its last
   bytes can wait about 0.4 s.
@@ -400,6 +424,32 @@ the log's p99 for those runs while saying nothing about typing.
   `latency::tests::run_counts_json`. `a_full_take_and_the_end_wake_at_once`
   guards the bypasses. The runner tests that model the main loop now
   call `Runner::received` as it does.
+- **Owner reviews 2 and 3** (DECISIONS 099), each failing first:
+  - runner `review_owed_output_wakes_before_the_exit_when_the_pipe_closes`,
+    `review_a_split_character_keeps_the_wake_owed_for_earlier_text`,
+    `review_a_recompile_starts_once_the_old_run_has_stopped`,
+    `review_a_queued_compile_that_is_stopped_or_dropped_never_starts`,
+    `review_queued_compiles_share_one_waiting_thread`,
+    `review_a_failing_filter_over_the_cap_reports_its_failure`,
+    `review_pipe_to_discards_stdout_and_runs_every_input`,
+    `pipe_to_keeps_no_output_and_stops_at_a_failure`,
+    `review_the_cap_bounds_the_decoded_text` and
+    `a_character_cut_short_at_the_end_still_fits_the_cap`;
+  - `schedule::tests` `review_a_second_wake_in_a_frame_waits_for_the_next`,
+    `review_a_due_take_waits_at_most_its_bound_behind_input`,
+    `a_wake_with_nothing_else_is_taken_at_once`,
+    `a_wake_in_a_frame_of_keys_waits_for_a_frame_without_input` and
+    `a_backlog_is_due_again_and_bounded_from_its_take`;
+  - compile `review_a_late_load_for_an_older_run_or_visit_is_dropped`,
+    `review_a_multiline_paste_into_a_shell_prompt_is_refused`,
+    `review_a_column_cut_by_the_scan_cap_is_not_read`,
+    `review_alternating_errors_share_their_paths`,
+    `review_saving_the_output_exports_it`,
+    `review_a_newline_in_the_run_dir_keeps_error_lines_in_place` and
+    `review_a_line_cut_by_the_output_cap_is_not_an_error`;
+    `run::errors_tests::review_a_number_cut_by_the_scan_cap_is_not_read`;
+  - filter `pipe_to_changes_nothing` and
+    `select_mode_has_the_same_filters` check `FilterUse`.
 - **Tasks 1–5:** see their commits and DECISIONS 093–095:
   `run::errors_tests`, `runner_tests`, `editor::compile_tests` and
   `editor::filter_tests`, plus `document::tests` for read-only
@@ -425,6 +475,15 @@ the log's p99 for those runs while saying nothing about typing.
   lib 56, `flash-core` lib 860, pty 33 of 33, 2 ignored). The latency
   bench above was run at `c22e437`, `25e0b69` (256 KiB) and the 64 KiB
   tree.
+- **After the owner's second and third reviews (2026-11-24, at
+  `c9e068e`):** `cargo fmt --all -- --check` and `cargo clippy
+  --workspace --all-targets --offline -- -D warnings`: pass. `cargo test
+  --workspace --offline --no-fail-fast -- --skip parity_tests`: pass
+  (`flash_app` lib 71, `flash-core` lib 861 with the 7 parity tests
+  skipped, pty 33 of 33, 2 ignored). The parity tests were run apart, on
+  a `git archive` of `c9e068e`: 7 of 7 (the working tree held an
+  uncommitted edit to `parity.tsv` that was not part of this work). The
+  release proptest suite and the latency bench were not run again.
 
 ## pty test reliability
 
@@ -471,6 +530,11 @@ the log's p99 for those runs while saying nothing about typing.
   race in the one-wake bound; it also asked for 64 KiB takes and
   coalesced small writes. All four are in DECISIONS 098. Its choice for
   I-1 is `process-wrap`'s session wrapper (option 3), not yet built.
+- **The owner's second and third reviews** (2026-11-24, with
+  reproducers): sixteen findings (restart order, lost wakes, the frame
+  budget, stale or wrong error places, memory, filters, prompts and
+  saving the output), all fixed in the commits above; DECISIONS 099.
+  The owner's reproducers have not been run again against the fixes.
 
 ## Known limitations
 

@@ -3552,3 +3552,80 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     backlog would drain over 512 frames.
 - **What would reopen it:** output that must show sooner than 4 ms, or
   a flood whose CPU matters in practice.
+
+## 099 — Stage 11c-1 owner reviews 2 and 3: restart order, lost wakes, the frame budget and the caps
+
+- **Date:** 2026-11-24 (the owner's second review at `51d7a56`, and a
+  third while its fixes were under way, with reproducers; approval held)
+- **Problem:** sixteen findings, each reproduced by the owner:
+  - **Restart order:** a recompile started the new build while the old
+    one's SIGTERM cleanup still ran; then each queued recompile kept its
+    own waiting thread (64 cancelled recompiles left 65 threads).
+  - **Lost wakes:** coalesced output stayed hidden until the command
+    exited when it closed its pipes and slept (0.6 s), or when a read
+    held only the first byte of a character.
+  - **The frame budget:** two wakes in one drain took twice in a frame
+    (128 KiB, with a key); with input queued without a pause, a finished
+    command waited 178 ms for the first gap.
+  - **Stale or wrong places:** a load for an error visited before a new
+    run moved the source pane; a column cut at the 4096-byte scan cap
+    was read as a shorter number; a directory with a newline shifted the
+    error markers onto the header; a last line cut by the output cap
+    (`x.c:1` of perhaps `x.c:12`) became an error.
+  - **Memory:** output alternating two file names copied the joined path
+    per error (74 MiB against 11 MiB); 16 MiB of bytes that are not
+    UTF-8 kept 48 MiB of U+FFFD.
+  - **Filters and prompts:** a filter past the cap that failed reported
+    only the cut; `A-|` failed on stdout it never uses (not UTF-8), so
+    later selections never ran; a multiline paste into a shell prompt
+    joined the lines into one command.
+  - **Saving the output** attached the path to the live document, so
+    the saved file reopened as the next run's output.
+- **Decision:**
+  - **A recompile is queued** until every run it replaces is reaped. The
+    runner keeps one queue: at most one job waits, behind one thread;
+    a newer compile replaces the queued job; a stop of the queued job
+    reports Stopped at once; dropping the runner closes the queue. A
+    recompile after a stop therefore starts about `STOP_GRACE` (2 s)
+    later (ruling T2-a).
+  - **An owed wake is sent** as soon as the reader's loop ends (before
+    waiting for the exit), and a read that decodes no new text leaves
+    the owed deadline alone.
+  - **`flash_app::schedule::RunSchedule`** owns the take rule: a wake is
+    taken at once only in a frame that has handled no key and taken
+    nothing; otherwise the take is due, taken at the next frame's start
+    if no input waits, or once it has waited `RUN_DUE_MAX` (16 ms) even
+    if input does. A take that leaves a backlog is due again.
+  - **Error visits carry a tag** (`OpenTarget::visit`); a load whose
+    visit is no longer the latest (another visit, or a new run) is
+    dropped. Other opens carry none.
+  - **A number that ends the scanned prefix is dropped** when the line
+    went on with a digit; the output's line buffer records that when it
+    cuts a line.
+  - **The first output line is counted from the header's newlines**, and
+    **the run's end does not parse an open line that the cap cut.**
+  - **Each path text is resolved once per run** and shared by every
+    error naming it.
+  - **`RUN_OUTPUT_CAP` counts decoded text**, whole characters only;
+    `dropped` still counts bytes read past it. A character cut short at
+    the end shows as U+FFFD only if that fits.
+  - **A filter's failure comes before its cut.** `FilterJob`'s
+    `status_only` becomes `output: FilterUse` (`Text`, `Status`,
+    `Discard`): `A-|` reads stdout and drops it, stops at the first
+    failure as `|` does, and ends with `FilterOutput::Discarded`.
+  - **A shell prompt** (`space x` and the filters) drops one final line
+    break from a paste and refuses one with more lines: `a shell
+    command is one line; the paste has N, nothing pasted`.
+  - **A save of a read-only document is an export:** the file is
+    written, the document keeps no path, and the message says `wrote`.
+- **Evidence:** each fix has a test that failed first (listed in
+  `docs/stages/stage-11c-1.md`, Tests); `RunSchedule`'s rules have unit
+  tests of their own.
+- **Alternatives:**
+  - a recompile that kills the old run at once (SIGKILL): no cleanup
+    for a build that traps SIGTERM;
+  - escaping a newline in the shown directory: the header would no
+    longer name the directory as it is;
+  - keeping `A-|`'s output for a message: Helix shows none.
+- **What would reopen it:** a build whose stop must not delay the next
+  one, or a need to see `A-|`'s output.
