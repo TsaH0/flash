@@ -444,6 +444,20 @@ fn b18_align_measures_columns_after_padding() {
     assert_eq!(crate::width::display_column(&t, y, tab).unwrap(), 6);
 }
 
+/// Owner review 6: `&` over `\ta` and `\tbb` (the selections start
+/// before the tabs) added 128 spaces to each line and left the heads a
+/// column apart, with no error: padding before a tab only moves it from
+/// stop to stop, so one line's head can be at 4, 8, … and the other's at
+/// 5, 9, …. Alignment that cannot settle changes nothing and says so.
+#[test]
+fn review_align_that_cannot_settle_changes_nothing() {
+    let (mut ed, v) = editor("\ta\n\tbb\n");
+    select(&mut ed, v, &[(0, 2), (3, 6)]);
+    press(&mut ed, "&");
+    assert_eq!(text(&ed, v), "\ta\n\tbb\n");
+    assert!(ed.message().contains("cannot align"), "{}", ed.message());
+}
+
 /// B19: `&` pads each row by its own selections when a middle row has
 /// fewer.
 #[test]

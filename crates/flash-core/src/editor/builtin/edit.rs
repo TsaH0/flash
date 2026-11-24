@@ -369,6 +369,7 @@ impl Editor {
                 v.options.tab_width
             });
         let mut multi_line = false;
+        let mut unsettled = false;
         let fx = self.edit(view, false, |text, sel, _| {
             // Each row's graphemes and the spaces put in so far; each
             // column's selections as (row, insert at, head).
@@ -399,7 +400,11 @@ impl Editor {
             for column in columns {
                 // Columns are measured on the padded rows, so a tab that
                 // absorbs earlier padding is accounted for (backlog B18);
-                // a tab that grows past the target raises it.
+                // a tab that grows past the target raises it. Padding
+                // before a tab moves the column from stop to stop, so
+                // rows may never meet: then nothing is applied (owner
+                // review 6: 128 spaces a line, still a column apart).
+                let mut settled_once = false;
                 for _ in 0..ALIGN_ROUNDS {
                     let max = column
                         .iter()
@@ -421,8 +426,13 @@ impl Editor {
                         settled &= c == max;
                     }
                     if settled {
+                        settled_once = true;
                         break;
                     }
+                }
+                if !settled_once {
+                    unsettled = true;
+                    return Ok(Transaction::new(ChangeSet::identity(text.byte_len()), None));
                 }
             }
             let mut edits: Vec<(std::ops::Range<usize>, String)> = rows
@@ -437,6 +447,9 @@ impl Editor {
         });
         if multi_line {
             return self.notify("align cannot work with multi line selections");
+        }
+        if unsettled {
+            return self.notify("cannot align: tabs before the selections keep them apart");
         }
         fx.or(self.exit_select(view))
     }
