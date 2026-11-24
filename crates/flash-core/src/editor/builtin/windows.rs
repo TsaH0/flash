@@ -137,12 +137,7 @@ impl Editor {
                 Some(home) => home,
                 None => base.join(PathBuf::from(&name)),
             };
-            let open = self
-                .documents
-                .iter()
-                .find(|(_, d)| d.path() == Some(path.as_path()))
-                .map(|(id, _)| id);
-            match open {
+            match self.document_at(&path) {
                 Some(doc) => match self.place_document(doc, target) {
                     Ok(_) => fx.resize = true,
                     Err(e) => return fx.or(self.notify(e)),

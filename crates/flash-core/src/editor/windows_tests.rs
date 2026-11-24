@@ -438,6 +438,35 @@ fn review_a_late_g_f_opens_in_the_pane_that_asked() {
 }
 
 #[test]
+fn review_one_file_by_two_spellings_is_one_document() {
+    // Owner review 4: a file opened by its absolute path, then by a
+    // relative one, became a second document without the first's edits.
+    let (mut ed, _) = editor("");
+    ed.set_working_dir(Some(PathBuf::from("/work")));
+    let abs = PathBuf::from("/work/a.txt");
+    ed.opened(abs.clone(), Ok(loaded("A\n")));
+    let a = ed.view(ed.focus().unwrap()).unwrap().doc();
+    press(&mut ed, "i x esc");
+    let count = |ed: &Editor| {
+        ed.documents()
+            .filter(|(_, d)| d.path().is_some_and(|p| p.ends_with("a.txt")))
+            .count()
+    };
+    ed.opened(PathBuf::from("./a.txt"), Ok(loaded("A\n")));
+    assert_eq!(count(&ed), 1, "one document");
+    assert_eq!(ed.view(ed.focus().unwrap()).unwrap().doc(), a);
+    assert_eq!(ed.document(a).unwrap().text().to_string(), "xA\n");
+    // `g f` finds it too, with no load.
+    let notes = ed.open(Text::from("a.txt"), Some(PathBuf::from("notes.txt")));
+    let v = ed.open_view(notes).unwrap();
+    ed.set_selection(v, Selection::single(Range::new(0, 5)))
+        .unwrap();
+    press(&mut ed, "g f");
+    assert!(opens(&mut ed).is_empty(), "already open");
+    assert_eq!(ed.view(ed.focus().unwrap()).unwrap().doc(), a);
+}
+
+#[test]
 fn ctrl_w_f_opens_in_a_split() {
     for (keys, vertical) in [
         ("C-w f", false),
