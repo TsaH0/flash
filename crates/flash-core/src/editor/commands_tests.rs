@@ -799,6 +799,21 @@ fn review_wq_waits_for_its_overwrite_answer() {
     assert!(ed.should_quit());
 }
 
+/// Owner audit: a `:wq` waiting on a document that is then closed stayed
+/// armed, and that document's owed saves stayed counted. Closing it
+/// cancels both.
+#[test]
+fn review_closing_a_document_cancels_its_wq() {
+    let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
+    ed.command_line("wq");
+    saved_path(&mut ed);
+    assert!(ed.quit_after.is_some());
+    ed.close_document(doc).unwrap();
+    assert!(ed.quit_after.is_none(), "{:?}", ed.quit_after);
+    assert_eq!(ed.saves_owed.get(doc), None);
+    assert!(!ed.should_quit());
+}
+
 /// Typing while `:wq`'s save runs: the saved text is not the current
 /// one, so quitting asks instead of dropping the edit.
 #[test]

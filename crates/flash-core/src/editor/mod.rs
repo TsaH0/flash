@@ -658,6 +658,15 @@ impl Editor {
         if let Some(filter) = self.take_filter(doc) {
             self.requests.push(Request::StopRun(filter.id()));
         }
+        // A `:wq` waiting on its save can no longer be answered, and its
+        // owed saves will not report (owner audit).
+        if matches!(
+            self.quit_after,
+            Some(commands::QuitAfter::Save { doc: d, .. } | commands::QuitAfter::Asking(d)) if d == doc
+        ) {
+            self.quit_after = None;
+        }
+        self.saves_owed.remove(doc);
         for view in removed.views() {
             self.views.remove(view);
             self.tiling.remove(view);
