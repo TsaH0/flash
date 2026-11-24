@@ -1013,6 +1013,29 @@ fn review_a_column_cut_by_the_scan_cap_is_not_read() {
 }
 
 #[test]
+fn review_a_newline_in_the_run_dir_keeps_error_lines_in_place() {
+    // The owner's reproducer: the header names a directory with a
+    // newline, so it is two lines; the marker landed on the header and
+    // `ret` on the error said "no error on this line".
+    let (mut ed, v) = editor_at("x\n", Some("/pro\nj/main.rs"));
+    let job = compile(&mut ed, "make");
+    ed.run_output(update(job.id, "a.c:2:3: bad\n"));
+    assert_eq!(
+        error_marks(&ed),
+        [("a.c:2:3: bad".to_owned(), "ui.compile.error".to_owned())]
+    );
+    let out = output_view(&ed);
+    ed.set_focus(out).unwrap();
+    let at = output(&ed).find("bad").unwrap();
+    ed.set_selection(out, Selection::point(at)).unwrap();
+    press(&mut ed, "ret");
+    assert_eq!(
+        opens(&mut ed),
+        [(PathBuf::from("/pro\nj/a.c"), target(v, 2, Some(3)))]
+    );
+}
+
+#[test]
 fn error_places_are_resolved_and_clamped() {
     // The run directory is not Flash's working directory (`/work`).
     let (mut ed, v) = editor();

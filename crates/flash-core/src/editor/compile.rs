@@ -66,8 +66,8 @@ pub(crate) struct Compilation {
     /// More of the open line came than `pending_line` keeps (from then on
     /// none of it is kept), and whether that more began with a digit.
     pending_cut: Option<bool>,
-    /// The output line `pending_line` belongs to (line 0 is the command
-    /// line, never parsed).
+    /// The output line `pending_line` belongs to (the header's lines come
+    /// first, never parsed: one, unless the directory has a newline).
     open_line: usize,
     /// The error lines found so far, in output order.
     errors: Vec<OutputError>,
@@ -395,7 +395,7 @@ impl Editor {
             running: true,
             pending_line: String::new(),
             pending_cut: None,
-            open_line: 1,
+            open_line: first.matches('\n').count(),
             errors: Vec::new(),
             current: None,
             paths: HashMap::new(),
