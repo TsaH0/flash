@@ -867,14 +867,30 @@ impl Document {
     /// where it was, a cursor at the very end included: an output pane
     /// does not follow its output (Stage 11c-1, Emacs's default). An empty
     /// `piece` changes nothing.
+    ///
+    /// Only for a read-only document, whose history then starts over at
+    /// the new text (as [`reset_untracked`](Self::reset_untracked)'s does):
+    /// an older node's inverse no longer fits it (owner audit: an undo
+    /// failed with a length mismatch). A writable document's history and
+    /// saved state would be wrong either way, so it refuses: a debug
+    /// assertion, nothing done in release.
     pub(crate) fn append_untracked(&mut self, piece: &str) -> Revision {
+        if !self.read_only {
+            debug_assert!(false, "an untracked append to a writable document");
+            return self.revision;
+        }
         if piece.is_empty() {
             return self.revision;
         }
         let len = self.text.byte_len();
         let mut b = ChangeSetBuilder::new(len);
         b.retain(len).insert(piece);
-        self.apply_untracked(b.finish().expect("a change set that fits the text"), false)
+        let revision =
+            self.apply_untracked(b.finish().expect("a change set that fits the text"), false);
+        self.history = History::new(self.text.byte_len());
+        self.saved = NodeId::ROOT;
+        self.saving.clear();
+        revision
     }
 
     /// Replaces the whole text with `text`; history reset to one root node.

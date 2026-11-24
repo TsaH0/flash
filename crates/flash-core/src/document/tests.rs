@@ -601,6 +601,48 @@ fn review_an_offset_inside_a_deleted_character_is_rejected() {
     );
 }
 
+/// Owner audit: `append_untracked` left the history at the old length
+/// (`reset_untracked` rebuilds it): an undo of an edit made before the
+/// append failed with a length mismatch. A read-only document's history
+/// starts over at the appended text; a writable one refuses the append.
+#[test]
+fn review_an_untracked_append_keeps_the_history_in_step() {
+    let edit = |doc: &mut Document, v: ViewId| {
+        let len = doc.text().byte_len();
+        let insert = ChangeSet::from_edits(len, [(len..len, "x")]).unwrap();
+        doc.commit(v, Transaction::new(insert, None)).unwrap();
+    };
+    // Edited, then made read-only (as an output pane is) and appended to.
+    let (mut doc, v) = doc_with_views("ab", 1);
+    edit(&mut doc, v[0]);
+    doc.set_read_only(true);
+    doc.append_untracked("cd");
+    assert_eq!(doc.text().to_string(), "abxcd");
+    doc.set_read_only(false);
+    // Nothing from before the append to undo; never a length mismatch.
+    let undone = doc.undo(v[0]);
+    assert!(
+        !matches!(undone, Err(CommitError::Transaction(_))),
+        "{undone:?}"
+    );
+    assert_eq!(doc.text().to_string(), "abxcd");
+    edit(&mut doc, v[0]);
+    doc.undo(v[0]).unwrap();
+    assert_eq!(doc.text().to_string(), "abxcd");
+}
+
+/// A writable document refuses an untracked append (its history would
+/// no longer fit its text): a debug assertion, nothing done in release.
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_writable_document_refuses_an_untracked_append() {
+    let (mut doc, v) = doc_with_views("ab", 1);
+    let revision = doc.revision();
+    assert_eq!(doc.append_untracked("cd"), revision);
+    assert_eq!(doc.text().to_string(), "ab");
+    let _ = v;
+}
+
 #[test]
 fn a_read_only_document_refuses_commits() {
     let (mut doc, v) = doc_with_views("abc", 1);
@@ -629,6 +671,8 @@ fn a_read_only_document_refuses_commits() {
 #[test]
 fn append_untracked_maps_selections_and_leaves_no_history() {
     let (mut doc, v) = doc_with_views("abc", 2);
+    // Only a read-only document (an output pane) is appended to.
+    doc.set_read_only(true);
     doc.set_selection(v[0], Selection::single(Range::new(0, 1)))
         .unwrap();
     doc.set_selection(v[1], Selection::point(3)).unwrap();
@@ -668,3 +712,4 @@ fn append_untracked_maps_selections_and_leaves_no_history() {
         doc.selection(id).unwrap().validate(doc.text()).unwrap();
     }
 }
+
