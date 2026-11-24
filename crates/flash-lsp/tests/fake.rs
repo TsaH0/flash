@@ -462,6 +462,31 @@ fn a_full_writer_queue_recovers_without_another_edit() {
     );
 }
 
+/// Owner audit: an answer to the server's own request (here
+/// `workspace/configuration`) that did not fit the full writer was
+/// dropped, and a server waiting on it could wait forever. It is kept and
+/// sent once the writer has room.
+#[test]
+fn review_an_answer_to_the_server_survives_a_full_writer() {
+    let options = Options {
+        outbound: 2,
+        ..options()
+    };
+    let mut h = harness_with(
+        "answers",
+        &["--stall-ms", "3000", "--ask-config"],
+        "start\n",
+        options,
+    );
+    h.attached();
+    let chunk = format!("{}\n", "x".repeat(1023));
+    for _ in 0..200 {
+        h.commit(&[(0..0, chunk.as_str())]);
+    }
+    converges(&mut h, "after the stall");
+    assert_eq!(h.lsp.debug_answers(h.doc, WAIT).as_deref(), Some("cfg"));
+}
+
 /// Review: a server that refuses `initialize` is not reported as started
 /// and gets no documents; it is not restarted.
 #[test]

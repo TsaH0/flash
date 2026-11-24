@@ -35,6 +35,9 @@
 //!   `replied` in the order they happened (`exit` before `replied` if the
 //!   client sent `exit` without waiting for the answer), and exit. Reads
 //!   on a thread of its own (not with `--stall-ms`).
+//! - `--ask-config`: with `--stall-ms`, halfway through the stall send the
+//!   client a `workspace/configuration` request (id `"cfg"`); `flash/text`
+//!   with `"answers": true` lists the ids of the answers received.
 //! - `--canonical-uris`: publish diagnostics under the URI of the file's
 //!   canonical path (links resolved), as servers that resolve them do.
 //! - `--stale-on-reopen`: when a URI it closed is opened again, publish
@@ -66,6 +69,7 @@ struct Flags {
     sync_none: bool,
     decode_uris: bool,
     canonical_uris: bool,
+    ask_config: bool,
     stale_on_reopen: bool,
     then_stale: bool,
     shutdown_log: Option<String>,
@@ -85,6 +89,7 @@ fn flags() -> Flags {
             "--hang" => f.hang = true,
             "--decode-uris" => f.decode_uris = true,
             "--canonical-uris" => f.canonical_uris = true,
+            "--ask-config" => f.ask_config = true,
             "--stale-on-reopen" => f.stale_on_reopen = true,
             "--then-stale" => f.then_stale = true,
             "--crash-after" => f.crash_after = args.next().and_then(|n| n.parse().ok()),
@@ -199,6 +204,8 @@ fn main() {
     let mut stall = f.stall;
     let mut cancelled = 0;
     let mut log: Vec<String> = Vec::new();
+    // Ids of the answers to this server's own requests.
+    let mut answers: Vec<String> = Vec::new();
     // The version each URI had when it was closed (`--stale-on-reopen`).
     let mut closed_at: HashMap<String, Value> = HashMap::new();
     let mut versions: HashMap<String, Value> = HashMap::new();
@@ -213,6 +220,13 @@ fn main() {
         let method = m["method"].as_str().unwrap_or_default();
         let id = m.get("id").cloned();
         let params = &m["params"];
+        // An answer to a request of this server's.
+        if m.get("method").is_none() {
+            if let Some(id) = &id {
+                answers.push(id.as_str().map_or_else(|| id.to_string(), str::to_owned));
+            }
+            continue;
+        }
         if let Some(uri) = params["textDocument"]["uri"].as_str() {
             log.push(format!("{method} {uri}"));
         }
@@ -296,7 +310,16 @@ fn main() {
             }
             "textDocument/didChange" => {
                 if !std::mem::take(&mut stall).is_zero() {
-                    std::thread::sleep(f.stall);
+                    if f.ask_config {
+                        std::thread::sleep(f.stall / 2);
+                        send(
+                            &mut out,
+                            &json!({ "jsonrpc": "2.0", "id": "cfg", "method": "workspace/configuration", "params": { "items": [{}] } }),
+                        );
+                        std::thread::sleep(f.stall / 2);
+                    } else {
+                        std::thread::sleep(f.stall);
+                    }
                 }
                 let d = &params["textDocument"];
                 let uri = d["uri"].as_str().unwrap_or_default().to_owned();
@@ -403,6 +426,7 @@ fn main() {
         let result = match method {
             "shutdown" => Value::Null,
             "flash/text" if params["log"] == true => json!(log.join("\n")),
+            "flash/text" if params["answers"] == true => json!(answers.join("\n")),
             "flash/text" if params["open"] == true => {
                 let mut open: Vec<String> = languages
                     .iter()
