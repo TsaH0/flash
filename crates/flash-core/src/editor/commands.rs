@@ -240,6 +240,27 @@ impl Editor {
                     .iter()
                     .find(|(id, v)| v.doc == doc && !on_screen.contains(id))
                     .map(|(id, _)| id);
+                // A load that finished after the focus left the pane that
+                // asked goes to that pane, and the focus stays where the
+                // user put it (owner review 4).
+                let origin = target
+                    .origin
+                    .filter(|&o| self.focus != Some(o) && self.tiling.contains(o));
+                if let Some(origin) = origin {
+                    let view = match reuse {
+                        Some(v) => v,
+                        None => self.new_view(doc)?,
+                    };
+                    if self.tiling.replace(origin, view) {
+                        self.move_jumps(origin, view);
+                    }
+                    self.relayout();
+                    if reuse.is_none() {
+                        self.emit(super::EditorEvent::ViewOpened { view });
+                    }
+                    self.enforce_min(view);
+                    return Ok(view);
+                }
                 match reuse {
                     Some(v) => self.set_focus(v).map(|()| v),
                     None => self.open_view(doc),

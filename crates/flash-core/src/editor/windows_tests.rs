@@ -407,6 +407,37 @@ fn g_f_opens_the_path_in_place() {
 }
 
 #[test]
+fn review_a_late_g_f_opens_in_the_pane_that_asked() {
+    // Owner review 4: `g f` in the left pane, the focus moved to the
+    // right one before the file loaded, and the file replaced the right
+    // pane. It goes to the pane that asked; the focus stays put.
+    let (mut ed, left) = editor("b.txt");
+    ed.set_selection(left, Selection::single(Range::new(0, 5)))
+        .unwrap();
+    press(&mut ed, "g f");
+    let (path, target) = opens(&mut ed).pop().expect("an open");
+    press(&mut ed, "C-w v");
+    let right = ed.focus().unwrap();
+    assert_ne!(right, left);
+    let right_doc = ed.view(right).unwrap().doc();
+    ed.opened_at(path.clone(), target, Ok(loaded("B\n")));
+    assert_eq!(ed.focus(), Some(right), "the focus stays");
+    assert_eq!(ed.view(right).unwrap().doc(), right_doc, "right unchanged");
+    let b = ed
+        .documents()
+        .find(|(_, d)| d.path() == Some(path.as_path()))
+        .unwrap()
+        .0;
+    let shown: Vec<DocumentId> = ed
+        .tiles()
+        .iter()
+        .map(|&(v, _)| ed.view(v).unwrap().doc())
+        .collect();
+    assert_eq!(shown.len(), 2);
+    assert!(shown.contains(&b), "b.txt is in the left pane: {shown:?}");
+}
+
+#[test]
 fn ctrl_w_f_opens_in_a_split() {
     for (keys, vertical) in [
         ("C-w f", false),
