@@ -1404,6 +1404,31 @@ fn review_a_decoration_starting_inside_a_cluster_is_drawn() {
     );
 }
 
+/// Owner audit: an empty decoration (a language server's point
+/// diagnostic, "expected `;`") was drawn nowhere. It is drawn over the
+/// grapheme at its position, or at a line's end over the one before it;
+/// on an empty line there is nothing to draw it on.
+#[test]
+fn an_empty_decoration_is_drawn_on_a_grapheme() {
+    let mut ed = themed("ab;\n\ncd", 20, 4);
+    decorate(&mut ed, 1, 1, "diagnostic.error");
+    decorate(&mut ed, 3, 3, "diagnostic.error");
+    decorate(&mut ed, 4, 4, "diagnostic.error");
+    decorate(&mut ed, 7, 7, "diagnostic.error");
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 0, 4), ".uu.", "mid-line and at the line end");
+    assert_eq!(underlined(&s, 1, 4), "....", "an empty line");
+    assert_eq!(underlined(&s, 2, 4), ".u..", "at the text's end");
+    // Drawn before its line end, it still combines with a decoration
+    // starting at that line end.
+    let mut ed = themed("abc\nde", 20, 4);
+    decorate(&mut ed, 3, 5, "diagnostic.hint");
+    decorate(&mut ed, 3, 3, "diagnostic.error");
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 0, 4), "..u.");
+    assert!(s.reversed[1][0] && !s.reversed[1][1]);
+}
+
 /// Decorations follow the theme: a reloaded style is drawn at once.
 #[test]
 fn decorations_follow_theme_reloads() {
