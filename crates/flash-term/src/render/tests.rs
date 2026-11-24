@@ -1082,6 +1082,18 @@ fn a_match_across_a_wrapped_row_break_is_underlined() {
     assert_eq!(rows.matches('u').count(), 6, "{rows}");
 }
 
+/// Owner review 5: a match over a line break (`one\ntwo`) was selected
+/// whole but underlined on its first line only: the second line's window
+/// looked back no further than its own line's start.
+#[test]
+fn review_a_match_over_a_line_break_is_underlined_on_both_lines() {
+    let mut ed = editor_with("one\ntwo\n", 10, 4);
+    search(&mut ed, r"one\ntwo");
+    let s = screen(&ed);
+    assert_eq!(underlined(&s, 0, 10), "uuu.......");
+    assert_eq!(underlined(&s, 1, 10), "uuu.......");
+}
+
 /// The cells of row `y` outside `skip`, as a per-char or cluster-aware
 /// terminal shows them.
 fn outside(s: &Screen, y: usize, skip: std::ops::Range<usize>) -> Vec<(usize, char)> {
