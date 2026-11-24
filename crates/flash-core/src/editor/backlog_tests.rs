@@ -397,6 +397,27 @@ fn b15_an_ambiguous_find_takes_the_next_key() {
     assert_eq!(spans(&ed, v), [(6, 7)]);
 }
 
+/// Owner audit: an ambiguous `l` (beside a user's `l z` chord) never
+/// moved without another key. Once the sequence timeout passes, the
+/// editor's deadline fires it.
+#[test]
+fn review_an_ambiguous_prefix_fires_at_its_timeout() {
+    let mut ed = Editor::new(80, 24);
+    ed.load_config("test", Some("[keys.normal]\n\"l z\" = \"collapse\"\n"));
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from("one two"), None);
+    let v = ed.open_view(doc).unwrap();
+    select(&mut ed, v, &[(0, 1)]);
+    let t0 = crate::document::Timestamp::from_nanos(5_000_000_000);
+    ed.handle_at(&Event::Key(KeyEvent::plain(KeyCode::Char('l'))), t0);
+    assert_eq!(spans(&ed, v), [(0, 1)], "pending: nothing yet");
+    let due = ed.deadline().expect("the prefix's timeout");
+    assert!(due > t0);
+    assert!(ed.tick_at(due).needs_redraw());
+    assert_eq!(spans(&ed, v), [(1, 2)], "`l` ran");
+    assert_eq!(ed.deadline(), None);
+}
+
 /// B16, B17, B21, B24: `C-a`/`C-x` on large, separated and padded
 /// integers, and with a count wider than `i64`.
 #[test]

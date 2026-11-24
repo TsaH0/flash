@@ -496,6 +496,47 @@ impl Keymap {
         &self.resolved
     }
 
+    /// When the pending sequence times out on its own, if it is an
+    /// ambiguous prefix (an action and children, outside any sticky
+    /// layer): just past its last key's time plus `timeout_ns`, when
+    /// [`feed`](Self::feed) would count it expired. `None` for any other
+    /// (a prefix with no action has nothing to run).
+    pub(crate) fn pending_deadline(&self, timeout_ns: u64) -> Option<Timestamp> {
+        let p = self.pending.as_ref()?;
+        let trie = self.tries.get(p.mode.0 as usize)?.as_ref()?;
+        let node = trie.node(p.node);
+        if node.sticky || p.sticky.is_some() || node.action.is_none() {
+            return None;
+        }
+        Some(Timestamp::from_nanos(
+            p.at.as_nanos().saturating_add(timeout_ns).saturating_add(1),
+        ))
+    }
+
+    /// The ambiguous prefix pending in `mode` that has timed out by `now`
+    /// (owner audit: it waited for another key): the sequence is dropped
+    /// and its action returned, to run as the next key would have run it.
+    pub(crate) fn expire(
+        &mut self,
+        mode: ModeId,
+        now: Timestamp,
+        timeout_ns: u64,
+    ) -> Option<Action> {
+        let due = self.pending_deadline(timeout_ns)?;
+        let p = self.pending.as_ref()?;
+        if p.mode != mode || now < due {
+            return None;
+        }
+        let p = self.pending.take()?;
+        let trie = self.tries.get(mode.0 as usize)?.as_ref()?;
+        let action = trie.node(p.node).action.clone();
+        #[cfg(test)]
+        if action.is_some() {
+            self.resolved.insert((mode, p.keys.clone()));
+        }
+        action
+    }
+
     /// The keys of the pending sequence, if any.
     pub fn pending(&self) -> &[KeyEvent] {
         self.pending.as_ref().map_or(&[], |p| &p.keys)
