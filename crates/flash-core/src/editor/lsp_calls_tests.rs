@@ -155,7 +155,10 @@ fn a_definition_in_a_file_not_open_moves_the_cursor_once_it_loads() {
             .collect::<Vec<_>>(),
         [Request::Open {
             path: "b.rs".into(),
-            target: OpenTarget::default()
+            target: OpenTarget {
+                visit: Some(ed.navigation),
+                ..OpenTarget::default()
+            }
         }]
     );
     assert_eq!(ed.focus(), Some(view), "nothing moves before the load");
@@ -167,6 +170,55 @@ fn a_definition_in_a_file_not_open_moves_the_cursor_once_it_loads() {
     assert_eq!(ed.cursor_position(focus), Some(7));
     // Another file opened later is not moved.
     ed.opened("c.rs".into(), Ok(loaded("one\ntwo\n")));
+    assert_eq!(ed.cursor_position(ed.focus().unwrap()), Some(0));
+}
+
+#[test]
+fn review_an_older_definition_load_does_not_take_the_focus_back() {
+    // Owner review 5: `g d` into b.rs (not open) started a load; a newer
+    // `g d` jumped within the document; then b.rs loaded and took the
+    // focus and the cursor back. The newer jump supersedes the load.
+    let (mut ed, doc, view) = attached_editor("fn a() {}\nfn b() { a() }\n");
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Definition(Some(Location {
+            path: "b.rs".into(),
+            open: None,
+            line: 0,
+            character: 1,
+            utf16: true,
+        })),
+    ));
+    let target = ed
+        .take_requests()
+        .into_iter()
+        .find_map(|r| match r {
+            Request::Open { target, .. } => Some(target),
+            _ => None,
+        })
+        .expect("b.rs is loaded");
+    ed.set_selection(view, Selection::point(19)).unwrap();
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    let revision = ed.document(doc).unwrap().revision();
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Definition(Some(Location {
+            path: "a.rs".into(),
+            open: Some((doc, revision, 3)),
+            line: 0,
+            character: 3,
+            utf16: true,
+        })),
+    ));
+    assert_eq!(ed.cursor_position(view), Some(3));
+    ed.opened_at("b.rs".into(), target, Ok(loaded("xy\n")));
+    assert_eq!(ed.focus(), Some(view), "the focus stays");
+    assert_eq!(ed.cursor_position(view), Some(3));
+    // Opened by hand later, b.rs is not moved by the old jump either.
+    ed.opened("b.rs".into(), Ok(loaded("xy\n")));
     assert_eq!(ed.cursor_position(ed.focus().unwrap()), Some(0));
 }
 
