@@ -14,6 +14,11 @@ use crate::marker::ScopeId;
 use crate::syntax::{LanguageId, LanguageInfo, SyntaxDone, SyntaxJob, SyntaxSpan};
 use crate::text::Text;
 
+/// The most span-revisions (spans and windows × revisions since the job)
+/// an older result may cost to map on the editor thread: about 0.65 ms
+/// at the owner's measured 2.5 ns each.
+const STALE_MAP_BUDGET: u64 = 1 << 18;
+
 /// Bytes of the first line read for detection.
 const FIRST_LINE_BYTES: usize = 256;
 
@@ -583,6 +588,18 @@ impl Editor {
             ));
         }
         let current = done.revision == document.revision();
+        // Mapping costs about a step per span and window per revision since
+        // the job: past the budget the result is skipped (a newer job is
+        // already queued, and the provisional spans stay; owner syntax
+        // review: 8,750 spans over 500 revisions took about 11 ms).
+        let behind = document
+            .revision()
+            .get()
+            .saturating_sub(done.revision.get());
+        let items = (done.spans.len() + done.windows.len()) as u64;
+        if behind.saturating_mul(items) > STALE_MAP_BUDGET {
+            return Effects::default();
+        }
         let mut starts: Vec<usize> = Vec::new();
         let mut ends: Vec<usize> = Vec::new();
         // The windows the result covers, mapped as its spans are (starts
