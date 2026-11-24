@@ -20,7 +20,11 @@ fn inserts(len: usize, n: usize) -> Vec<ChangeSet> {
 fn log_of(changes: &[ChangeSet], log: RevisionLog) -> RevisionLog {
     let mut log = log;
     for (i, c) in changes.iter().enumerate() {
-        log.push(rev(i as u64 + 1), c.clone());
+        log.push(
+            rev(i as u64 + 1),
+            c.clone(),
+            Text::from("x".repeat(c.len_before())),
+        );
     }
     log
 }
@@ -289,11 +293,11 @@ fn map_from_validates_against_text() {
     let mut ok = [0, 2];
     doc.map_from(Revision::ZERO, &mut ok, Assoc::After).unwrap();
     assert_eq!(ok, [1, 3]);
-    // 1 was inside "é" at revision 0; it maps to 2, inside "é" now.
+    // 1 was inside "é" at revision 0: the error names it there.
     let mut bad = [0, 1];
     assert_eq!(
         doc.map_from(Revision::ZERO, &mut bad, Assoc::After),
-        Err(MapError::Text(TextError::NotCharBoundary { offset: 2 }))
+        Err(MapError::Text(TextError::NotCharBoundary { offset: 1 }))
     );
     assert_eq!(bad, [0, 1]);
 }
@@ -571,6 +575,30 @@ fn map_selection_from_maps_like_a_commit_or_gives_none() {
     assert_eq!(doc.map_selection_from(rev(1), &saved), Some(saved.clone()));
     insert(&mut doc, "Q");
     assert_eq!(doc.map_selection_from(rev(0), &saved), None, "evicted");
+}
+
+#[test]
+fn review_an_offset_inside_a_deleted_character_is_rejected() {
+    // Owner review 4: offset 1 is inside `é` (bytes 0..2) at revision 0.
+    // Before the edit it was rejected; once the `é` was deleted it mapped
+    // to 0, a valid-looking cursor. Both mappings check the text at `from`.
+    let (mut doc, v) = doc_with_views("éa", 1);
+    let inside = Selection::point(1);
+    assert_eq!(doc.map_selection_from(rev(0), &inside), None);
+    let delete = ChangeSet::from_edits(3, [(0..2, "")]).unwrap();
+    doc.commit(v[0], Transaction::new(delete, None)).unwrap();
+    assert_eq!(doc.map_selection_from(rev(0), &inside), None);
+    let mut positions = [1];
+    assert_eq!(
+        doc.map_from(rev(0), &mut positions, Assoc::After),
+        Err(MapError::Text(TextError::NotCharBoundary { offset: 1 }))
+    );
+    assert_eq!(positions, [1], "unchanged on error");
+    // A boundary at revision 0 still maps.
+    assert_eq!(
+        doc.map_selection_from(rev(0), &Selection::point(2)),
+        Some(Selection::point(0))
+    );
 }
 
 #[test]

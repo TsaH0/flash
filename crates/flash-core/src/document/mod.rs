@@ -696,7 +696,7 @@ impl Document {
             Step::Record(record) => self.plan_record(view, current, &origin, &changes, record)?,
         };
         // The text before, for the parser's edit points (O(1) snapshot).
-        let before = (self.syntax.is_some() || self.lsp.is_some()).then(|| self.text.clone());
+        let before = self.text.clone();
         // Validated by `prepare` above: once per commit, not three times.
         if let Err(e) = changes.apply_validated(&mut self.text) {
             debug_assert!(false, "change set failed after validation: {e}");
@@ -720,18 +720,18 @@ impl Document {
                     self.markers.map(step);
                 }
             }
-            if let (Some(syntax), Some(before)) = (&mut self.syntax, &before) {
-                syntax.record(before, &changes, &self.text);
+            if let Some(syntax) = &mut self.syntax {
+                syntax.record(&before, &changes, &self.text);
             }
             self.revision = self.revision.next();
-            if let (Some(lsp), Some(before)) = (&mut self.lsp, &before) {
+            if let Some(lsp) = &mut self.lsp {
                 lsp.record(Change {
                     revision: self.revision,
                     before: before.clone(),
                     changes: changes.clone(),
                 });
             }
-            self.log.push(self.revision, changes);
+            self.log.push(self.revision, changes, before);
         }
         self.history.apply(plan);
         Ok(self.revision)
@@ -809,12 +809,24 @@ impl Document {
         }
     }
 
+    /// The text at revision `from`: the current text, or the log's
+    /// snapshot. `None` if `from` is evicted or in the future.
+    fn text_at(&self, from: Revision) -> Option<&Text> {
+        if from == self.revision {
+            Some(&self.text)
+        } else {
+            self.log.text_at(from, self.revision)
+        }
+    }
+
     /// `selection`, valid for the text at revision `from`, mapped to the
     /// current text the way a commit maps other views' selections
     /// ([`Selection::map`] through each logged change set). `None` if
     /// `from` is evicted or in the future, or the selection does not fit
-    /// the text at `from`.
+    /// the text at `from` (checked against that text: an offset inside a
+    /// character deleted since would otherwise map to a valid one).
     pub fn map_selection_from(&self, from: Revision, selection: &Selection) -> Option<Selection> {
+        selection.validate(self.text_at(from)?).ok()?;
         let mut mapped = selection.clone();
         for changes in self.log.after(from, self.revision).ok()? {
             mapped = mapped.map(changes).ok()?;
@@ -825,16 +837,21 @@ impl Document {
 
     /// Maps `positions` (sorted, offsets in the text at revision `from`) to
     /// the current text through the revision log
-    /// ([`RevisionLog::map_from`]), and checks that every result is a valid
-    /// offset in the current text: [`MapError::Text`] otherwise, which means
-    /// an input was not a char boundary at `from`. On error `positions` is
-    /// unchanged.
+    /// ([`RevisionLog::map_from`]). Every input must be a valid offset in
+    /// the text at `from`, and every result one in the current text:
+    /// [`MapError::Text`] otherwise. On error `positions` is unchanged.
     pub fn map_from(
         &self,
         from: Revision,
         positions: &mut [usize],
         assoc: Assoc,
     ) -> Result<(), MapError> {
+        // An evicted or future `from` is reported by the log's map below.
+        if let Some(text) = self.text_at(from) {
+            for &p in positions.iter() {
+                text.check_offset(p).map_err(MapError::Text)?;
+            }
+        }
         let mut scratch: SmallVec<[usize; 8]> = SmallVec::from_slice(positions);
         self.log
             .map_from(from, self.revision, &mut scratch, assoc)?;
@@ -880,7 +897,7 @@ impl Document {
         if changes.is_identity() {
             return self.revision;
         }
-        let before = (self.syntax.is_some() || self.lsp.is_some()).then(|| self.text.clone());
+        let before = self.text.clone();
         let mut mapped: SmallVec<[(ViewId, Selection); 4]> = SmallVec::new();
         if map_selections {
             for (id, selection) in &self.selections {
@@ -901,18 +918,18 @@ impl Document {
             self.selections[id] = selection;
         }
         self.markers.map(&changes);
-        if let (Some(syntax), Some(before)) = (&mut self.syntax, &before) {
-            syntax.record(before, &changes, &self.text);
+        if let Some(syntax) = &mut self.syntax {
+            syntax.record(&before, &changes, &self.text);
         }
         self.revision = self.revision.next();
-        if let (Some(lsp), Some(before)) = (&mut self.lsp, &before) {
+        if let Some(lsp) = &mut self.lsp {
             lsp.record(Change {
                 revision: self.revision,
                 before: before.clone(),
                 changes: changes.clone(),
             });
         }
-        self.log.push(self.revision, changes);
+        self.log.push(self.revision, changes, before);
         self.revision
     }
 
