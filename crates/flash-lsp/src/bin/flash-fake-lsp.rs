@@ -35,6 +35,8 @@
 //!   `replied` in the order they happened (`exit` before `replied` if the
 //!   client sent `exit` without waiting for the answer), and exit. Reads
 //!   on a thread of its own (not with `--stall-ms`).
+//! - `--canonical-uris`: publish diagnostics under the URI of the file's
+//!   canonical path (links resolved), as servers that resolve them do.
 //! - `--stale-on-reopen`: when a URI it closed is opened again, publish
 //!   one diagnostic ("stale") under the version that URI had when it was
 //!   closed, instead of anything for the new open: a late publish from
@@ -63,6 +65,7 @@ struct Flags {
     no_init: bool,
     sync_none: bool,
     decode_uris: bool,
+    canonical_uris: bool,
     stale_on_reopen: bool,
     then_stale: bool,
     shutdown_log: Option<String>,
@@ -81,6 +84,7 @@ fn flags() -> Flags {
             "--no-version" => f.no_version = true,
             "--hang" => f.hang = true,
             "--decode-uris" => f.decode_uris = true,
+            "--canonical-uris" => f.canonical_uris = true,
             "--stale-on-reopen" => f.stale_on_reopen = true,
             "--then-stale" => f.then_stale = true,
             "--crash-after" => f.crash_after = args.next().and_then(|n| n.parse().ok()),
@@ -339,6 +343,10 @@ fn main() {
             let text = docs.get(&uri).cloned().unwrap_or_default();
             let published = if f.decode_uris {
                 loose_uri(&uri)
+            } else if f.canonical_uris {
+                flash_lsp::uri_to_path(&uri)
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .map_or_else(|| uri.clone(), |p| flash_lsp::file_uri(&p))
             } else {
                 uri.clone()
             };

@@ -573,6 +573,9 @@ struct Doc {
     /// `uri`'s path: what a server's URI is compared with, decoded, since
     /// servers spell URIs differently (`c++` for `c%2B%2B`; Stage 10b).
     path: PathBuf,
+    /// `path` with its links resolved, if it exists: a server may report
+    /// that path instead (`/private/var` for `/var`; owner audit).
+    canonical: Option<PathBuf>,
     language: String,
     /// The editor's number for this attachment ([`Diagnostics::attachment`]).
     attachment: u64,
@@ -596,6 +599,19 @@ struct Doc {
 }
 
 impl Doc {
+    /// Whether `path` (from a server) names this document: as written, or
+    /// once both have their links resolved (`resolved` caches `path`'s, so
+    /// a lookup over many documents resolves it at most once).
+    fn is_at(&self, path: &Path, resolved: &std::cell::OnceCell<Option<PathBuf>>) -> bool {
+        self.path == path
+            || self.canonical.as_ref().is_some_and(|mine| {
+                resolved
+                    .get_or_init(|| std::fs::canonicalize(path).ok())
+                    .as_ref()
+                    == Some(mine)
+            })
+    }
+
     /// The wire version of `revision`.
     fn wire(&self, revision: Revision) -> i64 {
         version(revision).saturating_add(self.wire_offset)
@@ -844,6 +860,9 @@ impl Manager {
                 server: key.clone(),
                 uri: file_uri(path),
                 path: uri_to_path(&file_uri(path)).unwrap_or_else(|| path.to_path_buf()),
+                // Links resolved, so a server that reports the real path
+                // is understood (owner audit); on the LSP thread.
+                canonical: std::fs::canonicalize(path).ok(),
                 language,
                 attachment,
                 wire_offset: self.wire_next - version(revision),
@@ -1409,18 +1428,20 @@ impl Manager {
         let range = l.get("range").or_else(|| l.get("targetSelectionRange"))?;
         let line = range["start"]["line"].as_u64()? as u32;
         let character = range["start"]["character"].as_u64()? as u32;
-        let path = uri_to_path(uri)?;
-        let open = self
-            .docs
-            .iter()
-            .find(|(_, d)| d.path == path)
-            .map(|(doc, d)| {
-                (
-                    *doc,
-                    d.revision,
-                    from_position(&d.text, line, character, encoding, d.lone_cr),
-                )
-            });
+        let mut path = uri_to_path(uri)?;
+        let resolved = std::cell::OnceCell::new();
+        let found = self.docs.iter().find(|(_, d)| d.is_at(&path, &resolved));
+        let open = found.map(|(doc, d)| {
+            (
+                *doc,
+                d.revision,
+                from_position(&d.text, line, character, encoding, d.lone_cr),
+            )
+        });
+        // The document's own spelling of the path, if it is open.
+        if let Some((_, d)) = found {
+            path = d.path.clone();
+        }
         Some(Location {
             path,
             open,
@@ -1529,10 +1550,11 @@ impl Manager {
                 let Some(path) = uri_to_path(&uri) else {
                     continue;
                 };
+                let resolved = std::cell::OnceCell::new();
                 let Some((&doc, d)) = self
                     .docs
                     .iter()
-                    .find(|(_, d)| d.path == path && d.server == key)
+                    .find(|(_, d)| d.server == key && d.is_at(&path, &resolved))
                 else {
                     continue;
                 };
@@ -1948,9 +1970,16 @@ pub fn file_uri(path: &Path) -> String {
     out
 }
 
-/// The path of a `file://` URI.
+/// The path of a `file://` URI. Its authority must be empty or
+/// `localhost` (any case); another host's file is not a local path (owner
+/// audit: `file://localhost/a` read as the relative `localhost/a`).
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
+    let slash = rest.find('/')?;
+    let (host, rest) = rest.split_at(slash);
+    if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
+        return None;
+    }
     let bytes = rest.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1979,6 +2008,27 @@ mod tests {
         assert_eq!(uri_to_path(&uri).unwrap(), p);
         assert_eq!(uri_to_path("http://x"), None);
         assert_eq!(uri_to_path("file:///a%2"), None);
+    }
+
+    /// Owner audit: `file://localhost/a/b.rs` read as the relative path
+    /// `localhost/a/b.rs`. The authority is local when empty or
+    /// `localhost`; another host is not a local file.
+    #[test]
+    fn a_uri_authority_is_not_part_of_the_path() {
+        assert_eq!(
+            uri_to_path("file://localhost/a/b.rs"),
+            Some(PathBuf::from("/a/b.rs"))
+        );
+        assert_eq!(
+            uri_to_path("file://LOCALHOST/a%20b"),
+            Some(PathBuf::from("/a b"))
+        );
+        assert_eq!(
+            uri_to_path("file:///a/b.rs"),
+            Some(PathBuf::from("/a/b.rs"))
+        );
+        assert_eq!(uri_to_path("file://server/share/x"), None);
+        assert_eq!(uri_to_path("file://localhost"), None);
     }
 
     #[test]
