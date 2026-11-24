@@ -11,7 +11,7 @@ use std::fmt;
 use std::num::NonZeroUsize;
 
 use crate::changeset::{Assoc, ChangeSet, ChangeSetError};
-use crate::text::TextError;
+use crate::text::{Text, TextError};
 
 /// The number of effective text changes a document has seen. Strictly
 /// increases on every commit that changes the text (including, from Stage
@@ -46,8 +46,10 @@ impl fmt::Display for Revision {
     }
 }
 
-/// The change sets of the most recent revisions. Entry `(r, c)` turns the
-/// text at revision `r - 1` into the text at `r`; entries are consecutive.
+/// The change sets of the most recent revisions. Entry `(r, c, t)` turns
+/// the text at revision `r - 1` (`t`, an O(1) snapshot, so a position from
+/// then can be checked against it) into the text at `r`; entries are
+/// consecutive.
 ///
 /// Bounded by entry count and by total op count: one 10,000-cursor edit
 /// holds about 20,000 ops, so an entry bound alone could keep hundreds of
@@ -55,7 +57,7 @@ impl fmt::Display for Revision {
 /// kept, even if it alone exceeds the op bound.
 #[derive(Debug, Clone)]
 pub struct RevisionLog {
-    entries: VecDeque<(Revision, ChangeSet)>,
+    entries: VecDeque<(Revision, ChangeSet, Text)>,
     ops: usize,
     max_entries: usize,
     max_ops: usize,
@@ -85,21 +87,22 @@ impl RevisionLog {
         }
     }
 
-    /// Appends the change set that produced `revision`, which must follow
-    /// the newest entry, then evicts the oldest entries over the bounds.
-    pub(crate) fn push(&mut self, revision: Revision, changes: ChangeSet) {
+    /// Appends the change set that produced `revision` from `before` (the
+    /// text at the revision before), which must follow the newest entry,
+    /// then evicts the oldest entries over the bounds.
+    pub(crate) fn push(&mut self, revision: Revision, changes: ChangeSet, before: Text) {
         debug_assert!(
             self.entries
                 .back()
-                .is_none_or(|&(last, _)| revision == last.next()),
+                .is_none_or(|(last, _, _)| revision == last.next()),
             "revision log entries must be consecutive"
         );
         self.ops += changes.ops().len();
-        self.entries.push_back((revision, changes));
+        self.entries.push_back((revision, changes, before));
         while self.entries.len() > 1
             && (self.entries.len() > self.max_entries || self.ops > self.max_ops)
         {
-            if let Some((_, old)) = self.entries.pop_front() {
+            if let Some((_, old, _)) = self.entries.pop_front() {
                 self.ops -= old.ops().len();
             }
         }
@@ -121,8 +124,8 @@ impl RevisionLog {
         self.entries
             .iter()
             .rev()
-            .take_while(move |(r, _)| *r > from)
-            .map(|(_, c)| c)
+            .take_while(move |(r, _, _)| *r > from)
+            .map(|(_, c, _)| c)
     }
 
     /// The change sets after revision `from` up to `current`, oldest
@@ -141,13 +144,25 @@ impl RevisionLog {
             return Err(MapError::Evicted { from, oldest });
         }
         let skip = (from.0 - oldest.0) as usize;
-        Ok(self.entries.iter().skip(skip).map(|(_, c)| c))
+        Ok(self.entries.iter().skip(skip).map(|(_, c, _)| c))
+    }
+
+    /// The text at revision `from`, if an entry after it is held: `None`
+    /// for `current` (the document's own text) or an evicted or future
+    /// `from`.
+    pub(crate) fn text_at(&self, from: Revision, current: Revision) -> Option<&Text> {
+        let oldest = self.oldest(current);
+        if from >= current || from < oldest {
+            return None;
+        }
+        let skip = usize::try_from(from.0 - oldest.0).ok()?;
+        self.entries.get(skip).map(|(_, _, t)| t)
     }
 
     /// The logged entries, oldest first (for tests).
     #[cfg(test)]
-    pub(crate) fn entries(&self) -> impl Iterator<Item = &(Revision, ChangeSet)> {
-        self.entries.iter()
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Revision, &ChangeSet)> {
+        self.entries.iter().map(|(r, c, _)| (r, c))
     }
 
     /// The oldest revision positions can be mapped from, given that the
@@ -155,7 +170,7 @@ impl RevisionLog {
     /// `current` itself when the log is empty.
     pub fn oldest(&self, current: Revision) -> Revision {
         match self.entries.front() {
-            Some(&(first, _)) => Revision(first.0 - 1),
+            Some(&(first, _, _)) => Revision(first.0 - 1),
             None => current,
         }
     }
@@ -188,7 +203,7 @@ impl RevisionLog {
             return Err(MapError::Evicted { from, oldest });
         }
         let skip = (from.0 - oldest.0) as usize;
-        let mut chain = self.entries.iter().skip(skip).map(|(_, c)| c);
+        let mut chain = self.entries.iter().skip(skip).map(|(_, c, _)| c);
         // The first change set checks the positions; the rest cannot fail,
         // because entries are consecutive (each `len_before` is the
         // previous `len_after`) and mapping keeps positions sorted and
@@ -227,7 +242,7 @@ impl RevisionLog {
         self.entries
             .iter()
             .skip(skip)
-            .try_fold((start, end), |(a, b), (_, c)| c.map_untouched(a, b))
+            .try_fold((start, end), |(a, b), (_, c, _)| c.map_untouched(a, b))
     }
 }
 
