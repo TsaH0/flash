@@ -73,8 +73,9 @@ fn inside_crlf(text: &Text, at: usize) -> bool {
 /// widened over the whole CRLF, the kept CR or LF sent again with its
 /// text, so a server that follows the protocol's line rule ends up with
 /// the editor's text (Stage 10b). O(edits · (log n + their lines'
-/// prefixes)).
-pub fn content_changes(change: &Change, enc: Encoding) -> Vec<Value> {
+/// prefixes)); O(edits · n) with `lone_cr` (the text before may have a
+/// lone CR: [`may_add_lone_cr`]).
+pub fn content_changes(change: &Change, enc: Encoding, lone_cr: bool) -> Vec<Value> {
     let before: &Text = &change.before;
     edits(change)
         .iter()
@@ -92,13 +93,25 @@ pub fn content_changes(change: &Change, enc: Encoding) -> Vec<Value> {
             }
             json!({
                 "range": {
-                    "start": position(to_position(before, start, enc)),
-                    "end": position(to_position(before, end, enc)),
+                    "start": position(to_position(before, start, enc, lone_cr)),
+                    "end": position(to_position(before, end, enc, lone_cr)),
                 },
                 "text": text,
             })
         })
         .collect()
+}
+
+/// Whether `change` may leave a lone CR that its text before did not
+/// have: it inserts a `\r`, or edits right after one (which may part it
+/// from its `\n`). Conservative, and O(edits + inserted bytes): a
+/// document's flag only ever turns on.
+pub fn may_add_lone_cr(change: &Change) -> bool {
+    let before = &change.before;
+    edits(change).iter().any(|e| {
+        e.inserted.contains('\r')
+            || (e.old > 0 && before.byte_chunks(e.old - 1..e.old).flatten().next() == Some(&b'\r'))
+    })
 }
 
 /// The whole text as one content change.
@@ -108,6 +121,7 @@ pub fn full_change(text: &Text) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    use flash_core::lsp::has_lone_cr;
     use flash_core::{ChangeSet, Revision};
     use proptest::prelude::*;
 
@@ -134,14 +148,22 @@ mod tests {
         }
     }
 
+    /// The protocol's line rule: `\n`, `\r\n` and a lone `\r` end a line.
     fn offset(s: &str, line: u64, character: u64, enc: Encoding) -> usize {
+        let b = s.as_bytes();
         let mut start = 0;
         for _ in 0..line {
-            start += s[start..].find('\n').map_or(s.len() - start, |i| i + 1);
+            match s[start..].find(['\n', '\r']) {
+                None => start = s.len(),
+                Some(i) if b[start + i] == b'\r' && b.get(start + i + 1) == Some(&b'\n') => {
+                    start += i + 2;
+                }
+                Some(i) => start += i + 1,
+            }
         }
         let mut units = 0;
         for (i, c) in s[start..].char_indices() {
-            if c == '\n' || units >= character as usize {
+            if c == '\n' || c == '\r' || units >= character as usize {
                 return start + i;
             }
             units += match enc {
@@ -163,7 +185,7 @@ mod tests {
     #[test]
     fn edits_are_sent_last_first_in_the_text_before() {
         let c = change("ab\ncd\n", &[(0..0, "X"), (3..5, "Y\nZ")]);
-        let changes = content_changes(&c, Encoding::Utf8);
+        let changes = content_changes(&c, Encoding::Utf8, has_lone_cr(&c.before));
         assert_eq!(changes.len(), 2);
         assert_eq!(
             changes[0]["range"]["start"],
@@ -182,7 +204,7 @@ mod tests {
     #[test]
     fn utf16_ranges_after_astral_characters() {
         let c = change("😀a😀b\n", &[(4..5, ""), (9..10, "c")]);
-        let changes = content_changes(&c, Encoding::Utf16);
+        let changes = content_changes(&c, Encoding::Utf16, has_lone_cr(&c.before));
         assert_eq!(
             changes[0]["range"]["start"],
             json!({"line": 0, "character": 5})
@@ -196,8 +218,25 @@ mod tests {
         assert_eq!(s, "😀😀c\n");
     }
 
+    #[test]
+    fn review_a_lone_cr_ends_a_line_for_the_server() {
+        // Owner review 5: in `foo\rbar` the start of `bar` was sent as
+        // (0, 4); a lone CR ends a line in the protocol, so it is (1, 0).
+        let c = change("foo\rbar", &[(4..4, "X")]);
+        for enc in [Encoding::Utf8, Encoding::Utf16] {
+            let changes = content_changes(&c, enc, has_lone_cr(&c.before));
+            assert_eq!(
+                changes[0]["range"]["start"],
+                json!({"line": 1, "character": 0})
+            );
+            let mut s = "foo\rbar".to_owned();
+            apply(&mut s, &changes, enc);
+            assert_eq!(s, "foo\rXbar");
+        }
+    }
+
     fn piece() -> impl Strategy<Value = &'static str> {
-        prop::sample::select(vec!["a", "é", "😀", "\n", "\r\n", "老", "xy", ""])
+        prop::sample::select(vec!["a", "é", "😀", "\n", "\r\n", "\r", "老", "xy", ""])
     }
 
     fn text_and_edits() -> impl Strategy<Value = (String, Vec<(std::ops::Range<usize>, String)>)> {
@@ -253,7 +292,7 @@ mod tests {
             let c = Change { revision: Revision::ZERO, before: Text::from(s.as_str()), changes };
             for enc in [Encoding::Utf8, Encoding::Utf16] {
                 let mut server = s.clone();
-                apply(&mut server, &content_changes(&c, enc), enc);
+                apply(&mut server, &content_changes(&c, enc, has_lone_cr(&c.before)), enc);
                 prop_assert_eq!(&server, &after, "{:?}", enc);
             }
         }
@@ -327,7 +366,11 @@ mod tests {
                     after.replace_range(r.clone(), t);
                 }
                 let mut server = before.to_string();
-                apply_spec(&mut server, &content_changes(&c, enc), enc);
+                apply_spec(
+                    &mut server,
+                    &content_changes(&c, enc, has_lone_cr(&c.before)),
+                    enc,
+                );
                 assert_eq!(server, after, "{before:?} {edits:?} {enc:?}");
             }
         }

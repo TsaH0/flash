@@ -1,8 +1,10 @@
 //! LSP positions: a line and a character offset in the negotiated
 //! encoding (UTF-8 bytes or UTF-16 code units), against Flash's byte
-//! offsets. Lines count `\n` only, as Flash's line model does. Per-line
-//! conversion, on the LSP threads (the rope's UTF-16 metric stays off:
-//! DECISIONS 007).
+//! offsets. Lines end as the protocol says (`\n`, `\r\n`, a lone `\r`).
+//! Flash's own lines end at `\n` only (DECISIONS 003), so a text that may
+//! have a lone CR (`lone_cr`, [`flash_core::lsp::has_lone_cr`]) has its
+//! lines counted from the start; any other is converted per line, on the
+//! LSP threads (the rope's UTF-16 metric stays off: DECISIONS 007).
 
 use flash_core::Text;
 
@@ -25,14 +27,19 @@ impl Encoding {
 }
 
 /// The position of byte `offset` (clamped to the text, moved back to a
-/// char boundary). O(log n + the line's prefix) for UTF-16.
-pub fn to_position(text: &Text, offset: usize, enc: Encoding) -> (u32, u32) {
+/// char boundary). O(log n + the line's prefix) for UTF-16; O(offset)
+/// with `lone_cr`.
+pub fn to_position(text: &Text, offset: usize, enc: Encoding, lone_cr: bool) -> (u32, u32) {
     let mut offset = offset.min(text.byte_len());
     while !text.is_char_boundary(offset) {
         offset -= 1;
     }
-    let line = text.line_of_offset(offset).unwrap_or(0);
-    let start = text.line_start(line).unwrap_or(0);
+    let (line, start) = if lone_cr {
+        flash_core::lsp::lsp_line_start(text, offset)
+    } else {
+        let line = text.line_of_offset(offset).unwrap_or(0);
+        (line, text.line_start(line).unwrap_or(0))
+    };
     let character = match enc {
         Encoding::Utf8 => offset - start,
         Encoding::Utf16 => utf16_len(text, start..offset),
@@ -43,11 +50,18 @@ pub fn to_position(text: &Text, offset: usize, enc: Encoding) -> (u32, u32) {
 /// The byte offset of position (`line`, `character`). Past the last line:
 /// the text's end; past the line's content: its end (before the
 /// terminator); inside a character (a UTF-16 surrogate pair, a UTF-8
-/// sequence): the start of that character. O(log n + the line).
-pub fn from_position(text: &Text, line: u32, character: u32, enc: Encoding) -> usize {
+/// sequence): the start of that character. O(log n + the line); O(the
+/// position's offset) with `lone_cr`.
+pub fn from_position(
+    text: &Text,
+    line: u32,
+    character: u32,
+    enc: Encoding,
+    lone_cr: bool,
+) -> usize {
     // The one rule, shared with the editor's (definitions in files the
     // server did not have open).
-    flash_core::lsp::offset_of_position(text, line, character, enc == Encoding::Utf16)
+    flash_core::lsp::offset_of_position(text, line, character, enc == Encoding::Utf16, lone_cr)
 }
 
 fn utf16_len(text: &Text, range: std::ops::Range<usize>) -> usize {
@@ -64,32 +78,62 @@ fn sat(n: usize) -> u32 {
 mod tests {
     use super::*;
 
+    /// [`to_position`] of a text without a lone CR: both paths agree.
+    fn to_pos(t: &Text, offset: usize, enc: Encoding) -> (u32, u32) {
+        let fast = to_position(t, offset, enc, false);
+        assert_eq!(to_position(t, offset, enc, true), fast, "{offset}");
+        fast
+    }
+
+    fn from_pos(t: &Text, line: u32, character: u32, enc: Encoding) -> usize {
+        let fast = from_position(t, line, character, enc, false);
+        assert_eq!(from_position(t, line, character, enc, true), fast);
+        fast
+    }
+
+    #[test]
+    fn a_lone_cr_ends_a_line() {
+        // Owner review 5: `foo\rbar`.
+        let t = Text::from("foo\rbar\r\nz\r");
+        assert!(flash_core::lsp::has_lone_cr(&t));
+        assert!(!flash_core::lsp::has_lone_cr(&Text::from("a\r\nb\n")));
+        for enc in [Encoding::Utf8, Encoding::Utf16] {
+            assert_eq!(to_position(&t, 3, enc, true), (0, 3), "before the CR");
+            assert_eq!(to_position(&t, 4, enc, true), (1, 0), "after it");
+            // f0 o1 o2 CR3 b4 a5 r6 CR7 LF8 z9 CR10, 11 bytes.
+            assert_eq!(to_position(&t, 7, enc, true), (1, 3), "before CRLF");
+            assert_eq!(to_position(&t, 9, enc, true), (2, 0));
+            assert_eq!(to_position(&t, 11, enc, true), (3, 0), "after a last CR");
+            assert_eq!(from_position(&t, 1, 0, enc, true), 4);
+            assert_eq!(from_position(&t, 0, 99, enc, true), 3, "the CR ends it");
+            assert_eq!(from_position(&t, 1, 99, enc, true), 7);
+            assert_eq!(from_position(&t, 3, 0, enc, true), 11);
+            assert_eq!(from_position(&t, 4, 0, enc, true), 11, "past the end");
+            for offset in [0, 3, 4, 7, 9, 10, 11] {
+                let (l, c) = to_position(&t, offset, enc, true);
+                assert_eq!(from_position(&t, l, c, enc, true), offset, "{offset}");
+            }
+        }
+    }
+
     #[test]
     fn utf8_and_utf16_columns() {
         // "a😀b" : 😀 is 4 bytes, 2 UTF-16 units.
         let t = Text::from("x\na😀b\r\nend");
-        assert_eq!(to_position(&t, 0, Encoding::Utf16), (0, 0));
-        assert_eq!(to_position(&t, 2, Encoding::Utf16), (1, 0));
+        assert_eq!(to_pos(&t, 0, Encoding::Utf16), (0, 0));
+        assert_eq!(to_pos(&t, 2, Encoding::Utf16), (1, 0));
+        assert_eq!(to_pos(&t, 7, Encoding::Utf16), (1, 3), "after the emoji");
+        assert_eq!(to_pos(&t, 7, Encoding::Utf8), (1, 5));
         assert_eq!(
-            to_position(&t, 7, Encoding::Utf16),
-            (1, 3),
-            "after the emoji"
-        );
-        assert_eq!(to_position(&t, 7, Encoding::Utf8), (1, 5));
-        assert_eq!(
-            to_position(&t, 8, Encoding::Utf16),
+            to_pos(&t, 8, Encoding::Utf16),
             (1, 4),
             "line end before CRLF"
         );
+        assert_eq!(to_pos(&t, 9, Encoding::Utf16), (1, 5), "between CR and LF");
+        assert_eq!(to_pos(&t, 10, Encoding::Utf16), (2, 0));
+        assert_eq!(to_pos(&t, 999, Encoding::Utf8), (2, 3), "clamped");
         assert_eq!(
-            to_position(&t, 9, Encoding::Utf16),
-            (1, 5),
-            "between CR and LF"
-        );
-        assert_eq!(to_position(&t, 10, Encoding::Utf16), (2, 0));
-        assert_eq!(to_position(&t, 999, Encoding::Utf8), (2, 3), "clamped");
-        assert_eq!(
-            to_position(&t, 4, Encoding::Utf8),
+            to_pos(&t, 4, Encoding::Utf8),
             (1, 1),
             "inside a char: its start"
         );
@@ -98,27 +142,19 @@ mod tests {
     #[test]
     fn positions_back_to_bytes() {
         let t = Text::from("x\na😀b\r\nend");
-        assert_eq!(from_position(&t, 1, 3, Encoding::Utf16), 7);
-        assert_eq!(from_position(&t, 1, 5, Encoding::Utf8), 7);
+        assert_eq!(from_pos(&t, 1, 3, Encoding::Utf16), 7);
+        assert_eq!(from_pos(&t, 1, 5, Encoding::Utf8), 7);
+        assert_eq!(from_pos(&t, 1, 2, Encoding::Utf16), 3, "inside the pair");
+        assert_eq!(from_pos(&t, 1, 99, Encoding::Utf16), 8, "past the content");
         assert_eq!(
-            from_position(&t, 1, 2, Encoding::Utf16),
-            3,
-            "inside the pair"
-        );
-        assert_eq!(
-            from_position(&t, 1, 99, Encoding::Utf16),
-            8,
-            "past the content"
-        );
-        assert_eq!(
-            from_position(&t, 9, 0, Encoding::Utf16),
+            from_pos(&t, 9, 0, Encoding::Utf16),
             t.byte_len(),
             "past the end"
         );
         for enc in [Encoding::Utf8, Encoding::Utf16] {
             for offset in [0, 1, 2, 3, 7, 8, 10, 13] {
-                let (l, c) = to_position(&t, offset, enc);
-                assert_eq!(from_position(&t, l, c, enc), offset, "{enc:?} {offset}");
+                let (l, c) = to_pos(&t, offset, enc);
+                assert_eq!(from_pos(&t, l, c, enc), offset, "{enc:?} {offset}");
             }
         }
     }
