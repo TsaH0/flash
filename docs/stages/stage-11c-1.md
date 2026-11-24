@@ -43,7 +43,32 @@ commits.
 | Owner review 3 | `fa5b42b` | The compile cap bounds the decoded text |
 | Owner review 3 | `52186fc` | A newline in the run directory keeps error lines in place |
 | Owner review 3 | `c9e068e` | A line cut by the output cap is not an error |
-| Owner reviews 2–3 | the commit after `c9e068e` | These docs and DECISIONS 099 |
+| Owner reviews 2–3 | `aa9663f` | These docs and DECISIONS 099 |
+| Owner review 4 | `de528f6` | :wq quits only after its own save |
+| Owner review 4 | `05e557b` | A late g f opens in the pane that asked |
+| Owner review 4 | `7e3b12c` | One file under two spellings is one document |
+| Owner review 4 | `fc10cef` | The trace writer refuses a line it could not read |
+| Owner review 4 | `bb4789f` | A number cut from the letter after it is not read |
+| Owner review 4 | `5a0d904` | An offset inside a deleted character is rejected |
+| Owner review 5 | `073114b` | An older definition load does not take the focus back |
+| Owner review 5 | `01b8c42` | A lone CR ends a line for the language server |
+| Owner review 5 | `a4c5ff0` | Exit waits for the shutdown answer |
+| Owner review 6 | `8c3be51` | :wq waits for its overwrite answer |
+| Owner review 5 | `dd8a298` | A match over a line break is underlined on both lines |
+| Owner review 5 | `46dff84` | A grapheme wider than two cells is repaired whole |
+| Owner review 5 | `0cca9a2` | The syntax request covers every visible row |
+| Owner syntax review | `59fe026` | A result replaces spans in its windows only |
+| Owner syntax review | `4cbc373` | Clippy on the span cache test |
+| Owner syntax review | `319b701` | A cancel stops the highlight and object queries |
+| Owner syntax review | `f6635c6` | Clippy on the query cancel test |
+| Owner syntax review | `21a6f29` | A prompt drops a pending object answer |
+| Owner syntax review | `399e35b` | A result too costly to map is skipped |
+| Owner syntax review | `f03f68f` | Edit points come from the line index |
+| Owner review 6 | `d148986` | R replaces a grapheme two selections share once |
+| Owner review 6 | `d183fb5` | & that cannot align changes nothing and says why |
+| Owner review 6 | `fb5d2df` | A replayed Q leaves the recording alone |
+| Owner review 6 | `ac142ae` | A negative number's minus sign is not a digit |
+| Owner reviews 4–6 | the commit after `ac142ae` | These docs and DECISIONS 100 |
 
 ## What changed for the user
 
@@ -372,6 +397,23 @@ the log's p99 for those runs while saying nothing about typing.
   16 MiB cap, each with a marker. Consecutive errors naming one file
   share one path (final review M-1), but the errors and markers still
   grow with the output, and they are freed only by the next run.
+- **Limits added by owner reviews 4–6** (DECISIONS 100):
+  - `:wq` relies on a frontend reporting one document's saves in the
+    order asked (Flash's does; `Request::Save` says so).
+  - A document that may hold a lone CR has its LSP positions counted
+    from the start of the text (O(offset) per position); the flag is
+    never cleared while it is attached.
+  - A syntax result more than `STALE_MAP_BUDGET` span-revisions old is
+    skipped; while typing outruns the worker, the provisional spans
+    (mapped through each edit) are what shows. The span cache keeps at
+    most 64 Ki spans from earlier results.
+  - The revision log keeps each revision's text (an O(1) rope snapshot),
+    which pins the nodes an edit copied: a few KB an entry under typing,
+    up to its 1,024 entries.
+  - A search match starting more than `OVERRUN` (1 KiB) before a line's
+    window is not underlined there.
+  - `&` refuses to align when tabs before the selections keep their
+    columns apart (it does not convert tabs or align by characters).
 
 ## Tests
 
@@ -450,6 +492,35 @@ the log's p99 for those runs while saying nothing about typing.
     `run::errors_tests::review_a_number_cut_by_the_scan_cap_is_not_read`;
   - filter `pipe_to_changes_nothing` and
     `select_mode_has_the_same_filters` check `FilterUse`.
+- **Owner reviews 4–6 and the syntax review** (DECISIONS 100), each
+  failing first:
+  - commands `review_wq_does_not_quit_on_an_earlier_save`,
+    `review_wq_waits_for_its_overwrite_answer`; windows
+    `review_a_late_g_f_opens_in_the_pane_that_asked`,
+    `review_one_file_by_two_spellings_is_one_document`; LSP calls
+    `review_an_older_definition_load_does_not_take_the_focus_back`;
+  - LSP: `sync::tests::review_a_lone_cr_ends_a_line_for_the_server` and
+    the sync proptest with lone CRs, `encoding::tests::a_lone_cr_ends_a_line`,
+    fake `review_exit_waits_for_the_shutdown_reply` (and the fake runs
+    with `\r` pieces);
+  - terminal `review_a_match_over_a_line_break_is_underlined_on_both_lines`,
+    `grid::tests::writing_over_any_cell_of_a_wider_grapheme_blanks_all_of_it`,
+    `a_disputed_three_cell_grapheme_is_blanked_whole`;
+  - syntax `review_every_visible_wrapped_row_is_requested`,
+    `review_a_result_for_other_windows_keeps_the_spans_outside_them`,
+    `syntax::tests::an_install_replaces_spans_inside_its_windows_only`,
+    flash-syntax `review_a_cancel_stops_the_queries_too`, objects
+    `review_a_prompt_drops_a_pending_object_answer`,
+    `review_a_result_too_costly_to_map_is_skipped`,
+    `syntax::tests::review_edit_points_do_not_scan_the_deleted_bytes`;
+  - `trace::tests::review_the_writer_refuses_a_line_the_reader_would_refuse`,
+    `run::errors::tests::review_a_number_cut_from_what_follows_it_is_not_read`,
+    compile `review_a_line_number_cut_from_its_letter_is_not_read`,
+    `document::tests::review_an_offset_inside_a_deleted_character_is_rejected`,
+    backlog `review_replace_with_two_selections_in_one_grapheme`,
+    `review_align_that_cannot_settle_changes_nothing`, macros
+    `review_a_replayed_q_leaves_the_recording_alone`, and the
+    `-99_999` cases of `increment::test::test_increment_with_separators`.
 - **Tasks 1–5:** see their commits and DECISIONS 093–095:
   `run::errors_tests`, `runner_tests`, `editor::compile_tests` and
   `editor::filter_tests`, plus `document::tests` for read-only
@@ -484,6 +555,14 @@ the log's p99 for those runs while saying nothing about typing.
   a `git archive` of `c9e068e`: 7 of 7 (the working tree held an
   uncommitted edit to `parity.tsv` that was not part of this work). The
   release proptest suite and the latency bench were not run again.
+- **After the owner's fourth to sixth reviews and the syntax review
+  (2026-11-24, at `ac142ae`):** `cargo fmt --all -- --check`, `cargo
+  clippy --workspace --all-targets --offline -- -D warnings` and `cargo
+  test --workspace --offline --no-fail-fast`: pass (`flash_app` lib 71,
+  `flash-core` lib 886, alloc 1, `flash-lsp` lib 16 and fake 28,
+  `flash-syntax` 22, `flash-term` 73, cli 7, pty 33 of 33 with 2
+  ignored). The release proptest suite and the latency bench were not
+  run again.
 
 ## pty test reliability
 
@@ -535,6 +614,14 @@ the log's p99 for those runs while saying nothing about typing.
   budget, stale or wrong error places, memory, filters, prompts and
   saving the output), all fixed in the commits above; DECISIONS 099.
   The owner's reproducers have not been run again against the fixes.
+- **The owner's fourth to sixth reviews and the syntax review**
+  (2026-11-24): twenty-two findings (quitting, opening files, LSP lines
+  and shutdown, rendering, syntax scheduling and cost, traces, the scan
+  cap, history offsets, `r`, `&`, macros, increments), all fixed in the
+  commits above; DECISIONS 100. The syntax fixes keep the architecture
+  (incremental parse on the worker, cached spans for the renderer), as
+  the owner asked. The reproducers have not been run again against the
+  fixes.
 
 ## Known limitations
 
