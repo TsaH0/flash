@@ -331,6 +331,26 @@ fn stale_answers_are_dropped() {
     }
 }
 
+/// Owner syntax review: `m i f`, then `/`, then the answer: the selection
+/// changed under the open search prompt. Opening a prompt drops the
+/// request, so neither an answer under the prompt nor one after it is
+/// dismissed changes the selection.
+#[test]
+fn review_a_prompt_drops_a_pending_object_answer() {
+    for dismiss in [false, true] {
+        let (mut ed, v) = lang_editor(RUST, "a.rs");
+        at(&mut ed, v, &[(13, 14)]);
+        press(&mut ed, "m i f");
+        let (job, q) = object_job(&mut ed).unwrap();
+        press(&mut ed, "/");
+        if dismiss {
+            press(&mut ed, "esc");
+        }
+        ed.syntax_done(answer(&job, &q, vec![Some((7, 18))], false));
+        assert_eq!(spans_of(&ed, v), [(13, 14)], "dismissed: {dismiss}");
+    }
+}
+
 #[test]
 fn missing_objects_and_no_tree_say_why() {
     // The worker reports a missing capture or query: the selection stays.
