@@ -84,12 +84,20 @@ pub(crate) fn highlight(
 /// Flattens captures `(start, end, pattern, capture)` (nested or disjoint,
 /// as a tree's nodes are) into disjoint spans in order: inside a node,
 /// an inner node's capture wins; for one node captured by several
-/// patterns, the first pattern wins (Tree-sitter's highlight convention).
+/// patterns, the first pattern wins (Tree-sitter's highlight convention),
+/// and for one pattern's two captures of it, the lower capture index.
 /// Adjacent spans of one capture merge; empty captures are dropped.
 /// O(c log c).
 pub fn flatten(captures: &mut Vec<(usize, usize, u32, u32)>) -> Vec<Span> {
     captures.retain(|c| c.0 < c.1);
-    captures.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    // The capture index last, so one node captured twice by one pattern
+    // keeps the same capture every time (owner audit).
+    captures.sort_unstable_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(b.1.cmp(&a.1))
+            .then(a.2.cmp(&b.2))
+            .then(a.3.cmp(&b.3))
+    });
     captures.dedup_by(|later, earlier| (later.0, later.1) == (earlier.0, earlier.1));
     let mut out: Vec<Span> = Vec::with_capacity(captures.len());
     let mut emit = |start: usize, end: usize, capture: u32| {
