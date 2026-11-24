@@ -268,12 +268,8 @@ impl Writer<'_> {
             if cell.is_continuation() {
                 continue;
             }
-            let cells = if x + 1 < row.len() && row[x + 1].is_continuation() {
-                2
-            } else {
-                1
-            };
-            self.cell(x as u16, y, cell, cells, width);
+            let cells = cells_of(row, x);
+            self.cell(x as u16, y, cell, cells as u16, width);
         }
     }
 
@@ -340,15 +336,20 @@ fn overdraw(row: &[Cell], from: usize, to: usize) -> usize {
     for x in from..to {
         let cell = &row[x];
         if cell.spill > 0 {
-            let cells = if x + 1 < row.len() && row[x + 1].is_continuation() {
-                2
-            } else {
-                1
-            };
+            let cells = cells_of(row, x);
             reach = reach.max(x + cells + usize::from(cell.spill));
         }
     }
     reach
+}
+
+/// How many cells the grapheme starting at `x` of `row` covers: its own
+/// and every continuation after it (a grapheme may be wider than two).
+fn cells_of(row: &[Cell], x: usize) -> usize {
+    1 + row[x + 1..]
+        .iter()
+        .take_while(|c| c.is_continuation())
+        .count()
 }
 
 /// The index of the first cell of `row`'s trailing run of default blanks
