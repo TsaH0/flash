@@ -15,11 +15,12 @@
 //! `textobjects.scm`.
 
 use std::cmp::Reverse;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flash_core::syntax::{ObjectAnswer, ObjectKind, ObjectQuery};
 use flash_core::{Direction, Text};
 use streaming_iterator::StreamingIterator;
-use tree_sitter::{Node, Query, QueryCursor, Tree};
+use tree_sitter::{Node, Query, QueryCursor, QueryCursorOptions, Tree};
 
 use crate::grammars::grammar;
 
@@ -33,10 +34,19 @@ pub(crate) fn query(language: &str) -> Option<Result<Query, String>> {
 /// The ranges `name` captures, one per match: a capture with several
 /// nodes in one match (a quantifier, or a name used twice) spans from its
 /// first node's start to its last node's end.
-fn captured(query: &Query, tree: &Tree, text: &Text, index: u32) -> Vec<(usize, usize)> {
+/// `None` once `cancel` is set.
+fn captured(
+    query: &Query,
+    tree: &Tree,
+    text: &Text,
+    index: u32,
+    cancel: &AtomicBool,
+) -> Option<Vec<(usize, usize)>> {
     let mut cursor = QueryCursor::new();
     let provider = |node: Node| text.byte_chunks(node.byte_range());
-    let mut matches = cursor.matches(query, tree.root_node(), provider);
+    let mut progress = crate::highlight::stop_on(cancel);
+    let options = QueryCursorOptions::new().progress_callback(&mut progress);
+    let mut matches = cursor.matches_with_options(query, tree.root_node(), provider, options);
     let mut out = Vec::new();
     while let Some(m) = matches.next() {
         let span = m
@@ -47,7 +57,7 @@ fn captured(query: &Query, tree: &Tree, text: &Text, index: u32) -> Vec<(usize, 
             .reduce(|(a, b), (s, e)| (a.min(s), b.max(e)));
         out.extend(span);
     }
-    out
+    (!cancel.load(Ordering::Relaxed)).then_some(out)
 }
 
 /// The cursor of (anchor, head): the head's grapheme start, as
@@ -63,12 +73,14 @@ fn cursor_of(text: &Text, (anchor, head): (usize, usize)) -> usize {
 }
 
 /// Answers `q` over `tree`; `query` is the language's textobject query.
+/// `None` once `cancel` is set.
 pub(crate) fn answer(
     query: Option<&Query>,
     tree: &Tree,
     text: &Text,
     q: &ObjectQuery,
-) -> ObjectAnswer {
+    cancel: &AtomicBool,
+) -> Option<ObjectAnswer> {
     let missing = || ObjectAnswer {
         id: q.id,
         ranges: vec![None; q.ranges.len()],
@@ -88,19 +100,19 @@ pub(crate) fn answer(
             .collect(),
     };
     let Some(query) = query else {
-        return missing();
+        return Some(missing());
     };
     // Helix's `capture_nodes_any`: the first of the names the query has.
     let Some(index) = names.iter().find_map(|n| query.capture_index_for_name(n)) else {
-        return missing();
+        return Some(missing());
     };
-    let nodes = captured(query, tree, text, index);
+    let nodes = captured(query, tree, text, index, cancel)?;
     let ranges = resolve(text, nodes, &q.ranges, q.kind, q.count);
-    ObjectAnswer {
+    Some(ObjectAnswer {
         id: q.id,
         ranges,
         missing: false,
-    }
+    })
 }
 
 /// The answer for each of `ranges` from the captured `nodes` (in match
