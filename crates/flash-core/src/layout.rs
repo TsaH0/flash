@@ -332,7 +332,7 @@ impl Layout {
 
     /// Row `row` of `line` with wrapping (its last row if there are fewer),
     /// extending the marks as far as it.
-    fn row_at(&mut self, text: &Text, line: usize, row: usize) -> Option<Row> {
+    pub(crate) fn row_at(&mut self, text: &Text, line: usize, row: usize) -> Option<Row> {
         let width = self.config.wrap?;
         let range = text.line_range(line).ok()?;
         let tab = self.config.tab_width;
@@ -375,6 +375,19 @@ impl Layout {
             extend(marks, r.end, r.end_col, row + 1, r.read);
             (s, c, row) = (r.end, r.end_col, row + 1);
         }
+    }
+
+    /// The number of rows of `line`, or `max` if it has more: laid out
+    /// only as far as row `max` (a long line's rest is never read). With
+    /// `max` 0, 0.
+    pub(crate) fn rows_at_most(&mut self, text: &Text, line: usize, max: usize) -> Option<usize> {
+        if max == 0 {
+            return Some(0);
+        }
+        if self.config.wrap.is_none() {
+            return Some(1);
+        }
+        Some(self.row_at(text, line, max - 1)?.index + 1)
     }
 
     /// Without wrapping: extends the marks of `line` (if long) up to
@@ -620,7 +633,9 @@ impl crate::motion::Columns for Layout {
         for _ in 0..count {
             match direction {
                 Direction::Forward => {
-                    if row + 1 < self.row_count(text, line)? {
+                    // Whether this row is the line's last: laid out only
+                    // as far as it, not to the line's end (owner audit).
+                    if !self.row_at(text, line, row)?.last {
                         row += 1;
                     } else if line + 1 < text.line_count() {
                         (line, row) = (line + 1, 0);

@@ -194,6 +194,40 @@ fn queries_on_a_long_line_walk_near_the_offset() {
     }
 }
 
+/// Owner audit: `j` on a long wrapped line laid the whole line out (to
+/// count its rows) just to learn that another row follows. It lays out
+/// only as far as the next row.
+#[test]
+fn a_row_down_lays_out_only_the_rows_it_crosses() {
+    use crate::motion::Columns;
+    let line = "abcdefghij".repeat(20_000);
+    let t = Text::from(line.as_str());
+    let mut layout = Layout::new(config(4, Some(10)));
+    layout.locate(&t, 0).unwrap();
+    let before = WALKED.with(|w| w.get());
+    assert_eq!(
+        layout.row(&t, 0, 1, Direction::Forward, None),
+        Some((10, 0))
+    );
+    let n = WALKED.with(|w| w.get()) - before;
+    assert!(n <= 4 * 10 + 4, "walked {n} graphemes for one row");
+    // Down from the last row goes on to the next line; up still works.
+    let t = Text::from("abcdefghijkl\nxy");
+    let mut layout = Layout::new(config(4, Some(10)));
+    assert_eq!(
+        layout.row(&t, 10, 1, Direction::Forward, None),
+        Some((13, 0))
+    );
+    assert_eq!(
+        layout.row(&t, 13, 1, Direction::Backward, None),
+        Some((10, 0))
+    );
+    assert_eq!(
+        layout.row(&t, 14, 1, Direction::Forward, None),
+        Some((14, 1))
+    );
+}
+
 /// A mark depends on the character after it: an insert right at a mark
 /// that joins two clusters (a ZWJ between emoji) makes it a non-boundary,
 /// so it must not survive (random edits rarely hit this).

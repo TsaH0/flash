@@ -312,6 +312,33 @@ fn scroll_follows_primary_head() {
     assert_eq!(ed.view(view).unwrap().top(), 31);
 }
 
+/// Owner audit: on a long wrapped line, opening it and pressing `j` laid
+/// the whole line out (scrolling and the row motion each counted its
+/// rows). Both lay out only the rows near the screen.
+#[test]
+fn a_long_wrapped_line_is_laid_out_only_near_the_screen() {
+    let walked = || crate::layout::WALKED.with(|w| w.get());
+    let start = walked();
+    let mut ed = Editor::new(80, 11);
+    ed.set_option(Scope::Global, OptionId::SOFT_WRAP, OptionValue::Bool(true))
+        .unwrap();
+    let long = "abcdefghij".repeat(20_000);
+    let doc = ed.open(Text::from(format!("{long}\nend").as_str()), None);
+    let view = ed.open_view(doc).unwrap();
+    for _ in 0..3 {
+        ed.handle(&plain(KeyCode::Char('j')));
+    }
+    let n = walked() - start;
+    // A few screens' worth (10 rows of 80), not the line's 200 000.
+    assert!(n < 4 * 10 * 80, "walked {n} graphemes");
+    let (v, _) = ed.view_document(view).unwrap();
+    assert_eq!((v.top(), v.top_row()), (0, 0));
+    // On the fourth row's first grapheme (a one-grapheme selection's head
+    // is after it).
+    let width = v.layout().config().wrap.unwrap().get();
+    assert_eq!(heads(&ed, view), [3 * width + 1]);
+}
+
 #[test]
 fn resize_sets_view_size() {
     let (mut ed, doc, view) = editor("abc");

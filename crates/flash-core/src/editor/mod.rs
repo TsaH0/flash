@@ -1745,8 +1745,12 @@ impl View {
         }
         // Rows may have gone (an edit shortened the top line).
         self.top = self.top.min(text.line_count().saturating_sub(1));
-        let top_rows = self.layout.row_count(text, self.top).unwrap_or(1);
-        self.top_row = self.top_row.min(top_rows - 1);
+        // Laid out only as far as the top row or the screen's height, not
+        // to a long line's end (owner audit).
+        self.top_row = self
+            .layout
+            .row_at(text, self.top, self.top_row)
+            .map_or(0, |r| r.index);
         if cursor < (self.top, self.top_row) {
             (self.top, self.top_row) = cursor;
             return;
@@ -1763,7 +1767,8 @@ impl View {
             if line == cursor.0 {
                 rows += cursor.1 - first;
             } else {
-                rows += self.layout.row_count(text, line).unwrap_or(1) - first;
+                let at_most = self.layout.rows_at_most(text, line, first + height);
+                rows += at_most.unwrap_or(1).max(first + 1) - first;
             }
         }
         if visible && rows < height {
