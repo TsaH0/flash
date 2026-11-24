@@ -233,6 +233,21 @@ fn the_snapshot_pane_closed_during_the_replay() {
     );
 }
 
+/// Owner review 6: replaying a register that holds `Q` while recording
+/// stopped the live recording, dropped the real replay key and saved an
+/// unfinished `"a`. A replay neither starts nor stops a recording.
+#[test]
+fn review_a_replayed_q_leaves_the_recording_alone() {
+    let (mut ed, _) = editor("abc");
+    set_macro(&mut ed, 'a', "lQ");
+    press(&mut ed, "Q");
+    press(&mut ed, "\" a q");
+    assert_eq!(ed.recording(), Some('@'), "still recording");
+    press(&mut ed, "Q");
+    assert_eq!(ed.recording(), None);
+    assert_eq!(register(&ed, '@'), ["\"aq"]);
+}
+
 /// A recorded limit of the promise: an undo in the macro ends its step.
 #[test]
 fn an_undo_inside_a_macro_splits_the_step() {

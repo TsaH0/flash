@@ -7,6 +7,8 @@
 //!   again stops, drops its own key, and writes the keys in Helix's
 //!   notation: a one-character key as itself, any other as `<name>`.
 //!   Pastes are not recorded (Helix records keys only).
+//! - A `Q` in a replayed register does nothing (it says so): a replay
+//!   never starts or stops a recording.
 //! - `q` replays the selected register (`@`) `count` times through the
 //!   ordinary key handling. A register already replaying is refused; an
 //!   empty register or a bad notation runs nothing. A command's error
@@ -81,6 +83,12 @@ impl Editor {
     /// stopped it.
     pub(crate) fn record_macro(&mut self) -> Effects {
         let selected = self.command_register.take();
+        // A replay never starts or stops a recording: a `Q` in a replayed
+        // register stopped the user's recording and dropped the real
+        // replay key (owner review 6).
+        if self.replaying() {
+            return self.notify("a replayed macro cannot start or stop recording");
+        }
         match self.macros.recording.take() {
             Some(mut recording) => {
                 recording.keys.pop();
