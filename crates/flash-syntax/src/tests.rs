@@ -955,3 +955,26 @@ mod resolve_equivalence {
         }
     }
 }
+
+/// Owner audit: one node captured twice by one pattern (two capture
+/// names) kept whichever came first out of an unstable sort. The lower
+/// capture index wins, whatever the order the captures arrive in.
+#[test]
+fn review_a_capture_tie_is_broken_by_its_index() {
+    for captures in [
+        vec![(0, 5, 0, 3), (0, 5, 0, 1)],
+        vec![(0, 5, 0, 1), (0, 5, 0, 3)],
+    ] {
+        let mut captures = captures;
+        let spans = flatten(&mut captures);
+        assert_eq!(
+            spans,
+            [Span {
+                start: 0,
+                end: 5,
+                capture: 1
+            }],
+            "{captures:?}"
+        );
+    }
+}
