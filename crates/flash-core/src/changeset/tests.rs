@@ -418,6 +418,9 @@ fn map_untouched_keeps_a_prefix_only_if_nothing_touched_it() {
     // after it does not.
     assert_eq!(c(&[(3..3, "x")]).map_untouched(3, 3), None);
     assert_eq!(c(&[(3..4, "")]).map_untouched(3, 3), Some((3, 3)));
+    // Owner audit: a replacement there is a delete then an insert at the
+    // start: touched, as the insert alone is (it gave `Some((3, 3))`).
+    assert_eq!(c(&[(3..4, "xyz")]).map_untouched(3, 3), None);
     assert_eq!(c(&[(0..0, "x")]).map_untouched(0, 0), None);
     // Out of range.
     assert_eq!(c(&[]).map_untouched(3, 8), None);

@@ -20,7 +20,8 @@ impl ChangeSet {
         }
         // Net bytes added before `start`.
         let (mut old, mut inserted, mut deleted) = (0usize, 0usize, 0usize);
-        for op in self.ops() {
+        let mut ops = self.ops().iter().peekable();
+        while let Some(op) = ops.next() {
             if old > end || (old == end && old > start) {
                 break;
             }
@@ -32,8 +33,15 @@ impl ChangeSet {
                     deleted += n;
                     old += n;
                 }
-                // Only for an empty range: a delete starting at its end.
-                Op::Delete(_) if old == end => break,
+                // Only for an empty range: a delete starting at its end,
+                // unless an insert follows it there (a replacement inserts
+                // at `start`; owner audit).
+                Op::Delete(_) if old == end => {
+                    if matches!(ops.peek(), Some(Op::Insert(_))) {
+                        return None;
+                    }
+                    break;
+                }
                 Op::Delete(_) => return None,
             }
         }
