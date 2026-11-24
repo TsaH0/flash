@@ -632,7 +632,10 @@ impl Document {
             return Ok(None);
         };
         let several = path.up.len() + path.down.len() > 1;
-        let keep = several && !self.markers.is_empty();
+        // Markers and other views' selections follow each step in turn
+        // (owner audit: selections through the composed steps landed
+        // elsewhere than markers did).
+        let keep = several && (!self.markers.is_empty() || self.selections.len() > 1);
         let mut kept: Vec<ChangeSet> = Vec::new();
         if keep {
             kept.push(first.clone());
@@ -677,7 +680,15 @@ impl Document {
                 if id == view {
                     continue;
                 }
-                match selection.map(&changes) {
+                // A jump: through each step, as the markers below.
+                let stepped = if marker_steps.is_empty() {
+                    selection.map(&changes)
+                } else {
+                    marker_steps
+                        .iter()
+                        .try_fold(selection.clone(), |s, step| s.map(step))
+                };
+                match stepped {
                     Ok(s) => mapped.push((id, s)),
                     Err(e) => {
                         // Selections are valid for the text and the change

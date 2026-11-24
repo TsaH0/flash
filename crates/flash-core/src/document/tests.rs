@@ -713,3 +713,34 @@ fn append_untracked_maps_selections_and_leaves_no_history() {
     }
 }
 
+/// Owner audit: a jump over several history steps mapped other views'
+/// selections through the steps composed, but markers through each step:
+/// a cursor at 5, where one branch's text is replaced by another's, went
+/// to 5 after the jump and to 8 when the same steps were taken one by
+/// one. Selections now follow each step, as markers do.
+#[test]
+fn review_a_jump_maps_other_views_through_each_step() {
+    let ins = |doc: &mut Document, v: ViewId, at: usize, s: &str| {
+        let len = doc.text().byte_len();
+        let c = ChangeSet::from_edits(len, [(at..at, s)]).unwrap();
+        doc.commit(v, Transaction::new(c, None)).unwrap();
+    };
+    for b_at in 0..12 {
+        let (mut doc, v) = doc_with_views("0123456789", 2);
+        ins(&mut doc, v[0], 5, "abc");
+        let n1 = doc.history().head();
+        doc.undo(v[0]).unwrap();
+        ins(&mut doc, v[0], 5, "XY");
+        doc.set_selection(v[1], Selection::point(b_at)).unwrap();
+        let mut stepwise = doc.clone();
+        doc.goto(v[0], n1).unwrap();
+        stepwise.undo(v[0]).unwrap();
+        stepwise.goto(v[0], n1).unwrap();
+        assert_eq!(doc.history().head(), stepwise.history().head());
+        assert_eq!(
+            doc.selection(v[1]),
+            stepwise.selection(v[1]),
+            "cursor at {b_at}"
+        );
+    }
+}
