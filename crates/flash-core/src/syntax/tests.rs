@@ -288,3 +288,29 @@ fn an_install_replaces_spans_inside_its_windows_only() {
         "over the cap: only the result"
     );
 }
+
+/// Owner syntax review: the points of a 7.8 MB deletion took 6–9 ms,
+/// because the deleted bytes were scanned for line breaks. They come from
+/// the line index: well under one pass over those bytes.
+#[test]
+fn review_edit_points_do_not_scan_the_deleted_bytes() {
+    let s = "let x = 1;\n".repeat(700_000);
+    let old = Text::from(s.as_str());
+    let len = old.byte_len();
+    let changes = ChangeSet::from_edits(len, [(5..len - 5, "")]).unwrap();
+    let mut new = old.clone();
+    changes.apply(&mut new).unwrap();
+    let started = std::time::Instant::now();
+    let newlines: usize = old
+        .byte_chunks(5..len - 5)
+        .map(|b| b.iter().filter(|&&c| c == b'\n').count())
+        .sum();
+    let scan = started.elapsed();
+    assert_eq!(newlines, 700_000 - 1);
+    let started = std::time::Instant::now();
+    let mut out = Vec::new();
+    edits_for(&old, &changes, &new, &mut out);
+    let took = started.elapsed();
+    assert_eq!(out[0].old_end.row, newlines);
+    assert!(took * 10 < scan, "{took:?} against one scan of {scan:?}");
+}

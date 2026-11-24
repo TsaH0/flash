@@ -103,7 +103,7 @@ pub const MAX_PENDING_EDITS: usize = 4096;
 
 /// The edits of `changes` (valid for `old`, giving `new`) in Tree-sitter's
 /// order and coordinates (module docs), appended to `out`.
-/// O(groups · log n + bytes deleted and inserted).
+/// O(groups · log n).
 pub fn edits_for(old: &Text, changes: &ChangeSet, new: &Text, out: &mut Vec<SyntaxEdit>) {
     let mut groups: Vec<Group> = Vec::new();
     changes.groups_into(&mut groups);
@@ -111,8 +111,9 @@ pub fn edits_for(old: &Text, changes: &ChangeSet, new: &Text, out: &mut Vec<Synt
 }
 
 /// [`edits_for`] over a change's groups (from `groups_into`): per group,
-/// two descents for the start point and a chunk walk over the deleted
-/// and inserted bytes for the end points.
+/// line-index descents for the start and end points, never a walk over
+/// the deleted or inserted bytes (owner syntax review: a 7.8 MB deletion
+/// took 6–9 ms to scan).
 fn edits_for_groups(old: &Text, groups: &[Group], new: &Text, out: &mut Vec<SyntaxEdit>) {
     out.reserve(groups.len());
     for g in groups {
@@ -122,8 +123,8 @@ fn edits_for_groups(old: &Text, groups: &[Group], new: &Text, out: &mut Vec<Synt
             old_end_byte: g.new + g.deleted,
             new_end_byte: g.new + g.inserted,
             start,
-            old_end: advance(start, old, g.old..g.old + g.deleted),
-            new_end: advance(start, new, g.new..g.new + g.inserted),
+            old_end: end_point(start, old, g.old, g.old + g.deleted),
+            new_end: end_point(start, new, g.new, g.new + g.inserted),
         });
     }
 }
@@ -138,20 +139,26 @@ fn point_of(text: &Text, offset: usize) -> Point {
     }
 }
 
-/// `from` moved over `text`'s bytes in `range`: one chunk lookup per
-/// chunk the range touches, nothing for an empty range.
-fn advance(from: Point, text: &Text, range: std::ops::Range<usize>) -> Point {
-    let mut point = from;
-    for bytes in text.byte_chunks(range) {
-        match bytes.iter().rposition(|&b| b == b'\n') {
-            Some(last) => {
-                point.row += bytes.iter().filter(|&&b| b == b'\n').count();
-                point.column = bytes.len() - last - 1;
-            }
-            None => point.column += bytes.len(),
+/// `start` (the point of byte `from` of `text`, in Tree-sitter's
+/// coordinates) moved over `text`'s bytes `from..to`, from the line
+/// index: the rows between the two offsets, and the column from the end's
+/// line start, or `start`'s column plus the bytes if no line ends between.
+/// O(log n).
+fn end_point(start: Point, text: &Text, from: usize, to: usize) -> Point {
+    let (Ok(a), Ok(b)) = (text.line_of_offset(from), text.line_of_offset(to)) else {
+        return start;
+    };
+    if a == b {
+        Point {
+            row: start.row,
+            column: start.column + (to - from),
+        }
+    } else {
+        Point {
+            row: start.row + (b - a),
+            column: to - text.line_start(b).unwrap_or(to),
         }
     }
-    point
 }
 
 /// A document's syntax state: its language, the edits since the last
