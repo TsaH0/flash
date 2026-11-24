@@ -203,6 +203,10 @@ pub(crate) enum QuitAfter {
     /// document asked before `:wq` report first and are not its save
     /// (owner review 4).
     Save { doc: DocumentId, ahead: usize },
+    /// `:wq`'s save conflicted and the overwrite question is open: no
+    /// save quits (owner review 6); yes arms `Save` for the forced save,
+    /// no cancels.
+    Asking(DocumentId),
     /// Quit was asked while saves were writing every modified document:
     /// quit (or ask) when one succeeds; a failure cancels it.
     Saves,
@@ -430,7 +434,7 @@ impl Editor {
                 }
                 None => true,
             },
-            Some(QuitAfter::Save { .. }) | None => false,
+            Some(QuitAfter::Save { .. } | QuitAfter::Asking(_)) | None => false,
             Some(QuitAfter::Saves) => true,
         };
         if waiting {
@@ -439,8 +443,13 @@ impl Editor {
                     self.quit_after = None;
                     return fx.or(self.quit_command());
                 }
-                // The overwrite question decides.
-                Outcome::Conflict => {}
+                // The overwrite question decides; until it is answered no
+                // other save of the document quits.
+                Outcome::Conflict => {
+                    if matches!(self.quit_after, Some(QuitAfter::Save { .. })) {
+                        self.quit_after = Some(QuitAfter::Asking(doc));
+                    }
+                }
                 Outcome::Failed => self.quit_after = None,
             }
         }
@@ -1123,6 +1132,13 @@ impl Editor {
                 // path: a save-as must not turn into a forced save of the
                 // original (Stage 7c review R1).
                 if self.documents.contains_key(doc) {
+                    // `:wq` waits for this save, after any still owed.
+                    if self.quit_after == Some(QuitAfter::Asking(doc)) {
+                        self.quit_after = Some(QuitAfter::Save {
+                            doc,
+                            ahead: self.saves_owed.get(doc).copied().unwrap_or(0),
+                        });
+                    }
                     self.request(Request::Save {
                         doc,
                         path,
@@ -1154,7 +1170,7 @@ impl Editor {
     /// Cancels a quit waiting for `doc`'s save (or for saves in general).
     fn cancel_quit_after(&mut self, doc: DocumentId) {
         if matches!(self.quit_after, Some(QuitAfter::Saves))
-            || matches!(self.quit_after, Some(QuitAfter::Save { doc: d, .. }) if d == doc)
+            || matches!(self.quit_after, Some(QuitAfter::Save { doc: d, .. } | QuitAfter::Asking(d)) if d == doc)
         {
             self.quit_after = None;
         }
