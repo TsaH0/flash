@@ -35,9 +35,14 @@ pub(crate) struct AutoCompletion {
 
 impl Editor {
     /// When the editor next needs [`tick_at`](Self::tick_at), if ever: an
-    /// automatic completion's typing pause ends then.
+    /// automatic completion's typing pause ends then, or an ambiguous key
+    /// prefix's sequence timeout (owner audit: it waited for a key).
     pub fn deadline(&self) -> Option<Timestamp> {
-        self.auto_completion.map(|a| a.due)
+        let prefix = self.keymap.pending_deadline(self.sequence_timeout_ns());
+        match (self.auto_completion.map(|a| a.due), prefix) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Tells the editor the time is `now` with no event: whatever is due
@@ -55,8 +60,9 @@ impl Editor {
     /// (which the new ask replaces: its answer would be stale anyway;
     /// review of `9a8af5b`).
     pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
+        let fx = self.fire_prefix(now);
         let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
-            return Effects::default();
+            return fx;
         };
         let current = self.prompt.is_none()
             && self.focus == Some(a.view)
@@ -74,9 +80,31 @@ impl Editor {
             })
             && self.cursor_position(a.view) == Some(a.at);
         if !current {
+            return fx;
+        }
+        fx.or(self.lsp_request_as(a.view, CallKind::Completion, true))
+    }
+
+    /// An ambiguous key prefix whose sequence timeout has passed by `now`
+    /// runs its own action, as the next key would have run it (owner
+    /// audit: with no next key it never ran). Only in the mode it is
+    /// pending in.
+    fn fire_prefix(&mut self, now: Timestamp) -> Effects {
+        let Some(mode) = self.keymap.pending_mode() else {
+            return Effects::default();
+        };
+        let here =
+            mode == self.input_mode() || (mode == ModeId::COMPLETION && self.completion_open());
+        if !here {
             return Effects::default();
         }
-        self.lsp_request_as(a.view, CallKind::Completion, true)
+        let timeout = self.sequence_timeout_ns();
+        let Some(action) = self.keymap.expire(mode, now, timeout) else {
+            return Effects::default();
+        };
+        let mut fx = self.run_action(&action);
+        fx.pending = true;
+        fx
     }
 
     /// After `event`: a key that changed the text (`typed`) in insert

@@ -221,6 +221,40 @@ fn sequences_prefixes_and_timeouts() {
     assert_eq!(map.feed(N, shifted, at(0), TIMEOUT), run(7));
 }
 
+/// Owner audit: an ambiguous prefix's action ran only when another key
+/// came. Its deadline is the last key's time plus the timeout, and once
+/// past it the action can be taken without a key.
+#[test]
+fn review_an_ambiguous_prefix_expires_without_a_key() {
+    let mut map = Keymap::default();
+    map.set_layer(
+        Owner::DEFAULTS,
+        N,
+        vec![
+            (seq("g g"), cmd(2)),
+            (seq("d"), cmd(4)),
+            (seq("d d"), cmd(5)),
+        ],
+    );
+    map.feed(N, k("d"), at(10), TIMEOUT);
+    assert_eq!(
+        map.pending_deadline(TIMEOUT),
+        Some(Timestamp::from_nanos(1010 * 1_000_000 + 1))
+    );
+    assert_eq!(map.expire(N, at(1010), TIMEOUT), None, "not yet");
+    assert_eq!(map.pending(), [k("d")]);
+    assert_eq!(map.expire(N, at(1011), TIMEOUT), Some(act(4)));
+    assert!(map.pending().is_empty());
+    // A prefix with no action of its own has no deadline: nothing runs.
+    map.feed(N, k("g"), at(0), TIMEOUT);
+    assert_eq!(map.pending_deadline(TIMEOUT), None);
+    assert_eq!(map.expire(N, at(5000), TIMEOUT), None);
+    // Another mode's pending sequence is not expired from this one.
+    map.cancel();
+    map.feed(N, k("d"), at(0), TIMEOUT);
+    assert_eq!(map.expire(I, at(5000), TIMEOUT), None);
+}
+
 // ---- property: the trie resolver against a naive one ----
 
 /// The spec, over a plain list of bindings and a buffer.
