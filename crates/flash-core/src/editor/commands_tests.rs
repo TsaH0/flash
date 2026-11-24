@@ -774,6 +774,31 @@ fn review_wq_does_not_quit_on_an_earlier_save() {
     assert!(ed.should_quit());
 }
 
+/// Owner review 6: `:wq keep.txt` hit a conflict and asked to overwrite;
+/// a `:w other.txt` queued after it then succeeded and Flash quit, with
+/// keep.txt unwritten and the question unanswered. While the question is
+/// open no save quits; yes waits for the forced save.
+#[test]
+fn review_wq_waits_for_its_overwrite_answer() {
+    let (mut ed, doc, _) = editor_with("body\n", Some("a.txt"));
+    ed.command_line("wq keep.txt");
+    let keep = saved_path(&mut ed);
+    ed.command_line("w other.txt");
+    let other = saved_path(&mut ed);
+    ed.saved(doc, keep, Err(SaveError::Conflict));
+    assert!(matches!(
+        ed.prompt().map(Prompt::kind),
+        Some(PromptKind::Overwrite { .. })
+    ));
+    ed.saved(doc, other, ok_saved(5));
+    assert!(!ed.should_quit(), "other.txt's save is not the answer");
+    typed(&mut ed, "y");
+    let forced = saved_path(&mut ed);
+    assert!(!ed.should_quit());
+    ed.saved(doc, forced, ok_saved(5));
+    assert!(ed.should_quit());
+}
+
 /// Typing while `:wq`'s save runs: the saved text is not the current
 /// one, so quitting asks instead of dropping the edit.
 #[test]
