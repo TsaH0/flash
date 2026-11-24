@@ -321,6 +321,9 @@ pub struct Editor {
     count: Option<std::num::NonZeroUsize>,
     /// `:wq`: quit once the pending save succeeds.
     quit_after: Option<commands::QuitAfter>,
+    /// Each document's saves requested and not yet reported (a frontend
+    /// reports one document's saves in the order asked).
+    saves_owed: slotmap::SecondaryMap<DocumentId, usize>,
     /// Search state: the pattern, highlighting, an incremental search.
     search: find::Search,
     /// Styles for drawing, from the config's `[theme]` layers.
@@ -433,6 +436,7 @@ impl Editor {
             keymap: Keymap::default(),
             count: None,
             quit_after: None,
+            saves_owed: slotmap::SecondaryMap::new(),
             search: find::Search::default(),
             theme: crate::theme::Theme::default(),
             tiling: tiles::Tiling::default(),
