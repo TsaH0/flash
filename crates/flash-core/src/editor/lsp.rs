@@ -55,6 +55,8 @@ impl PendingCall {
 /// is open.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingGoto {
+    /// The navigation that asked: a newer one supersedes it.
+    visit: u64,
     path: PathBuf,
     line: u32,
     character: u32,
@@ -641,6 +643,10 @@ impl Editor {
         if let Some(view) = self.focus {
             self.push_jump(view);
         }
+        // Supersedes a load still under way for an older jump or error
+        // visit (owner review 5).
+        self.navigation += 1;
+        self.lsp_goto = None;
         let open = location.open.and_then(|(doc, revision, offset)| {
             let document = self.documents.get(doc)?;
             Some(if document.revision() == revision {
@@ -667,6 +673,7 @@ impl Editor {
             return self.move_to(doc, at);
         }
         self.lsp_goto = Some(PendingGoto {
+            visit: self.navigation,
             path: location.path.clone(),
             line: location.line,
             character: location.character,
@@ -674,7 +681,10 @@ impl Editor {
         });
         self.request(Request::Open {
             path: location.path,
-            target: OpenTarget::default(),
+            target: OpenTarget {
+                visit: Some(self.navigation),
+                ..OpenTarget::default()
+            },
         });
         Effects {
             requests: true,
@@ -685,7 +695,11 @@ impl Editor {
     /// A file just opened in `view`: if a definition was waiting for it,
     /// moves the cursor there (one line converted).
     pub(crate) fn lsp_opened(&mut self, path: &std::path::Path, view: Option<ViewId>) -> Effects {
-        let Some(goto) = self.lsp_goto.take_if(|g| g.path == path) else {
+        let visit = self.navigation;
+        let Some(goto) = self
+            .lsp_goto
+            .take_if(|g| g.path == path && g.visit == visit)
+        else {
             return Effects::default();
         };
         let Some((doc, at)) = view.and_then(|v| {

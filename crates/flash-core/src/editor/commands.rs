@@ -27,8 +27,9 @@ pub struct OpenTarget {
     /// missing file is reported (`{path}: no such file`) and nothing
     /// opens; without it, a missing file opens as a new one.
     pub at: Option<LineCol>,
-    /// The error visit that asked (Stage 11c-1): a load that comes back
-    /// after a newer visit or a newer run is dropped.
+    /// The navigation that asked (an error visit, Stage 11c-1, or a
+    /// language-server jump): a load that comes back after a newer
+    /// navigation or a newer run is dropped.
     pub visit: Option<u64>,
 }
 
@@ -464,7 +465,7 @@ impl Editor {
     ) -> Effects {
         // An error's file whose visit was superseded (another error
         // visited, or a new run started) while it loaded: nothing opens.
-        if target.visit.is_some_and(|v| v != self.error_visit) {
+        if target.visit.is_some_and(|v| v != self.navigation) {
             return Effects::default();
         }
         // Another load of this file finished first (two `C-w f` before
