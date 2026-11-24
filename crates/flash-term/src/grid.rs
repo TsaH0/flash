@@ -88,7 +88,7 @@ impl Grid {
         usize::from(y) * usize::from(self.width) + usize::from(x)
     }
 
-    /// Draws `symbol` (`width` cells wide, 1 or 2) at `(x, y)`, clipped to
+    /// Draws `symbol` (`width` cells wide, 1 or more) at `(x, y)`, clipped to
     /// `right` (exclusive) and the grid: a grapheme that does not fit is
     /// drawn as blanks in its style. Repairs any wide grapheme it cuts in
     /// half. Width 0 draws nothing.
@@ -176,25 +176,29 @@ impl Grid {
         }
     }
 
-    /// Sets one cell, blanking the other half of a wide grapheme it
-    /// overwrites part of.
+    /// Sets one cell, blanking the rest of any wide grapheme it overwrites
+    /// part of, however many cells that grapheme covers (owner review 5:
+    /// an Indic conjunct can be three or more).
     fn set(&mut self, x: u16, y: u16, cell: Cell) {
         let i = self.index(x, y);
-        // Overwriting the right half of a wide grapheme: blank its left.
-        if self.cells[i].is_continuation() && x > 0 {
-            let style = self.cells[i - 1].style;
-            self.cells[i - 1] = Cell::blank(style);
+        let row_start = self.index(0, y);
+        let row_end = row_start + usize::from(self.width);
+        // The first cell of the grapheme this cell is part of.
+        let mut head = i;
+        while head > row_start && self.cells[head].is_continuation() {
+            head -= 1;
         }
-        // Overwriting the left half: blank its right, whatever is written
-        // here (a wide grapheme's own right half too: Stage 10b). A
-        // grapheme is at most two cells, so a continuation after a
-        // continuation cannot belong to this cell.
-        if !self.cells[i].is_continuation()
-            && x + 1 < self.width
-            && self.cells[i + 1].is_continuation()
-        {
-            let style = self.cells[i + 1].style;
-            self.cells[i + 1] = Cell::blank(style);
+        // Blank it and its continuation cells (this one is written below).
+        if head < i || (i + 1 < row_end && self.cells[i + 1].is_continuation()) {
+            let mut j = head;
+            loop {
+                let style = self.cells[j].style;
+                self.cells[j] = Cell::blank(style);
+                j += 1;
+                if j >= row_end || !self.cells[j].is_continuation() {
+                    break;
+                }
+            }
         }
         self.cells[i] = cell;
     }
@@ -218,6 +222,25 @@ mod tests {
         g.row(y).iter().map(|c| c.symbol.as_str()).collect()
     }
 
+    /// A disputed grapheme three cells wide is blanked over all three
+    /// before it is drawn (the emitter counted two).
+    #[test]
+    fn a_disputed_three_cell_grapheme_is_blanked_whole() {
+        let mut g = Grid::new(5, 1);
+        g.put(0, 0, 5, "W", 3, Style::default(), true);
+        g.put(3, 0, 5, "x", 1, Style::default(), false);
+        let mut out = Vec::new();
+        crate::emit::Emitter::default().frame(
+            &mut out,
+            None,
+            &g,
+            None,
+            crate::emit::Strategy::Full,
+        );
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.contains("   \x1b[1;1HW"), "{out:?}");
+    }
+
     #[test]
     fn wide_graphemes_are_clipped_and_repaired() {
         let mut g = Grid::new(4, 1);
@@ -239,6 +262,27 @@ mod tests {
         g.put(9, 0, 4, "z", 1, Style::default(), false);
         g.put(0, 3, 4, "z", 1, Style::default(), false);
         assert_eq!(text(&g, 0), "acb ");
+    }
+
+    /// Owner review 5: a grapheme may be wider than two cells (an Indic
+    /// conjunct); writing over any of its cells blanks the rest of it, not
+    /// just one neighbour, so the old cluster is never left behind.
+    #[test]
+    fn writing_over_any_cell_of_a_wider_grapheme_blanks_all_of_it() {
+        for at in 0..3u16 {
+            let mut g = Grid::new(5, 1);
+            g.put(0, 0, 5, "W", 3, Style::default(), false);
+            g.put(at, 0, 5, "x", 1, Style::default(), false);
+            let want: String = (0..5).map(|i| if i == at { 'x' } else { ' ' }).collect();
+            assert_eq!(text(&g, 0), want, "x at {at}");
+            assert!((0..5).all(|x| !g.cell(x, 0).is_continuation()), "x at {at}");
+        }
+        // A narrower grapheme over its head leaves no orphan halves.
+        let mut g = Grid::new(5, 1);
+        g.put(0, 0, 5, "W", 3, Style::default(), false);
+        g.put(0, 0, 5, "老", 2, Style::default(), false);
+        assert_eq!(text(&g, 0), "老   ");
+        assert!(!g.cell(2, 0).is_continuation());
     }
 
     /// Stage 10b (C, latent): a wide grapheme written one cell left of
