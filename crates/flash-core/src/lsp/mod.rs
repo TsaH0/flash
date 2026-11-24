@@ -300,13 +300,111 @@ pub struct Reply {
     pub body: ReplyBody,
 }
 
+/// Whether `text` has a lone CR: a `\r` not followed by `\n`. The
+/// protocol ends a line there and Flash's line model does not (DECISIONS
+/// 003), so LSP positions in such a text need [`lsp_line_start`]. O(n).
+pub fn has_lone_cr(text: &Text) -> bool {
+    let mut after_cr = false;
+    for &b in text.byte_chunks(0..text.byte_len()).flatten() {
+        if after_cr && b != b'\n' {
+            return true;
+        }
+        after_cr = b == b'\r';
+    }
+    after_cr
+}
+
+/// The protocol's line (`\n`, `\r\n` and a lone `\r` end one) holding
+/// byte `offset` of `text`, and that line's start. An offset between a CR
+/// and its LF is on the CR's line. O(offset): for texts with a lone CR.
+pub fn lsp_line_start(text: &Text, offset: usize) -> (usize, usize) {
+    let offset = offset.min(text.byte_len());
+    let (mut line, mut start) = (0, 0);
+    let mut after_cr = false;
+    for (at, &b) in text.byte_chunks(0..offset).flatten().enumerate() {
+        if after_cr && b != b'\n' {
+            line += 1;
+            start = at;
+        }
+        after_cr = b == b'\r';
+        if b == b'\n' {
+            line += 1;
+            start = at + 1;
+        }
+    }
+    let lf_next = text
+        .byte_chunks(offset..(offset + 1).min(text.byte_len()))
+        .flatten()
+        .next()
+        == Some(&b'\n');
+    if after_cr && !lf_next {
+        line += 1;
+        start = offset;
+    }
+    (line, start)
+}
+
+/// The start of the protocol's line `line` of `text`, or `None` past the
+/// last. O(that start).
+fn lsp_line_offset(text: &Text, line: usize) -> Option<usize> {
+    if line == 0 {
+        return Some(0);
+    }
+    let mut seen = 0;
+    let mut after_cr = false;
+    for (at, &b) in text.byte_chunks(0..text.byte_len()).flatten().enumerate() {
+        if after_cr && b != b'\n' {
+            seen += 1;
+            if seen == line {
+                return Some(at);
+            }
+        }
+        after_cr = b == b'\r';
+        if b == b'\n' {
+            seen += 1;
+            if seen == line {
+                return Some(at + 1);
+            }
+        }
+    }
+    (after_cr && seen + 1 == line).then_some(text.byte_len())
+}
+
 /// The byte offset of LSP position (`line`, `character`) in `text`:
 /// `character` counts UTF-16 units if `utf16`, else bytes. A line past the
 /// last is the end of the text; a character past the line's content is
 /// its end (before its terminator); one inside a char rounds down to the
-/// char's start. Converts that one line only (a definition in a file that
-/// was not open on the server, once it has loaded).
-pub fn offset_of_position(text: &Text, line: u32, character: u32, utf16: bool) -> usize {
+/// char's start. `lone_cr`: the text may have a lone CR, which ends a line
+/// for the protocol ([`has_lone_cr`]); then the lines are counted from the
+/// start, else only the one line is converted.
+pub fn offset_of_position(
+    text: &Text,
+    line: u32,
+    character: u32,
+    utf16: bool,
+    lone_cr: bool,
+) -> usize {
+    if lone_cr {
+        let Some(start) = lsp_line_offset(text, line as usize) else {
+            return text.byte_len();
+        };
+        let mut units = 0usize;
+        let mut offset = start;
+        let Ok(rest) = text.slice(start..text.byte_len()) else {
+            return start;
+        };
+        for chunk in rest.chunks() {
+            for c in chunk.chars() {
+                let width = if utf16 { c.len_utf16() } else { c.len_utf8() };
+                if c == '\n' || c == '\r' || units + width > character as usize {
+                    return offset;
+                }
+                units += width;
+                offset += c.len_utf8();
+            }
+        }
+        return offset;
+    }
     let line = line as usize;
     if line >= text.line_count() {
         return text.byte_len();

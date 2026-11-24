@@ -168,7 +168,7 @@ impl Rng {
     }
 }
 
-const PIECES: &[&str] = &["a", "é", "😀", "\n", "\r\n", "老", "fn ", ""];
+const PIECES: &[&str] = &["a", "é", "😀", "\n", "\r\n", "\r", "老", "fn ", ""];
 
 /// Random multi-cursor edits, undo and redo: the server's text stays the
 /// editor's, in each encoding and with whole-text sync.

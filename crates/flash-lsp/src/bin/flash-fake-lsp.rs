@@ -99,20 +99,29 @@ fn send(out: &mut impl Write, v: &Value) {
     let _ = write_message(out, &serde_json::to_vec(v).unwrap());
 }
 
-/// Byte offset of an LSP position in `s` (lines split at `\n`).
-fn offset(s: &str, p: &Value, utf16: bool) -> usize {
-    let line = p["line"].as_u64().unwrap_or(0);
-    let character = p["character"].as_u64().unwrap_or(0) as usize;
-    let mut start = 0;
-    for _ in 0..line {
-        match s[start..].find('\n') {
-            Some(i) => start += i + 1,
-            None => return s.len(),
+/// Where each line of `s` starts, by the protocol's rule: `\n`, `\r\n`
+/// and a lone `\r` end a line.
+fn line_starts(s: &str) -> Vec<usize> {
+    let b = s.as_bytes();
+    let mut starts = vec![0];
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'\n' || (c == b'\r' && b.get(i + 1) != Some(&b'\n')) {
+            starts.push(i + 1);
         }
     }
+    starts
+}
+
+/// Byte offset of an LSP position in `s`.
+fn offset(s: &str, p: &Value, utf16: bool) -> usize {
+    let line = p["line"].as_u64().unwrap_or(0) as usize;
+    let character = p["character"].as_u64().unwrap_or(0) as usize;
+    let Some(&start) = line_starts(s).get(line) else {
+        return s.len();
+    };
     let mut units = 0;
     for (i, c) in s[start..].char_indices() {
-        if c == '\n' || units >= character {
+        if c == '\n' || c == '\r' || units >= character {
             return start + i;
         }
         units += if utf16 { c.len_utf16() } else { c.len_utf8() };
@@ -121,8 +130,18 @@ fn offset(s: &str, p: &Value, utf16: bool) -> usize {
 }
 
 fn position(s: &str, at: usize, utf16: bool) -> Value {
-    let line_start = s[..at].rfind('\n').map_or(0, |i| i + 1);
-    let line = s[..at].matches('\n').count();
+    let starts = line_starts(&s[..at]);
+    let mut line = starts.len() - 1;
+    let mut line_start = starts[line];
+    // A CR at `at` is lone only if no LF follows it in `s`.
+    if line_start == at
+        && at > 0
+        && s.as_bytes()[at - 1] == b'\r'
+        && s.as_bytes().get(at) == Some(&b'\n')
+    {
+        line -= 1;
+        line_start = starts[line];
+    }
     let prefix = &s[line_start..at];
     let character = if utf16 {
         prefix.encode_utf16().count()

@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::encoding::{Encoding, from_position, to_position};
 use crate::framing::{MAX_MESSAGE, read_message, write_message};
-use crate::sync::{content_changes, full_change};
+use crate::sync::{content_changes, full_change, may_add_lone_cr};
 
 /// What the main loop is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -530,6 +530,10 @@ struct Doc {
     revision: Revision,
     text: Text,
     history: VecDeque<(Revision, Text)>,
+    /// `text` or one in `history` may have a lone CR, which ends a line
+    /// for the protocol: positions are then counted from the start
+    /// (owner review 5). Set at attach and by changes; never cleared.
+    lone_cr: bool,
     synced: Synced,
 }
 
@@ -787,6 +791,7 @@ impl Manager {
                 wire_offset: self.wire_next - version(revision),
                 first_wire: self.wire_next,
                 revision,
+                lone_cr: flash_core::lsp::has_lone_cr(&text),
                 text,
                 history: VecDeque::new(),
                 synced: Synced::Closed,
@@ -1021,7 +1026,7 @@ impl Manager {
                     && new.last().is_some_and(|c| c.revision == d.revision);
                 if follows {
                     new.iter()
-                        .map(|c| (c.revision, content_changes(c, encoding)))
+                        .map(|c| (c.revision, content_changes(c, encoding, d.lone_cr)))
                         .collect()
                 } else {
                     vec![(d.revision, full_change(&d.text))]
@@ -1063,6 +1068,11 @@ impl Manager {
             // Not newer than what was attached (or already taken).
             return;
         }
+        d.lone_cr = d.lone_cr
+            || match &s.sync {
+                Sync::Incremental(c) => c.iter().any(may_add_lone_cr),
+                Sync::Full => flash_core::lsp::has_lone_cr(&s.text),
+            };
         let old = std::mem::replace(&mut d.text, s.text);
         d.history.push_front((d.revision, old));
         d.history.truncate(HISTORY);
@@ -1100,7 +1110,7 @@ impl Manager {
             self.retry_soon();
             return self.fail(&call, session, "the language server is catching up");
         }
-        let (line, character) = to_position(&d.text, call.offset, encoding);
+        let (line, character) = to_position(&d.text, call.offset, encoding, d.lone_cr);
         let position = json!({
             "textDocument": { "uri": d.uri },
             "position": { "line": line, "character": character },
@@ -1322,7 +1332,7 @@ impl Manager {
                 sorted.sort_by(|a, b| sort_key(a).cmp(sort_key(b)));
                 let all: Vec<CompletionItem> = sorted
                     .into_iter()
-                    .filter_map(|item| completion_item(item, text, encoding))
+                    .filter_map(|item| completion_item(item, text, encoding, d.lone_cr))
                     .collect();
                 let word = text
                     .slice(flash_core::lsp::word_start(text, call.offset)..call.offset)
@@ -1350,7 +1360,7 @@ impl Manager {
                 (
                     *doc,
                     d.revision,
-                    from_position(&d.text, line, character, encoding),
+                    from_position(&d.text, line, character, encoding, d.lone_cr),
                 )
             });
         Some(Location {
@@ -1485,7 +1495,7 @@ impl Manager {
                 let items: Vec<Diagnostic> = all
                     .iter()
                     .take(MAX_DIAGNOSTICS)
-                    .filter_map(|v| diagnostic(v, text, encoding))
+                    .filter_map(|v| diagnostic(v, text, encoding, d.lone_cr))
                     .collect();
                 let batch = Diagnostics {
                     doc,
@@ -1704,7 +1714,7 @@ fn queue_publish(by_uri: &mut HashMap<String, Value>, params: Value) {
     }
 }
 
-fn diagnostic(v: &Value, text: &Text, enc: Encoding) -> Option<Diagnostic> {
+fn diagnostic(v: &Value, text: &Text, enc: Encoding, lone_cr: bool) -> Option<Diagnostic> {
     let range = v.get("range")?;
     let at = |p: &Value| -> Option<usize> {
         Some(from_position(
@@ -1712,6 +1722,7 @@ fn diagnostic(v: &Value, text: &Text, enc: Encoding) -> Option<Diagnostic> {
             p["line"].as_u64()? as u32,
             p["character"].as_u64()? as u32,
             enc,
+            lone_cr,
         ))
     };
     let start = at(&range["start"])?;
@@ -1777,7 +1788,12 @@ fn sort_key(item: &Value) -> &str {
         .unwrap_or("")
 }
 
-fn completion_item(item: &Value, text: &Text, enc: Encoding) -> Option<CompletionItem> {
+fn completion_item(
+    item: &Value,
+    text: &Text,
+    enc: Encoding,
+    lone_cr: bool,
+) -> Option<CompletionItem> {
     let label = item["label"].as_str()?.to_owned();
     let filter = item["filterText"].as_str().unwrap_or(&label).to_owned();
     let edit = item.get("textEdit");
@@ -1794,6 +1810,7 @@ fn completion_item(item: &Value, text: &Text, enc: Encoding) -> Option<Completio
                 p["line"].as_u64()? as u32,
                 p["character"].as_u64()? as u32,
                 enc,
+                lone_cr,
             ))
         };
         Some((at(&range["start"])?, at(&range["end"])?))
