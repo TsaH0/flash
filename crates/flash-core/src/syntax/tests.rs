@@ -263,7 +263,10 @@ fn an_install_replaces_spans_inside_its_windows_only() {
         scope: ScopeId(scope),
     };
     let mut cache = SpanCache::default();
-    cache.install(vec![span(0, 10, 1), span(20, 30, 1)], &[0..30]);
+    cache.install(
+        vec![span(0, 10, 1), span(20, 30, 1)],
+        std::slice::from_ref(&(0..30)),
+    );
     cache.install(vec![span(3, 4, 2)], &[3..5, 25..26, 40..40]);
     assert_eq!(
         cache.spans_in(0..100),
@@ -278,7 +281,8 @@ fn an_install_replaces_spans_inside_its_windows_only() {
     let many: Vec<SyntaxSpan> = (0..cache::SPANS_KEPT_MAX)
         .map(|i| span(100 + 2 * i, 101 + 2 * i, 3))
         .collect();
-    cache.install(many, &[100..100 + 2 * cache::SPANS_KEPT_MAX]);
+    let all = 100..100 + 2 * cache::SPANS_KEPT_MAX;
+    cache.install(many, std::slice::from_ref(&all));
     assert!(
         cache.spans_in(0..100).is_empty(),
         "over the cap: only the result"
