@@ -633,6 +633,27 @@ fn diagnostics_under_a_differently_encoded_uri_reach_the_document() {
     assert_eq!(batches[0].items.len(), 1);
 }
 
+/// Owner audit: a document opened through a symlinked directory, and a
+/// server that publishes under the file's canonical path (as servers
+/// that resolve links do): the paths differed as text and the
+/// diagnostics were dropped.
+#[test]
+fn review_diagnostics_under_the_canonical_path_reach_the_document() {
+    let real = dir("canonical-real");
+    let link = std::env::temp_dir().join(format!("flash-lsp-{}-canonical", std::process::id()));
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    // On disk, so the server can resolve it.
+    std::fs::write(real.join("a.rs"), "BAD\n").unwrap();
+    let mut h = Harness::new("canonical", &["--diagnose", "--canonical-uris"], "BAD\n");
+    h.attached();
+    h.wait_for("diagnostics", |e| matches!(e, LspEvent::DiagnosticsReady));
+    let batches = h.lsp.take_diagnostics();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].doc, h.doc);
+    assert_eq!(batches[0].items.len(), 1);
+}
+
 /// Stage 10b (Stage 10 review): reloading the config with a changed
 /// server command line starts that server anew, even while another
 /// document keeps the old one running: here the new arguments turn
