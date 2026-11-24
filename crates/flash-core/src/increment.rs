@@ -123,7 +123,13 @@ pub fn increment(selected_text: &str, amount: i128) -> Option<String> {
             _ => separator_rtl_indexes[0],
         };
 
-        let prefix_length = if radix == 10 { 0 } else { 2 };
+        // What no separator may follow: `0x`/`0o`/`0b`, or a decimal's
+        // minus sign (owner review 6: `-_100_000`).
+        let prefix_length = if radix == 10 {
+            usize::from(new_text.starts_with('-'))
+        } else {
+            2
+        };
         // Adjacent separators give no group size to repeat (and a
         // spacing of 0 would never end the loop).
         let first = new_text.find(SEPARATOR).filter(|_| spacing > 0);
@@ -240,6 +246,11 @@ mod test {
             ("999_999", 1, "1_000_000"),
             ("1_000_000", -1, "999_999"),
             ("-999_999", -1, "-1_000_000"),
+            // Owner review 6: the minus sign is not a digit (was
+            // `-_100_000`).
+            ("-99_999", -1, "-100_000"),
+            ("-99_999_999", -1, "-100_000_000"),
+            ("99_999", 1, "100_000"),
             ("0x0000_0000_0001", 0x1_ffff_0000, "0x0001_ffff_0001"),
             ("0x0000_0000", -1, "0x0000_0000"),
             ("0x0000_0000_0000", -1, "0x0000_0000_0000"),
