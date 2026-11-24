@@ -30,6 +30,11 @@
 //! - `--then-stale`: right after each versioned publish, publish one
 //!   diagnostic ("stale") under the version before it (a late publish
 //!   arriving after a fresh one).
+//! - `--shutdown-log PATH --shutdown-reply-ms D`: answer `shutdown` after
+//!   D ms, then write to PATH, one per line, `shutdown`, then `exit` and
+//!   `replied` in the order they happened (`exit` before `replied` if the
+//!   client sent `exit` without waiting for the answer), and exit. Reads
+//!   on a thread of its own (not with `--stall-ms`).
 //! - `--stale-on-reopen`: when a URI it closed is opened again, publish
 //!   one diagnostic ("stale") under the version that URI had when it was
 //!   closed, instead of anything for the new open: a late publish from
@@ -60,6 +65,8 @@ struct Flags {
     decode_uris: bool,
     stale_on_reopen: bool,
     then_stale: bool,
+    shutdown_log: Option<String>,
+    shutdown_reply: Duration,
 }
 
 fn flags() -> Flags {
@@ -78,6 +85,11 @@ fn flags() -> Flags {
             "--then-stale" => f.then_stale = true,
             "--crash-after" => f.crash_after = args.next().and_then(|n| n.parse().ok()),
             "--ignore-shutdown" => f.ignore_shutdown = true,
+            "--shutdown-log" => f.shutdown_log = args.next(),
+            "--shutdown-reply-ms" => {
+                f.shutdown_reply =
+                    Duration::from_millis(args.next().and_then(|n| n.parse().ok()).unwrap_or(0))
+            }
             "--delay-ms" => {
                 f.delay =
                     Duration::from_millis(args.next().and_then(|n| n.parse().ok()).unwrap_or(0))
@@ -154,7 +166,26 @@ fn position(s: &str, at: usize, utf16: bool) -> Value {
 fn main() {
     let f = flags();
     let stdin = io::stdin();
-    let mut input = BufReader::new(stdin.lock());
+    // `--shutdown-log` reads on a thread, so `shutdown` can wait for
+    // `exit` with a timeout; otherwise here (`--stall-ms` stops reading).
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let mut direct = None;
+    if f.shutdown_log.is_some() {
+        std::thread::spawn(move || {
+            let mut input = BufReader::new(io::stdin().lock());
+            while let Ok(Some(body)) = read_message(&mut input, MAX_MESSAGE) {
+                if tx.send(body).is_err() {
+                    break;
+                }
+            }
+        });
+    } else {
+        direct = Some(BufReader::new(stdin.lock()));
+    }
+    let mut next = || match &mut direct {
+        Some(input) => read_message(input, MAX_MESSAGE).ok().flatten(),
+        None => rx.recv().ok(),
+    };
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut docs: HashMap<String, String> = HashMap::new();
@@ -167,7 +198,7 @@ fn main() {
     // The version each URI had when it was closed (`--stale-on-reopen`).
     let mut closed_at: HashMap<String, Value> = HashMap::new();
     let mut versions: HashMap<String, Value> = HashMap::new();
-    while let Ok(Some(body)) = read_message(&mut input, MAX_MESSAGE) {
+    while let Some(body) = next() {
         received += 1;
         if f.crash_after.is_some_and(|n| received > n) {
             std::process::exit(1);
@@ -220,6 +251,28 @@ fn main() {
                     &json!({ "jsonrpc": "2.0", "id": id, "result": { "capabilities": caps } }),
                 );
                 continue;
+            }
+            "shutdown" if f.shutdown_log.is_some() => {
+                let is_exit = |b: Vec<u8>| {
+                    serde_json::from_slice::<Value>(&b).is_ok_and(|m| m["method"] == "exit")
+                };
+                let mut order = vec!["shutdown"];
+                if rx.recv_timeout(f.shutdown_reply).is_ok_and(is_exit) {
+                    order.push("exit");
+                }
+                send(
+                    &mut out,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": null }),
+                );
+                order.push("replied");
+                if !order.contains(&"exit")
+                    && rx.recv_timeout(Duration::from_secs(5)).is_ok_and(is_exit)
+                {
+                    order.push("exit");
+                }
+                let log = f.shutdown_log.as_deref().unwrap_or_default();
+                let _ = std::fs::write(log, order.join("\n") + "\n");
+                std::process::exit(0);
             }
             "shutdown" if f.ignore_shutdown => continue,
             "exit" if f.ignore_shutdown => continue,

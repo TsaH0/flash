@@ -289,6 +289,28 @@ fn a_server_ignoring_shutdown_is_killed() {
 }
 
 #[test]
+fn review_exit_waits_for_the_shutdown_reply() {
+    // Owner review 5: the server got `exit` before it had answered
+    // `shutdown`; the protocol sends `exit` after the answer.
+    let log = std::env::temp_dir().join(format!(
+        "flash-fake-shutdown-{}-{:?}.log",
+        std::process::id(),
+        Instant::now()
+    ));
+    let log_arg = log.to_str().unwrap();
+    let mut h = Harness::new(
+        "order",
+        &["--shutdown-log", log_arg, "--shutdown-reply-ms", "100"],
+        "x\n",
+    );
+    h.attached();
+    h.lsp.shutdown(Duration::from_secs(5));
+    let order = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(order, "shutdown\nreplied\nexit\n");
+}
+
+#[test]
 fn a_flood_of_diagnostics_wakes_the_loop_a_few_times_and_keeps_the_newest() {
     let mut h = Harness::new("flood", &["--flood", "3000"], "x\n");
     h.attached();
