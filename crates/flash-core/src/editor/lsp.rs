@@ -237,7 +237,8 @@ impl Editor {
         if !current {
             return Effects::default();
         }
-        let len = document.text().byte_len();
+        let text = document.text().clone();
+        let len = text.byte_len();
         let Some(ns) = self.namespace(LSP_NAMESPACE) else {
             return Effects::default();
         };
@@ -246,30 +247,52 @@ impl Editor {
         let mut messages = Vec::with_capacity(n);
         for (i, d) in batch.items.into_iter().take(n).enumerate() {
             let decoration = Some(self.scope(d.severity.scope()));
-            let start = d.start.min(len);
+            // On character boundaries (start back, end on), so one bad
+            // range from a server does not refuse the batch (owner audit).
+            let start = text.floor_char_boundary(d.start.min(len));
+            let mut end = d.end.clamp(start, len);
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
             specs.push(MarkerSpec {
                 start_gravity: Assoc::After,
                 end_gravity: Assoc::Before,
                 on_delete: OnDelete::Invalidate,
                 data: i as u64,
                 decoration,
-                ..MarkerSpec::new(start, d.end.clamp(start, len), ns, Owner::BUILTIN)
+                ..MarkerSpec::new(start, end, ns, Owner::BUILTIN)
             });
             messages.push((d.severity, d.message));
         }
-        let mut fx = self.clear_diagnostics(batch.doc);
+        // The old ones are removed only once the new ones are in: a batch
+        // that is refused leaves them (owner audit).
+        let old: Vec<_> = self
+            .documents
+            .get(batch.doc)
+            .map(|d| {
+                d.markers()
+                    .iter()
+                    .filter(|m| m.namespace == ns)
+                    .map(|m| m.id)
+                    .collect()
+            })
+            .unwrap_or_default();
         let Some(document) = self.documents.get_mut(batch.doc) else {
-            return fx;
+            return Effects::default();
         };
-        // All or none: positions off a char boundary (a server's bad
-        // range) refuse the batch.
-        if document.add_markers(specs).is_ok() {
-            if let Some(lsp) = document.lsp_state_mut() {
-                lsp.messages = messages;
-            }
-            fx.markers = true;
+        if document.add_markers(specs).is_err() {
+            return Effects::default();
         }
-        fx
+        let old: std::collections::HashSet<_> = old.into_iter().collect();
+        let removed = document.remove_markers_where(|m| old.contains(&m.id));
+        let added = !messages.is_empty();
+        if let Some(lsp) = document.lsp_state_mut() {
+            lsp.messages = messages;
+        }
+        Effects {
+            markers: removed > 0 || added,
+            ..Effects::default()
+        }
     }
 
     /// Removes `doc`'s diagnostic markers.
