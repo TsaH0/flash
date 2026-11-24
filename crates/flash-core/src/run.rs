@@ -8,7 +8,7 @@ use std::time::Duration;
 pub mod errors;
 
 pub use errors::{
-    ERROR_SCAN_MAX, ErrorPlace, format_elapsed, parse_error_line, parse_error_prefix,
+    ERROR_SCAN_MAX, ErrorPlace, ends_a_number, format_elapsed, parse_error_line, parse_error_prefix,
 };
 
 /// The most output one run keeps; the rest is cut with a note.
