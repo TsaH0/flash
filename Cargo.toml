@@ -60,5 +60,12 @@ streaming-iterator = "=0.1.9"
 # is vendor/crop-chunk-at-byte.patch (DECISIONS 008).
 crop = { path = "vendor/crop" }
 
+# Whole-program optimisation for the shipped binary (owner audit). `panic`
+# stays "unwind": a worker thread's panic is caught and reported while the
+# editor keeps running (Stage 10b #7), which "abort" would end.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [profile.bench]
 debug = true
