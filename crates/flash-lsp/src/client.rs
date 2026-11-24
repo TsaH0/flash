@@ -315,6 +315,15 @@ impl Lsp {
         rx.recv_timeout(wait).ok().flatten()
     }
 
+    /// The ids of the answers `doc`'s server got to its own requests, one
+    /// per line (the fake server's `flash/text` with `answers`; tests).
+    #[doc(hidden)]
+    pub fn debug_answers(&self, doc: DocumentId, wait: Duration) -> Option<String> {
+        let (tx, rx) = mpsc::channel();
+        self.tx.send(Input::DebugText(doc, "answers", tx)).ok()?;
+        rx.recv_timeout(wait).ok().flatten()
+    }
+
     /// The documents `doc`'s server has open, `<uri> <languageId>` each,
     /// sorted (the fake server's `flash/text` with `open`; tests).
     #[doc(hidden)]
@@ -520,9 +529,31 @@ struct Server {
     /// answers to the server's own requests are not document traffic and
     /// are not held.
     closing: VecDeque<String>,
+    /// Answers to the server's own requests that did not fit the writer,
+    /// oldest first: kept and sent on retry, never dropped (a server may
+    /// wait on one; owner audit).
+    answers: VecDeque<Vec<u8>>,
 }
 
 impl Server {
+    /// Owes `body` (an answer to the server) and sends what is owed;
+    /// `false` if some does not fit yet.
+    fn answer(&mut self, body: Vec<u8>) -> bool {
+        self.answers.push_back(body);
+        self.send_answers()
+    }
+
+    /// Sends the answers owed, oldest first; `false` if one does not fit.
+    fn send_answers(&mut self) -> bool {
+        while let Some(body) = self.answers.front() {
+            if !send_body(self, body.clone()) {
+                return false;
+            }
+            self.answers.pop_front();
+        }
+        true
+    }
+
     /// Owes `uri`'s `didClose` and sends what is owed; `false` if some
     /// does not fit yet (retried with the documents).
     fn close_uri(&mut self, uri: String) -> bool {
@@ -790,6 +821,15 @@ impl Manager {
         }
         if self.retry_at.is_some_and(|t| t <= now) {
             self.retry_at = None;
+            // Answers the servers wait on first: they are not held behind
+            // document traffic.
+            let mut owed = false;
+            for server in self.servers.values_mut() {
+                owed |= !server.send_answers();
+            }
+            if owed {
+                self.retry_soon();
+            }
             let docs: Vec<DocumentId> = self.docs.keys().copied().collect();
             for doc in docs {
                 self.catch_up(doc, None);
@@ -889,6 +929,7 @@ impl Manager {
                     backoff: self.options.backoff_start,
                     gave_up: None,
                     closing: VecDeque::new(),
+                    answers: VecDeque::new(),
                 },
             );
             self.servers
@@ -1276,7 +1317,9 @@ impl Manager {
                 };
                 let body = to_bytes(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
                 if let Some(server) = self.servers.get_mut(&key) {
-                    send_body(server, body);
+                    if !server.answer(body) {
+                        self.retry_soon();
+                    }
                 }
             }
             (Some(id), false) => {
