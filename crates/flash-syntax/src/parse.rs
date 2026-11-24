@@ -159,16 +159,24 @@ impl Syntax {
             &tree,
             &job.text,
             &job.windows,
+            cancel,
         );
-        let objects = job
-            .objects
-            .as_ref()
-            .map(|q| crate::objects::answer(compiled.objects.as_ref(), &tree, &job.text, q));
+        let objects = match &job.objects {
+            Some(q) if spans.is_some() => {
+                crate::objects::answer(compiled.objects.as_ref(), &tree, &job.text, q, cancel)
+                    .map(Some)
+            }
+            Some(_) => None,
+            None => Some(None),
+        };
+        // The tree is parsed whatever the queries did: it is kept.
         *state = Some(DocState {
             tree,
             revision: job.revision,
             language: Arc::clone(&job.language),
         });
+        // A cancelled query delivers nothing (owner syntax review).
+        let (spans, objects) = (spans?, objects?);
         Some(SyntaxDone {
             doc: job.doc,
             job: job.job,

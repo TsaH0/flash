@@ -1,11 +1,12 @@
 //! Highlight captures over rope chunks, flattened into disjoint spans.
 
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flash_core::Text;
 use flash_core::syntax::Span;
 use streaming_iterator::StreamingIterator;
-use tree_sitter::{Node, Query, QueryCursor, Tree};
+use tree_sitter::{Node, Query, QueryCursor, QueryCursorOptions, QueryCursorState, Tree};
 
 /// In-progress matches a query cursor keeps at first (Tree-sitter drops
 /// the oldest beyond it; highlighting a window usually needs few at once).
@@ -15,15 +16,32 @@ const MATCH_LIMIT: u32 = 256;
 const MAX_MATCH_LIMIT: u32 = 1 << 17;
 const LIMIT_STEP: u32 = 8;
 
+/// A query cursor's progress check: stops the query once `cancel` is set
+/// (a closed document, a stopping worker; owner syntax review).
+pub(crate) fn stop_on(
+    cancel: &AtomicBool,
+) -> impl FnMut(&QueryCursorState) -> ControlFlow<()> + '_ {
+    move |_| {
+        if cancel.load(Ordering::Relaxed) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+}
+
 /// The highlights of `windows` (sorted, disjoint) of `tree` over `text`:
-/// sorted, disjoint spans, each inside its window.
+/// sorted, disjoint spans, each inside its window. `None` once `cancel`
+/// is set.
 pub(crate) fn highlight(
     cursor: &mut QueryCursor,
     query: &Query,
     tree: &Tree,
     text: &Text,
     windows: &[Range<usize>],
-) -> Vec<Span> {
+    cancel: &AtomicBool,
+) -> Option<Vec<Span>> {
+    let mut progress = stop_on(cancel);
     let mut out = Vec::new();
     let mut captures: Vec<(usize, usize, u32, u32)> = Vec::new();
     for window in windows {
@@ -36,11 +54,16 @@ pub(crate) fn highlight(
             cursor.set_match_limit(limit);
             cursor.set_byte_range(window.clone());
             let provider = |node: Node| text.byte_chunks(node.byte_range());
-            let mut matches = cursor.captures(query, tree.root_node(), provider);
+            let options = QueryCursorOptions::new().progress_callback(&mut progress);
+            let mut matches =
+                cursor.captures_with_options(query, tree.root_node(), provider, options);
             while let Some((m, i)) = matches.next() {
                 let c = m.captures[*i];
                 let (start, end) = (c.node.start_byte(), c.node.end_byte());
                 captures.push((start, end, m.pattern_index as u32, c.index));
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return None;
             }
             if !cursor.did_exceed_match_limit() || limit >= MAX_MATCH_LIMIT {
                 break;
@@ -55,7 +78,7 @@ pub(crate) fn highlight(
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// Flattens captures `(start, end, pattern, capture)` (nested or disjoint,

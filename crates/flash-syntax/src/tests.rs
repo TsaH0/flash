@@ -344,6 +344,46 @@ fn close_cancels_and_forgets() {
     );
 }
 
+/// Owner syntax review: cancelling reached the parse but not the
+/// highlight or text-object queries, so closing a file whose query was
+/// running kept the worker from the next document (about 480 ms). A
+/// cancelled run delivers nothing even when only its queries are left.
+#[test]
+fn review_a_cancel_stops_the_queries_too() {
+    let big = "fn a() { let x = (1, 2); }\n".repeat(20_000);
+    let (mut ed, _, _) = editor_with(&big, "big.rs");
+    let mut job = job_of(&mut ed).unwrap();
+    let mut syntax = Syntax::new();
+    let mut state = None;
+    syntax
+        .run(&mut state, job.clone(), &not_cancelled())
+        .unwrap();
+    // The same revision again: the tree is reused, nothing is parsed.
+    job.edits = Edits::Incremental {
+        base: job.revision,
+        edits: vec![],
+    };
+    job.windows = vec![0..job.text.byte_len()];
+    let cancelled = AtomicBool::new(true);
+    assert!(
+        syntax.run(&mut state, job.clone(), &cancelled).is_none(),
+        "the highlight query ran on"
+    );
+    assert!(state.is_some(), "a parsed tree is kept");
+    job.windows = vec![];
+    job.objects = Some(Box::new(flash_core::syntax::ObjectQuery {
+        id: 1,
+        object: "function",
+        kind: flash_core::syntax::ObjectKind::Select { around: false },
+        ranges: vec![(0, 0)],
+        count: 1,
+    }));
+    assert!(
+        syntax.run(&mut state, job, &cancelled).is_none(),
+        "the object query ran on"
+    );
+}
+
 #[test]
 fn a_job_for_an_unknown_language_delivers_nothing() {
     let (mut ed, _, _) = editor_with("fn b() {}\n", "b.rs");
