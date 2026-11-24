@@ -519,6 +519,45 @@ fn review_a_result_for_other_windows_keeps_the_spans_outside_them() {
     assert_eq!(spans(&ed, doc, far..far + 10), [(far, far + 3)]);
 }
 
+/// Owner syntax review: installing 8,750 spans across 500 revisions took
+/// about 11 ms on the editor thread (52 µs for a current result). A
+/// result whose mapping would cost more than the budget is skipped: a
+/// newer job is already queued, and the provisional spans stay.
+#[test]
+fn review_a_result_too_costly_to_map_is_skipped() {
+    let (mut ed, doc, view) = rust_editor(&lines(2000));
+    let job = one_job(&mut ed);
+    let window = job.windows[0].clone();
+    let many: Vec<(usize, usize)> = (window.start..window.end).map(|i| (i, i + 1)).collect();
+    // 1,000 revisions behind (within the log's 1,024), well over budget.
+    assert!(many.len() * 1000 > 2 << 18, "{}", many.len());
+    let insert = |ed: &mut Editor| {
+        let len = ed.document(doc).unwrap().text().byte_len();
+        let changes = ChangeSet::from_edits(len, [(len..len, "x")]).unwrap();
+        ed.commit(view, Transaction::new(changes, None)).unwrap();
+    };
+    for _ in 0..1000 {
+        insert(&mut ed);
+    }
+    ed.take_requests();
+    let fx = ed.syntax_done(done(&job, &many));
+    assert!(!fx.syntax, "skipped");
+    assert!(spans(&ed, doc, window.clone()).is_empty());
+    // A few revisions behind, the same result is mapped and installed.
+    let (mut ed, doc, view) = rust_editor(&lines(2000));
+    let job = one_job(&mut ed);
+    let insert = |ed: &mut Editor| {
+        let len = ed.document(doc).unwrap().text().byte_len();
+        let changes = ChangeSet::from_edits(len, [(len..len, "x")]).unwrap();
+        ed.commit(view, Transaction::new(changes, None)).unwrap();
+    };
+    for _ in 0..3 {
+        insert(&mut ed);
+    }
+    assert!(ed.syntax_done(done(&job, &many)).syntax);
+    assert_eq!(spans(&ed, doc, window).len(), many.len());
+}
+
 /// A second view of the document (a split) asks for its windows at the
 /// same revision; its result must be installed.
 #[test]
