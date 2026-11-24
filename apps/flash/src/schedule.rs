@@ -60,9 +60,42 @@ impl RunSchedule {
     }
 }
 
+/// Whether the editor's deadline (`deadline`, due at `due_at`) fires in a
+/// frame that began at `now`, and at which of the editor's times: once it
+/// is due, unless the frame starts with a key (`input_first`), which fires
+/// it itself as the trace replay does. A frame woken by anything else
+/// fires it too: steady background messages (a compile's output, language
+/// server traffic) must not hold it back until the next key (owner
+/// audit).
+pub fn deadline_due<T: Copy>(
+    input_first: bool,
+    deadline: Option<T>,
+    due_at: Option<Instant>,
+    now: Instant,
+) -> Option<T> {
+    if input_first {
+        return None;
+    }
+    deadline.filter(|_| due_at.is_some_and(|d| d <= now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_a_due_deadline_fires_whatever_woke_the_loop() {
+        let now = Instant::now();
+        let past = Some(now - ms(1));
+        let future = Some(now + ms(50));
+        // A timeout, or a background message: due, so it fires.
+        assert_eq!(deadline_due(false, Some(7), past, now), Some(7));
+        // Not yet due, or no deadline: nothing.
+        assert_eq!(deadline_due(false, Some(7), future, now), None);
+        assert_eq!(deadline_due::<u8>(false, None, past, now), None);
+        // A key first fires it itself.
+        assert_eq!(deadline_due(true, Some(7), past, now), None);
+    }
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)

@@ -49,7 +49,7 @@ use flash_app::latency::{
 };
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::runner::Runner;
-use flash_app::schedule::RunSchedule;
+use flash_app::schedule::{RunSchedule, deadline_due};
 use flash_app::searcher::Searcher;
 use flash_app::source::{Polled, Source, Threaded, Waited, Waker};
 use flash_core::trace::{
@@ -712,16 +712,16 @@ fn run_loop(
         // Whether a take was due when the frame began, and whether the last
         // take left a backlog.
         let (due, backlogged) = (schedule.is_due(), backlog);
-        if first.is_none() {
-            // At the deadline's own time, as a replay of the trace (whose
-            // next event fires it first) does; a wait cut short for the
-            // runner fires nothing early.
-            if let Some(t) = deadline.filter(|_| due_at.is_some_and(|d| d <= Instant::now())) {
-                redraw |= editor.tick_at(t).needs_redraw();
-                let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
-                redraw |= handled.redraw;
-                full_redraw |= handled.suspended;
-            }
+        // At the deadline's own time, as a replay of the trace (whose next
+        // event fires it first) does; a wait cut short for the runner fires
+        // nothing early, and a frame woken by a background message fires
+        // it too (owner audit: steady output held it back).
+        let input_first = matches!(first, Some(Msg::Input(..)));
+        if let Some(t) = deadline_due(input_first, deadline, due_at, Instant::now()) {
+            redraw |= editor.tick_at(t).needs_redraw();
+            let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+            redraw |= handled.redraw;
+            full_redraw |= handled.suspended;
         }
         // A take due from the last frame: now if no input is waiting, or
         // if it has waited RUN_DUE_MAX behind input.
