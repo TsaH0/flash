@@ -1050,6 +1050,21 @@ fn review_a_line_cut_by_the_output_cap_is_not_an_error() {
 }
 
 #[test]
+fn review_a_line_number_cut_from_its_letter_is_not_read() {
+    // The same through the output's line buffer: `file.c:7` fills the
+    // cap and `x` comes in the next take.
+    let (mut ed, _) = editor();
+    let job = compile(&mut ed, "make");
+    let head = "file.c:7";
+    ed.run_output(update(
+        job.id,
+        &format!("{}{head}", "d".repeat(ERROR_SCAN_MAX - head.len())),
+    ));
+    ed.run_output(update(job.id, "x: error\n"));
+    assert!(error_marks(&ed).is_empty());
+}
+
+#[test]
 fn error_places_are_resolved_and_clamped() {
     // The run directory is not Flash's working directory (`/work`).
     let (mut ed, v) = editor();

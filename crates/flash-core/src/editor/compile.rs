@@ -32,8 +32,8 @@ use super::{
 use crate::Assoc;
 use crate::marker::{MarkerId, MarkerSpec, Namespace, OnDelete, ScopeId};
 use crate::run::{
-    CompileJob, ERROR_SCAN_MAX, RUN_OUTPUT_CAP, RunEnd, RunExit, RunId, RunUpdate, format_elapsed,
-    parse_error_prefix,
+    CompileJob, ERROR_SCAN_MAX, RUN_OUTPUT_CAP, RunEnd, RunExit, RunId, RunUpdate, ends_a_number,
+    format_elapsed, parse_error_prefix,
 };
 use crate::selection::Selection;
 
@@ -64,7 +64,8 @@ pub(crate) struct Compilation {
     /// ends with a newline (or is empty).
     pending_line: String,
     /// More of the open line came than `pending_line` keeps (from then on
-    /// none of it is kept), and whether that more began with a digit.
+    /// none of it is kept), and whether that more began with a byte that
+    /// does not end a number (so the kept part's last number may be cut).
     pending_cut: Option<bool>,
     /// The output line `pending_line` belongs to (the header's lines come
     /// first, never parsed: one, unless the directory has a newline).
@@ -128,18 +129,18 @@ impl Compilation {
                 // character always fits: the line stays non-empty while open.
                 self.pending_line.push_str(&body[..end]);
                 if end < body.len() {
-                    self.pending_cut = Some(body.as_bytes()[end].is_ascii_digit());
+                    self.pending_cut = Some(!ends_a_number(body.as_bytes()[end]));
                 }
             }
             if !done {
                 continue;
             }
             let line = &self.pending_line;
-            let (line, digit_follows) = match (self.pending_cut, line.strip_suffix('\r')) {
+            let (line, number_cut) = match (self.pending_cut, line.strip_suffix('\r')) {
                 (None, Some(body)) => (body, false),
                 (cut, _) => (line.as_str(), cut == Some(true)),
             };
-            if let Some(place) = parse_error_prefix(line, digit_follows) {
+            if let Some(place) = parse_error_prefix(line, number_cut) {
                 let path = match self.paths.get(place.path) {
                     Some(path) => Rc::clone(path),
                     None => {

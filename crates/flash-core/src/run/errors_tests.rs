@@ -66,6 +66,28 @@ fn review_a_number_cut_by_the_scan_cap_is_not_read() {
 }
 
 #[test]
+fn review_a_number_cut_from_what_follows_it_is_not_read() {
+    // Owner review 4: `file.c:7x` is not a place, but with the cap right
+    // after the `7` the `x` was not seen and line 7 was read. A number at
+    // the cap counts only if the next character could end it.
+    assert_eq!(place("file.c:7x"), None);
+    let at_cap = |head: &str, rest: &str| {
+        let pad = "d".repeat(ERROR_SCAN_MAX - head.len());
+        format!("{pad}{head}{rest}")
+    };
+    assert_eq!(place(&at_cap("file.c:7", "x: error")), None);
+    // A column cut from its `x`: the line stays, as without the cap.
+    let line = at_cap("a.c:1:4", "x");
+    let path = &line[..ERROR_SCAN_MAX - "a.c:1:4".len() + 3];
+    assert_eq!(place(&line), Some((path, 1, None)));
+    // Whitespace after it ends the number.
+    assert_eq!(
+        place(&at_cap("a.c:1:4", " error")),
+        Some((path, 1, Some(4)))
+    );
+}
+
+#[test]
 fn formats_elapsed_time() {
     assert_eq!(format_elapsed(Duration::from_millis(3200)), "3.2s");
     assert_eq!(format_elapsed(Duration::from_millis(59_940)), "59.9s");

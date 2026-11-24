@@ -23,16 +23,23 @@ pub fn parse_error_line(line: &str) -> Option<ErrorPlace<'_>> {
     while !line.is_char_boundary(end) {
         end -= 1;
     }
-    let digit_follows = line.as_bytes().get(end).is_some_and(u8::is_ascii_digit);
-    parse_error_prefix(&line[..end], digit_follows)
+    let number_cut = line.as_bytes().get(end).is_some_and(|&b| !ends_a_number(b));
+    parse_error_prefix(&line[..end], number_cut)
 }
 
-/// [`parse_error_line`] of the first part of a line; `digit_follows` says
-/// the line went on with a digit after it. A number at the end of the
-/// prefix is then cut (`4` of `42`), so it is not read: the place ends
-/// before it.
-pub fn parse_error_prefix(line: &str, digit_follows: bool) -> Option<ErrorPlace<'_>> {
-    let line = if digit_follows {
+/// Whether byte `b`, right after a number, ends it as a place may: `:` or
+/// whitespace. A line cut before any other byte may have had its last
+/// number cut (`4` of `42`) or spoiled (`7` of `7x`).
+pub fn ends_a_number(b: u8) -> bool {
+    b == b':' || b.is_ascii_whitespace()
+}
+
+/// [`parse_error_line`] of the first part of a line; `number_cut` says the
+/// line went on after it with a byte that does not [end a
+/// number](ends_a_number). A number at the end of the prefix is then not
+/// read: the place ends before it, or there is none.
+pub fn parse_error_prefix(line: &str, number_cut: bool) -> Option<ErrorPlace<'_>> {
+    let line = if number_cut {
         line.trim_end_matches(|c: char| c.is_ascii_digit())
     } else {
         line
