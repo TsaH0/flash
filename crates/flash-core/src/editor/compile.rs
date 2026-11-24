@@ -469,11 +469,14 @@ impl Editor {
         let mut message = None;
         if let Some(end) = &update.end {
             c.running = false;
-            // The end closes the open line, which is parsed then; the cut
-            // note and the finish line are not.
+            // The end closes the open line, which is parsed then unless
+            // the cap cut it (the place may have gone on: `x.c:1` of
+            // `x.c:12`); the cut note and the finish line are not.
             if !c.pending_line.is_empty() {
                 piece.push('\n');
-                found.extend(c.take_lines("\n"));
+                if end.dropped == 0 {
+                    found.extend(c.take_lines("\n"));
+                }
             }
             if end.dropped > 0 {
                 piece.push_str(&format!(

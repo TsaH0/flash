@@ -1036,6 +1036,20 @@ fn review_a_newline_in_the_run_dir_keeps_error_lines_in_place() {
 }
 
 #[test]
+fn review_a_line_cut_by_the_output_cap_is_not_an_error() {
+    // The owner's reproducer: the kept output ended in `x.c:1` and the
+    // rest was cut, so the place may have gone on (`x.c:12`). The end
+    // still closes the line, but does not parse it.
+    let (mut ed, _) = editor();
+    let job = compile(&mut ed, "make");
+    ed.run_output(ended(job.id, "x.c:1", RunExit::Code(0), 5));
+    assert!(output(&ed).contains("x.c:1\noutput cut at 16 MiB"));
+    assert!(error_marks(&ed).is_empty());
+    press(&mut ed, "] q");
+    assert!(opens(&mut ed).is_empty());
+}
+
+#[test]
 fn error_places_are_resolved_and_clamped() {
     // The run directory is not Flash's working directory (`/work`).
     let (mut ed, v) = editor();
