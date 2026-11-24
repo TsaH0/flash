@@ -378,6 +378,33 @@ fn current_diagnostics_are_installed_as_decorated_markers() {
     assert!(diagnostic_ranges(&ed, doc).is_empty());
 }
 
+/// Owner audit: the old diagnostics were cleared before the new batch was
+/// checked, and one range inside a character refused the whole batch, so
+/// every valid diagnostic went. A bad range is moved to character
+/// boundaries; the rest are installed.
+#[test]
+fn review_one_bad_range_does_not_drop_the_batch() {
+    let (mut ed, doc, _) = attached_editor("\u{e9}t\u{e9}\n");
+    ed.lsp_diagnostics(batch(&ed, doc, 7, &[(0, 2, Severity::Error, "old")]));
+    let fx = ed.lsp_diagnostics(batch(
+        &ed,
+        doc,
+        7,
+        &[
+            (1, 2, Severity::Warning, "inside the first char"),
+            (2, 3, Severity::Error, "t"),
+        ],
+    ));
+    assert!(fx.markers);
+    assert_eq!(
+        diagnostic_ranges(&ed, doc),
+        [
+            (0, 2, Some("diagnostic.warning".into())),
+            (2, 3, Some("diagnostic.error".into()))
+        ]
+    );
+}
+
 #[test]
 fn stale_diagnostics_are_dropped() {
     let (mut ed, doc, view) = attached_editor("abc\n");
