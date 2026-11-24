@@ -22,8 +22,8 @@ use super::prompt::{PromptKind, ShellAction};
 use super::{DocumentId, Editor, Effects, ModeId, Request, ViewId};
 use crate::document::{CommitError, Revision};
 use crate::run::{
-    FILTER_OUTPUT_CAP, FilterDone, FilterError, FilterInput, FilterJob, FilterOutput, RunExit,
-    RunId,
+    FILTER_OUTPUT_CAP, FilterDone, FilterError, FilterInput, FilterJob, FilterOutput, FilterUse,
+    RunExit, RunId,
 };
 use crate::selection::{Range, Selection};
 use crate::{ChangeSet, Text, Transaction, TransactionError};
@@ -200,7 +200,11 @@ impl Editor {
             command: command.to_owned(),
             dir,
             input,
-            status_only: action == ShellAction::Keep,
+            output: match action {
+                ShellAction::Keep => FilterUse::Status,
+                ShellAction::PipeTo => FilterUse::Discard,
+                _ => FilterUse::Text,
+            },
         }));
         Effects {
             requests: true,
@@ -255,7 +259,7 @@ impl Editor {
         }
         match (output, c.action) {
             (FilterOutput::Statuses(ok), ShellAction::Keep) => self.keep_ranges(&c, &ok),
-            (FilterOutput::Texts(_), ShellAction::PipeTo) => Effects {
+            (FilterOutput::Discarded, ShellAction::PipeTo) => Effects {
                 message: self.report(None::<String>),
                 ..Effects::default()
             },
