@@ -56,14 +56,14 @@ impl Matcher {
     /// at the window's edges are those of the text). It reads at most
     /// `overrun` bytes past the window, so a match running further is cut
     /// short there. O(window + overrun) bytes, whatever the text's length.
+    /// An inverted or invalid window is an error.
     pub fn find_window(
         &self,
         text: &Text,
         window: Range<usize>,
         overrun: usize,
     ) -> Result<Vec<Range<usize>>, TextError> {
-        text.check_offset(window.start)?;
-        text.check_offset(window.end)?;
+        text.check_range(&window)?;
         let total = text.byte_len();
         let end = text.floor_char_boundary(window.end.saturating_add(overrun).min(total));
         let mut found = Vec::new();
@@ -241,15 +241,14 @@ impl Matcher {
     /// The edits replacing every non-empty match inside `range` (matches
     /// must lie within it; the regex sees the whole text) with
     /// `replacement`, where `$1`, `${name}`, and `$$` expand as in the
-    /// `regex` crate.
+    /// `regex` crate. An inverted or invalid range is an error.
     pub fn replacements(
         &self,
         text: &Text,
         range: Range<usize>,
         replacement: &str,
     ) -> Result<Vec<(Range<usize>, String)>, TextError> {
-        text.check_offset(range.start)?;
-        text.check_offset(range.end)?;
+        text.check_range(&range)?;
         let mut edits = Vec::new();
         let mut caps = self.regex.create_captures();
         let info = self.regex.group_info().clone();
@@ -652,6 +651,18 @@ mod tests {
         let a = Matcher::new("a+").unwrap();
         assert_eq!(a.find_window(&long, 0..2, 3).unwrap(), [0..5]);
         assert!(a.find_window(&long, 0..11, 0).is_err());
+    }
+
+    /// Owner audit: an inverted window or range found nothing instead of
+    /// saying the caller's range was wrong.
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn an_inverted_range_is_an_error() {
+        let t = Text::from("aaaa");
+        let a = Matcher::new("a").unwrap();
+        let inverted = TextError::InvertedRange { start: 3, end: 1 };
+        assert_eq!(a.find_window(&t, 3..1, 8), Err(inverted));
+        assert_eq!(a.replacements(&t, 3..1, "b"), Err(inverted));
     }
 
     #[test]
