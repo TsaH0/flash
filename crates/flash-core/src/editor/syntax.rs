@@ -585,18 +585,35 @@ impl Editor {
         let current = done.revision == document.revision();
         let mut starts: Vec<usize> = Vec::new();
         let mut ends: Vec<usize> = Vec::new();
+        // The windows the result covers, mapped as its spans are (starts
+        // after an insert at them, ends before), so each span stays inside
+        // its window.
+        let mut windows = done.windows.clone();
         if !current {
             starts = done.spans.iter().map(|s| s.start).collect();
             ends = done.spans.iter().map(|s| s.end).collect();
+            let mut window_starts: Vec<usize> = windows.iter().map(|w| w.start).collect();
+            let mut window_ends: Vec<usize> = windows.iter().map(|w| w.end).collect();
             if document
                 .map_from(done.revision, &mut starts, Assoc::After)
                 .is_err()
                 || document
                     .map_from(done.revision, &mut ends, Assoc::Before)
                     .is_err()
+                || document
+                    .map_from(done.revision, &mut window_starts, Assoc::After)
+                    .is_err()
+                || document
+                    .map_from(done.revision, &mut window_ends, Assoc::Before)
+                    .is_err()
             {
                 return Effects::default();
             }
+            windows = window_starts
+                .into_iter()
+                .zip(window_ends)
+                .map(|(a, b)| a..b.max(a))
+                .collect();
         }
         let scopes = self.capture_scopes(&done.language, &done.captures);
         let spans: Vec<SyntaxSpan> = if current {
@@ -634,7 +651,7 @@ impl Editor {
         else {
             return Effects::default();
         };
-        state.cache.install(spans);
+        state.cache.install(spans, &windows);
         state.installed_job = done.job;
         Effects {
             syntax: true,

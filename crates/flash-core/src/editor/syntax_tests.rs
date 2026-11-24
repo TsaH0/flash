@@ -494,6 +494,31 @@ fn review_result_for_scrolled_windows_at_the_same_revision_is_installed() {
     assert_eq!(spans(&ed, doc, far..far + 10), [(far, far + 3)]);
 }
 
+/// Owner syntax review: scroll from A to B and back to A. B's result,
+/// arriving after the scroll back, replaced the whole cache and blanked
+/// A's valid colors until A's own result came. A result replaces spans in
+/// its windows only.
+#[test]
+fn review_a_result_for_other_windows_keeps_the_spans_outside_them() {
+    let text = lines(2000);
+    let (mut ed, doc, view) = rust_editor(&text);
+    let first = one_job(&mut ed);
+    assert!(ed.syntax_done(done(&first, &[(0, 3)])).syntax);
+    let t = Text::from(text.as_str());
+    let far = t.line_start(1500).unwrap();
+    ed.set_selection(view, Selection::point(far)).unwrap();
+    let b = one_job(&mut ed);
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    let back = one_job(&mut ed);
+    assert!(ed.syntax_done(done(&b, &[(far, far + 3)])).syntax);
+    assert_eq!(spans(&ed, doc, 0..10), [(0, 3)], "A keeps its colors");
+    assert_eq!(spans(&ed, doc, far..far + 10), [(far, far + 3)]);
+    // A's own result replaces A's spans, and keeps B's.
+    assert!(ed.syntax_done(done(&back, &[(4, 5)])).syntax);
+    assert_eq!(spans(&ed, doc, 0..10), [(4, 5)]);
+    assert_eq!(spans(&ed, doc, far..far + 10), [(far, far + 3)]);
+}
+
 /// A second view of the document (a split) asks for its windows at the
 /// same revision; its result must be installed.
 #[test]

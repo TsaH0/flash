@@ -142,20 +142,70 @@ pub struct SyntaxDone {
     pub error: Option<String>,
 }
 
+/// The most spans a cache keeps from earlier results outside the newest
+/// one's windows; past it, an install keeps only its own.
+pub(crate) const SPANS_KEPT_MAX: usize = 1 << 16;
+
 /// The highlights a document draws: sorted, disjoint spans over the
-/// windows the last installed result covered, mapped to the current
-/// revision. Spans an edit touched since are provisional (kept, mapped)
-/// until the next result replaces them.
+/// windows installed results covered, mapped to the current revision.
+/// Spans an edit touched since are provisional (kept, mapped) until a
+/// result for their bytes replaces them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SpanCache {
     spans: Vec<SyntaxSpan>,
 }
 
 impl SpanCache {
-    /// Replaces the spans with a result's (already mapped to the current
-    /// text).
-    pub(crate) fn install(&mut self, spans: Vec<SyntaxSpan>) {
-        self.spans = spans;
+    /// Installs a result's `spans` for its `windows` (sorted, disjoint;
+    /// both already mapped to the current text, each span inside a
+    /// window): the spans inside the windows are replaced, and those
+    /// outside are kept, cut at the windows' edges, so a result for other
+    /// lines (a scroll away and back) never blanks valid ones (owner
+    /// syntax review). Over [`SPANS_KEPT_MAX`] spans, only the result's
+    /// are kept. O(spans kept + new spans + windows).
+    pub(crate) fn install(&mut self, spans: Vec<SyntaxSpan>, windows: &[Range<usize>]) {
+        if self.spans.len() + spans.len() > SPANS_KEPT_MAX {
+            self.spans = spans;
+            return;
+        }
+        let windows: Vec<&Range<usize>> = windows.iter().filter(|w| !w.is_empty()).collect();
+        let mut kept: Vec<SyntaxSpan> = Vec::with_capacity(self.spans.len());
+        for s in &self.spans {
+            let mut from = s.start;
+            let first = windows.partition_point(|w| w.end <= s.start);
+            for w in &windows[first..] {
+                if w.start >= s.end {
+                    break;
+                }
+                if w.start > from {
+                    kept.push(SyntaxSpan {
+                        end: w.start,
+                        start: from,
+                        ..*s
+                    });
+                }
+                from = from.max(w.end);
+                if from >= s.end {
+                    break;
+                }
+            }
+            if from < s.end {
+                kept.push(SyntaxSpan { start: from, ..*s });
+            }
+        }
+        // Both sorted, and disjoint from each other: merged by start.
+        let mut merged = Vec::with_capacity(kept.len() + spans.len());
+        let (mut a, mut b) = (kept.into_iter().peekable(), spans.into_iter().peekable());
+        loop {
+            let next = match (a.peek(), b.peek()) {
+                (Some(x), Some(y)) if x.start <= y.start => a.next(),
+                (Some(_), Some(_)) | (None, Some(_)) => b.next(),
+                (Some(_), None) => a.next(),
+                (None, None) => break,
+            };
+            merged.extend(next);
+        }
+        self.spans = merged;
     }
 
     /// Maps every span through a change's edit groups (`groups_into`):
