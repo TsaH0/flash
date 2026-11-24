@@ -7,7 +7,9 @@ use std::path::PathBuf;
 
 use super::test_keys::{covers, press};
 use super::*;
-use crate::run::{FilterDone, FilterError, FilterInput, FilterJob, FilterOutput, RunExit, RunId};
+use crate::run::{
+    FilterDone, FilterError, FilterInput, FilterJob, FilterOutput, FilterUse, RunExit, RunId,
+};
 
 /// An editor with Flash's working directory `/work` and one view of `s`
 /// at `/proj/a.txt`.
@@ -137,7 +139,7 @@ fn pipe_replaces_each_selection_in_one_undo_step() {
     assert_eq!(job.command, "tr a-z A-Z");
     assert_eq!(job.dir, PathBuf::from("/proj"));
     assert_eq!(job.input, each(&["abc", "def", "xyz\n"]));
-    assert!(!job.status_only);
+    assert_eq!(job.output, FilterUse::Text);
     assert_eq!(ed.message(), "tr a-z A-Z: running");
     // Nothing changes while it runs.
     assert_eq!(text_of(&ed, v), "abc def\nxyz\n");
@@ -162,7 +164,7 @@ fn insert_and_append_use_one_output() {
     select(&mut ed, v, &[(0, 2), (5, 3)], 0);
     let job = start(&mut ed, "!", "insert-output: ", "printf X");
     assert_eq!(job.input, FilterInput::Once);
-    assert!(!job.status_only);
+    assert_eq!(job.output, FilterUse::Text);
     // The first range's text (`ab`) has no final newline: one is dropped.
     ed.filter_done(texts(job.id, &["X\n"]));
     assert_eq!(text_of(&ed, v), "Xab Xcd\n");
@@ -194,9 +196,12 @@ fn pipe_to_changes_nothing() {
     select(&mut ed, v, &[(0, 3), (4, 7)], 1);
     let job = start(&mut ed, "A-|", "pipe-to: ", "wc -c");
     assert_eq!(job.input, each(&["abc", "def"]));
-    assert!(!job.status_only);
+    assert_eq!(job.output, FilterUse::Discard);
     let before = revision(&ed, v);
-    ed.filter_done(texts(job.id, &["3\n", "3\n"]));
+    ed.filter_done(FilterDone {
+        id: job.id,
+        result: Ok(FilterOutput::Discarded),
+    });
     assert_eq!(text_of(&ed, v), "abc def\n");
     assert_eq!(revision(&ed, v), before);
     assert_eq!(ranges(&ed, v), (vec![(0, 3), (4, 7)], 1));
@@ -216,7 +221,7 @@ fn keep_pipe_keeps_successes() {
     select(&mut ed, v, &four, 2);
     let job = start(&mut ed, "$", "keep-pipe: ", "grep -q a");
     assert_eq!(job.input, each(&["a", "b", "c", "d"]));
-    assert!(job.status_only);
+    assert_eq!(job.output, FilterUse::Status);
     let before = revision(&ed, v);
     ed.filter_done(statuses(job.id, &[true, false, false, true]));
     assert_eq!(ranges(&ed, v), (vec![(0, 1), (6, 7)], 1));
@@ -242,15 +247,20 @@ fn select_mode_has_the_same_filters() {
     let (mut ed, v) = editor("abc def\n");
     select(&mut ed, v, &[(0, 3), (4, 7)], 0);
     press(&mut ed, "v");
-    for (keys, label, input, status_only) in [
-        ("|", "pipe: ", each(&["abc", "def"]), false),
-        ("A-|", "pipe-to: ", each(&["abc", "def"]), false),
-        ("!", "insert-output: ", FilterInput::Once, false),
-        ("A-!", "append-output: ", FilterInput::Once, false),
-        ("$", "keep-pipe: ", each(&["abc", "def"]), true),
+    for (keys, label, input, output) in [
+        ("|", "pipe: ", each(&["abc", "def"]), FilterUse::Text),
+        (
+            "A-|",
+            "pipe-to: ",
+            each(&["abc", "def"]),
+            FilterUse::Discard,
+        ),
+        ("!", "insert-output: ", FilterInput::Once, FilterUse::Text),
+        ("A-!", "append-output: ", FilterInput::Once, FilterUse::Text),
+        ("$", "keep-pipe: ", each(&["abc", "def"]), FilterUse::Status),
     ] {
         let job = start(&mut ed, keys, label, "cat");
-        assert_eq!((job.input, job.status_only), (input, status_only), "{keys}");
+        assert_eq!((job.input, job.output), (input, output), "{keys}");
         assert_eq!(ed.view(v).unwrap().mode(), ModeId::EXTEND, "{keys}");
         press(&mut ed, "esc");
         // `esc` in select mode leaves it, and stops nothing.

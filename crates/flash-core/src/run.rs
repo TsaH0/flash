@@ -48,8 +48,20 @@ pub struct FilterJob {
     pub command: String,
     pub dir: PathBuf,
     pub input: FilterInput,
-    /// `$`: only whether each run exits 0 matters.
-    pub status_only: bool,
+    pub output: FilterUse,
+}
+
+/// What a filter's stdout is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterUse {
+    /// `|`, `!`, `A-!`: the text goes into the document; the first
+    /// failure stops the filter.
+    Text,
+    /// `$`: every input runs; only whether each exits 0 matters.
+    Status,
+    /// `A-|`: stdout is discarded, not kept or decoded; the first failure
+    /// stops the filter.
+    Discard,
 }
 
 /// How a run ended.
@@ -83,6 +95,8 @@ pub struct RunUpdate {
 pub enum FilterOutput {
     Texts(Vec<String>),
     Statuses(Vec<bool>),
+    /// [`FilterUse::Discard`]: every input ran and exited 0.
+    Discarded,
 }
 
 /// Why a filter failed.

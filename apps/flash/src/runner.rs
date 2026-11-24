@@ -61,7 +61,7 @@ use std::time::{Duration, Instant};
 
 use flash_core::{
     CompileJob, FILTER_OUTPUT_CAP, FilterDone, FilterError, FilterInput, FilterJob, FilterOutput,
-    RUN_OUTPUT_CAP, RUN_TAKE_MAX, RunEnd, RunExit, RunId, RunUpdate, STOP_GRACE,
+    FilterUse, RUN_OUTPUT_CAP, RUN_TAKE_MAX, RunEnd, RunExit, RunId, RunUpdate, STOP_GRACE,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{Errno, ioctl_fionread, read};
@@ -999,12 +999,18 @@ fn run_filter(job: FilterJob, ctl: &Mutex<FilterCtl>) -> Result<FilterOutput, Fi
     let mut texts = Vec::new();
     let mut statuses = Vec::new();
     for (index, input) in inputs.into_iter().enumerate() {
-        let cap = if job.status_only { 0 } else { room };
+        // Only text that goes into the document is kept (and so cut or
+        // decoded); the rest is read and dropped.
+        let cap = if job.output == FilterUse::Text {
+            room
+        } else {
+            0
+        };
         let one = filter_once(&job.command, &job.dir, input, cap, ctl)?;
         if one.exit == RunExit::Stopped {
             return Err(FilterError::Stopped);
         }
-        if job.status_only {
+        if job.output == FilterUse::Status {
             statuses.push(one.exit == RunExit::Code(0));
             continue;
         }
@@ -1018,6 +1024,9 @@ fn run_filter(job: FilterJob, ctl: &Mutex<FilterCtl>) -> Result<FilterOutput, Fi
                 stderr_line: stderr.lines().next().unwrap_or("").to_owned(),
             });
         }
+        if job.output == FilterUse::Discard {
+            continue;
+        }
         if one.cut {
             return Err(FilterError::Truncated);
         }
@@ -1025,10 +1034,10 @@ fn run_filter(job: FilterJob, ctl: &Mutex<FilterCtl>) -> Result<FilterOutput, Fi
         let text = String::from_utf8(one.stdout).map_err(|_| FilterError::NotUtf8 { index })?;
         texts.push(text);
     }
-    Ok(if job.status_only {
-        FilterOutput::Statuses(statuses)
-    } else {
-        FilterOutput::Texts(texts)
+    Ok(match job.output {
+        FilterUse::Text => FilterOutput::Texts(texts),
+        FilterUse::Status => FilterOutput::Statuses(statuses),
+        FilterUse::Discard => FilterOutput::Discarded,
     })
 }
 

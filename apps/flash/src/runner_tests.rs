@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use flash_core::{
     CompileJob, FILTER_OUTPUT_CAP, FilterDone, FilterError, FilterInput, FilterJob, FilterOutput,
-    RUN_OUTPUT_CAP, RUN_TAKE_MAX, RunEnd, RunExit, RunId, STOP_GRACE,
+    FilterUse, RUN_OUTPUT_CAP, RUN_TAKE_MAX, RunEnd, RunExit, RunId, STOP_GRACE,
 };
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
@@ -535,7 +535,7 @@ fn at_most_one_wake_is_queued() {
                     command: "echo f".to_owned(),
                     dir: here(),
                     input: FilterInput::Once,
-                    status_only: false,
+                    output: FilterUse::Text,
                 });
             }
             // A slow frame: the new runs produce before the wake is
@@ -591,7 +591,7 @@ fn review_a_take_before_its_wake_is_received_keeps_the_flag() {
         command: "true".to_owned(),
         dir: here(),
         input: FilterInput::Once,
-        status_only: false,
+        output: FilterUse::Text,
     };
     // A wake, received; its take empties the outbox.
     let id = compile(&mut runner, 1, "true");
@@ -970,14 +970,14 @@ fn the_end_does_not_wait_for_a_descendant_holding_the_pipe() {
     assert!(alive, "the descendant was not signalled");
 }
 
-fn filter(runner: &mut Runner, command: &str, input: FilterInput, status_only: bool) -> RunId {
+fn filter(runner: &mut Runner, command: &str, input: FilterInput, output: FilterUse) -> RunId {
     let id = RunId(1);
     runner.filter(FilterJob {
         id,
         command: command.to_owned(),
         dir: here(),
         input,
-        status_only,
+        output,
     });
     id
 }
@@ -1002,7 +1002,12 @@ fn filter_done(runner: &Runner) -> FilterDone {
 #[test]
 fn filters_pipe_each_input() {
     let (mut runner, wakes) = runner();
-    let id = filter(&mut runner, "tr a-z A-Z", each(&["ab", "cd\n"]), false);
+    let id = filter(
+        &mut runner,
+        "tr a-z A-Z",
+        each(&["ab", "cd\n"]),
+        FilterUse::Text,
+    );
     let done = filter_done(&runner);
     assert_eq!(done.id, id);
     assert_eq!(
@@ -1021,7 +1026,7 @@ fn a_filter_spawn_error_is_reported() {
         command: "true".to_owned(),
         dir: PathBuf::from("/nonexistent/flash-runner-test"),
         input: FilterInput::Once,
-        status_only: false,
+        output: FilterUse::Text,
     });
     let done = filter_done(&runner);
     assert!(
@@ -1033,7 +1038,7 @@ fn a_filter_spawn_error_is_reported() {
 #[test]
 fn filter_once_runs_once() {
     let (mut runner, _) = runner();
-    filter(&mut runner, "echo $$", FilterInput::Once, false);
+    filter(&mut runner, "echo $$", FilterInput::Once, FilterUse::Text);
     match filter_done(&runner).result {
         Ok(FilterOutput::Texts(texts)) => {
             assert_eq!(texts.len(), 1);
@@ -1050,7 +1055,7 @@ fn filter_nonzero_fails_with_stderr() {
         &mut runner,
         "echo bad >&2; exit 1",
         FilterInput::Once,
-        false,
+        FilterUse::Text,
     );
     assert_eq!(
         filter_done(&runner).result,
@@ -1065,11 +1070,55 @@ fn filter_nonzero_fails_with_stderr() {
 #[test]
 fn status_only_reports_each() {
     let (mut runner, _) = runner();
-    filter(&mut runner, "grep -q a", each(&["a", "b"]), true);
+    filter(
+        &mut runner,
+        "grep -q a",
+        each(&["a", "b"]),
+        FilterUse::Status,
+    );
     assert_eq!(
         filter_done(&runner).result,
         Ok(FilterOutput::Statuses(vec![true, false]))
     );
+}
+
+#[test]
+fn review_pipe_to_discards_stdout_and_runs_every_input() {
+    // The owner's reproducer: two selections and a command that exits 0
+    // with stdout that is not UTF-8; only the first input reached the
+    // command. `A-|` uses no output, so none is kept or checked.
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (mut runner, _) = runner();
+    let command = format!(r"cat >> {}; printf '\377'", log.display());
+    filter(&mut runner, &command, each(&["a", "b"]), FilterUse::Discard);
+    assert_eq!(filter_done(&runner).result, Ok(FilterOutput::Discarded));
+    assert_eq!(fs::read_to_string(&log).unwrap(), "ab");
+}
+
+#[test]
+fn pipe_to_keeps_no_output_and_stops_at_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    // Output past the cap is not a cut: it is not kept at all.
+    let (mut first, _) = runner();
+    let over = FILTER_OUTPUT_CAP + 1;
+    let command = format!(r"head -c {over} /dev/zero");
+    filter(&mut first, &command, each(&["a", "b"]), FilterUse::Discard);
+    assert_eq!(filter_done(&first).result, Ok(FilterOutput::Discarded));
+    // The first failure stops the rest, as `|` does.
+    let (mut second, _) = runner();
+    let command = format!("cat >> {}; echo no >&2; exit 3", log.display());
+    filter(&mut second, &command, each(&["a", "b"]), FilterUse::Discard);
+    assert_eq!(
+        filter_done(&second).result,
+        Err(FilterError::Exit {
+            index: 0,
+            exit: RunExit::Code(3),
+            stderr_line: "no".into(),
+        })
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), "a");
 }
 
 #[test]
@@ -1078,7 +1127,7 @@ fn filter_truncated() {
     let half = FILTER_OUTPUT_CAP / 2 + 1;
     let (mut runner, _) = runner();
     let command = format!(r"head -c {half} /dev/zero | tr '\0' x");
-    filter(&mut runner, &command, each(&["", ""]), false);
+    filter(&mut runner, &command, each(&["", ""]), FilterUse::Text);
     assert_eq!(filter_done(&runner).result, Err(FilterError::Truncated));
 }
 
@@ -1090,7 +1139,7 @@ fn review_a_failing_filter_over_the_cap_reports_its_failure() {
     let (mut runner, _) = runner();
     let over = FILTER_OUTPUT_CAP + 1;
     let command = format!(r"head -c {over} /dev/zero | tr '\0' x; echo oops >&2; exit 7");
-    filter(&mut runner, &command, FilterInput::Once, false);
+    filter(&mut runner, &command, FilterInput::Once, FilterUse::Text);
     assert_eq!(
         filter_done(&runner).result,
         Err(FilterError::Exit {
@@ -1104,7 +1153,12 @@ fn review_a_failing_filter_over_the_cap_reports_its_failure() {
 #[test]
 fn filter_not_utf8() {
     let (mut runner, _) = runner();
-    filter(&mut runner, r"printf '\377'", FilterInput::Once, false);
+    filter(
+        &mut runner,
+        r"printf '\377'",
+        FilterInput::Once,
+        FilterUse::Text,
+    );
     assert_eq!(
         filter_done(&runner).result,
         Err(FilterError::NotUtf8 { index: 0 })
@@ -1114,7 +1168,7 @@ fn filter_not_utf8() {
 #[test]
 fn filter_stop() {
     let (mut runner, _) = runner();
-    let id = filter(&mut runner, "sleep 600", FilterInput::Once, false);
+    let id = filter(&mut runner, "sleep 600", FilterInput::Once, FilterUse::Text);
     thread::sleep(Duration::from_millis(200));
     let stopped_at = Instant::now();
     runner.stop(id);
@@ -1127,7 +1181,7 @@ fn a_filter_input_larger_than_the_pipe_does_not_block() {
     let input: String = (0..110_000).map(|i| format!("{i:09}\n")).collect();
     assert!(input.len() >= 1 << 20);
     let (mut runner, _) = runner();
-    filter(&mut runner, "cat", each(&[&input]), false);
+    filter(&mut runner, "cat", each(&[&input]), FilterUse::Text);
     assert_eq!(
         filter_done(&runner).result,
         Ok(FilterOutput::Texts(vec![input]))
