@@ -504,19 +504,45 @@ enum Mark {
     Cursor,
 }
 
-/// The decorated, non-empty markers of `doc` touching `range`, with
-/// their scopes' styles, sorted by start, into `out`. O(log markers +
-/// hits).
+/// The decorated markers of `doc` touching `range`, with their scopes'
+/// styles, sorted by start, into `out`. An empty one (a point
+/// diagnostic) is drawn over the grapheme at its position, or at a line
+/// end over the one before it, and on an empty line not at all (owner
+/// audit: it was drawn nowhere). O(log markers + hits).
 fn decorated(editor: &Editor, doc: &Document, range: Span<usize>, out: &mut Vec<Decoration>) {
     out.clear();
     if doc.markers().is_empty() {
         return;
     }
+    let text = doc.text();
     doc.markers().for_each_in(range.start..=range.end, |m| {
-        if let Some(scope) = m.decoration.filter(|_| m.start < m.end) {
-            out.push((m.start..m.end, editor.scope_style(scope)));
-        }
+        let Some(scope) = m.decoration else {
+            return;
+        };
+        let span = if m.start < m.end {
+            m.start..m.end
+        } else if byte_at(text, m.start).is_some_and(|b| !is_line_break(b)) {
+            // One byte: the grapheme containing it is drawn.
+            m.start..m.start + 1
+        } else if m.start > 0 && byte_at(text, m.start - 1).is_some_and(|b| !is_line_break(b)) {
+            // Still sorted: markers come in order of start, then end, so
+            // every one before this empty one starts before `m.start`.
+            m.start - 1..m.start
+        } else {
+            return;
+        };
+        out.push((span, editor.scope_style(scope)));
     });
+}
+
+/// The byte at `offset`, if it is inside the text. O(log n).
+fn byte_at(text: &Text, offset: usize) -> Option<u8> {
+    let (chunk, start) = text.chunk_containing(offset)?;
+    chunk.as_bytes().get(offset - start).copied()
+}
+
+fn is_line_break(b: u8) -> bool {
+    b == b'\n' || b == b'\r'
 }
 
 /// What a span is styled with besides the text and selection: search
