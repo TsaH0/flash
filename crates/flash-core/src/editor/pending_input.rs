@@ -431,17 +431,25 @@ impl Editor {
                 Arg::Char(c) => &*c.encode_utf8(&mut buf),
                 Arg::LineEnding => ending.as_str(),
             };
-            let mut edits = Vec::new();
+            // A range inside a grapheme is widened to whole graphemes
+            // first, so every grapheme it touches is replaced (backlog
+            // B03); ranges that then overlap (two in one grapheme) are
+            // replaced once (owner review 6).
+            let mut spans: Vec<(usize, usize)> = Vec::new();
             for r in sel.ranges().iter().filter(|r| !r.is_empty()) {
-                // A range inside a grapheme is widened to whole graphemes
-                // first, so every grapheme it touches is replaced (backlog
-                // B03).
                 text.check_offset(r.start())?;
                 text.check_offset(r.end())?;
                 let (start, end) = (
                     mode::floor_grapheme(text, r.start()),
                     mode::ceil_grapheme(text, r.end()),
                 );
+                match spans.last_mut() {
+                    Some(last) if start < last.1 => last.1 = last.1.max(end),
+                    _ => spans.push((start, end)),
+                }
+            }
+            let mut edits = Vec::new();
+            for (start, end) in spans {
                 let n = text
                     .graphemes(start, crate::text::Direction::Forward)?
                     .scan(start, |pos, g| {

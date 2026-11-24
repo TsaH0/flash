@@ -164,6 +164,19 @@ fn b03_replace_never_splits_a_grapheme() {
     assert_eq!(text(&ed, v), "xb");
 }
 
+/// Owner review 6: `a` and its combining accent selected apart (regex
+/// `.`), then `r X`: both widen to the one grapheme, the edits overlapped
+/// and `r` was refused. The grapheme is replaced once.
+#[test]
+fn review_replace_with_two_selections_in_one_grapheme() {
+    let (mut ed, v) = editor("a\u{301}b");
+    select(&mut ed, v, &[(0, 1), (1, 3)]);
+    press(&mut ed, "r X");
+    assert_eq!(text(&ed, v), "Xb");
+    press(&mut ed, "u");
+    assert_eq!(text(&ed, v), "a\u{301}b");
+}
+
 /// B04: insert `C-u` with cursors whose deletions overlap deletes their
 /// union.
 #[test]
