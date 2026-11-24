@@ -79,19 +79,30 @@ pub fn content_hash(text: &Text) -> u64 {
     hash.finish()
 }
 
-/// Writes a trace: the header on creation, then one line per entry.
+/// Writes a trace: the header on creation, then one line per entry. A
+/// line longer than [`DEFAULT_MAX_LINE`] (which a [`TraceReader`] with the
+/// default limit would refuse) is not written: [`TraceError::LineTooLong`].
 pub struct TraceWriter<W: Write> {
     out: W,
+    /// 1-based number of the last line written.
+    line: usize,
+    /// The line being written, before it goes out.
+    buf: Vec<u8>,
 }
 
 impl<W: Write> TraceWriter<W> {
-    pub fn new(mut out: W, header: &TraceHeader) -> Result<Self, TraceError> {
-        write_line(&mut out, header)?;
-        Ok(TraceWriter { out })
+    pub fn new(out: W, header: &TraceHeader) -> Result<Self, TraceError> {
+        let mut writer = TraceWriter {
+            out,
+            line: 0,
+            buf: Vec::new(),
+        };
+        writer.write_line(header)?;
+        Ok(writer)
     }
 
     pub fn write(&mut self, entry: &TraceEntry) -> Result<(), TraceError> {
-        write_line(&mut self.out, entry)
+        self.write_line(entry)
     }
 
     /// Flushes and returns the writer.
@@ -99,15 +110,27 @@ impl<W: Write> TraceWriter<W> {
         self.out.flush()?;
         Ok(self.out)
     }
-}
 
-fn write_line(out: &mut impl Write, value: &impl Serialize) -> Result<(), TraceError> {
-    serde_json::to_writer(&mut *out, value).map_err(|e| TraceError::Json {
-        line: 0,
-        message: e.to_string(),
-    })?;
-    out.write_all(b"\n")?;
-    Ok(())
+    fn write_line(&mut self, value: &impl Serialize) -> Result<(), TraceError> {
+        let line = self.line + 1;
+        self.buf.clear();
+        serde_json::to_writer(&mut self.buf, value).map_err(|e| TraceError::Json {
+            line,
+            message: e.to_string(),
+        })?;
+        // Escaping can make a line several times its text (a NUL is six
+        // bytes): checked here, so every trace written can be read back.
+        if self.buf.len() > DEFAULT_MAX_LINE {
+            return Err(TraceError::LineTooLong {
+                line,
+                max: DEFAULT_MAX_LINE,
+            });
+        }
+        self.buf.push(b'\n');
+        self.out.write_all(&self.buf)?;
+        self.line = line;
+        Ok(())
+    }
 }
 
 /// Reads a trace: the header on creation, then entries as an iterator,
@@ -275,7 +298,7 @@ pub enum TraceError {
     Io(io::ErrorKind, String),
     /// The input has no header line.
     MissingHeader,
-    /// Line `line` (1-based; 0 when writing) is not a valid header or entry.
+    /// Line `line` (1-based) is not a valid header or entry.
     Json { line: usize, message: String },
     /// Line `line` is longer than `max` bytes.
     LineTooLong { line: usize, max: usize },

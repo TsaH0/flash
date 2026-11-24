@@ -151,6 +151,36 @@ fn read_rejects_malformed() {
 }
 
 #[test]
+fn review_the_writer_refuses_a_line_the_reader_would_refuse() {
+    // Owner review 4: a 3 MiB paste of NULs was recorded, but JSON writes
+    // each NUL as six bytes (`\u0000`), so its line was past the reader's
+    // 16 MiB limit and the trace could not be replayed. The writer now
+    // refuses it and writes none of it; the app stops recording on it.
+    let header = header_for(&Text::from(""));
+    let mut writer = TraceWriter::new(Vec::new(), &header).unwrap();
+    let ok = TraceEntry {
+        t_ns: 1,
+        event: Event::Paste { text: "ok".into() },
+    };
+    writer.write(&ok).unwrap();
+    let nuls = TraceEntry {
+        t_ns: 2,
+        event: Event::Paste {
+            text: "\0".repeat(3 << 20),
+        },
+    };
+    assert_eq!(
+        writer.write(&nuls),
+        Err(TraceError::LineTooLong {
+            line: 3,
+            max: DEFAULT_MAX_LINE,
+        })
+    );
+    let bytes = writer.into_inner().unwrap();
+    assert_eq!(read_all(&bytes, DEFAULT_MAX_LINE).unwrap().1, [ok]);
+}
+
+#[test]
 fn read_bounds_line_length() {
     let text = Text::from("ab");
     let header = header_for(&text);
