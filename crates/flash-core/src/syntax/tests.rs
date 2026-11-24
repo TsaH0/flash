@@ -251,3 +251,36 @@ fn the_syntax_option_turns_highlighting_off_and_on() {
     assert!(ed.document(doc).unwrap().is_highlighted());
     assert_eq!(ed.language_name(doc), Some("rust"));
 }
+
+/// A cached span across a window's edge keeps its parts outside the
+/// window; past the cap only the new result is kept.
+#[test]
+fn an_install_replaces_spans_inside_its_windows_only() {
+    use crate::marker::ScopeId;
+    let span = |start, end, scope| SyntaxSpan {
+        start,
+        end,
+        scope: ScopeId(scope),
+    };
+    let mut cache = SpanCache::default();
+    cache.install(vec![span(0, 10, 1), span(20, 30, 1)], &[0..30]);
+    cache.install(vec![span(3, 4, 2)], &[3..5, 25..26, 40..40]);
+    assert_eq!(
+        cache.spans_in(0..100),
+        [
+            span(0, 3, 1),
+            span(3, 4, 2),
+            span(5, 10, 1),
+            span(20, 25, 1),
+            span(26, 30, 1),
+        ]
+    );
+    let many: Vec<SyntaxSpan> = (0..cache::SPANS_KEPT_MAX)
+        .map(|i| span(100 + 2 * i, 101 + 2 * i, 3))
+        .collect();
+    cache.install(many, &[100..100 + 2 * cache::SPANS_KEPT_MAX]);
+    assert!(
+        cache.spans_in(0..100).is_empty(),
+        "over the cap: only the result"
+    );
+}
