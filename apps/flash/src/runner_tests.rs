@@ -369,6 +369,42 @@ fn a_character_cut_by_the_cap_is_dropped() {
 }
 
 #[test]
+fn review_the_cap_bounds_the_decoded_text() {
+    // The owner's reproducer: bytes that are not UTF-8 each become a
+    // three-byte U+FFFD, so a cap on bytes read kept 48 MiB of text. The
+    // cap counts the text kept; `dropped` still counts bytes read.
+    let (mut runner, _) = runner();
+    let id = compile(
+        &mut runner,
+        1,
+        &format!(r"head -c {RUN_OUTPUT_CAP} /dev/zero | tr '\0' '\377'"),
+    );
+    let (text, end) = finish(&runner, id);
+    let shown = RUN_OUTPUT_CAP / 3;
+    assert_eq!(text.len(), shown * 3, "whole characters up to the cap");
+    assert!(text.chars().all(|c| c == char::REPLACEMENT_CHARACTER));
+    assert_eq!(end.dropped, (RUN_OUTPUT_CAP - shown) as u64);
+}
+
+#[test]
+fn a_character_cut_short_at_the_end_still_fits_the_cap() {
+    // A run that ends in the start of a character shows U+FFFD for it,
+    // unless that would go past the cap.
+    let (mut full, _) = runner();
+    let fill = RUN_OUTPUT_CAP - 1;
+    let command = format!(r"head -c {fill} /dev/zero | tr '\0' x; printf '\303'");
+    let id = compile(&mut full, 1, &command);
+    let (text, end) = finish(&full, id);
+    assert_eq!(text.len(), fill);
+    assert_eq!(end.dropped, 1);
+    let (mut short, _) = runner();
+    let id = compile(&mut short, 1, r"printf 'a\303'");
+    let (text, end) = finish(&short, id);
+    assert_eq!(text, "a\u{fffd}");
+    assert_eq!(end.dropped, 0);
+}
+
+#[test]
 fn one_wake_while_output_waits() {
     let (mut runner, wakes) = runner();
     let id = compile(&mut runner, 1, "seq 1 200000");
