@@ -56,7 +56,9 @@ use flash_core::trace::{
     self, DEFAULT_MAX_LINE, TRACE_VERSION, TraceEntry, TraceHeader, TraceReader, TraceSource,
     TraceWriter,
 };
-use flash_core::{Document, Editor, Effects, Owner, RUN_TAKE_MAX, Request, Text, Timestamp, file};
+use flash_core::{
+    Document, Editor, Effects, Event, Owner, RUN_TAKE_MAX, Request, Text, Timestamp, file,
+};
 use flash_lsp::{Lsp, LspEvent};
 use flash_syntax::SyntaxWorker;
 use flash_term::{Renderer, Strategy, convert, terminal as term};
@@ -509,6 +511,24 @@ fn suspend() -> io::Result<()> {
     term::enter()
 }
 
+/// After the process was stopped and continued: a resize while it was
+/// stopped went to the foreground job (the shell), never here, so the
+/// terminal is asked for its size again (owner audit). A changed size is
+/// handled as a [`Event::Resize`] and recorded like any input.
+fn resync_size(editor: &mut Editor, session: Instant, entries: &mut Vec<TraceEntry>) -> Effects {
+    let Ok((width, height)) = terminal::size() else {
+        return Effects::default();
+    };
+    if (width, height) == editor.screen() {
+        return Effects::default();
+    }
+    let t_ns = event_time(session, Instant::now());
+    let event = Event::Resize { width, height };
+    let fx = editor.handle_at(&event, Timestamp::from_nanos(t_ns));
+    entries.push(TraceEntry { t_ns, event });
+    fx
+}
+
 /// The trace being recorded (`FLASH_TRACE`), if any, and why recording
 /// stopped, if it did.
 struct Recording {
@@ -709,6 +729,8 @@ fn run_loop(
         let start = Instant::now();
         let mut redraw = false;
         let mut full_redraw = false;
+        // The process was stopped and continued in this frame.
+        let mut resumed = false;
         // Whether a take was due when the frame began, and whether the last
         // take left a backlog.
         let (due, backlogged) = (schedule.is_due(), backlog);
@@ -722,6 +744,7 @@ fn run_loop(
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
+            resumed |= handled.suspended;
         }
         // A take due from the last frame: now if no input is waiting, or
         // if it has waited RUN_DUE_MAX behind input.
@@ -733,6 +756,7 @@ fn run_loop(
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
+            resumed |= handled.suspended;
         }
         let mut next = first;
         while let Some(msg) = next.take() {
@@ -764,8 +788,12 @@ fn run_loop(
                     out.flush()?;
                     suspend()?;
                     full_redraw = true;
+                    resumed = true;
                 }
-                Msg::Signal(SIGCONT) => full_redraw = true,
+                Msg::Signal(SIGCONT) => {
+                    full_redraw = true;
+                    resumed = true;
+                }
                 // Only a wake-up: the resize itself comes from crossterm.
                 Msg::Signal(SIGWINCH) => {}
                 Msg::Signal(sig) => return Ok(Exit::Signal(sig)),
@@ -795,6 +823,7 @@ fn run_loop(
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
+            resumed |= handled.suspended;
             if editor.should_quit() {
                 out.flush()?;
                 return Ok(Exit::Quit);
@@ -808,6 +837,12 @@ fn run_loop(
             redraw |= editor
                 .notify("a background thread stopped; its message is printed on exit")
                 .needs_redraw();
+        }
+        if resumed {
+            redraw |= resync_size(editor, session, entries).needs_redraw();
+            let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+            redraw |= handled.redraw;
+            full_redraw |= handled.suspended;
         }
         if full_redraw {
             // After a suspend the screen is the shell's, and a run that

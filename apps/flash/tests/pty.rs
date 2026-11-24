@@ -894,6 +894,38 @@ fn ctrl_z_suspends_and_continuing_resumes() {
     s.assert_restored();
 }
 
+/// Owner audit: a terminal resized while the editor was stopped sends
+/// `SIGWINCH` to the foreground job (the shell), never to the editor; on
+/// continuing, the editor asks the terminal for its size again.
+#[test]
+fn a_resize_while_suspended_is_seen_on_resume() {
+    let mut s = Session::start(&[], &[]);
+    s.wait_ready();
+    let pid = s.child.id();
+    s.send(b"\x1a");
+    s.wait_until("stop", |s| state(pid) == 'T' && !s.raw());
+    tcsetwinsize(
+        &s.slave,
+        Winsize {
+            ws_row: 10,
+            ws_col: 40,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+    let before = s.output.lock().unwrap().len();
+    kill("CONT", pid);
+    // The status line is drawn on the last row of the new size.
+    s.wait_until("a frame at the new size", |s| {
+        let out = s.output.lock().unwrap();
+        String::from_utf8_lossy(&out[before..]).contains("\u{1b}[10;1H\u{1b}[0;7mNORMAL")
+    });
+    s.send(b":q\r");
+    assert!(s.wait_exit().success());
+    s.assert_restored();
+}
+
 /// `FLASH_TRACE` records a real terminal session, ending with the key that
 /// quit, and `--replay` replays it without touching the file.
 #[test]
