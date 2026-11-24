@@ -363,7 +363,8 @@ fn review_a_cancel_stops_the_queries_too() {
         base: job.revision,
         edits: vec![],
     };
-    job.windows = vec![0..job.text.byte_len()];
+    let all = 0..job.text.byte_len();
+    job.windows = vec![all];
     let cancelled = AtomicBool::new(true);
     assert!(
         syntax.run(&mut state, job.clone(), &cancelled).is_none(),
