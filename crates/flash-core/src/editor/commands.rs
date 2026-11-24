@@ -571,13 +571,16 @@ impl Editor {
     /// Shows `prompt`. A prompt already open is first closed as Esc closes
     /// it, so what it stood for ends with it: a search puts the selection
     /// back, a declined save-as or overwrite drops the `:wq` waiting on it
-    /// (Stage 10b #5). Returns what closing it did.
+    /// (Stage 10b #5). A tree-sitter object answer still pending is
+    /// dropped: the user moved on (owner syntax review). Returns what
+    /// closing it did.
     fn show_prompt(&mut self, prompt: Prompt) -> Effects {
         let closed = if self.prompt.is_some() {
             self.answer(false)
         } else {
             Effects::default()
         };
+        self.object_request = None;
         self.prompt = Some(prompt);
         closed
     }
