@@ -420,6 +420,43 @@ fn lines_after_a_long_line_are_requested() {
     assert!(total <= 96 << 10, "{total} bytes requested");
 }
 
+/// Owner review 5: on a long soft-wrapped line of emoji (25 bytes for two
+/// columns), the request stopped at byte 7,360 while the last visible
+/// row started at 9,670: it guessed four bytes a column. It now asks for
+/// the rows the view shows.
+#[test]
+fn review_every_visible_wrapped_row_is_requested() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+    let text = format!("\"{}\"\n", family.repeat(5_000));
+    let (mut ed, doc, view) = rust_editor(&text);
+    ed.command_line("set soft-wrap true");
+    let mut asked = jobs(&mut ed);
+    let job = asked.pop().expect("a job after wrapping");
+    let rows = usize::from(ed.tiles().iter().find(|t| t.0 == view).unwrap().1.height);
+    let document = ed.document(doc).unwrap();
+    let last_row = ed
+        .view(view)
+        .unwrap()
+        .layout()
+        .rows(document, 0, 0)
+        .nth(rows - 1)
+        .expect("the line fills the screen");
+    assert!(
+        last_row.start > 8_000,
+        "a screen of emoji: {}",
+        last_row.start
+    );
+    assert!(
+        job.windows
+            .iter()
+            .any(|w| w.start <= last_row.start && last_row.end <= w.end),
+        "the last visible row {}..{} is in no window: {:?}",
+        last_row.start,
+        last_row.end,
+        job.windows
+    );
+}
+
 /// An empty document is still parsed (its window is empty, not absent).
 #[test]
 fn an_empty_document_gets_a_job() {

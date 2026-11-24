@@ -414,10 +414,12 @@ impl Editor {
     /// its top to two below, if they span at most [`WINDOW_BEFORE`] +
     /// [`WINDOW_AFTER`] bytes (the usual case: one window). Otherwise
     /// (long lines in view), only what the screen can show of each line
-    /// on it: without wrapping, a piece around each visible line's first
-    /// drawn byte, so a 100 KB line does not use up the request and hide
-    /// the lines below it; with wrapping, the rows' bytes, as many as the
-    /// screen holds. O(views · lines in the window · log n).
+    /// on it: without wrapping, each visible line's bytes from where
+    /// drawing starts to its right edge, so a 100 KB line does not use up
+    /// the request and hide the lines below it; with wrapping, the bytes
+    /// of the rows the screen shows, laid out as the renderer does (no
+    /// guess of bytes per column). Each piece has some context before it.
+    /// O(views · (lines in the window · log n + visible bytes)).
     fn syntax_windows(&self, doc: DocumentId) -> Vec<Range<usize>> {
         let Some(document) = self.documents.get(doc) else {
             return Vec::new();
@@ -444,38 +446,69 @@ impl Editor {
                 continue;
             }
             let cols = usize::from(view.geometry(document).text_width).max(1);
-            // Bytes one line's visible part can take (tabs, wide and
-            // multi-byte characters), past a layout mark before it.
-            let per_line = (cols * 16).max(4096);
-            // With wrapping: the bytes a screen of rows can show.
-            let mut rows_left = (cols * h * 4).max(per_line);
-            let wrap = view.options.soft_wrap;
-            for line in top..=top.saturating_add(h - 1).min(last_line) {
-                let Ok(range) = text.line_range_with_terminator(line) else {
-                    break;
-                };
-                let anchor = if !wrap {
-                    view.layout().start_before(document, line, view.left()).0
-                } else if line == top {
-                    view.layout()
-                        .rows(document, top, view.top_row())
-                        .next()
-                        .map_or(range.start, |r| r.start)
-                } else {
-                    range.start
-                };
-                let reach = if wrap { rows_left } else { per_line };
-                let a = range.start.max(anchor.saturating_sub(per_line / 4));
-                let b = range.end.min(anchor.saturating_add(reach));
+            // Before a piece, for the parser's context.
+            let context = (cols * 4).max(1024);
+            let mut push = |line: Range<usize>, from: usize, to: usize| {
+                let a = line.start.max(from.saturating_sub(context));
+                let b = line.end.min(to);
                 let piece = text.floor_char_boundary(a)..text.floor_char_boundary(b);
                 if !piece.is_empty() {
                     windows.push(piece);
                 }
-                if wrap {
-                    rows_left = rows_left.saturating_sub(b.saturating_sub(anchor));
-                    if rows_left == 0 {
+            };
+            if view.options.soft_wrap {
+                // The rows the view shows, as the renderer lays them out
+                // (owner review 5: a guess of bytes per column fell short
+                // of a screen of emoji).
+                let mut rows_left = h;
+                let mut line = top;
+                let mut from_row = view.top_row();
+                while rows_left > 0 && line <= last_line {
+                    let Ok(range) = text.line_range_with_terminator(line) else {
                         break;
+                    };
+                    let mut shown: Option<(usize, usize)> = None;
+                    for row in view.layout().rows(document, line, from_row) {
+                        shown = Some((shown.map_or(row.start, |s| s.0), row.end));
+                        rows_left -= 1;
+                        if rows_left == 0 {
+                            break;
+                        }
                     }
+                    if let Some((a, b)) = shown {
+                        // A last row includes the line's terminator.
+                        let to = if rows_left > 0 || b >= range.end {
+                            range.end
+                        } else {
+                            b
+                        };
+                        push(range, a, to);
+                    }
+                    line += 1;
+                    from_row = 0;
+                }
+            } else {
+                // Each line from where drawing starts to the grapheme at
+                // the right edge.
+                let tab = view.layout_config(document).tab_width;
+                let right = view.left().saturating_add(cols);
+                for line in top..=top.saturating_add(h - 1).min(last_line) {
+                    let Ok(range) = text.line_range_with_terminator(line) else {
+                        break;
+                    };
+                    let (anchor, mut column) =
+                        view.layout().start_before(document, line, view.left());
+                    let mut pos = anchor;
+                    if let Ok(graphemes) = text.graphemes(anchor, crate::text::Direction::Forward) {
+                        for g in graphemes {
+                            if pos >= range.end || column >= right {
+                                break;
+                            }
+                            column += crate::width::grapheme_width(&g, column, tab);
+                            pos += g.len();
+                        }
+                    }
+                    push(range, anchor, pos.saturating_add(context));
                 }
             }
         }
