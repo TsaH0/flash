@@ -749,24 +749,6 @@ impl Editor {
         Ok(view)
     }
 
-    /// The open document of file `path`: paths compared with relative ones
-    /// under the working directory, without `.` components (the core reads
-    /// no files, so links are not followed).
-    fn document_at(&self, path: &Path) -> Option<DocumentId> {
-        let want = self.absolute(path);
-        self.documents
-            .iter()
-            .find(|(_, d)| d.path().is_some_and(|p| self.absolute(p) == want))
-            .map(|(id, _)| id)
-    }
-
-    fn absolute(&self, path: &Path) -> PathBuf {
-        match &self.working_dir {
-            Some(base) if path.is_relative() => base.join(path).components().collect(),
-            _ => path.components().collect(),
-        }
-    }
-
     /// Where a command typed now runs: the focused document's directory,
     /// relative paths under the working directory; else the working
     /// directory. In the output pane, the last run's directory.

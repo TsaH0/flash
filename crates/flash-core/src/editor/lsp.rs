@@ -653,10 +653,8 @@ impl Editor {
             })
         });
         let open = open.or_else(|| {
-            let (doc, document) = self
-                .documents
-                .iter()
-                .find(|(_, d)| d.path() == Some(location.path.as_path()))?;
+            let doc = self.document_at(&location.path)?;
+            let document = self.documents.get(doc)?;
             let at = offset_of_position(
                 document.text(),
                 location.line,

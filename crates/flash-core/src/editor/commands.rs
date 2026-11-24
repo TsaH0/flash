@@ -467,14 +467,11 @@ impl Editor {
         if target.visit.is_some_and(|v| v != self.error_visit) {
             return Effects::default();
         }
-        // Another load of this path finished first (two `C-w f` before
-        // either completed): show that document, so the panes share its
-        // text and history (backlog B01).
-        let open = self
-            .documents
-            .iter()
-            .find(|(_, d)| d.path() == Some(path.as_path()))
-            .map(|(id, _)| id);
+        // Another load of this file finished first (two `C-w f` before
+        // either completed), or it is open under another spelling (owner
+        // review 4): show that document, so the panes share its text and
+        // history (backlog B01).
+        let open = self.document_at(&path);
         let (document, message) = match (open, result) {
             (Some(_), Ok(_) | Err(LoadError::NotFound)) => (None, None),
             (None, Ok(loaded)) => (Some(Document::from_loaded(loaded, path.clone())), None),
@@ -510,6 +507,24 @@ impl Editor {
             fx.scroll |= self.scroll(view);
         }
         fx
+    }
+
+    /// The open document of file `path`: paths compared with relative ones
+    /// under the working directory, without `.` components (the core reads
+    /// no files, so links and `..` are not resolved).
+    pub(crate) fn document_at(&self, path: &Path) -> Option<DocumentId> {
+        let want = self.absolute(path);
+        self.documents
+            .iter()
+            .find(|(_, d)| d.path().is_some_and(|p| self.absolute(p) == want))
+            .map(|(id, _)| id)
+    }
+
+    fn absolute(&self, path: &Path) -> PathBuf {
+        match &self.working_dir {
+            Some(base) if path.is_relative() => base.join(path).components().collect(),
+            _ => path.components().collect(),
+        }
     }
 
     // ---- key commands ----
