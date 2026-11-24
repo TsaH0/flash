@@ -107,6 +107,19 @@ fn locations_on_wrapped_rows() {
 }
 
 /// `g j` / `g k`: by wrapped rows with hints, else exactly by lines.
+/// Owner audit: the column lookup is for unwrapped lines only (its marks
+/// hold a row's start column when wrapping); while wrapping it gives no
+/// answer instead of a wrong one.
+#[test]
+fn offset_at_column_answers_only_without_wrapping() {
+    let t = Text::from("hello world foo\nbar");
+    let mut plain = Layout::new(config(4, None));
+    assert_eq!(plain.offset_at_column(&t, 0, 6), Some(6));
+    assert_eq!(plain.offset_at_column(&t, 0, 99), Some(15));
+    let mut wrapped = Layout::new(config(4, Some(11)));
+    assert_eq!(wrapped.offset_at_column(&t, 0, 6), None);
+}
+
 #[test]
 fn row_motion_moves_by_wrapped_rows() {
     use crate::motion::{Motion, Movement};

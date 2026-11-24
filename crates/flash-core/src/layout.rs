@@ -425,13 +425,18 @@ impl Layout {
     /// logical column `column` (the first whose cells reach past it), or
     /// the line's content end if none does. Walks from the nearest mark,
     /// extending a long line's marks to `column` first, so a long line
-    /// costs about the marks' spacing once they reach it.
+    /// costs about the marks' spacing once they reach it. `None` while
+    /// wrapping: the marks then hold a row's start column, and a row ends
+    /// before its width is used up (owner audit).
     pub(crate) fn offset_at_column(
         &mut self,
         text: &Text,
         line: usize,
         column: usize,
     ) -> Option<usize> {
+        if self.config.wrap.is_some() {
+            return None;
+        }
         let range = text.line_range(line).ok()?;
         self.extend_to_column(text, line, column);
         let tab = self.config.tab_width;
