@@ -1469,8 +1469,8 @@ impl Manager {
     fn location(&self, l: &Value, encoding: Encoding) -> Option<Location> {
         let uri = l.get("uri").or_else(|| l.get("targetUri"))?.as_str()?;
         let range = l.get("range").or_else(|| l.get("targetSelectionRange"))?;
-        let line = range["start"]["line"].as_u64()? as u32;
-        let character = range["start"]["character"].as_u64()? as u32;
+        let line = uint(&range["start"]["line"])?;
+        let character = uint(&range["start"]["character"])?;
         let mut path = uri_to_path(uri)?;
         let resolved = std::cell::OnceCell::new();
         let found = self.docs.iter().find(|(_, d)| d.is_at(&path, &resolved));
@@ -1847,13 +1847,20 @@ fn queue_publish(by_uri: &mut HashMap<String, Value>, params: Value) {
     }
 }
 
+/// An LSP `uinteger` (a line or character), saturated to `u32::MAX`: a
+/// larger one lies past any text and is clamped to its end, never wrapped
+/// to a small one (owner audit).
+fn uint(v: &Value) -> Option<u32> {
+    v.as_u64().map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+}
+
 fn diagnostic(v: &Value, text: &Text, enc: Encoding, lone_cr: bool) -> Option<Diagnostic> {
     let range = v.get("range")?;
     let at = |p: &Value| -> Option<usize> {
         Some(from_position(
             text,
-            p["line"].as_u64()? as u32,
-            p["character"].as_u64()? as u32,
+            uint(&p["line"])?,
+            uint(&p["character"])?,
             enc,
             lone_cr,
         ))
@@ -1940,8 +1947,8 @@ fn completion_item(
         let at = |p: &Value| -> Option<usize> {
             Some(from_position(
                 text,
-                p["line"].as_u64()? as u32,
-                p["character"].as_u64()? as u32,
+                uint(&p["line"])?,
+                uint(&p["character"])?,
                 enc,
                 lone_cr,
             ))
@@ -2042,6 +2049,46 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Owner audit: a line or character past `u32::MAX` was truncated
+    /// (line 2^32 read as line 0). It saturates, so it lands past the
+    /// text's end and is clamped there, as any line past the end is.
+    #[test]
+    fn a_position_past_u32_saturates() {
+        let text = Text::from("ab\ncd\n");
+        let huge = u64::from(u32::MAX) + 1;
+        let range = json!({
+            "start": {"line": huge, "character": 0},
+            "end": {"line": huge, "character": huge},
+        });
+        let d = diagnostic(
+            &json!({"range": range, "message": "m"}),
+            &text,
+            Encoding::Utf8,
+            false,
+        )
+        .unwrap();
+        assert_eq!((d.start, d.end), (6, 6));
+        let d = diagnostic(
+            &json!({"range": {
+                "start": {"line": 1, "character": huge},
+                "end": {"line": 1, "character": huge},
+            }, "message": "m"}),
+            &text,
+            Encoding::Utf8,
+            false,
+        )
+        .unwrap();
+        assert_eq!((d.start, d.end), (5, 5), "the line's end");
+        let item = completion_item(
+            &json!({"label": "x", "textEdit": {"newText": "x", "range": range}}),
+            &text,
+            Encoding::Utf8,
+            false,
+        )
+        .unwrap();
+        assert_eq!(item.replace, Some((6, 6)));
+    }
 
     #[test]
     fn uris_round_trip() {
