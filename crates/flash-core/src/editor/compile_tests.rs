@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::test_keys::{covers, press};
 use super::*;
-use crate::file::{DiskState, LoadError, Loaded};
+use crate::file::{DiskState, LoadError, Loaded, SaveMethod, Saved};
 use crate::run::{CompileJob, ERROR_SCAN_MAX, RunEnd, RunExit, RunId, RunUpdate};
 use crate::syntax::LanguageInfo;
 use crate::{LineCol, LineEnding};
@@ -435,6 +435,45 @@ fn review_a_multiline_paste_into_a_shell_prompt_is_refused() {
         });
         assert_eq!(ed.prompt().unwrap().input(), "printf one", "{keys}");
     }
+}
+
+#[test]
+fn review_saving_the_output_exports_it() {
+    // The owner's reproducer: the output saved to a file, a recompile,
+    // then the file reopened showed the new output (read-only, not
+    // modified) instead of the log on disk. A save of the output writes
+    // the file and leaves the live document without a path.
+    let (mut ed, _) = editor();
+    let job = compile(&mut ed, "make");
+    ed.run_output(ended(job.id, "old\n", RunExit::Code(0), 0));
+    let out = output_view(&ed);
+    ed.set_focus(out).unwrap();
+    command(&mut ed, "w /tmp/log");
+    let doc = ed.compilation_doc().unwrap();
+    let path = PathBuf::from("/tmp/log");
+    let saved = Saved {
+        target: path.clone(),
+        method: SaveMethod::Atomic,
+        disk: DiskState {
+            size: 4,
+            modified: None,
+            hash: 7,
+        },
+        dir_synced: true,
+    };
+    ed.saved(doc, path.clone(), Ok(saved));
+    assert_eq!(ed.document(doc).unwrap().path(), None, "no path attached");
+    assert!(
+        ed.message().starts_with("wrote /tmp/log"),
+        "{}",
+        ed.message()
+    );
+    command(&mut ed, "o /tmp/log");
+    ed.take_requests();
+    ed.opened(path.clone(), Ok(loaded("old\n")));
+    let (view, shown) = ed.view_document(ed.focus().unwrap()).unwrap();
+    assert_ne!(view.doc, doc, "the file, not the live output");
+    assert_eq!(shown.text().to_string(), "old\n");
 }
 
 #[test]

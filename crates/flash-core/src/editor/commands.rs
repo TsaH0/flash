@@ -335,8 +335,17 @@ impl Editor {
         let mut closed = Effects::default();
         let message = match result {
             Ok(saved) => {
-                document.mark_saved_node(path.clone(), saved.disk, node);
-                relocated = true;
+                // A read-only document (the compilation output) is
+                // exported: the file is a copy, and the live document
+                // keeps no path, so opening the file later shows the
+                // file, not the next run's output (owner review 3).
+                let verb = if document.is_read_only() {
+                    "wrote"
+                } else {
+                    document.mark_saved_node(path.clone(), saved.disk, node);
+                    relocated = true;
+                    "saved"
+                };
                 let how = match saved.method {
                     SaveMethod::Atomic => String::new(),
                     SaveMethod::InPlaceHardLinks(n) => {
@@ -355,7 +364,7 @@ impl Editor {
                     "; the directory could not be flushed"
                 };
                 format!(
-                    "saved {}{how}, {} bytes{sync}",
+                    "{verb} {}{how}, {} bytes{sync}",
                     display(&path),
                     saved.disk.size
                 )
