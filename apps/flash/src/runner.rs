@@ -879,6 +879,31 @@ impl Utf8Stream {
         }
     }
 
+    /// [`push`](Self::push), but `out` grows by at most `room` bytes: the
+    /// bytes of `bytes` that were decoded or held, up to the first whose
+    /// text would not fit. The rest are not read.
+    fn push_within(&mut self, bytes: &[u8], out: &mut String, room: usize) -> usize {
+        let limit = out.len() + room;
+        let (start, held) = (out.len(), self.pending.clone());
+        self.push(bytes, out);
+        if out.len() <= limit {
+            return bytes.len();
+        }
+        // Over: once per run, at the cap, so byte by byte is cheap enough.
+        out.truncate(start);
+        self.pending = held;
+        for (i, b) in bytes.iter().enumerate() {
+            let (before, held) = (out.len(), self.pending.clone());
+            self.push(std::slice::from_ref(b), out);
+            if out.len() > limit {
+                out.truncate(before);
+                self.pending = held;
+                return i;
+            }
+        }
+        bytes.len()
+    }
+
     /// Forgets the start of a character whose rest has not arrived; its
     /// length.
     fn discard(&mut self) -> usize {
@@ -918,8 +943,9 @@ fn start_compile(job: &CompileJob, shared: &Arc<Shared>) -> io::Result<Arc<Run>>
     Ok(run)
 }
 
-/// The compile reader: keeps up to [`RUN_OUTPUT_CAP`] bytes and counts the
-/// rest, then reports the end.
+/// The compile reader: keeps up to [`RUN_OUTPUT_CAP`] bytes of text (as
+/// decoded: an invalid byte becomes a three-byte U+FFFD) and counts the
+/// bytes read past it, then reports the end.
 fn read_compile(id: RunId, data: &OwnedFd, reaped: &OwnedFd, run: &Run, shared: &Shared) {
     let mut kept = 0;
     let mut dropped = 0;
@@ -935,11 +961,14 @@ fn read_compile(id: RunId, data: &OwnedFd, reaped: &OwnedFd, run: &Run, shared: 
             }
             return owed;
         };
-        let (keep, cut) = bytes.split_at(bytes.len().min(RUN_OUTPUT_CAP - kept));
-        kept += keep.len();
-        dropped += cut.len() as u64;
         text.clear();
-        utf8.push(keep, &mut text);
+        let used = if dropped == 0 {
+            utf8.push_within(bytes, &mut text, RUN_OUTPUT_CAP - kept)
+        } else {
+            0
+        };
+        kept += text.len();
+        dropped += (bytes.len() - used) as u64;
         // A read that decodes nothing new (the start of a character whose
         // rest has not come) leaves a wake owed for earlier text alone.
         if !text.is_empty() {
@@ -956,8 +985,9 @@ fn read_compile(id: RunId, data: &OwnedFd, reaped: &OwnedFd, run: &Run, shared: 
     // now, not after the shell exits, which may be much later.
     shared.wake_owed(id);
     text.clear();
-    if dropped > 0 {
-        // A character the cap cut in two is dropped, not shown as U+FFFD.
+    if dropped > 0 || kept + char::REPLACEMENT_CHARACTER.len_utf8() > RUN_OUTPUT_CAP {
+        // A character the cap cut in two is dropped, not shown as U+FFFD,
+        // and so is one cut short whose U+FFFD would not fit.
         dropped += utf8.discard() as u64;
     }
     utf8.finish(&mut text);
