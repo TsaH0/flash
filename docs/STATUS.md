@@ -471,11 +471,11 @@ implementation and regression evidence; the review's line numbers are stale.
   server); a reader moves diagnostics into the shared map instead of
   deep-copying them under its lock. An auto-import column past its line
   clamps instead of dropping the item (`1034074`).
-- [ ] **LSP position metadata with the snapshot** (review): the editor's
-  definition jump still scans the target text up to the line on the UI
-  thread. Proposed: keep the lone-CR count with the document's text and
-  revision (set at load, updated on each commit) and hand it to the
-  manager with each sync, for definitions, diagnostics and completion.
+- [x] **LSP position metadata with the snapshot** (DECISIONS 101): the
+  document keeps its exact lone-CR count (counted at load, updated per
+  commit from edited bytes; nothing read for a text without CRs), and
+  attach, sync and each change carry it. Definition jumps no longer scan
+  on the UI thread; the manager no longer reconstructs the count.
 
 **GUI proposals, not terminal bugs:** pixel metrics, pointer/IME/clipboard
 events, per-view damage and alpha/underline themes are frontend-boundary work.

@@ -59,6 +59,11 @@ pub struct Loaded {
     pub bom: bool,
     /// The dominant line terminator (ties and none: LF).
     pub line_ending: LineEnding,
+    /// Lone CRs (`"\r"` not before `"\n"`), counted as it streamed in, so
+    /// the document need not scan for them (LSP positions).
+    pub lone_crs: usize,
+    /// Every CR (`"\r"`), lone or not, counted the same way.
+    pub crs: usize,
     pub disk: DiskState,
 }
 
@@ -216,6 +221,8 @@ pub(crate) fn load_from(mut input: impl Read, chunk: usize) -> Result<Loaded, Lo
         text: builder.build(),
         bom,
         line_ending: endings.dominant(),
+        lone_crs: endings.lone_crs(),
+        crs: endings.crs(),
         disk: DiskState {
             size,
             modified: None,

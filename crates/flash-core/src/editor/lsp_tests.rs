@@ -131,6 +131,7 @@ fn opening_attaches_once_and_commits_sync_in_order() {
         path,
         language,
         text,
+        lone_crs,
         revision,
         attachment,
     } = &requests[0]
@@ -146,6 +147,7 @@ fn opening_attaches_once_and_commits_sync_in_order() {
     assert_eq!(path, std::path::Path::new("/p/a.rs"));
     assert_eq!(language, "rust");
     assert_eq!(text.to_string(), "fn a() {}\n");
+    assert_eq!(*lone_crs, 0);
     assert_eq!(*revision, ed.document(doc).unwrap().revision());
     assert!(lsp_requests(&mut ed).is_empty(), "attached once");
 

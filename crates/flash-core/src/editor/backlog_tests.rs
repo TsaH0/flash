@@ -60,6 +60,8 @@ fn loaded(s: &str) -> Loaded {
     Loaded {
         text: Text::from(s),
         bom: false,
+        lone_crs: crate::lsp::lone_crs(&Text::from(s), 0..s.len()),
+        crs: s.matches('\r').count(),
         line_ending: crate::document::LineEnding::Lf,
         disk: DiskState {
             size: s.len() as u64,

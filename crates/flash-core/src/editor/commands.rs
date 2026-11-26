@@ -134,6 +134,8 @@ pub enum Request {
         path: PathBuf,
         language: String,
         text: Text,
+        /// The lone CRs in `text` ([`crate::Document::lone_crs`]).
+        lone_crs: usize,
         revision: crate::document::Revision,
         /// The attachment's number: the manager stamps the document's
         /// diagnostics with it (owner review of 10b).
@@ -144,6 +146,8 @@ pub enum Request {
         doc: DocumentId,
         sync: crate::lsp::Sync,
         text: Text,
+        /// The lone CRs in `text` ([`crate::Document::lone_crs`]).
+        lone_crs: usize,
         revision: crate::document::Revision,
     },
     /// Close `doc` on its server (closed, its language or path changed,

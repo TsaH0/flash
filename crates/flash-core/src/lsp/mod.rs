@@ -20,7 +20,7 @@
 
 use std::fmt;
 
-use crate::changeset::ChangeSet;
+use crate::changeset::{ChangeSet, Op};
 use crate::document::Revision;
 use crate::text::Text;
 
@@ -41,6 +41,11 @@ pub struct Change {
     pub revision: Revision,
     /// The text before it.
     pub before: Text,
+    /// The lone CRs in `before` ([`Document::lone_crs`] then), so its
+    /// positions convert without a scan.
+    ///
+    /// [`Document::lone_crs`]: crate::document::Document::lone_crs
+    pub before_lone_crs: usize,
     pub changes: ChangeSet,
 }
 
@@ -344,17 +349,47 @@ pub fn lone_crs(text: &Text, range: std::ops::Range<usize>) -> usize {
     count + usize::from(pending)
 }
 
-/// [`offset_of_position`] in a text not known to have a lone CR: only a
-/// lone CR before the end of the position's line (as Flash counts lines)
-/// can move it, so only that part is searched, and the line is converted
-/// alone if it has none. Main thread (definitions): O(the line's end)
-/// instead of the whole text.
-pub fn offset_of_position_checked(text: &Text, line: u32, character: u32, utf16: bool) -> usize {
-    let end = text
-        .line_range(line as usize)
-        .map_or(text.byte_len(), |r| r.end);
-    let lone_cr = lone_crs(text, 0..end) > 0;
-    offset_of_position(text, line, character, utf16, lone_cr)
+/// The lone CRs in `after`, the text `changes` makes of `before`, given
+/// `count`, the number in `before`. Whether a CR is lone depends on it
+/// and the next byte, so only CRs at deleted bytes or the byte before an
+/// edit can change: those are recounted in `before`, and the inserted
+/// bytes and the byte before them in `after` (windows of touching edits
+/// are joined, so none is counted twice). O(edits + edited bytes): how a
+/// document keeps its count exact on every commit, for LSP positions.
+pub fn lone_crs_after(before: &Text, changes: &ChangeSet, after: &Text, count: usize) -> usize {
+    let (mut removed, mut added) = (0, 0);
+    // Where each text's windows so far end, and the positions reached.
+    let (mut before_end, mut after_end) = (0, 0);
+    let (mut old, mut new) = (0, 0);
+    for op in changes.ops() {
+        match op {
+            Op::Retain(n) => {
+                old += n;
+                new += n;
+            }
+            Op::Delete(n) => {
+                let start = old.saturating_sub(1).max(before_end);
+                before_end = before_end.max(old + n);
+                removed += lone_crs(before, start..before_end);
+                // The byte before the cut now has another after it.
+                let start = new.saturating_sub(1).max(after_end);
+                after_end = after_end.max(new);
+                added += lone_crs(after, start..after_end);
+                old += n;
+            }
+            Op::Insert(s) => {
+                let start = old.saturating_sub(1).max(before_end);
+                before_end = before_end.max(old);
+                removed += lone_crs(before, start..before_end);
+                let start = new.saturating_sub(1).max(after_end);
+                after_end = after_end.max(new + s.len());
+                added += lone_crs(after, start..after_end);
+                new += s.len();
+            }
+        }
+    }
+    debug_assert!(removed <= count, "{removed} lone CRs removed of {count}");
+    count.saturating_sub(removed) + added
 }
 
 /// The protocol's line (`\n`, `\r\n` and a lone `\r` end one) holding

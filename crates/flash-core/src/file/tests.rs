@@ -1122,3 +1122,18 @@ fn review_a_hard_link_to_the_open_file_is_the_same_file() {
     let (copy, _) = existing(&d, "copy", "after");
     assert!(!same_path_target(&original, &copy));
 }
+
+/// Review: loading counts lone CRs as it streams, so opening a file needs
+/// no second pass; a CR at the end of one read is decided by the next.
+#[test]
+fn loading_counts_lone_crs_across_reads() {
+    let raw = b"a\r\nb\rc\r\r\nd\r";
+    let want = crate::lsp::lone_crs(&Text::from("a\r\nb\rc\r\r\nd\r"), 0..raw.len());
+    assert_eq!(want, 3);
+    for chunk in 1..=raw.len() {
+        let loaded = load_from(Cursor::new(&raw[..]), chunk).unwrap();
+        assert_eq!((loaded.lone_crs, loaded.crs), (want, 5), "reads of {chunk}");
+    }
+    let bom = load_from(Cursor::new(b"\xEF\xBB\xBF\ra"), 1).unwrap();
+    assert_eq!(bom.lone_crs, 1);
+}

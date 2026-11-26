@@ -1,9 +1,8 @@
 //! Position conversion for one line (Stage 10.4).
 
-use super::{
-    CompletionItem, has_lone_cr, lone_crs, matching, offset_of_position, offset_of_position_checked,
-};
+use super::{CompletionItem, has_lone_cr, lone_crs, lone_crs_after, matching, offset_of_position};
 use crate::Text;
+use proptest::prelude::*;
 
 /// [`offset_of_position`] of a text without a lone CR: both ways agree.
 fn off(t: &Text, line: u32, character: u32, utf16: bool) -> usize {
@@ -74,30 +73,85 @@ fn lone_crs_counts_a_range_across_chunks() {
     assert!(!has_lone_cr(&Text::from("a\r\nb\n")));
 }
 
-/// A definition's target in a text not known to have a lone CR: the same
-/// offset as with a whole-text scan, which only lines before it need.
+fn lone_crs_in(s: &str) -> usize {
+    lone_crs(&Text::from(s), 0..s.len())
+}
+
+/// The count after `edits` (ranges in `before`), from the edited windows.
+fn updated(before: &str, edits: &[(std::ops::Range<usize>, &str)]) -> (String, usize) {
+    let changes = crate::ChangeSet::from_edits(before.len(), edits.iter().cloned()).unwrap();
+    let mut after = before.to_owned();
+    for (r, t) in edits.iter().rev() {
+        after.replace_range(r.clone(), t);
+    }
+    let count = lone_crs_after(
+        &Text::from(before),
+        &changes,
+        &Text::from(after.as_str()),
+        lone_crs_in(before),
+    );
+    (after, count)
+}
+
 #[test]
-fn a_checked_position_matches_the_whole_text_scan() {
-    for s in [
-        crs_text(9, 3_000),
-        "a\r\nb\r\nc".to_owned(),
-        "a\r\nbc\rd\r\ne".to_owned(),
-        "ab\r".to_owned(),
-    ] {
-        let t = Text::from(s.as_str());
-        let lone = has_lone_cr(&t);
-        for line in 0..t.line_count() as u32 + 2 {
-            for character in [0, 1, 2, 5, 100] {
-                for utf16 in [false, true] {
-                    assert_eq!(
-                        offset_of_position_checked(&t, line, character, utf16),
-                        offset_of_position(&t, line, character, utf16, lone),
-                        "{line}:{character} in {:?}",
-                        &s[..s.len().min(40)]
-                    );
-                }
+fn the_lone_cr_count_follows_each_edit() {
+    type Edits<'a> = &'a [(std::ops::Range<usize>, &'a str)];
+    // (before, edits, lone CRs after)
+    let cases: &[(&str, Edits, usize)] = &[
+        // Enter in a CRLF text, at a line end and at the start.
+        ("a\r\nb", &[(1..1, "\r\n")], 0),
+        ("a\r\nb", &[(0..0, "\r\n")], 0),
+        // Parting a CR from its LF, by an insert or a deletion.
+        ("a\r\nb", &[(2..2, "x")], 1),
+        ("a\r\nb", &[(2..3, "")], 1),
+        // A CR inserted before an existing LF is not lone.
+        ("a\nb", &[(1..1, "\r")], 0),
+        ("a\nb", &[(1..1, "\r\r")], 1),
+        // Removing or completing a lone CR.
+        ("a\rb\rc", &[(1..2, "")], 1),
+        ("a\rb", &[(2..2, "\n")], 0),
+        ("a\rb", &[(2..3, "\n")], 0),
+        // A trailing CR is lone; touching edits share a window.
+        ("ab", &[(2..2, "\r")], 1),
+        ("a\rb\r", &[(1..2, "\r\n"), (2..4, "")], 0),
+        ("\r\r", &[(0..1, ""), (1..1, "\n")], 1), // "\n\r"
+    ];
+    for &(before, edits, want) in cases {
+        let (after, got) = updated(before, edits);
+        assert_eq!(lone_crs_in(&after), want, "{before:?} {edits:?}");
+        assert_eq!(got, want, "{before:?} {edits:?} -> {after:?}");
+    }
+}
+
+proptest! {
+    /// The count updated from the edited windows is the whole text's
+    /// recount, also for edits that touch each other.
+    #[test]
+    fn the_updated_lone_cr_count_is_a_recount(
+        s in proptest::collection::vec(
+            proptest::sample::select(vec!["a", "\n", "\r", "\r\n"]), 0..30,
+        ).prop_map(|v| v.concat()),
+        raw in proptest::collection::vec(
+            (0..40usize, 0..3usize, proptest::sample::select(vec!["", "x", "\n", "\r", "\r\n", "\n\r"])),
+            0..8,
+        ),
+    ) {
+        let mut edits: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+        let mut pts: Vec<(usize, usize, &str)> = raw
+            .into_iter()
+            .map(|(a, n, t)| (a.min(s.len()), (a + n).min(s.len()), t))
+            .collect();
+        pts.sort_by_key(|p| (p.0, p.1));
+        for (a, b, t) in pts {
+            if edits.last().is_none_or(|(r, _)| a >= r.end) {
+                edits.push((a..b, t));
             }
         }
+        if crate::ChangeSet::from_edits(s.len(), edits.iter().cloned()).is_err() {
+            return Ok(());
+        }
+        let (after, got) = updated(&s, &edits);
+        prop_assert_eq!(got, lone_crs_in(&after), "{:?} {:?} -> {:?}", s, edits, after);
     }
 }
 

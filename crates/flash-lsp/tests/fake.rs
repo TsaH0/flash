@@ -326,6 +326,32 @@ fn a_large_catch_up_is_split_into_frames_at_commits() {
     assert_eq!(frames(&h) - before, 3);
 }
 
+/// Review: a reply is converted against the text of its call's revision
+/// with that snapshot's lone-CR count, not the newest text's. Here the
+/// call's text has one ("a", "b", "wor" for the protocol) and an LF added
+/// before the answer leaves the newest text with none.
+#[test]
+fn a_late_reply_uses_the_lone_cr_count_of_its_snapshot() {
+    // The answer waits 200 ms, well inside this test's call timeout.
+    let options = Options {
+        timeout: Duration::from_secs(5),
+        ..options()
+    };
+    let mut h = Harness::new_with("late", &["--delay-ms", "200"], "a\rb\nwor", options);
+    h.attached();
+    h.call(1, 7, CallKind::Completion);
+    // Sent before the edit is synced (a sync queued with it goes first).
+    h.settle();
+    h.commit(&[(2..2, "\n")]);
+    assert_eq!(h.lsp.debug_lone_cr(h.doc, WAIT), Some(false));
+    let body = h.reply(1);
+    let ReplyBody::Completion(items) = body else {
+        panic!("not a completion: {body:?}");
+    };
+    let item = items.iter().find(|i| i.insert == "beta_value").unwrap();
+    assert_eq!(item.replace, Some((4, 7)));
+}
+
 #[test]
 fn sync_matches_in_utf8() {
     sync_matches("utf8", &["--encoding", "utf-8"]);

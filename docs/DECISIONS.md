@@ -3715,3 +3715,46 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **What would reopen it:** a frontend that reports saves out of order;
   LSP work on files with lone CRs that are large enough for the exact
   path to cost; a measured flicker past the 64 Ki-span cap.
+
+## 101 — The document owns its lone-CR count; LSP snapshots carry it
+
+- **Date:** 2026-11-27 (owner review of the audit commits, after
+  `a54db70` and `1034074`)
+- **Problem:** a lone CR (`"\r"` not before `"\n"`) ends a line for LSP
+  but not for Flash, so positions in a text with one are counted from
+  its start. `a54db70` made the language-server thread rebuild the
+  count from the commits it was sent, and the editor's definition jump
+  still scanned the target text up to the position's line on the UI
+  thread.
+- **Decision:**
+  - `Document` keeps the exact lone-CR count of its text, and the count
+    of all CRs. A load counts both while it streams (`EndingCount`,
+    beside the line-ending count; `Loaded::{lone_crs, crs}`), and
+    `Document::new` in its one detection pass. Every commit, history
+    move and untracked change updates them: CRs from the inserted text
+    and the deleted bytes, lone CRs from the edited windows
+    (`lsp::lone_crs_after`). A text with no CR and a change inserting
+    none read nothing from the rope.
+  - The count travels with the snapshot: `Request::LspAttach` and
+    `Request::LspSync` carry the text's, and each `lsp::Change` its text
+    before's (`before_lone_crs`). The manager stores what it is given
+    (newest text and each kept older text) and converts each reply,
+    diagnostic and catch-up change with the count of the text it
+    converts against. It no longer scans at attach or reconstructs.
+  - A definition jump converts with the target document's count
+    (`offset_of_position_checked` is gone).
+- **Evidence:** `commit/medium` bench, against HEAD: one cursor
+  1.72 → 1.68 µs, 10 000 cursors 2.65 → 2.73 ms (+3%; a first version
+  without the CR fast path cost +23%). CRLF texts still take two short
+  window reads per edit. Tests: `the_lone_cr_count_follows_each_edit`,
+  `the_updated_lone_cr_count_is_a_recount`,
+  `the_lone_cr_count_follows_edits_at_a_chunk_boundary` (CR and LF on
+  two sides of a rope chunk boundary, undo, redo, a jump),
+  `the_cr_count_follows_inserts_and_deletions`, the document property
+  test's count check, `loading_counts_lone_crs_across_reads`,
+  `a_definition_uses_the_documents_lone_cr_count`,
+  `a_late_reply_uses_the_lone_cr_count_of_its_snapshot` (fake server;
+  fails if the newest text's count is used).
+- **What would reopen it:** another per-text fact LSP needs (then one
+  snapshot type rather than another field), or a CRLF multi-cursor
+  workload where the window reads show up.

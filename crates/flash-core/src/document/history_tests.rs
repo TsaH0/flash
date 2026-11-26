@@ -635,3 +635,74 @@ fn sibling_branches_that_cancel_out_are_not_a_modification() {
     type_str(&mut doc, v[0], "z", ms(20_000));
     assert!(doc.is_modified());
 }
+
+/// Review: a document keeps the exact lone-CR count of its text (for LSP
+/// positions), updated from each change's edited bytes, also when the CR
+/// and its LF sit on two sides of a rope chunk boundary, and through
+/// undo, redo and a jump of several steps.
+#[test]
+fn the_lone_cr_count_follows_edits_at_a_chunk_boundary() {
+    let n = 20_000;
+    let probe = Text::from("x".repeat(n).as_str());
+    let b = probe.chunk_containing(0).unwrap().0.len();
+    let s = format!("{}\r\n{}", "x".repeat(b - 1), "x".repeat(n - b - 1));
+    let (mut doc, v) = doc_with_views(&s, 1);
+    let (chunk, start) = doc.text().chunk_containing(b - 1).unwrap();
+    assert_eq!(
+        (start + chunk.len(), chunk.as_bytes().last()),
+        (b, Some(&b'\r'))
+    );
+    let recount = |doc: &Document| crate::lsp::lone_crs(doc.text(), 0..doc.text().byte_len());
+    assert_eq!(doc.lone_crs(), 0);
+    let edit = |doc: &mut Document, r: std::ops::Range<usize>, t: &str, want: usize| {
+        let set = ChangeSet::from_edits(doc.text().byte_len(), [(r, t)]).unwrap();
+        doc.commit(v[0], Transaction::new(set, None)).unwrap();
+        assert_eq!(
+            (doc.lone_crs(), recount(doc)),
+            (want, want),
+            "{}",
+            doc.text().byte_len()
+        );
+    };
+    // The LF after the boundary goes: the CR before it is lone.
+    edit(&mut doc, b..b + 1, "", 1);
+    // An LF put back at the boundary completes it.
+    edit(&mut doc, b..b, "\n", 0);
+    // A char between them parts them again; a CR at a chunk's start.
+    edit(&mut doc, b..b, "y", 1);
+    edit(&mut doc, 0..0, "\r", 2);
+    for want in [1, 0] {
+        doc.undo(v[0]).unwrap();
+        assert_eq!((doc.lone_crs(), recount(&doc)), (want, want));
+    }
+    doc.redo(v[0]).unwrap();
+    assert_eq!((doc.lone_crs(), recount(&doc)), (1, 1));
+    // Back to the start in one jump (several steps), and forward again.
+    doc.goto(v[0], NodeId::ROOT).unwrap();
+    assert_eq!((doc.lone_crs(), recount(&doc)), (0, 0));
+}
+
+/// The total CR count behind the fast path (a text without CRs needs no
+/// lone-CR windows) stays exact as CRs come and go.
+#[test]
+fn the_cr_count_follows_inserts_and_deletions() {
+    let (mut doc, v) = doc_with_views("ab\ncd", 1);
+    let crs = |doc: &Document| doc.text().to_string().matches('\r').count();
+    for (r, t) in [
+        (1..1, "\r\r\n"),
+        (0..2, ""),
+        (0..0, "x\r"),
+        (0..doc_len(&doc) - 1, ""),
+    ] {
+        let r = r.start.min(doc_len(&doc))..r.end.min(doc_len(&doc));
+        let set = ChangeSet::from_edits(doc_len(&doc), [(r, t)]).unwrap();
+        doc.commit(v[0], Transaction::new(set, None)).unwrap();
+        assert_eq!(doc.crs, crs(&doc), "{:?}", doc.text().to_string());
+        let lone = crate::lsp::lone_crs(doc.text(), 0..doc_len(&doc));
+        assert_eq!(doc.lone_crs(), lone, "{:?}", doc.text().to_string());
+    }
+}
+
+fn doc_len(doc: &Document) -> usize {
+    doc.text().byte_len()
+}
