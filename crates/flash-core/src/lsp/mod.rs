@@ -306,14 +306,55 @@ pub struct Reply {
 /// protocol ends a line there and Flash's line model does not (DECISIONS
 /// 003), so LSP positions in such a text need [`lsp_line_start`]. O(n).
 pub fn has_lone_cr(text: &Text) -> bool {
-    let mut after_cr = false;
-    for &b in text.byte_chunks(0..text.byte_len()).flatten() {
-        if after_cr && b != b'\n' {
-            return true;
-        }
-        after_cr = b == b'\r';
+    lone_crs(text, 0..text.byte_len()) > 0
+}
+
+/// The lone CRs ([`has_lone_cr`]) at byte offsets in `range` of `text`
+/// (clamped to it); the byte after the range decides the last one.
+/// O(range length), searching each chunk for CRs.
+pub fn lone_crs(text: &Text, range: std::ops::Range<usize>) -> usize {
+    let len = text.byte_len();
+    let (start, end) = (range.start.min(len), range.end.min(len));
+    if start >= end {
+        return 0;
     }
-    after_cr
+    let mut count = 0;
+    // A CR ended the previous chunk: the next byte decides it.
+    let mut pending = false;
+    let mut pos = start;
+    for chunk in text.byte_chunks(start..(end + 1).min(len)) {
+        if pending && !chunk.is_empty() {
+            count += usize::from(chunk[0] != b'\n');
+            pending = false;
+        }
+        // Only CRs at offsets before `end` count.
+        let counted = &chunk[..chunk.len().min(end.saturating_sub(pos))];
+        let mut i = 0;
+        while let Some(j) = counted[i..].iter().position(|&b| b == b'\r') {
+            let at = i + j;
+            match chunk.get(at + 1) {
+                Some(&next) => count += usize::from(next != b'\n'),
+                None => pending = true,
+            }
+            i = at + 1;
+        }
+        pos += chunk.len();
+    }
+    // A CR at the text's end has nothing after it.
+    count + usize::from(pending)
+}
+
+/// [`offset_of_position`] in a text not known to have a lone CR: only a
+/// lone CR before the end of the position's line (as Flash counts lines)
+/// can move it, so only that part is searched, and the line is converted
+/// alone if it has none. Main thread (definitions): O(the line's end)
+/// instead of the whole text.
+pub fn offset_of_position_checked(text: &Text, line: u32, character: u32, utf16: bool) -> usize {
+    let end = text
+        .line_range(line as usize)
+        .map_or(text.byte_len(), |r| r.end);
+    let lone_cr = lone_crs(text, 0..end) > 0;
+    offset_of_position(text, line, character, utf16, lone_cr)
 }
 
 /// The protocol's line (`\n`, `\r\n` and a lone `\r` end one) holding

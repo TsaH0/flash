@@ -1,6 +1,8 @@
 //! Position conversion for one line (Stage 10.4).
 
-use super::{CompletionItem, matching, offset_of_position};
+use super::{
+    CompletionItem, has_lone_cr, lone_crs, matching, offset_of_position, offset_of_position_checked,
+};
 use crate::Text;
 
 /// [`offset_of_position`] of a text without a lone CR: both ways agree.
@@ -28,6 +30,74 @@ fn completion_prefix_spans_chunks_but_not_separators() {
                 .len()
         });
         assert_eq!(super::word_start(&t, at), expected, "offset {at}");
+    }
+}
+
+/// A text of many chunks with CRs, CRLFs and LFs, some CRs at its end.
+fn crs_text(seed: u64, len: usize) -> String {
+    let mut x = seed;
+    let mut s = String::new();
+    while s.len() < len {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        s.push_str(["ab", "\r", "\n", "\r\n", "é", "\r\r"][(x >> 33) as usize % 6]);
+    }
+    s
+}
+
+#[test]
+fn lone_crs_counts_a_range_across_chunks() {
+    for seed in 0..4 {
+        let s = crs_text(seed, 20_000);
+        let t = Text::from(s.as_str());
+        let b = s.as_bytes();
+        let naive = |r: std::ops::Range<usize>| {
+            r.filter(|&p| b[p] == b'\r' && b.get(p + 1) != Some(&b'\n'))
+                .count()
+        };
+        assert_eq!(lone_crs(&t, 0..s.len()), naive(0..s.len()));
+        assert_eq!(has_lone_cr(&t), naive(0..s.len()) > 0);
+        for (a, z) in [
+            (0, 0),
+            (1, 2),
+            (3_000, 3_001),
+            (4_095, 8_193),
+            (19_000, 30_000),
+        ] {
+            let z = z.min(s.len());
+            assert_eq!(lone_crs(&t, a..z), naive(a..z), "seed {seed} {a}..{z}");
+        }
+    }
+    assert_eq!(lone_crs(&Text::from("a\r"), 0..2), 1);
+    assert!(has_lone_cr(&Text::from("a\r")));
+    assert!(!has_lone_cr(&Text::from("a\r\nb\n")));
+}
+
+/// A definition's target in a text not known to have a lone CR: the same
+/// offset as with a whole-text scan, which only lines before it need.
+#[test]
+fn a_checked_position_matches_the_whole_text_scan() {
+    for s in [
+        crs_text(9, 3_000),
+        "a\r\nb\r\nc".to_owned(),
+        "a\r\nbc\rd\r\ne".to_owned(),
+        "ab\r".to_owned(),
+    ] {
+        let t = Text::from(s.as_str());
+        let lone = has_lone_cr(&t);
+        for line in 0..t.line_count() as u32 + 2 {
+            for character in [0, 1, 2, 5, 100] {
+                for utf16 in [false, true] {
+                    assert_eq!(
+                        offset_of_position_checked(&t, line, character, utf16),
+                        offset_of_position(&t, line, character, utf16, lone),
+                        "{line}:{character} in {:?}",
+                        &s[..s.len().min(40)]
+                    );
+                }
+            }
+        }
     }
 }
 
