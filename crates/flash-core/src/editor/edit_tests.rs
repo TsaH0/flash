@@ -165,6 +165,35 @@ fn join_lines() {
     covers(&ed3, &["select J", "select A-J"]);
 }
 
+#[test]
+fn join_overlapping_line_requests_once_with_comment_context() {
+    // Separate byte selections request the same first newline. The second
+    // selection extends into a different comment style; the third starts there.
+    let src = "// ab\r\n// cd\r\n/// ef\r\n/// gh";
+    for key in ["J", "A-J"] {
+        let (mut ed, v) = editor(src);
+        ed.register_language(
+            crate::syntax::LanguageInfo {
+                name: "rust".into(),
+                extensions: vec!["rs".into()],
+                first_lines: vec![],
+            },
+            Owner::BUILTIN,
+        );
+        let doc = ed.view(v).unwrap().doc;
+        ed.set_language(doc, Some("rust")).unwrap();
+        select(&mut ed, v, &[(0, 1), (17, 3), (18, 19)]);
+        assert_eq!(ranges(&ed, v).len(), 3);
+        press(&mut ed, key);
+        assert_eq!(text(&ed, v), "// ab cd /// ef gh");
+        if key == "A-J" {
+            assert_eq!(ranges(&ed, v), [(5, 6), (8, 9), (15, 16)]);
+        }
+        press(&mut ed, "u");
+        assert_eq!(text(&ed, v), src);
+    }
+}
+
 /// `C-a`/`C-x` (class P): the selection's whole text as an integer.
 #[test]
 fn increment_and_decrement() {
