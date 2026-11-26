@@ -114,6 +114,13 @@ impl Harness {
         self.ed.document(self.doc).unwrap().text().to_string()
     }
 
+    /// A round trip through the manager alone (no message to the
+    /// server): everything routed before it has been handled, so a sync
+    /// already went out on its own and is not caught up with a later one.
+    fn settle(&self) {
+        self.lsp.debug_lone_cr(self.doc, WAIT);
+    }
+
     fn server_text(&self) -> Option<String> {
         self.lsp.debug_text(self.doc, WAIT)
     }
@@ -248,6 +255,38 @@ fn typing_crlf_newlines_does_not_latch_the_lone_cr_scan() {
     assert_eq!(h.server_text().as_deref(), Some(h.text().as_str()));
 }
 
+/// The owner's audit: commits caught up together went as one didChange
+/// each, so a burst took as many writer slots (a full writer resends the
+/// whole text). They now go as one, its changes in commit order.
+#[test]
+fn commits_caught_up_together_go_in_one_did_change() {
+    let mut h = Harness::new("batch", &[], "fn a() {}\n");
+    h.attached();
+    let changes = |h: &Harness| {
+        h.lsp
+            .debug_log(h.doc, WAIT)
+            .unwrap()
+            .iter()
+            .filter(|m| m.starts_with("textDocument/didChange"))
+            .count()
+    };
+    let before = changes(&h);
+    for (at, text) in [(0, "x"), (1, "\r\ny"), (0, "")] {
+        let len = h.ed.document(h.doc).unwrap().text().byte_len();
+        let edit = if text.is_empty() {
+            (0..1, "")
+        } else {
+            (at..at, text)
+        };
+        let c = ChangeSet::from_edits(len, [edit]).unwrap();
+        h.ed.commit(h.view, Transaction::new(c, None)).unwrap();
+    }
+    h.route();
+    assert_eq!(h.server_text().as_deref(), Some(h.text().as_str()));
+    assert_eq!(h.text(), "\r\nyfn a() {}\n");
+    assert_eq!(changes(&h) - before, 1);
+}
+
 #[test]
 fn sync_matches_in_utf8() {
     sync_matches("utf8", &["--encoding", "utf-8"]);
@@ -271,10 +310,11 @@ fn sync_matches_with_whole_text_sync() {
 #[test]
 fn a_crash_restarts_with_a_new_session_and_the_current_text() {
     // initialize, initialized, didOpen, didChange; the 5th message (the
-    // second edit) crashes it.
+    // second edit, sent on its own) crashes it.
     let mut h = Harness::new("crash", &["--crash-after", "4"], "one\n");
     let first = h.attached();
     h.commit(&[(0..0, "x")]);
+    h.settle();
     h.commit(&[(0..0, "y")]);
     h.wait_for(
         "the restart status",
@@ -599,7 +639,9 @@ fn a_replaced_call_is_cancelled_and_not_answered() {
 fn a_crash_ends_the_session_before_the_restart() {
     let mut h = Harness::new("stopped", &["--crash-after", "4"], "one\n");
     let first = h.attached();
+    // Two didChanges (the second is the 5th message): see above.
     h.commit(&[(0..0, "x")]);
+    h.settle();
     h.commit(&[(0..0, "y")]);
     let stopped = h.wait_for("stopped", |e| matches!(e, LspEvent::Stopped { .. }));
     assert_eq!(

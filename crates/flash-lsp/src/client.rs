@@ -1172,9 +1172,14 @@ impl Manager {
                     .is_some_and(|(c, _)| c.revision.get() == had.get() + 1)
                     && new.last().is_some_and(|(c, _)| c.revision == d.revision);
                 if follows {
-                    new.iter()
-                        .map(|&(c, lone_cr)| (c.revision, content_changes(c, encoding, lone_cr)))
-                        .collect()
+                    // One notification, its changes in commit order: a
+                    // server applies them in turn, as it would the
+                    // commits' own (one writer slot, not one per commit).
+                    let changes = new
+                        .iter()
+                        .flat_map(|&(c, lone_cr)| content_changes(c, encoding, lone_cr))
+                        .collect();
+                    vec![(d.revision, changes)]
                 } else {
                     vec![(d.revision, full_change(&d.text))]
                 }
