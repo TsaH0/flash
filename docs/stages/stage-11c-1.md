@@ -612,7 +612,9 @@ the log's p99 for those runs while saying nothing about typing.
   approval held for a filter edit that multiplied a capped result and a
   race in the one-wake bound; it also asked for 64 KiB takes and
   coalesced small writes. All four are in DECISIONS 098. Its choice for
-  I-1 is `process-wrap`'s session wrapper (option 3), not yet built.
+  I-1 then was `process-wrap`'s session wrapper (option 3), never built
+  (the crate is not in the offline cache); on 2026-11-27 the owner
+  accepted I-1 as a limitation instead (DECISIONS 102).
 - **The owner's second and third reviews** (2026-11-24, with
   reproducers): sixteen findings (restart order, lost wakes, the frame
   budget, stale or wrong error places, memory, filters, prompts and

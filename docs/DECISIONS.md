@@ -3778,6 +3778,9 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   mitigations stay (SIGCONT after SIGTERM on a stop, a full redraw when
   a run ends) and so does the workaround (`C-c` in the output pane,
   `esc` / `:filter-stop` for a filter).
+- **Replaces:** the owner's 2026-11-24 choice of `process-wrap`'s
+  session wrapper for this (final review I-1), which was never built:
+  the crate is not in the offline cargo cache.
 - **Why not now:** a new session per run needs `CommandExt::setsid`
   (still unstable on rustc 1.99.1), an `unsafe` `pre_exec` (against
   `forbid(unsafe_code)`), or `setsid(1)` (Linux-only, and it forks when
