@@ -3746,7 +3746,15 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Evidence:** `commit/medium` bench, against HEAD: one cursor
   1.72 → 1.68 µs, 10 000 cursors 2.65 → 2.73 ms (+3%; a first version
   without the CR fast path cost +23%). CRLF texts still take two short
-  window reads per edit. Tests: `the_lone_cr_count_follows_each_edit`,
+  window reads per edit, measured afterwards (`commit/medium-crlf`, the
+  parent and this commit built in separate target directories; a shared
+  one ran the same binary for both): 10 000 cursors typing `x` 2.80 →
+  3.39 ms (+21%), Enter 3.08 → 3.41 ms (+11%, noisy parent); one cursor
+  1.85 → 1.95 µs and 2.06 → 2.14 µs. With the count stubbed out in the
+  same tree: 2.66 vs 3.31 ms, so about 0.6 ms per 10 000-cursor commit.
+  Left as is until a workload needs it; the edits come in order, so a
+  chunk reused from one window to the next would remove most lookups.
+  Tests: `the_lone_cr_count_follows_each_edit`,
   `the_updated_lone_cr_count_is_a_recount`,
   `the_lone_cr_count_follows_edits_at_a_chunk_boundary` (CR and LF on
   two sides of a rope chunk boundary, undo, redo, a jump),
