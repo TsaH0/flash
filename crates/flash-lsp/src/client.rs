@@ -2073,7 +2073,17 @@ fn completion_item(
             let line = uint(&p["line"])?;
             let col = uint(&p["character"])?;
             let byte = from_position(text, line, col, enc, lone_cr);
-            (!exact || to_position(text, byte, enc, lone_cr) == (line, col)).then_some(byte)
+            if !exact {
+                return Some(byte);
+            }
+            // Exact, or clamped to the end of an existing line (LSP: a
+            // column past the line's length is its length). A position
+            // inside a char rounds down to a byte the char follows, never
+            // the line's end, so it is still refused.
+            let (got_line, got_col) = to_position(text, byte, enc, lone_cr);
+            let clamped =
+                got_col < col && byte == from_position(text, line, u32::MAX, enc, lone_cr);
+            (got_line == line && (got_col == col || clamped)).then_some(byte)
         };
         let start = at(&range["start"])?;
         let end = at(&range["end"])?;
@@ -2270,6 +2280,33 @@ mod tests {
         candidate["additionalTextEdits"][0]["range"]["start"]["character"] = json!(1);
         assert!(parse(&candidate).is_none());
         assert!(parse(&json!({"label":"x","textEdit":{"newText":"y"}})).is_none());
+    }
+
+    /// Review: a column past its line's end clamps to the end (LSP
+    /// 3.17, Position), so the import is kept; one inside a character is
+    /// still refused, and so is a line past the last.
+    #[test]
+    fn completion_additional_edits_clamp_columns_past_the_line() {
+        let text = Text::from("a\r\n😀\r\nz");
+        let at = |line: u32, character: u32, enc: Encoding| {
+            let item = json!({"label":"v", "additionalTextEdits":[{
+                "range": {"start":{"line":line,"character":character},
+                          "end":{"line":line,"character":character}},
+                "newText":"i"
+            }]});
+            completion_item(&item, &text, enc, false).map(|c| c.additional[0].0.start)
+        };
+        for enc in [Encoding::Utf8, Encoding::Utf16] {
+            assert_eq!(at(0, 99, enc), Some(1), "{enc:?}");
+            assert_eq!(at(1, 99, enc), Some(7), "{enc:?}");
+            assert_eq!(at(2, 1, enc), Some(10), "{enc:?}");
+            assert_eq!(at(2, 5, enc), Some(10), "{enc:?}");
+            assert_eq!(at(3, 0, enc), None, "{enc:?}");
+        }
+        // Inside the emoji: half a surrogate pair, or mid-sequence.
+        assert_eq!(at(1, 1, Encoding::Utf16), None);
+        assert_eq!(at(1, 2, Encoding::Utf8), None);
+        assert_eq!(at(1, 2, Encoding::Utf16), Some(7));
     }
 
     #[test]
