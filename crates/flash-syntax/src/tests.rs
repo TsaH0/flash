@@ -91,6 +91,27 @@ fn flatten_innermost_wins_and_first_pattern_wins() {
 }
 
 #[test]
+fn generic_variables_do_not_hide_function_names() {
+    for (path, source) in [
+        ("test.c", "int sample(int arg) { return arg; }"),
+        ("test.py", "def sample(arg):\n    return arg\n"),
+    ] {
+        let (mut ed, _, _) = editor_with(source, path);
+        let done = Syntax::new()
+            .run(&mut None, job_of(&mut ed).unwrap(), &not_cancelled())
+            .unwrap();
+        for (word, expected) in [("sample", "function"), ("arg", "variable")] {
+            let at = source.find(word).unwrap();
+            let span = done.spans.iter().find(|s| s.start == at).unwrap();
+            assert_eq!(
+                done.captures[span.capture as usize], expected,
+                "{path}: {word}"
+            );
+        }
+    }
+}
+
+#[test]
 fn keywords_are_captured() {
     let (mut ed, doc, _) = editor_with("fn main() {}\n", "main.rs");
     let job = job_of(&mut ed).unwrap();
