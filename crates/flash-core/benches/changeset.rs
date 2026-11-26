@@ -97,6 +97,29 @@ fn changesets(c: &mut Criterion) {
     }
 }
 
+/// Isolate the three change-set operations in `Document::plan_record`
+/// for a contiguous ASCII insertion group, excluding editor dispatch and IO.
+fn typing_merge(c: &mut Criterion) {
+    let mut g = c.benchmark_group("typing_merge");
+    let base = Text::from("ab");
+    for n in [1, 64, 1024, 16384] {
+        let prefix = "x".repeat(n);
+        let head = ChangeSet::from_edits(2, [(1..1, prefix.as_str())]).unwrap();
+        let undo = head.invert(&base).unwrap();
+        let mut current = base.snapshot();
+        changeset_apply(&head, &mut current).unwrap();
+        let pos = n + 1;
+        let key = ChangeSet::from_edits(current.byte_len(), [(pos..pos, "y")]).unwrap();
+        g.bench_function(BenchmarkId::from_parameter(n), |b| {
+            b.iter(|| {
+                let inverse = key.invert(&current).unwrap();
+                (head.compose(&key).unwrap(), inverse.compose(&undo).unwrap())
+            })
+        });
+    }
+    g.finish();
+}
+
 fn config() -> Criterion {
     Criterion::default()
         .warm_up_time(Duration::from_millis(500))
@@ -107,6 +130,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = changesets
+    targets = changesets, typing_merge
 }
 criterion_main!(benches);
