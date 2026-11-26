@@ -292,15 +292,29 @@ impl Editor {
         self.edit(view, false, |text, sel, _| {
             let last_line = text.line_count().saturating_sub(1);
             let mut changes: Vec<(usize, usize, Option<&str>)> = Vec::new();
+            // Normalized selections are ordered and disjoint in bytes, but
+            // several on the same line can request its newline. Group those
+            // requests before inspecting comments or constructing edits.
+            let mut joins: Vec<std::ops::Range<usize>> = Vec::new();
             for &r in sel.ranges() {
                 let (start, mut end) = line_range(text, r)?;
                 if start == end {
                     end = (end + 1).min(last_line);
                 }
+                if start < end {
+                    if let Some(prev) = joins.last_mut().filter(|j| j.start == start) {
+                        prev.end = prev.end.max(end);
+                    } else {
+                        joins.push(start..end);
+                    }
+                }
+            }
+            for join in joins {
+                let start = join.start;
                 let first = skip_blanks(text, text.line_start(start)?)?;
                 let first_text = piece(text, first..text.line_range(start)?.end)?;
                 let mut current = tokens.iter().find(|t| first_text.starts_with(**t));
-                for line in start..end {
+                for line in join {
                     let from = text.line_range(line)?.end;
                     let mut to = skip_blanks(text, text.line_start(line + 1)?)?;
                     let rest = piece(text, to..text.line_range(line + 1)?.end)?;
@@ -315,8 +329,6 @@ impl Editor {
                     changes.push((from, to, separator));
                 }
             }
-            changes.sort_unstable_by_key(|c| c.0);
-            changes.dedup();
             let mut spaces = Vec::new();
             let mut offset = 0;
             for &(from, to, sep) in &changes {
