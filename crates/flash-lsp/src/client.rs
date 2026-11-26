@@ -1921,6 +1921,12 @@ fn frames(
     commits: impl IntoIterator<Item = (Revision, Vec<Value>)>,
     budget: usize,
 ) -> Vec<(Revision, Vec<Value>)> {
+    let commits: Vec<(Revision, Vec<Value>)> = commits.into_iter().collect();
+    // One commit goes alone whatever its size: nothing to measure (the
+    // common case, a key typed while the server keeps up; review).
+    if commits.len() < 2 {
+        return commits;
+    }
     let mut out: Vec<(Revision, Vec<Value>)> = Vec::new();
     let mut used = 0;
     for (revision, changes) in commits {
@@ -2240,6 +2246,8 @@ mod tests {
         assert_eq!(shape(frames(mixed, 20)), [(1, 1), (2, 1), (4, 2)]);
         assert_eq!(encoded_len(&json!("\u{1}")), 8);
         assert!(frames(std::iter::empty(), 10).is_empty());
+        // Alone, even over the budget (not sized).
+        assert_eq!(shape(frames([commit(7, &big)], 1)), [(7, 1)]);
     }
 
     #[test]
