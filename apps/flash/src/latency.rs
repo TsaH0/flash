@@ -79,6 +79,15 @@ pub struct Frame {
     pub bytes: u64,
     /// Cells written.
     pub cells: u64,
+    /// Time in `handle_requests` during the frame: taking the editor's
+    /// requests (`take_requests` queues syntax jobs and LSP syncs) and
+    /// dispatching them, summed over its calls (once per drained message).
+    pub requests: u64,
+    /// Of `requests`, the time in `Editor::take_requests` (finding the
+    /// requests: syntax jobs and LSP syncs); the rest is dispatch.
+    pub take: u64,
+    /// Input events handled in the frame (a burst's batch size).
+    pub keys: u64,
 }
 
 /// Events (and, separately, frames) a recording [`Stages`] keeps: 8 MiB
@@ -179,9 +188,12 @@ impl Stages {
         }
         stages.push(("layout", per_frame(|f| f.layout)));
         stages.push(("flush", per_frame(|f| f.flush)));
+        stages.push(("requests", per_frame(|f| f.requests)));
+        stages.push(("take_requests", per_frame(|f| f.take)));
         // Not times: summarised in their own objects after "stages".
         let bytes = per_frame(|f| f.bytes);
         let cells = per_frame(|f| f.cells);
+        let keys = per_frame(|f| f.keys);
         for (i, (name, s)) in stages.into_iter().enumerate() {
             if i > 0 {
                 json.push(',');
@@ -192,8 +204,9 @@ impl Stages {
             ));
         }
         json.push_str(&format!(
-            r#"}},"frame_bytes":{{"p50":{},"p95":{},"p99":{},"max":{}}},"frame_cells":{{"p50":{},"p95":{},"p99":{},"max":{}}}}}"#,
-            bytes.p50, bytes.p95, bytes.p99, bytes.max, cells.p50, cells.p95, cells.p99, cells.max
+            r#"}},"frame_bytes":{{"p50":{},"p95":{},"p99":{},"max":{}}},"frame_cells":{{"p50":{},"p95":{},"p99":{},"max":{}}},"frame_keys":{{"p50":{},"p95":{},"p99":{},"max":{}}}}}"#,
+            bytes.p50, bytes.p95, bytes.p99, bytes.max, cells.p50, cells.p95, cells.p99, cells.max,
+            keys.p50, keys.p95, keys.p99, keys.max
         ));
         Some(json)
     }
@@ -507,6 +520,9 @@ mod tests {
                 flush: 30,
                 bytes: 1000 * i,
                 cells: 10 * i,
+                requests: 40,
+                take: 10,
+                keys: i,
             });
         }
         let json = st.to_json(r#""source":"t""#).unwrap();
@@ -516,11 +532,11 @@ mod tests {
         );
         assert!(json.contains(r#""stages":{"queue":{"p50_ns":3,"#), "{json}");
         assert!(
-            json.contains(r#""flush":{"p50_ns":30,"p95_ns":30,"p99_ns":30,"max_ns":30}}"#),
+            json.contains(r#""flush":{"p50_ns":30,"p95_ns":30,"p99_ns":30,"max_ns":30},"requests":{"p50_ns":40,"p95_ns":40,"p99_ns":40,"max_ns":40},"take_requests":{"p50_ns":10,"p95_ns":10,"p99_ns":10,"max_ns":10}}"#),
             "{json}"
         );
         assert!(
-            json.ends_with(r#","frame_bytes":{"p50":3000,"p95":4000,"p99":4000,"max":4000},"frame_cells":{"p50":30,"p95":40,"p99":40,"max":40}}"#),
+            json.ends_with(r#","frame_bytes":{"p50":3000,"p95":4000,"p99":4000,"max":4000},"frame_cells":{"p50":30,"p95":40,"p99":40,"max":40},"frame_keys":{"p50":3,"p95":4,"p99":4,"max":4}}"#),
             "{json}"
         );
         assert_eq!(st.len(), 4);
