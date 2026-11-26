@@ -44,6 +44,9 @@ pub(crate) fn highlight(
     let mut progress = stop_on(cancel);
     let mut out = Vec::new();
     let mut captures: Vec<(usize, usize, u32, u32)> = Vec::new();
+    // C and Python match every identifier as @variable, even when a more
+    // specific pattern also matches. Keep that capture as a fallback.
+    let variable = query.capture_index_for_name("variable");
     for window in windows {
         // A window with more matches in progress at once than the limit
         // (deeply nested code) would silently lose some: it is run again
@@ -60,7 +63,12 @@ pub(crate) fn highlight(
             while let Some((m, i)) = matches.next() {
                 let c = m.captures[*i];
                 let (start, end) = (c.node.start_byte(), c.node.end_byte());
-                captures.push((start, end, m.pattern_index as u32, c.index));
+                let priority = if Some(c.index) == variable {
+                    u32::MAX
+                } else {
+                    m.pattern_index as u32
+                };
+                captures.push((start, end, priority, c.index));
             }
             if cancel.load(Ordering::Relaxed) {
                 return None;
