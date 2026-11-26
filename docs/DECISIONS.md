@@ -3766,3 +3766,25 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **What would reopen it:** another per-text fact LSP needs (then one
   snapshot type rather than another field), or a CRLF multi-cursor
   workload where the window reads show up.
+
+## 102 — Stage 11c-1 approved; a run keeps sharing Flash's terminal
+
+- **Date:** 2026-11-27 (owner, at `c6b62e9`)
+- **Decision:** Stage 11c-1 is approved. Its known limitation is
+  accepted as is: a run is a background process group in Flash's
+  session, so a command that opens `/dev/tty` (an ssh passphrase in
+  `git push`, `sudo`, `gpg` with pinentry-tty, `git commit`'s editor)
+  writes over the screen and stops on its first read (SIGTTIN). The
+  mitigations stay (SIGCONT after SIGTERM on a stop, a full redraw when
+  a run ends) and so does the workaround (`C-c` in the output pane,
+  `esc` / `:filter-stop` for a filter).
+- **Why not now:** a new session per run needs `CommandExt::setsid`
+  (still unstable on rustc 1.99.1), an `unsafe` `pre_exec` (against
+  `forbid(unsafe_code)`), or `setsid(1)` (Linux-only, and it forks when
+  its caller leads a process group, against the pid-is-the-group
+  reaping of DECISIONS 092–100). Even then a prompting command would
+  fail with no terminal, not prompt.
+- **What would reopen it:** `setsid` stabilised, a decision to give a
+  run a pty of its own (prompts answered in the output pane), or a
+  command users need that prompts.
+
