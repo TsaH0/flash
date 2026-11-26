@@ -31,6 +31,9 @@ notice in its own file (for example `crates/flash-core/src/motion/word.rs`).
 | `queries-rust-textobjects.scm.txt` | `runtime/queries/rust/textobjects.scm` | `4479b2496fb55dddfb3be40dc7074926b8a82ef34f3049b8dc47eb65191edeae` |
 | `queries-c-textobjects.scm.txt` | `runtime/queries/c/textobjects.scm` | `58b22dde46f73ab9ba3181ef3f043836fd8c27894b7876ec24f5711bb8516e72` |
 | `queries-python-textobjects.scm.txt` | `runtime/queries/python/textobjects.scm` | `07a7f0ab5bb4f9668306b9db2511e0b10244b97eae71c5d02eb2c21485a4131b` |
+| `ui-picker.rs.txt` | `helix-term/src/ui/picker.rs` | `a35768f56d815aa2bb90f1a58f736334203ecfc95b07f3181bbd8771b0eaea5c` |
+| `ui-mod.rs.txt` | `helix-term/src/ui/mod.rs` | `39d4edc66b78859b15a434cc721ef458f5445178bf19adaf8c5db87e250db5cd` |
+| `term-lib.rs.txt` | `helix-term/src/lib.rs` | `5c06dcd99850b49c1ce64315a8e2d739207c60efaa8051cf0dbf1e8d9d0be0b3` |
 
 Fetched from `https://raw.githubusercontent.com/helix-editor/helix/<commit>/<path>`.
 The first was fetched for the 11b parity table; the others on 2026-11-21
@@ -40,6 +43,8 @@ Tasks 1–4 (finds, `put_cursor`, `repeat_last_motion`, registers,
 verbatim to `crates/flash-core/src/increment.rs`). The text-object,
 surround, bracket, comment and movement sources and the three
 `textobjects.scm` queries were fetched on 2026-11-21 for the 11b-2 plan.
+The picker, `ui/mod.rs` (`file_picker`) and `lib.rs`
+(`filter_picker_entry`) were fetched on 2026-11-27 for the 11c-2 plan.
 
 Generated here:
 - `keys.tsv` (`python3 -I expand.py > keys.tsv`): one line per binding.
