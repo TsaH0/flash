@@ -11,6 +11,27 @@ fn off(t: &Text, line: u32, character: u32, utf16: bool) -> usize {
 }
 
 #[test]
+fn completion_prefix_spans_chunks_but_not_separators() {
+    let source = format!("skip.{}\r\n!界_9", "é_a".repeat(3000));
+    let t = Text::from(source.as_str());
+    for at in [
+        0,
+        5,
+        6,
+        7,
+        source.find('\r').unwrap(),
+        source.len(),
+        source.len() + 1,
+    ] {
+        let expected = source.get(..at).map_or(at, |s| {
+            s.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .len()
+        });
+        assert_eq!(super::word_start(&t, at), expected, "offset {at}");
+    }
+}
+
+#[test]
 fn utf16_positions_count_astral_chars_as_two_units() {
     let t = Text::from("x\n😀ab\r\nz");
     // Line 1 starts at byte 2; 😀 is 4 bytes and 2 UTF-16 units.
@@ -47,6 +68,7 @@ fn item(label: &str) -> CompletionItem {
         filter: label.into(),
         insert: label.into(),
         replace: None,
+        additional: vec![],
     }
 }
 

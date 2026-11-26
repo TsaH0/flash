@@ -60,6 +60,7 @@ pub(super) fn item(label: &str, replace: Option<(usize, usize)>) -> CompletionIt
         filter: label.into(),
         insert: label.into(),
         replace,
+        additional: vec![],
     }
 }
 
@@ -504,6 +505,32 @@ fn completion_selects_and_accepts_as_one_undo_step() {
     press(&mut ed, "z");
     ed.undo(view).unwrap();
     assert_eq!(text(&ed, doc), "let x = version\n");
+}
+
+#[test]
+fn completion_adds_import_as_one_edit() {
+    let (mut ed, doc, view, call) = completing();
+    let mut choice = item("vector", None);
+    choice.additional = vec![(11..11, "// end".into()), (0..0, "use vector;\n".into())];
+    ed.lsp_reply(reply(&call, ReplyBody::Completion(vec![choice])));
+    press(&mut ed, "tab");
+    assert_eq!(text(&ed, doc), "use vector;\nlet x = vector\n// end");
+    assert_eq!(
+        ed.cursor_position(view),
+        Some("use vector;\nlet x = vector".len())
+    );
+    ed.undo(view).unwrap();
+    assert_eq!(text(&ed, doc), "let x = ve\n");
+}
+
+#[test]
+fn overlapping_completion_leaves_text_unchanged() {
+    let (mut ed, doc, _, call) = completing();
+    let mut choice = item("vector", None);
+    choice.additional = vec![(0..0, "import;".into()), (7..9, "".into())];
+    ed.lsp_reply(reply(&call, ReplyBody::Completion(vec![choice])));
+    press(&mut ed, "tab");
+    assert_eq!(text(&ed, doc), "let x = ve\n");
 }
 
 #[test]

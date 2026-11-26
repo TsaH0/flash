@@ -256,6 +256,8 @@ pub struct CompletionItem {
     /// Bytes of the call's text the insertion replaces (the item's
     /// `textEdit` range), if the server gave one.
     pub replace: Option<(usize, usize)>,
+    /// Additional edits (e.g. imports), in the same snapshot as `replace`.
+    pub additional: Vec<(std::ops::Range<usize>, String)>,
 }
 
 /// A call's answer.
@@ -523,19 +525,24 @@ pub fn matching(items: Vec<CompletionItem>, word: &str) -> Vec<CompletionItem> {
 
 /// The start of the word (letters, digits, `_`) that ends at `at`.
 pub fn word_start(text: &Text, at: usize) -> usize {
-    let line = text.line_of_offset(at).unwrap_or(0);
-    let start = text.line_start(line).unwrap_or(0).min(at);
-    let Ok(before) = text.slice(start..at) else {
-        return at;
-    };
-    let before = before.to_string();
-    let word: usize = before
-        .chars()
-        .rev()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .map(char::len_utf8)
-        .sum();
-    at - word
+    // Scan borrowed chunks backwards: a short identifier at the end of
+    // a huge line should not require copying the line prefix.
+    let mut pos = at;
+    while pos > 0 {
+        let Some((chunk, base)) = text.chunk_containing(pos - 1) else {
+            return at;
+        };
+        let Some(before) = chunk.get(..pos - base) else {
+            return at; // Not a UTF-8 boundary.
+        };
+        for (i, c) in before.char_indices().rev() {
+            if !(c.is_alphanumeric() || c == '_') {
+                return base + i + c.len_utf8();
+            }
+        }
+        pos = base;
+    }
+    0
 }
 
 #[cfg(test)]
