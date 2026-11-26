@@ -36,8 +36,8 @@ impl Selection {
         let ranges = self
             .ranges
             .iter()
-            .zip(ends.chunks_exact(2))
-            .map(|(r, e)| Range::spanning(e[0].min(e[1]), e[0].max(e[1]), r.direction()))
+            .zip(ends.as_chunks::<2>().0)
+            .map(|(r, &[a, b])| Range::spanning(a.min(b), a.max(b), r.direction()))
             .collect();
         Ok(normalise(ranges, self.primary))
     }

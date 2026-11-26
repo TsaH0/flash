@@ -3791,3 +3791,127 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   run a pty of its own (prompts answered in the output pane), or a
   command users need that prompts.
 
+## 103 — Stage 11c-2: the pickers' keys, layout, matching, bounds and sources
+
+- **Date:** 2026-11-27 (owner, approving the 11c-2 plan
+  `docs/superpowers/plans/2026-11-27-stage-11c-2-pickers.md`; each as
+  proposed, with three clarifications written into decision 4 and the
+  plan's Tasks 2, 4, 6 and 7: a walk yields to matching, new items never
+  cancel the current query's match; streamed batches carry their source
+  generation and pending items are bounded; the pty gate checks the
+  rendered picker)
+- **Decision:**
+
+  1. **Keys.** Bound in normal and select mode, as Helix 25.07.1:
+     `space f` files from the workspace root, `space F` files from Flash's
+     working directory, `space b` buffers, `space j` jumplist, `space s`
+     document symbols, `space S` workspace symbols, `space d` document
+     diagnostics, `space D` workspace diagnostics, `space /` global
+     search, `space ?` command palette, `space '` last picker, `g r`
+     references. In the picker (`[keys.picker]`, from `ui-picker.rs.txt`
+     1053-1124): `up` `C-p` `S-tab` previous, `down` `C-n` `tab` next
+     (both wrap), `pageup` `C-u` / `pagedown` `C-d` a page, `home` / `end`
+     first / last, `ret` open and close, `A-ret` open and stay, `C-s` open
+     in a horizontal split, `C-v` in a vertical split, `C-t` toggle the
+     preview, `esc` `C-c` close. `backspace`, `del`, `left`, `right` edit
+     the query as in the prompt; other printable keys are typed into it.
+     Named commands: `picker-files`, `picker-files-here`, `picker-buffers`,
+     `picker-jumps`, `picker-symbols`, `picker-workspace-symbols`,
+     `picker-diagnostics`, `picker-workspace-diagnostics`,
+     `picker-global-search`, `picker-commands`, `picker-last`,
+     `goto-references`, and `picker-next`, `picker-previous`,
+     `picker-page-down`, `picker-page-up`, `picker-first`, `picker-last-row`,
+     `picker-accept`, `picker-accept-stay`, `picker-accept-split`,
+     `picker-accept-vsplit`, `picker-toggle-preview`, `picker-close`.
+  2. **Layout.** The picker overlays the whole editor area (all tiles),
+     inset by one cell, with a border. The query line is at the top, with
+     `matched/total` on its right; the list fills the left half, the
+     preview the right half. Below 72 columns (Helix's
+     `MIN_AREA_WIDTH_FOR_PREVIEW`) or with the preview toggled off, the
+     list takes the whole width. Matched characters are drawn with
+     `ui.picker.match` (new theme key, default `bold`), the current row
+     with `ui.selection`.
+  3. **Matching.** `frizbee` with its defaults, which are Helix's
+     behaviour: no typos (`max_typos: Some(0)`), smart case, ties in item
+     order. The query is parsed with `Matcher::from_query`: space-separated
+     atoms, `'` substring, `^` prefix, `$` suffix, `!` negation. Helix's
+     `%column` filters are deferred (class P on the rows that have
+     columns). An empty query lists the items in their own order.
+  4. **Bounds.**
+     - A result set holds at most 2,000 rows (`PICKER_ROWS`), with
+       highlights; the count shows every match (`2000+ of 123456` when
+       cut). A match job checks its cancel flag every 8,192 items
+       (`MATCH_CHUNK`).
+     - Only a query change cancels a running match. New items do not: the
+       running match finishes, its result over the items it saw is shown,
+       and then the picker asks again over all of them. A result for the
+       current query replaces the shown one only if it covers at least as
+       many items.
+     - The one worker interleaves: a walk or search hands over a batch of
+       at most 1,024 items at a time, and a waiting match or preview runs
+       before its next batch.
+     - Pending items are bounded: the worker holds at most 65,536 untaken
+       items (`PICKER_PENDING_ITEMS`); a walk or search waits while it is
+       full. A batch carries the generation of the walk or search that
+       made it, and the editor drops a batch whose generation is not the
+       picker's current one.
+     - Items: at most 1,000,000 per picker (`PICKER_ITEMS_MAX`); a walk
+       that reaches it stops and the count says `listing stopped`.
+     - Per frame the main loop takes at most one result set, 8,192 new
+       items (`PICKER_TAKE_ITEMS`) and one preview.
+     - Wake messages: at most one queued for the picker worker.
+     - Previews: files up to 10 MiB (Helix's
+       `MAX_FILE_SIZE_FOR_PREVIEW`); binary if the first 1 KiB has a NUL
+       or the file is not UTF-8; at most 16 previews cached per picker.
+  5. **Sources.**
+     - **Files:** the `ignore` walker with Helix's defaults
+       (`FilePickerConfig::default`, `view-editor.rs.txt:208`): hidden
+       files skipped, links followed and deduplicated inside the root,
+       `.gitignore`, `.ignore`, global and exclude files honoured, sorted
+       by name, compressed archives and `.git .pijul .jj .hg .svn`
+       skipped (`term-lib.rs.txt` `filter_picker_entry`). The workspace
+       root is the nearest ancestor of Flash's working directory holding
+       one of those VCS directories, else the working directory. Paths
+       are shown relative to the root; the label is lossy UTF-8, the open
+       uses the real path.
+     - **Buffers:** every document with a view or a path, most recently
+       focused first, marked `+` when modified.
+     - **Jumplist:** the focused view's jumps, newest first, as
+       `path:line  text of the line`.
+     - **Diagnostics:** `space d` the focused document's, `space D` every
+       open document's, by severity then position. Diagnostics for files
+       that are not open are not kept by Flash (Stage 10), so `space D`
+       lists open documents only: class P.
+     - **Symbols:** `textDocument/documentSymbol` (flattened, with the
+       container's name) and `workspace/symbol`, re-asked 275 ms after the
+       query last changed. **References:** `textDocument/references`,
+       declaration included, as Helix.
+     - **Global search:** the query is a regex with smart case (as Helix's
+       `search.smart_case` default: a pattern without an uppercase letter
+       matches any case; global search only, `/` is unchanged), re-run 275 ms after it last changed (Helix's
+       debounce), over the files the file walker would list. Open
+       documents are searched in memory, so unsaved edits are found.
+       Binary files (a NUL) are skipped. At most 100,000 results.
+     - **Command palette:** every named command with its keys in the
+       current mode and its doc string.
+     - **Last picker:** reopens the last closed picker with its query and
+       items (not re-run).
+  6. **Accept.** Files and buffers open in the focused pane (or a split);
+     a jump, diagnostic, symbol, reference or search result opens its
+     place and selects its range (a search result: the whole line, as
+     Helix), recorded in the jumplist. A command runs as if typed with no
+     count. An item whose target is gone (a closed buffer, a deleted
+     file) says so on the status line and the picker stays open.
+  7. **Macros.** Pickers do not open during a macro replay (`pickers do
+     not run in macros`), as shell commands (DECISIONS 092).
+
+- **Also:** smart case is global search's only; `/` is unchanged.
+  Ranking is `frizbee` 0.13.0 in `crates/flash-pick`, which knows no Flash
+  types (its `unsafe` stays in `frizbee`; `flash-pick` forbids its own),
+  and the build minimum is 1.89 (DECISIONS 091).
+- **Alternatives:** Helix's nucleo matcher (not the owner's choice,
+  DECISIONS 091); keeping every match row (unbounded memory per query);
+  cancelling on every new batch (a long walk would show nothing until it
+  ends).
+- **What would reopen it:** a picker whose source cannot stream in
+  generations; a workload that needs more than 2,000 rows browsed.

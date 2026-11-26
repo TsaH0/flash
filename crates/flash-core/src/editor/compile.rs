@@ -646,10 +646,10 @@ impl Editor {
             markers: true,
             ..Effects::default()
         };
-        if let Some(source) = target.origin.filter(|_| target.place == Place::Focused) {
-            if self.focus != Some(source) {
-                let _ = self.set_focus(source);
-            }
+        if let Some(source) = target.origin.filter(|_| target.place == Place::Focused)
+            && self.focus != Some(source)
+        {
+            let _ = self.set_focus(source);
         }
         fx.resize |= self.show_compilation(doc);
         if let Some(start) = self

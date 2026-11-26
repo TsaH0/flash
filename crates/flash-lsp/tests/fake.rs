@@ -1090,10 +1090,9 @@ fn nothing_overtakes_an_owed_close() {
         let _ = h.lsp.handle(Request::LspCall(call));
         if let LspEvent::Reply(r) =
             h.wait_for("a reply", |e| matches!(e, LspEvent::Reply(r) if r.id == id))
+            && matches!(r.body, ReplyBody::Hover(_))
         {
-            if matches!(r.body, ReplyBody::Hover(_)) {
-                break;
-            }
+            break;
         }
     }
     converges(&mut h, "after the stall");

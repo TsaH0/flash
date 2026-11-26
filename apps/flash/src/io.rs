@@ -161,12 +161,10 @@ impl Io {
                     .deferred
                     .iter()
                     .position(|r| matches!(r, Request::Save { doc: d, .. } if *d == doc))
+                    && let Some(next) = self.deferred.remove(i)
+                    && let Ok(more) = self.submit(editor, next)
                 {
-                    if let Some(next) = self.deferred.remove(i) {
-                        if let Ok(more) = self.submit(editor, next) {
-                            fx = fx.or(more);
-                        }
-                    }
+                    fx = fx.or(more);
                 }
                 fx
             }

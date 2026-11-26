@@ -76,10 +76,10 @@ impl SyntaxWorker {
                     if let Some(state) = state {
                         states.insert(doc, state);
                     }
-                    if let Some(done) = done {
-                        if !deliver(done) {
-                            return;
-                        }
+                    if let Some(done) = done
+                        && !deliver(done)
+                    {
+                        return;
                     }
                 }
             })?;

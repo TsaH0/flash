@@ -296,12 +296,12 @@ fn quote_pair(text: &Text, cursor: usize, q: char) -> Result<Option<(usize, usiz
     let mut delimiters = Vec::new();
     let mut backslashes = 0usize;
     for (at, c) in pairs::chars_from(text, line.start).take_while(|&(at, _)| at < line.end) {
-        if c == q && (q == '\\' || backslashes % 2 == 0) {
+        if c == q && (q == '\\' || backslashes.is_multiple_of(2)) {
             delimiters.push(at);
         }
         backslashes = if c == '\\' { backslashes + 1 } else { 0 };
     }
-    let mut pairs = delimiters.chunks_exact(2).map(|p| (p[0], p[1]));
+    let mut pairs = delimiters.as_chunks::<2>().0.iter().map(|p| (p[0], p[1]));
     let mut after = None;
     for (o, c) in pairs.by_ref() {
         if o <= cursor && cursor <= c {

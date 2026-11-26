@@ -345,10 +345,10 @@ impl LspTimes {
 
     /// Call `id` was queued at `at` (replacing the outstanding one).
     pub fn sent(&mut self, id: u64, at: Instant) {
-        if let Some(previous) = self.outstanding.replace(id) {
-            if self.sent.remove(&previous).is_some() {
-                self.replaced += 1;
-            }
+        if let Some(previous) = self.outstanding.replace(id)
+            && self.sent.remove(&previous).is_some()
+        {
+            self.replaced += 1;
         }
         if self.sent.len() >= 1024 {
             self.sent.clear();

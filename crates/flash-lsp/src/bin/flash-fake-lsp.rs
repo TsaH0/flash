@@ -349,19 +349,20 @@ fn main() {
         }
         if let Some((uri, version)) = changed {
             versions.insert(uri.clone(), version.clone());
-            if f.stale_on_reopen && method == "textDocument/didOpen" {
-                if let Some(old) = closed_at.remove(&uri) {
-                    let p = json!({ "uri": uri, "version": old, "diagnostics": [{
-                        "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
-                        "severity": 1,
-                        "message": "stale",
-                    }]});
-                    send(
-                        &mut out,
-                        &json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": p }),
-                    );
-                    continue;
-                }
+            if f.stale_on_reopen
+                && method == "textDocument/didOpen"
+                && let Some(old) = closed_at.remove(&uri)
+            {
+                let p = json!({ "uri": uri, "version": old, "diagnostics": [{
+                    "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
+                    "severity": 1,
+                    "message": "stale",
+                }]});
+                send(
+                    &mut out,
+                    &json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": p }),
+                );
+                continue;
             }
             let text = docs.get(&uri).cloned().unwrap_or_default();
             let published = if f.decode_uris {

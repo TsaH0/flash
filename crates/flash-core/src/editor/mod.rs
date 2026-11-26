@@ -1614,14 +1614,13 @@ impl Editor {
             self.cancel_input();
         }
         self.focus = view;
-        if let Some(v) = view {
-            if self
+        if let Some(v) = view
+            && self
                 .views
                 .get(v)
                 .is_some_and(|shown| !self.is_compilation(shown.doc))
-            {
-                self.source_view = Some(v);
-            }
+        {
+            self.source_view = Some(v);
         }
     }
 
