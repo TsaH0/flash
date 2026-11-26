@@ -106,11 +106,17 @@ pub fn increment(selected_text: &str, amount: i128) -> Option<String> {
         }
     };
 
+    // Separators must have a digit to their left, not just a sign or radix prefix.
+    let prefix_length = if radix == 10 {
+        usize::from(new_text.starts_with('-'))
+    } else {
+        2
+    };
     // Add separators from original number.
     for &rtl_index in &separator_rtl_indexes {
         if rtl_index < new_text.len() {
             let new_index = new_text.len().saturating_sub(rtl_index);
-            if new_index > 0 {
+            if new_index > prefix_length {
                 new_text.insert(new_index, SEPARATOR);
             }
         }
@@ -123,13 +129,6 @@ pub fn increment(selected_text: &str, amount: i128) -> Option<String> {
             _ => separator_rtl_indexes[0],
         };
 
-        // What no separator may follow: `0x`/`0o`/`0b`, or a decimal's
-        // minus sign (owner review 6: `-_100_000`).
-        let prefix_length = if radix == 10 {
-            usize::from(new_text.starts_with('-'))
-        } else {
-            2
-        };
         // Adjacent separators give no group size to repeat (and a
         // spacing of 0 would never end the loop).
         let first = new_text.find(SEPARATOR).filter(|_| spacing > 0);
@@ -246,6 +245,8 @@ mod test {
             ("999_999", 1, "1_000_000"),
             ("1_000_000", -1, "999_999"),
             ("-999_999", -1, "-1_000_000"),
+            ("-1_000", 1, "-999"),
+            ("-1_000_000", 1, "-999_999"),
             // Owner review 6: the minus sign is not a digit (was
             // `-_100_000`).
             ("-99_999", -1, "-100_000"),
