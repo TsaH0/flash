@@ -231,9 +231,11 @@ impl Layout {
             };
             l.marks.truncate(kept);
             let old = l.start;
-            for m in &mut l.marks {
-                m.offset = m.offset - old + start;
-                m.dep = m.dep - old + start;
+            if old != start {
+                for m in &mut l.marks {
+                    m.offset = m.offset - old + start;
+                    m.dep = m.dep - old + start;
+                }
             }
             l.start = start;
             // A mark depends on the text before it; whether it is still a
