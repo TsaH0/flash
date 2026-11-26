@@ -48,6 +48,9 @@ impl ModeId {
     /// resolved before normal mode while the focused view shows the
     /// compilation's document; no view is ever in it.
     pub const COMPILATION: ModeId = ModeId(6);
+    /// An open picker (Stage 11c-2): its layer takes every key while it is
+    /// open; unbound printable keys are typed into its query.
+    pub const PICKER: ModeId = ModeId(7);
 }
 
 /// How a mode treats keys and selections.
@@ -252,6 +255,14 @@ impl Editor {
             ("question", ModeFlags::default(), CursorShape::Block),
             ("completion", ModeFlags::default(), CursorShape::Bar),
             ("compilation", ModeFlags::default(), CursorShape::Block),
+            (
+                "picker",
+                ModeFlags {
+                    insert_unbound: true,
+                    ..ModeFlags::default()
+                },
+                CursorShape::Bar,
+            ),
         ];
         for (i, (name, flags, cursor)) in modes.into_iter().enumerate() {
             let id = self.register_mode(name, Owner::BUILTIN, flags, cursor);
@@ -265,6 +276,7 @@ impl Editor {
         match &self.prompt {
             Some(p) if p.kind().is_question() => ModeId::QUESTION,
             Some(_) => ModeId::PROMPT,
+            None if self.picker.is_some() => ModeId::PICKER,
             None => self
                 .focus
                 .and_then(|v| self.views.get(v))

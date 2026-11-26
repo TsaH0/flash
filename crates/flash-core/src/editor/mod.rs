@@ -59,6 +59,7 @@ pub(crate) mod mode;
 mod options;
 mod owner;
 mod pending_input;
+mod picker;
 mod prompt;
 mod registers;
 mod select;
@@ -133,6 +134,8 @@ mod objects_tests;
 mod parity_tests;
 #[cfg(test)]
 mod pending_input_tests;
+#[cfg(test)]
+mod picker_tests;
 #[cfg(test)]
 pub(crate) mod proptests;
 #[cfg(test)]
@@ -254,6 +257,8 @@ pub struct Effects {
     pub syntax: bool,
     /// The popup opened, changed, or closed (Stage 10).
     pub popup: bool,
+    /// The picker opened, changed, or closed (Stage 11c-2).
+    pub picker: bool,
 }
 
 impl Effects {
@@ -273,6 +278,7 @@ impl Effects {
             markers: self.markers || other.markers,
             syntax: self.syntax || other.syntax,
             popup: self.popup || other.popup,
+            picker: self.picker || other.picker,
         }
     }
 
@@ -289,6 +295,7 @@ impl Effects {
             || self.markers
             || self.syntax
             || self.popup
+            || self.picker
     }
 }
 
@@ -402,6 +409,15 @@ pub struct Editor {
     /// The view last focused that does not show `*compilation*`: where an
     /// error opens (decision 6 of Stage 11c-1).
     source_view: Option<ViewId>,
+    /// The open picker, the last one closed (`space '`), and the next
+    /// picker's id (Stage 11c-2).
+    picker: Option<crate::picker::Picker>,
+    last_picker: Option<crate::picker::Picker>,
+    next_picker: u64,
+    /// When each document was last focused, for the buffer picker
+    /// (`focus_to` stamps it).
+    focused_at: slotmap::SecondaryMap<DocumentId, u64>,
+    focus_clock: u64,
     /// Counts the navigations that may load a file (error visits, new
     /// runs, language-server jumps): a load tagged with an older count is
     /// dropped, so a newer navigation always wins.
@@ -477,6 +493,11 @@ impl Editor {
             working_dir: None,
             next_run: 1,
             source_view: None,
+            picker: None,
+            last_picker: None,
+            next_picker: 1,
+            focused_at: slotmap::SecondaryMap::new(),
+            focus_clock: 0,
             navigation: 0,
             filters: Vec::new(),
         };
@@ -1314,6 +1335,10 @@ impl Editor {
             _ => None,
         };
         match printable {
+            Some(c) if mode == ModeId::PICKER => {
+                let mut buf = [0; 4];
+                self.picker_type(c.encode_utf8(&mut buf))
+            }
             Some(c) if self.modes.flags(mode).insert_unbound => {
                 let mut buf = [0; 4];
                 let s: &str = c.encode_utf8(&mut buf);
@@ -1614,6 +1639,7 @@ impl Editor {
             self.cancel_input();
         }
         self.focus = view;
+        self.stamp_focus();
         if let Some(v) = view
             && self
                 .views

@@ -1,0 +1,605 @@
+//! Stage 11c-2: the picker in the editor (DECISIONS 103). Its keys
+//! (`[keys.picker]`), the pickers that need no I/O (buffers, the jumplist,
+//! diagnostics, the command palette, the last picker), accepting an item,
+//! and the match jobs and their results (`picker/mod.rs` holds the state).
+
+use std::path::{Path, PathBuf};
+
+use super::builtin::Body;
+use super::commands::{OpenTarget, Place};
+use super::lsp::LSP_NAMESPACE;
+use super::{Context, DocumentId, Editor, Effects, ModeId, Request, ViewId, key_name};
+use crate::lsp::Severity;
+use crate::picker::{MatchDone, PickTarget, Picker, PickerId, PickerItem, PickerKind};
+use crate::selection::{Range, Selection};
+
+/// What `space j` and the rest say during a macro replay (DECISIONS 103).
+pub(super) const REFUSED_IN_MACRO: &str = "pickers do not run in macros";
+
+/// The picker's rows a page moves by: the list's height in a full-screen
+/// picker (the border, the query line and its rule take four rows).
+const PAGE_CHROME: u16 = 4;
+
+/// How an item is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Accept {
+    Close,
+    Stay,
+    Split { vertical: bool },
+}
+
+pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
+    (
+        "picker-buffers",
+        "Pick an open buffer, most recently focused first (space b).",
+        |ed, _| ed.open_buffers_picker(),
+    ),
+    (
+        "picker-jumps",
+        "Pick an entry of the focused pane's jumplist, newest first (space j).",
+        |ed, _| ed.open_jumps_picker(),
+    ),
+    (
+        "picker-diagnostics",
+        "Pick a diagnostic of the focused document, errors first (space d).",
+        |ed, _| ed.open_diagnostics_picker(false),
+    ),
+    (
+        "picker-workspace-diagnostics",
+        "Pick a diagnostic of any open document, errors first (space D).",
+        |ed, _| ed.open_diagnostics_picker(true),
+    ),
+    (
+        "picker-commands",
+        "Pick a command to run, with its keys and what it does (space ?).",
+        |ed, _| ed.open_commands_picker(),
+    ),
+    (
+        "picker-last",
+        "Reopen the last picker with its query and items (space ').",
+        |ed, _| ed.reopen_last_picker(),
+    ),
+    ("picker-next", "Picker: the next row, wrapping.", |ed, _| {
+        ed.picker_cursor(|p| p.move_by(1))
+    }),
+    (
+        "picker-previous",
+        "Picker: the previous row, wrapping.",
+        |ed, _| ed.picker_cursor(|p| p.move_by(-1)),
+    ),
+    (
+        "picker-page-down",
+        "Picker: a page down, stopping at the last row.",
+        |ed, _| {
+            let page = ed.picker_page();
+            ed.picker_cursor(|p| p.page(page))
+        },
+    ),
+    (
+        "picker-page-up",
+        "Picker: a page up, stopping at the first row.",
+        |ed, _| {
+            let page = ed.picker_page();
+            ed.picker_cursor(|p| p.page(-page))
+        },
+    ),
+    ("picker-first", "Picker: the first row.", |ed, _| {
+        ed.picker_cursor(Picker::first_row)
+    }),
+    ("picker-last-row", "Picker: the last row.", |ed, _| {
+        ed.picker_cursor(Picker::last_row)
+    }),
+    (
+        "picker-accept",
+        "Picker: open the current row's item and close.",
+        |ed, _| ed.picker_accept(Accept::Close),
+    ),
+    (
+        "picker-accept-stay",
+        "Picker: open the current row's item and stay open.",
+        |ed, _| ed.picker_accept(Accept::Stay),
+    ),
+    (
+        "picker-accept-split",
+        "Picker: open the current row's item in a horizontal split.",
+        |ed, _| ed.picker_accept(Accept::Split { vertical: false }),
+    ),
+    (
+        "picker-accept-vsplit",
+        "Picker: open the current row's item in a vertical split.",
+        |ed, _| ed.picker_accept(Accept::Split { vertical: true }),
+    ),
+    (
+        "picker-toggle-preview",
+        "Picker: show or hide the preview.",
+        |ed, _| ed.picker_cursor(Picker::toggle_preview),
+    ),
+    (
+        "picker-close",
+        "Picker: close it (space ' reopens it).",
+        |ed, _| ed.close_picker(),
+    ),
+    (
+        "picker-backspace",
+        "Picker: delete the query's char before the cursor.",
+        |ed, _| ed.picker_edit(|q| q.backspace()),
+    ),
+    (
+        "picker-delete",
+        "Picker: delete the query's char after the cursor.",
+        |ed, _| ed.picker_edit(|q| q.delete()),
+    ),
+    (
+        "picker-left",
+        "Picker: move the query's cursor left.",
+        |ed, _| ed.picker_edit(|q| q.left()),
+    ),
+    (
+        "picker-right",
+        "Picker: move the query's cursor right.",
+        |ed, _| ed.picker_edit(|q| q.right()),
+    ),
+];
+
+fn shown() -> Effects {
+    Effects {
+        picker: true,
+        ..Effects::default()
+    }
+}
+
+impl Editor {
+    /// The open picker, for drawing.
+    pub fn picker(&self) -> Option<&Picker> {
+        self.picker.as_ref()
+    }
+
+    /// A ranking finished (the frontend's picker worker). Kept if it is
+    /// for the open picker's current query and covers at least as many
+    /// items as the result shown.
+    pub fn picker_matched(&mut self, done: MatchDone) -> Effects {
+        match self.picker.as_mut() {
+            Some(p) if p.id() == done.picker => {
+                if p.matched_done(done) {
+                    shown()
+                } else {
+                    Effects::default()
+                }
+            }
+            _ => Effects::default(),
+        }
+    }
+
+    /// Items for the open picker `picker` from its walk or search
+    /// `source` (a batch from an older one is dropped).
+    pub fn picker_items(
+        &mut self,
+        picker: PickerId,
+        source: u64,
+        batch: Vec<PickerItem>,
+    ) -> Effects {
+        match self.picker.as_mut() {
+            Some(p) if p.id() == picker => {
+                if p.add_items(source, batch) {
+                    shown()
+                } else {
+                    Effects::default()
+                }
+            }
+            _ => Effects::default(),
+        }
+    }
+
+    /// Queues the open picker's owed match (from `take_requests`).
+    pub(super) fn queue_picker_job(&mut self) {
+        if let Some(job) = self.picker.as_mut().and_then(Picker::job) {
+            self.requests.push(Request::PickerMatch(job));
+        }
+    }
+
+    /// Records that the focused view's document was focused now.
+    pub(super) fn stamp_focus(&mut self) {
+        if let Some(doc) = self.focus.and_then(|v| self.views.get(v)).map(|v| v.doc) {
+            self.focus_clock += 1;
+            self.focused_at.insert(doc, self.focus_clock);
+        }
+    }
+
+    /// Opens a picker of `kind` over `items`, replacing an open one.
+    pub(crate) fn open_picker(&mut self, kind: PickerKind, items: Vec<PickerItem>) -> Effects {
+        if self.replaying() {
+            return self.notify(REFUSED_IN_MACRO);
+        }
+        let mut fx = shown();
+        fx.popup |= self.close_popup();
+        self.close_picker();
+        let id = PickerId(self.next_picker);
+        self.next_picker += 1;
+        self.picker = Some(Picker::new(id, kind, items));
+        fx
+    }
+
+    /// Closes the open picker, keeping it for `space '`.
+    pub(super) fn close_picker(&mut self) -> Effects {
+        match self.picker.take() {
+            Some(mut p) => {
+                p.stop();
+                self.last_picker = Some(p);
+                shown()
+            }
+            None => Effects::default(),
+        }
+    }
+
+    fn reopen_last_picker(&mut self) -> Effects {
+        if self.replaying() {
+            return self.notify(REFUSED_IN_MACRO);
+        }
+        let Some(mut p) = self.last_picker.take() else {
+            return self.notify("no picker to reopen");
+        };
+        let mut fx = shown();
+        fx.popup |= self.close_popup();
+        let id = PickerId(self.next_picker);
+        self.next_picker += 1;
+        p.reopened(id);
+        self.picker = Some(p);
+        fx
+    }
+
+    /// Typed into the open picker's query.
+    pub(super) fn picker_type(&mut self, s: &str) -> Effects {
+        self.picker_edit(|q| q.insert(s))
+    }
+
+    /// Edits the open picker's query; a changed query is matched anew.
+    fn picker_edit(&mut self, edit: impl FnOnce(&mut super::Prompt)) -> Effects {
+        let Some(p) = self.picker.as_mut() else {
+            return Effects::default();
+        };
+        let before = p.query.input().to_owned();
+        edit(&mut p.query);
+        if p.query.input() != before {
+            p.query_changed();
+        }
+        shown()
+    }
+
+    fn picker_cursor(&mut self, move_it: impl FnOnce(&mut Picker)) -> Effects {
+        match self.picker.as_mut() {
+            Some(p) => {
+                move_it(p);
+                shown()
+            }
+            None => Effects::default(),
+        }
+    }
+
+    fn picker_page(&self) -> isize {
+        self.screen.1.saturating_sub(PAGE_CHROME).max(1) as isize
+    }
+
+    /// Opens the current row's item as `how` says. An item whose target is
+    /// gone says so, and the picker stays open.
+    fn picker_accept(&mut self, how: Accept) -> Effects {
+        let Some(target) = self
+            .picker
+            .as_ref()
+            .and_then(|p| p.item(p.cursor()))
+            .map(|i| i.target.clone())
+        else {
+            return Effects::default();
+        };
+        let place = match how {
+            Accept::Split { vertical } => Place::Split { vertical },
+            Accept::Close | Accept::Stay => Place::Focused,
+        };
+        // A command runs with the picker closed, as if typed.
+        if let PickTarget::Command(name) = &target {
+            let fx = self.close_picker();
+            return fx.or(self.run_named(name, &Context::default()));
+        }
+        let opened = self.open_target(target, place);
+        let Ok(mut fx) = opened else {
+            return opened.unwrap_or_else(|fx| fx);
+        };
+        if how != Accept::Stay {
+            fx = fx.or(self.close_picker());
+        }
+        fx.or(shown())
+    }
+
+    /// Shows `target` (`Err`: it is gone, said on the status line).
+    fn open_target(&mut self, target: PickTarget, place: Place) -> Result<Effects, Effects> {
+        let origin = self.focus;
+        match target {
+            PickTarget::Document(doc) => {
+                let view = self.view_for(doc, place)?;
+                Ok(self.focused_on(view))
+            }
+            PickTarget::Jump { doc, selection } => {
+                let view = self.view_for(doc, place)?;
+                Ok(self.select_in(view, selection))
+            }
+            PickTarget::Place {
+                path,
+                open: Some((doc, revision)),
+                range,
+                ..
+            } if self.documents.contains_key(doc) => {
+                let mut ends = [range.start, range.end];
+                if let Some(d) = self.documents.get(doc) {
+                    let _ = d.map_from(revision, &mut ends, crate::Assoc::After);
+                }
+                if let Some(v) = origin {
+                    self.push_jump(v);
+                }
+                let view = self.view_for(doc, place)?;
+                let _ = path;
+                Ok(self.select_in(view, Selection::single(Range::new(ends[0], ends[1]))))
+            }
+            PickTarget::Place { path, line_col, .. } => {
+                if let Some(v) = origin {
+                    self.push_jump(v);
+                }
+                Ok(self.request_open(path, place, origin, line_col))
+            }
+            PickTarget::Path(path) => Ok(self.request_open(path, place, origin, None)),
+            PickTarget::Command(_) => Ok(Effects::default()),
+        }
+    }
+
+    fn request_open(
+        &mut self,
+        path: PathBuf,
+        place: Place,
+        origin: Option<ViewId>,
+        at: Option<crate::LineCol>,
+    ) -> Effects {
+        self.requests.push(Request::Open {
+            path,
+            target: OpenTarget {
+                origin,
+                place,
+                at,
+                visit: None,
+            },
+        });
+        Effects {
+            requests: true,
+            ..Effects::default()
+        }
+    }
+
+    /// The view `doc` is shown in for `place`: the focused view if it
+    /// already shows it, else as [`Editor::place_document`] places it.
+    fn view_for(&mut self, doc: DocumentId, place: Place) -> Result<ViewId, Effects> {
+        if !self.documents.contains_key(doc) {
+            return Err(self.notify("that buffer is closed"));
+        }
+        if place == Place::Focused
+            && let Some(v) = self
+                .focus
+                .filter(|&v| self.views.get(v).is_some_and(|v| v.doc == doc))
+        {
+            return Ok(v);
+        }
+        let target = OpenTarget {
+            origin: self.focus,
+            place,
+            at: None,
+            visit: None,
+        };
+        self.place_document(doc, target).map_err(|e| self.notify(e))
+    }
+
+    fn focused_on(&mut self, view: ViewId) -> Effects {
+        let mut fx = Effects {
+            selection: true,
+            ..Effects::default()
+        };
+        fx.scroll |= self.scroll(view);
+        fx
+    }
+
+    fn select_in(&mut self, view: ViewId, selection: Selection) -> Effects {
+        let mut fx = self.reselect(view, |_, _| Ok::<_, String>(selection));
+        fx = fx.or(self.enforce_min(view));
+        fx.selection = true;
+        fx.scroll |= self.scroll(view);
+        fx
+    }
+
+    /// `path` as items show it: relative to Flash's working directory
+    /// when inside it.
+    pub(super) fn shown_path(&self, path: &Path) -> String {
+        self.working_dir
+            .as_deref()
+            .and_then(|dir| path.strip_prefix(dir).ok())
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    }
+
+    fn document_label(&self, doc: DocumentId) -> String {
+        let Some(d) = self.documents.get(doc) else {
+            return String::new();
+        };
+        match (d.path(), d.name()) {
+            (Some(path), _) => self.shown_path(path),
+            (None, Some(name)) => name.to_owned(),
+            (None, None) => "[scratch]".to_owned(),
+        }
+    }
+
+    fn open_buffers_picker(&mut self) -> Effects {
+        self.stamp_focus();
+        let mut docs: Vec<DocumentId> = self
+            .documents
+            .iter()
+            .filter(|&(id, d)| d.path().is_some() || self.views.values().any(|v| v.doc == id))
+            .map(|(id, _)| id)
+            .collect();
+        docs.sort_by_key(|&d| std::cmp::Reverse(self.focused_at.get(d).copied().unwrap_or(0)));
+        let items = docs
+            .into_iter()
+            .map(|doc| PickerItem {
+                label: self.document_label(doc),
+                detail: if self.documents[doc].is_modified() {
+                    "+".to_owned()
+                } else {
+                    String::new()
+                },
+                target: PickTarget::Document(doc),
+            })
+            .collect();
+        self.open_picker(PickerKind::Buffers, items)
+    }
+
+    fn open_jumps_picker(&mut self) -> Effects {
+        let Some(view) = self.focus else {
+            return Effects::default();
+        };
+        let items = self
+            .jump_entries(view)
+            .into_iter()
+            .filter_map(|(doc, selection)| {
+                let text = self.documents.get(doc)?.text();
+                let at = selection.primary().head();
+                let line = text.line_of_offset(at).ok()?;
+                let content = text.line(line).ok()?.to_string();
+                Some(PickerItem {
+                    label: format!("{}:{}", self.document_label(doc), line + 1),
+                    detail: content.trim().to_owned(),
+                    target: PickTarget::Jump { doc, selection },
+                })
+            })
+            .collect();
+        self.open_picker(PickerKind::Jumps, items)
+    }
+
+    fn open_diagnostics_picker(&mut self, workspace: bool) -> Effects {
+        let docs: Vec<DocumentId> = if workspace {
+            self.documents.iter().map(|(id, _)| id).collect()
+        } else {
+            self.focus
+                .and_then(|v| self.views.get(v))
+                .map(|v| v.doc)
+                .into_iter()
+                .collect()
+        };
+        let Some(ns) = self.namespace(LSP_NAMESPACE) else {
+            return self.open_picker(kind_of(workspace), Vec::new());
+        };
+        // (severity rank, doc order, start, item)
+        let mut found: Vec<(u8, usize, usize, PickerItem)> = Vec::new();
+        for (order, &doc) in docs.iter().enumerate() {
+            let Some(d) = self.documents.get(doc) else {
+                continue;
+            };
+            let Some(lsp) = d.lsp_state() else {
+                continue;
+            };
+            let text = d.text();
+            let path = d.path().map(Path::to_path_buf).unwrap_or_default();
+            let prefix = if workspace {
+                format!("{}:", self.document_label(doc))
+            } else {
+                String::new()
+            };
+            d.markers().for_each_in(0..=text.byte_len(), |m| {
+                if m.namespace != ns {
+                    return;
+                }
+                let Some((severity, message)) = lsp.messages.get(m.data as usize) else {
+                    return;
+                };
+                let line = text.line_of_offset(m.start).unwrap_or(0);
+                let start = text.line_start(line).unwrap_or(0);
+                let col = text
+                    .slice(start..m.start)
+                    .map(|s| s.to_string().chars().count())
+                    .unwrap_or(0);
+                found.push((
+                    rank(*severity),
+                    order,
+                    m.start,
+                    PickerItem {
+                        label: message.clone(),
+                        detail: format!("{prefix}{}:{} {}", line + 1, col + 1, name(*severity)),
+                        target: PickTarget::Place {
+                            path: path.clone(),
+                            open: Some((doc, d.revision())),
+                            range: m.start..m.end,
+                            line_col: None,
+                        },
+                    },
+                ));
+            });
+        }
+        found.sort_by_key(|&(severity, order, start, _)| (severity, order, start));
+        let items = found.into_iter().map(|(.., item)| item).collect();
+        self.open_picker(kind_of(workspace), items)
+    }
+
+    fn open_commands_picker(&mut self) -> Effects {
+        let mode = self
+            .focus
+            .and_then(|v| self.views.get(v))
+            .map_or(ModeId::NORMAL, |v| v.mode);
+        let bindings = self.keymap.bindings(mode);
+        let items = self
+            .commands
+            .iter()
+            .map(|info| {
+                let keys: Vec<String> = bindings
+                    .iter()
+                    .filter(|(_, a)| a.command == info.id && a.arg.is_none())
+                    .map(|(seq, _)| {
+                        seq.iter()
+                            .map(|&k| key_name(k))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect();
+                let detail = if keys.is_empty() {
+                    info.doc.to_owned()
+                } else {
+                    format!("{}  {}", keys.join(", "), info.doc)
+                };
+                PickerItem {
+                    label: info.name.to_owned(),
+                    detail,
+                    target: PickTarget::Command(info.name.to_owned()),
+                }
+            })
+            .collect();
+        self.open_picker(PickerKind::Commands, items)
+    }
+}
+
+fn kind_of(workspace: bool) -> PickerKind {
+    if workspace {
+        PickerKind::WorkspaceDiagnostics
+    } else {
+        PickerKind::Diagnostics
+    }
+}
+
+fn rank(s: Severity) -> u8 {
+    match s {
+        Severity::Error => 0,
+        Severity::Warning => 1,
+        Severity::Info => 2,
+        Severity::Hint => 3,
+    }
+}
+
+fn name(s: Severity) -> &'static str {
+    match s {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+        Severity::Info => "info",
+        Severity::Hint => "hint",
+    }
+}

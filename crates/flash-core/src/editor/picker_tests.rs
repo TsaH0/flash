@@ -1,0 +1,460 @@
+//! Stage 11c-2 T2: the picker component and the pickers with no I/O
+//! (DECISIONS 103). The worker is played here: every `PickerMatch`
+//! request is ranked with `flash_pick::rank`, as the binary's worker does.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+use super::lsp_tests::{attached_editor, batch};
+use super::test_keys::{covers, press};
+use super::*;
+use crate::lsp::Severity;
+use crate::picker::{MatchDone, MatchJob, PickTarget, PickerItem, PickerRow};
+use crate::{ChangeSet, Range, Selection, Transaction};
+
+/// What the worker answers for `job` (`None`: it was cancelled).
+fn rank_job(job: &MatchJob) -> Option<MatchDone> {
+    let chunks: Vec<&[PickerItem]> = job.items.iter().map(|c| &c[..]).collect();
+    let ranked = flash_pick::rank(&job.query, &chunks, job.limit, &job.cancel)?;
+    Some(MatchDone {
+        picker: job.picker,
+        query_generation: job.query_generation,
+        covered: job.items.iter().map(|c| c.len()).sum(),
+        rows: ranked
+            .rows
+            .into_iter()
+            .map(|r| PickerRow {
+                item: r.item,
+                highlights: r.highlights,
+            })
+            .collect(),
+        matched: ranked.matched,
+    })
+}
+
+/// The match jobs `ed` asks for now, without answering them.
+fn jobs(ed: &mut Editor) -> (Vec<MatchJob>, Vec<Request>) {
+    let mut jobs = Vec::new();
+    let mut other = Vec::new();
+    for r in ed.take_requests() {
+        match r {
+            Request::PickerMatch(job) => jobs.push(job),
+            r => other.push(r),
+        }
+    }
+    (jobs, other)
+}
+
+/// Answers every match job until none is asked for; the other requests.
+fn settle(ed: &mut Editor) -> Vec<Request> {
+    let mut other = Vec::new();
+    for _ in 0..8 {
+        let (js, rest) = jobs(ed);
+        other.extend(rest);
+        if js.is_empty() {
+            break;
+        }
+        for job in &js {
+            if let Some(done) = rank_job(job) {
+                ed.picker_matched(done);
+            }
+        }
+    }
+    other
+}
+
+/// Presses `keys`, then answers the matches they ask for.
+fn key(ed: &mut Editor, keys: &str) -> Vec<Request> {
+    press(ed, keys);
+    settle(ed)
+}
+
+fn typed(ed: &mut Editor, s: &str) {
+    for c in s.chars() {
+        let k = if c == ' ' {
+            "space".to_owned()
+        } else {
+            c.to_string()
+        };
+        key(ed, &k);
+    }
+}
+
+/// The labels of the rows shown.
+fn labels(ed: &Editor) -> Vec<String> {
+    let p = ed.picker().expect("a picker is open");
+    (0..p.rows().len())
+        .map(|i| p.item(i).unwrap().label.clone())
+        .collect()
+}
+
+fn current(ed: &Editor) -> String {
+    let p = ed.picker().unwrap();
+    p.item(p.cursor()).unwrap().label.clone()
+}
+
+/// Three documents at `/w/{a,b,c}.rs`, each in a view; `c` focused last,
+/// then `a`.
+fn three() -> (Editor, [DocumentId; 3], [ViewId; 3]) {
+    let mut ed = Editor::new(80, 24);
+    ed.set_working_dir(Some(PathBuf::from("/w")));
+    let mut docs = Vec::new();
+    let mut views = Vec::new();
+    for name in ["a", "b", "c"] {
+        let doc = ed.open(
+            Text::from(format!("{name} text\n").as_str()),
+            Some(PathBuf::from(format!("/w/{name}.rs"))),
+        );
+        docs.push(doc);
+        views.push(ed.open_view(doc).unwrap());
+    }
+    ed.set_focus(views[0]).unwrap();
+    (ed, docs.try_into().unwrap(), views.try_into().unwrap())
+}
+
+fn item(label: &str) -> PickerItem {
+    PickerItem {
+        label: label.into(),
+        detail: String::new(),
+        target: PickTarget::Command("noop".into()),
+    }
+}
+
+#[test]
+fn space_b_lists_buffers_most_recent_first() {
+    let (mut ed, docs, _) = three();
+    key(&mut ed, "space b");
+    assert_eq!(labels(&ed), ["a.rs", "c.rs", "b.rs"]);
+    let p = ed.picker().unwrap();
+    assert_eq!((p.matched(), p.total(), p.cursor()), (3, 3, 0));
+    // A modified buffer is marked.
+    key(&mut ed, "esc");
+    let set = ChangeSet::from_edits(7, [(0..0, "x")]).unwrap();
+    ed.commit(ed.focus().unwrap(), Transaction::new(set, None))
+        .unwrap();
+    key(&mut ed, "space b");
+    assert_eq!(ed.picker().unwrap().item(0).unwrap().detail, "+");
+    assert!(matches!(
+        ed.picker().unwrap().item(0).unwrap().target,
+        PickTarget::Document(d) if d == docs[0]
+    ));
+    key(&mut ed, "esc");
+    key(&mut ed, "v");
+    key(&mut ed, "space b");
+    assert!(ed.picker().is_some());
+    covers(&ed, &["normal space b", "select space b"]);
+}
+
+#[test]
+fn typing_filters_and_backspace_widens() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    typed(&mut ed, "b");
+    assert_eq!(labels(&ed), ["b.rs"]);
+    assert_eq!(ed.picker().unwrap().query(), "b");
+    key(&mut ed, "backspace");
+    assert_eq!(labels(&ed).len(), 3);
+    typed(&mut ed, "zz");
+    assert!(labels(&ed).is_empty());
+    assert_eq!(ed.picker().unwrap().matched(), 0);
+    // `left`, `right` and `del` edit the query.
+    key(&mut ed, "left");
+    key(&mut ed, "del");
+    assert_eq!(ed.picker().unwrap().query(), "z");
+}
+
+#[test]
+fn next_previous_and_paging_wrap_and_clamp() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    for (keys, want) in [
+        ("down", "c.rs"),
+        ("tab", "b.rs"),
+        ("C-n", "a.rs"),
+        ("up", "b.rs"),
+        ("S-tab", "c.rs"),
+        ("C-p", "a.rs"),
+        ("end", "b.rs"),
+        ("home", "a.rs"),
+        ("pagedown", "b.rs"),
+        ("pageup", "a.rs"),
+        ("C-d", "b.rs"),
+        ("C-u", "a.rs"),
+    ] {
+        key(&mut ed, keys);
+        assert_eq!(current(&ed), want, "after {keys}");
+    }
+}
+
+#[test]
+fn ret_opens_and_closes_a_ret_stays_c_s_and_c_v_split() {
+    let (mut ed, docs, views) = three();
+    key(&mut ed, "space b");
+    typed(&mut ed, "b");
+    key(&mut ed, "ret");
+    assert!(ed.picker().is_none());
+    assert_eq!(ed.view(ed.focus().unwrap()).unwrap().doc, docs[1]);
+    key(&mut ed, "space b");
+    typed(&mut ed, "c");
+    key(&mut ed, "A-ret");
+    assert!(ed.picker().is_some(), "A-ret keeps the picker");
+    assert_eq!(ed.view(ed.focus().unwrap()).unwrap().doc, docs[2]);
+    key(&mut ed, "esc");
+    let tiles = ed.tiles().len();
+    key(&mut ed, "space b");
+    typed(&mut ed, "a");
+    key(&mut ed, "C-s");
+    assert_eq!(ed.tiles().len(), tiles + 1);
+    key(&mut ed, "space b");
+    typed(&mut ed, "a");
+    key(&mut ed, "C-v");
+    assert_eq!(ed.tiles().len(), tiles + 2);
+    assert!(ed.picker().is_none());
+    let _ = views;
+}
+
+#[test]
+fn a_stale_result_is_dropped_and_the_cursor_clamped() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    key(&mut ed, "end");
+    assert_eq!(ed.picker().unwrap().cursor(), 2);
+    // `a` is typed and its job held back; `q` follows before it returns.
+    press(&mut ed, "a");
+    let (first, _) = jobs(&mut ed);
+    press(&mut ed, "q");
+    let (second, _) = jobs(&mut ed);
+    assert_eq!((first.len(), second.len()), (1, 1));
+    // The newer query's result comes first: `aq` matches nothing.
+    ed.picker_matched(rank_job(&second[0]).unwrap());
+    assert!(labels(&ed).is_empty());
+    // The older query's result, arriving late, is ignored.
+    ed.picker_matched(MatchDone {
+        picker: first[0].picker,
+        query_generation: first[0].query_generation,
+        covered: 3,
+        rows: vec![PickerRow {
+            item: 0,
+            highlights: vec![],
+        }],
+        matched: 1,
+    });
+    assert!(labels(&ed).is_empty(), "the stale `a` result is dropped");
+    // A smaller set clamps the cursor.
+    key(&mut ed, "backspace");
+    assert_eq!(labels(&ed), ["a.rs"]);
+    assert_eq!(ed.picker().unwrap().cursor(), 0);
+}
+
+#[test]
+fn a_new_query_cancels_the_running_match() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    press(&mut ed, "a");
+    let (first, _) = jobs(&mut ed);
+    assert!(!first[0].cancel.load(Ordering::Relaxed));
+    press(&mut ed, "b");
+    assert!(first[0].cancel.load(Ordering::Relaxed));
+    let (second, _) = jobs(&mut ed);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].query, "ab");
+}
+
+#[test]
+fn new_items_do_not_cancel_a_running_match() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    let picker = ed.picker().unwrap().id();
+    let source = ed.picker().unwrap().source();
+    press(&mut ed, "r");
+    let (first, _) = jobs(&mut ed);
+    assert_eq!(first.len(), 1);
+    ed.picker_items(picker, source, vec![item("zr1"), item("zr2")]);
+    assert!(!first[0].cancel.load(Ordering::Relaxed), "not cancelled");
+    let (none, _) = jobs(&mut ed);
+    assert!(none.is_empty(), "no second job while one runs");
+    ed.picker_matched(rank_job(&first[0]).unwrap());
+    assert_eq!(labels(&ed).len(), 3, "the first job's rows show");
+    let (again, _) = jobs(&mut ed);
+    assert_eq!(again.len(), 1, "then one over all the items");
+    assert_eq!(again[0].items.iter().map(|c| c.len()).sum::<usize>(), 5);
+    ed.picker_matched(rank_job(&again[0]).unwrap());
+    assert_eq!(labels(&ed).len(), 5);
+}
+
+#[test]
+fn a_result_over_fewer_items_is_shown_until_a_fuller_one() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    let p = ed.picker().unwrap();
+    let (picker, source) = (p.id(), p.source());
+    ed.picker_items(picker, source, vec![item("x1"), item("x2")]);
+    let (js, _) = jobs(&mut ed);
+    let full = rank_job(&js[0]).unwrap();
+    assert_eq!(full.covered, 5);
+    ed.picker_matched(full.clone());
+    assert_eq!(labels(&ed).len(), 5);
+    // A late result for the same query over fewer items is ignored.
+    let fewer = MatchDone {
+        covered: 3,
+        rows: full.rows[..1].to_vec(),
+        matched: 1,
+        ..full
+    };
+    ed.picker_matched(fewer);
+    assert_eq!(labels(&ed).len(), 5);
+    // A batch from another source is dropped.
+    ed.picker_items(picker, source + 1, vec![item("late")]);
+    assert_eq!(ed.picker().unwrap().total(), 5);
+}
+
+#[test]
+fn accepting_a_closed_buffer_says_so() {
+    let (mut ed, docs, views) = three();
+    key(&mut ed, "space b");
+    typed(&mut ed, "b");
+    // Closed while the picker is open (a load, a hook).
+    ed.close_view(views[1]).unwrap();
+    let _ = ed.close_document(docs[1]);
+    key(&mut ed, "ret");
+    assert!(ed.picker().is_some(), "the picker stays");
+    assert_eq!(ed.message(), "that buffer is closed");
+}
+
+#[test]
+fn space_j_lists_jumps_and_opens_one() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("one\ntwo\nthree\n"), Some("/w/j.rs".into()));
+    let v = ed.open_view(doc).unwrap();
+    ed.set_selection(v, Selection::point(8)).unwrap();
+    key(&mut ed, "g g");
+    assert_eq!(ed.cursor_position(v), Some(0));
+    key(&mut ed, "space j");
+    assert_eq!(labels(&ed), ["/w/j.rs:3"]);
+    assert_eq!(ed.picker().unwrap().item(0).unwrap().detail, "three");
+    key(&mut ed, "ret");
+    assert_eq!(ed.cursor_position(v), Some(8));
+    covers(&ed, &["normal space j"]);
+}
+
+#[test]
+fn space_d_and_space_d_upper_list_diagnostics() {
+    let (mut ed, doc, v) = attached_editor("aaaa bbbb cccc dddd\n");
+    let b = batch(
+        &ed,
+        doc,
+        7,
+        &[
+            (15, 19, Severity::Warning, "dee"),
+            (5, 9, Severity::Error, "bee"),
+        ],
+    );
+    ed.lsp_diagnostics(b);
+    key(&mut ed, "space d");
+    // Errors first.
+    assert_eq!(labels(&ed), ["bee", "dee"]);
+    assert_eq!(ed.picker().unwrap().item(0).unwrap().detail, "1:6 error");
+    key(&mut ed, "down");
+    key(&mut ed, "ret");
+    let r = ed.selection(v).unwrap().primary();
+    assert_eq!((r.start(), r.end()), (15, 19));
+    key(&mut ed, "space D");
+    assert_eq!(labels(&ed), ["bee", "dee"]);
+    assert!(
+        ed.picker()
+            .unwrap()
+            .item(0)
+            .unwrap()
+            .detail
+            .ends_with("1:6 error"),
+        "{}",
+        ed.picker().unwrap().item(0).unwrap().detail
+    );
+    covers(&ed, &["normal space d", "normal space D"]);
+}
+
+#[test]
+fn space_question_lists_commands_with_keys_and_runs_one() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space ?");
+    typed(&mut ed, "extend-mode");
+    assert_eq!(current(&ed), "extend-mode");
+    let p = ed.picker().unwrap();
+    let detail = p.item(p.cursor()).unwrap().detail.clone();
+    assert!(detail.starts_with("v  "), "{detail}");
+    key(&mut ed, "ret");
+    assert!(ed.picker().is_none());
+    let v = ed.focus().unwrap();
+    assert_eq!(ed.view(v).unwrap().mode(), ModeId::EXTEND);
+    covers(&ed, &["normal space ?"]);
+}
+
+#[test]
+fn space_quote_reopens_the_last_picker_with_its_query() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    typed(&mut ed, "c");
+    key(&mut ed, "esc");
+    assert!(ed.picker().is_none());
+    key(&mut ed, "space '");
+    assert_eq!(ed.picker().unwrap().query(), "c");
+    assert_eq!(labels(&ed), ["c.rs"]);
+    covers(&ed, &["normal space '"]);
+}
+
+#[test]
+fn pickers_do_not_open_in_a_macro() {
+    let (mut ed, _, _) = three();
+    ed.write_register('@', vec!["<space>b".into()]).unwrap();
+    press(&mut ed, "q");
+    assert!(ed.picker().is_none());
+    assert_eq!(ed.message(), "pickers do not run in macros");
+}
+
+#[test]
+fn esc_and_c_c_close_and_other_keys_go_to_the_query() {
+    let (mut ed, docs, _) = three();
+    key(&mut ed, "space b");
+    // `j`, `space` and `q` are typed, not run.
+    typed(&mut ed, "j q");
+    assert_eq!(ed.picker().unwrap().query(), "j q");
+    assert_eq!(ed.view(ed.focus().unwrap()).unwrap().doc, docs[0]);
+    key(&mut ed, "esc");
+    assert!(ed.picker().is_none());
+    key(&mut ed, "space b");
+    key(&mut ed, "C-c");
+    assert!(ed.picker().is_none());
+    // Nothing was edited.
+    assert_eq!(ed.document(docs[0]).unwrap().text().to_string(), "a text\n");
+    let _ = Range::point(0);
+}
+
+/// Every picker key of this task opens its picker in select mode too, and
+/// `esc` there closes the picker, not select mode.
+#[test]
+fn the_pickers_open_in_select_mode_too() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    key(&mut ed, "esc");
+    key(&mut ed, "v");
+    for keys in [
+        "space j", "space d", "space D", "space ?", "space '", "space b",
+    ] {
+        key(&mut ed, keys);
+        assert!(ed.picker().is_some(), "{keys}");
+        key(&mut ed, "esc");
+        assert!(ed.picker().is_none(), "{keys}");
+        assert_eq!(ed.view(ed.focus().unwrap()).unwrap().mode(), ModeId::EXTEND);
+    }
+    covers(
+        &ed,
+        &[
+            "select space j",
+            "select space d",
+            "select space D",
+            "select space ?",
+            "select space '",
+            "select space b",
+        ],
+    );
+}

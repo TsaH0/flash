@@ -43,6 +43,8 @@ toml.workspace = true
 arbitrary = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The pickers' ranking (Stage 11c-2): the tests play the binary's worker.
+flash-pick.workspace = true
 # The fuzz entry point is also driven by a stable test (src/fuzzing.rs).
 arbitrary.workspace = true
 proptest.workspace = true

@@ -156,6 +156,9 @@ pub enum Request {
     /// Ask `call.doc`'s server (definition, hover, completion); the answer
     /// goes to [`Editor::lsp_reply`].
     LspCall(crate::lsp::Call),
+    /// Rank a picker's items against its query (Stage 11c-2): latest
+    /// wins; the answer goes to [`Editor::picker_matched`].
+    PickerMatch(crate::picker::MatchJob),
     /// Run this compile (`sh -c` in its own process group, stdout and
     /// stderr merged) and pass its output to [`Editor::run_output`]
     /// (Stage 11c-1). A compile already running is stopped first.
@@ -223,6 +226,7 @@ impl Editor {
     pub fn take_requests(&mut self) -> Vec<Request> {
         self.queue_syntax_jobs();
         self.queue_lsp_syncs();
+        self.queue_picker_job();
         std::mem::take(&mut self.requests)
     }
 
@@ -1171,6 +1175,8 @@ impl Editor {
                 fx.text |= closed.text;
                 fx.quit |= closed.quit;
             }
+            // A picker's query is never the editor's prompt.
+            PromptKind::Picker => {}
         }
         fx
     }

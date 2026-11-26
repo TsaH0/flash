@@ -3915,3 +3915,35 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   ends).
 - **What would reopen it:** a picker whose source cannot stream in
   generations; a workload that needs more than 2,000 rows browsed.
+
+## 104 — Stage 11c-2 Task 2: the picker component and the pickers without I/O
+
+- **Date:** 2026-11-27 (Stage 11c-2 Task 2; within DECISIONS 103)
+- **Decision:**
+  - **Keys:** `space b j d D ? '` in normal and select mode;
+    `[keys.picker]` holds Helix's picker keys (decision 1) and
+    `backspace del left right` (`picker-backspace`, `picker-delete`,
+    `picker-left`, `picker-right`) for the query. The picker is an input
+    mode (`ModeId::PICKER`, `insert_unbound`): while it is open every key
+    goes to it, and an unbound printable key is typed into the query.
+  - **Items:** each has a `label` (matched and shown) and a `detail`
+    (shown only), as Helix matches a picker's first column by default.
+    Buffers: the path relative to Flash's working directory, detail `+`
+    when modified, most recently focused first (`focus_to` stamps the
+    focused document). Jumps: `path:line`, detail the line's text,
+    newest first, resolved when the picker opens (nothing edits while
+    it is open). Diagnostics: the message, detail `line:col severity`
+    (`path:line:col severity` for `space D`), errors first, then by
+    document and position. Commands: the name, detail its keys in the
+    focused view's mode and its doc string.
+  - **Paging** moves by the screen's height less four rows (the
+    border, the query line and its rule).
+  - **Accept:** a document or jump opens in the focused view when it
+    already shows that document, else as `place_document` places it; a
+    place in an open document is mapped from its revision and pushes a
+    jump; a command runs with the picker closed. A closed buffer says
+    `that buffer is closed` and the picker stays open.
+  - **Rows:** a new result keeps the cursor on its item if it is still
+    listed, else on the first row.
+- **What would reopen it:** Helix's `%column` filters (then a label per
+  column).
