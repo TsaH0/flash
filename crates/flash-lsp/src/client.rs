@@ -1937,29 +1937,39 @@ fn completion_item(
     let label = item["label"].as_str()?.to_owned();
     let filter = item["filterText"].as_str().unwrap_or(&label).to_owned();
     let edit = item.get("textEdit");
-    let insert = edit
-        .and_then(|e| e["newText"].as_str())
-        .or_else(|| item["insertText"].as_str())
-        .unwrap_or(&label)
-        .to_owned();
-    let replace = edit.and_then(|e| {
-        let range = e.get("range").or_else(|| e.get("replace"))?;
+    let insert = match edit {
+        Some(e) => e["newText"].as_str()?,
+        None => item["insertText"].as_str().unwrap_or(&label),
+    }
+    .to_owned();
+    let bytes = |range: &Value, exact: bool| {
         let at = |p: &Value| -> Option<usize> {
-            Some(from_position(
-                text,
-                uint(&p["line"])?,
-                uint(&p["character"])?,
-                enc,
-                lone_cr,
-            ))
+            let line = uint(&p["line"])?;
+            let col = uint(&p["character"])?;
+            let byte = from_position(text, line, col, enc, lone_cr);
+            (!exact || to_position(text, byte, enc, lone_cr) == (line, col)).then_some(byte)
         };
-        Some((at(&range["start"])?, at(&range["end"])?))
-    });
+        let start = at(&range["start"])?;
+        let end = at(&range["end"])?;
+        (start <= end).then_some((start, end))
+    };
+    let replace = match edit {
+        Some(e) => Some(bytes(e.get("range").or_else(|| e.get("replace"))?, false)?),
+        None => None,
+    };
+    let mut additional = Vec::new();
+    if let Some(edits) = item.get("additionalTextEdits") {
+        for e in edits.as_array()? {
+            let (start, end) = bytes(&e["range"], true)?;
+            additional.push((start..end, e["newText"].as_str()?.to_owned()));
+        }
+    }
     Some(CompletionItem {
         label,
         filter,
         insert,
         replace,
+        additional,
     })
 }
 
@@ -2088,6 +2098,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(item.replace, Some((6, 6)));
+    }
+
+    #[test]
+    fn completion_additional_edits_use_negotiated_offsets() {
+        let text = Text::from("😀x\r\nve");
+        let mut candidate = json!({"label":"vector", "additionalTextEdits":[{
+            "range": {"start":{"line":0,"character":2}, "end":{"line":0,"character":3}},
+            "newText":"import"
+        }]});
+        let parse = |v: &Value| completion_item(v, &text, Encoding::Utf16, false);
+        assert_eq!(
+            parse(&candidate).unwrap().additional,
+            [(4..5, "import".into())]
+        );
+        // Never apply only the primary edit, or round down half a surrogate pair.
+        candidate["additionalTextEdits"][0]["range"]["start"]["character"] = json!(1);
+        assert!(parse(&candidate).is_none());
+        assert!(parse(&json!({"label":"x","textEdit":{"newText":"y"}})).is_none());
     }
 
     #[test]

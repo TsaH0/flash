@@ -1778,6 +1778,7 @@ fn the_completion_list_keeps_its_selected_item_in_view() {
             filter: format!("item{i:02}"),
             insert: format!("item{i:02}"),
             replace: None,
+            additional: vec![],
         })
         .collect();
     answer(&mut ed, "complete", ReplyBody::Completion(items));

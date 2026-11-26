@@ -602,10 +602,10 @@ impl Editor {
     /// or the word before the cursor, as one transaction with checkpoints
     /// on both sides, so one undo removes it (owner). The list closes.
     pub(crate) fn completion_accept(&mut self) -> Effects {
-        let Some(popup) = self.popup().cloned() else {
+        if self.popup().is_none() {
             return Effects::default();
-        };
-        self.popup = None;
+        }
+        let popup = self.popup.take().expect("checked current popup");
         // The accepted text is not typing: no automatic ask after it
         // (review of `b0e476b`: the next `ret` accepted a second item).
         self.completion_accepted = true;
@@ -641,10 +641,30 @@ impl Editor {
             return fx.or(self.notify("the completion's range is outside the text"));
         }
         let len = text.byte_len();
-        let Ok(changes) = ChangeSet::from_edits(len, [(start..end, item.insert.as_str())]) else {
-            return fx.or(self.notify("the completion's range is outside the text"));
+        let mut edits = vec![(start..end, item.insert.as_str())];
+        for (range, insert) in &item.additional {
+            if range.start > range.end
+                || range.end > len
+                || !text.is_char_boundary(range.start)
+                || !text.is_char_boundary(range.end)
+            {
+                return fx.or(self.notify("the completion's range is outside the text"));
+            }
+            edits.push((range.clone(), insert.as_str()));
+        }
+        edits.sort_unstable_by_key(|(r, _)| r.start);
+        if edits.windows(2).any(|w| w[0].0.start == w[1].0.start) {
+            return fx.or(self.notify("completion edits overlap"));
+        }
+        let Ok(changes) = ChangeSet::from_edits(len, edits.iter().cloned()) else {
+            return fx.or(self.notify("completion edits overlap"));
         };
-        let cursor = Selection::point(start + item.insert.len());
+        // Earlier edits move the primary insertion; later edits don't.
+        let mut after = start;
+        for (r, insert) in edits.iter().take_while(|(r, _)| r.start < start) {
+            after = after - r.len() + insert.len();
+        }
+        let cursor = Selection::point(after + item.insert.len());
         let _ = self.checkpoint(view);
         let result = self.commit(view, Transaction::new(changes, Some(cursor)));
         let _ = self.checkpoint(view);
