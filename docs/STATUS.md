@@ -441,8 +441,11 @@ implementation and regression evidence; the review's line numbers are stale.
 - [ ] Measure multi-cursor groups before considering deferred composition;
   the contiguous single-cursor measurements alone don't justify a rewrite.
   History-cap deferral remains open.
-- [ ] **Rope traversal:** reduce repeated seeks in line ranges and byte chunks;
-  check grapheme chunk reuse, preserving mid-codepoint byte-range support.
+- [x] **Byte chunks seek once** (`9170915`): ranges with more than 4 KiB
+  past the first chunk walk one slice iterator (whole large fixture
+  5.43 -> 0.62 ms); short node reads keep a lookup per chunk.
+- [ ] **Rope traversal:** `line_range` still makes three or four
+  descents; grapheme iteration already reuses its chunk within a leaf.
 - [ ] **Markers:** benchmark mapping, overlap queries, removal/rebuild and
   sparse chunk occupancy before changing the index.
 - [ ] **UI loop:** measure per-message request dispatch, the 8 ms drain budget,
@@ -462,9 +465,17 @@ implementation and regression evidence; the review's line numbers are stale.
   document was converted from the start (0.22 µs vs 0.41 ms near the end
   of 30 000 lines). It now keeps an exact count, updated from each
   change's edited windows. A definition scans only to its line's end.
-- [x] **LSP:** commits caught up together go in one didChange (`2b8eb7a`),
-  one writer slot instead of one per commit; a reader moves diagnostics
-  into the shared map instead of deep-copying them under its lock.
+- [x] **LSP:** commits caught up together share didChange frames
+  (`2b8eb7a`), split between commits at a 1 MiB encoded budget
+  (`b31869e`, review: one unbounded frame of 72 MiB disconnected the
+  server); a reader moves diagnostics into the shared map instead of
+  deep-copying them under its lock. An auto-import column past its line
+  clamps instead of dropping the item (`1034074`).
+- [ ] **LSP position metadata with the snapshot** (review): the editor's
+  definition jump still scans the target text up to the line on the UI
+  thread. Proposed: keep the lone-CR count with the document's text and
+  revision (set at load, updated on each commit) and hand it to the
+  manager with each sync, for definitions, diagnostics and completion.
 
 **GUI proposals, not terminal bugs:** pixel metrics, pointer/IME/clipboard
 events, per-view damage and alpha/underline themes are frontend-boundary work.
