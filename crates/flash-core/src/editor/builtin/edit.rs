@@ -113,7 +113,7 @@ fn line_range(text: &Text, r: Range) -> Result<(usize, usize), TextError> {
 fn comment_tokens(language: Option<&str>) -> &'static [&'static str] {
     match language {
         Some("rust") => &["///", "//!", "//"],
-        Some("c") => &["//"],
+        Some("c" | "cpp") => &["//"],
         Some("python" | "toml") => &["#"],
         _ => &[],
     }

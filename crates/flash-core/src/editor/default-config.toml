@@ -748,6 +748,9 @@ comment-token = "//"
 [languages.c]
 comment-token = "//"
 
+[languages.cpp]
+comment-token = "//"
+
 [languages.python]
 comment-token = "#"
 

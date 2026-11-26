@@ -16,7 +16,7 @@ pub(crate) struct Grammar {
     pub(crate) textobjects: Option<&'static str>,
 }
 
-pub(crate) const GRAMMARS: [Grammar; 5] = [
+pub(crate) const GRAMMARS: [Grammar; 6] = [
     Grammar {
         name: "rust",
         extensions: &["rs"],
@@ -44,6 +44,16 @@ pub(crate) const GRAMMARS: [Grammar; 5] = [
     Grammar {
         name: "c",
         extensions: &["c", "h"],
+        first_lines: &[],
+        language: || tree_sitter_c::LANGUAGE.into(),
+        highlights: tree_sitter_c::HIGHLIGHT_QUERY,
+        textobjects: Some(include_str!("../queries/c/textobjects.scm")),
+    },
+    // Recognize C++ independently (also for language settings and LSP).
+    // Until a C++ grammar ships, use the same parser as a manual :language c.
+    Grammar {
+        name: "cpp",
+        extensions: &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "C", "c++", "h++"],
         first_lines: &[],
         language: || tree_sitter_c::LANGUAGE.into(),
         highlights: tree_sitter_c::HIGHLIGHT_QUERY,
