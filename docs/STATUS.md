@@ -255,6 +255,13 @@ owner's approval; 11c-2 (the pickers) follows.
   after a typing pause in insert mode; the core takes time as an input
   (`Editor::deadline`, `tick_at`), so replays match.
 
+**Highlighting follow-up:** Fixed C and Python function names appearing as
+plain variables: the generic `@variable` capture now yields to a more
+specific capture on the same bytes. Regression tests check both function
+names and ordinary parameters. C++ source and header extensions now select `cpp` automatically
+(including `.C`; `.c` and ambiguous `.h` remain C). For now `cpp` uses
+the bundled C parser, so C++-specific syntax is only partially highlighted.
+
 ## Implemented but not fully verified
 
 - Stage 3 had no independent fresh-context review; the owner approved it
@@ -316,6 +323,140 @@ owner's approval; 11c-2 (the pickers) follows.
 - Owner decision requested (stage-7c.md I): the grid costs 2–3× the 7b
   renderer's CPU per frame (render stage p50 95–106 → 229–264 µs, same
   day) for 8.6× fewer bytes; keep it, or make the grid cheaper.
+
+## Editing correctness and latency
+
+Baseline: single local release samples of `Editor::run_named` on already-open
+text at `7863e0b`. After the fixes below, medians of 31 release calls (fresh
+editor per call, setup excluded) were 3.27 / 2.96 / 3.51 µs for unindent at
+1k / 10k / 100k lines, and 0.78 µs for single-cursor alignment at both
+100 KB and 1 MB. These are command timings, not PTY or key-to-photon p99.
+Commits after the base: line count `6186183`, increment `54b8715`, layout
+sync `4dda440`, option check `0be6b35`, indent/unindent `6cd0e74`, join
+`da4a145`, align `9a6b18d`, completion edits and prefix `0e13262`,
+highlight fallback `8ab5ab8`, C++ detection `ccfa543`, benches `52fbc3c`.
+
+- [x] **Single-line unindent no longer scans unrelated lines.** Previously, in
+  `crates/flash-core/src/editor/builtin/edit.rs`, `unindent` called
+  `indent_unit` to detect tabs anywhere in the document, then discarded
+  the unit and used only the configured width. Unindenting the first
+  line of repeated `"    x\n"` took 0.25 ms at 1k lines, 3.1 ms at
+  10k and 21 ms at 100k. `<` now reads the view's tab width directly.
+- [x] `>` detects indent style by scanning line starts in borrowed rope
+  chunks and skipping continuations of long lines via the line index. It
+  still sees a leading tab anywhere in the current text. Indenting the first
+  line of repeated `"    x\n"` at 10 / 1k / 100k lines fell from 5.36 µs /
+  86.6 µs / 12.89 ms to 3.65 µs / 5.78 µs / 109 µs (local Criterion
+  command timings, no render). Reproduce: `cargo bench -p flash-core
+  --features internals --bench text -- indent_first_line`.
+- [x] **Aligning one row skips line layout.** In the old code in the same
+  file, `align` builds an `AlignRow` with an owned string per grapheme;
+  `column` then walks from the start for each query. With one cursor at
+  byte zero and nothing to align, `align-selections` took 14 ms on a
+  100 KB ASCII line and 55 ms on a 1 MB line. Sorted selection endpoints
+  now identify a single-row no-op before allocating an `AlignRow`.
+- [x] Multi-row alignment borrows graphemes and stops at the cluster containing
+  or ending at each row's last head. Aligning two `=` signs near line starts,
+  with 64 / 100,000 trailing ASCII bytes per line, fell from 24.4 µs / 19.4 ms
+  to 8.26 µs / 13.8 µs (local command benchmark, excluding rendering).
+  Reproduce: `cargo bench -p flash-core --features internals --bench text -- align_two_rows`.
+- [x] **Large unindent counts saturate.** `unindent` previously multiplied
+  the accepted count by tab width without checking overflow. On the
+  64-bit release build, count 2^63 with default width 4 changed
+  `"    x"` to `"   x"`, not `"x"`. Regression: `unindent_with_a_huge_count_removes_all_leading_whitespace`.
+- [x] **Increment no longer inserts an underscore immediately after the sign.**
+  Reproduced in `crates/flash-core/src/increment.rs`:
+  `increment("-1_000", 1)` returned `"-_999"`, not `"-999"`.
+  Separator restoration now excludes the prefix even when shrinking;
+  `test_increment_with_separators` covers growing and shrinking.
+- [ ] **A stale search can delay the current result** (architecture
+  risk, not timed). In `apps/flash/src/searcher.rs`, `submit` replaces
+  a *queued* job, but the sole worker must finish the running search
+  before taking the latest pattern. On a large document, refine a
+  pattern during a full scan; measure last key to **correct result**,
+  not just first redraw. Use that delay to decide whether running
+  searches need cooperative cancellation.
+
+## External audit reconciliation (base: `7863e0b`)
+
+### Correctness
+
+The following fixes **predate this reconciliation**. Commits include the
+implementation and regression evidence; the review's line numbers are stale.
+
+| Status | Finding | Fix |
+|---|---|---|
+| Done | Wake-pipe hangup spins instead of closing | `8f660ab` |
+| Done | Deferred saves lost on exit | `4050c15` |
+| Done | Syntax job merge carries stale windows or object offsets | `ac149dc` |
+| Done | Symlink identity and `file://localhost` path handling | `81ab16d` |
+| Done | LSP server-request replies lost under backpressure | `c7e330d` |
+| Done | Invalid incoming diagnostic range destroys valid diagnostics | `c4c54d3` |
+| Done | Untracked append desynchronizes history | `33f0f83` |
+| Done | Background traffic starves completion; ambiguous prefix never fires | `e5894bc`, `36e5d28` |
+| Done | Equal-range highlight tie; empty-range replacement mapping | `acfe9f6`, `f2bc6eb` |
+| Done | Multi-step history jump maps sibling views/log inconsistently | `a7b0a92` |
+| Done | Stale `:wq` on close; size stale after resume | `8b2e397`, `a1fe471`; failed saves also clear the latch in `Editor::saved_node`'s completion path |
+| Done | Inverted search ranges; wrong column lookup while wrapped | `7377fa4`, `15fec99` |
+| Done | Invisible empty diagnostics; oversized LSP position wraps | `b5673dd`, `19e3623` |
+
+- **By design, not fixed:** objects ending at EOF are refused for Helix
+  parity (DECISIONS, Stage 11b-2; `an_object_ending_at_the_text_end_is_refused`).
+  Allowing the final function without a newline is a behavior change.
+- **Not reproducible through the option API:** `syntax-max-bytes` has minimum
+  zero; `values_parse_format_and_validate` checks that `-1` is rejected.
+- [x] **Comment-aware multi-selection join:** the reported `InvalidEdit`
+  did not reproduce with normalized selections. Disjoint byte selections
+  can request the same newline when they start on the same line; `J` and
+  `Alt-J` now combine those requests before generating edits rather than
+  sorting and deduplicating them afterwards. Regression:
+  `join_overlapping_line_requests_once_with_comment_context` (CRLF, mixed
+  comment tokens, reverse selection, selected spaces and undo).
+
+- [x] LSP completions with auto-import edits now apply the symbol and its import together; one undo restores both. Server trigger characters and large response processing remain [open follow-ups](reviews/lsp-completion-follow-ups.md).
+
+### Performance: resolved and outstanding
+
+- [x] Completion prefix lookup scans borrowed rope chunks backwards instead
+  of copying the entire line up to the cursor. For a short identifier after
+  64 B / 16 KiB / 1 MB of unrelated text, local Criterion estimates fell
+  from 132 ns / 837 ns / 77.7 µs to 18 ns / 23 ns / 34 ns. These measure
+  lookup only, not time to open a popup. Reproduce with
+  `cargo bench -p flash-core --features internals --bench text -- completion_prefix`.
+
+- [x] Syntax edit points use the line index (`f03f68f`); highlight and object
+  queries honor cancellation (`319b701`).
+- [x] Downward movement on a long wrapped line avoids laying out to EOF
+  (`7863e0b`). Layout sync now skips rewriting every retained mark when
+  its line start did not move. Shifted lines still need the loop.
+- [x] Cursor-row count now reads LF count from crop's root summary, including
+  the empty row after a trailing newline. See the indent and align fixes above.
+- [x] Fat LTO and one release codegen unit already enabled (`4921d9f`).
+  Unwinding is intentional for worker panic recovery. Alternative allocators
+  and claimed percentage improvements need workload measurements.
+- [x] **Typing/history:** merging one more ASCII byte into a contiguous insert
+  of 1 / 64 / 1,024 / 16,384 bytes took 165 / 227 / 271 / 463 ns locally
+  (one public `invert` plus forward and inverse `compose`; not whole-key latency).
+  Reproduce: `cargo bench -p flash-core --features internals --bench changeset -- typing_merge`.
+- [ ] Measure multi-cursor groups before considering deferred composition;
+  the contiguous single-cursor measurements alone don't justify a rewrite.
+  History-cap deferral remains open.
+- [ ] **Rope traversal:** reduce repeated seeks in line ranges and byte chunks;
+  check grapheme chunk reuse, preserving mid-codepoint byte-range support.
+- [ ] **Markers:** benchmark mapping, overlap queries, removal/rebuild and
+  sparse chunk occupancy before changing the index.
+- [ ] **UI loop:** measure per-message request dispatch, the 8 ms drain budget,
+  repeated readiness polls and blocking flush under a burst. Preserve ordering.
+- [ ] **Shell runner:** move spawn off the UI path and out of control locks;
+  investigate early reaping without losing process-group stop guarantees.
+- [ ] **LSP:** bound lone-CR position-conversion costs after edits and on goto,
+  batch catch-up changes and measure JSON copying under locks.
+
+**GUI proposals, not terminal bugs:** pixel metrics, pointer/IME/clipboard
+events, per-view damage and alpha/underline themes are frontend-boundary work.
+On-demand presentation and frame pacing, cached ASCII/full shaping, and an
+instanced GPU renderer are design candidates; no GPU or key-to-photon targets
+have been verified by the PTY measurements.
 
 ## Planned
 
