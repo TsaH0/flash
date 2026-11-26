@@ -82,10 +82,11 @@ pub struct Frame {
     /// Time in `handle_requests` during the frame: taking the editor's
     /// requests (`take_requests` queues syntax jobs and LSP syncs) and
     /// dispatching them, summed over its calls (once per drained message).
-    pub requests: u64,
+    /// `None` where not measured (a replay): left out of the log.
+    pub requests: Option<u64>,
     /// Of `requests`, the time in `Editor::take_requests` (finding the
     /// requests: syntax jobs and LSP syncs); the rest is dispatch.
-    pub take: u64,
+    pub take: Option<u64>,
     /// Input events handled in the frame (a burst's batch size).
     pub keys: u64,
 }
@@ -132,6 +133,12 @@ impl Stages {
     pub fn push(&mut self, t: Timing) {
         self.last = Some(t);
         push_capped(&mut self.events, self.capacity, t);
+    }
+
+    /// Whether anything is kept (a latency log was asked for): the main
+    /// loop reads its extra clocks only then.
+    pub fn recording(&self) -> bool {
+        self.capacity > 0
     }
 
     pub fn push_frame(&mut self, f: Frame) {
@@ -188,8 +195,19 @@ impl Stages {
         }
         stages.push(("layout", per_frame(|f| f.layout)));
         stages.push(("flush", per_frame(|f| f.flush)));
-        stages.push(("requests", per_frame(|f| f.requests)));
-        stages.push(("take_requests", per_frame(|f| f.take)));
+        // Measured stages only: a frame without them (a replay's) adds none.
+        let measured = |f: fn(&Frame) -> Option<u64>| -> Option<Summary> {
+            let v: Vec<u64> = self.frames.iter().filter_map(f).collect();
+            summarize(&v)
+        };
+        for (name, f) in [
+            ("requests", (|f| f.requests) as fn(&Frame) -> Option<u64>),
+            ("take_requests", |f| f.take),
+        ] {
+            if let Some(s) = measured(f) {
+                stages.push((name, s));
+            }
+        }
         // Not times: summarised in their own objects after "stages".
         let bytes = per_frame(|f| f.bytes);
         let cells = per_frame(|f| f.cells);
@@ -520,8 +538,8 @@ mod tests {
                 flush: 30,
                 bytes: 1000 * i,
                 cells: 10 * i,
-                requests: 40,
-                take: 10,
+                requests: Some(40),
+                take: Some(10),
                 keys: i,
             });
         }
@@ -541,6 +559,31 @@ mod tests {
         );
         assert_eq!(st.len(), 4);
         assert_eq!(st.last().unwrap().total, 400);
+    }
+
+    /// Review: a replay times no request handling, so its frames carry
+    /// none and its log leaves those stages out instead of saying zero;
+    /// with no log asked for, nothing records (no extra clocks).
+    #[test]
+    fn unmeasured_request_stages_are_left_out() {
+        let mut st = Stages::new(8);
+        assert!(st.recording() && !Stages::new(0).recording());
+        st.push(sample(1));
+        st.push_frame(Frame {
+            keys: 1,
+            ..Frame::default()
+        });
+        let json = st.to_json("").unwrap();
+        assert!(!json.contains("requests"), "{json}");
+        assert!(json.contains(r#""frame_keys":{"p50":1,"#), "{json}");
+        st.push_frame(Frame {
+            requests: Some(7),
+            take: Some(3),
+            ..Frame::default()
+        });
+        let json = st.to_json("").unwrap();
+        assert!(json.contains(r#""requests":{"p50_ns":7,"#), "{json}");
+        assert!(json.contains(r#""take_requests":{"p50_ns":3,"#), "{json}");
     }
 
     fn sample(total: u64) -> Timing {
