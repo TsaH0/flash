@@ -55,7 +55,7 @@ tree-sitter-python = "=0.25.0"
 streaming-iterator = "=0.1.9"
 
 [patch.crates-io]
-# crop 0.4.3 plus one method, `Rope::chunk_at_byte` (O(log n), no allocation),
+# crop 0.4.3 plus `Rope::line_breaks` (O(1)) and `Rope::chunk_at_byte` (O(log n), no allocation),
 # used by Text's grapheme queries. The full diff against the published crate
 # is vendor/crop-chunk-at-byte.patch (DECISIONS 008).
 crop = { path = "vendor/crop" }

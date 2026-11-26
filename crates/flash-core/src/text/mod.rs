@@ -521,14 +521,9 @@ impl Text {
     // Lines
     // ----------------------------------------------------------------------
 
-    /// Number of cursor rows: `'\n'` count + 1. Never zero. O(log n).
+    /// Number of cursor rows: `'\n'` count + 1. Never zero. O(1).
     pub fn line_count(&self) -> usize {
-        self.newline_count() + 1
-    }
-
-    fn newline_count(&self) -> usize {
-        // crop's raw line metric at an offset counts the '\n' bytes before it.
-        self.rope.line_of_byte(self.byte_len())
+        self.rope.line_breaks() + 1
     }
 
     /// The line containing `offset`: the number of `'\n'` bytes before it.

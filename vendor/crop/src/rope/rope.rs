@@ -112,6 +112,12 @@ impl Rope {
         self.tree.summary().bytes()
     }
 
+    /// Number of LF bytes, from the root summary in O(1).
+    #[inline]
+    pub fn line_breaks(&self) -> usize {
+        self.tree.summary().line_breaks()
+    }
+
     /// Borrows the contiguous UTF-8 chunk containing `byte`, together with
     /// its starting byte offset. Returns `None` at or past EOF.
     ///
