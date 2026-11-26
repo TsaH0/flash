@@ -2,9 +2,19 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** proposed 2026-11-27, awaiting the owner's approval of the
-decisions below (they become DECISIONS 103, committed with the first
-task) and of the execution method.
+**Status:** approved by the owner on 2026-11-27, with three
+clarifications now written in:
+- a walk yields to matching and previews, and new items never cancel a
+  match for the current query (decision 4, Tasks 2 and 4);
+- streamed items carry the generation of the walk or search that made
+  them, and pending batches are bounded (decision 4, Tasks 4 and 6);
+- the pty gate checks that the picker drew the distinctive query's
+  match, and reports unanswered writes apart from latency (Task 7).
+
+Decisions 1-7 are approved and go into DECISIONS 103 with Task 1. The
+275 ms smart-case search is global search's only: `/` is unchanged.
+Execution: native (superpowers:executing-plans), one fresh branch-wide
+review after Task 7.
 
 **Goal:** Helix's pickers: one picker component (a query line, a ranked
 list, a preview) and the pickers on it: files (`space f`, `space F`),
@@ -118,7 +128,20 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
    - A result set holds at most 2,000 rows (`PICKER_ROWS`), with
      highlights; the count shows every match (`2000+ of 123456` when
      cut). A match job checks its cancel flag every 8,192 items
-     (`MATCH_CHUNK`); a newer job cancels the running one.
+     (`MATCH_CHUNK`).
+   - Only a query change cancels a running match. New items do not: the
+     running match finishes, its result over the items it saw is shown,
+     and then the picker asks again over all of them. A result for the
+     current query replaces the shown one only if it covers at least as
+     many items.
+   - The one worker interleaves: a walk or search hands over a batch of
+     at most 1,024 items at a time, and a waiting match or preview runs
+     before its next batch.
+   - Pending items are bounded: the worker holds at most 65,536 untaken
+     items (`PICKER_PENDING_ITEMS`); a walk or search waits while it is
+     full. A batch carries the generation of the walk or search that
+     made it, and the editor drops a batch whose generation is not the
+     picker's current one.
    - Items: at most 1,000,000 per picker (`PICKER_ITEMS_MAX`); a walk
      that reaches it stops and the count says `listing stopped`.
    - Per frame the main loop takes at most one result set, 8,192 new
@@ -152,7 +175,7 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
      declaration included, as Helix.
    - **Global search:** the query is a regex with smart case (as Helix's
      `search.smart_case` default: a pattern without an uppercase letter
-     matches any case), re-run 275 ms after it last changed (Helix's
+     matches any case; global search only, `/` is unchanged), re-run 275 ms after it last changed (Helix's
      debounce), over the files the file walker would list. Open
      documents are searched in memory, so unsaved edits are found.
      Binary files (a NUL) are skipped. At most 100,000 results.
@@ -183,9 +206,11 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
 
 1. **The query changes while items still stream in.** A result from an
    older query is dropped, the cursor is clamped to the new set, and a
-   match never runs on a half-built chunk. Test in Task 2
-   (`a_stale_result_is_dropped_and_the_cursor_clamped`) and Task 4
-   (`typing_during_a_walk_matches_the_items_so_far`).
+   match never runs on a half-built chunk; new items never cancel the
+   current query's match. Tests in Task 2
+   (`a_stale_result_is_dropped_and_the_cursor_clamped`,
+   `new_items_do_not_cancel_a_running_match`) and Task 4
+   (`a_paused_walk_shows_matches_for_the_items_so_far`).
 2. **An item whose target went away.** A buffer closed, a file deleted,
    a jump into a closed document, a diagnostic or symbol in a document
    edited since: nothing panics; the place is converted or clamped, or
@@ -267,8 +292,8 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
   - `pub struct PickerItem { pub label: String, pub target: PickTarget }` with `impl AsRef<str>` (the label);
     `pub enum PickTarget { Path(PathBuf), Place { path: PathBuf, open: Option<(DocumentId, Revision)>, range: Range<usize>, line_col: Option<LineCol> }, Document(DocumentId), Jump { view: ViewId, index: usize }, Command(String) }`
   - `pub struct Items` (append-only `Vec<Arc<[PickerItem]>>`, `len()`, `chunks()`)
-  - `pub struct MatchJob { pub picker: PickerId, pub generation: u64, pub query: String, pub items: Vec<Arc<[PickerItem]>>, pub limit: usize, pub cancel: Arc<AtomicBool> }`
-  - `pub struct MatchDone { pub picker: PickerId, pub generation: u64, pub rows: Vec<PickerRow>, pub matched: usize }`, `pub struct PickerRow { pub item: u32, pub highlights: Vec<u32> }`
+  - `pub struct MatchJob { pub picker: PickerId, pub query_generation: u64, pub query: String, pub items: Vec<Arc<[PickerItem]>>, pub limit: usize, pub cancel: Arc<AtomicBool> }` (`items` is the snapshot it covers)
+  - `pub struct MatchDone { pub picker: PickerId, pub query_generation: u64, pub covered: usize, pub rows: Vec<PickerRow>, pub matched: usize }`, `pub struct PickerRow { pub item: u32, pub highlights: Vec<u32> }`
   - `Request::PickerMatch(MatchJob)`; `Editor::picker_matched(&mut self, done: MatchDone) -> Effects`;
     `Editor::picker(&self) -> Option<&Picker>` (for the renderer: `query()`, `rows()`, `cursor()`, `item(row)`, `matched()`, `total()`, `preview_shown()`)
   - `pub const PICKER_ROWS: usize = 2000; pub const PICKER_ITEMS_MAX: usize = 1_000_000;`
@@ -280,6 +305,8 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
   - `ret_opens_and_closes_a_ret_stays_c_s_and_c_v_split`;
   - `a_stale_result_is_dropped_and_the_cursor_clamped` (query `ab`, then `abc` before the `ab` result arrives: the `ab` result is ignored; a smaller set clamps the cursor);
   - `a_new_query_cancels_the_running_match` (the previous job's `cancel` is set);
+  - `new_items_do_not_cancel_a_running_match` (items appended while a job runs: its `cancel` stays clear, no second job is queued until its result arrives, then one over all items is);
+  - `a_result_over_fewer_items_is_shown_until_a_fuller_one` (a result covering 10 items shows; a later one covering 5 for the same query is ignored);
   - `accepting_a_closed_buffer_says_so`;
   - `space_j_lists_jumps_and_opens_one`; `space_d_and_space_d_upper_list_diagnostics`;
   - `space_question_lists_commands_with_keys_and_runs_one`;
@@ -287,7 +314,7 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
   - `pickers_do_not_open_in_a_macro`;
   - `esc_and_c_c_close_and_other_keys_go_to_the_query`.
 - [ ] **Step 2:** run them: FAIL.
-- [ ] **Step 3: Implement.** The picker state holds its `generation`, bumped on every query or item change; a `PickerMatch` is queued in `take_requests` (as syntax jobs) when the generation is newer than the last job's, cancelling that job. `picker_matched` keeps a result only if its generation is the latest queued. The layer is `ModeId::PICKER`, fed before the view's mode while a picker is open, as `ModeId::COMPLETION` (`editor/mod.rs:1204`); opening a picker closes the completion popup.
+- [ ] **Step 3: Implement.** The picker state holds a `query_generation`, bumped on every query change, and whether a job is running. In `take_requests` (as syntax jobs): a query change cancels the running job and queues one; new items queue one only when none is running (else when the running one's result arrives). `picker_matched` keeps a result only if its `query_generation` is current and it covers at least as many items as the shown one. The layer is `ModeId::PICKER`, fed before the view's mode while a picker is open, as `ModeId::COMPLETION` (`editor/mod.rs:1204`); opening a picker closes the completion popup.
 - [ ] **Step 4:** tests pass; `parity_tests` pass with the updated rows.
 - [ ] **Step 5: Commit** `pickers: the picker component; buffers, jumps, diagnostics, commands, last`.
 
@@ -325,19 +352,21 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
   rows, `docs/DECISIONS.md`
 
 **Interfaces:**
-- Produces: `pub struct WalkJob { pub picker: PickerId, pub root: PathBuf, pub cancel: Arc<AtomicBool> }`; `pub struct PreviewJob { pub picker: PickerId, pub path: PathBuf }`; `pub enum Preview { Text(Text), TooLarge, Binary, NotFound, Directory }`; `pub struct PreviewDone { pub picker: PickerId, pub path: PathBuf, pub preview: Preview }`; `walk::workspace_root(cwd: &Path) -> PathBuf`; `walk::walk(root: &Path, cancel: &AtomicBool, sink: impl FnMut(PathBuf) -> bool)`.
+- Produces: `pub struct WalkJob { pub picker: PickerId, pub source: u64, pub root: PathBuf, pub cancel: Arc<AtomicBool> }` (`source`: the picker's walk or search generation); `Editor::picker_items(&mut self, picker: PickerId, source: u64, batch: Vec<PickerItem>) -> Effects` drops a batch whose `source` is not current; `pub const PICKER_PENDING_ITEMS: usize = 65_536;`; `pub struct PreviewJob { pub picker: PickerId, pub path: PathBuf }`; `pub enum Preview { Text(Text), TooLarge, Binary, NotFound, Directory }`; `pub struct PreviewDone { pub picker: PickerId, pub path: PathBuf, pub preview: Preview }`; `walk::workspace_root(cwd: &Path) -> PathBuf`; `walk::walk(root: &Path, cancel: &AtomicBool, sink: impl FnMut(PathBuf) -> bool)`.
 
 - [ ] **Step 1: Write the failing tests:**
   - `walk_honours_gitignore_hidden_and_vcs_dirs` (a temp tree with `.gitignore`, `.hidden`, `.git/x`, `a.zip`, a link into the root);
   - `walk_is_sorted_by_name` and `workspace_root_is_the_nearest_vcs_ancestor`;
   - `closing_the_picker_stops_the_walk` (100,000 files; `esc` after the first batch; the walk's cancel is set and no later items are taken);
-  - `typing_during_a_walk_matches_the_items_so_far`;
+  - `a_paused_walk_shows_matches_for_the_items_so_far` (the walk's sink blocks after its first batch; type a query that matches a file in it; a matching row shows; release the walk; it finishes and the row stays);
+  - `a_walk_yields_to_a_waiting_match` (a match submitted during a walk returns before the walk's next batch);
+  - `pending_items_are_bounded` (nothing taken: the walk waits at 65,536 untaken items);
   - `a_file_name_that_is_not_utf8_opens_by_its_path`;
   - previews: `previews_say_too_large_binary_missing_and_directory` (a 10 MiB + 1 file, a NUL file, a non-UTF-8 file, a deleted path);
   - `the_walk_stops_at_the_item_limit` (with the limit lowered through a test-only parameter on `walk`'s caller);
   - `space_f_and_space_f_upper_open_files` (+ `covers`).
 - [ ] **Step 2:** FAIL.
-- [ ] **Step 3: Implement** `walk` with `ignore::WalkBuilder` and decision 5's settings (`ui-mod.rs.txt`); items go to the worker's slot in batches, at most `PICKER_TAKE_ITEMS` taken per frame. Previews read at most 10 MiB plus one byte to tell `TooLarge`.
+- [ ] **Step 3: Implement** `walk` with `ignore::WalkBuilder` and decision 5's settings (`ui-mod.rs.txt`); items go to the worker's slot in batches of at most 1,024, tagged with the job's `source`, at most `PICKER_TAKE_ITEMS` taken per frame and `PICKER_PENDING_ITEMS` held. Previews read at most 10 MiB plus one byte to tell `TooLarge`.
 - [ ] **Step 4:** tests pass.
 - [ ] **Step 5: Commit** `pickers: files and file previews`.
 
@@ -366,7 +395,7 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
 - Modify: `crates/flash-core/src/search.rs` (`pub fn matching_lines(&self, text: &Text, limit: usize) -> Vec<(usize, Range<usize>)>`, line number and the line's byte range), `crates/flash-core/src/picker/mod.rs` (`Request::PickerSearch`), `apps/flash/src/picker.rs`, `default-config.toml`, manifest rows, `docs/DECISIONS.md`
 
 **Interfaces:**
-- Produces: `pub struct SearchFilesJob { pub picker: PickerId, pub generation: u64, pub pattern: String, pub root: PathBuf, pub open: Vec<(PathBuf, Text)>, pub cancel: Arc<AtomicBool> }`; results arrive as `PickerItem`s with `PickTarget::Place` through `Editor::picker_items`.
+- Produces: `pub struct SearchFilesJob { pub picker: PickerId, pub source: u64, pub pattern: String, pub root: PathBuf, pub open: Vec<(PathBuf, Text)>, pub cancel: Arc<AtomicBool> }`; results arrive as `PickerItem`s with `PickTarget::Place` through `Editor::picker_items` with the job's `source` (a new query is a new source: the old search is cancelled and its late batches dropped).
 
 - [ ] **Step 1: Write the failing tests:**
   - `matching_lines_finds_each_line_once` (two matches on one line give one row; CRLF lines exclude the CR);
@@ -374,6 +403,7 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
   - `open_documents_are_searched_in_memory` (an unsaved edit is found, the file on disk is not read for it);
   - `binary_files_are_skipped`;
   - `the_query_reruns_after_275_ms` and `a_stale_search_is_dropped`;
+  - `a_late_batch_from_an_older_query_is_dropped` (query A's batch delivered after query B started never enters B's list);
   - `closing_stops_the_global_search`;
   - `space_slash_opens_and_selects_the_line` (+ `covers`).
 - [ ] **Step 2:** FAIL.
@@ -386,9 +416,9 @@ LSP pickers use three new `flash-lsp` methods; no other crate.
 **Files:**
 - Modify: `apps/flash/tests/` (a pty test as 11c-1's), `bench/pty_burst.py` (a `picker` mode), `bench/results/stage-11c-2-interactive.jsonl`, `docs/stages/stage-11c-2.md`, `docs/STATUS.md`, `docs/DECISIONS.md`
 
-- [ ] **Step 1: Write the failing tests:** `a_100k_file_tree_is_listed_without_blocking_input` (pty: `space f` on a generated 100,000-file tree, keys typed while it streams; every key's effect shows; the app log's key p99 under 2 ms); `queued_picker_messages_stay_within_bound`.
+- [ ] **Step 1: Write the failing tests:** `a_100k_file_tree_is_listed_without_blocking_input` (pty: `space f` on a generated 100,000-file tree with `zq7pick_target.rs` in it, the query typed while it streams; the rendered picker shows the typed query and that file as its first row; the app log's key p99 under 2 ms); `queued_picker_messages_stay_within_bound`.
 - [ ] **Step 2:** FAIL until the gate's work is in.
-- [ ] **Step 3:** measure, with a picker open and a command streaming output at once (`space x 'yes | head -c 50M'`), both numbers: the app log's key p99 and the write-to-output p99 (`bench/pty_burst.py`, observed responses, timeouts and late writes reported); write the stage report.
+- [ ] **Step 3:** measure, with a picker open and a command streaming output at once (`space x 'yes | head -c 50M'`), both numbers: the app log's key p99 and the write-to-output p99. The pty output also carries the command's output, so a write counts as answered only when the rendered screen (the pty output parsed into a cell grid) shows the picker's change: the tree holds `zq7pick_target.rs`, the query is typed `zq7pick` a key at a time, and each key is answered when the query line shows the typed prefix, the last one when the list's first row shows `zq7pick_target.rs`. Unanswered writes are reported apart from the answered-write latency. Write the stage report.
 - [ ] **Step 4:** the full checks pass; the table test holds every gate.
 - [ ] **Step 5: Commit** `pickers: pty tests, latency, the 11c-2 gate`.
 
