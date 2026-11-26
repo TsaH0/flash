@@ -606,11 +606,12 @@ fn handle_requests(
     workers: &mut Workers<'_>,
     out: &mut impl Write,
     settings: &Settings,
+    timed: bool,
 ) -> io::Result<Handled> {
     let mut handled = Handled::default();
-    let taking = Instant::now();
+    let taking = timed.then(Instant::now);
     let requests = editor.take_requests();
-    handled.take_ns = nanos(taking.elapsed());
+    handled.take_ns = taking.map_or(0, |t| nanos(t.elapsed()));
     for request in requests {
         let request = match request {
             Request::Search(job) => {
@@ -691,7 +692,9 @@ fn run_loop(
     let mut renderer = Renderer::new();
     renderer.set_strategy(strategy_from_env());
     // The first document's syntax job, before any key.
-    handle_requests(editor, &mut workers, &mut out, settings)?;
+    // Clocks for the latency log's request stages only while it records.
+    let timed = stages.recording();
+    handle_requests(editor, &mut workers, &mut out, settings, timed)?;
     renderer.render(editor, 0, &mut out)?;
     out.flush()?;
     #[cfg(debug_assertions)]
@@ -752,9 +755,9 @@ fn run_loop(
         let input_first = matches!(first, Some(Msg::Input(..)));
         if let Some(t) = deadline_due(input_first, deadline, due_at, Instant::now()) {
             redraw |= editor.tick_at(t).needs_redraw();
-            let requests_at = Instant::now();
-            let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
-            requests += nanos(requests_at.elapsed());
+            let requests_at = timed.then(Instant::now);
+            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
             take += handled.take_ns;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
@@ -767,9 +770,9 @@ fn run_loop(
             redraw |= fx.needs_redraw();
             full_redraw |= ended;
             backlog = took(&mut schedule, workers.runner, workers.run_counts);
-            let requests_at = Instant::now();
-            let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
-            requests += nanos(requests_at.elapsed());
+            let requests_at = timed.then(Instant::now);
+            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
             take += handled.take_ns;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
@@ -837,9 +840,9 @@ fn run_loop(
                     }
                 }
             }
-            let requests_at = Instant::now();
-            let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
-            requests += nanos(requests_at.elapsed());
+            let requests_at = timed.then(Instant::now);
+            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
             take += handled.take_ns;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
@@ -860,9 +863,9 @@ fn run_loop(
         }
         if resumed {
             redraw |= resync_size(editor, session, entries).needs_redraw();
-            let requests_at = Instant::now();
-            let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
-            requests += nanos(requests_at.elapsed());
+            let requests_at = timed.then(Instant::now);
+            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
             take += handled.take_ns;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
@@ -896,8 +899,8 @@ fn run_loop(
                 flush,
                 bytes,
                 cells,
-                requests,
-                take,
+                requests: Some(requests),
+                take: Some(take),
                 keys: batch.len() as u64,
             });
         }
@@ -1078,8 +1081,11 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
                 flush,
                 bytes,
                 cells,
-                requests: 0,
-                take: 0,
+                // Not measured: the replay's request handling is inside
+                // `command` (its searches run there), so these are left
+                // out of its log rather than reported as zero.
+                requests: None,
+                take: None,
                 keys: 1,
             });
         }

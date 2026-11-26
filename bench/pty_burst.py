@@ -3,8 +3,12 @@
 
 Usage: python3 bench/pty_burst.py target/release/flash [MODE...]
 Modes: spaced, burst (typing in insert mode), spaced-motion, burst-motion
-(`jk` in normal mode). One JSON line per mode. write_to_last_output_ns
-is only meaningful for typing: a `jk` burst ends where it began.
+(`jk` in normal mode). One JSON line per mode. `writes` counts the
+writes attempted, those with output in their window (observed), those
+with none (timeouts) and those whose output came after it (late); the
+latency percentiles are of observed responses only, not of every key.
+Only meaningful for typing: a `jk` burst ends where it began, and may
+draw nothing.
 Linux, standard library only. Each mode is its own Flash process with
 FLASH_LATENCY_LOG set; the log is read after Flash quits.
 """
@@ -82,23 +86,30 @@ def run(binary, mode):
             if not motion:
                 os.write(master, b"i")
                 drain(master, now() + 100_000_000)
-            spans = []
+            # Per write: the time to its last output inside its window
+            # (observed), or none in the window (a timeout). Output still
+            # pending when the next write is due is counted as late for
+            # the write before, and drained first, not given to the next.
+            spans, attempted, timeouts, late = [], 0, 0, 0
             letters = b"jk" * 16 if motion else b"abcdefghijklmnopqrstuvwxyzABCDEF"
-            if mode.startswith("spaced"):
-                for i in range(300):
-                    t = now()
-                    os.write(master, letters[i % 32:i % 32 + 1])
+            spaced = mode.startswith("spaced")
+            for i in range(300 if spaced else 40):
+                if drain(master, now())[0]:
+                    late += 1
+                t = now()
+                os.write(master, letters[i % 32:i % 32 + 1] if spaced else letters)
+                attempted += 1
+                if spaced:
                     _, last = drain(master, t + 5_000_000)
-                    if last:
-                        spans.append(last - t)
-            else:
-                for _ in range(40):
-                    t = now()
-                    os.write(master, letters)
+                else:
                     _, last = drain(master, t + 200_000_000, quiet_ns=20_000_000)
-                    if last:
-                        spans.append(last - t)
-                    drain(master, now() + 30_000_000)
+                if last:
+                    spans.append(last - t)
+                else:
+                    timeouts += 1
+                if not spaced:
+                    if drain(master, now() + 30_000_000)[0]:
+                        late += 1
             os.write(master, b"\x1b")
             drain(master, now() + 50_000_000)
             os.write(master, b":q!\r")
@@ -115,10 +126,19 @@ def run(binary, mode):
         inter = next((l for l in lines if l.get("source") == "interactive"), None)
         spans.sort()
         pick = lambda p: spans[min(len(spans) - 1, int(len(spans) * p))] if spans else None
-        return {"mode": mode, "write_to_last_output_ns": {"p50": pick(0.5), "p99": pick(0.99),
-                "max": spans[-1] if spans else None, "n": len(spans)}, "interactive": inter}
+        # Percentiles of the observed responses only: a write that timed
+        # out or answered late is counted, not timed.
+        return {"mode": mode, "writes": {"attempted": attempted, "observed": len(spans),
+                "timeouts": timeouts, "late": late},
+                "observed_write_to_last_output_ns": {"p50": pick(0.5), "p99": pick(0.99),
+                "max": spans[-1] if spans else None}, "interactive": inter}
 
 
 if __name__ == "__main__":
+    # Resolved here: the child starts in a temporary directory, where a
+    # relative path would name nothing (review).
+    binary = os.path.abspath(sys.argv[1])
+    if not os.access(binary, os.X_OK):
+        sys.exit(f"{sys.argv[1]}: not an executable")
     for mode in sys.argv[2:] or ["spaced", "burst", "spaced-motion", "burst-motion"]:
-        print(json.dumps(run(sys.argv[1], mode)))
+        print(json.dumps(run(binary, mode)))
