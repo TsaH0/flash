@@ -76,7 +76,7 @@ impl Editor {
     }
 
     /// The language a document at `path` starting with `text` is in: the
-    /// first registered language with the path's extension (any case),
+    /// first exact extension match, else the first case-insensitive match,
     /// else the first whose first-line prefix the text starts with.
     pub fn detect_language(&self, path: Option<&Path>, text: &Text) -> Option<LanguageId> {
         let live = || {
@@ -90,13 +90,19 @@ impl Editor {
             .and_then(|e| e.to_str())
             .unwrap_or("");
         if !extension.is_empty() {
-            let by_extension = live().find(|(_, info)| {
-                info.extensions
-                    .iter()
-                    .any(|e| e.eq_ignore_ascii_case(extension))
-            });
-            if let Some((id, _)) = by_extension {
-                return Some(id);
+            let mut folded = None;
+            for (id, info) in live() {
+                for ext in &info.extensions {
+                    if ext == extension {
+                        return Some(id);
+                    }
+                    if folded.is_none() && ext.eq_ignore_ascii_case(extension) {
+                        folded = Some(id);
+                    }
+                }
+            }
+            if folded.is_some() {
+                return folded;
             }
         }
         let end = text.floor_char_boundary(

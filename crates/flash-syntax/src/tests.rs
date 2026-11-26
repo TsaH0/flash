@@ -34,6 +34,25 @@ fn not_cancelled() -> AtomicBool {
 }
 
 #[test]
+fn cpp_files_are_detected_without_a_language_command() {
+    for ext in [
+        "cpp", "CPP", "cc", "cxx", "hpp", "hh", "hxx", "C", "c++", "h++", "c", "h",
+    ] {
+        let expected = if matches!(ext, "c" | "h") { "c" } else { "cpp" };
+        let (mut ed, doc, _) = editor_with("int main() {}", &format!("main.{ext}"));
+        assert_eq!(ed.language_name(doc), Some(expected), ".{ext}");
+        let done = Syntax::new()
+            .run(&mut None, job_of(&mut ed).unwrap(), &not_cancelled())
+            .unwrap();
+        assert!(
+            done.spans
+                .iter()
+                .any(|s| s.start == 4 && done.captures[s.capture as usize] == "function")
+        );
+    }
+}
+
+#[test]
 fn every_grammar_parses_and_its_query_compiles() {
     let mut syntax = Syntax::new();
     let samples = [
@@ -41,6 +60,7 @@ fn every_grammar_parses_and_its_query_compiles() {
         ("toml", "[a]\nb = \"c\"\n"),
         ("json", "{\"a\": [1, true, null]}\n"),
         ("c", "int main(void) { return 0; }\n"),
+        ("cpp", "int main() { return 0; }\n"),
         ("python", "def f(x):\n    return x + 1\n"),
     ];
     assert_eq!(languages().len(), samples.len());
