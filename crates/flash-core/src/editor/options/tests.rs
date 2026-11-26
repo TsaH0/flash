@@ -52,6 +52,7 @@ fn values_parse_format_and_validate() {
             "{bad:?}"
         );
     }
+    assert!(o.parse(OptionId::SYNTAX_MAX_BYTES, "-1").is_err());
     let min = OptionId::NORMAL_MIN_GRAPHEME;
     for (text, value) in [("true", true), ("on", true), ("off", false), ("no", false)] {
         assert_eq!(o.parse(min, text), Ok(OptionValue::Bool(value)));
