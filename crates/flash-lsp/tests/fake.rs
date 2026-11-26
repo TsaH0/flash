@@ -288,30 +288,42 @@ fn commits_caught_up_together_go_in_one_did_change() {
 }
 
 /// Review of `2b8eb7a`: commits caught up together went in one didChange
-/// however large. Three 4 MiB replacements of control characters (six
-/// bytes each once escaped) made a 72 MiB frame, past the server's
-/// 64 MiB limit, and it disconnected. Frames now stop at a byte budget,
-/// split between commits.
+/// however large (three 4 MiB replacements of control characters, six
+/// bytes each escaped, made a 72 MiB frame past the server's 64 MiB
+/// limit, and it disconnected). Frames now stop at a 1 MiB budget, split
+/// between commits: two replacements of about 1.2 MiB encoded go alone,
+/// and the two small edits after them together.
 #[test]
-fn a_large_catch_up_is_split_into_frames_the_server_can_read() {
+fn a_large_catch_up_is_split_into_frames_at_commits() {
     let mut h = Harness::new("frames", &[], "x");
-    let first = h.attached();
-    for c in ['\u{1}', '\u{2}', '\u{3}'] {
+    h.attached();
+    let frames = |h: &Harness| {
+        h.lsp
+            .debug_log(h.doc, WAIT)
+            .unwrap()
+            .iter()
+            .filter(|m| m.starts_with("textDocument/didChange"))
+            .count()
+    };
+    let before = frames(&h);
+    let big = |c: char| c.to_string().repeat(200 << 10);
+    let edits: [(bool, String); 4] = [
+        (true, big('\u{1}')),
+        (true, big('\u{2}')),
+        (false, "a".into()),
+        (false, "b".into()),
+    ];
+    for (whole, text) in &edits {
         let len = h.ed.document(h.doc).unwrap().text().byte_len();
-        let all = c.to_string().repeat(4 << 20);
-        let set = ChangeSet::from_edits(len, [(0..len, all.as_str())]).unwrap();
+        let range = if *whole { 0..len } else { 0..0 };
+        let set = ChangeSet::from_edits(len, [(range, text.as_str())]).unwrap();
         h.ed.commit(h.view, Transaction::new(set, None)).unwrap();
     }
     h.route();
-    // Not assert_eq: a mismatch would print 8 MiB.
+    // Not assert_eq: a mismatch would print the whole text.
     let same = h.server_text().as_deref() == Some(h.text().as_str());
     assert!(same, "the server's text is not the editor's");
-    assert!(
-        h.events
-            .try_iter()
-            .all(|e| !matches!(e, LspEvent::Stopped { .. } | LspEvent::Attached { .. })),
-        "the session {first} ended"
-    );
+    assert_eq!(frames(&h) - before, 3);
 }
 
 #[test]
