@@ -1,4 +1,4 @@
-Updated: 2026-11-22. Stages 1–6 and 7a approved by the owner (6 and 7a
+Updated: 2026-11-27. Stages 1–6 and 7a approved by the owner (6 and 7a
 on 2026-11-17). Stage 7 is gated three times (owner decision
 2026-11-17): 7a done, 7b done, 7c done; 7b and 7c await approval.
 Stage 8 done on branch `stage-8`, awaiting approval. Stage 9 done on
@@ -12,8 +12,9 @@ engine and the plain keys) approved by the owner (2026-11-21) at
 approved by the owner (2026-11-22) at `84b7b55`, branch `stage-11b`;
 automatic LSP completion (a feature request) was built alongside it.
 Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
-11c-1 (the shell runner) is done on branch `stage-11c` and awaits the
-owner's approval; 11c-2 (the pickers) follows.
+11c-1 (the shell runner) approved by the owner (2026-11-27) at
+`c6b62e9`, branch `stage-11c`, with the `/dev/tty` limitation accepted
+(DECISIONS 102); 11c-2 (the pickers) is next, being planned.
 
 ## Completed and tested
 
@@ -249,7 +250,10 @@ owner's approval; 11c-2 (the pickers) follows.
   - Real pty, 1 MB fixture as Rust: the log's key p99 is 333–579 µs with
     no command, a flood, a `yes` flood or a hang. The keys' overlap with
     the output is counted in the log.
-  - Awaiting the owner's approval.
+  - Approved by the owner (2026-11-27) at `c6b62e9`, after the audit
+    and review commits on the same branch; the shared-terminal
+    limitation (a command that opens `/dev/tty`) accepted as is
+    (DECISIONS 102).
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input

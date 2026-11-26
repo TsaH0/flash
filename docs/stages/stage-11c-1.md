@@ -1,8 +1,9 @@
 # Stage 11c-1 — The shell runner
 
-Status: **done, awaiting the owner's approval** (2026-11-22; the owner's
-review fixes 2026-11-24, DECISIONS 098). Branch `stage-11c`, local
-commits.
+Status: **approved by the owner** (2026-11-27) at `c6b62e9` (done
+2026-11-22; the owner's review fixes 2026-11-24, DECISIONS 098; the
+audit and review commits after them on the same branch). Branch
+`stage-11c`, local commits.
 
 - Plan: `docs/superpowers/plans/2026-11-22-stage-11c-1-runner.md`, with
   the owner's decisions (DECISIONS 091, 092).
@@ -375,12 +376,15 @@ the log's p99 for those runs while saying nothing about typing.
   - **Workaround:** stop such a run with `C-c` in the output pane (or
     `esc` / `:filter-stop` for a filter), and avoid commands that
     prompt.
-  - **The real fix needs an owner decision:** a new session for the
-    child (`setsid`), as Emacs's `M-x compile` gives its process a pty
-    of its own. `CommandExt::setsid` is unstable, `pre_exec` is
-    `unsafe` (banned by `forbid(unsafe_code)`), and exec-ing through
-    `setsid(1)` works on Linux only. It could be revisited when 11c-2
-    raises the build minimum, or by owner exception.
+  - **Accepted by the owner as a limitation** (2026-11-27, DECISIONS
+    102). The fix would be a new session for the child (`setsid`), as
+    Emacs's `M-x compile` gives its process a pty of its own.
+    `CommandExt::setsid` is still unstable (rustc 1.99.1),
+    `pre_exec` is `unsafe` (banned by `forbid(unsafe_code)`), and
+    exec-ing through `setsid(1)` is Linux-only and forks when its caller
+    leads a process group. A new session alone makes such commands fail
+    with no terminal rather than prompt; answering prompts needs a pty
+    per run.
 - **A flood still costs CPU while it lasts** (final review M-2,
   reduced by DECISIONS 098). Small output is coalesced for 4 ms, so a
   line-by-line flood is at most one take per 4 ms and a frame (about 420
