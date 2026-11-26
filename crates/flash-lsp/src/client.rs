@@ -1832,15 +1832,15 @@ fn spawn_process(
         .spawn(move || {
             let mut r = BufReader::with_capacity(64 << 10, stdout);
             while let Ok(Some(body)) = read_message(&mut r, MAX_MESSAGE) {
-                let Ok(m) = serde_json::from_slice::<Value>(&body) else {
+                let Ok(mut m) = serde_json::from_slice::<Value>(&body) else {
                     continue;
                 };
                 answered.read(&m);
                 if m["method"] == "textDocument/publishDiagnostics" {
-                    queue_publish(
-                        lock(&shared.raw).entry(session).or_default(),
-                        m["params"].clone(),
-                    );
+                    // Moved out, not copied, and before the lock the
+                    // manager takes them under (owner audit).
+                    let params = m["params"].take();
+                    queue_publish(lock(&shared.raw).entry(session).or_default(), params);
                     if !shared.raw_waiting.swap(true, Ordering::SeqCst)
                         && tx.send(Input::RawDiagnostics).is_err()
                     {
