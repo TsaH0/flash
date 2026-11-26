@@ -20,22 +20,21 @@ const ALIGN_ROUNDS: usize = 64;
 
 /// One row of `&`: its line's graphemes (offset, text) and the spaces
 /// inserted so far (offset, count), in offset order.
-struct AlignRow {
-    graphemes: Vec<(usize, String)>,
+struct AlignRow<'a> {
+    graphemes: Vec<(usize, std::borrow::Cow<'a, str>)>,
     pads: Vec<(usize, usize)>,
 }
 
-impl AlignRow {
-    fn new(text: &Text, line: usize) -> Result<AlignRow, TextError> {
+impl<'a> AlignRow<'a> {
+    fn new(text: &'a Text, line: usize, last_head: usize) -> Result<Self, TextError> {
         let range = text.line_range(line)?;
         let mut graphemes = Vec::new();
         let mut pos = range.start;
-        for g in text.graphemes(range.start, Direction::Forward)? {
-            if pos >= range.end {
-                break;
-            }
+        let mut iter = text.graphemes(pos, Direction::Forward)?;
+        while pos < last_head.min(range.end) {
+            let Some(g) = iter.next() else { break };
             let len = g.len();
-            graphemes.push((pos, g.to_string()));
+            graphemes.push((pos, g));
             pos += len;
         }
         Ok(AlignRow {
@@ -405,9 +404,16 @@ impl Editor {
         let mut multi_line = false;
         let mut unsettled = false;
         let fx = self.edit(view, false, |text, sel, _| {
+            // Ranges are sorted. With only one row there is nothing to align.
+            let ranges = sel.ranges();
+            if text.line_of_offset(ranges[0].start())?
+                == text.line_of_offset(ranges[ranges.len() - 1].end())?
+            {
+                return Ok(Transaction::new(ChangeSet::identity(text.byte_len()), None));
+            }
             // Each row's graphemes and the spaces put in so far; each
             // column's selections as (row, insert at, head).
-            let mut rows: Vec<AlignRow> = Vec::new();
+            let mut row_limits = Vec::new();
             let mut columns: Vec<Vec<(usize, usize, usize)>> = Vec::new();
             let mut last_line = usize::MAX;
             let mut col = 0;
@@ -421,16 +427,24 @@ impl Editor {
                     col += 1;
                 } else {
                     col = 0;
-                    rows.push(AlignRow::new(text, line)?);
+                    row_limits.push((line, r.head()));
                 }
                 if col >= columns.len() {
                     columns.push(Vec::new());
                 }
                 // The row's own index, so a row with fewer selections
                 // does not shift later rows' padding (backlog B19).
-                columns[col].push((rows.len() - 1, r.start(), r.head()));
+                // Non-overlapping ranges are in document order, so this
+                // head is the furthest one encountered on the row.
+                let row = row_limits.len() - 1;
+                row_limits[row].1 = r.head();
+                columns[col].push((row, r.start(), r.head()));
                 last_line = line;
             }
+            let mut rows: Vec<_> = row_limits
+                .into_iter()
+                .map(|(line, head)| AlignRow::new(text, line, head))
+                .collect::<Result<_, _>>()?;
             for column in columns {
                 // Columns are measured on the padded rows, so a tab that
                 // absorbs earlier padding is accounted for (backlog B18);
