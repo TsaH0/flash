@@ -216,6 +216,61 @@ fn build(c: &mut Criterion) {
     g.finish();
 }
 
+fn completion_prefix(c: &mut Criterion) {
+    let mut g = c.benchmark_group("completion_prefix");
+    for padding in [64, 16_384, 1_000_000] {
+        let text = Text::from(format!("{} obj.member_name", "x".repeat(padding)).as_str());
+        g.bench_function(BenchmarkId::from_parameter(padding), |b| {
+            b.iter(|| flash_core::lsp::word_start(black_box(&text), black_box(text.byte_len())))
+        });
+    }
+    g.finish();
+}
+
+fn indent_first_line(c: &mut Criterion) {
+    let mut g = c.benchmark_group("indent_first_line");
+    for lines in [10, 1_000, 100_000] {
+        let text = Text::from("    x\n".repeat(lines).as_str());
+        g.bench_function(BenchmarkId::from_parameter(lines), |b| {
+            b.iter_batched_ref(
+                || {
+                    let mut ed = flash_core::Editor::new(80, 24);
+                    let doc = ed.open(text.clone(), None);
+                    ed.open_view(doc).unwrap();
+                    ed
+                },
+                |ed| ed.run_named("indent", &flash_core::Context::default()),
+                BatchSize::PerIteration,
+            )
+        });
+    }
+    g.finish();
+}
+
+fn align_two_rows(c: &mut Criterion) {
+    use flash_core::{Context, Editor, Range, Selection};
+    let mut g = c.benchmark_group("align_two_rows");
+    for tail in [64, 100_000] {
+        let suffix = "x".repeat(tail);
+        let text = Text::from(format!("a={suffix}\nbbbb={suffix}").as_str());
+        let sel = Selection::new([Range::point(1), Range::point(tail + 7)], 0).unwrap();
+        g.bench_function(BenchmarkId::from_parameter(tail), |b| {
+            b.iter_batched_ref(
+                || {
+                    let mut ed = Editor::new(80, 24);
+                    let doc = ed.open(text.clone(), None);
+                    let view = ed.open_view(doc).unwrap();
+                    ed.set_selection(view, sel.clone()).unwrap();
+                    ed
+                },
+                |ed| ed.run_named("align-selections", &Context::default()),
+                BatchSize::PerIteration,
+            )
+        });
+    }
+    g.finish();
+}
+
 fn config() -> Criterion {
     Criterion::default()
         .warm_up_time(Duration::from_millis(500))
@@ -226,6 +281,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = edits, queries, grapheme_crop_comparison, traversal, build
+    targets = edits, queries, grapheme_crop_comparison, traversal, build, completion_prefix, indent_first_line, align_two_rows
 }
 criterion_main!(benches);
