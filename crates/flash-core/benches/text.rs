@@ -271,6 +271,35 @@ fn align_two_rows(c: &mut Criterion) {
     g.finish();
 }
 
+/// One LSP position near the end of a CRLF text, as the language-server
+/// thread converts every diagnostic, completion range and edit: the
+/// one-line conversion, and the scan from the start that a document
+/// flagged as having a lone CR takes.
+fn lsp_position(c: &mut Criterion) {
+    let mut g = c.benchmark_group("lsp_position");
+    for lines in [1_000, 30_000] {
+        let text = Text::from("let value = 1;\r\n".repeat(lines).as_str());
+        let line = u32::try_from(lines - 1).unwrap();
+        for lone_cr in [false, true] {
+            let id = format!("{lines}/{}", if lone_cr { "scan" } else { "line" });
+            g.bench_function(BenchmarkId::from_parameter(id), |b| {
+                b.iter(|| {
+                    flash_core::lsp::offset_of_position(black_box(&text), line, 4, true, lone_cr)
+                })
+            });
+        }
+    }
+    // Whether a definition's target text has a lone CR: scanned on the
+    // main thread for each jump into a changed or newly opened document.
+    for mib in [1, 16] {
+        let text = Text::from("let value = 1;\r\n".repeat(mib << 16).as_str());
+        g.bench_function(BenchmarkId::new("has_lone_cr_mib", mib), |b| {
+            b.iter(|| flash_core::lsp::has_lone_cr(black_box(&text)))
+        });
+    }
+    g.finish();
+}
+
 fn config() -> Criterion {
     Criterion::default()
         .warm_up_time(Duration::from_millis(500))
@@ -281,6 +310,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = edits, queries, grapheme_crop_comparison, traversal, build, completion_prefix, indent_first_line, align_two_rows
+    targets = edits, queries, grapheme_crop_comparison, traversal, build, completion_prefix, indent_first_line, align_two_rows, lsp_position
 }
 criterion_main!(benches);

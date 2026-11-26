@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::encoding::{Encoding, from_position, to_position};
 use crate::framing::{MAX_MESSAGE, read_message, write_message};
-use crate::sync::{content_changes, full_change, may_add_lone_cr};
+use crate::sync::{content_changes, full_change, lone_crs_after};
 
 /// What the main loop is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +178,8 @@ enum Input {
     /// A test's question for `doc`'s server: its text (`""`), or the fake
     /// server's `flash/text` with this flag set (`"open"`, `"log"`).
     DebugText(DocumentId, &'static str, Sender<Option<String>>),
+    /// Whether the manager's text of a document has a lone CR (tests).
+    DebugLoneCr(DocumentId, Sender<Option<bool>>),
     /// From a reader thread.
     Message(u64, Value),
     Exited(u64),
@@ -332,6 +334,15 @@ impl Lsp {
         self.tx.send(Input::DebugText(doc, "open", tx)).ok()?;
         let open = rx.recv_timeout(wait).ok().flatten()?;
         Some(open.lines().map(str::to_owned).collect())
+    }
+
+    /// Whether the manager's newest text of `doc` has a lone CR, so its
+    /// positions are counted from the start (tests).
+    #[doc(hidden)]
+    pub fn debug_lone_cr(&self, doc: DocumentId, wait: Duration) -> Option<bool> {
+        let (tx, rx) = mpsc::channel();
+        self.tx.send(Input::DebugLoneCr(doc, tx)).ok()?;
+        rx.recv_timeout(wait).ok().flatten()
     }
 
     /// The document messages `doc`'s server has received, in order,
@@ -621,11 +632,12 @@ struct Doc {
     /// and a few before (for late positions).
     revision: Revision,
     text: Text,
-    history: VecDeque<(Revision, Text)>,
-    /// `text` or one in `history` may have a lone CR, which ends a line
-    /// for the protocol: positions are then counted from the start
-    /// (owner review 5). Set at attach and by changes; never cleared.
-    lone_cr: bool,
+    /// Each with whether it has a lone CR.
+    history: VecDeque<(Revision, Text, bool)>,
+    /// The lone CRs in `text`. A lone CR ends a line for the protocol, so
+    /// positions in a text with one are counted from its start (owner
+    /// review 5); kept exact by each change ([`lone_crs_after`]).
+    lone_crs: usize,
     synced: Synced,
 }
 
@@ -658,14 +670,20 @@ impl Doc {
             .map(Revision::from_raw)
     }
 
-    fn text_at(&self, revision: Revision) -> Option<&Text> {
+    /// Whether `text` has a lone CR.
+    fn lone_cr(&self) -> bool {
+        self.lone_crs > 0
+    }
+
+    /// The text at `revision`, and whether it has a lone CR.
+    fn text_at(&self, revision: Revision) -> Option<(&Text, bool)> {
         if revision == self.revision {
-            return Some(&self.text);
+            return Some((&self.text, self.lone_cr()));
         }
         self.history
             .iter()
-            .find(|(r, _)| *r == revision)
-            .map(|(_, t)| t)
+            .find(|(r, ..)| *r == revision)
+            .map(|(_, t, lone_cr)| (t, *lone_cr))
     }
 }
 
@@ -704,6 +722,9 @@ impl Manager {
             match input {
                 Ok(Input::Inbox) => {}
                 Ok(Input::DebugText(doc, open, tx)) => self.debug_text(doc, open, tx),
+                Ok(Input::DebugLoneCr(doc, tx)) => {
+                    let _ = tx.send(self.docs.get(&doc).map(Doc::lone_cr));
+                }
                 Ok(Input::Message(session, m)) => self.message(session, m),
                 Ok(Input::Exited(session)) => self.exited(session),
                 Ok(Input::RawDiagnostics) => self.raw_diagnostics(),
@@ -908,7 +929,7 @@ impl Manager {
                 wire_offset: self.wire_next - version(revision),
                 first_wire: self.wire_next,
                 revision,
-                lone_cr: flash_core::lsp::has_lone_cr(&text),
+                lone_crs: flash_core::lsp::lone_crs(&text, 0..text.byte_len()),
                 text,
                 history: VecDeque::new(),
                 synced: Synced::Closed,
@@ -1068,7 +1089,12 @@ impl Manager {
     /// running: opens it, or sends `changes` (the commits since what the
     /// server has, if they follow on from it), else the whole text. What
     /// does not fit the writer is tried again soon.
-    fn catch_up(&mut self, doc: DocumentId, changes: Option<&[flash_core::lsp::Change]>) {
+    /// `changes` come with whether each one's text before has a lone CR.
+    fn catch_up(
+        &mut self,
+        doc: DocumentId,
+        changes: Option<(&[flash_core::lsp::Change], &[bool])>,
+    ) {
         let Some(d) = self.docs.get_mut(&doc) else {
             return;
         };
@@ -1135,16 +1161,19 @@ impl Manager {
             }
             // The commits the server does not have, if they follow on
             // from what it has and reach the newest.
-            (SyncKind::Incremental, Some(had), Some(changes)) => {
-                let new: Vec<&flash_core::lsp::Change> =
-                    changes.iter().filter(|c| c.revision > had).collect();
+            (SyncKind::Incremental, Some(had), Some((changes, lone))) => {
+                let new: Vec<(&flash_core::lsp::Change, bool)> = changes
+                    .iter()
+                    .zip(lone.iter().copied())
+                    .filter(|(c, _)| c.revision > had)
+                    .collect();
                 let follows = new
                     .first()
-                    .is_some_and(|c| c.revision.get() == had.get() + 1)
-                    && new.last().is_some_and(|c| c.revision == d.revision);
+                    .is_some_and(|(c, _)| c.revision.get() == had.get() + 1)
+                    && new.last().is_some_and(|(c, _)| c.revision == d.revision);
                 if follows {
                     new.iter()
-                        .map(|c| (c.revision, content_changes(c, encoding, d.lone_cr)))
+                        .map(|&(c, lone_cr)| (c.revision, content_changes(c, encoding, lone_cr)))
                         .collect()
                 } else {
                     vec![(d.revision, full_change(&d.text))]
@@ -1186,17 +1215,17 @@ impl Manager {
             // Not newer than what was attached (or already taken).
             return;
         }
-        d.lone_cr = d.lone_cr
-            || match &s.sync {
-                Sync::Incremental(c) => c.iter().any(may_add_lone_cr),
-                Sync::Full => flash_core::lsp::has_lone_cr(&s.text),
-            };
+        let (lone, count) = match &s.sync {
+            Sync::Incremental(c) => lone_cr_chain(c, (d.revision, d.lone_crs), &s.text, s.revision),
+            Sync::Full => (Vec::new(), lone_crs_of(&s.text)),
+        };
         let old = std::mem::replace(&mut d.text, s.text);
-        d.history.push_front((d.revision, old));
+        d.history.push_front((d.revision, old, d.lone_crs > 0));
         d.history.truncate(HISTORY);
         d.revision = s.revision;
+        d.lone_crs = count;
         let changes = match &s.sync {
-            Sync::Incremental(c) => Some(c.as_slice()),
+            Sync::Incremental(c) => Some((c.as_slice(), lone.as_slice())),
             Sync::Full => None,
         };
         self.catch_up(doc, changes);
@@ -1228,7 +1257,7 @@ impl Manager {
             self.retry_soon();
             return self.fail(&call, session, "the language server is catching up");
         }
-        let (line, character) = to_position(&d.text, call.offset, encoding, d.lone_cr);
+        let (line, character) = to_position(&d.text, call.offset, encoding, d.lone_cr());
         let position = json!({
             "textDocument": { "uri": d.uri },
             "position": { "line": line, "character": character },
@@ -1423,7 +1452,7 @@ impl Manager {
         let State::Running { encoding, .. } = server.state else {
             return ReplyBody::Failed("the language server stopped".into());
         };
-        let Some(text) = d.text_at(call.revision) else {
+        let Some((text, lone_cr)) = d.text_at(call.revision) else {
             return ReplyBody::Failed("stale reply".into());
         };
         match call.kind {
@@ -1452,7 +1481,7 @@ impl Manager {
                 sorted.sort_by(|a, b| sort_key(a).cmp(sort_key(b)));
                 let all: Vec<CompletionItem> = sorted
                     .into_iter()
-                    .filter_map(|item| completion_item(item, text, encoding, d.lone_cr))
+                    .filter_map(|item| completion_item(item, text, encoding, lone_cr))
                     .collect();
                 let word = text
                     .slice(flash_core::lsp::word_start(text, call.offset)..call.offset)
@@ -1478,7 +1507,7 @@ impl Manager {
             (
                 *doc,
                 d.revision,
-                from_position(&d.text, line, character, encoding, d.lone_cr),
+                from_position(&d.text, line, character, encoding, d.lone_cr()),
             )
         });
         // The document's own spelling of the path, if it is open.
@@ -1609,7 +1638,7 @@ impl Manager {
                 else {
                     continue;
                 };
-                let Some(text) = d.text_at(revision) else {
+                let Some((text, lone_cr)) = d.text_at(revision) else {
                     continue;
                 };
                 let all = params["diagnostics"]
@@ -1618,7 +1647,7 @@ impl Manager {
                 let items: Vec<Diagnostic> = all
                     .iter()
                     .take(MAX_DIAGNOSTICS)
-                    .filter_map(|v| diagnostic(v, text, encoding, d.lone_cr))
+                    .filter_map(|v| diagnostic(v, text, encoding, lone_cr))
                     .collect();
                 let batch = Diagnostics {
                     doc,
@@ -1852,6 +1881,44 @@ fn queue_publish(by_uri: &mut HashMap<String, Value>, params: Value) {
 /// to a small one (owner audit).
 fn uint(v: &Value) -> Option<u32> {
     v.as_u64().map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// The lone CRs in all of `text`. O(n).
+fn lone_crs_of(text: &Text) -> usize {
+    flash_core::lsp::lone_crs(text, 0..text.byte_len())
+}
+
+/// For commits `changes` leading to `last` at `last_revision`: whether
+/// each one's text before has a lone CR, and how many `last` has. The
+/// count is carried from `known` (a revision and its text's count)
+/// through commits that follow on one from another, in O(edited bytes)
+/// each; a text before that does not follow on is scanned, and so is
+/// `last` if the chain does not reach it.
+fn lone_cr_chain(
+    changes: &[flash_core::lsp::Change],
+    known: (Revision, usize),
+    last: &Text,
+    last_revision: Revision,
+) -> (Vec<bool>, usize) {
+    let mut lone = Vec::with_capacity(changes.len());
+    let mut carried = Some(known);
+    for (i, c) in changes.iter().enumerate() {
+        let before = match carried {
+            Some((r, n)) if r.get() + 1 == c.revision.get() => n,
+            _ => lone_crs_of(&c.before),
+        };
+        lone.push(before > 0);
+        let after = match changes.get(i + 1) {
+            Some(next) => (next.revision.get() == c.revision.get() + 1).then_some(&next.before),
+            None => (c.revision == last_revision).then_some(last),
+        };
+        carried = after.map(|t| (c.revision, lone_crs_after(c, t, before)));
+    }
+    let count = match carried {
+        Some((r, n)) if r == last_revision => n,
+        _ => lone_crs_of(last),
+    };
+    (lone, count)
 }
 
 fn diagnostic(v: &Value, text: &Text, enc: Encoding, lone_cr: bool) -> Option<Diagnostic> {

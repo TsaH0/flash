@@ -102,16 +102,33 @@ pub fn content_changes(change: &Change, enc: Encoding, lone_cr: bool) -> Vec<Val
         .collect()
 }
 
-/// Whether `change` may leave a lone CR that its text before did not
-/// have: it inserts a `\r`, or edits right after one (which may part it
-/// from its `\n`). Conservative, and O(edits + inserted bytes): a
-/// document's flag only ever turns on.
-pub fn may_add_lone_cr(change: &Change) -> bool {
-    let before = &change.before;
-    edits(change).iter().any(|e| {
-        e.inserted.contains('\r')
-            || (e.old > 0 && before.byte_chunks(e.old - 1..e.old).flatten().next() == Some(&b'\r'))
-    })
+/// The lone CRs in `after`, the text `change` leaves, given `count`, the
+/// number in its text before. Whether a CR is lone depends on it and the
+/// next byte, so only CRs at an edit's deleted bytes or the byte before
+/// them can change: those are recounted in the text before, and the
+/// inserted bytes and the byte before them in `after` (windows of
+/// touching edits are joined, so none is counted twice). O(edits +
+/// edited bytes), where the latch it replaces turned on for good at any
+/// inserted CR, an Enter in a CRLF text included (owner audit).
+pub fn lone_crs_after(change: &Change, after: &Text, count: usize) -> usize {
+    use flash_core::lsp::lone_crs;
+    let (mut removed, mut added) = (0, 0);
+    let (mut before_end, mut after_end) = (0, 0);
+    // How far the edits so far moved later bytes.
+    let (mut grown, mut shrunk) = (0, 0);
+    for e in edits(change) {
+        let start = e.old.saturating_sub(1).max(before_end);
+        before_end = before_end.max(e.old + e.deleted);
+        removed += lone_crs(&change.before, start..before_end);
+        let new = e.old + grown - shrunk;
+        let start = new.saturating_sub(1).max(after_end);
+        after_end = after_end.max(new + e.inserted.len());
+        added += lone_crs(after, start..after_end);
+        grown += e.inserted.len();
+        shrunk += e.deleted;
+    }
+    debug_assert!(removed <= count, "{removed} lone CRs removed of {count}");
+    count.saturating_sub(removed) + added
 }
 
 /// The whole text as one content change.
@@ -235,6 +252,45 @@ mod tests {
         }
     }
 
+    fn lone_crs_in(s: &str) -> usize {
+        flash_core::lsp::lone_crs(&Text::from(s), 0..s.len())
+    }
+
+    #[test]
+    fn the_lone_cr_count_follows_each_edit() {
+        // (before, edits, lone CRs after)
+        type Edits<'a> = &'a [(std::ops::Range<usize>, &'a str)];
+        let cases: &[(&str, Edits, usize)] = &[
+            // Enter in a CRLF text, at a line end and at the start.
+            ("a\r\nb", &[(1..1, "\r\n")], 0),
+            ("a\r\nb", &[(0..0, "\r\n")], 0),
+            // Parting a CR from its LF, by an insert or a deletion.
+            ("a\r\nb", &[(2..2, "x")], 1),
+            ("a\r\nb", &[(2..3, "")], 1),
+            // A CR inserted before an existing LF is not lone.
+            ("a\nb", &[(1..1, "\r")], 0),
+            ("a\nb", &[(1..1, "\r\r")], 1),
+            // Removing or completing a lone CR.
+            ("a\rb\rc", &[(1..2, "")], 1),
+            ("a\rb", &[(2..2, "\n")], 0),
+            ("a\rb", &[(2..3, "\n")], 0),
+            // A trailing CR is lone; adjacent edits share a window.
+            ("ab", &[(2..2, "\r")], 1),
+            ("a\rb\r", &[(1..2, "\r\n"), (2..4, "")], 0),
+            ("\r\r", &[(0..1, ""), (1..1, "\n")], 1), // "\n\r"
+        ];
+        for &(before, edits, want) in cases {
+            let c = change(before, edits);
+            let mut after = before.to_owned();
+            for (r, t) in edits.iter().rev() {
+                after.replace_range(r.clone(), t);
+            }
+            assert_eq!(lone_crs_in(&after), want, "{before:?} {edits:?}");
+            let got = lone_crs_after(&c, &Text::from(after.as_str()), lone_crs_in(before));
+            assert_eq!(got, want, "{before:?} {edits:?} -> {after:?}");
+        }
+    }
+
     fn piece() -> impl Strategy<Value = &'static str> {
         prop::sample::select(vec!["a", "é", "😀", "\n", "\r\n", "\r", "老", "xy", ""])
     }
@@ -277,6 +333,44 @@ mod tests {
     }
 
     proptest! {
+        /// The count updated from the edited windows is the whole text's
+        /// recount, also for edits that touch each other.
+        #[test]
+        fn the_updated_lone_cr_count_is_a_recount(
+            s in prop::collection::vec(
+                prop::sample::select(vec!["a", "\n", "\r", "\r\n"]), 0..30,
+            ).prop_map(|v| v.concat()),
+            raw in prop::collection::vec(
+                (0..40usize, 0..3usize, prop::sample::select(vec!["", "x", "\n", "\r", "\r\n", "\n\r"])),
+                0..8,
+            ),
+        ) {
+            let mut edits: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+            let mut pts: Vec<(usize, usize, &str)> = raw
+                .into_iter()
+                .map(|(a, n, t)| (a.min(s.len()), (a + n).min(s.len()), t))
+                .collect();
+            pts.sort_by_key(|p| (p.0, p.1));
+            for (a, b, t) in pts {
+                if edits.last().is_none_or(|(r, _)| a >= r.end) {
+                    edits.push((a..b, t));
+                }
+            }
+            let Ok(changes) = ChangeSet::from_edits(s.len(), edits.iter().cloned()) else {
+                return Ok(());
+            };
+            let mut after = s.clone();
+            for (r, t) in edits.iter().rev() {
+                after.replace_range(r.clone(), t);
+            }
+            let c = Change { revision: Revision::ZERO, before: Text::from(s.as_str()), changes };
+            prop_assert_eq!(
+                lone_crs_after(&c, &Text::from(after.as_str()), lone_crs_in(&s)),
+                lone_crs_in(&after),
+                "{:?} {:?} -> {:?}", s, edits, after
+            );
+        }
+
         /// Applied in order by a server, the content changes give the text
         /// Flash has after the change set, in both encodings.
         #[test]

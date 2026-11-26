@@ -19,7 +19,7 @@ use super::{
 use crate::document::Revision;
 use crate::lsp::{
     Call, CallKind, Diagnostics, DocLsp, Location, MAX_DIAGNOSTICS, Popup, PopupContent, Reply,
-    ReplyBody, ReplyOutcome, ServerConfig, Severity, has_lone_cr, offset_of_position,
+    ReplyBody, ReplyOutcome, ServerConfig, Severity, offset_of_position_checked,
 };
 use crate::marker::{MarkerSpec, OnDelete};
 use crate::{Assoc, ChangeSet, Range, Selection, Transaction};
@@ -696,12 +696,11 @@ impl Editor {
                 (doc, offset)
             } else {
                 let text = document.text();
-                let at = offset_of_position(
+                let at = offset_of_position_checked(
                     text,
                     location.line,
                     location.character,
                     location.utf16,
-                    has_lone_cr(text),
                 );
                 (doc, at)
             })
@@ -709,12 +708,11 @@ impl Editor {
         let open = open.or_else(|| {
             let doc = self.document_at(&location.path)?;
             let document = self.documents.get(doc)?;
-            let at = offset_of_position(
+            let at = offset_of_position_checked(
                 document.text(),
                 location.line,
                 location.character,
                 location.utf16,
-                has_lone_cr(document.text()),
             );
             Some((doc, at))
         });
@@ -753,13 +751,7 @@ impl Editor {
         };
         let Some((doc, at)) = view.and_then(|v| {
             let (v, d) = self.view_document(v)?;
-            let at = offset_of_position(
-                d.text(),
-                goto.line,
-                goto.character,
-                goto.utf16,
-                has_lone_cr(d.text()),
-            );
+            let at = offset_of_position_checked(d.text(), goto.line, goto.character, goto.utf16);
             Some((v.doc, at))
         }) else {
             return Effects::default();

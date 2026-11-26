@@ -228,6 +228,26 @@ fn sync_matches(name: &str, args: &[&str]) {
     assert_eq!(h.server_text().as_deref(), Some(h.text().as_str()));
 }
 
+/// The owner's audit: the lone-CR flag was a one-way latch, set by any
+/// inserted CR, so pressing Enter once in a CRLF file sent every later
+/// position of that document through a scan from its start. It now
+/// follows the text, and the server still gets the right text.
+#[test]
+fn typing_crlf_newlines_does_not_latch_the_lone_cr_scan() {
+    let mut h = Harness::new("crlf", &[], "fn a() {}\r\nfn b() {}\r\n");
+    h.attached();
+    let lone = |h: &Harness| h.lsp.debug_lone_cr(h.doc, WAIT);
+    assert_eq!(lone(&h), Some(false));
+    h.commit(&[(9..9, "\r\n")]);
+    assert_eq!(lone(&h), Some(false));
+    // Parted from its LF: "fn a() {}\r" then "x\n".
+    h.commit(&[(10..10, "x")]);
+    assert_eq!(lone(&h), Some(true));
+    h.commit(&[(10..11, "")]);
+    assert_eq!(lone(&h), Some(false));
+    assert_eq!(h.server_text().as_deref(), Some(h.text().as_str()));
+}
+
 #[test]
 fn sync_matches_in_utf8() {
     sync_matches("utf8", &["--encoding", "utf-8"]);
