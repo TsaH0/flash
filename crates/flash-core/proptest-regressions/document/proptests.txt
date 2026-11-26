@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 84798f54a48e2c2ddcab3069ba73ac8750200aabe5c41c006a4fa182111c5896 # shrinks to (s, sels, steps, probes) = ("é\n\r\naaa", [Selection { ranges: [Range { anchor: 0, head: 0, goal_column: None }], primary: 0 }], [(Index(0), DeleteForward), (Index(0), DeleteForward), (Index(0), DeleteForward)], [Index(0), Index(13397048), Index(13645425376617133470)])

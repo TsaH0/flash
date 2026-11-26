@@ -6,7 +6,7 @@ use super::test_keys::press;
 use super::*;
 use crate::file::{DiskState, Loaded};
 use crate::lsp::{Call, CallKind, CompletionItem, Location, PopupContent, Reply, ReplyBody};
-use crate::{LineEnding, Range};
+use crate::{ChangeSet, LineEnding, Range, Transaction};
 
 /// The requests queued, split into the calls and the rest.
 pub(super) fn calls(ed: &mut Editor) -> Vec<Call> {
@@ -45,6 +45,8 @@ fn loaded(s: &str) -> Loaded {
     Loaded {
         text: Text::from(s),
         bom: false,
+        lone_crs: crate::lsp::lone_crs(&Text::from(s), 0..s.len()),
+        crs: s.matches('\r').count(),
         line_ending: LineEnding::Lf,
         disk: DiskState {
             size: s.len() as u64,
@@ -104,6 +106,43 @@ fn g_d_syncs_then_requests_definition_at_the_cursor() {
     assert_eq!(call.doc, doc);
     assert_eq!(call.offset, 24);
     assert_eq!(call.revision, ed.document(doc).unwrap().revision());
+}
+
+/// Review: a definition's position is converted with the lone-CR count
+/// its document keeps (none scanned for on the main thread): in an open
+/// document changed since the revision the server answered for, and in a
+/// file loaded for it. For the protocol, a lone CR ends a line.
+#[test]
+fn a_definition_uses_the_documents_lone_cr_count() {
+    let (mut ed, _, a_view) = attached_editor("use b::f;\n");
+    let b = ed.open(Text::from("a\rb\nc\n"), Some("b.rs".into()));
+    let b_view = ed.open_view(b).unwrap();
+    let old = ed.document(b).unwrap().revision();
+    let set = ChangeSet::from_edits(6, [(6..6, "d")]).unwrap();
+    ed.commit(b_view, Transaction::new(set, None)).unwrap();
+    assert_eq!(ed.document(b).unwrap().lone_crs(), 1);
+    ed.set_focus(a_view).unwrap();
+    let at = |path: &str, open, line, character| {
+        ReplyBody::Definition(Some(Location {
+            path: path.into(),
+            open,
+            line,
+            character,
+            utf16: true,
+        }))
+    };
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(&call, at("b.rs", Some((b, old, 0)), 2, 0)));
+    assert_eq!(ed.focus(), Some(b_view));
+    assert_eq!(ed.cursor_position(b_view), Some(4));
+
+    ed.set_focus(a_view).unwrap();
+    press(&mut ed, "g d");
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(&call, at("c.rs", None, 1, 1)));
+    ed.opened("c.rs".into(), Ok(loaded("x\ryz\n")));
+    assert_eq!(ed.cursor_position(ed.focus().unwrap()), Some(3));
 }
 
 #[test]

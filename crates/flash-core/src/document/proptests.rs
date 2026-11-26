@@ -51,6 +51,9 @@ proptest! {
 
             prop_assert_eq!(doc.commit(origin, txn), Ok(doc.revision()));
             prop_assert_eq!(doc.text().to_string(), model.as_str());
+            // The CR counts kept per commit are the text's own.
+            prop_assert_eq!(doc.crs, model.matches('\r').count());
+            prop_assert_eq!(doc.lone_crs(), crate::lsp::lone_crs(doc.text(), 0..model.len()));
             for (i, &v) in views.iter().enumerate() {
                 let got = doc.selection(v).unwrap();
                 if v == origin {

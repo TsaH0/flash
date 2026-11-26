@@ -16,10 +16,10 @@ use std::path::PathBuf;
 use super::{
     DocumentId, Editor, Effects, ModeId, OpenTarget, OptionId, OptionValue, Owner, Request, ViewId,
 };
-use crate::document::Revision;
+use crate::document::{Document, Revision};
 use crate::lsp::{
     Call, CallKind, Diagnostics, DocLsp, Location, MAX_DIAGNOSTICS, Popup, PopupContent, Reply,
-    ReplyBody, ReplyOutcome, ServerConfig, Severity, offset_of_position_checked,
+    ReplyBody, ReplyOutcome, ServerConfig, Severity,
 };
 use crate::marker::{MarkerSpec, OnDelete};
 use crate::{Assoc, ChangeSet, Range, Selection, Transaction};
@@ -164,6 +164,7 @@ impl Editor {
                     path,
                     language,
                     text: document.text().clone(),
+                    lone_crs: document.lone_crs(),
                     revision: document.revision(),
                     attachment,
                 });
@@ -341,6 +342,7 @@ impl Editor {
                     doc,
                     sync,
                     text: document.text().clone(),
+                    lone_crs: document.lone_crs(),
                     revision: document.revision(),
                 });
             }
@@ -385,6 +387,7 @@ impl Editor {
         }
         let revision = document.revision();
         let text = document.text().clone();
+        let lone_crs = document.lone_crs();
         let Some(lsp) = document.lsp_state_mut() else {
             return quiet(self, "no language server for this document");
         };
@@ -401,6 +404,7 @@ impl Editor {
                 doc,
                 sync,
                 text,
+                lone_crs,
                 revision,
             });
         }
@@ -695,25 +699,16 @@ impl Editor {
             Some(if document.revision() == revision {
                 (doc, offset)
             } else {
-                let text = document.text();
-                let at = offset_of_position_checked(
-                    text,
-                    location.line,
-                    location.character,
-                    location.utf16,
-                );
-                (doc, at)
+                (
+                    doc,
+                    position_in(document, location.line, location.character, location.utf16),
+                )
             })
         });
         let open = open.or_else(|| {
             let doc = self.document_at(&location.path)?;
             let document = self.documents.get(doc)?;
-            let at = offset_of_position_checked(
-                document.text(),
-                location.line,
-                location.character,
-                location.utf16,
-            );
+            let at = position_in(document, location.line, location.character, location.utf16);
             Some((doc, at))
         });
         if let Some((doc, at)) = open {
@@ -751,7 +746,7 @@ impl Editor {
         };
         let Some((doc, at)) = view.and_then(|v| {
             let (v, d) = self.view_document(v)?;
-            let at = offset_of_position_checked(d.text(), goto.line, goto.character, goto.utf16);
+            let at = position_in(d, goto.line, goto.character, goto.utf16);
             Some((v.doc, at))
         }) else {
             return Effects::default();
@@ -874,3 +869,16 @@ pub(super) const DIAGNOSTIC_COMMANDS: &[(&str, &str, super::builtin::Body)] = &[
         },
     ),
 ];
+
+/// The offset of LSP position (`line`, `character`) in `document`'s text,
+/// with the lone-CR count the document keeps: one line converted unless
+/// the text has a lone CR, and no scan for one on the main thread.
+fn position_in(document: &Document, line: u32, character: u32, utf16: bool) -> usize {
+    crate::lsp::offset_of_position(
+        document.text(),
+        line,
+        character,
+        utf16,
+        document.lone_crs() > 0,
+    )
+}

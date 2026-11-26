@@ -21,7 +21,7 @@ use std::time::Duration;
 use slotmap::SecondaryMap;
 use smallvec::SmallVec;
 
-use crate::changeset::{Assoc, ChangeSet, ChangeSetBuilder, ChangeSetError};
+use crate::changeset::{Assoc, ChangeSet, ChangeSetBuilder, ChangeSetError, Op};
 use crate::editor::ViewId;
 use crate::file::{DiskState, Loaded};
 use crate::lsp::{Change, DocLsp};
@@ -57,14 +57,17 @@ pub enum LineEnding {
     Crlf,
 }
 
-/// Counts `"\n"` and `"\r\n"` terminators over text fed in pieces (a
+/// Counts `"\n"` and `"\r\n"` terminators, and lone CRs (a `"\r"` not
+/// before `"\n"`, which end a line for LSP), over text fed in pieces (a
 /// terminator split across two pieces counts once, as `"\r\n"`): the one
-/// rule for the dominant line ending, used by [`LineEnding::detect`] and
-/// by loading a file.
+/// rule for the dominant line ending and a document's lone-CR count, used
+/// by [`Document::new`] and by loading a file.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct EndingCount {
     lf: usize,
     crlf: usize,
+    /// Lone CRs before the last byte fed (a CR there is decided next).
+    lone_cr: usize,
     /// The last byte fed so far (0 before any).
     last: u8,
 }
@@ -81,9 +84,29 @@ impl EndingCount {
                 self.lf += 1;
             }
         }
+        // Each CR followed by something other than an LF, the one ending
+        // the last piece included; one ending this piece waits.
+        if self.last == b'\r' && bytes.first().is_some_and(|&b| b != b'\n') {
+            self.lone_cr += 1;
+        }
+        for (i, _) in piece.match_indices('\r') {
+            if bytes.get(i + 1).is_some_and(|&b| b != b'\n') {
+                self.lone_cr += 1;
+            }
+        }
         if let Some(&b) = bytes.last() {
             self.last = b;
         }
+    }
+
+    /// The lone CRs in everything fed (a CR at the end has nothing after).
+    pub(crate) fn lone_crs(&self) -> usize {
+        self.lone_cr + usize::from(self.last == b'\r')
+    }
+
+    /// Every CR fed: each ends a CRLF or is lone.
+    pub(crate) fn crs(&self) -> usize {
+        self.crlf + self.lone_crs()
     }
 
     /// `Crlf` if there were more `"\r\n"` than lone `"\n"`, else `Lf`.
@@ -120,6 +143,15 @@ impl LineEnding {
 #[derive(Debug, Clone)]
 pub struct Document {
     text: Text,
+    /// The lone CRs in `text` (a `"\r"` not before `"\n"`: a line end for
+    /// LSP, not for Flash). Counted at load, kept exact by every change
+    /// from its edited bytes ([`crate::lsp::lone_crs_after`]), and handed
+    /// with the text to the language-server thread, so positions in it
+    /// are converted without scanning for one.
+    lone_crs: usize,
+    /// Every CR in `text`, so a change to a text without one (most) that
+    /// inserts none skips the lone-CR windows: no rope reads per commit.
+    crs: usize,
     revision: Revision,
     log: RevisionLog,
     path: Option<PathBuf>,
@@ -172,17 +204,41 @@ impl Document {
     /// A document at revision 0 with no views; detects the line ending.
     /// Not on disk (no [`DiskState`]) and unmodified.
     pub fn new(text: Text, path: Option<PathBuf>) -> Document {
-        let line_ending = LineEnding::detect(&text);
-        Document::with_line_ending(text, path, line_ending)
+        let mut count = EndingCount::default();
+        for chunk in text.chunks() {
+            count.add(chunk);
+        }
+        Document::build(
+            text,
+            path,
+            count.dominant(),
+            (count.lone_crs(), count.crs()),
+        )
     }
 
-    /// [`Document::new`] with a known line ending (no detection pass).
+    /// [`Document::new`] with a known line ending (no detection pass; the
+    /// lone CRs are still counted, O(n)).
     pub fn with_line_ending(
         text: Text,
         path: Option<PathBuf>,
         line_ending: LineEnding,
     ) -> Document {
+        let mut count = EndingCount::default();
+        for chunk in text.chunks() {
+            count.add(chunk);
+        }
+        Document::build(text, path, line_ending, (count.lone_crs(), count.crs()))
+    }
+
+    fn build(
+        text: Text,
+        path: Option<PathBuf>,
+        line_ending: LineEnding,
+        (lone_crs, crs): (usize, usize),
+    ) -> Document {
         Document {
+            lone_crs,
+            crs,
             line_ending,
             history: History::new(text.byte_len()),
             text,
@@ -206,7 +262,8 @@ impl Document {
 
     /// A document for a file loaded from `path`, unmodified.
     pub fn from_loaded(loaded: Loaded, path: PathBuf) -> Document {
-        let mut doc = Document::with_line_ending(loaded.text, Some(path), loaded.line_ending);
+        let counts = (loaded.lone_crs, loaded.crs);
+        let mut doc = Document::build(loaded.text, Some(path), loaded.line_ending, counts);
         doc.disk = Some(loaded.disk);
         doc.bom = loaded.bom;
         doc
@@ -224,6 +281,11 @@ impl Document {
 
     pub fn revision(&self) -> Revision {
         self.revision
+    }
+
+    /// The lone CRs in the text (a `"\r"` not before `"\n"`), exact.
+    pub fn lone_crs(&self) -> usize {
+        self.lone_crs
     }
 
     pub fn log(&self) -> &RevisionLog {
@@ -713,6 +775,8 @@ impl Document {
             debug_assert!(false, "change set failed after validation: {e}");
             return Err(TransactionError::from(e).into());
         }
+        let before_lone_crs = self.lone_crs;
+        self.count_crs(&before, &changes);
         self.selections[view] = origin;
         if own_change {
             self.bump_selection_version(view);
@@ -739,6 +803,7 @@ impl Document {
                 lsp.record(Change {
                     revision: self.revision,
                     before: before.clone(),
+                    before_lone_crs,
                     changes: changes.clone(),
                 });
             }
@@ -941,6 +1006,8 @@ impl Document {
             debug_assert!(false, "change set failed after validation: {e}");
             return self.revision;
         }
+        let before_lone_crs = self.lone_crs;
+        self.count_crs(&before, &changes);
         for (id, selection) in mapped {
             self.selections[id] = selection;
         }
@@ -953,11 +1020,40 @@ impl Document {
             lsp.record(Change {
                 revision: self.revision,
                 before: before.clone(),
+                before_lone_crs,
                 changes: changes.clone(),
             });
         }
         self.log.push(self.revision, changes, before);
         self.revision
+    }
+
+    /// Updates the CR and lone-CR counts for `changes`, just applied to
+    /// `before`. O(ops + inserted bytes) while the text has no CR (no rope
+    /// reads); else also the deleted bytes and the lone-CR windows.
+    fn count_crs(&mut self, before: &Text, changes: &ChangeSet) {
+        let mut crs = self.crs;
+        let mut old = 0;
+        for op in changes.ops() {
+            match op {
+                Op::Retain(n) => old += n,
+                Op::Insert(s) => crs += s.bytes().filter(|&b| b == b'\r').count(),
+                Op::Delete(n) => {
+                    // Only a text with a CR can lose one.
+                    if self.crs > 0 {
+                        let cut = before.byte_chunks(old..old + n).flatten();
+                        crs -= cut.filter(|&&b| b == b'\r').count();
+                    }
+                    old += n;
+                }
+            }
+        }
+        self.lone_crs = if crs == 0 {
+            0
+        } else {
+            crate::lsp::lone_crs_after(before, changes, &self.text, self.lone_crs)
+        };
+        self.crs = crs;
     }
 
     /// Starts tracking a selection for `view`, at offset 0.

@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::encoding::{Encoding, from_position, to_position};
 use crate::framing::{MAX_MESSAGE, read_message, write_message};
-use crate::sync::{content_changes, full_change, lone_crs_after};
+use crate::sync::{content_changes, full_change};
 
 /// What the main loop is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +128,8 @@ pub enum Handled {
 struct QueuedSync {
     sync: Sync,
     text: Text,
+    /// The lone CRs in `text`, as the document counted them.
+    lone_crs: usize,
     revision: Revision,
 }
 
@@ -141,7 +143,13 @@ struct Inbox {
 }
 
 impl Inbox {
-    fn merge_sync(&mut self, doc: DocumentId, sync: Sync, text: Text, revision: Revision) {
+    fn merge_sync(
+        &mut self,
+        doc: DocumentId,
+        sync: Sync,
+        (text, lone_crs): (Text, usize),
+        revision: Revision,
+    ) {
         let sync = match (self.syncs.remove(&doc), sync) {
             (None, sync) => sync,
             (
@@ -166,6 +174,7 @@ impl Inbox {
             QueuedSync {
                 sync,
                 text,
+                lone_crs,
                 revision,
             },
         );
@@ -254,8 +263,9 @@ impl Lsp {
                     doc,
                     sync,
                     text,
+                    lone_crs,
                     revision,
-                } => inbox.merge_sync(doc, sync, text, revision),
+                } => inbox.merge_sync(doc, sync, (text, lone_crs), revision),
                 Request::LspCall(call) if inbox.queue.len() >= QUEUE => {
                     return Handled::Busy { doc: call.doc };
                 }
@@ -604,6 +614,7 @@ struct Attach {
     path: PathBuf,
     language: String,
     text: Text,
+    lone_crs: usize,
     revision: Revision,
     attachment: u64,
 }
@@ -634,9 +645,10 @@ struct Doc {
     text: Text,
     /// Each with whether it has a lone CR.
     history: VecDeque<(Revision, Text, bool)>,
-    /// The lone CRs in `text`. A lone CR ends a line for the protocol, so
-    /// positions in a text with one are counted from its start (owner
-    /// review 5); kept exact by each change ([`lone_crs_after`]).
+    /// The lone CRs in `text`, as the document counted them (each attach
+    /// and sync carries the count). A lone CR ends a line for the
+    /// protocol, so positions in a text with one are counted from its
+    /// start (owner review 5).
     lone_crs: usize,
     synced: Synced,
 }
@@ -756,6 +768,7 @@ impl Manager {
                     path,
                     language,
                     text,
+                    lone_crs,
                     revision,
                     attachment,
                 } => self.attach(
@@ -765,6 +778,7 @@ impl Manager {
                         path,
                         language,
                         text,
+                        lone_crs,
                         revision,
                         attachment,
                     },
@@ -901,6 +915,7 @@ impl Manager {
             path,
             language,
             text,
+            lone_crs,
             revision,
             attachment,
         } = new;
@@ -929,7 +944,7 @@ impl Manager {
                 wire_offset: self.wire_next - version(revision),
                 first_wire: self.wire_next,
                 revision,
-                lone_crs: flash_core::lsp::lone_crs(&text, 0..text.byte_len()),
+                lone_crs,
                 text,
                 history: VecDeque::new(),
                 synced: Synced::Closed,
@@ -1222,15 +1237,16 @@ impl Manager {
             // Not newer than what was attached (or already taken).
             return;
         }
-        let (lone, count) = match &s.sync {
-            Sync::Incremental(c) => lone_cr_chain(c, (d.revision, d.lone_crs), &s.text, s.revision),
-            Sync::Full => (Vec::new(), lone_crs_of(&s.text)),
+        // Each commit's text before has its count with it.
+        let lone: Vec<bool> = match &s.sync {
+            Sync::Incremental(c) => c.iter().map(|c| c.before_lone_crs > 0).collect(),
+            Sync::Full => Vec::new(),
         };
         let old = std::mem::replace(&mut d.text, s.text);
         d.history.push_front((d.revision, old, d.lone_crs > 0));
         d.history.truncate(HISTORY);
         d.revision = s.revision;
-        d.lone_crs = count;
+        d.lone_crs = s.lone_crs;
         let changes = match &s.sync {
             Sync::Incremental(c) => Some((c.as_slice(), lone.as_slice())),
             Sync::Full => None,
@@ -1940,44 +1956,6 @@ fn encoded_len(v: &Value) -> usize {
     // Writing to a counter cannot fail; a Value always serializes.
     let _ = serde_json::to_writer(&mut count, v);
     count.0
-}
-
-/// The lone CRs in all of `text`. O(n).
-fn lone_crs_of(text: &Text) -> usize {
-    flash_core::lsp::lone_crs(text, 0..text.byte_len())
-}
-
-/// For commits `changes` leading to `last` at `last_revision`: whether
-/// each one's text before has a lone CR, and how many `last` has. The
-/// count is carried from `known` (a revision and its text's count)
-/// through commits that follow on one from another, in O(edited bytes)
-/// each; a text before that does not follow on is scanned, and so is
-/// `last` if the chain does not reach it.
-fn lone_cr_chain(
-    changes: &[flash_core::lsp::Change],
-    known: (Revision, usize),
-    last: &Text,
-    last_revision: Revision,
-) -> (Vec<bool>, usize) {
-    let mut lone = Vec::with_capacity(changes.len());
-    let mut carried = Some(known);
-    for (i, c) in changes.iter().enumerate() {
-        let before = match carried {
-            Some((r, n)) if r.get() + 1 == c.revision.get() => n,
-            _ => lone_crs_of(&c.before),
-        };
-        lone.push(before > 0);
-        let after = match changes.get(i + 1) {
-            Some(next) => (next.revision.get() == c.revision.get() + 1).then_some(&next.before),
-            None => (c.revision == last_revision).then_some(last),
-        };
-        carried = after.map(|t| (c.revision, lone_crs_after(c, t, before)));
-    }
-    let count = match carried {
-        Some((r, n)) if r == last_revision => n,
-        _ => lone_crs_of(last),
-    };
-    (lone, count)
 }
 
 fn diagnostic(v: &Value, text: &Text, enc: Encoding, lone_cr: bool) -> Option<Diagnostic> {
