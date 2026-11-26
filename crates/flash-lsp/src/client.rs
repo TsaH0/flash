@@ -1172,14 +1172,16 @@ impl Manager {
                     .is_some_and(|(c, _)| c.revision.get() == had.get() + 1)
                     && new.last().is_some_and(|(c, _)| c.revision == d.revision);
                 if follows {
-                    // One notification, its changes in commit order: a
+                    // Few notifications, their changes in commit order: a
                     // server applies them in turn, as it would the
-                    // commits' own (one writer slot, not one per commit).
-                    let changes = new
-                        .iter()
-                        .flat_map(|&(c, lone_cr)| content_changes(c, encoding, lone_cr))
-                        .collect();
-                    vec![(d.revision, changes)]
+                    // commits' own (a writer slot per frame, not per
+                    // commit), each frame within FRAME_BUDGET.
+                    frames(
+                        new.iter().map(|&(c, lone_cr)| {
+                            (c.revision, content_changes(c, encoding, lone_cr))
+                        }),
+                        FRAME_BUDGET,
+                    )
                 } else {
                     vec![(d.revision, full_change(&d.text))]
                 }
@@ -1888,6 +1890,58 @@ fn uint(v: &Value) -> Option<u32> {
     v.as_u64().map(|n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
+/// Encoded bytes of content changes one didChange may carry for commits
+/// caught up together: well under a server's frame limit (64 MiB for
+/// Flash's own reader), so batching never makes a frame a server cannot
+/// read. A commit larger than this goes alone, as a whole text does.
+const FRAME_BUDGET: usize = 1 << 20;
+
+/// The commits' content changes as didChange frames, each at its last
+/// commit's revision: consecutive commits share a frame while their
+/// encoded changes fit in `budget`; one that would not fit starts the
+/// next (alone if it is over the budget itself). Split only between
+/// commits, so every frame ends at a revision the editor had.
+fn frames(
+    commits: impl IntoIterator<Item = (Revision, Vec<Value>)>,
+    budget: usize,
+) -> Vec<(Revision, Vec<Value>)> {
+    let mut out: Vec<(Revision, Vec<Value>)> = Vec::new();
+    let mut used = 0;
+    for (revision, changes) in commits {
+        let size: usize = changes.iter().map(encoded_len).sum();
+        match out.last_mut() {
+            Some((last, frame)) if used + size <= budget => {
+                *last = revision;
+                frame.extend(changes);
+                used += size;
+            }
+            _ => {
+                out.push((revision, changes));
+                used = size;
+            }
+        }
+    }
+    out
+}
+
+/// The length of `v` as JSON, counted without building it.
+fn encoded_len(v: &Value) -> usize {
+    struct Count(usize);
+    impl io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // Writing to a counter cannot fail; a Value always serializes.
+    let _ = serde_json::to_writer(&mut count, v);
+    count.0
+}
+
 /// The lone CRs in all of `text`. O(n).
 fn lone_crs_of(text: &Text) -> usize {
     flash_core::lsp::lone_crs(text, 0..text.byte_len())
@@ -2170,6 +2224,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(item.replace, Some((6, 6)));
+    }
+
+    #[test]
+    fn frames_split_between_commits_at_the_byte_budget() {
+        let r = Revision::from_raw;
+        // Each change is `"xxxx"` (6 bytes encoded) or `"\u0001"` (8).
+        let commit = |n: u64, text: &str| (r(n), vec![json!(text)]);
+        let shape = |frames: Vec<(Revision, Vec<Value>)>| -> Vec<(u64, usize)> {
+            frames
+                .into_iter()
+                .map(|(rev, c)| (rev.get(), c.len()))
+                .collect()
+        };
+        let small = || (1..=4).map(|n| commit(n, "xxxx"));
+        assert_eq!(shape(frames(small(), 24)), [(4, 4)]);
+        assert_eq!(shape(frames(small(), 23)), [(3, 3), (4, 1)]);
+        assert_eq!(shape(frames(small(), 12)), [(2, 2), (4, 2)]);
+        // A commit over the budget goes alone; the ones around it do not.
+        let big = "\u{1}".repeat(10);
+        let mixed = [
+            commit(1, "xxxx"),
+            commit(2, &big),
+            commit(3, "xxxx"),
+            commit(4, "xxxx"),
+        ];
+        assert_eq!(shape(frames(mixed, 20)), [(1, 1), (2, 1), (4, 2)]);
+        assert_eq!(encoded_len(&json!("\u{1}")), 8);
+        assert!(frames(std::iter::empty(), 10).is_empty());
     }
 
     #[test]
