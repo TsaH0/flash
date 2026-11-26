@@ -448,8 +448,21 @@ implementation and regression evidence; the review's line numbers are stale.
   descents; grapheme iteration already reuses its chunk within a leaf.
 - [ ] **Markers:** benchmark mapping, overlap queries, removal/rebuild and
   sparse chunk occupancy before changing the index.
-- [ ] **UI loop:** measure per-message request dispatch, the 8 ms drain budget,
-  repeated readiness polls and blocking flush under a burst. Preserve ordering.
+- [ ] **UI loop:** measured per-message request handling under PTY
+  bursts (`bench/pty_burst.py`, `bench/results/audit-pty-burst.jsonl`;
+  the latency log's frames now record `requests`, `take_requests` and
+  `frame_keys`). 25 000-line Rust file, release build, 32 keys per write:
+  - Typing burst, one 32-key frame: `handle_requests` 90–230 µs, about
+    half in `take_requests` (a syntax job built per key), against about
+    160 µs of commands and 390–510 µs of layout. Spaced typing: about
+    5 µs per key against a 20 µs command and 85 µs of layout.
+  - Motion burst (`jk`, no edits): 15–22 µs per 32-key frame, about
+    0.5 µs per drained message with nothing to find, against 160–240 µs
+    of layout. Dirty-document tracking could save at most that.
+  - So the cost that shows is the per-key syntax job in typing bursts,
+    which dirty tracking would not remove; coalescing it per frame is a
+    dispatch-timing change, the owner's call. Not measured yet: the 8 ms
+    drain budget, readiness polls and the blocking flush.
 - [x] **Shell runner, measured and left:** `sh -c` with a process group,
   piped and `current_dir` spawns in 0.11–0.19 ms p50, 0.36–0.43 ms p99
   (std's posix_spawn, the same with 1 GiB of parent memory); a thread

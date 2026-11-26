@@ -595,6 +595,9 @@ struct Handled {
     redraw: bool,
     /// The process was suspended: the next frame redraws everything.
     suspended: bool,
+    /// Time in `Editor::take_requests` (queueing syntax jobs and LSP
+    /// syncs), for the latency log; the rest is dispatch.
+    take_ns: u64,
 }
 
 /// Hands the editor's requests to the workers, or runs them here.
@@ -605,7 +608,10 @@ fn handle_requests(
     settings: &Settings,
 ) -> io::Result<Handled> {
     let mut handled = Handled::default();
-    for request in editor.take_requests() {
+    let taking = Instant::now();
+    let requests = editor.take_requests();
+    handled.take_ns = nanos(taking.elapsed());
+    for request in requests {
         let request = match request {
             Request::Search(job) => {
                 workers.searcher.submit(job);
@@ -729,6 +735,11 @@ fn run_loop(
         let start = Instant::now();
         let mut redraw = false;
         let mut full_redraw = false;
+        // Time in `handle_requests` this frame (requests taken from the
+        // editor, then dispatched), for the latency log.
+        let mut requests = 0;
+        // Of which in `Editor::take_requests`.
+        let mut take = 0;
         // The process was stopped and continued in this frame.
         let mut resumed = false;
         // Whether a take was due when the frame began, and whether the last
@@ -741,7 +752,10 @@ fn run_loop(
         let input_first = matches!(first, Some(Msg::Input(..)));
         if let Some(t) = deadline_due(input_first, deadline, due_at, Instant::now()) {
             redraw |= editor.tick_at(t).needs_redraw();
+            let requests_at = Instant::now();
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+            requests += nanos(requests_at.elapsed());
+            take += handled.take_ns;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
             resumed |= handled.suspended;
@@ -753,7 +767,10 @@ fn run_loop(
             redraw |= fx.needs_redraw();
             full_redraw |= ended;
             backlog = took(&mut schedule, workers.runner, workers.run_counts);
+            let requests_at = Instant::now();
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+            requests += nanos(requests_at.elapsed());
+            take += handled.take_ns;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
             resumed |= handled.suspended;
@@ -820,7 +837,10 @@ fn run_loop(
                     }
                 }
             }
+            let requests_at = Instant::now();
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+            requests += nanos(requests_at.elapsed());
+            take += handled.take_ns;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
             resumed |= handled.suspended;
@@ -840,7 +860,10 @@ fn run_loop(
         }
         if resumed {
             redraw |= resync_size(editor, session, entries).needs_redraw();
+            let requests_at = Instant::now();
             let handled = handle_requests(editor, &mut workers, &mut out, settings)?;
+            requests += nanos(requests_at.elapsed());
+            take += handled.take_ns;
             redraw |= handled.redraw;
             full_redraw |= handled.suspended;
         }
@@ -873,6 +896,9 @@ fn run_loop(
                 flush,
                 bytes,
                 cells,
+                requests,
+                take,
+                keys: batch.len() as u64,
             });
         }
         // Output waited at the frame's start, was taken in it, or is
@@ -1052,6 +1078,9 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
                 flush,
                 bytes,
                 cells,
+                requests: 0,
+                take: 0,
+                keys: 1,
             });
         }
     }
