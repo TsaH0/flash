@@ -15,6 +15,7 @@ pub mod layout;
 pub mod lsp;
 pub mod marker;
 pub mod motion;
+pub mod picker;
 pub mod run;
 pub mod search;
 pub mod selection;

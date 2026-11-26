@@ -36,6 +36,9 @@ pub enum PromptKind {
     /// Yes/no: stop the running compile and run `command` in `dir`
     /// instead (Stage 11c-1).
     StopRun { command: String, dir: PathBuf },
+    /// A picker's query line (Stage 11c-2): kept by the picker, never the
+    /// editor's prompt.
+    Picker,
 }
 
 /// What a shell command typed in the prompt is for (Stage 11c-1): the

@@ -84,6 +84,13 @@ N = "search-previous"
 # The shell runner, like Emacs's M-x compile (owner exception; Stage
 # 11c-1, DECISIONS 093).
 "space x" = "compile"
+# Pickers (Stage 11c-2, DECISIONS 103).
+"space b" = "picker-buffers"
+"space j" = "picker-jumps"
+"space d" = "picker-diagnostics"
+"space D" = "picker-workspace-diagnostics"
+"space ?" = "picker-commands"
+"space '" = "picker-last"
 # Helix 25.07.1's selection filters (Stage 11c-1, DECISIONS 095): stdout
 # only, and a non-zero exit applies nothing (DECISIONS 092).
 "|" = "shell-pipe"
@@ -415,6 +422,13 @@ q = "replay-macro"
 # DECISIONS 083). Normal C-c was copy (Flash); y copies.
 "C-c" = "toggle-comments"
 "space c" = "toggle-comments"
+# Pickers (Stage 11c-2, DECISIONS 103).
+"space b" = "picker-buffers"
+"space j" = "picker-jumps"
+"space d" = "picker-diagnostics"
+"space D" = "picker-workspace-diagnostics"
+"space ?" = "picker-commands"
+"space '" = "picker-last"
 "space A-c" = "toggle-line-comments"
 "] d" = "goto-next-diag"
 "[ d" = "goto-prev-diag"
@@ -661,6 +675,34 @@ esc = "completion-dismiss"
 ret = "compile-goto-error"
 R = "recompile"
 "C-c" = "compile-stop"
+
+# An open picker (Stage 11c-2, DECISIONS 103; Helix 25.07.1's picker keys,
+# ui-picker.rs.txt 1053-1124): it takes every key; unbound printable keys
+# are typed into its query.
+[keys.picker]
+up = "picker-previous"
+"C-p" = "picker-previous"
+"S-tab" = "picker-previous"
+down = "picker-next"
+"C-n" = "picker-next"
+tab = "picker-next"
+pageup = "picker-page-up"
+"C-u" = "picker-page-up"
+pagedown = "picker-page-down"
+"C-d" = "picker-page-down"
+home = "picker-first"
+end = "picker-last-row"
+ret = "picker-accept"
+"A-ret" = "picker-accept-stay"
+"C-s" = "picker-accept-split"
+"C-v" = "picker-accept-vsplit"
+"C-t" = "picker-toggle-preview"
+esc = "picker-close"
+"C-c" = "picker-close"
+backspace = "picker-backspace"
+del = "picker-delete"
+left = "picker-left"
+right = "picker-right"
 
 # The one-line prompt (file names, the command line): unbound printable
 # keys are typed into it.

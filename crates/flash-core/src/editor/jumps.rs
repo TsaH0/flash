@@ -191,6 +191,21 @@ impl Editor {
         }
     }
 
+    /// `view`'s tile's entries as they stand now, newest first (the jump
+    /// picker, Stage 11c-2).
+    pub(crate) fn jump_entries(&self, view: ViewId) -> Vec<(DocumentId, Selection)> {
+        self.jumps
+            .get(view)
+            .map(|list| {
+                list.list
+                    .iter()
+                    .rev()
+                    .filter_map(|j| self.resolve(j))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Drops `view`'s list (the view closed).
     pub(crate) fn drop_jumps(&mut self, view: ViewId) {
         if let Some(list) = self.jumps.remove(view) {

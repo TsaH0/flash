@@ -47,9 +47,8 @@ DEFER = {
         "format_selections", "goto_declaration", "goto_type_definition", "goto_implementation",
         "rename_symbol", "code_action", "select_references_to_symbol_under_cursor"]},
     **{c: "11c (pickers)" for c in [
-        "goto_reference", "file_picker", "file_picker_in_current_directory", "buffer_picker",
-        "jumplist_picker", "symbol_picker", "workspace_symbol_picker", "diagnostics_picker",
-        "workspace_diagnostics_picker", "last_picker", "global_search", "command_palette"]},
+        "goto_reference", "file_picker", "file_picker_in_current_directory",
+        "symbol_picker", "workspace_symbol_picker", "global_search"]},
     **{c: "no file explorer in any stage" for c in [
         "file_explorer", "file_explorer_in_current_buffer_directory"]},
     **{c: "reading the system clipboard needs an external command: 11c's runner" for c in [
@@ -61,9 +60,22 @@ DEFER = {
 }
 DEFER.update({c: "no debugger (DAP) in any stage" for c in []})
 
+# Helix's pickers built in Stage 11c-2 (DECISIONS 103), Helix command ->
+# Flash command; their keys are gated 11c-2.
+PICKERS = {
+    "buffer_picker": "picker-buffers", "jumplist_picker": "picker-jumps",
+    "diagnostics_picker": "picker-diagnostics",
+    "workspace_diagnostics_picker": "picker-workspace-diagnostics",
+    "command_palette": "picker-commands", "last_picker": "picker-last",
+}
+# Helix's query can name a column (`%path foo`); Flash matches the label
+# only (DECISIONS 103 decision 3).
+COLUMNS = "Helix's %column filters are deferred (DECISIONS 103)"
+
 # Existing Flash commands whose behaviour is meant to match Helix's. Any
 # other Helix command targets a new Flash command named after it.
 EXISTING = {
+    **PICKERS,
     "move_char_left": "move-left", "move_char_right": "move-right",
     "extend_char_left": "extend-left", "extend_char_right": "extend-right",
     "select_mode": "extend-mode", "command_mode": "command-line",
@@ -120,6 +132,10 @@ PARTIAL = {
     # Stage 11c-1 (DECISIONS 092 decision 3, 095): Helix substitutes
     # stderr when it is non-empty.
     **{c: "stdout only; a non-zero exit fails (DECISIONS 092)" for c in SHELL_FILTERS},
+    **{c: COLUMNS for c in [
+        "buffer_picker", "jumplist_picker", "diagnostics_picker", "command_palette"]},
+    "workspace_diagnostics_picker": "open documents only: Flash keeps no diagnostics for files "
+        "that are not open (DECISIONS 103); " + COLUMNS,
 }
 
 NOTES = {
@@ -228,6 +244,8 @@ def gate(mode, keys, cmd, cls):
         return "-"
     if (mode, keys) in GATE_11C1_KEYS or cmd in SHELL_FILTERS:
         return "11c-1"
+    if cmd in PICKERS:
+        return "11c-2"
     return "11b-2" if cmd in GATE2 or (mode, keys) in GATE2_KEYS else "11b-1"
 
 

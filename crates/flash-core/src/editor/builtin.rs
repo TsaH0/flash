@@ -1085,6 +1085,7 @@ pub(crate) fn register(ed: &mut Editor) {
         .chain(super::compile::COMMANDS)
         .chain(super::filter::COMMANDS)
         .chain(super::lsp::DIAGNOSTIC_COMMANDS)
+        .chain(super::picker::COMMANDS)
     {
         let run: Arc<CommandFn> = Arc::new(body);
         let registered = ed.commands.register(name, Owner::BUILTIN, doc, run);

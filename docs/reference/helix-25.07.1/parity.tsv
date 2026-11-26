@@ -198,15 +198,15 @@ normal	space f	file_picker	D	-	unbound	-	11c (pickers)
 normal	space F	file_picker_in_current_directory	D	-	unbound	-	11c (pickers)
 normal	space e	file_explorer	D	-	unbound	-	no file explorer in any stage
 normal	space E	file_explorer_in_current_buffer_directory	D	-	unbound	-	no file explorer in any stage
-normal	space b	buffer_picker	D	-	unbound	-	11c (pickers)
-normal	space j	jumplist_picker	D	-	unbound	-	11c (pickers)
+normal	space b	buffer_picker	P	picker-buffers	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+normal	space j	jumplist_picker	P	picker-jumps	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
 normal	space s	symbol_picker	D	-	remove	-	11c (pickers)
 normal	space S	workspace_symbol_picker	D	-	unbound	-	11c (pickers)
-normal	space d	diagnostics_picker	D	-	unbound	-	11c (pickers)
-normal	space D	workspace_diagnostics_picker	D	-	unbound	-	11c (pickers)
+normal	space d	diagnostics_picker	P	picker-diagnostics	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+normal	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Flash keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
 normal	space g	changed_file_picker	D	-	unbound	-	needs version-control diff data; no stage
 normal	space a	code_action	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-normal	space '	last_picker	D	-	unbound	-	11c (pickers)
+normal	space '	last_picker	S	picker-last	bound	11c-2	-
 normal	space G l	dap_launch	D	-	unbound	-	no debugger (DAP) in any stage
 normal	space G r	dap_restart	D	-	unbound	-	no debugger (DAP) in any stage
 normal	space G b	dap_toggle_breakpoint	D	-	unbound	-	no debugger (DAP) in any stage
@@ -269,7 +269,7 @@ normal	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method
 normal	space c	toggle_comments	P	toggle-comments	build	11b-2	line comments only; Helix can choose block comments where a language has them
 normal	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
 normal	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
-normal	space ?	command_palette	D	-	unbound	-	11c (pickers)
+normal	space ?	command_palette	P	picker-commands	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
 normal	z z	align_view_center	S	align-view-center	bound	11b-1	-
 normal	z c	align_view_center	S	align-view-center	bound	11b-1	-
 normal	z t	align_view_top	S	align-view-top	bound	11b-1	-
@@ -520,15 +520,15 @@ select	space f	file_picker	D	-	unbound	-	11c (pickers)
 select	space F	file_picker_in_current_directory	D	-	unbound	-	11c (pickers)
 select	space e	file_explorer	D	-	unbound	-	no file explorer in any stage
 select	space E	file_explorer_in_current_buffer_directory	D	-	unbound	-	no file explorer in any stage
-select	space b	buffer_picker	D	-	unbound	-	11c (pickers)
-select	space j	jumplist_picker	D	-	unbound	-	11c (pickers)
+select	space b	buffer_picker	P	picker-buffers	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+select	space j	jumplist_picker	P	picker-jumps	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
 select	space s	symbol_picker	D	-	remove	-	11c (pickers)
 select	space S	workspace_symbol_picker	D	-	unbound	-	11c (pickers)
-select	space d	diagnostics_picker	D	-	unbound	-	11c (pickers)
-select	space D	workspace_diagnostics_picker	D	-	unbound	-	11c (pickers)
+select	space d	diagnostics_picker	P	picker-diagnostics	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+select	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Flash keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
 select	space g	changed_file_picker	D	-	unbound	-	needs version-control diff data; no stage
 select	space a	code_action	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-select	space '	last_picker	D	-	unbound	-	11c (pickers)
+select	space '	last_picker	S	picker-last	bound	11c-2	-
 select	space G l	dap_launch	D	-	unbound	-	no debugger (DAP) in any stage
 select	space G r	dap_restart	D	-	unbound	-	no debugger (DAP) in any stage
 select	space G b	dap_toggle_breakpoint	D	-	unbound	-	no debugger (DAP) in any stage
@@ -591,7 +591,7 @@ select	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method
 select	space c	toggle_comments	P	toggle-comments	build	11b-2	line comments only; Helix can choose block comments where a language has them
 select	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
 select	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
-select	space ?	command_palette	D	-	unbound	-	11c (pickers)
+select	space ?	command_palette	P	picker-commands	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
 select	z z	align_view_center	S	align-view-center	bound	11b-1	-
 select	z c	align_view_center	S	align-view-center	bound	11b-1	-
 select	z t	align_view_top	S	align-view-top	bound	11b-1	-
