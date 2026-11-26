@@ -1368,10 +1368,10 @@ impl Manager {
                     Value::Null
                 };
                 let body = to_bytes(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
-                if let Some(server) = self.servers.get_mut(&key) {
-                    if !server.answer(body) {
-                        self.retry_soon();
-                    }
+                if let Some(server) = self.servers.get_mut(&key)
+                    && !server.answer(body)
+                {
+                    self.retry_soon();
                 }
             }
             (Some(id), false) => {
@@ -1388,10 +1388,10 @@ impl Manager {
         let Some(server) = self.servers.get_mut(key) else {
             return;
         };
-        if let State::Starting { init, .. } = server.state {
-            if init == id {
-                return self.initialized(key, m);
-            }
+        if let State::Starting { init, .. } = server.state
+            && init == id
+        {
+            return self.initialized(key, m);
         }
         let session = server.session;
         match server.pending.remove(&id) {

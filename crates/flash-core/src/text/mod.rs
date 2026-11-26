@@ -173,10 +173,10 @@ impl Graphemes<'_> {
         };
         self.position = next;
         // At a chunk edge, the next step starts with the adjacent chunk.
-        if let Some((_, chunk)) = &self.reuse {
-            if next == chunk.start || next == chunk.end() {
-                self.reuse = None;
-            }
+        if let Some((_, chunk)) = &self.reuse
+            && (next == chunk.start || next == chunk.end())
+        {
+            self.reuse = None;
         }
         Some(next)
     }

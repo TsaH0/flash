@@ -212,7 +212,7 @@ impl Nodes {
     }
 
     fn push(&mut self, node: Node) {
-        if self.len % CHUNK == 0 {
+        if self.len.is_multiple_of(CHUNK) {
             self.chunks.push(Vec::with_capacity(CHUNK));
         }
         let last = self.chunks.len() - 1;
@@ -481,10 +481,10 @@ impl History {
         let Some(replay) = self.replay.filter(|r| r.id == id) else {
             return;
         };
-        if replay.snapshot.is_some() {
-            if let Some(after) = after {
-                self.nodes[self.head.0].after = after;
-            }
+        if replay.snapshot.is_some()
+            && let Some(after) = after
+        {
+            self.nodes[self.head.0].after = after;
         }
         self.replay = None;
     }

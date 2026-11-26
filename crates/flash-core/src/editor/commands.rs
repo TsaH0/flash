@@ -544,10 +544,10 @@ impl Editor {
     // ---- key commands ----
 
     pub(crate) fn request(&mut self, request: Request) {
-        if let Request::Save { doc, .. } = &request {
-            if let Some(owed) = self.saves_owed.entry(*doc) {
-                *owed.or_insert(0) += 1;
-            }
+        if let Request::Save { doc, .. } = &request
+            && let Some(owed) = self.saves_owed.entry(*doc)
+        {
+            *owed.or_insert(0) += 1;
         }
         self.requests.push(request);
     }
@@ -1088,12 +1088,13 @@ impl Editor {
         // Enter on a search pattern that does not compile: keep the prompt
         // and say why, rather than accepting the last valid prefix
         // searched for while typing (Stage 7c review R7).
-        if yes && matches!(prompt.kind(), PromptKind::Search { .. }) {
-            if let Some(error) = self.invalid_search_draft(prompt.input()) {
-                self.prompt = Some(prompt);
-                fx.message = self.report(Some(error));
-                return fx;
-            }
+        if yes
+            && matches!(prompt.kind(), PromptKind::Search { .. })
+            && let Some(error) = self.invalid_search_draft(prompt.input())
+        {
+            self.prompt = Some(prompt);
+            fx.message = self.report(Some(error));
+            return fx;
         }
         let input = prompt.input().to_owned();
         match prompt.into_kind() {

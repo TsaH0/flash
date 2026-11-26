@@ -271,10 +271,10 @@ impl Editor {
         };
         // The register first: a refused write leaves the search as it was
         // (backlog B13).
-        if register != '/' {
-            if let Err(e) = self.write_register(register, vec![pattern.clone()]) {
-                return self.notify(e);
-            }
+        if register != '/'
+            && let Err(e) = self.write_register(register, vec![pattern.clone()])
+        {
+            return self.notify(e);
         }
         self.set_search(matcher);
         self.notify(format_args!("register '{register}' set to '{pattern}'"))

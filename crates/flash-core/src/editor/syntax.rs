@@ -685,10 +685,10 @@ impl Editor {
     /// The scopes of `language`'s captures (`syntax.<capture>`), interned
     /// once per capture list.
     fn capture_scopes(&mut self, language: &str, captures: &Arc<[String]>) -> Vec<ScopeId> {
-        if let Some(c) = self.capture_scopes.get(language) {
-            if Arc::ptr_eq(&c.captures, captures) {
-                return c.scopes.clone();
-            }
+        if let Some(c) = self.capture_scopes.get(language)
+            && Arc::ptr_eq(&c.captures, captures)
+        {
+            return c.scopes.clone();
         }
         let scopes: Vec<ScopeId> = captures
             .iter()

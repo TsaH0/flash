@@ -232,13 +232,13 @@ fn initial_document(path: Option<&Path>) -> Result<Initial, String> {
 fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     if let Some(path) = path {
         for var in ["FLASH_TRACE", "FLASH_LATENCY_LOG"] {
-            if let Some(out) = env::var_os(var) {
-                if same_file(Path::new(&out), path) {
-                    return Err(format!(
-                        "{var}={}: is the document; refusing to write to it",
-                        Path::new(&out).display()
-                    ));
-                }
+            if let Some(out) = env::var_os(var)
+                && same_file(Path::new(&out), path)
+            {
+                return Err(format!(
+                    "{var}={}: is the document; refusing to write to it",
+                    Path::new(&out).display()
+                ));
             }
         }
     }
@@ -476,28 +476,28 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     lsp.shutdown(LSP_EXIT_WAIT);
     signal_handle.close();
 
-    if let Some(writer) = recorder {
-        if let Err(e) = writer.into_inner() {
-            trace_error.get_or_insert(e.to_string());
-        }
+    if let Some(writer) = recorder
+        && let Err(e) = writer.into_inner()
+    {
+        trace_error.get_or_insert(e.to_string());
     }
     if let Some(e) = trace_error {
         warn!("flash: trace recording stopped: {e}");
     }
-    if let Some(log) = env::var_os("FLASH_LATENCY_LOG") {
-        if let Some(line) = stages.to_json(r#""source":"interactive""#) {
-            if let Err(e) = append_line(Path::new(&log), &line) {
-                warn!("flash: could not write latency log: {e}");
-            }
-            let line = lsp_times.to_json(r#""source":"lsp""#);
-            if let Err(e) = append_line(Path::new(&log), &line) {
-                warn!("flash: could not write latency log: {e}");
-            }
-            run_counts.most_wakes_queued = wakes.most();
-            let line = run_counts.to_json(r#""source":"run""#);
-            if let Err(e) = append_line(Path::new(&log), &line) {
-                warn!("flash: could not write latency log: {e}");
-            }
+    if let Some(log) = env::var_os("FLASH_LATENCY_LOG")
+        && let Some(line) = stages.to_json(r#""source":"interactive""#)
+    {
+        if let Err(e) = append_line(Path::new(&log), &line) {
+            warn!("flash: could not write latency log: {e}");
+        }
+        let line = lsp_times.to_json(r#""source":"lsp""#);
+        if let Err(e) = append_line(Path::new(&log), &line) {
+            warn!("flash: could not write latency log: {e}");
+        }
+        run_counts.most_wakes_queued = wakes.most();
+        let line = run_counts.to_json(r#""source":"run""#);
+        if let Err(e) = append_line(Path::new(&log), &line) {
+            warn!("flash: could not write latency log: {e}");
         }
     }
     result.map_err(|e| format!("terminal error: {e}"))
@@ -1109,10 +1109,10 @@ fn strategy_from_env() -> Strategy {
 /// Whether `a` and `b` name the same existing file: equal canonical paths
 /// (symlinks resolved) or, on Unix, the same device and inode (hard links).
 fn same_file(a: &Path, b: &Path) -> bool {
-    if let (Ok(x), Ok(y)) = (fs::canonicalize(a), fs::canonicalize(b)) {
-        if x == y {
-            return true;
-        }
+    if let (Ok(x), Ok(y)) = (fs::canonicalize(a), fs::canonicalize(b))
+        && x == y
+    {
+        return true;
     }
     #[cfg(unix)]
     {

@@ -360,14 +360,14 @@ impl Editor {
         let primary = sel.primary_index();
         match Selection::new(ranges, primary) {
             Ok(next) => {
-                if let Ok(doc) = self.document_of_mut(view) {
-                    if doc.set_selection(view, next).is_ok() {
-                        self.emit(super::EditorEvent::SelectionChanged { view });
-                        return Effects {
-                            selection: true,
-                            ..Effects::default()
-                        };
-                    }
+                if let Ok(doc) = self.document_of_mut(view)
+                    && doc.set_selection(view, next).is_ok()
+                {
+                    self.emit(super::EditorEvent::SelectionChanged { view });
+                    return Effects {
+                        selection: true,
+                        ..Effects::default()
+                    };
                 }
                 Effects::default()
             }

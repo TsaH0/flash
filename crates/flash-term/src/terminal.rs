@@ -186,10 +186,10 @@ pub fn install_panic_hook() {
             "thread '{}' panicked{location}:\n{payload}",
             current.name().unwrap_or("<unnamed>")
         );
-        if let Ok(mut held) = HELD.lock() {
-            if held.len() < MAX_HELD {
-                held.push(message);
-            }
+        if let Ok(mut held) = HELD.lock()
+            && held.len() < MAX_HELD
+        {
+            held.push(message);
         }
     }));
 }

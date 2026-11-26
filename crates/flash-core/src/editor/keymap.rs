@@ -575,36 +575,37 @@ impl Keymap {
                 return self.feed_sticky(mode, p, key, now);
             }
             let expired = now.as_nanos().saturating_sub(p.at.as_nanos()) > timeout_ns;
-            if p.mode == mode && !expired {
-                if let Some(next) = trie.child(p.node, key) {
-                    let sticky = p.sticky;
-                    let mut keys = p.keys;
-                    keys.push(normalize(key));
-                    return self.descend(mode, next, now, keys, sticky);
-                }
+            if p.mode == mode
+                && !expired
+                && let Some(next) = trie.child(p.node, key)
+            {
+                let sticky = p.sticky;
+                let mut keys = p.keys;
+                keys.push(normalize(key));
+                return self.descend(mode, next, now, keys, sticky);
             }
             // A chord nested in a sticky prefix, not continued: its own
             // action (if any) runs and the key goes to the sticky layer.
-            if p.mode == mode {
-                if let Some(ancestor) = p.sticky_ancestor(now) {
-                    // `esc` drops the chord only (Helix: the sticky layer
-                    // stays while keys are pending).
-                    if normalize(key) == KeyEvent::plain(KeyCode::Esc) {
-                        self.pending = Some(ancestor);
-                        return Resolved {
-                            first: None,
-                            step: Step::Pending,
-                        };
-                    }
-                    let action = trie.node(p.node).action.clone();
-                    #[cfg(test)]
-                    if action.is_some() {
-                        self.resolved.insert((mode, p.keys.clone()));
-                    }
-                    let mut r = self.feed_sticky(mode, ancestor, key, now);
-                    r.first = action;
-                    return r;
+            if p.mode == mode
+                && let Some(ancestor) = p.sticky_ancestor(now)
+            {
+                // `esc` drops the chord only (Helix: the sticky layer
+                // stays while keys are pending).
+                if normalize(key) == KeyEvent::plain(KeyCode::Esc) {
+                    self.pending = Some(ancestor);
+                    return Resolved {
+                        first: None,
+                        step: Step::Pending,
+                    };
                 }
+                let action = trie.node(p.node).action.clone();
+                #[cfg(test)]
+                if action.is_some() {
+                    self.resolved.insert((mode, p.keys.clone()));
+                }
+                let mut r = self.feed_sticky(mode, ancestor, key, now);
+                r.first = action;
+                return r;
             }
             // Not continued (or too late, or the mode changed): an
             // ambiguous prefix's own action runs, and the key starts over.

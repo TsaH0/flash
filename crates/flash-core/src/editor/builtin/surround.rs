@@ -80,10 +80,10 @@ impl Editor {
         };
         let points = positions.iter().map(|&p| Range::point(p));
         let mut fx = Effects::default();
-        if let Ok(show) = Selection::new(points, restore.primary_index() * 2) {
-            if self.set_selection(view, show).is_ok() {
-                fx.selection = true;
-            }
+        if let Ok(show) = Selection::new(points, restore.primary_index() * 2)
+            && self.set_selection(view, show).is_ok()
+        {
+            fx.selection = true;
         }
         fx.or(self.await_input(
             view,
