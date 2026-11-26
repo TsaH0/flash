@@ -227,6 +227,17 @@ fn increment_and_decrement() {
 }
 
 #[test]
+fn align_uses_display_width_at_reversed_heads_before_long_suffixes() {
+    let tail = "x".repeat(4096);
+    let source = format!("界={tail}\r\ne\u{301}={tail}");
+    let (mut ed, v) = editor(&source);
+    let second = source.rfind('=').unwrap();
+    select(&mut ed, v, &[(4, 3), (second + 1, second)]);
+    press(&mut ed, "&");
+    assert_eq!(text(&ed, v), format!("界={tail}\r\ne\u{301} ={tail}"));
+}
+
+#[test]
 fn align_trim_and_blank_lines() {
     let (mut ed, v) = editor("a=1\nbb=2");
     select(&mut ed, v, &[(1, 2), (6, 7)]);
