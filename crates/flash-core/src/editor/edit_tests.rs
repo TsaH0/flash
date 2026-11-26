@@ -104,6 +104,33 @@ fn indent_and_unindent() {
 }
 
 #[test]
+fn indent_detects_only_line_leading_tabs_across_chunks() {
+    for (last, unit) in [("\t界", "\t"), ("界\t", "    ")] {
+        let src = format!(
+            "x\r\n{}\t\r\n{}{last}",
+            "a".repeat(100_000),
+            "z\r\n".repeat(3000)
+        );
+        let (mut ed, v) = editor(&src);
+        press(&mut ed, ">");
+        assert_eq!(text(&ed, v), format!("{unit}{src}"));
+    }
+}
+
+#[test]
+fn unindent_with_a_huge_count_removes_all_leading_whitespace() {
+    let (mut ed, v) = editor("    \tx");
+    ed.run_named(
+        "unindent",
+        &Context {
+            count: std::num::NonZeroUsize::new(usize::MAX / 2 + 1),
+            ..Context::default()
+        },
+    );
+    assert_eq!(text(&ed, v), "x");
+}
+
+#[test]
 fn join_lines() {
     let (mut ed, v) = editor("a\n  b\nc");
     press(&mut ed, "J");
