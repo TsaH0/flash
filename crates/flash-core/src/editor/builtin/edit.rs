@@ -170,22 +170,42 @@ impl Editor {
     /// The indent unit: a tab if any line starts with one, else
     /// `tab-width` spaces (Flash has no indent option; Helix detects the
     /// style from the text).
-    fn indent_unit(&self, view: ViewId) -> (String, usize) {
+    fn indent_unit(&self, view: ViewId) -> String {
         let Some((v, doc)) = self.view_document(view) else {
-            return ("    ".to_owned(), 4);
+            return "    ".to_owned();
         };
         let width = usize::from(v.options().tab_width.get());
         let text = doc.text();
-        let tabbed = (0..text.line_count()).any(|l| {
-            text.line_start(l)
-                .ok()
-                .and_then(|s| text.graphemes(s, Direction::Forward).ok()?.next())
-                .is_some_and(|g| g == "\t")
-        });
+        let mut start = 0;
+        let tabbed = loop {
+            let Some((chunk, base)) = text.chunk_containing(start) else {
+                break false;
+            };
+            // Always enter at a line start. Check all later line starts
+            // in this chunk without a rope descent per line.
+            let tail = &chunk[start - base..];
+            if tail.starts_with('\t') || tail.contains("\n\t") {
+                break true;
+            }
+            let end = base + chunk.len();
+            if tail.ends_with('\n') {
+                start = end;
+            } else if end == text.byte_len() {
+                break false;
+            } else {
+                // The next chunk continues a line already checked. Skip
+                // its remainder via the line index (it can be megabytes).
+                let line = text.line_of_offset(end).expect("chunk boundary");
+                let Ok(next) = text.line_start(line + 1) else {
+                    break false;
+                };
+                start = next;
+            }
+        };
         if tabbed {
-            ("\t".to_owned(), width)
+            "\t".to_owned()
         } else {
-            (" ".repeat(width), width)
+            " ".repeat(width)
         }
     }
 
@@ -203,7 +223,7 @@ impl Editor {
 
     /// `>`: every non-blank selected line gets `count` indent units.
     fn indent(&mut self, view: ViewId, count: usize) -> Effects {
-        let (unit, _) = self.indent_unit(view);
+        let unit = self.indent_unit(view);
         let indent = unit.repeat(count.max(1));
         let fx = self.edit(view, false, |text, sel, _| {
             let mut edits = Vec::new();
@@ -223,9 +243,11 @@ impl Editor {
 
     /// `<`: up to `count` indent widths of leading spaces and tabs go.
     fn unindent(&mut self, view: ViewId, count: usize) -> Effects {
-        let (_, width) = self.indent_unit(view);
-        let tab = width.max(1);
-        let limit = count.max(1) * width;
+        let Some(v) = self.view(view) else {
+            return Effects::default();
+        };
+        let tab = usize::from(v.options().tab_width.get());
+        let limit = count.max(1).saturating_mul(tab);
         let fx = self.edit(view, false, |text, sel, _| {
             let mut edits = Vec::new();
             for line in Self::selected_lines(text, sel)? {
