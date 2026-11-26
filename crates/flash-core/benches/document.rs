@@ -206,7 +206,41 @@ fn bench_markers(c: &mut Criterion, fx: &Fixture) {
     g.finish();
 }
 
+/// DECISIONS 101: a commit keeps the document's lone-CR count, reading
+/// the bytes around each edit when the text has CRs. The medium fixture
+/// with CRLF line ends, one view: one cursor and 10,000 at line starts,
+/// typing `x` or Enter (`"\r\n"`).
+fn bench_crlf(c: &mut Criterion) {
+    let text = Text::from(common::medium().content.replace('\n', "\r\n").as_str());
+    let middle = text.line_start(text.line_count() / 2).unwrap();
+    let mut g = c.benchmark_group("commit/medium-crlf");
+    for (label, origin) in [
+        ("one", Selection::point(middle)),
+        ("10k", cursors(&text, SELECTIONS, Layout::Spread)),
+    ] {
+        let (base, view) = editor(&text, 1, &origin);
+        for (key, insert) in [("x", "x"), ("enter", "\r\n")] {
+            g.bench_function(BenchmarkId::new(format!("origin {label}"), key), |b| {
+                b.iter_batched(
+                    || base.clone(),
+                    |mut ed| {
+                        let doc = ed.view_document(view).unwrap().1;
+                        let txn =
+                            Transaction::insert(doc.text(), doc.selection(view).unwrap(), insert)
+                                .unwrap();
+                        ed.commit(view, txn).unwrap();
+                        ed
+                    },
+                    BatchSize::LargeInput,
+                )
+            });
+        }
+    }
+    g.finish();
+}
+
 fn documents(c: &mut Criterion) {
+    bench_crlf(c);
     bench_markers(c, &common::medium());
     for fx in [common::medium(), common::large()] {
         bench_fixture(c, &fx);
