@@ -589,6 +589,45 @@ fn byte_chunks_are_the_bytes_of_any_range() {
     assert!(t.byte_chunks(0..b.len()).all(|c| !c.is_empty()));
 }
 
+/// Review: long ranges walk one slice iterator instead of a lookup per
+/// chunk. Over many leaves, some split by edits (gap buffers), every
+/// range gives exactly its bytes, from or to the inside of a char too.
+#[test]
+fn byte_chunks_of_long_ranges_across_leaves_and_gaps() {
+    let mut s: String = (0..60_000)
+        .map(|i| ['a', 'é', '老', '😀'][i % 7 % 4])
+        .collect();
+    let mut t = Text::from(s.as_str());
+    for at in [1_000, 50_007, 120_003] {
+        let at = s.floor_char_boundary(at);
+        t.insert(at, "xyz").unwrap();
+        s.insert_str(at, "xyz");
+    }
+    let b = s.as_bytes();
+    let mut x = 5u64;
+    let mut ranges = vec![(0, b.len()), (1, b.len() - 1), (b.len() - 2, b.len() + 3)];
+    for _ in 0..300 {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let start = (x >> 33) as usize % b.len();
+        let len = [3, 1_000, 5_000, 60_000][(x >> 20) as usize % 4];
+        ranges.push((start, start + len));
+    }
+    for (start, end) in ranges {
+        let chunks: Vec<&[u8]> = t.byte_chunks(start..end).collect();
+        assert!(chunks.iter().all(|c| !c.is_empty()), "{start}..{end}");
+        let got: Vec<u8> = chunks.concat();
+        let want = &b[start.min(b.len())..end.min(b.len())];
+        assert!(
+            got == want,
+            "{start}..{end}: {} bytes, want {}",
+            got.len(),
+            want.len()
+        );
+    }
+}
+
 /// Independent review of `c3843d6` (pre-existing): `is_grapheme_boundary`
 /// said a Prepend char (U+0600) before CR, LF or a control does not break
 /// when the offset began a rope chunk, against UAX #29 GB5 and against

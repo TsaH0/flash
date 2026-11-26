@@ -423,16 +423,20 @@ impl Text {
         self.rope.chunk_at_byte(byte)
     }
 
-    /// The bytes of `range` (clamped to the text), chunk by chunk: one
-    /// O(log n) chunk lookup per chunk, no allocation, and no need for the
-    /// range's ends to be char boundaries (a tree-sitter node's need not
-    /// be). [`TextSlice::chunks`] needs boundaries and allocates a
-    /// traversal per call (DECISIONS 008).
+    /// The bytes of `range` (clamped to the text), chunk by chunk, with no
+    /// need for the range's ends to be char boundaries (a tree-sitter
+    /// node's need not be). A short range is one O(log n) lookup per
+    /// chunk and no allocation; past the first chunk, more than 4 KiB
+    /// walks a single slice iterator over its char-aligned middle (one
+    /// descent and one traversal allocation, DECISIONS 008) rather than
+    /// descending from the root for every chunk, and looks up a tail
+    /// that ends inside a char once more.
     pub fn byte_chunks(&self, range: std::ops::Range<usize>) -> ByteChunks<'_> {
         ByteChunks {
             text: self,
             at: range.start,
             end: range.end.min(self.byte_len()),
+            middle: None,
         }
     }
 
@@ -793,26 +797,64 @@ impl<'a> TextSlice<'a> {
     }
 }
 
+/// The rest of a [`ByteChunks`] range past which its chunks come from one
+/// slice iterator, not a lookup each: two of crop's 2 KiB leaves.
+const MIDDLE_MIN: usize = 4096;
+
 /// [`Text::byte_chunks`]: the bytes of a range, chunk by chunk.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ByteChunks<'a> {
     text: &'a Text,
+    /// The next byte to yield.
     at: usize,
     end: usize,
+    /// Once the first chunk is out and the range goes on: the chunks from
+    /// `at` (a chunk boundary, so a char boundary) to the last char
+    /// boundary at or before `end`.
+    /// Boxed: most ranges (a tree-sitter node's) never need it, and a
+    /// small iterator is cheaper to make.
+    middle: Option<Box<crop::iter::Chunks<'a>>>,
+}
+
+impl fmt::Debug for ByteChunks<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ByteChunks")
+            .field("at", &self.at)
+            .field("end", &self.end)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Iterator for ByteChunks<'a> {
     type Item = &'a [u8];
 
     fn next(&mut self) -> Option<&'a [u8]> {
-        if self.at >= self.end {
-            return None;
+        while self.at < self.end {
+            if let Some(middle) = &mut self.middle {
+                match middle.next() {
+                    Some(chunk) if !chunk.is_empty() => {
+                        self.at += chunk.len();
+                        return Some(chunk.as_bytes());
+                    }
+                    Some(_) => continue,
+                    // The middle is out; a tail inside a char is left.
+                    None => self.middle = None,
+                }
+            }
+            let (chunk, start) = self.text.chunk_containing(self.at)?;
+            let bytes = chunk.as_bytes();
+            let slice = &bytes[self.at - start..bytes.len().min(self.end - start)];
+            self.at += slice.len();
+            // Worth a slice iterator (its descent and allocation are a
+            // few lookups' cost) only for more than a few chunks.
+            if self.end - self.at > MIDDLE_MIN && self.at == start + bytes.len() {
+                let aligned = self.text.floor_char_boundary(self.end);
+                let chunks = self.text.rope.byte_slice(self.at..aligned).chunks();
+                self.middle = Some(Box::new(chunks));
+            }
+            return Some(slice);
         }
-        let (chunk, start) = self.text.chunk_containing(self.at)?;
-        let bytes = chunk.as_bytes();
-        let slice = &bytes[self.at - start..bytes.len().min(self.end - start)];
-        self.at += slice.len();
-        Some(slice)
+        None
     }
 }
 

@@ -181,6 +181,34 @@ fn traversal(c: &mut Criterion) {
         });
     }
     g.finish();
+    // Text::byte_chunks: a whole text (the lone-CR and LSP line scans),
+    // and a tree-sitter node's text, 16 bytes at random offsets (each
+    // highlight predicate reads one).
+    let mut g = c.benchmark_group("byte_chunks");
+    for fx in [common::large(), common::unicode()] {
+        let text = Text::from(fx.content.as_str());
+        g.throughput(Throughput::Bytes(fx.content.len() as u64));
+        g.bench_function(BenchmarkId::new("whole", fx.name), |b| {
+            b.iter(|| {
+                text.byte_chunks(0..text.byte_len())
+                    .map(<[u8]>::len)
+                    .sum::<usize>()
+            })
+        });
+        g.throughput(Throughput::Elements(1));
+        let starts = random_offsets(&text, 256, 3);
+        g.bench_function(BenchmarkId::new("node 16B", fx.name), |b| {
+            let mut i = 0;
+            b.iter(|| {
+                i = (i + 1) % starts.len();
+                let at = starts[i];
+                text.byte_chunks(at..at + 16)
+                    .map(<[u8]>::len)
+                    .sum::<usize>()
+            })
+        });
+    }
+    g.finish();
 }
 
 fn build(c: &mut Criterion) {
