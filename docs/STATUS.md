@@ -462,7 +462,9 @@ implementation and regression evidence; the review's line numbers are stale.
   document was converted from the start (0.22 µs vs 0.41 ms near the end
   of 30 000 lines). It now keeps an exact count, updated from each
   change's edited windows. A definition scans only to its line's end.
-- [ ] **LSP:** batch catch-up changes and measure JSON copying under locks.
+- [x] **LSP:** commits caught up together go in one didChange (`2b8eb7a`),
+  one writer slot instead of one per commit; a reader moves diagnostics
+  into the shared map instead of deep-copying them under its lock.
 
 **GUI proposals, not terminal bugs:** pixel metrics, pointer/IME/clipboard
 events, per-view damage and alpha/underline themes are frontend-boundary work.
