@@ -4399,3 +4399,22 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Also measured and not kept:** ranking a picker's matches with a
   selection instead of a sort when pruning (200 000 paths, limit 2 000):
   +5 % / −3 %, inside what frizbee's matching costs.
+
+## 119 — Opens never wait on a FIFO swapped in after the check
+
+- **Date:** 2026-11-27 (owner, before merging `audit-2026-11-27`: "check
+  that read_preview handles a TOCTOU swap to a FIFO")
+- **Finding:** it did not. DECISIONS 115's preview, `file::read_text`
+  and `file::load` all checked the path, then opened it blocking: a FIFO
+  put there in between held the open until a writer came (the picker
+  worker for a preview or a global search, the I/O thread for a load).
+- **Decision:** one helper, `file::open_regular` (`load` and `read_text`
+  through it, the preview too): the path checked; opened on Unix with
+  `O_NONBLOCK | O_NOCTTY | O_CLOEXEC` (rustix, safe API; flash-core gains
+  rustix as a Unix-only dependency, already in the workspace); then
+  `fstat` on the opened file, refusing anything not regular. `O_NONBLOCK`
+  does not change reads of a regular file. A test swaps the file for a
+  FIFO between the check and the open: refused at once (with a blocking
+  open, the same test waits out its 5 s bound).
+- **Left:** a device swapped in is still opened (non-blocking, then
+  refused); an open with side effects (a tape device) is not prevented.

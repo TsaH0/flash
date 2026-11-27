@@ -42,6 +42,11 @@ regex-cursor.workspace = true
 toml.workspace = true
 arbitrary = { workspace = true, optional = true }
 
+# Opening files without waiting on a FIFO swapped in after the check
+# (`file::open_regular`: O_NONBLOCK, safe API).
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 # The pickers' ranking (Stage 11c-2): the tests play the binary's worker.
 flash-pick.workspace = true

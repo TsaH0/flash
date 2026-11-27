@@ -446,6 +446,7 @@ dependencies = [
  "flash-pick",
  "proptest",
  "regex-cursor",
+ "rustix",
  "serde",
  "serde_json",
  "slotmap",
