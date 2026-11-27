@@ -1015,8 +1015,11 @@ fn take_picks(editor: &mut Editor, worker: &PickerWorker, schedule: &mut RunSche
     let mut fx = taken
         .matched
         .map_or_else(Effects::default, |done| editor.picker_matched(done));
-    for (picker, source, batch) in taken.items {
-        fx = fx.or(editor.picker_items(picker, source, batch));
+    for batch in taken.items {
+        fx = fx.or(editor.picker_items(batch.picker, batch.source, batch.items));
+        if batch.done {
+            fx = fx.or(editor.picker_listed(batch.picker, batch.source));
+        }
     }
     if let Some(done) = taken.preview {
         fx = fx.or(editor.picker_preview(done));

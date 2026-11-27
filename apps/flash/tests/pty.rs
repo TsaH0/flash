@@ -1969,6 +1969,40 @@ fn space_f_walks_the_workspace_and_opens_a_file() {
     s.assert_restored();
 }
 
+/// Owner review: `space f needle ret` typed while the walk still scans.
+/// The first results have no row (0/0); the accept waits for the row the
+/// walk lists last instead of being spent on them.
+#[test]
+fn an_accept_typed_during_a_walk_opens_the_file_listed_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for d in 0..20 {
+        let sub = root.join(format!("d{d:02}"));
+        fs::create_dir(&sub).unwrap();
+        for f in 0..1000 {
+            fs::File::create(sub.join(format!("f{f:04}"))).unwrap();
+        }
+    }
+    fs::create_dir(root.join("zz")).unwrap();
+    fs::write(root.join("zz/needle.txt"), "found it\n").unwrap();
+    fs::write(root.join("start.txt"), "start\n").unwrap();
+    let mut s = Session::start_in(root, &[Path::new("start.txt")], &[]);
+    s.wait_ready();
+    s.wait_until("start.txt shown", |s| unstyled(&s.text()).contains("start"));
+    let before = s.output.lock().unwrap().len();
+    s.send(b" fneedle\r");
+    s.wait_until("needle.txt open, the picker closed", |s| {
+        let after = unstyled(&String::from_utf8_lossy(
+            &s.output.lock().unwrap()[before..],
+        ));
+        after.contains("NORMAL") && after.contains("needle.txt")
+    });
+    s.send(b":q\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
 /// `text` without its CSI escape sequences (styles split drawn text).
 fn unstyled(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

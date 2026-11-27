@@ -746,14 +746,114 @@ fn a_file_preview_is_asked_once_and_cached() {
 }
 
 #[test]
-fn no_preview_is_asked_below_72_columns() {
-    let mut ed = Editor::new(70, 24);
-    ed.set_working_dir(Some(PathBuf::from("/w")));
+fn a_preview_is_asked_only_when_the_box_has_room() {
+    // The box is inset a cell each side: 72 wide needs 74 columns.
+    for (width, asked) in [(70, false), (72, false), (73, false), (74, true)] {
+        let mut ed = Editor::new(width, 24);
+        ed.set_working_dir(Some(PathBuf::from("/w")));
+        let walk = walk_job(&key(&mut ed, "space f"));
+        ed.picker_items(walk.picker, walk.source, vec![file("/w/x.rs")]);
+        let reqs = settle(&mut ed);
+        let got = reqs.iter().any(|r| matches!(r, Request::PickerPreview(_)));
+        assert_eq!(got, asked, "{width} columns");
+    }
+}
+
+// ---- Review of Tasks 3-4 (2026-11-27) ----
+
+#[test]
+fn a_new_query_puts_the_cursor_on_the_best_row() {
+    let (mut ed, _, _) = three();
     let walk = walk_job(&key(&mut ed, "space f"));
-    ed.picker_items(walk.picker, walk.source, vec![file("/w/x.rs")]);
-    assert!(
-        !settle(&mut ed)
-            .iter()
-            .any(|r| matches!(r, Request::PickerPreview(_)))
+    ed.picker_items(
+        walk.picker,
+        walk.source,
+        vec![file("/w/a-b-c.txt"), file("/w/abc.txt")],
     );
+    settle(&mut ed);
+    typed(&mut ed, "abc.txt");
+    assert_eq!(labels(&ed)[0], "abc.txt");
+    assert_eq!(current(&ed), "abc.txt");
+}
+
+#[test]
+fn more_items_for_the_same_query_keep_the_current_item() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/xa"), file("/w/xb")]);
+    settle(&mut ed);
+    typed(&mut ed, "x");
+    key(&mut ed, "down");
+    assert_eq!(current(&ed), "xb");
+    // A better match arrives for the same query: the cursor stays on xb.
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/x")]);
+    settle(&mut ed);
+    assert_eq!(labels(&ed)[0], "x");
+    assert_eq!(current(&ed), "xb");
+}
+
+/// The open requests in `reqs`.
+fn opens(reqs: &[Request]) -> Vec<PathBuf> {
+    reqs.iter()
+        .filter_map(|r| match r {
+            Request::Open { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_accept_during_a_walk_waits_for_a_row() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    // `needle ret` before the walk has listed it: a 0/0 result first.
+    for k in ["n", "e", "e", "d", "l", "e", "ret"] {
+        press(&mut ed, k);
+    }
+    assert!(opens(&settle(&mut ed)).is_empty());
+    assert!(ed.picker().is_some());
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/other")]);
+    assert!(
+        opens(&settle(&mut ed)).is_empty(),
+        "no row yet: still waiting"
+    );
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/needle")]);
+    assert_eq!(opens(&settle(&mut ed)), [PathBuf::from("/w/needle")]);
+}
+
+#[test]
+fn the_end_of_the_walk_runs_an_accept_already_answered() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/x")]);
+    settle(&mut ed);
+    // The match for `y` comes back empty while the walk still lists; the
+    // walk then ends without a `y`: the accept does nothing, and the
+    // picker stays.
+    press(&mut ed, "y");
+    press(&mut ed, "ret");
+    settle(&mut ed);
+    assert!(ed.picker().is_some());
+    ed.picker_listed(walk.picker, walk.source);
+    assert!(opens(&settle(&mut ed)).is_empty());
+    assert!(ed.picker().is_some());
+    // The accept is spent: a later `y` row does not open by itself.
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/y")]);
+    assert!(opens(&settle(&mut ed)).is_empty());
+    assert!(ed.picker().is_some());
+}
+
+#[test]
+fn the_walk_ending_before_its_last_items_are_matched_keeps_the_accept() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    press(&mut ed, "n");
+    press(&mut ed, "ret");
+    // The match over no items comes back: 0 rows, still listing.
+    settle(&mut ed);
+    // The last items and the end arrive before they are matched.
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/needle")]);
+    ed.picker_listed(walk.picker, walk.source);
+    assert!(ed.picker().is_some());
+    assert_eq!(opens(&settle(&mut ed)), [PathBuf::from("/w/needle")]);
 }

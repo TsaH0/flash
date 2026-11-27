@@ -16,12 +16,6 @@ use crate::selection::{Range, Selection};
 /// What `space j` and the rest say during a macro replay (DECISIONS 103).
 pub(super) const REFUSED_IN_MACRO: &str = "pickers do not run in macros";
 
-/// The screen rows that are not the picker's list, so a page moves by
-/// the rows drawn: the status line, the box's inset above and below,
-/// its border, and the query line with its rule (flash-term's
-/// `render/picker.rs`).
-const PAGE_CHROME: u16 = 7;
-
 /// How an item is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Accept {
@@ -177,10 +171,12 @@ impl Editor {
                 if !p.matched_done(done) {
                     return Effects::default();
                 }
-                // An accept pressed while this match ran (decision 6).
-                let owed = self
-                    .picker_accept_owed
-                    .filter(|&(id, _)| id == p.id() && p.current_shown());
+                // An accept pressed while this match ran (decision 6). With
+                // no row it waits until the rows are final (the walk or
+                // search ended and its last items are matched).
+                let owed = self.picker_accept_owed.filter(|&(id, _)| {
+                    id == p.id() && p.current_shown() && (p.current_row().is_some() || p.settled())
+                });
                 match owed {
                     Some((_, how)) => {
                         self.picker_accept_owed = None;
@@ -213,10 +209,32 @@ impl Editor {
         }
     }
 
+    /// The walk or search `source` of picker `picker` listed everything.
+    /// An accept still waiting for a row is spent if the shown result
+    /// already covers every item (it then does nothing); otherwise the
+    /// match owed for the last items decides.
+    pub fn picker_listed(&mut self, picker: PickerId, source: u64) -> Effects {
+        let Some(p) = self.picker.as_mut().filter(|p| p.id() == picker) else {
+            return Effects::default();
+        };
+        if !p.listed(source) {
+            return Effects::default();
+        }
+        // Its last items may not be matched yet: then the match owed for
+        // them decides.
+        let owed = self
+            .picker_accept_owed
+            .filter(|&(id, _)| id == picker && (p.current_row().is_some() || p.settled()));
+        match owed {
+            Some((_, how)) => self.picker_accept(how),
+            None => Effects::default(),
+        }
+    }
+
     /// Queues the open picker's owed match and the current row's file
     /// preview (from `take_requests`).
     pub(super) fn queue_picker_job(&mut self) {
-        let shown = self.screen.0 >= crate::picker::PREVIEW_MIN_WIDTH;
+        let shown = self.picker_frame().is_some_and(|f| f.has_preview_room());
         let Some(p) = self.picker.as_mut() else {
             return;
         };
@@ -348,8 +366,13 @@ impl Editor {
         }
     }
 
+    /// The picker's box on this screen (above the status line), as drawn.
+    fn picker_frame(&self) -> Option<crate::picker::PickerFrame> {
+        crate::picker::PickerFrame::of(self.screen.0, self.screen.1.saturating_sub(1))
+    }
+
     fn picker_page(&self) -> isize {
-        self.screen.1.saturating_sub(PAGE_CHROME).max(1) as isize
+        self.picker_frame().map_or(1, |f| f.list_rows().max(1)) as isize
     }
 
     /// Opens the current row's item as `how` says. An item whose target is
