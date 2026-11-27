@@ -4318,3 +4318,44 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     also before a cut at the cap.
 - **What would reopen it:** a measured cost from searching a huge file
   whole after its read (then search it in pieces as it is read).
+
+## 116 — The picker's, status line's and frame's look
+
+- **Date:** 2026-11-27 (owner's pasted audit, its UI suggestions)
+- **Decision:**
+  - **Picker:** its name in the top border (`PickerKind::title`), the
+    previewed item's path (relative to the working directory) on the rule
+    over the preview, `▸` before the current row (2 cells before every
+    label), the `>` and the marker in `ui.picker.match`, the count
+    dimmed, a scroll thumb (`┃`) on the list's right edge when the rows
+    take more than a page (first page at the top, last at the bottom),
+    and `Picker::empty_note` centered when there are no rows: `Searching…`
+    while listing, `No matches` / `No items` once a match came back
+    empty, nothing before the first answer or while a dynamic picker's
+    query is unasked (no flicker on open, no stale note after a bad
+    pattern). The target line is highlighted for every item naming a
+    line: jumps, places (global search, compile errors) and language
+    server locations, not only jumps.
+  - **Status line:** a mode badge (` NORMAL ` in `ui.statusline.<mode>`,
+    defaults blue / green / magenta on black, bold; a mode without one
+    is the status line's style in bold; any `ui.statusline.<name>` is a
+    valid scope), then what is typed so far, the document's name and the
+    message on the left; right-aligned the error and warning counts
+    (`E2 W1` in the diagnostics' colors, `Editor::diagnostic_counts`),
+    cursors, `line:col` and the latency, two cells apart from the left.
+    A left text that does not fit names the document by its file name
+    when a message is shown. Paths under the working directory are shown
+    relative (Helix), here and on split rules.
+  - **Frame:** a horizontal split is a `─` rule naming the pane above,
+    that name bold in the text's colors while the pane has focus. Default
+    theme: split rules, popup borders and line numbers gray (bright
+    black); `ui.picker.match` green bold. Selections, cursors and popup
+    selections stay reversed so they show on any palette.
+- **Not done (yet):** syntax colors in previews, undercurl and underline
+  colors for diagnostics (the emitter writes plain underline only; an
+  opt-in style is needed so terminals without `4:3` are not misread), a
+  cursor-line tint (needs a background the 16-color defaults cannot
+  promise), two-column completion items (the popup's lines are plain
+  strings), a per-pane header.
+- **What would reopen it:** the owner's taste; a terminal that misdraws
+  `▸`, `┃` or the badges.

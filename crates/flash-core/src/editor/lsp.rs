@@ -336,6 +336,21 @@ impl Editor {
             .map(|(severity, message)| (*severity, message.as_str()))
     }
 
+    /// How many of `doc`'s diagnostics are errors and how many warnings,
+    /// for the status line. O(diagnostics).
+    pub fn diagnostic_counts(&self, doc: DocumentId) -> (usize, usize) {
+        let Some(lsp) = self.documents.get(doc).and_then(|d| d.lsp_state()) else {
+            return (0, 0);
+        };
+        lsp.messages
+            .iter()
+            .fold((0, 0), |(e, w), (severity, _)| match severity {
+                Severity::Error => (e + 1, w),
+                Severity::Warning => (e, w + 1),
+                _ => (e, w),
+            })
+    }
+
     /// Queues a [`Request::LspSync`] for each attached document with
     /// commits since its last one. O(documents).
     pub(crate) fn queue_lsp_syncs(&mut self) {

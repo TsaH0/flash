@@ -210,6 +210,11 @@ impl Editor {
         self.working_dir = dir;
     }
 
+    /// Flash's working directory, if the frontend set one.
+    pub fn working_dir(&self) -> Option<&std::path::Path> {
+        self.working_dir.as_deref()
+    }
+
     /// The `*compilation*` document, once a compile has run (shown or
     /// not).
     pub fn compilation_doc(&self) -> Option<DocumentId> {

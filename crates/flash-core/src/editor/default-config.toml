@@ -756,22 +756,30 @@ esc = "prompt-no"
 "diagnostic.warning" = { fg = "yellow", modifiers = ["underline"] }
 "diagnostic.info" = { fg = "blue", modifiers = ["underline"] }
 "diagnostic.hint" = "underline"
+# The status line (DECISIONS 116): the mode's name in a colored badge
+# (`ui.statusline.<mode>`; a mode without one is bold), the rest reversed.
 "ui.statusline" = "reverse"
+"ui.statusline.normal" = { fg = "black", bg = "blue", modifiers = ["bold"] }
+"ui.statusline.insert" = { fg = "black", bg = "green", modifiers = ["bold"] }
+"ui.statusline.select" = { fg = "black", bg = "magenta", modifiers = ["bold"] }
 "ui.prompt" = {}
-"ui.separator" = "reverse"
+# Split lines, popup borders and line numbers dimmed (gray: bright black),
+# so they frame the text without competing with it (DECISIONS 116).
+"ui.separator" = { fg = "gray" }
 # The popup over the text (hover, completion; Stage 10) in a rounded
 # border, which sets it apart from the text; the selected item reversed,
 # so it stands out on any terminal.
 "ui.popup" = {}
 "ui.popup.selected" = "reverse"
-"ui.popup.border" = {}
+"ui.popup.border" = { fg = "gray" }
 # Line numbers (Stage 11a), and the primary cursor's line's.
-"ui.linenr" = {}
+"ui.linenr" = { fg = "gray" }
 "ui.linenr.selected" = "bold"
 "ui.virtual.jump-label" = { fg = "red", modifiers = ["bold"] }
 # A picker (Stage 11c-2) is drawn in the popup's styles, its current row
-# in `ui.selection`; the characters matching its query are bold.
-"ui.picker.match" = "bold"
+# in `ui.selection`; the characters matching its query, its `>` and the
+# current row's `▸` in `ui.picker.match`.
+"ui.picker.match" = { fg = "green", modifiers = ["bold"] }
 # Syntax highlighting (Stage 9): `syntax.<capture>` for each highlight
 # query capture; a capture without its own entry uses its nearest prefix
 # (`syntax.function.method` → `syntax.function`), else plain text.

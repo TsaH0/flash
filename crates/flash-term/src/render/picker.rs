@@ -1,17 +1,21 @@
-//! The open picker (Stage 11c-2, DECISIONS 103): a box over the views,
-//! inset one cell from the area above the status line, drawn in the
-//! popup's styles. Its first row is the query (`> ` then the input) with
-//! `matched/total` right-aligned, then a rule, then the rows, the current
-//! one in `ui.selection` and the characters matching the query in
-//! `ui.picker.match`. At 72 columns and wider (and unless `C-t` hid it)
-//! the right half previews the current item: an open document's text,
-//! with the target line centered and highlighted for jumplist entries.
-//! A box too small for its border or inset drops them, so even a 20 × 4
-//! terminal shows the query.
+//! The open picker (Stage 11c-2, DECISIONS 103; look: DECISIONS 116): a
+//! box over the views, inset one cell from the area above the status
+//! line, drawn in the popup's styles, the picker's name in its top
+//! border. Its first row is the query (`> ` then the input) with
+//! `matched/total` right-aligned and dimmed, then a rule, then the rows:
+//! the current one marked `▸` and in `ui.selection`, the characters
+//! matching the query in `ui.picker.match`, a note (`No matches`,
+//! `Searching…`) when there are none, and a scroll thumb on the list's
+//! right edge when they take more than a page. At 72 columns and wider
+//! (and unless `C-t` hid it) the right half previews the current item
+//! under its name: an open document's text, with the target line centered
+//! and highlighted for an item that names a line (a jump, a place, a
+//! language server location). A box too small for its border or inset
+//! drops them, so even a 20 × 4 terminal shows the query.
 
 use flash_core::Text;
 use flash_core::picker::{PickTarget, Picker, PickerFrame, PickerItem, Preview};
-use flash_core::theme::{Attributes, Style, UiStyles};
+use flash_core::theme::{Attributes, Color, Style, UiStyles};
 use flash_core::{Direction, Editor};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -37,6 +41,16 @@ pub(super) fn draw_picker(
     let split = preview.then(|| left + (right - left) / 2 - 1);
     if frame.bordered {
         draw_border(grid, &frame, split, ui.popup_border);
+        let title = ui.popup.patch(BOLD);
+        draw_title(
+            grid,
+            frame.x + 1,
+            frame.right - 1,
+            frame.y,
+            picker.kind().title(),
+            title,
+            ui,
+        );
     }
     let cursor = draw_query(grid, picker, (left, right, top), ui);
     // The rule under the query, then the rows.
@@ -57,6 +71,11 @@ pub(super) fn draw_picker(
             ui.popup_border,
             false,
         );
+        // The previewed item's name on the rule, over the preview.
+        if let Some((sep, item)) = split.zip(picker.item(picker.cursor())) {
+            let name = preview_title(editor, item);
+            draw_title(grid, sep + 1, right, body, &name, ui.popup, ui);
+        }
         body += 1;
     }
     let list_right = split.unwrap_or(right);
@@ -65,18 +84,110 @@ pub(super) fn draw_picker(
         for y in body..bottom {
             grid.put(sep, y, right, "│", 1, ui.popup_border, false);
         }
-        if let Some(item) = picker.item(picker.cursor()) {
-            draw_preview(
-                grid,
-                editor,
-                picker,
-                item,
-                (sep + 2, right, body, bottom),
-                ui,
-            );
-        }
+    }
+    // The scroll thumb on the list's right edge: the separator, else the
+    // border.
+    let edge = split.or(frame.bordered.then(|| frame.right - 1));
+    if let Some(edge) = edge {
+        draw_thumb(grid, picker, edge, (body, bottom), ui);
+    }
+    if let Some(sep) = split
+        && let Some(item) = picker.item(picker.cursor())
+    {
+        draw_preview(
+            grid,
+            editor,
+            picker,
+            item,
+            (sep + 2, right, body, bottom),
+            ui,
+        );
     }
     cursor
+}
+
+/// Bold, patched over a style.
+const BOLD: Style = Style {
+    fg: Color::Reset,
+    bg: Color::Reset,
+    attributes: Attributes::BOLD,
+};
+
+/// Dim, patched over a style.
+const DIM: Style = Style {
+    fg: Color::Reset,
+    bg: Color::Reset,
+    attributes: Attributes::DIM,
+};
+
+/// `─ name ` on a border row from `x`, within `x..right` (dropped if it
+/// does not fit with a cell to spare): the name in `style`, the leading
+/// rule and spaces in the border's style.
+fn draw_title(
+    grid: &mut Grid,
+    x: u16,
+    right: u16,
+    y: u16,
+    name: &str,
+    style: Style,
+    ui: &UiStyles,
+) {
+    let room = usize::from(right.saturating_sub(x));
+    let cells = text_width(name);
+    if name.is_empty() || cells + 4 > room {
+        return;
+    }
+    put_text(grid, x, y, 2, "─ ", 0, ui.popup_border);
+    put_text(grid, x + 2, y, cells as u16, name, 0, style);
+    put_text(grid, x + 2 + cells as u16, y, 1, " ", 0, ui.popup_border);
+}
+
+/// The preview's name: the target's path (relative to Flash's working
+/// directory when under it), else its document's name, else the label.
+fn preview_title(editor: &Editor, item: &PickerItem) -> String {
+    let doc = match &item.target {
+        PickTarget::Document(doc) | PickTarget::Jump { doc, .. } => Some(*doc),
+        PickTarget::Place {
+            open: Some((doc, _)),
+            ..
+        } => Some(*doc),
+        _ => None,
+    };
+    let path = match &item.target {
+        PickTarget::Place { path, .. } | PickTarget::Path(path) => Some(path.as_path()),
+        PickTarget::Lsp(l) => Some(l.path.as_path()),
+        _ => None,
+    };
+    let path = path.or_else(|| editor.document(doc?)?.path());
+    if let Some(path) = path {
+        let shown = editor
+            .working_dir()
+            .and_then(|dir| path.strip_prefix(dir).ok())
+            .unwrap_or(path);
+        return shown.display().to_string();
+    }
+    doc.and_then(|d| editor.document(d)?.name().map(str::to_owned))
+        .unwrap_or_else(|| item.label.clone())
+}
+
+/// The list's scroll thumb on column `x`, rows `top..bottom`, when the
+/// rows take more than one page: its length the page's share of them,
+/// its place the page's among the pages (the list scrolls a page at a
+/// time).
+fn draw_thumb(grid: &mut Grid, picker: &Picker, x: u16, (top, bottom): (u16, u16), ui: &UiStyles) {
+    let height = usize::from(bottom.saturating_sub(top));
+    let rows = picker.rows().len();
+    if height == 0 || rows <= height {
+        return;
+    }
+    // The first page at the top, the last at the bottom.
+    let pages = rows.div_ceil(height);
+    let page = picker.cursor() / height;
+    let length = (height * height / rows).clamp(1, height);
+    let at = page * (height - length) / (pages - 1);
+    for y in top + at as u16..top + (at + length) as u16 {
+        grid.put(x, y, x + 1, "┃", 1, ui.popup, false);
+    }
 }
 
 fn draw_border(grid: &mut Grid, frame: &PickerFrame, split: Option<u16>, style: Style) {
@@ -119,6 +230,10 @@ fn draw_query(
     let at = text_width(&format!("> {}", &query[..picker.query_cursor()]));
     let skip = if at >= cols { at + 1 - cols } else { 0 };
     put_text(grid, left, y, cols as u16, &line, skip, ui.popup);
+    // The `> ` glyph in the match accent, while it is in view.
+    if skip == 0 && cols >= 1 {
+        put_text(grid, left, y, 1, ">", 0, ui.popup.patch(ui.picker_match));
+    }
     let count = format!(
         "{}/{}{}",
         picker.matched(),
@@ -130,13 +245,17 @@ fn draw_query(
     let cells = count.len();
     if used + 2 + cells < cols {
         let x = right - 1 - cells as u16;
-        put_text(grid, x, y, cells as u16, &count, 0, ui.popup);
+        put_text(grid, x, y, cells as u16, &count, 0, ui.popup.patch(DIM));
     }
     Some((left + (at - skip).min(cols - 1) as u16, y))
 }
 
+/// Cells before a row's label: the current row's `▸` and a space.
+const MARKER: u16 = 2;
+
 /// The rows from `top`, a page at a time as Helix scrolls: the page that
-/// holds the cursor.
+/// holds the cursor; the picker's empty note centered instead when there
+/// are none.
 fn draw_rows(
     grid: &mut Grid,
     picker: &Picker,
@@ -145,6 +264,13 @@ fn draw_rows(
 ) {
     let height = usize::from(bottom.saturating_sub(top));
     if height == 0 || right <= left {
+        return;
+    }
+    if let Some(note) = picker.empty_note() {
+        let cells = text_width(note).min(usize::from(right - left)) as u16;
+        let x = left + (right - left - cells) / 2;
+        let y = top + (bottom - top - 1) / 2;
+        put_text(grid, x, y, cells, note, 0, ui.popup.patch(DIM));
         return;
     }
     let cursor = picker.cursor();
@@ -160,13 +286,15 @@ fn draw_rows(
             ui.popup
         };
         grid.fill(left, y, right, style);
-        let x = draw_label(grid, item, &row.highlights, (left, right, y), style, ui);
+        // The current row's marker, in the match accent.
+        if i == cursor {
+            put_text(grid, left, y, 1, "▸", 0, style.patch(ui.picker_match));
+        }
+        let label_x = (left + MARKER).min(right);
+        let x = draw_label(grid, item, &row.highlights, (label_x, right, y), style, ui);
         // The detail, dimmed, two cells after the label.
         if !item.detail.is_empty() && x + 2 < right {
-            let dim = style.patch(Style {
-                attributes: Attributes::DIM,
-                ..Style::default()
-            });
+            let dim = style.patch(DIM);
             let first_line = item.detail.lines().next().unwrap_or("");
             put_text(grid, x + 2, y, right - x - 2, first_line, 0, dim);
         }
@@ -237,7 +365,11 @@ fn draw_preview(
         None => return,
     };
     let first = line.saturating_sub(height / 2);
-    let highlight = matches!(item.target, PickTarget::Jump { .. });
+    // An item that names a line highlights it (not a buffer or a file).
+    let highlight = matches!(
+        item.target,
+        PickTarget::Jump { .. } | PickTarget::Place { .. } | PickTarget::Lsp(_)
+    );
     let tab = usize::from(Editor::DEFAULT_TAB_WIDTH.get());
     let cells = usize::from(right - left);
     for (i, n) in (first..text.line_count()).take(height).enumerate() {

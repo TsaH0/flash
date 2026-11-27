@@ -115,6 +115,23 @@ pub enum PickerKind {
 }
 
 impl PickerKind {
+    /// The name a frontend shows for the picker (its box's title).
+    pub fn title(self) -> &'static str {
+        match self {
+            PickerKind::Files { here: false } => "Files",
+            PickerKind::Files { here: true } => "Files (cwd)",
+            PickerKind::Buffers => "Buffers",
+            PickerKind::Jumps => "Jumplist",
+            PickerKind::Symbols => "Symbols",
+            PickerKind::WorkspaceSymbols => "Workspace symbols",
+            PickerKind::Diagnostics => "Diagnostics",
+            PickerKind::WorkspaceDiagnostics => "Workspace diagnostics",
+            PickerKind::GlobalSearch => "Global search",
+            PickerKind::Commands => "Commands",
+            PickerKind::References => "References",
+        }
+    }
+
     /// A picker whose query goes to its source (a language server, the
     /// global search) rather than the matcher: its items are the source's
     /// answer to the query asked, replaced for each new query.
@@ -623,6 +640,30 @@ impl Picker {
     /// Whether a walk or search may still add items.
     pub fn listing(&self) -> bool {
         self.listing
+    }
+
+    /// What a frontend shows instead of rows when there are none: while a
+    /// walk, search or language server is listing, `Searching…`; once a
+    /// match came back empty, `No matches` (`No items` if there was
+    /// nothing to match). Nothing while a dynamic picker's query is not
+    /// asked yet (or its ask failed), for its empty query, or before the
+    /// first match is answered.
+    pub fn empty_note(&self) -> Option<&'static str> {
+        if !self.rows.is_empty() {
+            return None;
+        }
+        if self.listing {
+            return Some("Searching…");
+        }
+        let unasked = self.rows_stale() || (self.kind.is_dynamic() && self.query().is_empty());
+        if unasked || self.shown_generation.is_none() {
+            return None;
+        }
+        Some(if self.items.is_empty() {
+            "No items"
+        } else {
+            "No matches"
+        })
     }
 
     /// Whether the shown rows answer another query: a dynamic picker's

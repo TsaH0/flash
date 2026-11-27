@@ -217,18 +217,26 @@ fn compose(
         } else {
             let name = editor
                 .view_document(sep.view)
-                .map(|(_, d)| document_name(d))
+                .map(|(_, d)| document_name(editor, d))
                 .unwrap_or_default();
-            grid.fill(r.x, r.y, r.x + r.width, ui.separator);
-            put_text(
-                grid,
-                r.x,
-                r.y,
-                r.width,
-                &format!(" {name}"),
-                0,
-                ui.separator,
-            );
+            // A rule naming the pane above: bold in the text's colors
+            // while that pane has focus.
+            let right = r.x + r.width;
+            for x in r.x..right {
+                grid.put(x, r.y, right, "─", 1, ui.separator, false);
+            }
+            let style = if focus == Some(sep.view) {
+                ui.text.patch(BOLD)
+            } else {
+                ui.separator
+            };
+            let cells = text_width(&name).min(usize::from(r.width.saturating_sub(3)));
+            if cells > 0 {
+                put_text(grid, r.x + 1, r.y, 1, " ", 0, ui.separator);
+                put_text(grid, r.x + 2, r.y, cells as u16, &name, 0, style);
+                let after = r.x + 2 + cells as u16;
+                put_text(grid, after, r.y, 1, " ", 0, ui.separator);
+            }
         }
     }
     // The popup over the text, near the focused view's cursor (Stage 10).
@@ -322,8 +330,7 @@ fn draw_bottom(
         column,
         show_latency.then_some(latency_ns),
     );
-    grid.fill(0, bottom, width, ui.statusline);
-    put_text(grid, 0, bottom, width, &status, 0, ui.statusline);
+    draw_status(grid, editor, view.doc(), &status, (width, bottom), ui);
     cursor.map(|(x, y)| CursorState {
         x,
         y,
@@ -856,15 +863,37 @@ fn per_char_width(g: &str) -> usize {
 }
 
 /// A document's name for the status and separator lines.
-fn document_name(doc: &Document) -> String {
-    // A path, else a document's own name (`*compilation*`), else scratch.
+fn document_name(editor: &Editor, doc: &Document) -> String {
+    // A path (relative to Flash's working directory when under it, as
+    // Helix shows it), else a document's own name (`*compilation*`), else
+    // scratch.
     let name = doc
         .path()
-        .map(|p| p.display().to_string())
+        .map(|p| {
+            editor
+                .working_dir()
+                .and_then(|dir| p.strip_prefix(dir).ok())
+                .filter(|rel| !rel.as_os_str().is_empty())
+                .unwrap_or(p)
+                .display()
+                .to_string()
+        })
         .or_else(|| doc.name().map(str::to_owned))
         .unwrap_or_else(|| "[scratch]".to_owned());
     let modified = if doc.is_modified() { " [+]" } else { "" };
     format!("{name}{modified}")
+}
+
+/// The status line's parts: the mode's name (its badge), what is typed
+/// so far, the left text (the document's name, then a message) and the
+/// right (cursors, the position, the latency).
+struct Status {
+    mode: String,
+    left: String,
+    /// The left text with the document's file name for its name, when
+    /// that differs: drawn instead when the left text does not fit.
+    short: Option<String>,
+    right: String,
 }
 
 fn status_line(
@@ -875,18 +904,18 @@ fn status_line(
     line: usize,
     column: usize,
     latency_ns: Option<u64>,
-) -> String {
+) -> Status {
     let n = selection.ranges().len();
     let cursors = if n == 1 {
         String::new()
     } else {
-        format!("  {n} cursors")
+        format!("{n} cursors  ")
     };
     // The input mode, and keys or a count typed so far.
     let mode = editor
         .modes()
         .info(editor.input_mode())
-        .map_or_else(String::new, |m| m.name.to_uppercase());
+        .map_or_else(String::new, |m| m.name.to_owned());
     let mut pending = String::new();
     // A macro being recorded (Stage 11b-1 T6), as Helix's `[@]`.
     if let Some(register) = editor.recording() {
@@ -916,12 +945,120 @@ fn status_line(
             }),
         message => message.to_owned(),
     };
-    format!(
-        "{mode}{pending}  {}{cursors}  {}:{}{latency}  {message}",
-        document_name(doc),
-        line + 1,
-        column + 1,
-    )
+    let message = if message.is_empty() {
+        message
+    } else {
+        format!("  {message}")
+    };
+    let left = |name: &str| {
+        if pending.is_empty() {
+            format!(" {name}{message}")
+        } else {
+            format!("{pending}  {name}{message}")
+        }
+    };
+    let name = document_name(editor, doc);
+    // A long path gives way to the message: its file name only.
+    let short = doc
+        .path()
+        .and_then(|p| p.file_name())
+        .map(|f| {
+            let modified = if doc.is_modified() { " [+]" } else { "" };
+            format!("{}{modified}", f.to_string_lossy())
+        })
+        .filter(|short| *short != name && !message.is_empty())
+        .map(|short| left(&short));
+    Status {
+        mode,
+        left: left(&name),
+        short,
+        right: format!("{cursors}{}:{}{latency} ", line + 1, column + 1),
+    }
+}
+
+/// Bold, patched over a style.
+const BOLD: Style = Style {
+    fg: flash_core::theme::Color::Reset,
+    bg: flash_core::theme::Color::Reset,
+    attributes: flash_core::theme::Attributes::BOLD,
+};
+
+/// Blank cells kept between the status line's left text and its right
+/// part.
+const GAP: usize = 2;
+
+/// Draws the status line on row `y`: the mode's badge (` NORMAL ` in
+/// `ui.statusline.<mode>`, else the status line's style in bold), the
+/// left text after it, and right-aligned the document's error and
+/// warning counts (in the diagnostics' colors) and the right text. The
+/// right part goes when the badge and it leave no room; a left text that
+/// does not fit names the document by its file name (so a message stays
+/// in view), and is cut to what is left.
+fn draw_status(
+    grid: &mut Grid,
+    editor: &Editor,
+    doc: flash_core::DocumentId,
+    status: &Status,
+    (width, y): (u16, u16),
+    ui: &UiStyles,
+) {
+    grid.fill(0, y, width, ui.statusline);
+    let cols = usize::from(width);
+    let mut x = 0;
+    if !status.mode.is_empty() {
+        let badge = format!(" {} ", status.mode.to_uppercase());
+        let scope = format!("ui.statusline.{}", status.mode.to_lowercase());
+        let style = editor
+            .theme()
+            .get(&scope)
+            .unwrap_or_else(|| ui.statusline.patch(BOLD));
+        let cells = text_width(&badge).min(cols);
+        put_text(grid, 0, y, cells as u16, &badge, 0, style);
+        x = cells;
+    }
+    // The counts, as ` E2 W1`, each in its diagnostic's color only.
+    let (errors, warnings) = editor.diagnostic_counts(doc);
+    let mut counts: Vec<(String, Style)> = Vec::new();
+    for (n, letter, scope) in [
+        (errors, 'E', "diagnostic.error"),
+        (warnings, 'W', "diagnostic.warning"),
+    ] {
+        if n > 0 {
+            let fg = editor.theme().get(scope).unwrap_or_default().fg;
+            let style = ui.statusline.patch(Style {
+                fg,
+                ..Style::default()
+            });
+            counts.push((format!("{letter}{n} "), style));
+        }
+    }
+    let counts_width: usize = counts.iter().map(|(s, _)| s.len()).sum();
+    let right = text_width(&status.right) + counts_width;
+    let room = cols.saturating_sub(x);
+    // Two blank cells between the left text and the right part.
+    let right = if right + GAP <= room { right } else { 0 };
+    let left_room = if right > 0 { room - right - GAP } else { room };
+    let left = match &status.short {
+        Some(short) if text_width(&status.left) > left_room => short,
+        _ => &status.left,
+    };
+    put_text(grid, x as u16, y, left_room as u16, left, 0, ui.statusline);
+    if right > 0 {
+        let mut at = (cols - right) as u16;
+        for (text, style) in &counts {
+            put_text(grid, at, y, text.len() as u16, text, 0, *style);
+            at += text.len() as u16;
+        }
+        put_text(
+            grid,
+            at,
+            y,
+            (cols as u16) - at,
+            &status.right,
+            0,
+            ui.statusline,
+        );
+    }
 }
 
 /// Blank cells between the prompt's input (and its cursor) and a
