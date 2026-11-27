@@ -4135,3 +4135,28 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     out ask ends the wait.
 - **What would reopen it:** several servers per document (Helix asks
   each and merges); Helix's `%column` filters.
+
+## 110 — Stage 11c-2 owner review of Task 5: stale answers and mapped places
+
+- **Date:** 2026-11-27 (owner review of `514236d`, four findings; within
+  DECISIONS 103 and 109)
+- **Decision:**
+  - **Which query the items answer (findings 1, 2):** a workspace symbol
+    picker records the query generation it asked for with each source
+    and the one its items answer. A query edit starts a new source at
+    once, so an answer still due for an older query is dropped when it
+    lands. Its rows are stale whenever they answer another query: an
+    accept waits while an ask for the current query is due, and once
+    that ask fails or times out the waiting accept is spent and a new
+    `ret` does nothing; rows answering an older query are never opened.
+  - **Answers after an edit (finding 3):** a symbol or reference answer
+    is used even if the document changed since the call (same server
+    session and attachment): its places carry the call's revision and
+    are mapped forward when used. Definition, hover and completion still
+    need the call's revision.
+  - **Mapping (finding 4):** a place in an open document is mapped from
+    its revision through the document's history (its start after an
+    insertion there, its end before one), so a picker reopened with
+    `space '` after edits still selects the name. Only when the history
+    no longer reaches that revision is its line and character read
+    against the text now.

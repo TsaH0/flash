@@ -351,6 +351,10 @@ pub struct Picker {
     /// whether it is still listing (more items may come).
     feeding: Option<Arc<AtomicBool>>,
     listing: bool,
+    /// A dynamic picker's query generation when its current source was
+    /// asked, and the one its items answer (`None`: not answered yet).
+    asked: u64,
+    answered: Option<u64>,
     /// File previews read, newest last, and the one asked for.
     previews: VecDeque<(PathBuf, Preview)>,
     preview_asked: Option<PathBuf>,
@@ -378,6 +382,8 @@ impl Picker {
             cut,
             feeding: None,
             listing: false,
+            asked: 0,
+            answered: None,
             previews: VecDeque::new(),
             preview_asked: None,
         }
@@ -503,6 +509,7 @@ impl Picker {
         }
         self.source += 1;
         self.listing = true;
+        self.asked = self.query_generation;
         let cancel = Arc::new(AtomicBool::new(false));
         self.feeding = Some(Arc::clone(&cancel));
         (self.source, cancel)
@@ -527,6 +534,7 @@ impl Picker {
         }
         self.items = Items::default();
         self.cut = !self.items.push(items);
+        self.answered = Some(self.asked);
         self.rows.clear();
         self.matched = 0;
         self.covered = 0;
@@ -536,22 +544,16 @@ impl Picker {
         true
     }
 
-    /// More items are coming for a new query (a dynamic picker's ask is
-    /// due): an accept waits for them.
-    pub(crate) fn awaiting(&mut self) {
-        self.listing = true;
-    }
-
     /// Whether a walk or search may still add items.
     pub fn listing(&self) -> bool {
         self.listing
     }
 
-    /// Whether the shown rows answer an older query: a dynamic picker's
-    /// items are its source's answer for the query asked, so while a new
-    /// one is awaited the rows are not the current query's.
+    /// Whether the shown rows answer another query: a dynamic picker's
+    /// items are its source's answer to the query asked, which may not be
+    /// the query now (an answer is due, or the ask failed).
     pub(crate) fn rows_stale(&self) -> bool {
-        self.kind == PickerKind::WorkspaceSymbols && self.listing
+        self.kind == PickerKind::WorkspaceSymbols && self.answered != Some(self.query_generation)
     }
 
     /// Whether the shown rows are final for the current query: no more
