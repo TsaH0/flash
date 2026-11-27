@@ -221,12 +221,27 @@ pub fn read_preview(path: &Path) -> Preview {
     if meta.is_dir() {
         return Preview::Directory;
     }
+    // By path first, so a FIFO or device is never opened (the open of a
+    // FIFO waits for a writer, holding the shared picker worker).
+    if !meta.is_file() {
+        return Preview::NotAFile;
+    }
     if meta.len() > PREVIEW_MAX_BYTES {
         return Preview::TooLarge;
     }
+    let Ok(file) = File::open(path) else {
+        return Preview::NotFound;
+    };
+    // Then the opened file, in case the path was replaced in between.
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Preview::NotAFile;
+    }
     let mut bytes = Vec::new();
-    let read = File::open(path).and_then(|f| f.take(PREVIEW_MAX_BYTES + 1).read_to_end(&mut bytes));
-    if read.is_err() {
+    if file
+        .take(PREVIEW_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
         return Preview::NotFound;
     }
     if bytes.len() as u64 > PREVIEW_MAX_BYTES {
@@ -748,6 +763,29 @@ mod tests {
         assert_eq!(read_preview(&p("latin1")), Preview::Binary);
         assert_eq!(read_preview(&p("gone")), Preview::NotFound);
         assert_eq!(read_preview(dir.path()), Preview::Directory);
+        assert_eq!(read_preview(Path::new("/dev/null")), Preview::NotAFile);
+    }
+
+    #[test]
+    fn a_fifo_preview_is_refused_without_opening_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        // Opening it would wait for a writer: on a thread, with a bound.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_preview(&fifo)).unwrap());
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("the preview returned"),
+            Preview::NotAFile
+        );
     }
 
     #[test]

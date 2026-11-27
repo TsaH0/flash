@@ -4291,3 +4291,30 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   holds the shared picker worker (and the rankings and previews behind
   it) until its load ends. Options when it is taken up: a size cap, or
   reading and searching in pieces with the stop flag asked between them.
+
+## 115 — Audit follow-ups: picker previews and global search file reads
+
+- **Date:** 2026-11-27 (owner's pasted audit, branch `audit-2026-11-27`)
+- **Decision:**
+  - **Previews of special files:** a preview of a FIFO, device or socket
+    is `<Not a regular file>`, checked by path before the open and on the
+    opened file after it, as `file::load` does. Before, a FIFO reached
+    the open and held the shared picker worker until a writer appeared.
+    The walk lists regular files only, so the case arises from other
+    pickers' paths (LSP locations, buffers, the jumplist) or from a file
+    replaced after it was listed.
+  - **Global search reads (DECISIONS 114's follow-up):** a file not open
+    is read with `file::read_text`, which asks a check about each 64 KiB
+    read: the stop flag ends a large file's read, and a NUL ends it as
+    binary without reading the rest. It does not hash the bytes (search
+    does not save). Results are unchanged; a file is still searched
+    whole once read, so a single huge file costs its read, not its
+    search, before a stop is seen.
+  - **One stat per file only while documents are open:** a walked file
+    is matched to an open document by its (device, inode) only if some
+    open document has one; before, each walked file was stat'ed.
+  - **Result text:** a result's line is copied up to its 256-byte cap
+    after leading whitespace, not whole; trailing whitespace is trimmed
+    also before a cut at the cap.
+- **What would reopen it:** a measured cost from searching a huge file
+  whole after its read (then search it in pieces as it is read).
