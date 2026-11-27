@@ -733,16 +733,23 @@ d"
             .is_empty()
         );
         assert_eq!(asked, 1, "stopped after the first window");
-        // A match far along a long line, one across a window's edge, and
-        // the line counted once.
-        let mut s = "n".repeat((256 << 10) - 3);
-        s.push_str("needle");
-        s.push_str(&"n".repeat(1 << 20));
-        s.push_str("needle\nnext needle\n");
-        let text = Text::from(s.as_str());
+        // Each on its own: the only match straddles the first window's
+        // edge; the only match is far along the line; a line with matches
+        // in two windows counts once.
         let m = Matcher::new("needle").unwrap();
-        let found = m.matching_lines(&text, usize::MAX, &mut || false);
-        assert_eq!(found.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [0, 1]);
+        let lines_of = |s: &str| -> Vec<usize> {
+            let text = Text::from(s);
+            m.matching_lines(&text, usize::MAX, &mut || false)
+                .into_iter()
+                .map(|(l, _)| l)
+                .collect()
+        };
+        let edge = format!("{}needle{}\n", "n".repeat((256 << 10) - 3), "n".repeat(10));
+        assert_eq!(lines_of(&edge), [0], "across the edge");
+        let far = format!("{}needle\n", "n".repeat(1 << 20));
+        assert_eq!(lines_of(&far), [0], "far along");
+        let twice = format!("needle{}needle\nnext needle\n", "n".repeat(1 << 20));
+        assert_eq!(lines_of(&twice), [0, 1], "once per line");
     }
 
     #[test]
