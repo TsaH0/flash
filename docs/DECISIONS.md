@@ -3947,3 +3947,35 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     listed, else on the first row.
 - **What would reopen it:** Helix's `%column` filters (then a label per
   column).
+
+## 105 — Stage 11c-2 Task 2 review: accepts, late file opens, live jumps
+
+- **Date:** 2026-11-27 (fixes to Task 2 made outside the build session,
+  reviewed and extended in it; within DECISIONS 103)
+- **Decision:**
+  - **Accept before the match:** `ret` (and the other accepts) while
+    the shown rows are for an older query is remembered and runs when
+    the current query's match arrives, so a fast `abc ret` is not lost
+    and never opens a row of the older query. A query edit or closing
+    the picker cancels it; a match with no rows does nothing.
+  - **Files open late:** a file or a place in a file that is not open is
+    loaded first; the picker closes (for `ret`, `C-s`, `C-v`) only once
+    it opened. A missing file says `no such file`, is not made as a new
+    file, and the picker stays open. A load finishing after the picker
+    closed or another navigation started opens nothing. A place pushes
+    its jump only once the file opened.
+  - **Jumps** are resolved when accepted, from the jump's live markers
+    (`space '` can reopen a jump picker after edits); a jump no longer
+    in the list says `that jump is gone`. This replaces DECISIONS 104's
+    "resolved when the picker opens".
+  - **Places:** a place whose document's history no longer maps from
+    its revision says `that location is stale`; one whose document
+    closed says `that location is gone`.
+  - **Input:** a paste while the picker is open goes into its query.
+    In `*compilation*` an open picker owns `C-c` (closes it; the run
+    keeps going).
+  - **Diagnostics picker** counts columns from the previous diagnostic
+    on the same line (linear per line, not per diagnostic).
+- **What would reopen it:** Helix's synchronous matching (accepting
+  whatever is shown) if the worker's round trip is ever measured to
+  delay accepts noticeably.

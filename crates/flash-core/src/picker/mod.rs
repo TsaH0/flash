@@ -26,7 +26,7 @@ pub const PICKER_ITEMS_MAX: usize = 1_000_000;
 
 /// A picker, editor-wide and increasing: results name the one they are for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PickerId(pub(crate) u64);
+pub struct PickerId(pub u64);
 
 /// What a picker lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,11 +76,12 @@ pub enum PickTarget {
     },
     /// An open document.
     Document(DocumentId),
-    /// A jumplist entry, resolved when the picker opened (nothing edits
-    /// while a picker is open).
+    /// A jumplist entry. `selection` is for display; `marker` identifies the live entry.
     Jump {
         doc: DocumentId,
         selection: Selection,
+        marker: crate::marker::MarkerId,
+        view: crate::ViewId,
     },
     /// A named command, run as if typed with no count.
     Command(String),
@@ -291,6 +292,17 @@ impl Picker {
 
     pub(crate) fn toggle_preview(&mut self) {
         self.preview = !self.preview;
+    }
+
+    pub(crate) fn current_row(&self) -> Option<&PickerItem> {
+        self.current_shown()
+            .then(|| self.item(self.cursor))
+            .flatten()
+    }
+
+    /// Whether the shown rows are for the current query.
+    pub(crate) fn current_shown(&self) -> bool {
+        self.shown_generation == Some(self.query_generation)
     }
 
     /// The query changed: cancels the running match; one is owed.

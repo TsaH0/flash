@@ -322,6 +322,90 @@ fn accepting_a_closed_buffer_says_so() {
 }
 
 #[test]
+fn picker_paste_does_not_edit_the_buffer() {
+    let (mut ed, docs, _) = three();
+    let revision = ed.document(docs[0]).unwrap().revision();
+    key(&mut ed, "space b");
+    ed.handle(&Event::Paste {
+        text: "hello".into(),
+    });
+    assert_eq!(ed.document(docs[0]).unwrap().text().to_string(), "a text\n");
+    assert_eq!(ed.document(docs[0]).unwrap().revision(), revision);
+    assert_eq!(ed.picker().unwrap().query(), "hello");
+}
+
+#[test]
+fn picker_accept_waits_for_the_current_query() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    press(&mut ed, "z");
+    press(&mut ed, "ret");
+    assert!(ed.picker().is_some());
+}
+
+#[test]
+fn an_accept_before_the_match_runs_when_it_arrives() {
+    let (mut ed, docs, _) = three();
+    key(&mut ed, "space b");
+    // One burst: the query and the accept before any match is back.
+    press(&mut ed, "b");
+    press(&mut ed, "ret");
+    assert!(ed.picker().is_some());
+    settle(&mut ed);
+    assert!(ed.picker().is_none());
+    assert_eq!(ed.view(ed.focus().unwrap()).unwrap().doc, docs[1]);
+}
+
+#[test]
+fn a_query_edit_after_an_early_accept_cancels_it() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    press(&mut ed, "b");
+    press(&mut ed, "ret");
+    press(&mut ed, "c");
+    settle(&mut ed);
+    assert!(ed.picker().is_some());
+}
+
+#[test]
+fn an_early_accept_with_no_match_does_nothing() {
+    let (mut ed, _, _) = three();
+    key(&mut ed, "space b");
+    press(&mut ed, "z");
+    press(&mut ed, "ret");
+    settle(&mut ed);
+    assert!(ed.picker().is_some());
+    press(&mut ed, "backspace");
+    settle(&mut ed);
+    assert!(ed.picker().is_some());
+}
+
+#[test]
+fn picker_missing_file_keeps_picker_open() {
+    let (mut ed, _, _) = three();
+    let path = PathBuf::from("/w/gone");
+    ed.open_picker(
+        crate::picker::PickerKind::Files { here: true },
+        vec![PickerItem {
+            target: PickTarget::Path(path.clone()),
+            ..item("gone")
+        }],
+    );
+    settle(&mut ed);
+    let reqs = key(&mut ed, "ret");
+    let target = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::Open { target, .. } => Some(*target),
+            _ => None,
+        })
+        .unwrap();
+    ed.opened_at(path.clone(), target, Err(crate::file::LoadError::NotFound));
+    assert!(ed.document_at(&path).is_none());
+    assert!(ed.picker().is_some());
+}
+
+#[test]
 fn space_j_lists_jumps_and_opens_one() {
     let mut ed = Editor::new(80, 24);
     let doc = ed.open(Text::from("one\ntwo\nthree\n"), Some("/w/j.rs".into()));
@@ -334,6 +418,15 @@ fn space_j_lists_jumps_and_opens_one() {
     assert_eq!(ed.picker().unwrap().item(0).unwrap().detail, "three");
     key(&mut ed, "ret");
     assert_eq!(ed.cursor_position(v), Some(8));
+    // A retained picker must resolve the live jump markers again.
+    ed.commit(
+        v,
+        Transaction::new(ChangeSet::from_edits(14, [(0..0, "++")]).unwrap(), None),
+    )
+    .unwrap();
+    key(&mut ed, "space '");
+    key(&mut ed, "ret");
+    assert_eq!(ed.cursor_position(v), Some(10));
     covers(&ed, &["normal space j"]);
 }
 
