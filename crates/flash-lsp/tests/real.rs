@@ -134,9 +134,13 @@ fn kind_of(body: &ReplyBody) -> String {
         ReplyBody::Hover(Some(_)) => "hover".into(),
         ReplyBody::Definition(Some(_)) => "definition".into(),
         ReplyBody::Completion(items) if !items.is_empty() => format!("{} items", items.len()),
-        ReplyBody::Hover(None) | ReplyBody::Definition(None) | ReplyBody::Completion(_) => {
-            "empty".into()
-        }
+        ReplyBody::Locations(l) if !l.is_empty() => format!("{} locations", l.len()),
+        ReplyBody::Symbols(s) if !s.is_empty() => format!("{} symbols", s.len()),
+        ReplyBody::Hover(None)
+        | ReplyBody::Definition(None)
+        | ReplyBody::Completion(_)
+        | ReplyBody::Locations(_)
+        | ReplyBody::Symbols(_) => "empty".into(),
         ReplyBody::Failed(m) => format!("failed: {m}"),
         ReplyBody::TimedOut => "timed out".into(),
     }
@@ -154,10 +158,10 @@ fn measure(
     let opened = Instant::now();
     let mut p = Probe::open(path, text);
     let attach_ms = opened.elapsed().as_millis();
-    let (hover_kind, hover_at) = probes[0];
+    let (hover_kind, hover_at) = probes[0].clone();
     let warm = Instant::now();
     loop {
-        let (_, body) = p.ask(hover_kind, hover_at);
+        let (_, body) = p.ask(hover_kind.clone(), hover_at);
         if matches!(body, ReplyBody::Hover(Some(_))) {
             break;
         }
@@ -170,11 +174,11 @@ fn measure(
     let warm_ms = warm.elapsed().as_millis();
     let mut rows = Vec::new();
     let mut answers = Vec::new();
-    for &(kind, at) in probes {
+    for (kind, at) in probes.iter().cloned() {
         let mut times = Vec::new();
         let mut what = String::new();
         for _ in 0..3 {
-            let (ms, body) = p.ask(kind, at);
+            let (ms, body) = p.ask(kind.clone(), at);
             times.push(ms.to_string());
             what = kind_of(&body);
             answers.push(body);

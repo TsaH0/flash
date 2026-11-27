@@ -306,6 +306,10 @@ fn preview_of<'a>(
             line_col.map_or(0, |lc| lc.line.saturating_sub(1) as usize),
         ),
         PickTarget::Path(path) => in_file(path, 0),
+        PickTarget::Lsp(l) => match l.open {
+            Some((doc, _, at)) if editor.document(doc).is_some() => in_doc(doc, at),
+            _ => in_file(&l.path, l.line as usize),
+        },
         PickTarget::Command(_) => None,
     }
 }

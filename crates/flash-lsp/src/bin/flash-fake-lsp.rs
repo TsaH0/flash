@@ -40,6 +40,13 @@
 //!   with `"answers": true` lists the ids of the answers received.
 //! - `--canonical-uris`: publish diagnostics under the URI of the file's
 //!   canonical path (links resolved), as servers that resolve them do.
+//! - Pickers (Stage 11c-2): `textDocument/documentSymbol` answers each
+//!   `fn NAME` of the document as a `DocumentSymbol` (kind 12) whose
+//!   children are the `let NAME`s on its line; `workspace/symbol` answers
+//!   every `fn NAME` of every open document whose name contains the
+//!   query, flat, with `containerName` `fake`; `textDocument/references`
+//!   answers every occurrence of the word at the position, the first
+//!   left out unless `includeDeclaration` is true.
 //! - `--stale-on-reopen`: when a URI it closed is opened again, publish
 //!   one diagnostic ("stale") under the version that URI had when it was
 //!   closed, instead of anything for the new open: a late publish from
@@ -170,6 +177,40 @@ fn position(s: &str, at: usize, utf16: bool) -> Value {
         prefix.len()
     };
     json!({ "line": line, "character": character })
+}
+
+/// The range `start..end` of `s`.
+fn span(s: &str, start: usize, end: usize, utf16: bool) -> Value {
+    json!({ "start": position(s, start, utf16), "end": position(s, end, utf16) })
+}
+
+/// Each word following `prefix` in `s`: its offset and the word.
+fn words_after<'a>(s: &'a str, prefix: &str) -> Vec<(usize, &'a str)> {
+    s.match_indices(prefix)
+        .map(|(i, _)| i + prefix.len())
+        .map(|at| {
+            let len = s[at..]
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(s.len() - at);
+            (at, &s[at..at + len])
+        })
+        .filter(|(_, w)| !w.is_empty())
+        .collect()
+}
+
+/// The offsets of `word` in `s` as a whole word.
+fn occurrences(s: &str, word: &str) -> Vec<usize> {
+    if word.is_empty() {
+        return Vec::new();
+    }
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    s.match_indices(word)
+        .map(|(i, _)| i)
+        .filter(|&i| {
+            !s[..i].chars().next_back().is_some_and(part)
+                && !s[i + word.len()..].chars().next().is_some_and(part)
+        })
+        .collect()
 }
 
 fn main() {
@@ -440,6 +481,68 @@ fn main() {
             "textDocument/hover" => {
                 let p = &params["position"];
                 json!({ "contents": { "kind": "plaintext", "value": format!("hover {}:{} cancelled {cancelled}", p["line"], p["character"]) } })
+            }
+            "textDocument/documentSymbol" => {
+                let text = docs.get(uri).cloned().unwrap_or_default();
+                let symbols: Vec<Value> = words_after(&text, "fn ")
+                    .into_iter()
+                    .map(|(at, name)| {
+                        let line_end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+                        let children: Vec<Value> = words_after(&text[..line_end], "let ")
+                            .into_iter()
+                            .filter(|&(c, _)| c > at)
+                            .map(|(c, child)| {
+                                let r = span(&text, c, c + child.len(), utf16);
+                                json!({ "name": child, "kind": 13, "range": r, "selectionRange": r })
+                            })
+                            .collect();
+                        let r = span(&text, at, at + name.len(), utf16);
+                        json!({ "name": name, "kind": 12, "range": r, "selectionRange": r,
+                                "children": children })
+                    })
+                    .collect();
+                json!(symbols)
+            }
+            "workspace/symbol" => {
+                let query = params["query"].as_str().unwrap_or_default();
+                let mut uris: Vec<&String> = docs.keys().collect();
+                uris.sort();
+                let symbols: Vec<Value> = uris
+                    .into_iter()
+                    .flat_map(|u| {
+                        let text = &docs[u];
+                        words_after(text, "fn ")
+                            .into_iter()
+                            .filter(|(_, name)| name.contains(query))
+                            .map(|(at, name)| {
+                                json!({ "name": name, "kind": 12, "containerName": "fake",
+                                        "location": { "uri": u, "range": span(text, at, at + name.len(), utf16) } })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                json!(symbols)
+            }
+            "textDocument/references" => {
+                let text = docs.get(uri).cloned().unwrap_or_default();
+                let at = offset(&text, &params["position"], utf16);
+                let word = |c: char| c.is_alphanumeric() || c == '_';
+                let start = text[..at]
+                    .char_indices()
+                    .rev()
+                    .find(|&(_, c)| !word(c))
+                    .map_or(0, |(i, c)| i + c.len_utf8());
+                let end = text[at..]
+                    .find(|c: char| !word(c))
+                    .map_or(text.len(), |i| at + i);
+                let name = &text[start..end];
+                let declaration = params["context"]["includeDeclaration"] == true;
+                let found: Vec<Value> = occurrences(&text, name)
+                    .into_iter()
+                    .skip(usize::from(!declaration))
+                    .map(|o| json!({ "uri": uri, "range": span(&text, o, o + name.len(), utf16) }))
+                    .collect();
+                json!(found)
             }
             "textDocument/definition" => json!({
                 "uri": uri,

@@ -20,8 +20,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flash_core::lsp::{
-    Call, CallKind, CompletionItem, Diagnostic, Diagnostics, Location, MAX_DIAGNOSTICS, Reply,
-    ReplyBody, ServerConfig, Severity, Sync,
+    Call, CallKind, CompletionItem, Diagnostic, Diagnostics, Location, LocationEnd,
+    MAX_DIAGNOSTICS, Reply, ReplyBody, ServerConfig, Severity, Symbol, Sync,
 };
 use flash_core::{DocumentId, Request, Revision, Text};
 use serde_json::{Value, json};
@@ -1285,6 +1285,23 @@ impl Manager {
             "textDocument": { "uri": d.uri },
             "position": { "line": line, "character": character },
         });
+        let (method, params) = match &call.kind {
+            CallKind::Definition => ("textDocument/definition", position),
+            CallKind::Hover => ("textDocument/hover", position),
+            CallKind::Completion => ("textDocument/completion", position),
+            // The declaration included, as Helix's default
+            // (`goto-reference-include-declaration`).
+            CallKind::References => {
+                let mut params = position;
+                params["context"] = json!({ "includeDeclaration": true });
+                ("textDocument/references", params)
+            }
+            CallKind::DocumentSymbols => (
+                "textDocument/documentSymbol",
+                json!({ "textDocument": { "uri": d.uri } }),
+            ),
+            CallKind::WorkspaceSymbols { query } => ("workspace/symbol", json!({ "query": query })),
+        };
         // The calls this one replaces: cancelled on their servers, never
         // answered.
         for s in self.servers.values_mut() {
@@ -1299,17 +1316,12 @@ impl Manager {
                 send_notification(s, "$/cancelRequest", json!({ "id": id }));
             }
         }
-        let method = match call.kind {
-            CallKind::Definition => "textDocument/definition",
-            CallKind::Hover => "textDocument/hover",
-            CallKind::Completion => "textDocument/completion",
-        };
         let server = self.servers.get_mut(&key).expect("present");
         let id = server.next_id;
         server.next_id += 1;
         let deadline = Instant::now() + self.options.timeout;
         // Behind its document's sync in the same writer queue.
-        let sent = send_body(server, request_body(id, method, position));
+        let sent = send_body(server, request_body(id, method, params));
         if sent {
             server.pending.insert(id, Pending::Call { call, deadline });
         } else {
@@ -1478,7 +1490,44 @@ impl Manager {
         let Some((text, lone_cr)) = d.text_at(call.revision) else {
             return ReplyBody::Failed("stale reply".into());
         };
-        match call.kind {
+        // Places in the call's own document are where its text was at the
+        // call's revision (the server answers in order); elsewhere, where
+        // the open document's text is now, as a definition's.
+        let snapshot = Snapshot {
+            doc: call.doc,
+            revision: call.revision,
+            text,
+            lone_cr,
+        };
+        match &call.kind {
+            CallKind::References => {
+                let locations = result.as_array().map_or(&[][..], Vec::as_slice);
+                ReplyBody::Locations(
+                    locations
+                        .iter()
+                        .filter_map(|l| {
+                            let range = l.get("range")?;
+                            self.place(l.get("uri")?.as_str()?, range, encoding, Some(&snapshot))
+                        })
+                        .collect(),
+                )
+            }
+            CallKind::DocumentSymbols | CallKind::WorkspaceSymbols { .. } => {
+                let symbols = flatten_symbols(result)
+                    .into_iter()
+                    .filter_map(|raw| {
+                        let uri = raw.uri.unwrap_or(&d.uri);
+                        let location = self.place(uri, raw.range, encoding, Some(&snapshot))?;
+                        Some(Symbol {
+                            name: raw.name,
+                            kind: raw.kind,
+                            container: raw.container,
+                            location,
+                        })
+                    })
+                    .collect();
+                ReplyBody::Symbols(symbols)
+            }
             CallKind::Hover => ReplyBody::Hover(hover_text(&result["contents"])),
             CallKind::Definition => {
                 let location = match result {
@@ -1517,24 +1566,44 @@ impl Manager {
         }
     }
 
-    /// A `Location` or `LocationLink`.
+    /// A `Location` or `LocationLink` (a definition: its start only).
     fn location(&self, l: &Value, encoding: Encoding) -> Option<Location> {
         let uri = l.get("uri").or_else(|| l.get("targetUri"))?.as_str()?;
         let range = l.get("range").or_else(|| l.get("targetSelectionRange"))?;
+        let mut location = self.place(uri, range, encoding, None)?;
+        location.end = None;
+        Some(location)
+    }
+
+    /// `range` in `uri`'s file: converted to offsets if the file is open
+    /// (in `snapshot`'s text if it is that document, else in its text
+    /// now), with the range's end.
+    fn place(
+        &self,
+        uri: &str,
+        range: &Value,
+        encoding: Encoding,
+        snapshot: Option<&Snapshot<'_>>,
+    ) -> Option<Location> {
         let line = uint(&range["start"]["line"])?;
         let character = uint(&range["start"]["character"])?;
+        let end = uint(&range["end"]["line"]).zip(uint(&range["end"]["character"]));
         let mut path = uri_to_path(uri)?;
         let resolved = std::cell::OnceCell::new();
         let found = self.docs.iter().find(|(_, d)| d.is_at(&path, &resolved));
-        let open = found.map(|(doc, d)| {
-            (
-                *doc,
-                d.revision,
-                from_position(&d.text, line, character, encoding, d.lone_cr()),
-            )
-        });
-        // The document's own spelling of the path, if it is open.
-        if let Some((_, d)) = found {
+        let convert = |text: &Text, lone_cr: bool, (l, c): (u32, u32)| {
+            from_position(text, l, c, encoding, lone_cr)
+        };
+        let mut open = None;
+        let mut end_offset = None;
+        if let Some((doc, d)) = found {
+            let (revision, text, lone_cr) = match snapshot.filter(|s| s.doc == *doc) {
+                Some(s) => (s.revision, s.text, s.lone_cr),
+                None => (d.revision, &d.text, d.lone_cr()),
+            };
+            open = Some((*doc, revision, convert(text, lone_cr, (line, character))));
+            end_offset = end.map(|e| convert(text, lone_cr, e));
+            // The document's own spelling of the path.
             path = d.path.clone();
         }
         Some(Location {
@@ -1543,6 +1612,11 @@ impl Manager {
             line,
             character,
             utf16: encoding == Encoding::Utf16,
+            end: end.map(|(line, character)| LocationEnd {
+                line,
+                character,
+                offset: end_offset,
+            }),
         })
     }
 
@@ -1902,6 +1976,70 @@ fn queue_publish(by_uri: &mut HashMap<String, Value>, params: Value) {
 /// An LSP `uinteger` (a line or character), saturated to `u32::MAX`: a
 /// larger one lies past any text and is clamped to its end, never wrapped
 /// to a small one (owner audit).
+/// A call's document as the call saw it: places in it are converted
+/// against this text.
+struct Snapshot<'a> {
+    doc: DocumentId,
+    revision: Revision,
+    text: &'a Text,
+    lone_cr: bool,
+}
+
+/// A symbol from a reply before conversion: its file (`None`: the call's
+/// document) and the range to go to.
+#[derive(Debug, PartialEq)]
+struct RawSymbol<'a> {
+    name: String,
+    kind: u32,
+    container: Option<String>,
+    uri: Option<&'a str>,
+    range: &'a Value,
+}
+
+/// The symbols of a `documentSymbol` or `workspace/symbol` answer, in
+/// order: a nested `DocumentSymbol` tree flattened depth first, each
+/// child with its parent's name as its container and its name's range
+/// (`selectionRange`, as Helix); a flat `SymbolInformation` with its
+/// `containerName` and location's range. An entry without a range (a
+/// `WorkspaceSymbol` whose location is only a URI) is skipped.
+fn flatten_symbols(result: &Value) -> Vec<RawSymbol<'_>> {
+    let top = result.as_array().map_or(&[][..], Vec::as_slice);
+    let mut out = Vec::new();
+    // Depth first, in order, without recursion (a reply can nest deeply).
+    let mut stack: Vec<(&Value, Option<&str>)> = top.iter().rev().map(|v| (v, None)).collect();
+    while let Some((v, parent)) = stack.pop() {
+        let Some(name) = v["name"].as_str() else {
+            continue;
+        };
+        let kind = uint(&v["kind"]).unwrap_or(0);
+        if let Some(location) = v.get("location") {
+            if location.get("range").is_some() {
+                out.push(RawSymbol {
+                    name: name.to_owned(),
+                    kind,
+                    container: v["containerName"].as_str().map(str::to_owned),
+                    uri: location["uri"].as_str(),
+                    range: &location["range"],
+                });
+            }
+            continue;
+        }
+        if let Some(range) = v.get("selectionRange").or_else(|| v.get("range")) {
+            out.push(RawSymbol {
+                name: name.to_owned(),
+                kind,
+                container: parent.map(str::to_owned),
+                uri: None,
+                range,
+            });
+        }
+        if let Some(children) = v["children"].as_array() {
+            stack.extend(children.iter().rev().map(|c| (c, Some(name))));
+        }
+    }
+    out
+}
+
 fn uint(v: &Value) -> Option<u32> {
     v.as_u64().map(|n| u32::try_from(n).unwrap_or(u32::MAX))
 }
@@ -2179,6 +2317,71 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn range(sl: u32, sc: u32, el: u32, ec: u32) -> Value {
+        json!({ "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } })
+    }
+
+    #[test]
+    fn document_symbols_are_flattened_with_containers() {
+        // Nested: depth first, the name's range, the parent as container.
+        let nested = json!([
+            { "name": "outer", "kind": 2, "range": range(0, 0, 9, 1),
+              "selectionRange": range(0, 4, 0, 9),
+              "children": [
+                { "name": "inner", "kind": 12, "range": range(1, 0, 3, 1),
+                  "selectionRange": range(1, 3, 1, 8),
+                  "children": [
+                    { "name": "deep", "kind": 13, "range": range(2, 4, 2, 8) }
+                  ] },
+                { "name": "second", "kind": 12, "range": range(4, 0, 4, 9),
+                  "selectionRange": range(4, 3, 4, 9) }
+              ] },
+            { "name": "after", "kind": 23, "range": range(10, 0, 10, 5),
+              "selectionRange": range(10, 0, 10, 5) }
+        ]);
+        let got: Vec<(String, u32, Option<String>, u32)> = flatten_symbols(&nested)
+            .into_iter()
+            .map(|r| {
+                (
+                    r.name,
+                    r.kind,
+                    r.container,
+                    uint(&r.range["start"]["character"]).unwrap(),
+                )
+            })
+            .collect();
+        let want = [
+            ("outer", 2, None, 4),
+            ("inner", 12, Some("outer"), 3),
+            ("deep", 13, Some("inner"), 4),
+            ("second", 12, Some("outer"), 3),
+            ("after", 23, None, 0),
+        ];
+        let want: Vec<_> = want
+            .iter()
+            .map(|&(n, k, c, ch)| (n.to_owned(), k, c.map(str::to_owned), ch))
+            .collect();
+        assert_eq!(got, want);
+        // Flat: the container's name and the location's file and range; a
+        // workspace symbol with only a URI is skipped.
+        let flat = json!([
+            { "name": "f", "kind": 12, "containerName": "m",
+              "location": { "uri": "file:///w/b.rs", "range": range(3, 1, 3, 2) } },
+            { "name": "lazy", "kind": 12, "location": { "uri": "file:///w/c.rs" } }
+        ]);
+        let got = flatten_symbols(&flat);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (
+                got[0].name.as_str(),
+                got[0].container.as_deref(),
+                got[0].uri
+            ),
+            ("f", Some("m"), Some("file:///w/b.rs"))
+        );
+        assert!(flatten_symbols(&Value::Null).is_empty());
+    }
 
     /// Owner audit: a line or character past `u32::MAX` was truncated
     /// (line 2^32 read as line 0). It saturates, so it lands past the

@@ -43,11 +43,14 @@ pub(crate) struct PendingCall {
     /// The view's mode when asked: hover and completion answers are shown
     /// only if it is still the view's mode.
     mode: ModeId,
+    /// A workspace symbol call's picker and the source its answer fills
+    /// (Stage 11c-2).
+    picker: Option<(crate::picker::PickerId, u64)>,
 }
 
 impl PendingCall {
-    pub(crate) fn kind(&self) -> CallKind {
-        self.kind
+    pub(crate) fn kind(&self) -> &CallKind {
+        &self.kind
     }
 }
 
@@ -415,7 +418,7 @@ impl Editor {
             doc,
             revision,
             offset: at,
-            kind,
+            kind: kind.clone(),
         }));
         self.lsp_call = Some(PendingCall {
             id,
@@ -428,6 +431,7 @@ impl Editor {
             attachment,
             auto,
             mode,
+            picker: None,
         });
         Effects {
             requests: true,
@@ -480,10 +484,28 @@ impl Editor {
             }
         }
         match reply.body {
-            ReplyBody::Failed(why) => (self.notify(format_args!("language server: {why}")), Failed),
-            ReplyBody::TimedOut => (self.notify("language server: no answer in time"), TimedOut),
+            // A workspace symbol picker waiting for this answer stops
+            // waiting: an accept settles against what it has.
+            ReplyBody::Failed(why) => {
+                let fx = self.notify(format_args!("language server: {why}"));
+                (fx.or(self.picker_call_ended(call.picker)), Failed)
+            }
+            ReplyBody::TimedOut => {
+                let fx = self.notify("language server: no answer in time");
+                (fx.or(self.picker_call_ended(call.picker)), TimedOut)
+            }
             ReplyBody::Definition(None) => (self.notify("no definition found"), Empty),
             ReplyBody::Definition(Some(location)) => (self.goto_location(location), Used),
+            ReplyBody::Locations(locations) => self.references_answered(locations),
+            ReplyBody::Symbols(symbols) => match call.picker {
+                Some((picker, source)) => {
+                    let n = symbols.len();
+                    let fx = self.workspace_symbols_answered(picker, source, symbols);
+                    (fx, if n == 0 { Empty } else { Used })
+                }
+                None if symbols.is_empty() => (self.notify("no symbols found"), Empty),
+                None => (self.symbols_answered(symbols), Used),
+            },
             ReplyBody::Hover(_) | ReplyBody::Completion(_) if !in_place => stale,
             ReplyBody::Hover(text) => match text.filter(|t| !t.trim().is_empty()) {
                 Some(text) => (self.show_popup(&call, PopupContent::Hover(text)), Used),
@@ -684,7 +706,7 @@ impl Editor {
 
     /// Moves to a definition: in a document open in the editor, now; else
     /// once its file has loaded ([`Editor::opened`]).
-    fn goto_location(&mut self, location: Location) -> Effects {
+    pub(super) fn goto_location(&mut self, location: Location) -> Effects {
         // An LSP jump is saved on the jumplist first (Helix's
         // `jump_to_location`).
         if let Some(view) = self.focus {
@@ -731,6 +753,65 @@ impl Editor {
         Effects {
             requests: true,
             ..Effects::default()
+        }
+    }
+
+    /// Where `location` is in a document open now: its document and byte
+    /// range (start..end; the start alone without an end). Converted
+    /// offsets are used at their revision; after an edit, or for a
+    /// document opened since, the line and character are converted
+    /// against its text now.
+    pub(super) fn lsp_range_now(
+        &self,
+        location: &Location,
+    ) -> Option<(DocumentId, std::ops::Range<usize>)> {
+        let end_of = |document: &Document| {
+            location
+                .end
+                .map(|e| position_in(document, e.line, e.character, location.utf16))
+        };
+        if let Some((doc, revision, start)) = location.open
+            && let Some(document) = self.documents.get(doc)
+        {
+            if document.revision() == revision {
+                let end = location.end.and_then(|e| e.offset).unwrap_or(start);
+                return Some((doc, start..end.max(start)));
+            }
+            let start = position_in(document, location.line, location.character, location.utf16);
+            let end = end_of(document).unwrap_or(start);
+            return Some((doc, start..end.max(start)));
+        }
+        let doc = self.document_at(&location.path)?;
+        let document = self.documents.get(doc)?;
+        let start = position_in(document, location.line, location.character, location.utf16);
+        let end = end_of(document).unwrap_or(start);
+        Some((doc, start..end.max(start)))
+    }
+
+    /// `location`'s file is being opened for navigation `self.navigation`:
+    /// once it loads, the cursor goes to the location's start
+    /// ([`lsp_opened`](Self::lsp_opened)).
+    pub(super) fn await_lsp_goto(&mut self, location: &Location) {
+        self.lsp_goto = Some(PendingGoto {
+            visit: self.navigation,
+            path: location.path.clone(),
+            line: location.line,
+            character: location.character,
+            utf16: location.utf16,
+        });
+    }
+
+    /// Whether a location is waiting for `path` to load for `visit`.
+    pub(super) fn lsp_goto_waits(&self, path: &std::path::Path, visit: Option<u64>) -> bool {
+        self.lsp_goto
+            .as_ref()
+            .is_some_and(|g| g.path == path && Some(g.visit) == visit)
+    }
+
+    /// The outstanding call's answer fills picker `picker`'s `source`.
+    pub(super) fn attach_call_to_picker(&mut self, picker: crate::picker::PickerId, source: u64) {
+        if let Some(call) = self.lsp_call.as_mut() {
+            call.picker = Some((picker, source));
         }
     }
 

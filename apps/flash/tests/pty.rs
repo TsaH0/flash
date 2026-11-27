@@ -1431,6 +1431,56 @@ fn a_server_flooding_diagnostics_does_not_hold_up_typing() {
     s.assert_restored();
 }
 
+/// Stage 11c-2: `space s` asks the server, lists its symbols, and picking
+/// one selects its name; `g r` lists the references.
+#[test]
+fn space_s_and_g_r_use_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("a.rs");
+    fs::write(&doc, "fn alpha() {}\nfn beta() { alpha(); alpha(); }\n").unwrap();
+    let config = lsp_config(dir.path(), &fake_server(), &[]);
+    let mut s = Session::start_in(
+        dir.path(),
+        &[Path::new("--config"), &config, Path::new("a.rs")],
+        &[],
+    );
+    s.wait_ready();
+    s.wait_until("the server", |s| s.text().contains("test: started"));
+    let before = s.text().len();
+    s.send(b" s");
+    s.wait_until("the symbols", |s| {
+        let after = unstyled(&s.text()[before..]);
+        after.contains("alpha") && after.contains("beta") && after.contains("2/2")
+    });
+    // `beta`, then `i` inserts at the selection's start: before `beta`.
+    s.send(b"beta\r");
+    let before = s.text().len();
+    s.wait_until("the picker closed", |s| {
+        s.text()[before..].contains("NORMAL") || s.text().ends_with("NORMAL")
+    });
+    s.send(b"iX\x03");
+    s.wait_until("inserted before beta", |s| {
+        unstyled(&s.text()).contains("fn Xbeta")
+    });
+    // `g r` on `alpha` (first line): its declaration and two calls.
+    let before = s.text().len();
+    s.send(b"ggfagr");
+    s.wait_until("the references", |s| {
+        let after = unstyled(&s.text()[before..]);
+        after.contains("a.rs:1") && after.contains("a.rs:2") && after.contains("3/3")
+    });
+    // Esc on its own read (with `:` it would be Alt+:).
+    let before = s.text().len();
+    s.send(b"\x1b");
+    s.wait_until("the picker closed", |s| {
+        s.text()[before..].contains("NORMAL")
+    });
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
 /// Quitting with a server that never answers `shutdown` and ignores
 /// `exit` still exits promptly (the server is killed), terminal restored.
 #[test]

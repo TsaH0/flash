@@ -8,13 +8,17 @@ use std::path::{Path, PathBuf};
 use super::builtin::Body;
 use super::commands::{OpenTarget, Place};
 use super::lsp::LSP_NAMESPACE;
-use super::{Context, DocumentId, Editor, Effects, ModeId, Request, ViewId, key_name};
-use crate::lsp::Severity;
+use super::{Context, DocumentId, Editor, Effects, ModeId, Request, Timestamp, ViewId, key_name};
+use crate::lsp::{CallKind, Location, Severity, Symbol};
 use crate::picker::{MatchDone, PickTarget, Picker, PickerId, PickerItem, PickerKind};
 use crate::selection::{Range, Selection};
 
 /// What `space j` and the rest say during a macro replay (DECISIONS 103).
 pub(super) const REFUSED_IN_MACRO: &str = "pickers do not run in macros";
+
+/// How long a workspace symbol query rests before it is asked (Helix's
+/// dynamic query debounce).
+const REQUERY_DELAY: std::time::Duration = std::time::Duration::from_millis(275);
 
 /// How an item is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +40,23 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
         "picker-files-here",
         "Pick a file under Flash's working directory (space F).",
         |ed, _| ed.open_files_picker(true),
+    ),
+    (
+        "picker-symbols",
+        "Pick a symbol of the focused document (language server; space s).",
+        |ed, _| ed.ask_for_picker(CallKind::DocumentSymbols),
+    ),
+    (
+        "picker-workspace-symbols",
+        "Pick a symbol of the workspace; the query is asked of the language server \
+         (space S).",
+        |ed, _| ed.open_workspace_symbols_picker(),
+    ),
+    (
+        "goto-references",
+        "List the references to the symbol under the cursor, its declaration \
+         included, and go to one (language server; g r).",
+        |ed, _| ed.ask_for_picker(CallKind::References),
     ),
     (
         "picker-buffers",
@@ -175,7 +196,10 @@ impl Editor {
                 // no row it waits until the rows are final (the walk or
                 // search ended and its last items are matched).
                 let owed = self.picker_accept_owed.filter(|&(id, _)| {
-                    id == p.id() && p.current_shown() && (p.current_row().is_some() || p.settled())
+                    id == p.id()
+                        && p.current_shown()
+                        && !p.rows_stale()
+                        && (p.current_row().is_some() || p.settled())
                 });
                 match owed {
                     Some((_, how)) => {
@@ -352,6 +376,13 @@ impl Editor {
         if p.query.input() != before {
             p.query_changed();
             self.picker_accept_owed = None;
+            // A workspace symbol picker asks its server again once the
+            // query has not changed for 275 ms (Helix's debounce).
+            if p.kind() == PickerKind::WorkspaceSymbols {
+                p.awaiting();
+                let due = self.now.saturating_add(REQUERY_DELAY);
+                self.picker_requery = Some((p.id(), due));
+            }
         }
         shown()
     }
@@ -382,11 +413,12 @@ impl Editor {
         let Some(p) = self.picker.as_ref() else {
             return Effects::default();
         };
-        // The rows shown are for an older query, or none is shown while
-        // more may come: accept once the current query has a row (a fast
-        // `abc ret`, or `ret` on 0/0 during a walk), or does nothing once
-        // its rows are final.
-        if !p.current_shown() || (p.current_row().is_none() && !p.settled()) {
+        // The rows shown are for an older query (or a dynamic picker's
+        // answer to one), or none is shown while more may come: accept
+        // once the current query has a row (a fast `abc ret`, `ret` on 0/0
+        // during a walk, `ret` before the server's answer), or does
+        // nothing once its rows are final.
+        if !p.current_shown() || p.rows_stale() || (p.current_row().is_none() && !p.settled()) {
             self.picker_accept_owed = Some((p.id(), how));
             return Effects::default();
         }
@@ -412,6 +444,12 @@ impl Editor {
                 line_col,
                 ..
             } => Some((path.clone(), *line_col)),
+            // A file not open: loaded, then the cursor goes to the
+            // location's start as for a definition.
+            PickTarget::Lsp(location) if self.lsp_range_now(location).is_none() => {
+                self.await_lsp_goto(location);
+                Some((location.path.clone(), None))
+            }
             _ => None,
         };
         if let Some((path, at)) = pending {
@@ -468,6 +506,18 @@ impl Editor {
                 Ok(self.select_in(view, Selection::single(Range::new(ends[0], ends[1]))))
             }
             PickTarget::Place { .. } => Err(self.notify("that location is gone")),
+            PickTarget::Lsp(location) => {
+                let Some((doc, range)) = self.lsp_range_now(&location) else {
+                    return Err(self.notify("that location is gone"));
+                };
+                if let Some(v) = origin {
+                    self.push_jump(v);
+                }
+                let view = self.view_for(doc, place)?;
+                // The cursor at the start, as Helix flips the range.
+                let selection = Selection::single(Range::new(range.end, range.start));
+                Ok(self.select_in(view, selection))
+            }
             PickTarget::Path(_) => unreachable!("file opens are asynchronous"),
             PickTarget::Command(_) => Ok(Effects::default()),
         }
@@ -553,6 +603,203 @@ impl Editor {
             (Some(path), _) => self.shown_path(path),
             (None, Some(name)) => name.to_owned(),
             (None, None) => "[scratch]".to_owned(),
+        }
+    }
+
+    /// `space s` / `g r`: asks the focused document's server; the answer
+    /// opens the picker ([`symbols_answered`](Self::symbols_answered),
+    /// [`references_answered`](Self::references_answered)).
+    fn ask_for_picker(&mut self, kind: CallKind) -> Effects {
+        if self.replaying() {
+            return self.notify(REFUSED_IN_MACRO);
+        }
+        let Some(view) = self.focus else {
+            return Effects::default();
+        };
+        self.lsp_request(view, kind)
+    }
+
+    /// `space S`: opens the picker at once and asks the server for the
+    /// empty query; each query change asks again after the debounce.
+    /// Without a server the status line says so and nothing opens.
+    fn open_workspace_symbols_picker(&mut self) -> Effects {
+        if self.replaying() {
+            return self.notify(REFUSED_IN_MACRO);
+        }
+        let Some(view) = self.focus else {
+            return Effects::default();
+        };
+        let asked = self.next_lsp_call;
+        let call = self.lsp_request(
+            view,
+            CallKind::WorkspaceSymbols {
+                query: String::new(),
+            },
+        );
+        if self.next_lsp_call == asked {
+            return call;
+        }
+        let fx = call.or(self.open_picker(PickerKind::WorkspaceSymbols, Vec::new()));
+        self.feed_from_call();
+        fx
+    }
+
+    /// The outstanding call fills the open picker (a new source, its items
+    /// awaited).
+    fn feed_from_call(&mut self) {
+        if let Some(p) = self.picker.as_mut() {
+            let (source, _) = p.feed();
+            let id = p.id();
+            self.attach_call_to_picker(id, source);
+        }
+    }
+
+    /// The workspace symbol query due by `now` is asked.
+    pub(super) fn fire_picker_requery(&mut self, now: Timestamp) -> Effects {
+        let Some((id, _)) = self.picker_requery.take_if(|(_, due)| *due <= now) else {
+            return Effects::default();
+        };
+        let Some(query) = self
+            .picker
+            .as_ref()
+            .filter(|p| p.id() == id)
+            .map(|p| p.query().to_owned())
+        else {
+            return Effects::default();
+        };
+        let Some(view) = self.focus else {
+            return Effects::default();
+        };
+        let asked = self.next_lsp_call;
+        let fx = self.lsp_request(view, CallKind::WorkspaceSymbols { query });
+        if self.next_lsp_call == asked {
+            // Not asked (the server stopped; the status line says why):
+            // the listing ends, so an accept settles.
+            let source = self.picker.as_mut().map(|p| p.feed().0);
+            return fx.or(self.picker_call_ended(source.map(|s| (id, s))));
+        }
+        self.feed_from_call();
+        fx
+    }
+
+    /// A workspace symbol call for `picker` ended without symbols: its
+    /// listing ends, so an accept settles.
+    pub(super) fn picker_call_ended(&mut self, picker: Option<(PickerId, u64)>) -> Effects {
+        match picker {
+            Some((id, source)) => self.picker_listed(id, source),
+            None => Effects::default(),
+        }
+    }
+
+    /// `space s`'s answer: the picker of the document's symbols.
+    pub(super) fn symbols_answered(&mut self, symbols: Vec<Symbol>) -> Effects {
+        let items = symbols
+            .into_iter()
+            .map(|s| self.symbol_item(s, false))
+            .collect();
+        self.open_picker(PickerKind::Symbols, items)
+    }
+
+    /// `space S`'s answer for `source`: the picker's items replaced.
+    pub(super) fn workspace_symbols_answered(
+        &mut self,
+        picker: PickerId,
+        source: u64,
+        symbols: Vec<Symbol>,
+    ) -> Effects {
+        let items: Vec<PickerItem> = symbols
+            .into_iter()
+            .map(|s| self.symbol_item(s, true))
+            .collect();
+        let replaced = self
+            .picker
+            .as_mut()
+            .filter(|p| p.id() == picker)
+            .is_some_and(|p| p.replace_items(source, items));
+        if !replaced {
+            return Effects::default();
+        }
+        shown().or(self.picker_listed(picker, source))
+    }
+
+    /// `g r`'s answer: none says so, one is gone to, more are picked
+    /// from (Helix's `goto_impl`).
+    pub(super) fn references_answered(
+        &mut self,
+        locations: Vec<Location>,
+    ) -> (Effects, crate::lsp::ReplyOutcome) {
+        use crate::lsp::ReplyOutcome::{Empty, Used};
+        match locations.len() {
+            0 => (self.notify("no references found"), Empty),
+            1 => {
+                let location = locations.into_iter().next().expect("one");
+                (self.goto_lsp_range(location), Used)
+            }
+            _ => {
+                let items = locations
+                    .into_iter()
+                    .map(|l| self.reference_item(l))
+                    .collect();
+                (self.open_picker(PickerKind::References, items), Used)
+            }
+        }
+    }
+
+    /// Goes to `location` with its range selected, the cursor at its
+    /// start (Helix's `jump_to_location`), recording the jump; a file not
+    /// open is loaded and the cursor put at the start.
+    fn goto_lsp_range(&mut self, location: Location) -> Effects {
+        let Some((doc, range)) = self.lsp_range_now(&location) else {
+            return self.goto_location(location);
+        };
+        if let Some(v) = self.focus {
+            self.push_jump(v);
+        }
+        self.navigation += 1;
+        match self.view_for(doc, Place::Focused) {
+            Ok(view) => {
+                let selection = Selection::single(Range::new(range.end, range.start));
+                self.select_in(view, selection)
+            }
+            Err(fx) => fx,
+        }
+    }
+
+    /// A symbol's row: its name (matched), then its kind, container and,
+    /// for the workspace, its file.
+    fn symbol_item(&self, symbol: Symbol, workspace: bool) -> PickerItem {
+        let mut detail = crate::lsp::symbol_kind_name(symbol.kind).to_owned();
+        if let Some(container) = symbol.container.filter(|c| !c.is_empty()) {
+            detail.push_str("  ");
+            detail.push_str(&container);
+        }
+        if workspace {
+            detail.push_str("  ");
+            detail.push_str(&self.shown_path(&symbol.location.path));
+        }
+        PickerItem {
+            label: symbol.name,
+            detail,
+            target: PickTarget::Lsp(symbol.location),
+        }
+    }
+
+    /// A reference's row: `path:line` (matched), then the line's text if
+    /// its document is open.
+    fn reference_item(&self, location: Location) -> PickerItem {
+        let label = format!("{}:{}", self.shown_path(&location.path), location.line + 1);
+        let detail = self
+            .lsp_range_now(&location)
+            .and_then(|(doc, range)| {
+                let text = self.documents.get(doc)?.text();
+                let line = text.line_of_offset(range.start).ok()?;
+                Some(text.line(line).ok()?.to_string().trim().to_owned())
+            })
+            .unwrap_or_default();
+        PickerItem {
+            label,
+            detail,
+            target: PickTarget::Lsp(location),
         }
     }
 

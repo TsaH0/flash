@@ -153,6 +153,9 @@ pub enum PickTarget {
     },
     /// A named command, run as if typed with no count.
     Command(String),
+    /// A language server's place (a symbol's name, a reference): its
+    /// range selected, the cursor at its start (Stage 11c-2).
+    Lsp(crate::lsp::Location),
 }
 
 /// A picker's items: append-only chunks.
@@ -454,6 +457,7 @@ impl Picker {
             | PickTarget::Place {
                 path, open: None, ..
             } => Some(path),
+            PickTarget::Lsp(l) if l.open.is_none() => Some(&l.path),
             _ => None,
         }
     }
@@ -512,9 +516,42 @@ impl Picker {
         current
     }
 
+    /// Replaces every item with `items` from `source` (a dynamic
+    /// picker's answer for a new query). Whether `source` was current.
+    pub(crate) fn replace_items(&mut self, source: u64, items: Vec<PickerItem>) -> bool {
+        if source != self.source {
+            return false;
+        }
+        if let Some(r) = self.running.take() {
+            r.cancel.store(true, Ordering::Relaxed);
+        }
+        self.items = Items::default();
+        self.cut = !self.items.push(items);
+        self.rows.clear();
+        self.matched = 0;
+        self.covered = 0;
+        self.shown_generation = None;
+        self.cursor = 0;
+        self.wanted = true;
+        true
+    }
+
+    /// More items are coming for a new query (a dynamic picker's ask is
+    /// due): an accept waits for them.
+    pub(crate) fn awaiting(&mut self) {
+        self.listing = true;
+    }
+
     /// Whether a walk or search may still add items.
     pub fn listing(&self) -> bool {
         self.listing
+    }
+
+    /// Whether the shown rows answer an older query: a dynamic picker's
+    /// items are its source's answer for the query asked, so while a new
+    /// one is awaited the rows are not the current query's.
+    pub(crate) fn rows_stale(&self) -> bool {
+        self.kind == PickerKind::WorkspaceSymbols && self.listing
     }
 
     /// Whether the shown rows are final for the current query: no more
@@ -570,7 +607,13 @@ impl Picker {
         Some(MatchJob {
             picker: self.id,
             query_generation: self.query_generation,
-            query: self.query.input().to_owned(),
+            // A dynamic picker's query goes to its source, not the matcher
+            // (Helix's workspace symbols: the name column is not filtered).
+            query: if self.kind == PickerKind::WorkspaceSymbols {
+                String::new()
+            } else {
+                self.query.input().to_owned()
+            },
             items: self.items.chunks().to_vec(),
             limit: PICKER_ROWS,
             cancel,

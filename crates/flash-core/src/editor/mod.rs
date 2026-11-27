@@ -419,6 +419,9 @@ pub struct Editor {
     /// An accept pressed before the current query's match came back: it
     /// runs when that match arrives, and a query edit cancels it.
     picker_accept_owed: Option<(crate::picker::PickerId, picker::Accept)>,
+    /// A workspace symbol picker's query changed: asked of the server
+    /// when the debounce ends (Stage 11c-2).
+    picker_requery: Option<(crate::picker::PickerId, Timestamp)>,
     /// When each document was last focused, for the buffer picker
     /// (`focus_to` stamps it).
     focused_at: slotmap::SecondaryMap<DocumentId, u64>,
@@ -503,6 +506,7 @@ impl Editor {
             next_picker: 1,
             picker_open: None,
             picker_accept_owed: None,
+            picker_requery: None,
             focused_at: slotmap::SecondaryMap::new(),
             focus_clock: 0,
             navigation: 0,

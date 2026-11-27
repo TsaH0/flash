@@ -129,6 +129,7 @@ fn a_definition_uses_the_documents_lone_cr_count() {
             line,
             character,
             utf16: true,
+            end: None,
         }))
     };
     press(&mut ed, "g d");
@@ -160,6 +161,7 @@ fn a_definition_in_the_same_document_moves_the_cursor() {
             line: 0,
             character: 3,
             utf16: true,
+            end: None,
         })),
     ));
     assert!(fx.selection);
@@ -186,6 +188,7 @@ fn a_definition_in_a_file_not_open_moves_the_cursor_once_it_loads() {
             line: 1,
             character: 3,
             utf16: true,
+            end: None,
         })),
     ));
     assert_eq!(
@@ -229,6 +232,7 @@ fn review_an_older_definition_load_does_not_take_the_focus_back() {
             line: 0,
             character: 1,
             utf16: true,
+            end: None,
         })),
     ));
     let target = ed
@@ -251,6 +255,7 @@ fn review_an_older_definition_load_does_not_take_the_focus_back() {
             line: 0,
             character: 3,
             utf16: true,
+            end: None,
         })),
     ));
     assert_eq!(ed.cursor_position(view), Some(3));
@@ -275,6 +280,7 @@ fn a_definition_past_the_line_end_or_the_last_line_is_clamped() {
             line: 0,
             character: 99,
             utf16: false,
+            end: None,
         })),
     ));
     ed.opened("b.rs".into(), Ok(loaded("ab\r\ncd\n")));
@@ -302,6 +308,7 @@ fn a_definition_in_another_open_document_focuses_its_view() {
             line: 0,
             character: 3,
             utf16: true,
+            end: None,
         })),
     ));
     assert_eq!(ed.focus(), Some(b_view));
@@ -357,7 +364,7 @@ fn space_k_shows_hover_until_the_next_key_which_acts_as_usual() {
     press(&mut ed, "space k");
     let call = one_call(&mut ed);
     assert_eq!(
-        (call.kind, call.offset, call.doc),
+        (call.kind.clone(), call.offset, call.doc),
         (CallKind::Hover, 4, doc)
     );
     let fx = ed.lsp_reply(reply(&call, ReplyBody::Hover(Some("a: i32".into()))));
@@ -427,6 +434,7 @@ fn a_reply_after_the_text_changed_is_dropped() {
             line: 0,
             character: 0,
             utf16: true,
+            end: None,
         })),
     ));
     assert_eq!(
@@ -492,7 +500,7 @@ fn completing() -> (Editor, DocumentId, ViewId, Call) {
     assert_eq!(text(&ed, doc), "let x = ve\n");
     press(&mut ed, "C-space");
     let call = one_call(&mut ed);
-    assert_eq!((call.kind, call.offset), (CallKind::Completion, 10));
+    assert_eq!((call.kind.clone(), call.offset), (CallKind::Completion, 10));
     (ed, doc, view, call)
 }
 
