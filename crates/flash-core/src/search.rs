@@ -23,6 +23,36 @@ pub struct Matcher {
     pattern: Arc<str>,
 }
 
+/// `pattern` made case-insensitive unless it holds an uppercase letter
+/// of its own (Helix's `search.smart_case`, as grep's `case_smart`): the
+/// letters of escapes (`\W`, `\p{Lu}`, `\x{41}`) do not count.
+pub fn smart_case(pattern: &str) -> String {
+    let mut chars = pattern.chars();
+    let mut upper = false;
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            // The escape's letter, and a braced argument after it.
+            if let Some(e) = chars.next()
+                && matches!(e, 'p' | 'P' | 'x' | 'u' | 'U')
+                && chars.clone().next() == Some('{')
+            {
+                for c in chars.by_ref() {
+                    if c == '}' {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        upper |= c.is_uppercase();
+    }
+    if upper {
+        pattern.to_owned()
+    } else {
+        format!("(?i){pattern}")
+    }
+}
+
 /// The pattern did not compile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternError(pub String);
@@ -186,6 +216,59 @@ impl Matcher {
             }
         }
         Ok(())
+    }
+
+    /// The lines of `text` holding a match (Stage 11c-2's global search),
+    /// in order, each once: its number and its byte range without the
+    /// terminator. At most `limit`. `stop` is asked every 1,024 lines
+    /// searched; once it says so the lines found so far are returned.
+    /// After a line's first match the search goes on from the next line.
+    pub fn matching_lines(
+        &self,
+        text: &Text,
+        limit: usize,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Vec<(usize, Range<usize>)> {
+        const CHECK_EVERY: usize = 1_024;
+        let total = text.byte_len();
+        let mut found = Vec::new();
+        let mut pos = 0;
+        let mut next_check = CHECK_EVERY;
+        while pos < total && found.len() < limit {
+            let mut first = None;
+            if self
+                .each_from(text, pos, |m| {
+                    first = Some(m);
+                    false
+                })
+                .is_err()
+            {
+                break;
+            }
+            let Some(m) = first else {
+                break;
+            };
+            let Ok(line) = text.line_of_offset(m.start) else {
+                break;
+            };
+            if line >= next_check {
+                if stop() {
+                    break;
+                }
+                next_check = line + CHECK_EVERY;
+            }
+            let (Ok(content), Ok(whole)) =
+                (text.line_range(line), text.line_range_with_terminator(line))
+            else {
+                break;
+            };
+            found.push((line, content));
+            if whole.end <= pos {
+                break;
+            }
+            pos = whole.end;
+        }
+        found
     }
 
     /// The first match starting at or after `from`, else (wrapping) the
@@ -493,6 +576,114 @@ impl Cursor for Chunks<'_> {
 )]
 mod tests {
     use proptest::prelude::*;
+
+    // ---- Stage 11c-2: global search ----
+
+    fn lines(pattern: &str, text: &str) -> Vec<(usize, String)> {
+        let text = Text::from(text);
+        let m = Matcher::new(&smart_case(pattern)).unwrap();
+        m.matching_lines(&text, 100, &mut || false)
+            .into_iter()
+            .map(|(n, r)| (n, text.slice(r).unwrap().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn matching_lines_finds_each_line_once() {
+        assert_eq!(
+            lines(
+                "a",
+                "a a
+b
+ca
+d"
+            ),
+            [(0, "a a".to_owned()), (2, "ca".to_owned())],
+            "two matches on a line give one row; a CRLF line has no CR"
+        );
+        assert!(
+            lines(
+                "z", "abc
+"
+            )
+            .is_empty()
+        );
+        // A match at the very end, a last line with no terminator.
+        assert_eq!(
+            lines(
+                "d$", "x
+d"
+            ),
+            [(1, "d".to_owned())]
+        );
+        // The limit stops the search.
+        let text = Text::from(
+            "a
+"
+            .repeat(10)
+            .as_str(),
+        );
+        let m = Matcher::new("a").unwrap();
+        assert_eq!(m.matching_lines(&text, 3, &mut || false).len(), 3);
+        // So does the stop flag, checked every 1,024 lines.
+        let text = Text::from(
+            "a
+"
+            .repeat(5_000)
+            .as_str(),
+        );
+        let mut asked = 0;
+        let found = m.matching_lines(&text, usize::MAX, &mut || {
+            asked += 1;
+            true
+        });
+        assert_eq!((found.len(), asked), (1_024, 1));
+    }
+
+    #[test]
+    fn smart_case_matches_any_case_without_uppercase() {
+        assert_eq!(
+            lines(
+                "abc",
+                "ABC
+abc
+aBc
+"
+            )
+            .len(),
+            3
+        );
+        assert_eq!(
+            lines(
+                "aBc",
+                "ABC
+abc
+aBc
+"
+            ),
+            [(2, "aBc".to_owned())]
+        );
+        // Escapes are not letters of the pattern: `\W` and `\p{Lu}` keep
+        // it case-insensitive.
+        assert_eq!(
+            lines(
+                r"a\Wb", "A-B
+"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            lines(
+                r"\p{Lu}x", "AX
+"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(smart_case("Ab"), "Ab");
+        assert_eq!(smart_case("ab"), "(?i)ab");
+    }
 
     use super::*;
     use crate::strategies::text_strategy;

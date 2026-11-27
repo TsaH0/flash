@@ -414,8 +414,8 @@ pub struct Editor {
     picker: Option<crate::picker::Picker>,
     last_picker: Option<crate::picker::Picker>,
     next_picker: u64,
-    /// Pending picker navigation: visit, originating picker, close on success.
-    picker_open: Option<(u64, crate::picker::PickerId, bool)>,
+    /// A file a picker's accept is loading (Stage 11c-2).
+    picker_open: Option<picker::PickerOpen>,
     /// An accept pressed before the current query's match came back: it
     /// runs when that match arrives, and a query edit cancels it.
     picker_accept_owed: Option<(crate::picker::PickerId, picker::Accept)>,

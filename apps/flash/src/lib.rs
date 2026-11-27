@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod grep;
 pub mod io;
 pub mod latency;
 pub mod picker;

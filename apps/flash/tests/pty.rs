@@ -2053,6 +2053,43 @@ fn an_accept_typed_during_a_walk_opens_the_file_listed_later() {
     s.assert_restored();
 }
 
+/// Stage 11c-2: `space /` searches the working directory 275 ms after
+/// the query last changed; picking a result opens its file with the whole
+/// line selected, so `d` deletes the line.
+#[test]
+fn space_slash_searches_and_selects_the_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("start.txt"), "start\n").unwrap();
+    fs::write(root.join("other.txt"), "keep\nthe Needle line\nkeep too\n").unwrap();
+    let mut s = Session::start_in(root, &[Path::new("start.txt")], &[]);
+    s.wait_ready();
+    s.wait_until("start.txt shown", |s| unstyled(&s.text()).contains("start"));
+    let before = s.text().len();
+    // Smart case: a lowercase query finds `Needle`.
+    s.send(b" /needle");
+    s.wait_until("the result", |s| {
+        let after = unstyled(&s.text()[before..]);
+        after.contains("other.txt:2") && after.contains("1/1")
+    });
+    let before = s.text().len();
+    s.send(b"\r");
+    s.wait_until("other.txt open, the picker closed", |s| {
+        let after = unstyled(&s.text()[before..]);
+        after.contains("NORMAL") && after.contains("other.txt")
+    });
+    s.send(b"d:w\r");
+    let other = root.join("other.txt");
+    s.wait_until("the line deleted and saved", |_| {
+        fs::read_to_string(&other).is_ok_and(|t| t == "keep\nkeep too\n")
+    });
+    s.wait_saved();
+    s.send(b":q\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
 /// `text` without its CSI escape sequences (styles split drawn text).
 fn unstyled(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

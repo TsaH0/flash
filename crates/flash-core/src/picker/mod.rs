@@ -115,6 +115,18 @@ pub enum PickerKind {
     References,
 }
 
+impl PickerKind {
+    /// A picker whose query goes to its source (a language server, the
+    /// global search) rather than the matcher: its items are the source's
+    /// answer to the query asked, replaced for each new query.
+    pub fn is_dynamic(self) -> bool {
+        matches!(
+            self,
+            PickerKind::WorkspaceSymbols | PickerKind::GlobalSearch
+        )
+    }
+}
+
 /// One entry: `label` is matched and shown, `detail` only shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerItem {
@@ -280,6 +292,49 @@ impl PartialEq for WalkJob {
 }
 
 impl Eq for WalkJob {}
+
+/// Results a global search lists at most (DECISIONS 103).
+pub const PICKER_SEARCH_MAX: usize = 100_000;
+
+/// An open document's text, searched instead of its file (unsaved edits
+/// are found), with what a result in it is converted against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenText {
+    pub path: PathBuf,
+    pub doc: DocumentId,
+    pub revision: Revision,
+    pub text: Text,
+}
+
+/// A global search (`space /`): the lines matching `matcher` in the files
+/// under `root` the file walk lists, open documents from memory; handed
+/// back in batches through [`crate::Editor::picker_items`] with `source`,
+/// at most `limit`. Stops when `cancel` is set (a newer query, the picker
+/// closed).
+#[derive(Debug, Clone)]
+pub struct SearchFilesJob {
+    pub picker: PickerId,
+    pub source: u64,
+    pub matcher: crate::search::Matcher,
+    pub root: PathBuf,
+    pub open: Vec<OpenText>,
+    pub limit: usize,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl PartialEq for SearchFilesJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.picker == other.picker
+            && self.source == other.source
+            && self.matcher.pattern() == other.matcher.pattern()
+            && self.root == other.root
+            && self.open == other.open
+            && self.limit == other.limit
+            && Arc::ptr_eq(&self.cancel, &other.cancel)
+    }
+}
+
+impl Eq for SearchFilesJob {}
 
 /// A file to read for the preview, answered through
 /// [`crate::Editor::picker_preview`].
@@ -555,6 +610,14 @@ impl Picker {
         true
     }
 
+    /// The walk or search `source` stopped at its limit: the count says
+    /// `listing stopped`.
+    pub(crate) fn mark_cut(&mut self, source: u64) {
+        if source == self.source {
+            self.cut = true;
+        }
+    }
+
     /// Whether a walk or search may still add items.
     pub fn listing(&self) -> bool {
         self.listing
@@ -564,7 +627,7 @@ impl Picker {
     /// items are its source's answer to the query asked, which may not be
     /// the query now (an answer is due, or the ask failed).
     pub(crate) fn rows_stale(&self) -> bool {
-        self.kind == PickerKind::WorkspaceSymbols && self.answered != Some(self.query_generation)
+        self.kind.is_dynamic() && self.answered != Some(self.query_generation)
     }
 
     /// Whether the shown rows are final for the current query: no more
@@ -624,7 +687,7 @@ impl Picker {
             items_generation: self.items_generation,
             // A dynamic picker's query goes to its source, not the matcher
             // (Helix's workspace symbols: the name column is not filtered).
-            query: if self.kind == PickerKind::WorkspaceSymbols {
+            query: if self.kind.is_dynamic() {
                 String::new()
             } else {
                 self.query.input().to_owned()

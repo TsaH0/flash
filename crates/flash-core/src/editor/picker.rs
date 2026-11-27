@@ -20,6 +20,18 @@ pub(super) const REFUSED_IN_MACRO: &str = "pickers do not run in macros";
 /// dynamic query debounce).
 const REQUERY_DELAY: std::time::Duration = std::time::Duration::from_millis(275);
 
+/// An accepted item whose file is loading: for navigation `visit`, from
+/// picker `picker`; `close`: the picker closes once it opens;
+/// `whole_line`: the line the cursor lands on is selected (a global
+/// search result, as Helix).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PickerOpen {
+    pub(super) visit: u64,
+    pub(super) picker: PickerId,
+    pub(super) close: bool,
+    pub(super) whole_line: bool,
+}
+
 /// How an item is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Accept {
@@ -57,6 +69,13 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
         "List the references to the symbol under the cursor, its declaration \
          included, and go to one (language server; g r).",
         |ed, _| ed.ask_for_picker(CallKind::References),
+    ),
+    (
+        "picker-global-search",
+        "Search the files under the working directory for a pattern (a regex, \
+         case-insensitive unless it has an uppercase letter); pick a matching \
+         line (space /).",
+        |ed, _| ed.open_global_search(),
     ),
     (
         "picker-buffers",
@@ -385,7 +404,7 @@ impl Editor {
             self.picker_accept_owed = None;
             // A workspace symbol picker asks its server again once the
             // query has not changed for 275 ms (Helix's debounce).
-            if p.kind() == PickerKind::WorkspaceSymbols {
+            if p.kind().is_dynamic() {
                 // A new source: an answer still due for the older query is
                 // dropped when it lands.
                 p.feed();
@@ -469,7 +488,14 @@ impl Editor {
         };
         if let Some((path, at)) = pending {
             let id = self.picker.as_ref().expect("selected picker item").id();
-            self.picker_open = Some((self.navigation, id, how != Accept::Stay));
+            let whole_line =
+                self.picker.as_ref().map(Picker::kind) == Some(PickerKind::GlobalSearch);
+            self.picker_open = Some(PickerOpen {
+                visit: self.navigation,
+                picker: id,
+                close: how != Accept::Stay,
+                whole_line,
+            });
             return self.request_open(path, place, self.focus, at);
         }
         let opened = self.open_target(target, place);
@@ -591,6 +617,22 @@ impl Editor {
         fx
     }
 
+    /// Selects the whole line `view`'s cursor is on, its terminator
+    /// included (a global search result, as Helix).
+    pub(super) fn select_cursor_line(&mut self, view: ViewId) -> Effects {
+        let Some(at) = self.cursor_position(view) else {
+            return Effects::default();
+        };
+        let Some(range) = self.view_document(view).and_then(|(_, d)| {
+            let text = d.text();
+            text.line_range_with_terminator(text.line_of_offset(at).ok()?)
+                .ok()
+        }) else {
+            return Effects::default();
+        };
+        self.select_in(view, Selection::single(Range::new(range.start, range.end)))
+    }
+
     fn select_in(&mut self, view: ViewId, selection: Selection) -> Effects {
         let mut fx = self.reselect(view, |_, _| Ok::<_, String>(selection));
         fx = fx.or(self.enforce_min(view));
@@ -682,6 +724,9 @@ impl Editor {
         else {
             return Effects::default();
         };
+        if self.picker.as_ref().map(Picker::kind) == Some(PickerKind::GlobalSearch) {
+            return self.start_global_search(&query);
+        }
         let Some(view) = self.focus else {
             return Effects::default();
         };
@@ -695,6 +740,95 @@ impl Editor {
         }
         self.feed_from_call();
         fx
+    }
+
+    /// `space /`: an empty global search picker; a query is searched for
+    /// 275 ms after it last changed.
+    fn open_global_search(&mut self) -> Effects {
+        let fx = self.open_picker(PickerKind::GlobalSearch, Vec::new());
+        // Nothing is asked for the empty query, and nothing will come.
+        if let Some(p) = self.picker.as_mut() {
+            let (source, _) = p.feed();
+            p.replace_items(source, Vec::new());
+            p.listed(source);
+        }
+        fx
+    }
+
+    /// Searches for `query` from Flash's working directory (Helix's
+    /// `global_search`): the old search stops and its results go. A
+    /// pattern that does not compile says so; the empty query searches
+    /// nothing.
+    fn start_global_search(&mut self, query: &str) -> Effects {
+        let root = self
+            .working_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let open: Vec<crate::picker::OpenText> = self
+            .documents
+            .iter()
+            .filter_map(|(doc, d)| {
+                Some(crate::picker::OpenText {
+                    path: self.absolute(d.path()?),
+                    doc,
+                    revision: d.revision(),
+                    text: d.text().clone(),
+                })
+            })
+            .collect();
+        let matcher = if query.is_empty() {
+            None
+        } else {
+            match crate::search::Matcher::new(&crate::search::smart_case(query)) {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    let fx = self.notify(e.to_string());
+                    let Some(p) = self.picker.as_mut() else {
+                        return fx;
+                    };
+                    // Nothing is searched: the listing ends, and the old
+                    // results (another query's) are never opened.
+                    let (source, _) = p.feed();
+                    let id = p.id();
+                    return fx.or(self.picker_listed(id, source));
+                }
+            }
+        };
+        let Some(p) = self.picker.as_mut() else {
+            return Effects::default();
+        };
+        let (source, cancel) = p.feed();
+        p.replace_items(source, Vec::new());
+        let id = p.id();
+        let Some(matcher) = matcher else {
+            return shown().or(self.picker_listed(id, source));
+        };
+        self.requests
+            .push(Request::PickerSearch(crate::picker::SearchFilesJob {
+                picker: id,
+                source,
+                matcher,
+                root,
+                open,
+                limit: crate::picker::PICKER_SEARCH_MAX,
+                cancel,
+            }));
+        shown().or(Effects {
+            requests: true,
+            ..Effects::default()
+        })
+    }
+
+    /// The walk or search `source` of picker `picker` stopped at its
+    /// limit.
+    pub fn picker_cut(&mut self, picker: PickerId, source: u64) -> Effects {
+        match self.picker.as_mut() {
+            Some(p) if p.id() == picker => {
+                p.mark_cut(source);
+                shown()
+            }
+            _ => Effects::default(),
+        }
     }
 
     /// A workspace symbol call for `picker` ended without symbols: its
