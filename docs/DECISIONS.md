@@ -4243,3 +4243,31 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     does not take text typed at the start of the next line.
 - **What would reopen it:** multi-line matches longer than the overrun
   (then a pattern that can match a line break is searched whole).
+
+## 113 — Stage 11c-2 gate: picker counts in the log, the measured run
+
+- **Date:** 2026-11-27 (Stage 11c-2 Task 7; within DECISIONS 103)
+- **Decision:**
+  - **The log:** the app's latency log gains a `"source":"picker"` line:
+    frames that took from the picker worker, items taken, takes that
+    left items behind, and the most picker wakes ever queued at once
+    (counted as the runner's, where the real main loop sends and
+    receives them). The one-wake bound holds while it is 1.
+  - **The gate's pty tests** run on a generated 100,000-file tree with
+    the query typed while the walk streams: the screen shows the typed
+    query and the target first; the log's total key p99 (`p99_ns`) is
+    under 2 ms in a release build (10 ms in a debug one, where `cargo
+    test` runs); and at most one picker wake was queued over 100,002
+    items.
+  - **The measured run** (`bench/pty_burst.py … picker`): a picker open
+    over the walk while `yes | head -c 50M` streams; a key counts as
+    answered only when the rendered screen (the pty output parsed into
+    cells) shows its change, unanswered writes counted apart. Results:
+    log key p99 436–677 µs; write-to-screen p99 1.4–1.8 ms; no write
+    unanswered; the maximum is the first round's last key waiting for
+    the walk to list the target (89–111 ms), named in the output.
+  - **Key table generator:** `keytable.py` takes a claiming test's name
+    from a `fn` at a line's start, so `fn` inside a test's document text
+    no longer names the test.
+- **What would reopen it:** a measured frame cost from taking walk items
+  (no take left items behind in these runs).

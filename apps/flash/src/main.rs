@@ -45,7 +45,7 @@ use crossterm::event as ct;
 use crossterm::terminal;
 use flash_app::io::{Done, Io};
 use flash_app::latency::{
-    Frame, LspTimes, MAX_SAMPLES, RunCounts, Stages, Timing, WakeCount, event_time,
+    Frame, LspTimes, MAX_SAMPLES, PickCounts, RunCounts, Stages, Timing, WakeCount, event_time,
 };
 use flash_app::picker::{self as pick, PickerWorker};
 use flash_app::requests::{self, Outcome, Settings};
@@ -349,10 +349,17 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         )
         .map_err(|e| format!("language server thread: {e}"))?
     };
-    // Picker ranking (Stage 11c-2), latest wins; one wake queued at most.
+    // Picker ranking, walks, searches and previews (Stage 11c-2), latest
+    // wins; one wake queued at most, counted as the runner's are.
+    let picker_wakes = Arc::new(WakeCount::default());
     let picker = {
         let send = sender(&tx);
-        PickerWorker::spawn(move || send(Msg::Picker)).map_err(|e| format!("picker thread: {e}"))?
+        let wakes = Arc::clone(&picker_wakes);
+        PickerWorker::spawn(move || {
+            wakes.sent();
+            send(Msg::Picker)
+        })
+        .map_err(|e| format!("picker thread: {e}"))?
     };
     // Saves and opens run here, off the main loop (PLAN 2.8).
     let mut io_worker = {
@@ -431,6 +438,8 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     });
     // What the runner's output did to the frames (Stage 11c-1).
     let mut run_counts = RunCounts::default();
+    // What the picker worker's results did (Stage 11c-2).
+    let mut pick_counts = PickCounts::default();
     let result = event_loop(
         &mut editor,
         &mut *source,
@@ -444,6 +453,8 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             wakes: &wakes,
             runner: &mut runner,
             picker: &picker,
+            pick_counts: &mut pick_counts,
+            picker_wakes: &picker_wakes,
         },
         &mut stages,
         &mut recording,
@@ -510,6 +521,11 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         }
         run_counts.most_wakes_queued = wakes.most();
         let line = run_counts.to_json(r#""source":"run""#);
+        if let Err(e) = append_line(Path::new(&log), &line) {
+            warn!("flash: could not write latency log: {e}");
+        }
+        pick_counts.most_wakes_queued = picker_wakes.most();
+        let line = pick_counts.to_json(r#""source":"picker""#);
         if let Err(e) = append_line(Path::new(&log), &line) {
             warn!("flash: could not write latency log: {e}");
         }
@@ -602,6 +618,8 @@ struct Workers<'a> {
     wakes: &'a WakeCount,
     runner: &'a mut Runner,
     picker: &'a PickerWorker,
+    pick_counts: &'a mut PickCounts,
+    picker_wakes: &'a WakeCount,
 }
 
 /// What handling the editor's requests did.
@@ -813,7 +831,7 @@ fn run_loop(
             resumed |= handled.suspended;
         }
         if picks.begin(Instant::now(), first.is_some()) {
-            redraw |= take_picks(editor, workers.picker, &mut picks);
+            redraw |= take_picks(editor, workers.picker, workers.pick_counts, &mut picks);
             let requests_at = timed.then(Instant::now);
             let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
             requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
@@ -868,18 +886,20 @@ fn run_loop(
                     let fx = lsp_event(editor, workers.lsp, workers.lsp_times, event);
                     redraw |= fx.needs_redraw();
                 }
+                // As a runner wake: taken now unless this frame handled
+                // keys or already took, else at the next frame's start.
+                Msg::Picker => {
+                    workers.picker_wakes.received();
+                    if picks.woken(Instant::now(), !batch.is_empty()) {
+                        let counts = &mut *workers.pick_counts;
+                        redraw |= take_picks(editor, workers.picker, counts, &mut picks);
+                    }
+                }
                 // A frame that handled keys or already took leaves the take
                 // to a later frame (`schedule`), so a flood's output never
                 // delays a key's frame and a frame takes at most once. The
                 // wake is received: the runner queues no other wake until a
                 // take clears its flag.
-                // As a runner wake: taken now unless this frame handled
-                // keys or already took, else at the next frame's start.
-                Msg::Picker => {
-                    if picks.woken(Instant::now(), !batch.is_empty()) {
-                        redraw |= take_picks(editor, workers.picker, &mut picks);
-                    }
-                }
                 Msg::Run => {
                     workers.wakes.received();
                     workers.runner.received();
@@ -1014,8 +1034,20 @@ fn take_runs(editor: &mut Editor, runner: &Runner, counts: &mut RunCounts) -> (E
 /// preview; the schedule learns whether items were left. Whether the
 /// frame must redraw. An accept waiting for the match queues its open,
 /// handled in the same step.
-fn take_picks(editor: &mut Editor, worker: &PickerWorker, schedule: &mut RunSchedule) -> bool {
+fn take_picks(
+    editor: &mut Editor,
+    worker: &PickerWorker,
+    counts: &mut PickCounts,
+    schedule: &mut RunSchedule,
+) -> bool {
     let taken = worker.take();
+    counts.takes += 1;
+    counts.items += taken
+        .items
+        .iter()
+        .map(|b| b.items.len() as u64)
+        .sum::<u64>();
+    counts.backlogged_takes += u64::from(taken.more);
     let mut fx = taken
         .matched
         .map_or_else(Effects::default, |done| editor.picker_matched(done));

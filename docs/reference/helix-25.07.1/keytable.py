@@ -35,7 +35,9 @@ for path in sorted(src.rglob("*.rs")):
         continue
     text = path.read_text()
     for m in re.finditer(r"covers\(\s*[^,]+,\s*&\[", text):
-        fns = [f for f in re.finditer(r"\bfn (\w+)", text[: m.start()])]
+        # A test's own `fn`, at a line's start: not `fn` inside a string
+        # (a test document's text) before the `covers` call.
+        fns = [f for f in re.finditer(r"(?m)^[ \t]*fn (\w+)", text[: m.start()])]
         name = f"{path.stem}::{fns[-1].group(1)}" if fns else path.stem
         for lit in literals(text[m.end():]):
             claims.setdefault(lit, set()).add(name)

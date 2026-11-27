@@ -3,7 +3,8 @@
 
 Usage: python3 bench/pty_burst.py target/release/flash [MODE...]
 Modes: spaced, burst (typing in insert mode), spaced-motion, burst-motion
-(`jk` in normal mode). One JSON line per mode. `writes` counts the
+(`jk` in normal mode), picker (Stage 11c-2: see `run_picker`). One JSON
+line per mode. `writes` counts the
 writes attempted, those with output in their window (observed), those
 with none (timeouts) and those whose output came after it (late); the
 latency percentiles are of observed responses only, not of every key.
@@ -134,6 +135,202 @@ def run(binary, mode):
                 "max": spans[-1] if spans else None}, "interactive": inter}
 
 
+class Screen:
+    """The terminal as Flash draws it: an 80x24 cell grid fed the pty
+    output (cursor moves, erase line, clear, text; styles ignored)."""
+
+    def __init__(self, w=80, h=24):
+        self.w, self.h = w, h
+        self.cells = [[" "] * w for _ in range(h)]
+        self.x = self.y = 0
+        self.pending = b""
+
+    def feed(self, data):
+        data = self.pending + data
+        self.pending = b""
+        i, n = 0, len(data)
+        while i < n:
+            b = data[i]
+            if b == 0x1B:
+                if i + 1 >= n:
+                    self.pending = data[i:]
+                    return
+                if data[i + 1] != ord("["):
+                    i += 2
+                    continue
+                j = i + 2
+                while j < n and not (0x40 <= data[j] <= 0x7E):
+                    j += 1
+                if j >= n:
+                    self.pending = data[i:]
+                    return
+                self.csi(data[i + 2:j].decode("latin-1"), chr(data[j]))
+                i = j + 1
+            elif b == 0x0D:
+                self.x = 0
+                i += 1
+            elif b == 0x0A:
+                self.y = min(self.y + 1, self.h - 1)
+                i += 1
+            elif b < 0x20:
+                i += 1
+            else:
+                # One UTF-8 character (each drawn one cell wide here).
+                size = 1 if b < 0x80 else 2 if b < 0xE0 else 3 if b < 0xF0 else 4
+                if i + size > n:
+                    self.pending = data[i:]
+                    return
+                ch = data[i:i + size].decode("utf-8", "replace")
+                if self.x < self.w and self.y < self.h:
+                    self.cells[self.y][self.x] = ch
+                self.x += 1
+                i += size
+
+    def csi(self, params, final):
+        # Private modes (`?`, `>`, `<`, `=`), cursor shapes (` q`): no cells.
+        if params[:1] in ("?", ">", "<", "=") or " " in params:
+            return
+        nums = [int(p) if p else 0 for p in params.split(";")] if params else []
+        if final == "H":
+            row = (nums[0] if nums else 1) or 1
+            col = (nums[1] if len(nums) > 1 else 1) or 1
+            self.y, self.x = min(row - 1, self.h - 1), min(col - 1, self.w - 1)
+        elif final == "K":
+            for x in range(self.x, self.w):
+                self.cells[self.y][x] = " "
+        elif final == "J" and nums and nums[0] == 2:
+            self.cells = [[" "] * self.w for _ in range(self.h)]
+
+    def row(self, y):
+        return "".join(self.cells[y])
+
+    def query(self):
+        """The picker's query, if one is drawn: the text after `> ` on
+        the row that has it, up to the gap before the count."""
+        for y in range(self.h):
+            line = self.row(y)
+            at = line.find("\u2502> ")
+            if at >= 0:
+                return line[at + 3:].split("  ")[0].rstrip()
+        return None
+
+    def first_row(self):
+        """The picker's first list row: the row after its rule."""
+        for y in range(self.h - 1):
+            if "\u251c" in self.row(y) and "\u2500" in self.row(y):
+                return self.row(y + 1)
+        return ""
+
+
+def run_picker(binary):
+    """Stage 11c-2's gate: a picker open over a 100,000-file walk while a
+    command streams output (`space x 'yes | head -c 50M'`). The query is
+    typed `zq7pick` a key at a time, then erased with backspace, ten
+    times. A write is answered only when the rendered screen (the pty
+    output parsed into cells) shows its change: the query line shows the
+    prefix, and for the last key of `zq7pick` the list's first row shows
+    `zq7pick_target.rs`. Writes not answered within 2 s are counted
+    apart."""
+    with tempfile.TemporaryDirectory(prefix="flash-picker-") as tmp:
+        root = Path(tmp) / "tree"
+        root.mkdir()
+        for d in range(100):
+            sub = root / f"d{d:03}"
+            sub.mkdir()
+            for f in range(1000):
+                (sub / f"f{f:04}.rs").touch()
+        (root / "zz").mkdir()
+        (root / "zz" / "zq7pick_target.rs").write_text("fn target() {}\n")
+        (root / "start.txt").write_text("start\n")
+        log = Path(tmp) / "latency.jsonl"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FLASH_")}
+        env.update(TERM="xterm-256color", XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp,
+                   XDG_DATA_HOME=tmp, XDG_STATE_HOME=tmp, FLASH_LATENCY_LOG=str(log))
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        os.set_blocking(master, False)
+        child = subprocess.Popen(["setsid", binary, "start.txt"], cwd=root, env=env,
+                                 stdin=slave, stdout=slave, stderr=subprocess.PIPE)
+        screen = Screen()
+
+        def until(ok, limit_ns):
+            """Feeds output as it arrives (no fixed slices, so the time is
+            when the screen changed) until `ok()`; that time, or None."""
+            end = now() + limit_ns
+            while True:
+                if ok():
+                    return now()
+                left = end - now()
+                if left <= 0:
+                    return None
+                if not select.select([master], [], [], left / 1e9)[0]:
+                    continue
+                try:
+                    data = os.read(master, 1 << 16)
+                except (BlockingIOError, OSError):
+                    continue
+                screen.feed(data)
+
+        answered, unanswered, slowest = [], 0, None
+        try:
+            if until(lambda: "start" in screen.row(0), 10_000_000_000) is None:
+                raise RuntimeError("no initial frame")
+            os.write(master, b" xyes | head -c 50M\r")
+            # The output pane's first line: `# in <dir>`.
+            if until(lambda: any("# in" in screen.row(y) for y in range(24)),
+                     5_000_000_000) is None:
+                raise RuntimeError("the command did not start: "
+                                   + "|".join(screen.row(y) for y in range(24)))
+            os.write(master, b" f")
+            if until(lambda: screen.query() is not None, 5_000_000_000) is None:
+                raise RuntimeError("no picker")
+            word = "zq7pick"
+            for rnd in range(10):
+                steps = [(word[:i + 1], word[i].encode()) for i in range(len(word))]
+                steps += [(word[:i], b"\x7f") for i in range(len(word) - 1, -1, -1)]
+                for k, (prefix, key) in enumerate(steps):
+                    last = k == len(word) - 1
+
+                    def shown(prefix=prefix, last=last):
+                        return screen.query() == prefix and (
+                            not last or "zq7pick_target.rs" in screen.first_row())
+
+                    t = now()
+                    os.write(master, key)
+                    done = until(shown, 2_000_000_000)
+                    if done is None:
+                        unanswered += 1
+                    else:
+                        answered.append(done - t)
+                        if slowest is None or done - t > slowest["ns"]:
+                            slowest = {"round": rnd, "step": k, "ns": done - t}
+            os.write(master, b"\x1b")
+            until(lambda: False, 100_000_000)
+            os.write(master, b":q!\r")
+            end = now() + 5_000_000_000
+            while child.poll() is None and now() < end:
+                drain(master, now() + 20_000_000)
+            child.wait(timeout=5)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            os.close(master)
+            os.close(slave)
+        lines = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+        by = {l.get("source"): l for l in lines}
+        answered.sort()
+        pick = lambda p: answered[min(len(answered) - 1, int(len(answered) * p))] if answered else None
+        return {"mode": "picker", "writes": {"attempted": len(answered) + unanswered,
+                "answered": len(answered), "unanswered": unanswered},
+                "answered_write_to_screen_ns": {"p50": pick(0.5), "p99": pick(0.99),
+                "max": answered[-1] if answered else None},
+                # Which write: round 0's step 6 (the last key of the first
+                # `zq7pick`) waits for the walk to list the target.
+                "slowest": slowest,
+                "interactive": by.get("interactive"), "picker": by.get("picker"),
+                "run": by.get("run")}
+
+
 if __name__ == "__main__":
     # Resolved here: the child starts in a temporary directory, where a
     # relative path would name nothing (review).
@@ -141,4 +338,4 @@ if __name__ == "__main__":
     if not os.access(binary, os.X_OK):
         sys.exit(f"{sys.argv[1]}: not an executable")
     for mode in sys.argv[2:] or ["spaced", "burst", "spaced-motion", "burst-motion"]:
-        print(json.dumps(run(binary, mode)))
+        print(json.dumps(run_picker(binary) if mode == "picker" else run(binary, mode)))

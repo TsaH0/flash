@@ -2090,6 +2090,103 @@ fn space_slash_searches_and_selects_the_line() {
     s.assert_restored();
 }
 
+/// Stage 11c-2's gate: `space f` on a 100,000-file tree, the query typed
+/// a key at a time while the walk streams. Returns the latency log and
+/// what the screen showed after the keys.
+fn pick_in_a_big_tree() -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for d in 0..100 {
+        let sub = root.join(format!("d{d:03}"));
+        fs::create_dir(&sub).unwrap();
+        for f in 0..1000 {
+            fs::File::create(sub.join(format!("f{f:04}.rs"))).unwrap();
+        }
+    }
+    fs::create_dir(root.join("zz")).unwrap();
+    fs::write(root.join("zz/zq7pick_target.rs"), "fn target() {}\n").unwrap();
+    fs::write(root.join("start.txt"), "start\n").unwrap();
+    let log = root.join("latency.jsonl");
+    let mut s = Session::start_in(
+        root,
+        &[Path::new("start.txt")],
+        &[("FLASH_LATENCY_LOG", log.to_str().unwrap())],
+    );
+    s.wait_ready();
+    s.wait_until("start.txt shown", |s| unstyled(&s.text()).contains("start"));
+    let before = s.text().len();
+    s.send(b" f");
+    // A key at a time, while the walk still lists.
+    for c in "zq7pick".bytes() {
+        std::thread::sleep(Duration::from_millis(5));
+        s.send(&[c]);
+    }
+    s.wait_until("the walk done, the target first", |s| {
+        let after = unstyled(&s.text()[before..]);
+        after.contains("1/100002") && after.contains("zq7pick_target.rs")
+    });
+    let screen = last_frame(&s.text()[before..]);
+    let before = s.text().len();
+    s.send(b"\x1b");
+    s.wait_until("the picker closed", |s| {
+        s.text()[before..].contains("NORMAL")
+    });
+    s.send(b":q!\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+    let log = fs::read_to_string(&log).unwrap();
+    format!("{log}\n--- screen ---\n{screen}")
+}
+
+/// The number after `"key":` in the log line holding `source`.
+fn log_field(log: &str, source: &str, key: &str) -> u64 {
+    let line = log
+        .lines()
+        .find(|l| l.contains(&format!(r#""source":"{source}""#)))
+        .unwrap_or_else(|| panic!("no {source} line in {log}"));
+    let at = line.find(&format!(r#""{key}":"#)).unwrap() + key.len() + 3;
+    line[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn a_100k_file_tree_is_listed_without_blocking_input() {
+    let out = pick_in_a_big_tree();
+    let screen = out.split("--- screen ---").nth(1).unwrap();
+    // The typed query and the target as the first row.
+    assert!(screen.contains("> zq7pick"), "{screen}");
+    let first = screen.find("zq7pick_target.rs").expect("the target row");
+    assert!(
+        !screen[..first].contains(".rs"),
+        "the target is the first row"
+    );
+    // Each key's latency (read to flush), from the app's own log: under
+    // 2 ms at p99 in a release build; a debug build is held to 10 ms.
+    // The total's p99 (`p99_ns` at the top level, before the stages).
+    let p99 = log_field(&out, "interactive", "p99_ns");
+    let bound = if cfg!(debug_assertions) {
+        10_000_000
+    } else {
+        2_000_000
+    };
+    assert!(p99 < bound, "key p99 {p99} ns");
+}
+
+#[test]
+fn queued_picker_messages_stay_within_bound() {
+    let out = pick_in_a_big_tree();
+    // The walk's 100,002 items took many frames, yet at most one picker
+    // wake was ever queued.
+    assert!(log_field(&out, "picker", "items") >= 100_002, "{out}");
+    assert!(log_field(&out, "picker", "takes") >= 13, "{out}");
+    assert_eq!(log_field(&out, "picker", "most_wakes_queued"), 1, "{out}");
+}
+
 /// `text` without its CSI escape sequences (styles split drawn text).
 fn unstyled(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
