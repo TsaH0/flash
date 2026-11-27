@@ -771,8 +771,7 @@ fn run_loop(
     // The last take left output behind (counted for the latency log).
     let mut backlog = false;
     loop {
-        // The editor's next deadline (an automatic completion's typing
-        // pause) on the session's clock.
+        // The editor's next deadline on the session's clock.
         let deadline = editor.deadline();
         let due_at = deadline.map(|t| session + Duration::from_nanos(t.as_nanos()));
         // Keys still come first: the wait returns a queued message before

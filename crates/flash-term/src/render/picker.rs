@@ -5,8 +5,9 @@
 //! one in `ui.selection` and the characters matching the query in
 //! `ui.picker.match`. At 72 columns and wider (and unless `C-t` hid it)
 //! the right half previews the current item: an open document's text,
-//! plain, with the target line centered. A box too small for its border
-//! or inset drops them, so even a 20 × 4 terminal shows the query.
+//! with the target line centered and highlighted for jumplist entries.
+//! A box too small for its border or inset drops them, so even a 20 × 4
+//! terminal shows the query.
 
 use flash_core::Text;
 use flash_core::picker::{PickTarget, Picker, PickerFrame, PickerItem, Preview};
@@ -236,21 +237,22 @@ fn draw_preview(
         None => return,
     };
     let first = line.saturating_sub(height / 2);
+    let highlight = matches!(item.target, PickTarget::Jump { .. });
     let tab = usize::from(Editor::DEFAULT_TAB_WIDTH.get());
     let cells = usize::from(right - left);
     for (i, n) in (first..text.line_count()).take(height).enumerate() {
         let Some(shown) = visible_line(text, n, cells, tab) else {
             break;
         };
-        put_text(
-            grid,
-            left,
-            top + i as u16,
-            right - left,
-            &shown,
-            0,
-            ui.popup,
-        );
+        let y = top + i as u16;
+        let style = if highlight && n == line {
+            let style = ui.popup.patch(ui.selection);
+            grid.fill(left, y, right, style);
+            style
+        } else {
+            ui.popup
+        };
+        put_text(grid, left, y, right - left, &shown, 0, style);
     }
 }
 
@@ -290,7 +292,9 @@ fn preview_of<'a>(
                 .map_or(0, |s| s.primary().head());
             in_doc(*doc, at)
         }
-        PickTarget::Jump { doc, selection, .. } => in_doc(*doc, selection.primary().head()),
+        PickTarget::Jump { doc, marker, view } => {
+            in_doc(*doc, editor.picker_jump_cursor(*view, *doc, *marker)?)
+        }
         PickTarget::Place {
             open: Some((doc, _)),
             range,
