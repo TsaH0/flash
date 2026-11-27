@@ -8,52 +8,14 @@
 //! plain, with the target line centered. A box too small for its border
 //! or inset drops them, so even a 20 × 4 terminal shows the query.
 
-use std::num::NonZeroU8;
-
-use flash_core::Editor;
 use flash_core::Text;
-use flash_core::picker::{PREVIEW_MIN_WIDTH, PickTarget, Picker, PickerItem, Preview};
+use flash_core::picker::{PickTarget, Picker, PickerFrame, PickerItem, Preview};
 use flash_core::theme::{Attributes, Style, UiStyles};
+use flash_core::{Direction, Editor};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{put_grapheme, put_text, text_cells, text_width};
 use crate::grid::Grid;
-
-/// Where the box's parts go.
-struct Frame {
-    /// The box, border included.
-    x: u16,
-    y: u16,
-    right: u16,
-    bottom: u16,
-    bordered: bool,
-}
-
-impl Frame {
-    /// The box in a `width` × `rows` area: inset one cell when there is
-    /// room for the inset, the border and three rows inside, bordered
-    /// when there is room for the border and one row inside.
-    fn of(width: u16, rows: u16) -> Option<Frame> {
-        if width == 0 || rows == 0 {
-            return None;
-        }
-        let inset = u16::from(width >= 7 && rows >= 7);
-        let (w, h) = (width - 2 * inset, rows - 2 * inset);
-        Some(Frame {
-            x: inset,
-            y: inset,
-            right: inset + w,
-            bottom: inset + h,
-            bordered: w >= 5 && h >= 3,
-        })
-    }
-
-    /// The cells inside the border: x, right, top, bottom (exclusive).
-    fn inner(&self) -> (u16, u16, u16, u16) {
-        let b = u16::from(self.bordered);
-        (self.x + b, self.right - b, self.y + b, self.bottom - b)
-    }
-}
 
 /// Draws the open picker over `width` × `rows` cells (the area above the
 /// status line); the query's cursor cell, if one is drawn.
@@ -64,12 +26,12 @@ pub(super) fn draw_picker(
     ui: &UiStyles,
 ) -> Option<(u16, u16)> {
     let picker = editor.picker()?;
-    let frame = Frame::of(width, rows)?;
+    let frame = PickerFrame::of(width, rows)?;
     let (left, right, top, bottom) = frame.inner();
     for y in frame.y..frame.bottom {
         grid.fill(frame.x, y, frame.right, ui.popup);
     }
-    let preview = picker.preview_shown() && frame.right - frame.x >= PREVIEW_MIN_WIDTH;
+    let preview = picker.preview_shown() && frame.has_preview_room();
     // The list's columns, and the preview's separator column.
     let split = preview.then(|| left + (right - left) / 2 - 1);
     if frame.bordered {
@@ -116,7 +78,7 @@ pub(super) fn draw_picker(
     cursor
 }
 
-fn draw_border(grid: &mut Grid, frame: &Frame, split: Option<u16>, style: Style) {
+fn draw_border(grid: &mut Grid, frame: &PickerFrame, split: Option<u16>, style: Style) {
     let (x, right) = (frame.x, frame.right);
     let last = frame.bottom - 1;
     for (y, (l, mid, r)) in [(frame.y, ("╭", "─", "╮")), (last, ("╰", "┴", "╯"))] {
@@ -275,11 +237,11 @@ fn draw_preview(
     };
     let first = line.saturating_sub(height / 2);
     let tab = usize::from(Editor::DEFAULT_TAB_WIDTH.get());
+    let cells = usize::from(right - left);
     for (i, n) in (first..text.line_count()).take(height).enumerate() {
-        let Ok(content) = text.line(n) else {
+        let Some(shown) = visible_line(text, n, cells, tab) else {
             break;
         };
-        let shown = expand_tabs(&content.to_string(), tab);
         put_text(
             grid,
             left,
@@ -348,26 +310,31 @@ fn preview_of<'a>(
     }
 }
 
-/// `s` with each tab replaced by spaces to the next multiple of `tab`
-/// cells.
-fn expand_tabs(s: &str, tab: usize) -> String {
-    if !s.contains('\t') {
-        return s.to_owned();
-    }
-    let tab = NonZeroU8::new(tab.min(255) as u8).map_or(4, |t| usize::from(t.get()));
-    let mut out = String::with_capacity(s.len());
-    let mut column = 0;
-    for g in s.graphemes(true) {
+/// The first `cells` columns of `text`'s line `n`, tabs expanded to the
+/// next multiple of `tab`: read grapheme by grapheme from the line's
+/// start, stopping once the columns are filled, so a megabyte line costs
+/// what is shown. `None` past the last line.
+fn visible_line(text: &Text, n: usize, cells: usize, tab: usize) -> Option<String> {
+    let range = text.line_range(n).ok()?;
+    let tab = tab.clamp(1, 255);
+    let mut out = String::new();
+    let (mut at, mut column) = (range.start, 0);
+    let graphemes = text.graphemes(range.start, Direction::Forward).ok()?;
+    for g in graphemes {
+        if at >= range.end || column >= cells {
+            break;
+        }
+        at += g.len();
         if g == "\t" {
             let n = tab - column % tab;
             out.extend(std::iter::repeat_n(' ', n));
             column += n;
         } else {
-            out.push_str(g);
-            column += text_cells(g);
+            out.push_str(&g);
+            column += text_cells(&g);
         }
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -376,25 +343,41 @@ mod tests {
 
     #[test]
     fn tabs_expand_to_the_next_stop() {
-        assert_eq!(expand_tabs("a\tb", 4), "a   b");
-        assert_eq!(expand_tabs("\t\tx", 2), "    x");
-        assert_eq!(expand_tabs("plain", 4), "plain");
+        let text = Text::from("a\tb\n\t\tx\nplain");
+        assert_eq!(visible_line(&text, 0, 80, 4).unwrap(), "a   b");
+        assert_eq!(visible_line(&text, 1, 80, 2).unwrap(), "    x");
+        assert_eq!(visible_line(&text, 2, 80, 4).unwrap(), "plain");
+        assert!(visible_line(&text, 3, 80, 4).is_none());
+    }
+
+    /// Owner review: an 8 MiB line of tabs held a query's redraw for
+    /// 1.7 s in a debug build; only the shown columns are read now.
+    #[test]
+    fn a_huge_line_costs_only_its_visible_columns() {
+        let line = "x\t".repeat(4 << 20);
+        let text = Text::from(format!("{line}\nnext\n"));
+        let start = std::time::Instant::now();
+        let shown = visible_line(&text, 0, 37, 4).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_millis(50));
+        assert!(shown.starts_with("x   x   "));
+        assert!(text_width(&shown) <= 37 + 3, "{shown:?}");
+        assert_eq!(visible_line(&text, 1, 37, 4).unwrap(), "next");
     }
 
     #[test]
     fn frames_drop_the_inset_then_the_border() {
-        let f = Frame::of(80, 23).unwrap();
+        let f = PickerFrame::of(80, 23).unwrap();
         assert_eq!(
             (f.x, f.y, f.right, f.bottom, f.bordered),
             (1, 1, 79, 22, true)
         );
-        let f = Frame::of(20, 3).unwrap();
+        let f = PickerFrame::of(20, 3).unwrap();
         assert_eq!(
             (f.x, f.y, f.right, f.bottom, f.bordered),
             (0, 0, 20, 3, true)
         );
-        let f = Frame::of(20, 2).unwrap();
+        let f = PickerFrame::of(20, 2).unwrap();
         assert!(!f.bordered);
-        assert!(Frame::of(1, 0).is_none());
+        assert!(PickerFrame::of(1, 0).is_none());
     }
 }

@@ -4052,3 +4052,35 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     disk, not an open document's unsaved text.
 - **What would reopen it:** a Flash ignore file of its own (then the walk
   adds it as Helix adds `.helix/ignore`).
+
+## 108 — Stage 11c-2 owner review of Tasks 3–4: cursor, accepts, previews
+
+- **Date:** 2026-11-27 (owner review, five findings reproduced in the
+  binary; within DECISIONS 103)
+- **Decision:**
+  - **Cursor (finding 1):** a result for a new query puts the cursor on
+    its first (best) row, as Helix resets it on every query change; only
+    more results for the same query (more items listed) keep the cursor
+    on its item. This narrows DECISIONS 104's "Rows" rule.
+  - **Accept during a walk (finding 2):** an accept waiting for its match
+    runs on the first current-query result that has a row. With no row
+    it keeps waiting until the rows are final: the walk has said it is
+    done (its last batch carries `done`; `Editor::picker_listed`) and the
+    shown result covers every item. Then it does nothing. Task 5's and
+    6's sources end the same way.
+  - **Preview cost (finding 3):** a preview line is read grapheme by
+    grapheme from its start and stops once the preview's columns are
+    filled; no line is copied or expanded whole.
+  - **Preview width (finding 5):** the box (`PickerFrame`, now in the
+    core) is computed once for both the renderer and the editor: the
+    editor asks for previews only when the drawn box is at least 72
+    wide (74 columns with the inset), and a page is the box's list rows.
+  - **Deleted file with an open buffer (finding 4): unchanged.** Picking
+    a file whose document is open shows that document, even if the file
+    is gone from disk: Helix's `Editor::open` uses the open document by
+    path without reading the disk (`view-editor.rs.txt` 1794–1796), and
+    the buffer may hold the only copy of the text (it can be saved
+    again). Accept rule 6's "deleted file" is a file not open.
+- **What would reopen it:** the owner choosing to refuse open buffers
+  whose file is gone (then the check goes before the open-document
+  lookup in `opened_at`).

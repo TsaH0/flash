@@ -2205,6 +2205,14 @@ fn the_picker_draws_query_count_rows_and_preview() {
 }
 
 #[test]
+fn the_preview_needs_a_box_72_wide() {
+    for (w, shown) in [(73, false), (74, true)] {
+        let s = screen(&picker_editor(w, 24));
+        assert_eq!(s.row(4).contains("a text"), shown, "{w} columns");
+    }
+}
+
+#[test]
 fn the_preview_hides_below_72_columns_and_with_c_t() {
     let s = screen(&picker_editor(70, 24));
     assert!(!s.row(4).contains('│') || s.row(4).matches('│').count() == 2);

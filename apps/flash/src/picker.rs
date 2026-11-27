@@ -28,8 +28,15 @@ use flash_core::picker::{
 use crate::walk;
 
 /// A batch of a walk's items, tagged with the picker and walk they are
-/// for.
-pub type ItemBatch = (PickerId, u64, Vec<PickerItem>);
+/// for; `done` on the walk's last batch (possibly empty), so the editor
+/// knows no more items come.
+#[derive(Debug)]
+pub struct ItemBatch {
+    pub picker: PickerId,
+    pub source: u64,
+    pub items: Vec<PickerItem>,
+    pub done: bool,
+}
 
 /// What a take hands the main loop.
 #[derive(Debug, Default)]
@@ -110,7 +117,7 @@ impl Slots {
     }
 
     fn listed(&mut self, batch: ItemBatch) -> bool {
-        self.pending += batch.2.len();
+        self.pending += batch.items.len();
         self.items.push_back(batch);
         self.wake_owed()
     }
@@ -121,7 +128,7 @@ impl Slots {
         let mut items = Vec::new();
         let mut taken = 0;
         while let Some(batch) = self.items.front() {
-            let n = batch.2.len();
+            let n = batch.items.len();
             if taken > 0 && taken + n > PICKER_TAKE_ITEMS {
                 break;
             }
@@ -216,16 +223,19 @@ impl Walking {
         }
     }
 
-    /// The next at most `max` files as items; `None` once the walk is
-    /// done (its last items are in the batch before).
-    fn batch(&mut self, max: usize) -> Option<Vec<PickerItem>> {
+    /// The next at most `max` files as items, `done` if they are the
+    /// last (the walk ended or reached its limit); `None` if it was
+    /// stopped.
+    fn batch(&mut self, max: usize) -> Option<ItemBatch> {
         let max = max.min(self.limit - self.listed);
         let mut batch = Vec::with_capacity(max);
+        let mut done = false;
         while batch.len() < max {
             if self.job.cancel.load(Ordering::Relaxed) {
                 return None;
             }
             let Some(entry) = self.entries.next() else {
+                done = true;
                 break;
             };
             if let Some(path) = walk::file_of(entry) {
@@ -242,11 +252,16 @@ impl Walking {
             }
         }
         self.listed += batch.len();
-        (!batch.is_empty()).then_some(batch)
+        Some(ItemBatch {
+            picker: self.job.picker,
+            source: self.job.source,
+            items: batch,
+            done: done || self.listed >= self.limit,
+        })
     }
 
-    fn done(&self) -> bool {
-        self.listed >= self.limit || self.job.cancel.load(Ordering::Relaxed)
+    fn stopped(&self) -> bool {
+        self.job.cancel.load(Ordering::Relaxed)
     }
 }
 
@@ -331,7 +346,7 @@ fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
                 if slots.closed {
                     return;
                 }
-                if walking.as_ref().is_some_and(Walking::done) {
+                if walking.as_ref().is_some_and(Walking::stopped) {
                     walking = None;
                 }
                 if let Some(w) = slots.next_work(walking.is_some()) {
@@ -367,8 +382,11 @@ fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
                     .as_mut()
                     .expect("a batch is asked only while walking");
                 match w.batch(max) {
-                    Some(items) => {
-                        let mut batch = Some((w.job.picker, w.job.source, items));
+                    Some(batch) => {
+                        if batch.done {
+                            walking = None;
+                        }
+                        let mut batch = Some(batch);
                         store(&mut |s| batch.take().is_some_and(|b| s.listed(b)))
                     }
                     None => {
@@ -506,10 +524,15 @@ mod tests {
                 };
                 PICKER_BATCH
             ];
-            slots.listed((PickerId(1), 1, items));
+            slots.listed(ItemBatch {
+                picker: PickerId(1),
+                source: 1,
+                items,
+                done: false,
+            });
         }
         let taken = slots.take();
-        let n: usize = taken.items.iter().map(|b| b.2.len()).sum();
+        let n: usize = taken.items.iter().map(|b| b.items.len()).sum();
         assert_eq!(n, PICKER_TAKE_ITEMS);
         assert!(taken.more);
         assert!(!slots.wake_owed(), "the wake stays owed");
@@ -554,15 +577,22 @@ mod tests {
         wait_until("the thread to end", || Arc::strong_count(&alive) == 1);
     }
 
-    /// Takes everything the worker lists for `job` until the walk is done.
-    fn collect(worker: &PickerWorker, done: impl Fn(usize) -> bool) -> Vec<PickerItem> {
+    /// Takes everything the worker lists until its last batch, which
+    /// says it is done; nothing comes after it.
+    fn collect(worker: &PickerWorker) -> Vec<PickerItem> {
         let mut items = Vec::new();
-        wait_until("the walk", || {
-            for (_, _, batch) in worker.take().items {
-                items.extend(batch);
+        let mut done = false;
+        wait_until("the walk's end", || {
+            for batch in worker.take().items {
+                assert!(!done, "a batch after the last");
+                assert_eq!((batch.picker, batch.source), (PickerId(1), 7));
+                items.extend(batch.items);
+                done = batch.done;
             }
-            done(items.len())
+            done
         });
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(worker.take().items.is_empty());
         items
     }
 
@@ -576,7 +606,8 @@ mod tests {
         fs::write(&odd, "").unwrap();
         let worker = quiet();
         worker.submit_walk(walk_job(dir.path()));
-        let items = collect(&worker, |n| n == 2);
+        let items = collect(&worker);
+        assert_eq!(items.len(), 2);
         assert_eq!(items[0].label, "caf\u{fffd}");
         assert_eq!(items[0].target, PickTarget::Path(odd));
         assert_eq!(items[1].label, "sub/b.rs");
@@ -587,9 +618,7 @@ mod tests {
         let dir = tree(10);
         let worker = PickerWorker::spawn_with(|| true, 4).unwrap();
         worker.submit_walk(walk_job(dir.path()));
-        collect(&worker, |n| n >= 4);
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(worker.take().items.is_empty());
+        assert_eq!(collect(&worker).len(), 4);
     }
 
     #[test]
@@ -614,7 +643,7 @@ mod tests {
         let mut taken = 0;
         loop {
             let t = worker.take();
-            taken += t.items.iter().map(|b| b.2.len()).sum::<usize>();
+            taken += t.items.iter().map(|b| b.items.len()).sum::<usize>();
             if !t.more {
                 break;
             }

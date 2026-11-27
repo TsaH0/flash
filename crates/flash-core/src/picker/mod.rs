@@ -41,6 +41,57 @@ pub const PREVIEWS_KEPT: usize = 16;
 /// `MIN_AREA_WIDTH_FOR_PREVIEW`).
 pub const PREVIEW_MIN_WIDTH: u16 = 72;
 
+/// Where the picker box goes in the `width` × `rows` cells above the
+/// status line: inset one cell when there is room for the inset, the
+/// border and three rows inside (7 × 7), bordered when there is room
+/// for the border and one row inside (5 × 3). The renderer draws it and
+/// the editor sizes pages and asks for previews from it, so the two
+/// agree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PickerFrame {
+    /// The box, border included (`right` and `bottom` exclusive).
+    pub x: u16,
+    pub y: u16,
+    pub right: u16,
+    pub bottom: u16,
+    pub bordered: bool,
+}
+
+impl PickerFrame {
+    pub fn of(width: u16, rows: u16) -> Option<PickerFrame> {
+        if width == 0 || rows == 0 {
+            return None;
+        }
+        let inset = u16::from(width >= 7 && rows >= 7);
+        let (w, h) = (width - 2 * inset, rows - 2 * inset);
+        Some(PickerFrame {
+            x: inset,
+            y: inset,
+            right: inset + w,
+            bottom: inset + h,
+            bordered: w >= 5 && h >= 3,
+        })
+    }
+
+    /// The cells inside the border: x, right, top, bottom (exclusive).
+    pub fn inner(&self) -> (u16, u16, u16, u16) {
+        let b = u16::from(self.bordered);
+        (self.x + b, self.right - b, self.y + b, self.bottom - b)
+    }
+
+    /// Whether the box is wide enough for a preview.
+    pub fn has_preview_room(&self) -> bool {
+        self.right - self.x >= PREVIEW_MIN_WIDTH
+    }
+
+    /// The list's rows: inside the border, less the query line and (in a
+    /// bordered box) its rule.
+    pub fn list_rows(&self) -> u16 {
+        let (_, _, top, bottom) = self.inner();
+        bottom.saturating_sub(top + 1 + u16::from(self.bordered))
+    }
+}
+
 /// A picker, editor-wide and increasing: results name the one they are for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PickerId(pub u64);
@@ -293,8 +344,10 @@ pub struct Picker {
     wanted: bool,
     /// The walk or search stopped at [`PICKER_ITEMS_MAX`].
     cut: bool,
-    /// The walk or search feeding it, stopped when it closes.
+    /// The walk or search feeding it, stopped when it closes, and
+    /// whether it is still listing (more items may come).
     feeding: Option<Arc<AtomicBool>>,
+    listing: bool,
     /// File previews read, newest last, and the one asked for.
     previews: VecDeque<(PathBuf, Preview)>,
     preview_asked: Option<PathBuf>,
@@ -321,6 +374,7 @@ impl Picker {
             wanted: true,
             cut,
             feeding: None,
+            listing: false,
             previews: VecDeque::new(),
             preview_asked: None,
         }
@@ -444,9 +498,30 @@ impl Picker {
             old.store(true, Ordering::Relaxed);
         }
         self.source += 1;
+        self.listing = true;
         let cancel = Arc::new(AtomicBool::new(false));
         self.feeding = Some(Arc::clone(&cancel));
         (self.source, cancel)
+    }
+
+    /// The walk or search `source` listed everything; whether it was the
+    /// current one.
+    pub(crate) fn listed(&mut self, source: u64) -> bool {
+        let current = source == self.source && self.listing;
+        self.listing &= !current;
+        current
+    }
+
+    /// Whether a walk or search may still add items.
+    pub fn listing(&self) -> bool {
+        self.listing
+    }
+
+    /// Whether the shown rows are final for the current query: no more
+    /// items can come and the shown result covers them all. An accept
+    /// waiting for a row gives up only then.
+    pub(crate) fn settled(&self) -> bool {
+        self.current_shown() && !self.listing && self.covered >= self.items.len()
     }
 
     pub(crate) fn current_row(&self) -> Option<&PickerItem> {
@@ -518,8 +593,15 @@ impl Picker {
         if !current || !fuller {
             return false;
         }
-        // The current row stays on its item if it is still shown.
-        let kept = self.rows.get(self.cursor).map(|r| r.item);
+        // More results for the same query keep the current row on its
+        // item; a new query starts at the best row (Helix resets the
+        // cursor on every query change).
+        let same_query = self.shown_generation == Some(done.query_generation);
+        let kept = self
+            .rows
+            .get(self.cursor)
+            .map(|r| r.item)
+            .filter(|_| same_query);
         self.rows = done.rows;
         self.matched = done.matched;
         self.covered = done.covered;
