@@ -4359,3 +4359,23 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   strings), a per-pane header.
 - **What would reopen it:** the owner's taste; a terminal that misdraws
   `▸`, `┃` or the badges.
+
+## 117 — Syntax jobs are built once a frame
+
+- **Date:** 2026-11-27 (owner's pasted audit; STATUS "UI loop" left it
+  as the owner's call, and the owner asked for it)
+- **Decision:** the main loop takes requests after each message it drains
+  with `Editor::take_requests_except_syntax` (saves, suspends, clipboard,
+  language server syncs and calls, picker jobs: in order, as before), and
+  once a frame, after the drain and before drawing, with `take_requests`,
+  which also builds the syntax jobs. A typing burst of 32 keys in one
+  read builds one job per changed document instead of 32; its edits are
+  the same, merged.
+- **Measured** (`bench/pty_burst.py … burst`, 25 000-line Rust file,
+  release build, three runs before and after): request handling per frame
+  p50 5–35 → 7.5 µs, p99 128–230 → 17–40 µs; `take_requests` p99 70–123
+  → 8–17 µs. Whole-key latency moved within its noise (layout dominates).
+- **Cost:** a syntax job starts up to one drain (≤ 8 ms budget) later
+  within a frame; highlights still arrive after the frame as before.
+- **What would reopen it:** a command that needs a syntax job queued
+  between two messages of one frame.

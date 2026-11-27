@@ -247,6 +247,16 @@ impl Editor {
     /// queued first ([`Editor::queue_syntax_jobs`]).
     pub fn take_requests(&mut self) -> Vec<Request> {
         self.queue_syntax_jobs();
+        self.take_requests_except_syntax()
+    }
+
+    /// [`take_requests`](Self::take_requests) without building syntax
+    /// jobs: a frontend that handles several messages before drawing a
+    /// frame takes these after each message (saves, suspends, language
+    /// server syncs and picker jobs go out in order) and calls
+    /// `take_requests` once before drawing, so a burst of keys builds one
+    /// syntax job per changed document, not one per key.
+    pub fn take_requests_except_syntax(&mut self) -> Vec<Request> {
         self.queue_lsp_syncs();
         self.queue_picker_job();
         std::mem::take(&mut self.requests)

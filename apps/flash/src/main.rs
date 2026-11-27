@@ -628,9 +628,19 @@ struct Handled {
     redraw: bool,
     /// The process was suspended: the next frame redraws everything.
     suspended: bool,
-    /// Time in `Editor::take_requests` (queueing syntax jobs and LSP
-    /// syncs), for the latency log; the rest is dispatch.
+    /// Time in `Editor::take_requests` (queueing syntax jobs, LSP syncs
+    /// and picker jobs), for the latency log; the rest is dispatch.
     take_ns: u64,
+}
+
+/// Whether [`handle_requests`] builds syntax jobs (once a frame, before
+/// drawing) or leaves them for that call (after each message a frame
+/// drains: a 32-key typing burst built 32 jobs, about half of its 90–230
+/// µs of request handling; DECISIONS 117).
+#[derive(Clone, Copy)]
+enum Syntax {
+    Build,
+    Later,
 }
 
 /// Hands the editor's requests to the workers, or runs them here.
@@ -640,10 +650,14 @@ fn handle_requests(
     out: &mut impl Write,
     settings: &Settings,
     timed: bool,
+    syntax: Syntax,
 ) -> io::Result<Handled> {
     let mut handled = Handled::default();
     let taking = timed.then(Instant::now);
-    let requests = editor.take_requests();
+    let requests = match syntax {
+        Syntax::Build => editor.take_requests(),
+        Syntax::Later => editor.take_requests_except_syntax(),
+    };
     handled.take_ns = taking.map_or(0, |t| nanos(t.elapsed()));
     for request in requests {
         let request = match request {
@@ -743,7 +757,14 @@ fn run_loop(
     // The first document's syntax job, before any key.
     // Clocks for the latency log's request stages only while it records.
     let timed = stages.recording();
-    handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+    handle_requests(
+        editor,
+        &mut workers,
+        &mut out,
+        settings,
+        timed,
+        Syntax::Build,
+    )?;
     renderer.render(editor, 0, &mut out)?;
     out.flush()?;
     #[cfg(debug_assertions)]
@@ -807,7 +828,14 @@ fn run_loop(
         if let Some(t) = deadline_due(input_first, deadline, due_at, Instant::now()) {
             redraw |= editor.tick_at(t).needs_redraw();
             let requests_at = timed.then(Instant::now);
-            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            let handled = handle_requests(
+                editor,
+                &mut workers,
+                &mut out,
+                settings,
+                timed,
+                Syntax::Later,
+            )?;
             requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
             take += handled.take_ns;
             redraw |= handled.redraw;
@@ -822,7 +850,14 @@ fn run_loop(
             full_redraw |= ended;
             backlog = took(&mut schedule, workers.runner, workers.run_counts);
             let requests_at = timed.then(Instant::now);
-            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            let handled = handle_requests(
+                editor,
+                &mut workers,
+                &mut out,
+                settings,
+                timed,
+                Syntax::Later,
+            )?;
             requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
             take += handled.take_ns;
             redraw |= handled.redraw;
@@ -832,7 +867,14 @@ fn run_loop(
         if picks.begin(Instant::now(), first.is_some()) {
             redraw |= take_picks(editor, workers.picker, workers.pick_counts, &mut picks);
             let requests_at = timed.then(Instant::now);
-            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            let handled = handle_requests(
+                editor,
+                &mut workers,
+                &mut out,
+                settings,
+                timed,
+                Syntax::Later,
+            )?;
             requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
             take += handled.take_ns;
             redraw |= handled.redraw;
@@ -911,7 +953,14 @@ fn run_loop(
                 }
             }
             let requests_at = timed.then(Instant::now);
-            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            let handled = handle_requests(
+                editor,
+                &mut workers,
+                &mut out,
+                settings,
+                timed,
+                Syntax::Later,
+            )?;
             requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
             take += handled.take_ns;
             redraw |= handled.redraw;
@@ -925,6 +974,26 @@ fn run_loop(
                 next = source.try_next()?;
             }
         }
+        // Once a frame, before drawing: the syntax jobs for what the
+        // drained messages changed (and anything they queued since).
+        let requests_at = timed.then(Instant::now);
+        let handled = handle_requests(
+            editor,
+            &mut workers,
+            &mut out,
+            settings,
+            timed,
+            Syntax::Build,
+        )?;
+        requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
+        take += handled.take_ns;
+        redraw |= handled.redraw;
+        full_redraw |= handled.suspended;
+        resumed |= handled.suspended;
+        if editor.should_quit() {
+            out.flush()?;
+            return Ok(Exit::Quit);
+        }
         if !panic_reported && term::worker_panicked() {
             panic_reported = true;
             redraw |= editor
@@ -934,7 +1003,14 @@ fn run_loop(
         if resumed {
             redraw |= resync_size(editor, session, entries).needs_redraw();
             let requests_at = timed.then(Instant::now);
-            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            let handled = handle_requests(
+                editor,
+                &mut workers,
+                &mut out,
+                settings,
+                timed,
+                Syntax::Build,
+            )?;
             requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
             take += handled.take_ns;
             redraw |= handled.redraw;

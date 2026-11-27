@@ -130,6 +130,34 @@ fn typing_requests_incremental_edits() {
     }
 }
 
+/// DECISIONS 117: keys taken one at a time without syntax jobs, then once
+/// with them, build one job whose edits cover every key.
+#[test]
+fn a_burst_taken_without_syntax_builds_one_job_for_all_its_keys() {
+    let (mut ed, _, view) = rust_editor(&lines(50));
+    let first = one_job(&mut ed);
+    ed.handle(&key('i'));
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    for c in "abc".chars() {
+        ed.handle(&key(c));
+        let taken = ed.take_requests_except_syntax();
+        assert!(
+            !taken.iter().any(|r| matches!(r, Request::Syntax(_))),
+            "{taken:?}"
+        );
+    }
+    let job = one_job(&mut ed);
+    match &job.edits {
+        Edits::Incremental { base, edits } => {
+            assert_eq!(*base, first.revision);
+            let inserted: usize = edits.iter().map(|e| e.new_end_byte - e.start_byte).sum();
+            assert_eq!(inserted, 3, "{edits:?}");
+        }
+        Edits::Reset => panic!("expected incremental edits"),
+    }
+    assert_eq!(job.text.to_string(), format!("abc{}", lines(50)));
+}
+
 #[test]
 fn results_are_installed_and_drawn_spans_follow_edits() {
     let (mut ed, doc, view) = rust_editor("let a = 1;\n");
