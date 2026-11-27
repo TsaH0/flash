@@ -1535,3 +1535,50 @@ fn a_cut_search_says_so() {
     ed.picker_cut(job.picker, job.source);
     assert!(ed.picker().unwrap().cut());
 }
+
+#[test]
+fn a_reopened_line_result_does_not_take_the_next_line() {
+    let (mut ed, docs, views) = three();
+    // b.rs holds `needle\nkeep\n`.
+    let doc = docs[1];
+    ed.set_focus(views[1]).unwrap();
+    let len = ed.document(doc).unwrap().text().byte_len();
+    ed.commit(
+        views[1],
+        Transaction::new(
+            ChangeSet::from_edits(len, [(0..len, "needle\nkeep\n")]).unwrap(),
+            None,
+        ),
+    )
+    .unwrap();
+    type_at(&mut ed, "space /", ms(0));
+    type_at(&mut ed, "n", ms(10));
+    ed.tick_at(ms(285));
+    let job = searches(&settle(&mut ed)).pop().unwrap();
+    let text = ed.document(doc).unwrap().text().clone();
+    let item = PickerItem {
+        label: "b.rs:1".into(),
+        detail: "needle".into(),
+        target: PickTarget::Place {
+            path: PathBuf::from("/w/b.rs"),
+            open: Some((doc, ed.document(doc).unwrap().revision())),
+            range: text.line_range_with_terminator(0).unwrap(),
+            line_col: None,
+        },
+    };
+    ed.picker_items(job.picker, job.source, vec![item]);
+    ed.picker_listed(job.picker, job.source);
+    settle(&mut ed);
+    key(&mut ed, "esc");
+    // `x` at the start of `keep`: right where the saved range ends.
+    ed.commit(
+        views[1],
+        Transaction::new(ChangeSet::from_edits(12, [(7..7, "x")]).unwrap(), None),
+    )
+    .unwrap();
+    key(&mut ed, "space '");
+    settle(&mut ed);
+    key(&mut ed, "ret");
+    let s = ed.selection(views[1]).unwrap().primary();
+    assert_eq!((s.start(), s.end()), (0, 7), "`needle` and its break only");
+}

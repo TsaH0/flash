@@ -230,11 +230,12 @@ impl Matcher {
     /// terminator. At most `limit`. A match may be empty (`^$` finds a
     /// blank line), but the empty line after a final line break is not a
     /// line of the file; a match across a line break counts on the line
-    /// it starts on. The text is searched in windows of 1,024 lines, each
-    /// read up to 4 KiB further so a match crossing into the next is
-    /// found; `stop` is asked between windows, and once it says so the
-    /// lines found so far are returned. After a line's first match the
-    /// search goes on from the next line.
+    /// it starts on. The text is searched in windows of at most 1,024
+    /// lines and 256 KiB (a long line is split), each read up to 4 KiB
+    /// further so a match crossing into the next is found; `stop` is
+    /// asked between windows, and once it says so the lines found so far
+    /// are returned. After a line's first match the search goes on from
+    /// the next line.
     pub fn matching_lines(
         &self,
         text: &Text,
@@ -242,6 +243,7 @@ impl Matcher {
         stop: &mut dyn FnMut() -> bool,
     ) -> Vec<(usize, Range<usize>)> {
         const WINDOW_LINES: usize = 1_024;
+        const WINDOW_BYTES: usize = 256 << 10;
         const OVERRUN: usize = 4_096;
         let total = text.byte_len();
         let mut found = Vec::new();
@@ -253,25 +255,30 @@ impl Matcher {
             Ok(r) if r.is_empty() && count > 1 => count - 2,
             _ => count - 1,
         };
-        let mut first_line = 0;
-        while first_line <= last && found.len() < limit {
-            if first_line > 0 && stop() {
+        let mut from = 0;
+        let mut first = true;
+        while from < total && found.len() < limit {
+            if !first && stop() {
                 break;
             }
-            let end_line = (first_line + WINDOW_LINES).min(last + 1);
-            let (Ok(from), to) = (
-                text.line_start(first_line),
-                if end_line > last {
-                    Ok(total)
-                } else {
-                    text.line_start(end_line)
-                },
-            ) else {
+            first = false;
+            let Ok(line) = text.line_of_offset(from) else {
                 break;
             };
-            let Ok(to) = to else {
-                break;
+            let line_cap = if line + WINDOW_LINES > last {
+                total
+            } else {
+                match text.line_start(line + WINDOW_LINES) {
+                    Ok(at) => at,
+                    Err(_) => break,
+                }
             };
+            let byte_cap = text.floor_char_boundary(from.saturating_add(WINDOW_BYTES).min(total));
+            // At least one char, so a window always moves on.
+            let to = line_cap
+                .min(byte_cap)
+                .max(from + char_len(text, from))
+                .min(total);
             let read_to = text.floor_char_boundary(to.saturating_add(OVERRUN).min(total));
             let mut pos = from;
             while found.len() < limit && (pos < to || (pos == to && to == total)) {
@@ -304,7 +311,7 @@ impl Matcher {
                 }
                 pos = whole.end;
             }
-            first_line = end_line;
+            from = to.max(pos);
         }
         found
     }
@@ -710,6 +717,32 @@ d"
         let text = Text::from(s.as_str());
         let m = Matcher::new("start\nend").unwrap();
         assert_eq!(m.matching_lines(&text, usize::MAX, &mut || false).len(), 1);
+    }
+
+    #[test]
+    fn a_long_line_is_searched_in_byte_windows() {
+        // 16 MiB on one line, no match: the stop flag is asked.
+        let text = Text::from("n".repeat(16 << 20).as_str());
+        let m = Matcher::new("zzz").unwrap();
+        let mut asked = 0;
+        assert!(
+            m.matching_lines(&text, usize::MAX, &mut || {
+                asked += 1;
+                true
+            })
+            .is_empty()
+        );
+        assert_eq!(asked, 1, "stopped after the first window");
+        // A match far along a long line, one across a window's edge, and
+        // the line counted once.
+        let mut s = "n".repeat((256 << 10) - 3);
+        s.push_str("needle");
+        s.push_str(&"n".repeat(1 << 20));
+        s.push_str("needle\nnext needle\n");
+        let text = Text::from(s.as_str());
+        let m = Matcher::new("needle").unwrap();
+        let found = m.matching_lines(&text, usize::MAX, &mut || false);
+        assert_eq!(found.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [0, 1]);
     }
 
     #[test]
