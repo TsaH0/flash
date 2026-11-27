@@ -268,8 +268,8 @@ Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
     at most 8,192 items taken a frame.
   - `ret` never opens a row of an older query and is not lost before
     results arrive (DECISIONS 105, 108, 110).
-  - Real pty, every measured key over a fresh 100,000-file walk with a
-    command streaming: the log's key p99 is 730–1 428 µs; write-to-screen
+  - Real pty, every measured answer while the 100,000-file walk was listing;
+    command output measured across the run: the log's key p99 is 730–1 428 µs; write-to-screen
     p99 0.7–2.3 ms.
   - The owner reviewed each task; all findings fixed (DECISIONS 105,
     108, 110, 112). The final branch-wide pass corrected the benchmark

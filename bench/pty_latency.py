@@ -5,7 +5,9 @@ Run from the repository root after a release build:
     python3 bench/pty_latency.py > bench/results/neovim-pty.jsonl
     MITOS_RUNTIME=/path/to/runtime python3 bench/pty_latency.py --mitos /path/to/ms
 
-Linux, Python standard library only. Measures PTY output, not screen paint.
+Linux, Python standard library only. Measures time to any PTY output within each
+5 ms input window, not a verified response to that key. Late redraws from a
+previous key or background work can contribute; empty windows are counted apart.
 """
 
 import argparse
@@ -39,7 +41,7 @@ now = time.perf_counter_ns
 
 
 def drain(master, until):
-    """Timestamp each nonempty PTY read; a deadline bounds attribution."""
+    """Timestamp nonempty PTY reads in an observation window."""
     chunks = []
     while (remaining := until - now()) > 0:
         if not select.select([master], [], [], remaining / 1e9)[0]:
@@ -205,7 +207,9 @@ def main():
                       "neovim_version": subprocess.check_output([nvim, "--version"], text=True).splitlines()[:2],
                       "commands": commands, "terminal": TERM, "rows": 24, "cols": 80,
                       "fixture_bytes": len(FIXTURE), "fixture_extension": args.extension,
-                      "interval_ns": INTERVAL_NS, **extra}), flush=True)
+                      "interval_ns": INTERVAL_NS,
+                      "measurement": "time to any PTY output in the input window, not key-response latency",
+                      **extra}), flush=True)
     failed = False
     for trial in range(1, args.trials + 1):
         editors = tuple(commands)

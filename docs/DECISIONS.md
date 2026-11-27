@@ -4265,8 +4265,8 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     cells) shows its change, unanswered writes counted apart. Each of
     ten rounds opens `space f` anew, so every key overlaps a walk (the
     target sorts first); the stream is a steady flood (`picker`) or `yes
-    | head -c 50M` (`picker-yes`), teed to a file so its bytes during
-    the keys are known. Results (final review, replacing a first run
+    | head -c 50M` (`picker-yes`), teed to a file so its total bytes during
+    the measured window are known, not its activity per key. Results (final review, replacing a first run
     whose keys mostly did not overlap the stream or a walk): log key p99
     730–1 428 µs; write-to-screen p99 0.7–2.3 ms; every answer drawn
     while the walk listed; no write unanswered.

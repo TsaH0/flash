@@ -226,7 +226,8 @@ class Screen:
 
 def run_picker(binary, heavy=False):
     """Stage 11c-2's gate: a picker over a 100,000-file walk while a
-    command streams output, both under way for every measured key.
+    command produces output during the measured window. Listing is sampled
+    per answer; stream growth is measured only across the window.
 
     - The stream: `space x` runs a steady flood (`while :; do echo ...;
       done`, mode `picker`), which stays under the 16 MiB output cap for
