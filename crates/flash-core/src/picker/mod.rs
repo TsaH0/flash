@@ -326,6 +326,7 @@ pub struct PreviewDone {
 #[derive(Debug, Clone)]
 struct Running {
     query_generation: u64,
+    items_generation: u64,
     cancel: Arc<AtomicBool>,
 }
 
@@ -614,6 +615,7 @@ impl Picker {
         let cancel = Arc::new(AtomicBool::new(false));
         self.running = Some(Running {
             query_generation: self.query_generation,
+            items_generation: self.items_generation,
             cancel: Arc::clone(&cancel),
         });
         Some(MatchJob {
@@ -636,11 +638,13 @@ impl Picker {
     /// Takes `done` if it is for the current query and covers at least as
     /// many items as the shown result; whether it changed what is shown.
     pub(crate) fn matched_done(&mut self, done: MatchDone) -> bool {
-        if self
-            .running
-            .as_ref()
-            .is_some_and(|r| r.query_generation == done.query_generation)
-        {
+        // Only the running job's own result ends it: a ranking of another
+        // query or item set leaves it marked, so appended items keep
+        // waiting for it.
+        if self.running.as_ref().is_some_and(|r| {
+            r.query_generation == done.query_generation
+                && r.items_generation == done.items_generation
+        }) {
             self.running = None;
         }
         let current = done.query_generation == self.query_generation

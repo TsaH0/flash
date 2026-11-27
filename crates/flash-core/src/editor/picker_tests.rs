@@ -1290,3 +1290,31 @@ fn a_ranking_of_replaced_items_is_dropped() {
     assert_eq!((p.matched(), p.total()), (0, 0));
     assert!(p.rows().is_empty());
 }
+
+#[test]
+fn a_dropped_old_ranking_does_not_unmark_the_running_one() {
+    let (mut ed, doc, _) = attached_editor("fn alpha() {}\nfn beta() {}\n");
+    type_at(&mut ed, "space S", ms(0));
+    let first = lsp_calls(&ed.take_requests()).pop().unwrap();
+    let two = vec![
+        symbol("alpha", 12, None, place(&ed, doc, 0, 3, 8)),
+        symbol("beta", 12, None, place(&ed, doc, 1, 17, 21)),
+    ];
+    ed.lsp_reply(reply(&first, ReplyBody::Symbols(two)));
+    settle(&mut ed);
+    type_at(&mut ed, "z", ms(100));
+    let (old_jobs, _) = jobs(&mut ed);
+    let old = rank_job(&old_jobs[0]).unwrap();
+    ed.tick_at(ms(375));
+    let call = lsp_calls(&ed.take_requests()).pop().unwrap();
+    ed.lsp_reply(reply(&call, ReplyBody::Symbols(Vec::new())));
+    // The ranking of the new (empty) set is under way, not answered.
+    let (running, _) = jobs(&mut ed);
+    assert_eq!(running.len(), 1);
+    ed.picker_matched(old);
+    // Items appended now wait for the running ranking: no second job.
+    let (id, source) = (ed.picker().unwrap().id(), ed.picker().unwrap().source());
+    ed.picker_items(id, source, vec![file("/w/x")]);
+    let (more, _) = jobs(&mut ed);
+    assert!(more.is_empty(), "{} redundant jobs", more.len());
+}

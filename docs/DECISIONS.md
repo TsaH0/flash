@@ -4168,4 +4168,6 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     that lands after the replacement cannot show `2/0` and block the
     correct empty ranking. Appended items keep incremental ranking as
     before. Task 6's global search, if it replaces its results, gets the
-    same guard.
+    same guard. The running ranking is unmarked only by its own result (same
+    query and item-set generations), so a dropped old ranking cannot let
+    appended items start a second ranking beside it.
