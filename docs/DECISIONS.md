@@ -4208,3 +4208,29 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   - **Not built (class P):** the search history register `/`.
 - **What would reopen it:** searching non-UTF-8 files lossily (grep's
   behaviour), or keeping the lines before a NUL as Helix does.
+
+## 112 — Stage 11c-2 owner review of Task 6: line anchors, empty matches, cancel, links
+
+- **Date:** 2026-11-27 (owner review of `ec0c3ef`, three findings;
+  within DECISIONS 111)
+- **Decision:**
+  - **Line semantics (finding 1):** a global search pattern is compiled
+    with `^` and `$` at line starts and ends, LF or CRLF
+    (`search::line_pattern`: `(?mR)` before the smart-case pattern), as
+    Helix's grep sees one line at a time; and a match may be empty, so
+    `^$` lists blank lines. The empty line after a final line break is
+    not a line of the file, and an empty file has none. The buffer's own
+    search (`/`, `n`, `*`) is unchanged: it still skips empty matches and
+    anchors `^`/`$` at the text's ends.
+  - **Cancel (finding 2):** `matching_lines` searches in windows of
+    1,024 lines, each read up to 4 KiB further so a match crossing into
+    the next window is found (a longer one starting in a window's last
+    line can be missed), and asks its stop flag between windows, so an
+    obsolete scan of a large file without matches ends within one
+    window.
+  - **Links (finding 3):** an open document is searched from memory
+    whether the walk reaches its file by its own path or through a link:
+    the worker compares the file's device and inode (one `stat` per
+    walked file without a path match, only while documents are open).
+- **What would reopen it:** multi-line matches longer than the overrun
+  (then a pattern that can match a line break is searched whole).

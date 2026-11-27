@@ -1363,8 +1363,8 @@ fn the_query_reruns_after_275_ms() {
     assert!(searches(&settle(&mut ed)).is_empty());
     ed.tick_at(ms(1_375));
     let job = searches(&settle(&mut ed)).pop().expect("a search");
-    // Smart case: no uppercase letter, any case.
-    assert_eq!(job.matcher.pattern(), "(?i)te");
+    // Smart case: no uppercase letter, any case; anchors at lines.
+    assert_eq!(job.matcher.pattern(), "(?mR)(?i)te");
     assert_eq!(job.root, PathBuf::from("/w"));
     // Open documents go with it, to be searched from memory.
     let mut open: Vec<_> = job.open.iter().map(|o| o.doc).collect();
