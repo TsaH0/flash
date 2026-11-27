@@ -34,6 +34,7 @@ use crate::grid::Grid;
 use highlight::{Highlights, Window};
 
 mod highlight;
+mod picker;
 
 /// The most cells a frame composes. A hostile trace can resize to
 /// 65535×65535; beyond this, rows past it are not drawn.
@@ -234,7 +235,47 @@ fn compose(
     if let Some(at) = cursor {
         draw_popup(grid, editor, at, (width, height.saturating_sub(1)), &ui);
     }
-    // The last row: the prompt, or the focused view's status line.
+    // The picker over the views (Stage 11c-2); the cursor on its query.
+    let text_rows = height.saturating_sub(1);
+    if let Some((x, y)) = picker::draw_picker(grid, editor, (width, text_rows), &ui) {
+        draw_bottom(
+            grid,
+            editor,
+            cursor,
+            (width, height),
+            latency_ns,
+            use_layout,
+            &ui,
+        );
+        return Some(CursorState {
+            x,
+            y,
+            shape: shape(editor.cursor_shape(focus)),
+        });
+    }
+    draw_bottom(
+        grid,
+        editor,
+        cursor,
+        (width, height),
+        latency_ns,
+        use_layout,
+        &ui,
+    )
+}
+
+/// The last row: the prompt, or the focused view's status line; where
+/// the cursor goes (the prompt's, else the focused view's).
+fn draw_bottom(
+    grid: &mut Grid,
+    editor: &Editor,
+    cursor: Option<(u16, u16)>,
+    (width, height): (u16, u16),
+    latency_ns: u64,
+    use_layout: bool,
+    ui: &UiStyles,
+) -> Option<CursorState> {
+    let focus = editor.focus();
     let bottom = height - 1;
     if let Some(prompt) = editor.prompt() {
         let (line, at) = prompt_line(prompt);

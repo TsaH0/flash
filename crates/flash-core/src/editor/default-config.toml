@@ -756,6 +756,9 @@ esc = "prompt-no"
 "ui.linenr" = {}
 "ui.linenr.selected" = "bold"
 "ui.virtual.jump-label" = { fg = "red", modifiers = ["bold"] }
+# A picker (Stage 11c-2) is drawn in the popup's styles, its current row
+# in `ui.selection`; the characters matching its query are bold.
+"ui.picker.match" = "bold"
 # Syntax highlighting (Stage 9): `syntax.<capture>` for each highlight
 # query capture; a capture without its own entry uses its nearest prefix
 # (`syntax.function.method` → `syntax.function`), else plain text.

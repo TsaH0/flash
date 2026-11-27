@@ -1881,6 +1881,43 @@ fn a_pipe_filter_replaces_the_selection() {
     s.assert_restored();
 }
 
+/// Stage 11c-2: the buffer picker through the real binary. The query and
+/// `ret` arrive in one write, before the picker worker has answered: the
+/// accept waits for the match and opens `a.txt`, so the edit after it
+/// lands there.
+#[test]
+fn a_picker_accept_typed_ahead_of_its_match_opens_the_item() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+    fs::write(dir.path().join("b.txt"), "beta\n").unwrap();
+    let mut s = Session::start_in(dir.path(), &[Path::new("a.txt")], &[]);
+    s.wait_ready();
+    s.send(b":o b.txt\r");
+    s.wait_until("b.txt open", |s| unstyled(&s.text()).contains("beta"));
+    let before = s.output.lock().unwrap().len();
+    s.send(b" ba\r");
+    s.wait_until("the picker open, then closed", |s| {
+        let after = unstyled(&String::from_utf8_lossy(
+            &s.output.lock().unwrap()[before..],
+        ));
+        after.contains("PICKER") && after.contains("NORMAL")
+    });
+    s.send(b"ix\x03:w\r");
+    let a = dir.path().join("a.txt");
+    s.wait_until("a.txt saved", |_| {
+        fs::read_to_string(&a).is_ok_and(|t| t == "xalpha\n")
+    });
+    assert_eq!(
+        fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+        "beta\n"
+    );
+    s.wait_saved();
+    s.send(b":q\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
 /// `text` without its CSI escape sequences (styles split drawn text).
 fn unstyled(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

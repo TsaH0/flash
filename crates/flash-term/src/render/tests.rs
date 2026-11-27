@@ -2116,3 +2116,119 @@ fn a_named_document_shows_its_name() {
         s.row(9)
     );
 }
+
+// ---- Stage 11c-2 Task 3: the picker (DECISIONS 103) ----
+
+/// Presses `keys` (the keymap's notation).
+fn keys(ed: &mut Editor, keys: &str) {
+    for k in flash_core::parse_sequence(keys).unwrap() {
+        ed.handle(&Event::Key(k));
+    }
+}
+
+/// Answers the picker's match jobs as the worker would, with every item
+/// in order and its label's first byte highlighted.
+fn answer_picker(ed: &mut Editor) {
+    use flash_core::picker::{MatchDone, PickerRow};
+    for r in ed.take_requests() {
+        if let flash_core::Request::PickerMatch(job) = r {
+            let covered: usize = job.items.iter().map(|c| c.len()).sum();
+            ed.picker_matched(MatchDone {
+                picker: job.picker,
+                query_generation: job.query_generation,
+                covered,
+                rows: (0..covered as u32)
+                    .map(|item| PickerRow {
+                        item,
+                        highlights: vec![0],
+                    })
+                    .collect(),
+                matched: covered,
+            });
+        }
+    }
+}
+
+/// `w` × `h`, three files at `/w/{a,b,c}.rs`, the buffer picker open and
+/// answered; picker matches underlined so a test can see them.
+fn picker_editor(w: u16, h: u16) -> Editor {
+    let mut ed = Editor::new(w, h);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"ui.picker.match\" = \"underline\"\n"),
+    );
+    assert_eq!(ed.config_errors(), []);
+    ed.set_working_dir(Some(PathBuf::from("/w")));
+    for name in ["c", "b", "a"] {
+        let doc = ed.open(
+            Text::from(format!("{name} text\nsecond {name}\n").as_str()),
+            Some(PathBuf::from(format!("/w/{name}.rs"))),
+        );
+        ed.open_view(doc).unwrap();
+    }
+    keys(&mut ed, "space b");
+    answer_picker(&mut ed);
+    ed
+}
+
+#[test]
+fn the_picker_draws_query_count_rows_and_preview() {
+    let mut ed = picker_editor(80, 24);
+    keys(&mut ed, "x");
+    answer_picker(&mut ed);
+    let s = screen(&ed);
+    // The box is inset by one cell; the query and the count on its first row.
+    assert_eq!(s.cells[1][1], '╭');
+    assert_eq!(s.cells[1][78], '╮');
+    let query = s.row(2);
+    assert!(query.starts_with(" │> x"), "{query:?}");
+    assert!(query.trim_end().ends_with("3/3 │"), "{query:?}");
+    assert_eq!(s.cursor, Some((5, 2)), "after the typed query");
+    // The rows, the current one reversed, its first char underlined.
+    let first = s.row(4);
+    assert!(first.starts_with(" │a.rs"), "{first:?}");
+    assert!(s.row(5).starts_with(" │b.rs"), "{:?}", s.row(5));
+    assert!(s.reversed[4][3], "the current row");
+    assert!(!s.reversed[5][3]);
+    assert!(s.underlined[5][2], "the match");
+    assert!(!s.underlined[5][3]);
+    // The preview: the current item's text, beside a separator.
+    assert_eq!(s.cells[4][39], '│');
+    let right: String = s.cells[4][41..60].iter().collect();
+    assert!(right.starts_with("a text"), "{right:?}");
+}
+
+#[test]
+fn the_preview_hides_below_72_columns_and_with_c_t() {
+    let s = screen(&picker_editor(70, 24));
+    assert!(!s.row(4).contains('│') || s.row(4).matches('│').count() == 2);
+    assert!(!s.row(4).contains("a text"));
+    let mut ed = picker_editor(80, 24);
+    keys(&mut ed, "C-t");
+    let s = screen(&ed);
+    assert_eq!(s.row(4).matches('│').count(), 2, "{:?}", s.row(4));
+    assert!(!s.row(4).contains("a text"));
+    keys(&mut ed, "C-t");
+    assert!(screen(&ed).row(4).contains("a text"));
+}
+
+#[test]
+fn the_picker_draws_in_a_tiny_terminal() {
+    let s = screen(&picker_editor(20, 4));
+    assert!((0..4).any(|y| s.row(y).contains("> ")), "{:?}", s.cells);
+    for (w, h) in [(1, 1), (2, 2), (5, 3), (3, 8)] {
+        let _ = screen(&picker_editor(w, h));
+    }
+}
+
+#[test]
+fn a_resize_relays_out_the_picker() {
+    let mut ed = picker_editor(80, 24);
+    ed.handle(&Event::Resize {
+        width: 100,
+        height: 30,
+    });
+    let s = screen(&ed);
+    assert_eq!(s.cells[1][98], '╮');
+    assert!(s.row(2).trim_end().ends_with("3/3 │"));
+}
