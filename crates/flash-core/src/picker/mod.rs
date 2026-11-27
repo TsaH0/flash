@@ -648,6 +648,9 @@ impl Picker {
         if let Some(f) = self.feeding.take() {
             f.store(true, Ordering::Relaxed);
         }
+        // A stopped walk or search does not resume: a reopened picker
+        // lists what it had.
+        self.listing = false;
         self.preview_asked = None;
     }
 
