@@ -1,0 +1,108 @@
+<h1 align="center">
+  <img src="docs/assets/flash-logo.svg" width="96" height="96" alt="Flash lightning bolt"><br>
+  Flash
+</h1>
+
+<p align="center"><strong>A selection-first terminal editor built for low input latency.</strong></p>
+
+<p align="center">
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#development">Development</a> ·
+  <a href="docs/PLAN.md">Roadmap</a>
+</p>
+
+Flash is a modal text editor written in Rust, with an editing model inspired by
+[Helix](https://helix-editor.com/) and [Kakoune](https://kakoune.org/). Select
+what you want to change, then apply a command to every selection at once.
+
+Flash is in active development. Its default keymap follows Helix where
+implemented; Flash is not a drop-in replacement for Helix or Neovim.
+
+## Features
+
+- **Selection-first editing.** Edit multiple selections at once, create them
+  with a regular expression, or select structural text objects.
+- **Code navigation.** Fuzzy pickers for files, buffers, commands, and jumps;
+  an opt-in language server client for completion, diagnostics, definitions,
+  symbols, and references.
+- **A focused terminal interface.** Split panes, incremental Tree-sitter
+  highlighting, customizable keymaps and themes, and a compile pane you can
+  use to jump to errors.
+- **Measured responsiveness.** Work such as syntax parsing, file listing, and
+  picker ranking runs off the input loop. See the recorded
+  [benchmarks](bench/results/) for measurements.
+
+## Getting started
+
+Build from source on Linux with Rust 1.89 or newer and a C compiler (for the
+bundled Tree-sitter parsers).
+
+```sh
+git clone https://github.com/TsaH0/flash.git
+cd flash
+cargo build --locked -p flash
+./target/debug/flash README.md
+```
+
+Try this in a scratch buffer: run Flash without a filename, press `i`, type
+`red red`, and press `Esc`. Press `%` to select the buffer, then press `s`,
+type `red`, and press `Enter` to select both matches. Press `c`, type `blue`, and press `Esc` to change both
+at once.
+
+| Keys | Action |
+| --- | --- |
+| `Space f` / `Space F` | Find files from the workspace root / current directory |
+| `Space b` | Switch buffers |
+| `Space ?` | Browse commands and their keybindings |
+| `Space s` / `Space S` | Browse document / workspace symbols (LSP) |
+| `g d` / `g r` | Go to definition / find references (LSP) |
+| `Space x` | Run a compile command |
+| `:w` / `:q` | Save / quit |
+
+See the [default configuration](crates/flash-core/src/editor/default-config.toml)
+for the full keymap.
+
+## Configuration
+
+Flash reads `$XDG_CONFIG_HOME/flash/config.toml`, or
+`~/.config/flash/config.toml` if `XDG_CONFIG_HOME` is unset. Use
+`--config <file>` to try a different configuration and `:config-reload`
+to reload it without restarting.
+
+```toml
+[options]
+line-numbers = "relative"
+lsp = true
+```
+
+Language servers are installed separately. For Rust, the defaults already
+configure `rust-analyzer`; put it on your `PATH` and open a Rust file in a
+Cargo project. The default configuration also shows how to add your own
+server under `[language-server.<name>]`.
+
+## Development
+
+| Path | Role |
+| --- | --- |
+| [`apps/flash`](apps/flash/) | CLI and terminal event loop |
+| [`crates/flash-core`](crates/flash-core/) | Headless editor, editing transactions, and history |
+| [`crates/flash-term`](crates/flash-term/) | Terminal input and rendering |
+| [`crates/flash-syntax`](crates/flash-syntax/), [`crates/flash-lsp`](crates/flash-lsp/), [`crates/flash-pick`](crates/flash-pick/) | Syntax, language server integration, and fuzzy ranking |
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+See [project status](docs/STATUS.md) for progress and
+[design decisions](docs/DECISIONS.md) for the rationale behind the implementation.
+
+## Credits
+
+Flash draws on Helix and Kakoune for its editing model and uses
+[Crop](https://github.com/nomad/crop) for text storage and
+[Tree-sitter](https://tree-sitter.github.io/tree-sitter/) for syntax parsing.
+Code and queries adapted from Helix retain their
+[MPL-2.0 notices](LICENSES/MPL-2.0.txt).
