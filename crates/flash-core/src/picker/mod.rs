@@ -209,6 +209,9 @@ impl Items {
 pub struct MatchJob {
     pub picker: PickerId,
     pub query_generation: u64,
+    /// The item set ranked: it changes when the items are replaced (a
+    /// dynamic picker's new answer), not when items are appended.
+    pub items_generation: u64,
     pub query: String,
     pub items: Vec<Arc<[PickerItem]>>,
     pub limit: usize,
@@ -221,6 +224,7 @@ impl PartialEq for MatchJob {
     fn eq(&self, other: &Self) -> bool {
         self.picker == other.picker
             && self.query_generation == other.query_generation
+            && self.items_generation == other.items_generation
             && self.query == other.query
             && self.limit == other.limit
             && self.items.len() == other.items.len()
@@ -239,6 +243,7 @@ impl Eq for MatchJob {}
 pub struct MatchDone {
     pub picker: PickerId,
     pub query_generation: u64,
+    pub items_generation: u64,
     pub covered: usize,
     pub rows: Vec<PickerRow>,
     pub matched: usize,
@@ -355,6 +360,9 @@ pub struct Picker {
     /// asked, and the one its items answer (`None`: not answered yet).
     asked: u64,
     answered: Option<u64>,
+    /// Bumped when the items are replaced: a ranking of the old set is
+    /// dropped even if it is for the current query.
+    items_generation: u64,
     /// File previews read, newest last, and the one asked for.
     previews: VecDeque<(PathBuf, Preview)>,
     preview_asked: Option<PathBuf>,
@@ -384,6 +392,7 @@ impl Picker {
             listing: false,
             asked: 0,
             answered: None,
+            items_generation: 0,
             previews: VecDeque::new(),
             preview_asked: None,
         }
@@ -535,6 +544,7 @@ impl Picker {
         self.items = Items::default();
         self.cut = !self.items.push(items);
         self.answered = Some(self.asked);
+        self.items_generation += 1;
         self.rows.clear();
         self.matched = 0;
         self.covered = 0;
@@ -609,6 +619,7 @@ impl Picker {
         Some(MatchJob {
             picker: self.id,
             query_generation: self.query_generation,
+            items_generation: self.items_generation,
             // A dynamic picker's query goes to its source, not the matcher
             // (Helix's workspace symbols: the name column is not filtered).
             query: if self.kind == PickerKind::WorkspaceSymbols {
@@ -632,7 +643,8 @@ impl Picker {
         {
             self.running = None;
         }
-        let current = done.query_generation == self.query_generation;
+        let current = done.query_generation == self.query_generation
+            && done.items_generation == self.items_generation;
         let fuller =
             self.shown_generation != Some(done.query_generation) || done.covered >= self.covered;
         if !current || !fuller {

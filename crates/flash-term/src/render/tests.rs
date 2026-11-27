@@ -2144,6 +2144,7 @@ fn answer_job(ed: &mut Editor, job: &flash_core::picker::MatchJob) {
     ed.picker_matched(MatchDone {
         picker: job.picker,
         query_generation: job.query_generation,
+        items_generation: job.items_generation,
         covered,
         rows: (0..covered as u32)
             .map(|item| PickerRow {

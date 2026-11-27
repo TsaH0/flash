@@ -154,6 +154,7 @@ pub fn run_match(job: &MatchJob) -> Option<MatchDone> {
     Some(MatchDone {
         picker: job.picker,
         query_generation: job.query_generation,
+        items_generation: job.items_generation,
         covered: job.items.iter().map(|c| c.len()).sum(),
         rows: ranked
             .rows
@@ -425,6 +426,7 @@ mod tests {
         MatchJob {
             picker: PickerId(1),
             query_generation: generation,
+            items_generation: 0,
             query: query.into(),
             items: vec![items.into()],
             limit: 10,
