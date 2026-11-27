@@ -15,8 +15,8 @@ Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
 11c-1 (the shell runner) approved by the owner (2026-11-27) at
 `c6b62e9`, branch `stage-11c`, with the `/dev/tty` limitation accepted
 (DECISIONS 102); 11c-2 (the pickers) is done on the same branch,
-awaiting the owner's approval (the plan's fresh branch-wide review has
-not run yet).
+reviewed (per task by the owner, then a final branch-wide pass), and
+awaiting the owner's approval.
 
 ## Completed and tested
 
@@ -269,11 +269,13 @@ not run yet).
     at most 8,192 items taken a frame.
   - `ret` never opens a row of an older query and is not lost before
     results arrive (DECISIONS 105, 108, 110).
-  - Real pty, a picker over a 100,000-file walk with a command
-    streaming: the log's key p99 is 436–677 µs; write-to-screen p99
-    1.4–1.8 ms.
+  - Real pty, every measured key over a fresh 100,000-file walk with a
+    command streaming: the log's key p99 is 730–1 428 µs; write-to-screen
+    p99 0.7–2.3 ms.
   - The owner reviewed each task; all findings fixed (DECISIONS 105,
-    108, 110, 112). Awaiting approval.
+    108, 110, 112). The final branch-wide pass corrected the benchmark
+    (it had not overlapped most keys with the stream or a walk).
+    Awaiting approval.
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input

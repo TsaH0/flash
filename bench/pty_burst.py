@@ -3,7 +3,8 @@
 
 Usage: python3 bench/pty_burst.py target/release/flash [MODE...]
 Modes: spaced, burst (typing in insert mode), spaced-motion, burst-motion
-(`jk` in normal mode), picker (Stage 11c-2: see `run_picker`). One JSON
+(`jk` in normal mode), picker and picker-yes (Stage 11c-2: see
+`run_picker`). One JSON
 line per mode. `writes` counts the
 writes attempted, those with output in their window (observed), those
 with none (timeouts) and those whose output came after it (late); the
@@ -19,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -222,15 +224,28 @@ class Screen:
         return ""
 
 
-def run_picker(binary):
-    """Stage 11c-2's gate: a picker open over a 100,000-file walk while a
-    command streams output (`space x 'yes | head -c 50M'`). The query is
-    typed `zq7pick` a key at a time, then erased with backspace, ten
-    times. A write is answered only when the rendered screen (the pty
-    output parsed into cells) shows its change: the query line shows the
-    prefix, and for the last key of `zq7pick` the list's first row shows
-    `zq7pick_target.rs`. Writes not answered within 2 s are counted
-    apart."""
+def run_picker(binary, heavy=False):
+    """Stage 11c-2's gate: a picker over a 100,000-file walk while a
+    command streams output, both under way for every measured key.
+
+    - The stream: `space x` runs a steady flood (`while :; do echo ...;
+      done`, mode `picker`), which stays under the 16 MiB output cap for
+      the run, or (`picker-yes`) `yes | head -c 50M`, which fills the cap
+      at once and leaves a backlog taken 64 KiB a frame. Either is teed to
+      a file, so the bytes it wrote during the measured keys are known;
+      the app's `run` line counts the events handled while its output
+      waited.
+    - The walk: each of the ten rounds opens `space f` anew, so its keys
+      overlap a fresh walk of the 100,002 files; the target sorts first
+      (`a/zq7pick_target.rs`), so no key waits for the walk to reach it.
+      Each answer records whether the walk was still listing (the
+      count's total below 100,002 on screen).
+    - The keys: `zq7pick` a key at a time, then backspace to empty, each
+      sent when the last was answered. A write is answered only when the
+      rendered screen (the pty output parsed into cells) shows it: the
+      query line shows the prefix, and for the last key of `zq7pick`
+      the list's first row shows the target. Writes not answered within
+      2 s are counted apart."""
     with tempfile.TemporaryDirectory(prefix="flash-picker-") as tmp:
         root = Path(tmp) / "tree"
         root.mkdir()
@@ -239,8 +254,8 @@ def run_picker(binary):
             sub.mkdir()
             for f in range(1000):
                 (sub / f"f{f:04}.rs").touch()
-        (root / "zz").mkdir()
-        (root / "zz" / "zq7pick_target.rs").write_text("fn target() {}\n")
+        (root / "a").mkdir()
+        (root / "a" / "zq7pick_target.rs").write_text("fn target() {}\n")
         (root / "start.txt").write_text("start\n")
         log = Path(tmp) / "latency.jsonl"
         env = {k: v for k, v in os.environ.items() if not k.startswith("FLASH_")}
@@ -271,21 +286,42 @@ def run_picker(binary):
                     continue
                 screen.feed(data)
 
-        answered, unanswered, slowest = [], 0, None
+        answered, unanswered, slowest, during_walk = [], 0, None, 0
+
+        def listing():
+            """Whether the walk was still listing when the screen showed
+            the answer: its `matched/total` total below every file."""
+            for y in range(screen.h):
+                line = screen.row(y)
+                if "\u2502> " in line:
+                    m = re.search(r"(\d+)/(\d+)", line)
+                    return bool(m) and int(m.group(2)) < 100_002
+            return False
         try:
             if until(lambda: "start" in screen.row(0), 10_000_000_000) is None:
                 raise RuntimeError("no initial frame")
-            os.write(master, b" xyes | head -c 50M\r")
-            # The output pane's first line: `# in <dir>`.
-            if until(lambda: any("# in" in screen.row(y) for y in range(24)),
+            stream = Path(tmp) / "stream.txt"
+            source = "yes stream line | head -c 50M" if heavy else \
+                "while :; do echo stream line; done"
+            cmd = f" x{source} | tee {stream}\r"
+            os.write(master, cmd.encode())
+            # The command's own output in its pane.
+            if until(lambda: any(screen.row(y).startswith("stream line") for y in range(24)),
                      5_000_000_000) is None:
                 raise RuntimeError("the command did not start: "
                                    + "|".join(screen.row(y) for y in range(24)))
-            os.write(master, b" f")
-            if until(lambda: screen.query() is not None, 5_000_000_000) is None:
-                raise RuntimeError("no picker")
             word = "zq7pick"
+            window_start, stream_start = now(), stream.stat().st_size
             for rnd in range(10):
+                # A fresh walk for each round: close the last picker
+                # (`esc` on its own read), open `space f`.
+                if rnd:
+                    os.write(master, b"\x1b")
+                    if until(lambda: screen.query() is None, 2_000_000_000) is None:
+                        raise RuntimeError("the picker did not close")
+                os.write(master, b" f")
+                if until(lambda: screen.query() == "", 5_000_000_000) is None:
+                    raise RuntimeError("no picker")
                 steps = [(word[:i + 1], word[i].encode()) for i in range(len(word))]
                 steps += [(word[:i], b"\x7f") for i in range(len(word) - 1, -1, -1)]
                 for k, (prefix, key) in enumerate(steps):
@@ -302,8 +338,11 @@ def run_picker(binary):
                         unanswered += 1
                     else:
                         answered.append(done - t)
+                        during_walk += listing()
                         if slowest is None or done - t > slowest["ns"]:
                             slowest = {"round": rnd, "step": k, "ns": done - t}
+            window_ns = now() - window_start
+            stream_bytes = stream.stat().st_size - stream_start
             os.write(master, b"\x1b")
             until(lambda: False, 100_000_000)
             os.write(master, b":q!\r")
@@ -320,13 +359,15 @@ def run_picker(binary):
         by = {l.get("source"): l for l in lines}
         answered.sort()
         pick = lambda p: answered[min(len(answered) - 1, int(len(answered) * p))] if answered else None
-        return {"mode": "picker", "writes": {"attempted": len(answered) + unanswered,
+        return {"mode": "picker-yes" if heavy else "picker", "writes": {"attempted": len(answered) + unanswered,
                 "answered": len(answered), "unanswered": unanswered},
                 "answered_write_to_screen_ns": {"p50": pick(0.5), "p99": pick(0.99),
                 "max": answered[-1] if answered else None},
-                # Which write: round 0's step 6 (the last key of the first
-                # `zq7pick`) waits for the walk to list the target.
                 "slowest": slowest,
+                # Answers shown while the walk still listed.
+                "answered_during_walk": during_walk,
+                # The measured window, and what the command wrote in it.
+                "window_ns": window_ns, "stream_bytes_in_window": stream_bytes,
                 "interactive": by.get("interactive"), "picker": by.get("picker"),
                 "run": by.get("run")}
 
@@ -338,4 +379,7 @@ if __name__ == "__main__":
     if not os.access(binary, os.X_OK):
         sys.exit(f"{sys.argv[1]}: not an executable")
     for mode in sys.argv[2:] or ["spaced", "burst", "spaced-motion", "burst-motion"]:
-        print(json.dumps(run_picker(binary) if mode == "picker" else run(binary, mode)))
+        if mode.startswith("picker"):
+            print(json.dumps(run_picker(binary, heavy=mode == "picker-yes")))
+        else:
+            print(json.dumps(run(binary, mode)))
