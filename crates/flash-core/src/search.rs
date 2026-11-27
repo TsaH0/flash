@@ -53,6 +53,13 @@ pub fn smart_case(pattern: &str) -> String {
     }
 }
 
+/// A global search's pattern: [`smart_case`], with `^` and `$` at line
+/// starts and ends (a line break being LF or CRLF), as Helix's grep sees
+/// one line at a time. The buffer's own search (`/`) is unchanged.
+pub fn line_pattern(query: &str) -> String {
+    format!("(?mR){}", smart_case(query))
+}
+
 /// The pattern did not compile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternError(pub String);
@@ -220,53 +227,84 @@ impl Matcher {
 
     /// The lines of `text` holding a match (Stage 11c-2's global search),
     /// in order, each once: its number and its byte range without the
-    /// terminator. At most `limit`. `stop` is asked every 1,024 lines
-    /// searched; once it says so the lines found so far are returned.
-    /// After a line's first match the search goes on from the next line.
+    /// terminator. At most `limit`. A match may be empty (`^$` finds a
+    /// blank line), but the empty line after a final line break is not a
+    /// line of the file; a match across a line break counts on the line
+    /// it starts on. The text is searched in windows of 1,024 lines, each
+    /// read up to 4 KiB further so a match crossing into the next is
+    /// found; `stop` is asked between windows, and once it says so the
+    /// lines found so far are returned. After a line's first match the
+    /// search goes on from the next line.
     pub fn matching_lines(
         &self,
         text: &Text,
         limit: usize,
         stop: &mut dyn FnMut() -> bool,
     ) -> Vec<(usize, Range<usize>)> {
-        const CHECK_EVERY: usize = 1_024;
+        const WINDOW_LINES: usize = 1_024;
+        const OVERRUN: usize = 4_096;
         let total = text.byte_len();
         let mut found = Vec::new();
-        let mut pos = 0;
-        let mut next_check = CHECK_EVERY;
-        while pos < total && found.len() < limit {
-            let mut first = None;
-            if self
-                .each_from(text, pos, |m| {
-                    first = Some(m);
-                    false
-                })
-                .is_err()
-            {
+        if total == 0 {
+            return found;
+        }
+        let count = text.line_count();
+        let last = match text.line_range(count - 1) {
+            Ok(r) if r.is_empty() && count > 1 => count - 2,
+            _ => count - 1,
+        };
+        let mut first_line = 0;
+        while first_line <= last && found.len() < limit {
+            if first_line > 0 && stop() {
                 break;
             }
-            let Some(m) = first else {
+            let end_line = (first_line + WINDOW_LINES).min(last + 1);
+            let (Ok(from), to) = (
+                text.line_start(first_line),
+                if end_line > last {
+                    Ok(total)
+                } else {
+                    text.line_start(end_line)
+                },
+            ) else {
                 break;
             };
-            let Ok(line) = text.line_of_offset(m.start) else {
+            let Ok(to) = to else {
                 break;
             };
-            if line >= next_check {
-                if stop() {
+            let read_to = text.floor_char_boundary(to.saturating_add(OVERRUN).min(total));
+            let mut pos = from;
+            while found.len() < limit && (pos < to || (pos == to && to == total)) {
+                let Some(cursor) = TextCursor::at(text, pos) else {
+                    break;
+                };
+                let mut input = Input::new(cursor);
+                input.set_range(pos..read_to);
+                let Some(m) = self.regex.find(input) else {
+                    break;
+                };
+                // A match starting in the next window is that window's.
+                if m.start() >= to && to < total {
                     break;
                 }
-                next_check = line + CHECK_EVERY;
+                let Ok(line) = text.line_of_offset(m.start()) else {
+                    break;
+                };
+                if line > last {
+                    break;
+                }
+                let (Ok(content), Ok(whole)) =
+                    (text.line_range(line), text.line_range_with_terminator(line))
+                else {
+                    break;
+                };
+                found.push((line, content));
+                if whole.end <= pos {
+                    break;
+                }
+                pos = whole.end;
             }
-            let (Ok(content), Ok(whole)) =
-                (text.line_range(line), text.line_range_with_terminator(line))
-            else {
-                break;
-            };
-            found.push((line, content));
-            if whole.end <= pos {
-                break;
-            }
-            pos = whole.end;
+            first_line = end_line;
         }
         found
     }
@@ -581,7 +619,7 @@ mod tests {
 
     fn lines(pattern: &str, text: &str) -> Vec<(usize, String)> {
         let text = Text::from(text);
-        let m = Matcher::new(&smart_case(pattern)).unwrap();
+        let m = Matcher::new(&line_pattern(pattern)).unwrap();
         m.matching_lines(&text, 100, &mut || false)
             .into_iter()
             .map(|(n, r)| (n, text.slice(r).unwrap().to_string()))
@@ -638,6 +676,40 @@ d"
             true
         });
         assert_eq!((found.len(), asked), (1_024, 1));
+    }
+
+    #[test]
+    fn zero_width_matches_find_their_line() {
+        assert_eq!(lines("^$", "alpha\n\nbeta\n"), [(1, String::new())]);
+        // Every line, but not the empty one after the final break.
+        assert_eq!(
+            lines("^", "a\nb\n"),
+            [(0, "a".to_owned()), (1, "b".to_owned())]
+        );
+        assert_eq!(lines("^", "a\nb").len(), 2);
+        assert_eq!(lines("^$", ""), Vec::<(usize, String)>::new());
+        assert_eq!(lines("x*", "ab\ncd\n").len(), 2);
+        // A match across a line break counts on the line it starts.
+        assert_eq!(lines("a\nb", "xa\nb\n"), [(0, "xa".to_owned())]);
+    }
+
+    #[test]
+    fn a_long_scan_without_matches_asks_to_stop() {
+        let text = Text::from("n\n".repeat(250_000).as_str());
+        let m = Matcher::new("zzz").unwrap();
+        let mut asked = 0;
+        let found = m.matching_lines(&text, usize::MAX, &mut || {
+            asked += 1;
+            true
+        });
+        assert!(found.is_empty());
+        assert_eq!(asked, 1, "stopped after the first 1,024 lines");
+        // A match crossing a window boundary is still found once.
+        let mut s = "n\n".repeat(1_023);
+        s.push_str("start\nend\n");
+        let text = Text::from(s.as_str());
+        let m = Matcher::new("start\nend").unwrap();
+        assert_eq!(m.matching_lines(&text, usize::MAX, &mut || false).len(), 1);
     }
 
     #[test]

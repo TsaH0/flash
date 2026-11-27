@@ -779,7 +779,7 @@ impl Editor {
         let matcher = if query.is_empty() {
             None
         } else {
-            match crate::search::Matcher::new(&crate::search::smart_case(query)) {
+            match crate::search::Matcher::new(&crate::search::line_pattern(query)) {
                 Ok(m) => Some(m),
                 Err(e) => {
                     let fx = self.notify(e.to_string());

@@ -21,6 +21,10 @@ const DETAIL_MAX: usize = 256;
 /// over, and how many were found.
 pub struct Searching {
     pub job: SearchFilesJob,
+    /// Each open document's file (device, inode), by index into
+    /// `job.open`: a file reached through a link to it is still searched
+    /// from memory.
+    open_ids: Vec<Option<(u64, u64)>>,
     entries: ignore::Walk,
     pending: VecDeque<PickerItem>,
     found: usize,
@@ -30,6 +34,7 @@ pub struct Searching {
 impl Searching {
     pub fn start(job: SearchFilesJob) -> Searching {
         Searching {
+            open_ids: job.open.iter().map(|o| file_id(&o.path)).collect(),
             entries: walk::walker(&job.root),
             pending: VecDeque::new(),
             found: 0,
@@ -73,7 +78,18 @@ impl Searching {
 
     /// Searches `path` (from memory if it is open), queueing its results.
     fn search_file(&mut self, path: &Path) {
-        let open = self.job.open.iter().find(|o| o.path == path);
+        // By path, else by the file a link names (one stat, only while
+        // documents are open).
+        let open = self
+            .job
+            .open
+            .iter()
+            .position(|o| o.path == path)
+            .or_else(|| {
+                let id = file_id(path)?;
+                self.open_ids.iter().position(|o| *o == Some(id))
+            });
+        let open = open.map(|i| &self.job.open[i]);
         let loaded;
         let text = match open {
             Some(o) => &o.text,
@@ -106,6 +122,12 @@ impl Searching {
                 .push_back(result(path, &shown, text, open, line, content));
         }
     }
+}
+
+/// The file `path` names, links followed: its device and inode.
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 /// Whether `text` holds a NUL (Helix's `BinaryDetection::quit(b'\0')`).
@@ -257,6 +279,27 @@ mod tests {
                 .0
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn an_open_document_reached_through_a_link_is_searched_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("a.txt"), "on disk\n").unwrap();
+        let root = dir.path().join("search");
+        fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(real.join("a.txt"), root.join("alias.txt")).unwrap();
+        // Open by its real path, edited, not saved.
+        let open = OpenText {
+            path: real.join("a.txt"),
+            doc: DocumentId::default(),
+            revision: flash_core::Revision::ZERO,
+            text: Text::from("unsaved needle\n"),
+        };
+        let (found, _) = run(job(&root, "needle", vec![open.clone()], 100));
+        assert_eq!(found, pairs(&[("alias.txt:1", "unsaved needle")]));
+        assert!(run(job(&root, "disk", vec![open], 100)).0.is_empty());
     }
 
     #[test]
