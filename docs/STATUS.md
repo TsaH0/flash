@@ -14,9 +14,8 @@ automatic LSP completion (a feature request) was built alongside it.
 Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
 11c-1 (the shell runner) approved by the owner (2026-11-27) at
 `c6b62e9`, branch `stage-11c`, with the `/dev/tty` limitation accepted
-(DECISIONS 102); 11c-2 (the pickers) is done on the same branch,
-reviewed (per task by the owner, then a final branch-wide pass), and
-awaiting the owner's approval.
+(DECISIONS 102); 11c-2 (the pickers) approved by the owner
+(2026-11-27) at `57245fe`, same branch (DECISIONS 114).
 
 ## Completed and tested
 
@@ -275,7 +274,9 @@ awaiting the owner's approval.
   - The owner reviewed each task; all findings fixed (DECISIONS 105,
     108, 110, 112). The final branch-wide pass corrected the benchmark
     (it had not overlapped most keys with the stream or a walk).
-    Awaiting approval.
+  - Approved by the owner (2026-11-27) at `57245fe` (DECISIONS 114).
+    The benchmark bounds the file picker under compile load, not global
+    search reading a very large file (a follow-up, below).
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input
@@ -529,6 +530,10 @@ have been verified by the PTY measurements.
   fixes a review reproduced on `stage-10`, shell commands and pickers;
   gated as 11a, 11b, 11c. 11a approved (2026-11-21); 11b next, its
   design and parity table approved before it is built.
+- Follow-up from 11c-2 (DECISIONS 114): global search loads each file
+  whole and cannot stop during that load, so a very large file holds
+  the picker worker until it is read; a size cap, or searching in
+  pieces with the stop flag between them.
 - Stage 12 (was 11): Luau scripting and plugins, as in [PLAN.md](PLAN.md).
 - Stage 13 (owner request 2026-11-22, PLAN revision 5): a Neovim keymap
   preset beside Helix's, after Stage 12; design and parity table approved
