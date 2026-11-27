@@ -1,7 +1,7 @@
 # Stage 11c-2 — The pickers
 
-Status: **done, awaiting the owner's approval** (2026-11-27). Branch
-`stage-11c`, local commits. The owner reviewed each task as it landed,
+Status: **approved by the owner** (2026-11-27) at `57245fe` (DECISIONS
+114). Branch `stage-11c`, local commits. The owner reviewed each task as it landed,
 and those findings are fixed (DECISIONS 105, 108, 110, 112); the final
 branch-wide pass ran in session (Review below).
 
@@ -258,7 +258,10 @@ agent) looked at how the pieces interact:
   sorted first, a steady stream as well as `yes`, overlap recorded per
   answer) and re-run; the table above replaces the first figures.
 
-Status: ready for the owner's approval.
+Approved by the owner at `57245fe` (DECISIONS 114), from the committed
+report and diff. The benchmark bounds the file picker's latency under
+compile load, not latency while global search reads a very large file;
+that load (Limits) is a follow-up, not part of this gate.
 
 ## Next stage
 

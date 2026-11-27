@@ -4275,3 +4275,19 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     no longer names the test.
 - **What would reopen it:** a measured frame cost from taking walk items
   (no take left items behind in these runs).
+
+## 114 — Stage 11c-2 approved; global search's whole-file load is a follow-up
+
+- **Date:** 2026-11-27 (owner, at `57245fe`)
+- **Decision:** Stage 11c-2 is approved. The owner checked the committed
+  report and diff (not re-running the benchmark or the workspace tests):
+  in the corrected benchmark every measured key overlapped an active
+  file walk, and the app's key p99 stayed under 2 ms in all six runs.
+- **Scope of the measurement:** the benchmark bounds the file picker's
+  latency under compile load. It does not bound latency while global
+  search reads a very large file.
+- **Follow-up, not a gate:** global search loads each file whole before
+  searching it, and that load is not stoppable, so a very large file
+  holds the shared picker worker (and the rankings and previews behind
+  it) until its load ends. Options when it is taken up: a size cap, or
+  reading and searching in pieces with the stop flag asked between them.
