@@ -262,14 +262,14 @@ fn draws_lines_status_and_cursor() {
     assert_eq!(s.row(0), "hello");
     assert_eq!(s.row(1), "world");
     assert_eq!(s.row(2), "");
-    assert!(
-        s.row(3).starts_with("INSERT  [scratch]  2:6"),
-        "{}",
-        s.row(3)
-    );
+    // The mode's badge, the name after it, the position right-aligned.
+    assert!(s.row(3).starts_with(" INSERT  [scratch]"), "{}", s.row(3));
+    assert!(s.row(3).ends_with(" 2:6"), "{}", s.row(3));
+    assert_eq!(s.cells[3][35..39].iter().collect::<String>(), " 2:6");
     assert!(!s.row(3).contains("µs"), "no latency unless asked for");
     assert_eq!(s.cursor_style, Some(6), "a bar in insert mode");
-    assert!(s.reversed[3][0], "status line is reversed");
+    assert!(!s.reversed[3][0], "the badge has its own colors");
+    assert!(s.reversed[3][10], "the rest of the status line is reversed");
     assert_eq!(s.cursor, Some((5, 1)));
     let bytes = frame(&ed);
     assert!(bytes.starts_with(b"\x1b[?2026h"), "synchronized update");
@@ -284,13 +284,13 @@ fn status_shows_a_recording_macro() {
     ed.open_view(doc).unwrap();
     ed.handle(&plain(KeyCode::Char('Q')));
     assert!(
-        screen(&ed).row(2).starts_with("NORMAL [@]  "),
+        screen(&ed).row(2).starts_with(" NORMAL  [@]  [scratch]"),
         "{}",
         screen(&ed).row(2)
     );
     ed.handle(&plain(KeyCode::Char('Q')));
     assert!(
-        screen(&ed).row(2).starts_with("NORMAL  "),
+        screen(&ed).row(2).starts_with(" NORMAL  [scratch]"),
         "{}",
         screen(&ed).row(2)
     );
@@ -321,10 +321,10 @@ fn status_shows_path_modified_cursors_and_message() {
     );
     let status = screen(&ed).row(2);
     assert!(
-        status.starts_with("INSERT  dir/a.txt [+]  2 cursors  1:1"),
+        status.starts_with(" INSERT  dir/a.txt [+]  nothing selected"),
         "{status}"
     );
-    assert!(status.ends_with("nothing selected"), "{status}");
+    assert!(status.ends_with("  2 cursors  1:1"), "{status}");
 }
 
 #[test]
@@ -583,7 +583,7 @@ fn split_views_are_composed() {
     ed.run_named("split", &cx);
     let s = screen(&ed);
     // The right half split again: a separator row naming its document.
-    assert!(s.row(3).contains("│ [scratch]"), "{:?}", s.row(3));
+    assert!(s.row(3).contains("│─ [scratc"), "{:?}", s.row(3));
     assert_eq!(s.cursor, Some((11, 4)));
     ed.run_named("only", &cx);
     let s = screen(&ed);
@@ -603,7 +603,7 @@ fn theme_colors_are_written() {
     let s = String::from_utf8_lossy(&bytes);
     assert!(s.contains("\x1b[0;1;31;48;2;16;32;48m"), "{s:?}");
     let screen = Screen::of(&bytes, 20, 3);
-    assert!(!screen.reversed[2][0], "the user's style replaces reverse");
+    assert!(!screen.reversed[2][12], "the user's style replaces reverse");
 }
 
 fn plain_key(code: KeyCode) -> Event {
@@ -944,26 +944,19 @@ fn normal_mode_draws_the_block_and_shows_the_mode() {
     let s = screen(&ed);
     assert_eq!(s.cursor, Some((0, 0)));
     assert!(s.reversed[0][0] && !s.reversed[0][1], "the block is drawn");
-    assert!(
-        s.row(2).starts_with("NORMAL  [scratch]  1:1"),
-        "{}",
-        s.row(2)
-    );
+    assert!(s.row(2).starts_with(" NORMAL  [scratch]"), "{}", s.row(2));
+    assert!(s.row(2).ends_with(" 1:1"), "{}", s.row(2));
     assert_eq!(s.cursor_style, Some(2), "a steady block");
     for c in ['l', 'l'] {
         ed.handle(&plain(KeyCode::Char(c)));
     }
     let s = screen(&ed);
     assert_eq!(s.cursor, Some((2, 0)), "on 漢, not after it");
-    assert!(
-        s.row(2).starts_with("NORMAL  [scratch]  1:3"),
-        "{}",
-        s.row(2)
-    );
+    assert!(s.row(2).ends_with(" 1:3"), "{}", s.row(2));
     ed.handle(&plain(KeyCode::Char('2')));
     ed.handle(&plain(KeyCode::Char('g')));
     assert!(
-        screen(&ed).row(2).starts_with("NORMAL 2 g  "),
+        screen(&ed).row(2).starts_with(" NORMAL  2 g  [scratch]"),
         "{}",
         screen(&ed).row(2)
     );
@@ -1633,12 +1626,17 @@ fn the_status_line_shows_the_diagnostic_at_the_cursor() {
     }
     assert_eq!(ed.cursor_position(view), Some(8));
     let status = screen(&ed).row(2);
-    assert!(status.ends_with("error: cannot find value `b`"), "{status}");
+    assert!(
+        status.contains("a.rs  error: cannot find value `b`"),
+        "{status}"
+    );
+    // The document's error count, right-aligned before the position.
+    assert!(status.ends_with("E1 1:9"), "{status}");
     // Another message takes precedence.
     ed.notify("saved");
     let status = screen(&ed).row(2);
     assert!(
-        status.ends_with("saved") && !status.contains("cannot find"),
+        status.contains("a.rs  saved") && !status.contains("cannot find"),
         "{status}"
     );
     ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Left)));
@@ -2002,13 +2000,13 @@ fn a_pending_argument_shows_on_the_status_line() {
     ed.handle(&plain(KeyCode::Char('2')));
     ed.handle(&plain(KeyCode::Char('f')));
     assert!(
-        screen(&ed).row(2).starts_with("NORMAL f  "),
+        screen(&ed).row(2).starts_with(" NORMAL  f  [scratch]"),
         "{}",
         screen(&ed).row(2)
     );
     ed.handle(&plain(KeyCode::Char('o')));
     assert!(
-        screen(&ed).row(2).starts_with("NORMAL  "),
+        screen(&ed).row(2).starts_with(" NORMAL  [scratch]"),
         "{}",
         screen(&ed).row(2)
     );
@@ -2099,7 +2097,11 @@ fn a_named_document_shows_its_name() {
         "focus stays: {:?}",
         s.row(9)
     );
-    assert_eq!(s.row(4), " [scratch]", "the separator names the pane above");
+    assert!(
+        s.row(4).starts_with("─ [scratch] ───"),
+        "the separator names the pane above: {:?}",
+        s.row(4)
+    );
     assert_eq!(s.row(5), "$ ls  # in /work", "the output pane below");
     // Focus the output pane: the status line names it.
     for key in [
@@ -2111,7 +2113,7 @@ fn a_named_document_shows_its_name() {
     }
     let s = screen(&ed);
     assert!(
-        s.row(9).starts_with("NORMAL  *compilation*"),
+        s.row(9).starts_with(" NORMAL  *compilation*"),
         "{:?}",
         s.row(9)
     );
@@ -2191,14 +2193,21 @@ fn the_picker_draws_query_count_rows_and_preview() {
     assert!(query.starts_with(" │> x"), "{query:?}");
     assert!(query.trim_end().ends_with("3/3 │"), "{query:?}");
     assert_eq!(s.cursor, Some((5, 2)), "after the typed query");
-    // The rows, the current one reversed, its first char underlined.
+    // The picker's name in the top border; the previewed item's on the
+    // rule over the preview (relative to the working directory).
+    let top: String = s.cells[1][1..].iter().collect();
+    assert!(top.starts_with("╭─ Buffers ──"), "{top:?}");
+    assert!(s.row(3).contains("┬─ a.rs ──"), "{:?}", s.row(3));
+    // The rows, the current one marked and reversed, a match underlined
+    // (the marker too: it is drawn in the match's style).
     let first = s.row(4);
-    assert!(first.starts_with(" │a.rs"), "{first:?}");
-    assert!(s.row(5).starts_with(" │b.rs"), "{:?}", s.row(5));
-    assert!(s.reversed[4][3], "the current row");
-    assert!(!s.reversed[5][3]);
-    assert!(s.underlined[5][2], "the match");
-    assert!(!s.underlined[5][3]);
+    assert!(first.starts_with(" │▸ a.rs"), "{first:?}");
+    assert!(s.row(5).starts_with(" │  b.rs"), "{:?}", s.row(5));
+    assert!(s.reversed[4][5], "the current row");
+    assert!(!s.reversed[5][5]);
+    assert!(s.underlined[5][4], "the match");
+    assert!(!s.underlined[5][5]);
+    assert!(s.underlined[4][2] && !s.underlined[5][2], "the marker");
     // The preview: the current item's text, beside a separator.
     assert_eq!(s.cells[4][39], '│');
     let right: String = s.cells[4][41..60].iter().collect();
@@ -2430,4 +2439,166 @@ fn a_cut_listing_says_so() {
     assert!(ed.picker().unwrap().cut());
     let s = screen(&ed);
     assert!(s.row(2).contains("listing stopped"), "{:?}", s.row(2));
+}
+
+// ---- DECISIONS 116: the picker's and status line's look ----
+
+/// A files picker at 80 × 24 listing `items` (labels and targets), its
+/// match answered.
+fn listing_picker(items: Vec<flash_core::picker::PickerItem>) -> Editor {
+    let mut ed = Editor::new(80, 24);
+    ed.set_working_dir(Some(PathBuf::from("/w")));
+    keys(&mut ed, "space f");
+    let walk = take_walk(&mut ed);
+    ed.picker_items(walk.picker, walk.source, items);
+    answer_picker(&mut ed);
+    ed
+}
+
+#[test]
+fn a_place_in_a_file_previews_with_its_line_highlighted() {
+    use flash_core::LineCol;
+    use flash_core::picker::{PickTarget, PickerItem, Preview};
+    let mut ed = listing_picker(vec![PickerItem {
+        label: "f.rs:2".into(),
+        detail: "two".into(),
+        target: PickTarget::Place {
+            path: PathBuf::from("/w/f.rs"),
+            open: None,
+            range: 0..0,
+            line_col: Some(LineCol { line: 2, col: None }),
+        },
+    }]);
+    previewed(
+        &mut ed,
+        "/w/f.rs",
+        Preview::Text(Text::from("one\ntwo\nthree\n")),
+    );
+    let s = screen(&ed);
+    let y = (4..22)
+        .find(|&y| s.cells[y][41..44].iter().collect::<String>() == "two")
+        .expect("the target line shown");
+    assert!(
+        s.reversed[y][41..78].iter().all(|&c| c),
+        "the line highlighted"
+    );
+    assert!(!s.reversed[y - 1][41], "only the target line");
+    assert!(s.row(3).contains("┬─ f.rs ──"), "{:?}", s.row(3));
+}
+
+#[test]
+fn no_matches_and_a_listing_walk_say_so_in_the_list() {
+    use flash_core::picker::{PickTarget, PickerItem};
+    let mut ed = Editor::new(80, 24);
+    keys(&mut ed, "space f");
+    let walk = take_walk(&mut ed);
+    let s = screen(&ed);
+    assert!(s.row(12).contains("Searching…"), "{:?}", s.row(12));
+    let item = PickerItem {
+        label: "a.txt".into(),
+        detail: String::new(),
+        target: PickTarget::Path(PathBuf::from("/w/a.txt")),
+    };
+    ed.picker_items(walk.picker, walk.source, vec![item]);
+    ed.picker_listed(walk.picker, walk.source);
+    answer_picker(&mut ed);
+    assert!(!screen(&ed).row(12).contains("Searching"));
+    // A query nothing matches: the worker answers with no rows.
+    keys(&mut ed, "z");
+    for r in ed.take_requests() {
+        if let flash_core::Request::PickerMatch(job) = r {
+            ed.picker_matched(flash_core::picker::MatchDone {
+                picker: job.picker,
+                query_generation: job.query_generation,
+                items_generation: job.items_generation,
+                covered: 1,
+                rows: Vec::new(),
+                matched: 0,
+            });
+        }
+    }
+    let s = screen(&ed);
+    assert!(s.row(12).contains("No matches"), "{:?}", s.row(12));
+}
+
+#[test]
+fn a_long_list_draws_a_scroll_thumb_on_its_edge() {
+    use flash_core::picker::{PickTarget, PickerItem};
+    let items = (0..100)
+        .map(|i| PickerItem {
+            label: format!("f{i:03}"),
+            detail: String::new(),
+            target: PickTarget::Command("noop".into()),
+        })
+        .collect();
+    let mut ed = listing_picker(items);
+    let thumb =
+        |s: &Screen| -> Vec<usize> { (4..21).filter(|&y| s.cells[y][39] == '┃').collect() };
+    let at_top = thumb(&screen(&ed));
+    assert!(!at_top.is_empty() && at_top[0] == 4, "{at_top:?}");
+    assert!(at_top.len() < 17, "shorter than the page: {at_top:?}");
+    // Up from the first row wraps to the last.
+    keys(&mut ed, "up");
+    let at_end = thumb(&screen(&ed));
+    assert_eq!(*at_end.last().unwrap(), 20, "at the last page: {at_end:?}");
+    // A list that fits has none.
+    let s = screen(&picker_editor(80, 24));
+    assert!(!(4..22).any(|y| s.cells[y][39] == '┃'));
+}
+
+#[test]
+fn the_mode_badge_takes_its_modes_style() {
+    let mut ed = editor_with("abc", 30, 3);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"ui.statusline.insert\" = { fg = \"red\", bg = \"#102030\" }\n"),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let bytes = frame(&ed);
+    let s = String::from_utf8_lossy(&bytes);
+    assert!(s.contains("\x1b[0;31;48;2;16;32;48m INSERT "), "{s:?}");
+}
+
+#[test]
+fn mode_badge_scopes_are_accepted_by_name_only() {
+    let mut ed = Editor::new(30, 3);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"ui.statusline.mymode\" = \"bold\"\n\"ui.statusline.a.b\" = \"bold\"\n"),
+    );
+    let errors = ed.config_errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        format!("{errors:?}").contains("ui.statusline.a.b"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_long_path_gives_way_to_the_message() {
+    let mut ed = Editor::new(50, 3);
+    let long = format!("/{}/main.rs", "deep/".repeat(8));
+    let doc = ed.open(Text::from("x"), Some(PathBuf::from(&long)));
+    ed.open_view(doc).unwrap();
+    let status = screen(&ed).row(2);
+    assert!(
+        status.contains("/deep/deep/"),
+        "no message: the path: {status}"
+    );
+    ed.notify("written 1 line");
+    let status = screen(&ed).row(2);
+    assert!(
+        status.starts_with(" NORMAL  main.rs  written 1 line"),
+        "{status}"
+    );
+    assert!(status.ends_with(" 1:1"), "{status}");
+}
+
+#[test]
+fn a_path_under_the_working_directory_is_shown_relative() {
+    let mut ed = Editor::new(50, 3);
+    ed.set_working_dir(Some(PathBuf::from("/w")));
+    let doc = ed.open(Text::from("x"), Some(PathBuf::from("/w/src/a.rs")));
+    ed.open_view(doc).unwrap();
+    assert!(screen(&ed).row(2).starts_with(" NORMAL  src/a.rs"));
 }

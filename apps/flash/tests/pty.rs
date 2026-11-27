@@ -389,7 +389,10 @@ fn types_resizes_and_saves(input: &str) {
     );
     s.wait_ready();
     s.send(b"ix");
-    s.wait_until("the typed key drawn", |s| s.text().contains("[+]  1:2"));
+    s.wait_until("the typed key drawn", |s| {
+        let t = unstyled(&s.text());
+        t.contains("[+] ") && t.contains(" 1:2 ")
+    });
     // A resize reaches crossterm through its own pipe; the signal thread
     // wakes the poll so the frame follows.
     let before = s.output.lock().unwrap().len();
@@ -647,7 +650,10 @@ fn a_worker_panic_keeps_the_terminal_and_the_editor() {
     let mut s = Session::start(&[&doc], &[("FLASH_DEBUG_WORKER_PANIC", "1")]);
     s.wait_ready();
     s.send(b"ix");
-    s.wait_until("the typed key drawn", |s| s.text().contains("[+]  1:2"));
+    s.wait_until("the typed key drawn", |s| {
+        let t = unstyled(&s.text());
+        t.contains("[+] ") && t.contains(" 1:2 ")
+    });
     assert!(s.raw(), "still in raw mode after the worker panic");
     let out = s.text();
     assert!(
@@ -919,7 +925,10 @@ fn a_resize_while_suspended_is_seen_on_resume() {
     // The status line is drawn on the last row of the new size.
     s.wait_until("a frame at the new size", |s| {
         let out = s.output.lock().unwrap();
-        String::from_utf8_lossy(&out[before..]).contains("\u{1b}[10;1H\u{1b}[0;7mNORMAL")
+        let t = String::from_utf8_lossy(&out[before..]);
+        // The mode's badge starts the row, in whatever style.
+        t.match_indices("\u{1b}[10;1H")
+            .any(|(i, _)| unstyled(&t[i..]).starts_with(" NORMAL "))
     });
     s.send(b":q\r");
     assert!(s.wait_exit().success());
@@ -1572,7 +1581,7 @@ fn rust_analyzer_diagnostics_hover_and_definition() {
     wait(
         &mut s,
         "the definition",
-        &move |t| unstyled(&t[before..]).contains("  1:4  "),
+        &move |t| unstyled(&t[before..]).contains(" 1:4 "),
         b"gd",
     );
     // Completion after a pause: a new line in `main` (line 8), `matc`,
@@ -1779,7 +1788,7 @@ fn space_x_shows_output_and_the_finish_line() {
     s.send(b"]q");
     s.wait_until("x.txt on line 2", |s| {
         let t = unstyled(&s.text()[before..]);
-        t.contains("x.txt  2:1") && t.contains("second")
+        t.contains("x.txt") && t.contains(" 2:1 ") && t.contains("second")
     });
     s.send(b":q\r");
     let status = s.wait_exit();
