@@ -4067,7 +4067,11 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     it keeps waiting until the rows are final: the walk has said it is
     done (its last batch carries `done`; `Editor::picker_listed`) and the
     shown result covers every item. Then it does nothing. Task 5's and
-    6's sources end the same way.
+    6's sources end the same way. The same holds for an accept pressed
+    while 0/0 is already shown for the current query (owner's second
+    review): it waits unless the rows are final. Closing the picker
+    stops its walk for good, so a picker reopened with `space '` is not
+    listing, and an accept there settles against the items it kept.
   - **Preview cost (finding 3):** a preview line is read grapheme by
     grapheme from its start and stops once the preview's columns are
     filled; no line is copied or expanded whole.

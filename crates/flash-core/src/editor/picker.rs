@@ -382,9 +382,11 @@ impl Editor {
         let Some(p) = self.picker.as_ref() else {
             return Effects::default();
         };
-        // The rows shown are for an older query: accept once the current
-        // query's match is back, so a fast `abc ret` is not lost.
-        if !p.current_shown() {
+        // The rows shown are for an older query, or none is shown while
+        // more may come: accept once the current query has a row (a fast
+        // `abc ret`, or `ret` on 0/0 during a walk), or does nothing once
+        // its rows are final.
+        if !p.current_shown() || (p.current_row().is_none() && !p.settled()) {
             self.picker_accept_owed = Some((p.id(), how));
             return Effects::default();
         }

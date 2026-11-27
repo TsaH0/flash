@@ -857,3 +857,45 @@ fn the_walk_ending_before_its_last_items_are_matched_keeps_the_accept() {
     assert!(ed.picker().is_some());
     assert_eq!(opens(&settle(&mut ed)), [PathBuf::from("/w/needle")]);
 }
+
+#[test]
+fn an_accept_on_an_empty_result_waits_while_the_walk_lists() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    typed(&mut ed, "needle");
+    // 0/0 is shown for `needle` before `ret`.
+    assert!(ed.picker().unwrap().rows().is_empty());
+    assert!(opens(&key(&mut ed, "ret")).is_empty());
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/needle")]);
+    assert_eq!(opens(&settle(&mut ed)), [PathBuf::from("/w/needle")]);
+}
+
+#[test]
+fn an_accept_on_an_empty_settled_result_does_nothing() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_listed(walk.picker, walk.source);
+    typed(&mut ed, "needle");
+    assert!(opens(&key(&mut ed, "ret")).is_empty());
+    // Nothing waits: a later edit back to a matching query opens nothing.
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/needle")]);
+    assert!(opens(&settle(&mut ed)).is_empty());
+}
+
+#[test]
+fn a_reopened_picker_whose_walk_was_stopped_is_not_listing() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/x")]);
+    settle(&mut ed);
+    assert!(ed.picker().unwrap().listing());
+    key(&mut ed, "esc");
+    key(&mut ed, "space '");
+    assert!(!ed.picker().unwrap().listing());
+    // An accept with no row settles against the saved items.
+    typed(&mut ed, "zz");
+    assert!(opens(&key(&mut ed, "ret")).is_empty());
+    press(&mut ed, "backspace");
+    press(&mut ed, "backspace");
+    assert!(opens(&settle(&mut ed)).is_empty(), "the accept was spent");
+}
