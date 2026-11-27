@@ -352,6 +352,9 @@ pub enum Preview {
     Binary,
     NotFound,
     Directory,
+    /// A FIFO, device or socket: never opened (an open of a FIFO waits
+    /// for a writer).
+    NotAFile,
 }
 
 impl Preview {
@@ -363,6 +366,7 @@ impl Preview {
             Preview::Binary => Some("<Binary file>"),
             Preview::NotFound => Some("<File not found>"),
             Preview::Directory => Some("<Directory>"),
+            Preview::NotAFile => Some("<Not a regular file>"),
         }
     }
 }

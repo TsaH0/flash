@@ -86,25 +86,34 @@ impl Searching {
             .iter()
             .position(|o| o.path == path)
             .or_else(|| {
+                if self.open_ids.iter().all(Option::is_none) {
+                    return None;
+                }
                 let id = file_id(path)?;
                 self.open_ids.iter().position(|o| *o == Some(id))
             });
         let open = open.map(|i| &self.job.open[i]);
+        let cancel = &self.job.cancel;
         let loaded;
         let text = match open {
-            Some(o) => &o.text,
-            None => match flash_core::file::load(path) {
-                Ok(l) => {
-                    loaded = l.text;
+            Some(o) => {
+                if is_binary(&o.text) {
+                    return;
+                }
+                &o.text
+            }
+            // Read in chunks: a stop ends a large file's read, and a NUL
+            // (binary) ends it early.
+            None => match flash_core::file::read_text(path, &mut |chunk| {
+                !cancel.load(Ordering::Relaxed) && !chunk.contains(&0)
+            }) {
+                Ok(t) => {
+                    loaded = t;
                     &loaded
                 }
                 Err(_) => return,
             },
         };
-        if is_binary(text) {
-            return;
-        }
-        let cancel = &self.job.cancel;
         let lines = self
             .job
             .matcher
@@ -122,6 +131,38 @@ impl Searching {
                 .push_back(result(path, &shown, text, open, line, content));
         }
     }
+}
+
+/// A result's line text: `content` trimmed, at most [`DETAIL_MAX`] bytes
+/// (cut at a char). Copies at most that much past leading whitespace, so a
+/// match on a long minified line does not copy the line.
+fn detail(text: &Text, content: std::ops::Range<usize>) -> String {
+    let mut out = String::new();
+    let Ok(slice) = text.slice(content) else {
+        return out;
+    };
+    let mut started = false;
+    for chunk in slice.chunks() {
+        let chunk = if started { chunk } else { chunk.trim_start() };
+        if chunk.is_empty() {
+            continue;
+        }
+        started = true;
+        let room = DETAIL_MAX - out.len();
+        if chunk.len() >= room {
+            let mut end = room;
+            while !chunk.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.push_str(&chunk[..end]);
+            break;
+        }
+        out.push_str(chunk);
+    }
+    // Trailing whitespace goes, also before a cut at the cap.
+    let kept = out.trim_end().len();
+    out.truncate(kept);
+    out
 }
 
 /// The file `path` names, links followed: its device and inode.
@@ -148,18 +189,7 @@ fn result(
     line: usize,
     content: std::ops::Range<usize>,
 ) -> PickerItem {
-    let detail = text
-        .slice(content)
-        .map(|s| {
-            let s = s.to_string();
-            let s = s.trim();
-            let mut end = s.len().min(DETAIL_MAX);
-            while !s.is_char_boundary(end) {
-                end -= 1;
-            }
-            s[..end].to_owned()
-        })
-        .unwrap_or_default();
+    let detail = detail(text, content);
     let target = match open {
         Some(o) => PickTarget::Place {
             path: PathBuf::from(path),
@@ -310,6 +340,47 @@ mod tests {
         fs::write(dir.path().join("text"), "needle\n").unwrap();
         let (found, _) = run(job(dir.path(), "needle", vec![], 100));
         assert_eq!(found, pairs(&[("text:1", "needle")]));
+    }
+
+    #[test]
+    fn a_nul_past_the_first_read_still_makes_a_file_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = b"needle\n".to_vec();
+        bytes.extend(std::iter::repeat_n(b'a', 200 << 10));
+        bytes.extend(b"\0\n");
+        fs::write(dir.path().join("late-nul"), bytes).unwrap();
+        fs::write(dir.path().join("text"), "needle\n").unwrap();
+        let (found, _) = run(job(dir.path(), "needle", vec![], 100));
+        assert_eq!(found, pairs(&[("text:1", "needle")]));
+    }
+
+    #[test]
+    fn a_detail_is_the_trimmed_line_cut_at_the_cap() {
+        // The whole-line copy it replaces, as the reference.
+        fn reference(line: &str) -> String {
+            let s = line.trim();
+            let mut end = s.len().min(DETAIL_MAX);
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s[..end].trim_end().to_owned()
+        }
+        let long_indent = format!("{}x = 1;  ", " ".repeat(5_000));
+        let minified = format!("  {}", "é".repeat(100_000));
+        let cut_in_space = format!("{} {}", "a".repeat(DETAIL_MAX - 1), "b".repeat(10));
+        for line in [
+            "",
+            "   ",
+            "  hi  ",
+            "plain",
+            &long_indent,
+            &minified,
+            &cut_in_space,
+        ] {
+            let text = Text::from(format!("first\n{line}\nlast\n"));
+            let range = text.line_range(1).unwrap();
+            assert_eq!(detail(&text, range), reference(line), "{line:.40?}");
+        }
     }
 
     #[test]

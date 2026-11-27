@@ -79,6 +79,8 @@ pub enum LoadError {
     InvalidUtf8 { offset: u64 },
     /// Another I/O error (kind and message).
     Io(io::ErrorKind, String),
+    /// [`read_text`]'s check refused a chunk (the read was stopped).
+    Stopped,
 }
 
 impl fmt::Display for LoadError {
@@ -91,6 +93,7 @@ impl fmt::Display for LoadError {
                 "not valid UTF-8 (first bad byte at offset {offset}); refusing to open for editing"
             ),
             Self::Io(_, message) => write!(f, "{message}"),
+            Self::Stopped => write!(f, "stopped"),
         }
     }
 }
@@ -154,8 +157,35 @@ pub(crate) fn load_with(path: &Path, between: &mut dyn FnMut()) -> Result<Loaded
     Ok(loaded)
 }
 
+/// Reads `path`'s text for searching it, not editing it: as [`load`]
+/// does (regular files only, UTF-8 or refused, BOM stripped), but without
+/// hashing the bytes, and with `check` asked about each chunk of raw bytes
+/// as it is read; once it returns `false` the read ends with
+/// [`LoadError::Stopped`] (a stop flag set, a NUL found). O(n).
+pub fn read_text(path: &Path, check: &mut dyn FnMut(&[u8]) -> bool) -> Result<Text, LoadError> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(LoadError::NotAFile);
+    }
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(LoadError::NotAFile);
+    }
+    stream(file, CHUNK, false, check).map(|l| l.text)
+}
+
 /// Streams `input` in reads of `chunk` bytes. `disk.modified` is `None`.
-pub(crate) fn load_from(mut input: impl Read, chunk: usize) -> Result<Loaded, LoadError> {
+pub(crate) fn load_from(input: impl Read, chunk: usize) -> Result<Loaded, LoadError> {
+    stream(input, chunk, true, &mut |_| true)
+}
+
+/// [`load_from`], hashing only if `hash` (else `disk.hash` is 0), and
+/// asking `check` about each read's bytes (see [`read_text`]).
+fn stream(
+    mut input: impl Read,
+    chunk: usize,
+    hash_bytes: bool,
+    check: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<Loaded, LoadError> {
     let chunk = chunk.max(1);
     let mut buf = vec![0u8; chunk + 4];
     // Bytes at the front of `buf` carried from the last read: an
@@ -175,7 +205,12 @@ pub(crate) fn load_from(mut input: impl Read, chunk: usize) -> Result<Loaded, Lo
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         };
-        hash.update(&buf[carry..carry + n]);
+        if !check(&buf[carry..carry + n]) {
+            return Err(LoadError::Stopped);
+        }
+        if hash_bytes {
+            hash.update(&buf[carry..carry + n]);
+        }
         let end = carry + n;
         let eof = n == 0;
         let mut from = 0;

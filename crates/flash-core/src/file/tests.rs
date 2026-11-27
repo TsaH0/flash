@@ -129,6 +129,39 @@ fn only_regular_files_load() {
 }
 
 #[test]
+fn read_text_reads_as_load_does_and_stops_when_asked() {
+    let d = dir();
+    let p = d.path().join("f");
+    let mut bytes = BOM.to_vec();
+    bytes.extend("a\r\nb\n".repeat(50_000).as_bytes());
+    fs::write(&p, &bytes).unwrap();
+    let mut reads = 0;
+    let text = read_text(&p, &mut |_| {
+        reads += 1;
+        true
+    })
+    .unwrap();
+    assert_eq!(text.to_string(), load(&p).unwrap().text.to_string());
+    assert!(reads > 1, "asked once per chunk: {reads}");
+    let mut reads = 0;
+    let stopped = read_text(&p, &mut |_| {
+        reads += 1;
+        reads < 2
+    });
+    assert_eq!(stopped.unwrap_err(), LoadError::Stopped);
+    assert_eq!(reads, 2, "the read ended at the refused chunk");
+    assert_eq!(
+        read_text(d.path(), &mut |_| true).unwrap_err(),
+        LoadError::NotAFile
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        read_text(Path::new("/dev/null"), &mut |_| true).unwrap_err(),
+        LoadError::NotAFile
+    );
+}
+
+#[test]
 fn load_records_mtime() {
     let d = dir();
     let p = d.path().join("f");
