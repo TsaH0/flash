@@ -83,3 +83,25 @@ fn query_atoms_work() {
     let r = go("^src", &[&["src/a", "a/src"]], 10);
     assert_eq!(items(&r), [0]);
 }
+
+/// The kept rows across many prunes (more matches than twice the limit
+/// and a match chunk) are exactly the best `limit` by score, ties by
+/// item order, as one sort of every match gives.
+#[test]
+fn pruning_keeps_exactly_the_best_rows() {
+    let labels: Vec<String> = (0..40_000u32)
+        .map(|i| {
+            // Scores spread by how close the match is.
+            let gap = "_".repeat((i.wrapping_mul(2_654_435_761) % 7) as usize);
+            format!("x{gap}q{i}")
+        })
+        .collect();
+    let all = go("xq", &[&labels], usize::MAX);
+    let mut reference: Vec<(u16, u32)> = all.rows.iter().map(|r| (r.score, r.item)).collect();
+    reference.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    reference.truncate(3_000);
+    let r = go("xq", &[&labels], 3_000);
+    let got: Vec<(u16, u32)> = r.rows.iter().map(|r| (r.score, r.item)).collect();
+    assert_eq!(r.matched, all.matched);
+    assert_eq!(got, reference);
+}
