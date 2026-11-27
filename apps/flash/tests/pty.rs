@@ -1918,6 +1918,57 @@ fn a_picker_accept_typed_ahead_of_its_match_opens_the_item() {
     s.assert_restored();
 }
 
+/// Stage 11c-2: `space f` walks from the workspace root (the directory
+/// with `.git`, above the working directory), skips what `.gitignore`
+/// lists, previews the current file, and opens the one picked.
+#[test]
+fn space_f_walks_the_workspace_and_opens_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join(".gitignore"), "skipped.txt\n").unwrap();
+    fs::write(root.join("skipped.txt"), "no\n").unwrap();
+    fs::write(root.join("top.txt"), "top line\n").unwrap();
+    fs::write(root.join("src/main.txt"), "main line\n").unwrap();
+    let mut s = Session::start_in(&root.join("src"), &[Path::new("main.txt")], &[]);
+    s.wait_ready();
+    s.wait_until("main.txt shown", |s| {
+        unstyled(&s.text()).contains("main line")
+    });
+    let before = s.output.lock().unwrap().len();
+    s.send(b" f");
+    s.wait_until("the walk listed and the preview read", |s| {
+        let after = unstyled(&String::from_utf8_lossy(
+            &s.output.lock().unwrap()[before..],
+        ));
+        after.contains("src/main.txt") && after.contains("top.txt") && after.contains("2/2")
+    });
+    let after = unstyled(&String::from_utf8_lossy(
+        &s.output.lock().unwrap()[before..],
+    ));
+    assert!(!after.contains("skipped"), "{after:?}");
+    // The preview shows `top line` too: wait for the picker to close.
+    let before = s.output.lock().unwrap().len();
+    s.send(b"top\r");
+    s.wait_until("top.txt open, the picker closed", |s| {
+        let after = unstyled(&String::from_utf8_lossy(
+            &s.output.lock().unwrap()[before..],
+        ));
+        after.contains("NORMAL") && after.contains("top.txt")
+    });
+    s.send(b"ix\x03:w\r");
+    let top = root.join("top.txt");
+    s.wait_until("top.txt saved", |_| {
+        fs::read_to_string(&top).is_ok_and(|t| t == "xtop line\n")
+    });
+    s.wait_saved();
+    s.send(b":q\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    s.assert_restored();
+}
+
 /// `text` without its CSI escape sequences (styles split drawn text).
 fn unstyled(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

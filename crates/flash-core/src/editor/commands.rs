@@ -159,6 +159,12 @@ pub enum Request {
     /// Rank a picker's items against its query (Stage 11c-2): latest
     /// wins; the answer goes to [`Editor::picker_matched`].
     PickerMatch(crate::picker::MatchJob),
+    /// List files for a files picker (Stage 11c-2): batches go to
+    /// [`Editor::picker_items`] with the job's source.
+    PickerWalk(crate::picker::WalkJob),
+    /// Read a file for the picker's preview, then call
+    /// [`Editor::picker_preview`].
+    PickerPreview(crate::picker::PreviewJob),
     /// Run this compile (`sh -c` in its own process group, stdout and
     /// stderr merged) and pass its output to [`Editor::run_output`]
     /// (Stage 11c-1). A compile already running is stopped first.

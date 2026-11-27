@@ -13,3 +13,4 @@ pub mod runner;
 pub mod schedule;
 pub mod searcher;
 pub mod source;
+pub mod walk;

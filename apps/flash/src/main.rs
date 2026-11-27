@@ -657,6 +657,14 @@ fn handle_requests(
                 workers.picker.submit_match(job);
                 continue;
             }
+            Request::PickerWalk(job) => {
+                workers.picker.submit_walk(job);
+                continue;
+            }
+            Request::PickerPreview(job) => {
+                workers.picker.submit_preview(job);
+                continue;
+            }
             other => other,
         };
         // Language-server requests: queued, never waited for (syncs merge
@@ -735,6 +743,9 @@ fn run_loop(
     // When to take from the runner (Stage 11c-1): one take per frame, off
     // the frames of keys, but never more than RUN_DUE_MAX behind input.
     let mut schedule = RunSchedule::default();
+    // The same for the picker worker's results and walk items (Stage
+    // 11c-2): one take a frame, at most PICKER_TAKE_ITEMS items each.
+    let mut picks = RunSchedule::default();
     // The last take left output behind (counted for the latency log).
     let mut backlog = false;
     loop {
@@ -744,7 +755,7 @@ fn run_loop(
         let due_at = deadline.map(|t| session + Duration::from_nanos(t.as_nanos()));
         // Keys still come first: the wait returns a queued message before
         // it times out.
-        let until = if schedule.is_due() {
+        let until = if schedule.is_due() || picks.is_due() {
             Some(Instant::now())
         } else {
             due_at
@@ -789,6 +800,16 @@ fn run_loop(
             redraw |= fx.needs_redraw();
             full_redraw |= ended;
             backlog = took(&mut schedule, workers.runner, workers.run_counts);
+            let requests_at = timed.then(Instant::now);
+            let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
+            requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
+            take += handled.take_ns;
+            redraw |= handled.redraw;
+            full_redraw |= handled.suspended;
+            resumed |= handled.suspended;
+        }
+        if picks.begin(Instant::now(), first.is_some()) {
+            redraw |= take_picks(editor, workers.picker, &mut picks);
             let requests_at = timed.then(Instant::now);
             let handled = handle_requests(editor, &mut workers, &mut out, settings, timed)?;
             requests += requests_at.map_or(0, |t| nanos(t.elapsed()));
@@ -848,11 +869,11 @@ fn run_loop(
                 // delays a key's frame and a frame takes at most once. The
                 // wake is received: the runner queues no other wake until a
                 // take clears its flag.
-                // Taken at once (a result is small, and only the newest is
-                // kept); an accept waiting for it runs now.
+                // As a runner wake: taken now unless this frame handled
+                // keys or already took, else at the next frame's start.
                 Msg::Picker => {
-                    if let Some(done) = workers.picker.take().matched {
-                        redraw |= editor.picker_matched(done).needs_redraw();
+                    if picks.woken(Instant::now(), !batch.is_empty()) {
+                        redraw |= take_picks(editor, workers.picker, &mut picks);
                     }
                 }
                 Msg::Run => {
@@ -982,6 +1003,26 @@ fn take_runs(editor: &mut Editor, runner: &Runner, counts: &mut RunCounts) -> (E
         fx = fx.or(editor.filter_done(done));
     }
     (fx, ended)
+}
+
+/// Takes what the picker worker has (Stage 11c-2): its match result, at
+/// most [`flash_core::picker::PICKER_TAKE_ITEMS`] walk items and a
+/// preview; the schedule learns whether items were left. Whether the
+/// frame must redraw. An accept waiting for the match queues its open,
+/// handled in the same step.
+fn take_picks(editor: &mut Editor, worker: &PickerWorker, schedule: &mut RunSchedule) -> bool {
+    let taken = worker.take();
+    let mut fx = taken
+        .matched
+        .map_or_else(Effects::default, |done| editor.picker_matched(done));
+    for (picker, source, batch) in taken.items {
+        fx = fx.or(editor.picker_items(picker, source, batch));
+    }
+    if let Some(done) = taken.preview {
+        fx = fx.or(editor.picker_preview(done));
+    }
+    schedule.took(Instant::now(), taken.more);
+    fx.needs_redraw()
 }
 
 /// After a take: the schedule learns whether it left output behind (a

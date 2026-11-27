@@ -32,6 +32,18 @@ pub(super) enum Accept {
 
 pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
     (
+        "picker-files",
+        "Pick a file under the workspace root: the nearest directory up from \
+         Flash's working directory with a .git, .jj, .hg, .pijul or .svn \
+         (space f).",
+        |ed, _| ed.open_files_picker(false),
+    ),
+    (
+        "picker-files-here",
+        "Pick a file under Flash's working directory (space F).",
+        |ed, _| ed.open_files_picker(true),
+    ),
+    (
         "picker-buffers",
         "Pick an open buffer, most recently focused first (space b).",
         |ed, _| ed.open_buffers_picker(),
@@ -201,11 +213,59 @@ impl Editor {
         }
     }
 
-    /// Queues the open picker's owed match (from `take_requests`).
+    /// Queues the open picker's owed match and the current row's file
+    /// preview (from `take_requests`).
     pub(super) fn queue_picker_job(&mut self) {
-        if let Some(job) = self.picker.as_mut().and_then(Picker::job) {
+        let shown = self.screen.0 >= crate::picker::PREVIEW_MIN_WIDTH;
+        let Some(p) = self.picker.as_mut() else {
+            return;
+        };
+        if let Some(job) = p.job() {
             self.requests.push(Request::PickerMatch(job));
         }
+        if let Some(job) = p.preview_job(shown) {
+            self.requests.push(Request::PickerPreview(job));
+        }
+    }
+
+    /// A file preview read for picker `done.picker` (dropped if that
+    /// picker is no longer open).
+    pub fn picker_preview(&mut self, done: crate::picker::PreviewDone) -> Effects {
+        match self.picker.as_mut() {
+            Some(p) if p.id() == done.picker => {
+                if p.preview_done(done) {
+                    shown()
+                } else {
+                    Effects::default()
+                }
+            }
+            _ => Effects::default(),
+        }
+    }
+
+    /// `space f` / `space F`: a files picker fed by a walk from the
+    /// workspace root or (`here`) Flash's working directory.
+    fn open_files_picker(&mut self, here: bool) -> Effects {
+        let fx = self.open_picker(PickerKind::Files { here }, Vec::new());
+        let Some(p) = self.picker.as_mut() else {
+            return fx;
+        };
+        let (source, cancel) = p.feed();
+        let job = crate::picker::WalkJob {
+            picker: p.id(),
+            source,
+            root: self
+                .working_dir
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(".")),
+            here,
+            cancel,
+        };
+        self.requests.push(Request::PickerWalk(job));
+        fx.or(Effects {
+            requests: true,
+            ..Effects::default()
+        })
     }
 
     /// Records that the focused view's document was focused now.

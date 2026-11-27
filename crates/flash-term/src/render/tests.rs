@@ -2129,24 +2129,30 @@ fn keys(ed: &mut Editor, keys: &str) {
 /// Answers the picker's match jobs as the worker would, with every item
 /// in order and its label's first byte highlighted.
 fn answer_picker(ed: &mut Editor) {
-    use flash_core::picker::{MatchDone, PickerRow};
     for r in ed.take_requests() {
         if let flash_core::Request::PickerMatch(job) = r {
-            let covered: usize = job.items.iter().map(|c| c.len()).sum();
-            ed.picker_matched(MatchDone {
-                picker: job.picker,
-                query_generation: job.query_generation,
-                covered,
-                rows: (0..covered as u32)
-                    .map(|item| PickerRow {
-                        item,
-                        highlights: vec![0],
-                    })
-                    .collect(),
-                matched: covered,
-            });
+            answer_job(ed, &job);
         }
     }
+}
+
+/// Answers `job` with every item in order, its label's first byte
+/// highlighted.
+fn answer_job(ed: &mut Editor, job: &flash_core::picker::MatchJob) {
+    use flash_core::picker::{MatchDone, PickerRow};
+    let covered: usize = job.items.iter().map(|c| c.len()).sum();
+    ed.picker_matched(MatchDone {
+        picker: job.picker,
+        query_generation: job.query_generation,
+        covered,
+        rows: (0..covered as u32)
+            .map(|item| PickerRow {
+                item,
+                highlights: vec![0],
+            })
+            .collect(),
+        matched: covered,
+    });
 }
 
 /// `w` × `h`, three files at `/w/{a,b,c}.rs`, the buffer picker open and
@@ -2231,4 +2237,92 @@ fn a_resize_relays_out_the_picker() {
     let s = screen(&ed);
     assert_eq!(s.cells[1][98], '╮');
     assert!(s.row(2).trim_end().ends_with("3/3 │"));
+}
+
+/// A files picker at 80 × 24 with `a.txt` and `b.bin` listed and both
+/// answered (the worker's part played here).
+fn files_picker() -> Editor {
+    use flash_core::picker::{PickTarget, PickerItem};
+    let mut ed = Editor::new(80, 24);
+    ed.set_working_dir(Some(PathBuf::from("/w")));
+    keys(&mut ed, "space f");
+    let walk = take_walk(&mut ed);
+    let items = ["a.txt", "b.bin"]
+        .into_iter()
+        .map(|name| PickerItem {
+            label: name.into(),
+            detail: String::new(),
+            target: PickTarget::Path(PathBuf::from(format!("/w/{name}"))),
+        })
+        .collect();
+    ed.picker_items(walk.picker, walk.source, items);
+    answer_picker(&mut ed);
+    ed
+}
+
+/// The walk the open files picker asked for; its match jobs answered.
+fn take_walk(ed: &mut Editor) -> flash_core::picker::WalkJob {
+    let mut walk = None;
+    for r in ed.take_requests() {
+        match r {
+            flash_core::Request::PickerWalk(job) => walk = Some(job),
+            flash_core::Request::PickerMatch(job) => answer_job(ed, &job),
+            _ => {}
+        }
+    }
+    walk.expect("a walk")
+}
+
+fn previewed(ed: &mut Editor, path: &str, preview: flash_core::picker::Preview) {
+    let picker = ed.picker().unwrap().id();
+    ed.picker_preview(flash_core::picker::PreviewDone {
+        picker,
+        path: PathBuf::from(path),
+        preview,
+    });
+}
+
+#[test]
+fn a_file_preview_draws_its_text_and_a_placeholder_otherwise() {
+    use flash_core::picker::Preview;
+    let mut ed = files_picker();
+    // Not read yet: an empty preview.
+    assert!(!screen(&ed).row(4).contains("first"));
+    previewed(
+        &mut ed,
+        "/w/a.txt",
+        Preview::Text(Text::from("first\n\tsecond\n")),
+    );
+    let s = screen(&ed);
+    let right = |y: usize| s.cells[y][41..77].iter().collect::<String>();
+    assert!(right(4).starts_with("first"), "{:?}", right(4));
+    assert!(
+        right(5).starts_with("    second"),
+        "tabs expanded: {:?}",
+        right(5)
+    );
+    keys(&mut ed, "down");
+    previewed(&mut ed, "/w/b.bin", Preview::Binary);
+    let s = screen(&ed);
+    // Centered in the preview's rows (4..21) and columns (41..78).
+    let mid: String = s.cells[12][41..78].iter().collect();
+    assert_eq!(mid.trim(), "<Binary file>");
+    assert!(mid.starts_with("            <Binary"), "{mid:?}");
+}
+
+#[test]
+fn a_cut_listing_says_so() {
+    use flash_core::picker::{PICKER_ITEMS_MAX, PickTarget, PickerItem};
+    let mut ed = Editor::new(80, 24);
+    keys(&mut ed, "space f");
+    let walk = take_walk(&mut ed);
+    let item = PickerItem {
+        label: "x".into(),
+        detail: String::new(),
+        target: PickTarget::Command("noop".into()),
+    };
+    ed.picker_items(walk.picker, walk.source, vec![item; PICKER_ITEMS_MAX + 1]);
+    assert!(ed.picker().unwrap().cut());
+    let s = screen(&ed);
+    assert!(s.row(2).contains("listing stopped"), "{:?}", s.row(2));
 }

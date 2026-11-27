@@ -11,15 +11,13 @@
 use std::num::NonZeroU8;
 
 use flash_core::Editor;
-use flash_core::picker::{PickTarget, Picker, PickerItem};
+use flash_core::Text;
+use flash_core::picker::{PREVIEW_MIN_WIDTH, PickTarget, Picker, PickerItem, Preview};
 use flash_core::theme::{Attributes, Style, UiStyles};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{put_grapheme, put_text, text_cells, text_width};
 use crate::grid::Grid;
-
-/// Narrowest box that shows a preview (Helix's `MIN_AREA_WIDTH_FOR_PREVIEW`).
-const PREVIEW_MIN_WIDTH: u16 = 72;
 
 /// Where the box's parts go.
 struct Frame {
@@ -105,7 +103,14 @@ pub(super) fn draw_picker(
             grid.put(sep, y, right, "│", 1, ui.popup_border, false);
         }
         if let Some(item) = picker.item(picker.cursor()) {
-            draw_preview(grid, editor, item, (sep + 2, right, body, bottom), ui);
+            draw_preview(
+                grid,
+                editor,
+                picker,
+                item,
+                (sep + 2, right, body, bottom),
+                ui,
+            );
         }
     }
     cursor
@@ -155,7 +160,7 @@ fn draw_query(
         "{}/{}{}",
         picker.matched(),
         picker.total(),
-        if picker.cut() { "+" } else { "" }
+        if picker.cut() { " listing stopped" } else { "" }
     );
     // One blank cell before the border, two after the input.
     let used = text_width(&line).saturating_sub(skip);
@@ -242,27 +247,32 @@ fn draw_label(
 }
 
 /// The preview of `item` in the cells `left..right` × `top..bottom`: an
-/// open document's lines, its target line centered (kept from scrolling
-/// above the first line). Other targets show nothing until their file
-/// is read (Task 4).
+/// open document's or a read file's lines, its target line centered
+/// (kept from scrolling above the first line), or a read file's
+/// placeholder (`<Binary file>` and the rest) in the middle. A file not
+/// read yet shows nothing.
 fn draw_preview(
     grid: &mut Grid,
     editor: &Editor,
+    picker: &Picker,
     item: &PickerItem,
     (left, right, top, bottom): (u16, u16, u16, u16),
     ui: &UiStyles,
 ) {
-    let Some((doc, at)) = preview_target(editor, &item.target) else {
-        return;
-    };
-    let Some(text) = editor.document(doc).map(|d| d.text()) else {
-        return;
-    };
     let height = usize::from(bottom.saturating_sub(top));
     if height == 0 || right <= left {
         return;
     }
-    let line = text.line_of_offset(at.min(text.byte_len())).unwrap_or(0);
+    let (text, line) = match preview_of(editor, picker, &item.target) {
+        Some(Shown::Lines(text, at)) => (text, at),
+        Some(Shown::Placeholder(alt)) => {
+            let cells = text_width(alt).min(usize::from(right - left)) as u16;
+            let x = left + (right - left - cells) / 2;
+            put_text(grid, x, top + (bottom - top) / 2, cells, alt, 0, ui.popup);
+            return;
+        }
+        None => return,
+    };
     let first = line.saturating_sub(height / 2);
     let tab = usize::from(Editor::DEFAULT_TAB_WIDTH.get());
     for (i, n) in (first..text.line_count()).take(height).enumerate() {
@@ -282,8 +292,29 @@ fn draw_preview(
     }
 }
 
-/// The document and byte offset an item previews, if it is open.
-fn preview_target(editor: &Editor, target: &PickTarget) -> Option<(flash_core::DocumentId, usize)> {
+/// What a preview shows.
+enum Shown<'a> {
+    /// Text, and the line to center.
+    Lines(&'a Text, usize),
+    Placeholder(&'static str),
+}
+
+/// What `target` previews: an open document at its place, or the read
+/// file (at its line, for a place in a file not open).
+fn preview_of<'a>(
+    editor: &'a Editor,
+    picker: &'a Picker,
+    target: &PickTarget,
+) -> Option<Shown<'a>> {
+    let in_doc = |doc, at: usize| {
+        let text = editor.document(doc)?.text();
+        let line = text.line_of_offset(at.min(text.byte_len())).unwrap_or(0);
+        Some(Shown::Lines(text, line))
+    };
+    let in_file = |path: &std::path::Path, line: usize| match picker.preview_of(path)? {
+        Preview::Text(text) => Some(Shown::Lines(text, line)),
+        other => other.placeholder().map(Shown::Placeholder),
+    };
     match target {
         PickTarget::Document(doc) => {
             // Where the focused view (else any view) has its cursor.
@@ -295,15 +326,25 @@ fn preview_target(editor: &Editor, target: &PickTarget) -> Option<(flash_core::D
             let at = view
                 .and_then(|v| editor.selection(v))
                 .map_or(0, |s| s.primary().head());
-            Some((*doc, at))
+            in_doc(*doc, at)
         }
-        PickTarget::Jump { doc, selection, .. } => Some((*doc, selection.primary().head())),
+        PickTarget::Jump { doc, selection, .. } => in_doc(*doc, selection.primary().head()),
         PickTarget::Place {
             open: Some((doc, _)),
             range,
             ..
-        } => Some((*doc, range.start)),
-        PickTarget::Place { .. } | PickTarget::Path(_) | PickTarget::Command(_) => None,
+        } => in_doc(*doc, range.start),
+        PickTarget::Place {
+            path,
+            open: None,
+            line_col,
+            ..
+        } => in_file(
+            path,
+            line_col.map_or(0, |lc| lc.line.saturating_sub(1) as usize),
+        ),
+        PickTarget::Path(path) => in_file(path, 0),
+        PickTarget::Command(_) => None,
     }
 }
 

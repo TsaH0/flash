@@ -20,6 +20,8 @@ flash-syntax.workspace = true
 flash-lsp.workspace = true
 # Picker ranking, on the picker worker (Stage 11c-2).
 flash-pick.workspace = true
+# The file pickers' walk (Stage 11c-2).
+ignore.workspace = true
 crossterm.workspace = true
 # SIGTSTP/SIGCONT/SIGTERM/SIGHUP/SIGINT handling (already in the tree
 # through crossterm).

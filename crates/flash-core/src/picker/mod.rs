@@ -10,7 +10,8 @@
 //! as the one shown. Only a query change cancels a running match: new
 //! items wait for it to finish, then are matched with the rest.
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,11 +19,27 @@ use crate::LineCol;
 use crate::document::Revision;
 use crate::editor::{DocumentId, PromptKind};
 use crate::selection::Selection;
+use crate::text::Text;
 
 /// Rows a result set holds (matches past them are counted, not kept).
 pub const PICKER_ROWS: usize = 2000;
 /// Items a picker holds; a walk or search that reaches it stops.
 pub const PICKER_ITEMS_MAX: usize = 1_000_000;
+/// Items a walk or search hands over at a time (a waiting match or
+/// preview runs between two batches).
+pub const PICKER_BATCH: usize = 1_024;
+/// Untaken items the worker holds; a walk or search waits while it is
+/// full.
+pub const PICKER_PENDING_ITEMS: usize = 65_536;
+/// New items the main loop takes in one frame.
+pub const PICKER_TAKE_ITEMS: usize = 8_192;
+/// The largest file previewed (Helix's `MAX_FILE_SIZE_FOR_PREVIEW`).
+pub const PREVIEW_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// File previews a picker keeps.
+pub const PREVIEWS_KEPT: usize = 16;
+/// The narrowest picker box with a preview (Helix's
+/// `MIN_AREA_WIDTH_FOR_PREVIEW`).
+pub const PREVIEW_MIN_WIDTH: u16 = 72;
 
 /// A picker, editor-wide and increasing: results name the one they are for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -180,6 +197,72 @@ pub struct PickerRow {
     pub highlights: Vec<u32>,
 }
 
+/// A file walk for a files picker: the files under `root` (`here`:
+/// Flash's working directory; else the workspace root found from it),
+/// handed back in batches through [`crate::Editor::picker_items`] with
+/// `source`. Stops when `cancel` is set (the picker closed).
+#[derive(Debug, Clone)]
+pub struct WalkJob {
+    pub picker: PickerId,
+    pub source: u64,
+    pub root: PathBuf,
+    pub here: bool,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl PartialEq for WalkJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.picker == other.picker
+            && self.source == other.source
+            && self.root == other.root
+            && self.here == other.here
+            && Arc::ptr_eq(&self.cancel, &other.cancel)
+    }
+}
+
+impl Eq for WalkJob {}
+
+/// A file to read for the preview, answered through
+/// [`crate::Editor::picker_preview`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewJob {
+    pub picker: PickerId,
+    pub path: PathBuf,
+}
+
+/// A file's preview (the placeholders are Helix's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Preview {
+    Text(Text),
+    /// Over [`PREVIEW_MAX_BYTES`].
+    TooLarge,
+    /// A NUL in its first KiB, or not UTF-8.
+    Binary,
+    NotFound,
+    Directory,
+}
+
+impl Preview {
+    /// What is shown instead of text.
+    pub fn placeholder(&self) -> Option<&'static str> {
+        match self {
+            Preview::Text(_) => None,
+            Preview::TooLarge => Some("<File too large to preview>"),
+            Preview::Binary => Some("<Binary file>"),
+            Preview::NotFound => Some("<File not found>"),
+            Preview::Directory => Some("<Directory>"),
+        }
+    }
+}
+
+/// A preview read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewDone {
+    pub picker: PickerId,
+    pub path: PathBuf,
+    pub preview: Preview,
+}
+
 /// The job running for a picker, as the picker knows it.
 #[derive(Debug, Clone)]
 struct Running {
@@ -210,6 +293,11 @@ pub struct Picker {
     wanted: bool,
     /// The walk or search stopped at [`PICKER_ITEMS_MAX`].
     cut: bool,
+    /// The walk or search feeding it, stopped when it closes.
+    feeding: Option<Arc<AtomicBool>>,
+    /// File previews read, newest last, and the one asked for.
+    previews: VecDeque<(PathBuf, Preview)>,
+    preview_asked: Option<PathBuf>,
 }
 
 impl Picker {
@@ -232,6 +320,9 @@ impl Picker {
             running: None,
             wanted: true,
             cut,
+            feeding: None,
+            previews: VecDeque::new(),
+            preview_asked: None,
         }
     }
 
@@ -292,6 +383,70 @@ impl Picker {
 
     pub(crate) fn toggle_preview(&mut self) {
         self.preview = !self.preview;
+    }
+
+    /// The preview read for `path`, if one is kept.
+    pub fn preview_of(&self, path: &Path) -> Option<&Preview> {
+        self.previews
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, preview)| preview)
+    }
+
+    /// The file the current row previews, if it is not open.
+    fn preview_path(&self) -> Option<&Path> {
+        match &self.item(self.cursor)?.target {
+            PickTarget::Path(path)
+            | PickTarget::Place {
+                path, open: None, ..
+            } => Some(path),
+            _ => None,
+        }
+    }
+
+    /// The preview to read now (`shown`: the preview has room): the
+    /// current row's file, unless it is kept or already asked for.
+    pub(crate) fn preview_job(&mut self, shown: bool) -> Option<PreviewJob> {
+        if !shown || !self.preview {
+            return None;
+        }
+        let path = self.preview_path()?;
+        if self.preview_of(path).is_some() || self.preview_asked.as_deref() == Some(path) {
+            return None;
+        }
+        let path = path.to_owned();
+        self.preview_asked = Some(path.clone());
+        Some(PreviewJob {
+            picker: self.id,
+            path,
+        })
+    }
+
+    /// Keeps a read preview (at most [`PREVIEWS_KEPT`], the oldest
+    /// dropped); whether the current row shows it.
+    pub(crate) fn preview_done(&mut self, done: PreviewDone) -> bool {
+        if self.preview_asked.as_ref() == Some(&done.path) {
+            self.preview_asked = None;
+        }
+        self.previews.retain(|(p, _)| *p != done.path);
+        if self.previews.len() == PREVIEWS_KEPT {
+            self.previews.pop_front();
+        }
+        let current = self.preview_path() == Some(done.path.as_path());
+        self.previews.push_back((done.path, done.preview));
+        current
+    }
+
+    /// Starts a new walk or search feeding it: batches from older ones
+    /// are dropped and the older one is stopped. Its source and stop flag.
+    pub(crate) fn feed(&mut self) -> (u64, Arc<AtomicBool>) {
+        if let Some(old) = self.feeding.take() {
+            old.store(true, Ordering::Relaxed);
+        }
+        self.source += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.feeding = Some(Arc::clone(&cancel));
+        (self.source, cancel)
     }
 
     pub(crate) fn current_row(&self) -> Option<&PickerItem> {
@@ -402,11 +557,16 @@ impl Picker {
         self.cursor = self.rows.len().saturating_sub(1);
     }
 
-    /// Cancels the running match (the picker closed).
+    /// Cancels the running match and the walk or search feeding it (the
+    /// picker closed); a reopened picker keeps the items it had.
     pub(crate) fn stop(&mut self) {
         if let Some(r) = self.running.take() {
             r.cancel.store(true, Ordering::Relaxed);
         }
+        if let Some(f) = self.feeding.take() {
+            f.store(true, Ordering::Relaxed);
+        }
+        self.preview_asked = None;
     }
 
     /// Reopened (`space '`): its last result shows, and a match is owed
