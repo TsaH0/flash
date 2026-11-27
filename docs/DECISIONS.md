@@ -4232,5 +4232,14 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     whether the walk reaches its file by its own path or through a link:
     the worker compares the file's device and inode (one `stat` per
     walked file without a path match, only while documents are open).
+  - **Long lines (follow-up):** a window also ends after 256 KiB, mid
+    line if need be, so a minified file's single line is searched in
+    pieces with the stop flag asked between them. On a line longer than
+    that, a match starting more than 4 KiB before the window it ends in
+    can be missed.
+  - **Saved places (follow-up):** a place in an open document (a search
+    result's whole line, a diagnostic) is mapped with its start after
+    and its end before text inserted there, so a reopened line result
+    does not take text typed at the start of the next line.
 - **What would reopen it:** multi-line matches longer than the overrun
   (then a pattern that can match a line break is searched whole).

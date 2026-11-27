@@ -533,13 +533,20 @@ impl Editor {
                 range,
                 ..
             } if self.documents.contains_key(doc) => {
-                let mut ends = [range.start, range.end];
-                if self.documents[doc]
-                    .map_from(revision, &mut ends, crate::Assoc::After)
+                // Mapped through the edits since: text inserted at the start
+                // goes before the range, at its end after it (a whole-line
+                // result does not take the next line's new text).
+                let document = &self.documents[doc];
+                let mut start = [range.start];
+                let mut end = [range.end];
+                if document
+                    .map_from(revision, &mut start, crate::Assoc::After)
+                    .and_then(|()| document.map_from(revision, &mut end, crate::Assoc::Before))
                     .is_err()
                 {
                     return Err(self.notify("that location is stale"));
                 }
+                let ends = [start[0], end[0].max(start[0])];
                 if let Some(v) = origin {
                     self.push_jump(v);
                 }
