@@ -1,9 +1,9 @@
 # Stage 11c-2 — The pickers
 
 Status: **done, awaiting the owner's approval** (2026-11-27). Branch
-`stage-11c`, local commits. The plan's one fresh branch-wide review
-(after Task 7) has not run yet; the owner reviewed each task as it
-landed, and those findings are fixed (DECISIONS 105, 108, 110, 112).
+`stage-11c`, local commits. The owner reviewed each task as it landed,
+and those findings are fixed (DECISIONS 105, 108, 110, 112); the final
+branch-wide pass ran in session (Review below).
 
 - Plan: `docs/superpowers/plans/2026-11-27-stage-11c-2-pickers.md`,
   approved with the owner's three clarifications (`2cf8d5d`; DECISIONS
@@ -30,7 +30,8 @@ landed, and those findings are fixed (DECISIONS 105, 108, 110, 112).
 | T6 review | `350110f` | Line anchors, empty matches, cancelling mid-file, links (DECISIONS 112) |
 | T6 review 2 | `46e6ccf` | A saved line result keeps to its line; long lines in pieces |
 | T6 review 3 | `c492f03` | The long-line search cases checked one at a time |
-| T7 | (this commit) | pty tests, latency, the gate (DECISIONS 113) |
+| T7 | `11afd99` | pty tests, latency, the gate (DECISIONS 113) |
+| Final review | (this commit) | The benchmark overlaps every key with a walk and the stream; the report's figures replaced; a limit recorded |
 
 ## What changed for the user
 
@@ -116,45 +117,63 @@ server per document.
 ## Interactive latency
 
 The plan's Step 3, `python3 bench/pty_burst.py target/release/flash
-picker`, three runs (results in
+picker picker-yes`, three runs of each (results in
 `bench/results/stage-11c-2-interactive.jsonl`):
 
-- **Set-up:** release build at `c492f03` plus this commit's counters;
-  80×24 pty; a tree of 100,000 empty files plus `zz/zq7pick_target.rs`
-  (listed last) and `start.txt`. `space x 'yes | head -c 50M'` streams
-  into `*compilation*` (cut at 16 MiB), then `space f` opens the picker.
-- **The keys:** `zq7pick` typed a key at a time, then erased with
-  backspace, ten times: 140 writes, each sent when the last was
-  answered.
+- **Set-up:** release build; 80×24 pty; a tree of 100,000 empty files
+  plus `a/zq7pick_target.rs` (sorted first) and `start.txt`. `space x`
+  starts a command that streams into `*compilation*`, teed to a file:
+  - `picker`: a steady flood (`while :; do echo stream line; done`),
+    under the 16 MiB output cap for the whole run;
+  - `picker-yes`: `yes stream line | head -c 50M`, which fills the cap
+    at once and leaves a backlog taken 64 KiB a frame.
+- **The keys:** ten rounds; each opens `space f` anew (a fresh walk of
+  100,002 files), types `zq7pick` a key at a time, then backspaces to
+  empty: 140 measured writes, each sent when the last was answered.
 - **Answered:** a write is answered only when the rendered screen (the
   pty output parsed into an 80×24 cell grid, `Screen` in the script)
   shows its change: the query line shows the prefix, and for the last
-  key of `zq7pick` the list's first row shows `zq7pick_target.rs`.
-  Writes not answered within 2 s are counted apart (none were).
-- **The log** is the app's own: from reading a key to flushing its
-  frame (163 events: the 140 keys and the set-up's).
+  key of `zq7pick` the list's first row shows the target. Writes not
+  answered within 2 s are counted apart (none were).
+- **Overlap, measured:** each answer records whether the walk was still
+  listing (the `matched/total` total on screen below 100,002); the
+  stream's bytes written during the measured window come from its file;
+  the app's `run` line counts the events handled while its output waited
+  to be taken.
+- **The log** is the app's own: from reading a key to flushing its frame
+  (every event of the session, the set-up's typing included).
 
-| run | log key p50 / p99 / max (µs) | answered write → screen p50 / p99 / max (µs) | answered | slowest write | picker takes / items / backlogged / most wakes | run bytes / backlogged takes / most wakes |
-|---|---|---|---|---|---|---|
-| picker 1 | 50 / 677 / 702 | 214 / 1 447 / 111 094 | 140/140 | round 0, step 6 | 167 / 100 002 / 0 / 1 | 16 777 216 / 254 / 1 |
-| picker 2 | 50 / 436 / 443 | 89 / 1 686 / 101 870 | 140/140 | round 0, step 6 | 169 / 100 002 / 0 / 1 | 16 777 216 / 255 / 1 |
-| picker 3 | 52 / 615 / 626 | 490 / 1 773 / 89 055 | 140/140 | round 0, step 6 | 165 / 100 002 / 0 / 1 | 16 777 216 / 255 / 1 |
+| run | log key p50 / p99 / max (µs) | answered write → screen p50 / p99 / max (µs) | answered | answered while the walk listed | window (ms) | stream KiB written in it | events while output waited / takes / backlogged takes | most wakes queued (picker / runner) |
+|---|---|---|---|---|---|---|---|---|
+| picker 1 | 85 / 1 197 / 1 296 | 99 / 738 / 2 549 | 140/140 | 140 | 36 | 125 | 6 / 34 / 0 | 1 / 1 |
+| picker 2 | 101 / 730 / 908 | 115 / 2 150 / 2 695 | 140/140 | 140 | 48 | 350 | 5 / 37 / 0 | 1 / 1 |
+| picker 3 | 109 / 897 / 2 170 | 131 / 1 817 / 1 970 | 140/140 | 140 | 55 | 386 | 11 / 38 / 0 | 1 / 1 |
+| picker-yes 1 | 67 / 1 275 / 1 493 | 292 / 1 119 / 1 433 | 140/140 | 140 | 68 | 50 372 | 170 / 256 / 255 | 1 / 1 |
+| picker-yes 2 | 95 / 783 / 927 | 344 / 1 708 / 1 834 | 140/140 | 140 | 81 | 50 524 | 170 / 256 / 255 | 1 / 1 |
+| picker-yes 3 | 129 / 1 428 / 2 827 | 387 / 2 346 / 2 612 | 140/140 | 140 | 100 | 50 520 | 170 / 256 / 254 | 1 / 1 |
 
-- **The target holds in every run:** the log's key p99 is 436–677 µs,
-  under 2 ms, with the walk and the stream both under way.
-- **The write-to-screen p99 is 1.4–1.8 ms.** It includes the picker
-  worker's round trip (the ranking off the main thread) and the screen
-  diff the terminal receives behind the command's output.
-- **The maximum is one write:** in every run the slowest is round 0's
-  last key (`k` of the first `zq7pick`), answered only once the walk has
-  listed `zz/zq7pick_target.rs`, the last of 100,002 files (89–111 ms:
-  the walk, not a key's latency). Every later round's target is already
-  listed.
-- **One wake at a time:** the picker worker never had more than one wake
-  queued (`most_wakes_queued` 1) across 162–171 takes of 100,002 items;
-  no take left items behind, so the walk's batches never outpaced one
-  take per frame. The runner's wake bound held too, with 254–255 of its
-  takes backlogged by `yes`.
+- **The target holds in every run:** the log's key p99 is 730–1 428 µs,
+  under 2 ms.
+- **Every measured key overlapped a walk:** all 140 answers in each run
+  were drawn while that round's walk was still listing.
+- **Every measured key overlapped the stream.** The command wrote
+  during the whole window: 125–386 KiB (`picker`) and about 50 MiB
+  (`picker-yes`). With `picker-yes`, all 170 events of the window (the
+  140 keys, each round's `space f` and `esc`) were handled while its
+  output waited to be taken, a backlog 254–255 takes long. The steady
+  flood is small output, which the runner coalesces (DECISIONS 098), so
+  only 5–11 events found it waiting.
+- **The write-to-screen p99 is 0.7–2.3 ms.** It includes the picker
+  worker's round trip (the ranking off the main thread, taken in the
+  next non-key frame) and the frame the terminal receives.
+- **One wake at a time:** neither the picker worker nor the runner ever
+  had more than one wake queued.
+- **An earlier measurement was corrected** in the final review: the
+  first runs streamed `yes | head -c 50M` only until the cap (61–88 of
+  163 events overlapped it) and walked once, so only the first round
+  overlapped the walk, and its last key waited for the walk to reach a
+  target sorted last (89–111 ms). Their log p99 (436–677 µs) was not the
+  figure under load; these runs replace them.
 
 ## Deviations
 
@@ -184,6 +203,10 @@ picker`, three runs (results in
   than 4 KiB before the window it ends in can be missed; so can a
   multi-line match running more than 4 KiB past a 1,024-line window
   (DECISIONS 112).
+- Global search loads each file whole before searching it: its stop is
+  checked between files and inside the search, not during one file's
+  load, so a very large file holds the shared worker (and the matches
+  and previews behind it) until its load ends.
 - A file preview shows the file on disk, not an open document's unsaved
   text; a place in a file not open selects nothing until it loads, and
   then only the cursor (a whole line for a search result).
@@ -214,8 +237,28 @@ picker`, three runs (results in
 The owner reviewed each task as it landed; every finding was reproduced
 in a test first and fixed (the review rows in Commits). One finding was
 not changed: a picked file whose buffer is open shows the buffer even if
-the file is gone (Helix parity), which the owner accepted. The plan's
-one fresh branch-wide review after Task 7 has not run yet.
+the file is gone (Helix parity), which the owner accepted.
+
+The final branch-wide pass (in session, owner's choice: no separate
+agent) looked at how the pieces interact:
+
+- **Cancellation:** closing, reopening and a new query each stop or
+  drop the work in flight. Pending opens, owed accepts, debounced asks,
+  language-server answers, walk and search batches and previews all
+  carry the picker's id, source or generations, and are dropped when
+  they do not match. Replacing items cancels the running ranking and
+  bumps the item set. A match always runs before the next walk or
+  search batch on the shared worker. One limit found: a single file's
+  load in global search is not stoppable (Limits).
+- **Stale results:** the paths above, plus accepts that fire from an
+  arriving match queue their open in the same loop step.
+- **The benchmark:** it did not measure what the report claimed. The
+  stream stopped at the output cap partway through, and only the first
+  round overlapped a walk. Fixed (fresh walk per round, the target
+  sorted first, a steady stream as well as `yes`, overlap recorded per
+  answer) and re-run; the table above replaces the first figures.
+
+Status: ready for the owner's approval.
 
 ## Next stage
 

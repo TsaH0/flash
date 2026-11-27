@@ -4262,10 +4262,14 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   - **The measured run** (`bench/pty_burst.py … picker`): a picker open
     over the walk while `yes | head -c 50M` streams; a key counts as
     answered only when the rendered screen (the pty output parsed into
-    cells) shows its change, unanswered writes counted apart. Results:
-    log key p99 436–677 µs; write-to-screen p99 1.4–1.8 ms; no write
-    unanswered; the maximum is the first round's last key waiting for
-    the walk to list the target (89–111 ms), named in the output.
+    cells) shows its change, unanswered writes counted apart. Each of
+    ten rounds opens `space f` anew, so every key overlaps a walk (the
+    target sorts first); the stream is a steady flood (`picker`) or `yes
+    | head -c 50M` (`picker-yes`), teed to a file so its bytes during
+    the keys are known. Results (final review, replacing a first run
+    whose keys mostly did not overlap the stream or a walk): log key p99
+    730–1 428 µs; write-to-screen p99 0.7–2.3 ms; every answer drawn
+    while the walk listed; no write unanswered.
   - **Key table generator:** `keytable.py` takes a claiming test's name
     from a `fn` at a line's start, so `fn` inside a test's document text
     no longer names the test.
