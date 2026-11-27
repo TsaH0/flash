@@ -4379,3 +4379,23 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   within a frame; highlights still arrive after the frame as before.
 - **What would reopen it:** a command that needs a syntax job queued
   between two messages of one frame.
+
+## 118 — Completion replies are matched before they are decoded
+
+- **Date:** 2026-11-27 (owner's pasted audit)
+- **Decision:** a completion reply's raw items are matched against the
+  word before the cursor on their filter text (`filterText`, else the
+  label; `flash_core::lsp::match_rank`, the groups `matching` uses), then
+  only those are sorted (by group, then `sortText` else the label, each
+  key looked up once) and decoded in that order until 500 decode. The
+  result is the same items in the same order (a test compares it with
+  the old path over 5 000 items, some that fail to decode); decoding
+  (position conversion, `additionalTextEdits`) is no longer done for
+  items dropped by the match or the cap.
+- **Measured** (release, 30 000-item reply, best of 15): 36–39 ms → 2.3–
+  5.8 ms (empty word 5.8, `val` 5.4, a word that matches few 2.3–2.7).
+  This runs on the language server's reader thread, so it shortens the
+  time to the popup, not a key's frame.
+- **Also measured and not kept:** ranking a picker's matches with a
+  selection instead of a sort when pruning (200 000 paths, limit 2 000):
+  +5 % / −3 %, inside what frizbee's matching costs.

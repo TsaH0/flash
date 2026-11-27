@@ -651,24 +651,28 @@ pub fn matching(items: Vec<CompletionItem>, word: &str) -> Vec<CompletionItem> {
         return items;
     }
     let lower = word.to_lowercase();
-    let rank = |filter: &str| -> Option<u8> {
-        if filter.starts_with(word) {
-            return Some(0);
-        }
-        let f = filter.to_lowercase();
-        if f.starts_with(&lower) {
-            return Some(1);
-        }
-        let mut letters = f.chars();
-        lower.chars().all(|c| letters.any(|l| l == c)).then_some(2)
-    };
     let mut ranked: Vec<(u8, CompletionItem)> = items
         .into_iter()
-        .filter_map(|i| Some((rank(&i.filter)?, i)))
+        .filter_map(|i| Some((match_rank(&i.filter, word, &lower)?, i)))
         .collect();
     // Stable: the server's order within a group.
     ranked.sort_by_key(|(r, _)| *r);
     ranked.into_iter().map(|(_, i)| i).collect()
+}
+
+/// [`matching`]'s group for filter text `filter` against `word` (`lower`:
+/// it lowercased): 0 starts with it, 1 in any case, 2 holds its letters
+/// in order; `None` does not match. An empty word matches all as 0.
+pub fn match_rank(filter: &str, word: &str, lower: &str) -> Option<u8> {
+    if filter.starts_with(word) {
+        return Some(0);
+    }
+    let f = filter.to_lowercase();
+    if f.starts_with(lower) {
+        return Some(1);
+    }
+    let mut letters = f.chars();
+    lower.chars().all(|c| letters.any(|l| l == c)).then_some(2)
 }
 
 /// The start of the word (letters, digits, `_`) that ends at `at`.

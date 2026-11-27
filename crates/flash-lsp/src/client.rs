@@ -1546,22 +1546,11 @@ impl Manager {
                         .map_or(&[][..], Vec::as_slice),
                     _ => &[],
                 };
-                // In the server's order (`sortText`, else the label),
-                // matched against the word before the cursor here, off the
-                // main thread, then capped.
-                let mut sorted: Vec<&Value> = items.iter().collect();
-                sorted.sort_by(|a, b| sort_key(a).cmp(sort_key(b)));
-                let all: Vec<CompletionItem> = sorted
-                    .into_iter()
-                    .filter_map(|item| completion_item(item, text, encoding, lone_cr))
-                    .collect();
                 let word = text
                     .slice(flash_core::lsp::word_start(text, call.offset)..call.offset)
                     .map(|w| w.to_string())
                     .unwrap_or_default();
-                let mut items = flash_core::lsp::matching(all, &word);
-                items.truncate(MAX_COMPLETIONS);
-                ReplyBody::Completion(items)
+                ReplyBody::Completion(completion_items(items, text, &word, encoding, lone_cr))
             }
         }
     }
@@ -2176,6 +2165,40 @@ fn sort_key(item: &Value) -> &str {
         .unwrap_or("")
 }
 
+/// A completion reply's items for `word` (the word before the cursor), as
+/// [`flash_core::lsp::matching`] orders them (by match group, then the
+/// server's order: `sortText`, else the label), at most
+/// [`MAX_COMPLETIONS`]. Matched on the raw items' filter text first, so
+/// only the items kept are sorted and decoded (positions converted,
+/// `additionalTextEdits` read): an item that does not decode is skipped
+/// as before, and the next one taken.
+fn completion_items(
+    items: &[Value],
+    text: &Text,
+    word: &str,
+    encoding: Encoding,
+    lone_cr: bool,
+) -> Vec<CompletionItem> {
+    let lower = word.to_lowercase();
+    // (group, sort key, item): each key looked up once, not per compare.
+    let mut ranked: Vec<(u8, &str, &Value)> = items
+        .iter()
+        .filter_map(|item| {
+            let label = item["label"].as_str()?;
+            let filter = item["filterText"].as_str().unwrap_or(label);
+            let rank = flash_core::lsp::match_rank(filter, word, &lower)?;
+            Some((rank, sort_key(item), item))
+        })
+        .collect();
+    // Stable: equal keys keep the server's list order.
+    ranked.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    ranked
+        .into_iter()
+        .filter_map(|(_, _, item)| completion_item(item, text, encoding, lone_cr))
+        .take(MAX_COMPLETIONS)
+        .collect()
+}
+
 fn completion_item(
     item: &Value,
     text: &Text,
@@ -2317,6 +2340,68 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The old path: every item sorted and decoded, then matched, then
+    /// capped; the raw-first path must give the same items.
+    fn completions_the_old_way(items: &[Value], text: &Text, word: &str) -> Vec<CompletionItem> {
+        let mut sorted: Vec<&Value> = items.iter().collect();
+        sorted.sort_by(|a, b| sort_key(a).cmp(sort_key(b)));
+        let all: Vec<CompletionItem> = sorted
+            .into_iter()
+            .filter_map(|item| completion_item(item, text, Encoding::Utf16, false))
+            .collect();
+        let mut items = flash_core::lsp::matching(all, word);
+        items.truncate(MAX_COMPLETIONS);
+        items
+    }
+
+    fn completion_reply(n: usize) -> Vec<Value> {
+        (0..n)
+            .map(|i| {
+                let label = match i % 5 {
+                    0 => format!("value_{i}"),
+                    1 => format!("Value{i}"),
+                    2 => format!("my_val_{i}"),
+                    3 => format!("other{i}"),
+                    _ => format!("v_a_l{i}"),
+                };
+                let mut item = serde_json::json!({ "label": label });
+                if i % 3 == 0 {
+                    item["sortText"] = format!("{:05}", (i * 7919) % n).into();
+                }
+                if i % 4 == 0 {
+                    item["filterText"] = format!("val{i}").into();
+                }
+                // Some do not decode: a text edit without its new text.
+                if i % 11 == 0 {
+                    item["textEdit"] = serde_json::json!({ "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 0 } } });
+                }
+                if i % 6 == 0 {
+                    item["additionalTextEdits"] = serde_json::json!([{ "range": {
+                        "start": { "line": 1, "character": 0 },
+                        "end": { "line": 1, "character": 0 } }, "newText": "use x;\n" }]);
+                }
+                item
+            })
+            .collect()
+    }
+
+    #[test]
+    fn completions_are_matched_before_decoding_with_the_same_result() {
+        let text = Text::from("fn main() {\n    val\n}\n");
+        let items = completion_reply(5_000);
+        for word in ["", "val", "Val", "vl", "zzz", "value_1"] {
+            let got = completion_items(&items, &text, word, Encoding::Utf16, false);
+            let want = completions_the_old_way(&items, &text, word);
+            assert_eq!(got, want, "word {word:?}");
+        }
+        assert_eq!(
+            completion_items(&items, &text, "val", Encoding::Utf16, false).len(),
+            MAX_COMPLETIONS
+        );
+    }
 
     fn range(sl: u32, sc: u32, el: u32, ec: u32) -> Value {
         json!({ "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } })
