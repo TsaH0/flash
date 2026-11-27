@@ -165,6 +165,9 @@ pub enum Request {
     /// Read a file for the picker's preview, then call
     /// [`Editor::picker_preview`].
     PickerPreview(crate::picker::PreviewJob),
+    /// Search files for a global search picker (Stage 11c-2): batches go
+    /// to [`Editor::picker_items`] with the job's source.
+    PickerSearch(crate::picker::SearchFilesJob),
     /// Run this compile (`sh -c` in its own process group, stdout and
     /// stderr merged) and pass its output to [`Editor::run_output`]
     /// (Stage 11c-1). A compile already running is stopped first.
@@ -495,12 +498,10 @@ impl Editor {
         // either completed), or it is open under another spelling (owner
         // review 4): show that document, so the panes share its text and
         // history (backlog B01).
-        let picker = self
-            .picker_open
-            .filter(|(visit, _, _)| Some(*visit) == target.visit);
-        if let Some((_, id, _)) = picker {
+        let picker = self.picker_open.filter(|p| Some(p.visit) == target.visit);
+        if let Some(p) = picker {
             self.picker_open = None;
-            if self.picker().map(|p| p.id()) != Some(id) {
+            if self.picker().map(|open| open.id()) != Some(p.picker) {
                 return Effects::default();
             }
         }
@@ -542,11 +543,17 @@ impl Editor {
             message: self.report(message),
             ..Effects::default()
         };
-        // A definition waiting for this file (Stage 10); a failed load
-        // drops it.
-        if view.is_some() && picker.is_some_and(|(_, _, close)| close) {
+        // A global search result selects its whole line, as Helix.
+        if let Some(v) = view
+            && picker.is_some_and(|p| p.whole_line)
+        {
+            fx = fx.or(self.select_cursor_line(v));
+        }
+        if view.is_some() && picker.is_some_and(|p| p.close) {
             fx = fx.or(self.close_picker());
         }
+        // A definition waiting for this file (Stage 10); a failed load
+        // drops it.
         fx = fx.or(self.lsp_opened(&path, view));
         if let Some(view) = self.focus {
             fx.scroll |= self.scroll(view);
@@ -565,7 +572,7 @@ impl Editor {
             .map(|(id, _)| id)
     }
 
-    fn absolute(&self, path: &Path) -> PathBuf {
+    pub(super) fn absolute(&self, path: &Path) -> PathBuf {
         match &self.working_dir {
             Some(base) if path.is_relative() => base.join(path).components().collect(),
             _ => path.components().collect(),

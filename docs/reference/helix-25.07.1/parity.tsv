@@ -262,7 +262,7 @@ normal	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboa
 normal	space p	paste_clipboard_after	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
 normal	space P	paste_clipboard_before	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
 normal	space R	replace_selections_with_clipboard	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
-normal	space /	global_search	D	-	unbound	-	11c (pickers)
+normal	space /	global_search	P	picker-global-search	bound	11c-2	no history register; Helix's %column filters and its config-dir and .helix ignore files are not read (DECISIONS 103, 111)
 normal	space k	hover	S	hover	bound	11b-1	-
 normal	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 normal	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
@@ -584,7 +584,7 @@ select	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboa
 select	space p	paste_clipboard_after	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
 select	space P	paste_clipboard_before	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
 select	space R	replace_selections_with_clipboard	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
-select	space /	global_search	D	-	unbound	-	11c (pickers)
+select	space /	global_search	P	picker-global-search	bound	11c-2	no history register; Helix's %column filters and its config-dir and .helix ignore files are not read (DECISIONS 103, 111)
 select	space k	hover	S	hover	build	11b-1	-
 select	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 select	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)

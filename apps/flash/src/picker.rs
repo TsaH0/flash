@@ -22,20 +22,63 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use flash_core::Text;
 use flash_core::picker::{
     MatchDone, MatchJob, PICKER_BATCH, PICKER_ITEMS_MAX, PICKER_PENDING_ITEMS, PICKER_TAKE_ITEMS,
-    PREVIEW_MAX_BYTES, PickTarget, PickerId, PickerItem, Preview, PreviewDone, PreviewJob, WalkJob,
+    PREVIEW_MAX_BYTES, PickTarget, PickerId, PickerItem, Preview, PreviewDone, PreviewJob,
+    SearchFilesJob, WalkJob,
 };
 
+use crate::grep::Searching;
 use crate::walk;
 
-/// A batch of a walk's items, tagged with the picker and walk they are
-/// for; `done` on the walk's last batch (possibly empty), so the editor
-/// knows no more items come.
+/// A batch of a walk's or search's items, tagged with the picker and
+/// source they are for; `done` on the last batch (possibly empty), so the
+/// editor knows no more items come; `cut` with it when a search stopped
+/// at its limit.
 #[derive(Debug)]
 pub struct ItemBatch {
     pub picker: PickerId,
     pub source: u64,
     pub items: Vec<PickerItem>,
     pub done: bool,
+    pub cut: bool,
+}
+
+/// A walk or a search to start.
+#[derive(Debug)]
+enum ListJob {
+    Walk(WalkJob),
+    Search(SearchFilesJob),
+}
+
+/// A walk or a search under way on the thread.
+enum Listing {
+    Files(Walking),
+    Search(Searching),
+}
+
+impl Listing {
+    fn stopped(&self) -> bool {
+        match self {
+            Listing::Files(w) => w.stopped(),
+            Listing::Search(s) => s.stopped(),
+        }
+    }
+
+    /// The next batch of at most `max` items; `None` if it was stopped.
+    fn batch(&mut self, max: usize) -> Option<ItemBatch> {
+        match self {
+            Listing::Files(w) => w.batch(max),
+            Listing::Search(s) => {
+                let (items, done, cut) = s.batch(max)?;
+                Some(ItemBatch {
+                    picker: s.job.picker,
+                    source: s.job.source,
+                    items,
+                    done,
+                    cut,
+                })
+            }
+        }
+    }
 }
 
 /// What a take hands the main loop.
@@ -51,7 +94,7 @@ pub struct PickerTaken {
 /// What the thread does next.
 #[derive(Debug)]
 enum Work {
-    Start(WalkJob),
+    Start(ListJob),
     Match(MatchJob),
     Preview(PreviewJob),
     /// The walk's next batch, at most this many items.
@@ -63,7 +106,7 @@ enum Work {
 struct Slots {
     job: Option<MatchJob>,
     preview_job: Option<PreviewJob>,
-    walk_job: Option<WalkJob>,
+    walk_job: Option<ListJob>,
     matched: Option<MatchDone>,
     items: VecDeque<ItemBatch>,
     pending: usize,
@@ -258,6 +301,8 @@ impl Walking {
             source: self.job.source,
             items: batch,
             done: done || self.listed >= self.limit,
+            // The picker sees a walk's cut itself (one item past its cap).
+            cut: false,
         })
     }
 
@@ -316,7 +361,12 @@ impl PickerWorker {
 
     /// Starts `job`'s walk, replacing any other.
     pub fn submit_walk(&self, job: WalkJob) {
-        self.with(|s| s.walk_job = Some(job));
+        self.with(|s| s.walk_job = Some(ListJob::Walk(job)));
+    }
+
+    /// Starts `job`'s search, replacing any walk or search.
+    pub fn submit_search(&self, job: SearchFilesJob) {
+        self.with(|s| s.walk_job = Some(ListJob::Search(job)));
     }
 
     /// Reads a preview, replacing one not started.
@@ -339,7 +389,7 @@ impl PickerWorker {
 /// stored while none is outstanding.
 fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
     let (lock, ready) = &**shared;
-    let mut walking: Option<Walking> = None;
+    let mut walking: Option<Listing> = None;
     loop {
         let next = {
             let mut slots = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -347,7 +397,7 @@ fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
                 if slots.closed {
                     return;
                 }
-                if walking.as_ref().is_some_and(Walking::stopped) {
+                if walking.as_ref().is_some_and(Listing::stopped) {
                     walking = None;
                 }
                 if let Some(w) = slots.next_work(walking.is_some()) {
@@ -362,7 +412,10 @@ fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
         };
         let alive = match next {
             Work::Start(job) => {
-                walking = Some(Walking::start(job, item_limit));
+                walking = Some(match job {
+                    ListJob::Walk(job) => Listing::Files(Walking::start(job, item_limit)),
+                    ListJob::Search(job) => Listing::Search(Searching::start(job)),
+                });
                 true
             }
             Work::Match(job) => {
@@ -531,6 +584,7 @@ mod tests {
                 source: 1,
                 items,
                 done: false,
+                cut: false,
             });
         }
         let taken = slots.take();
@@ -653,6 +707,25 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(worker.take().items.is_empty());
         assert!(taken <= PICKER_PENDING_ITEMS + PICKER_BATCH, "{taken}");
+    }
+
+    #[test]
+    fn a_search_lists_through_the_worker_and_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a"), "one\nneedle\n").unwrap();
+        let worker = quiet();
+        worker.submit_search(SearchFilesJob {
+            picker: PickerId(1),
+            source: 7,
+            matcher: flash_core::search::Matcher::new("needle").unwrap(),
+            root: dir.path().to_owned(),
+            open: Vec::new(),
+            limit: 10,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        let items = collect(&worker);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "a:2");
     }
 
     #[test]

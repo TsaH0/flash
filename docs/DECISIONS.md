@@ -4171,3 +4171,40 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     same guard. The running ranking is unmarked only by its own result (same
     query and item-set generations), so a dropped old ranking cannot let
     appended items start a second ranking beside it.
+
+## 111 — Stage 11c-2 Task 6: global search
+
+- **Date:** 2026-11-27 (Stage 11c-2 Task 6; within DECISIONS 103)
+- **Decision:**
+  - **Key:** `space /` (`picker-global-search`) in normal and select
+    mode. The picker opens empty; nothing is searched for the empty
+    query (Helix).
+  - **Query:** a regex (Flash's search engine) with smart case: a
+    pattern with no uppercase letter of its own matches any case; the
+    letters of escapes (`\W`, `\p{Lu}`, `\x{..}`) do not count
+    (`search::smart_case`, as grep's `case_smart`). `/` is unchanged.
+    It is searched 275 ms after it last changed; the query edit itself
+    stops the old search and drops its late batches (a new source), and
+    the search starts with the item list emptied (a new item set, so no
+    ranking of the old results lands). A pattern that does not compile
+    says `bad pattern: …` and ends the listing.
+  - **Files:** the file walk's rules (DECISIONS 107) from Flash's
+    working directory, as Helix searches its current directory (not the
+    workspace root). A file is read as a document is loaded (UTF-8, else
+    skipped); one holding a NUL anywhere is binary and skipped (Helix
+    stops at the NUL and keeps the lines before it). Open documents are
+    searched from memory, so unsaved edits are found and the file on
+    disk is not read for them.
+  - **Results:** one per matching line, `path:line` (the path relative
+    to the root), the line's text (trimmed, at most 256 bytes) shown
+    after it (Helix hides the contents column), in walk order, at most
+    100,000 (then `listing stopped`). The query is the search's, not the
+    matcher's: rows are not filtered locally. The worker searches
+    between matches and previews like the walk, at most 1,024 results a
+    batch, checking its stop flag between files and every 1,024 lines.
+  - **Accept:** the whole line with its break is selected (Helix): in an
+    open document, mapped from the revision searched; in a file not
+    open, once it is loaded (`PickerOpen.whole_line`).
+  - **Not built (class P):** the search history register `/`.
+- **What would reopen it:** searching non-UTF-8 files lossily (grep's
+  behaviour), or keeping the lines before a NUL as Helix does.

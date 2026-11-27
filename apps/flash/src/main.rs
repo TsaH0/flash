@@ -665,6 +665,10 @@ fn handle_requests(
                 workers.picker.submit_preview(job);
                 continue;
             }
+            Request::PickerSearch(job) => {
+                workers.picker.submit_search(job);
+                continue;
+            }
             other => other,
         };
         // Language-server requests: queued, never waited for (syncs merge
@@ -1017,6 +1021,9 @@ fn take_picks(editor: &mut Editor, worker: &PickerWorker, schedule: &mut RunSche
         .map_or_else(Effects::default, |done| editor.picker_matched(done));
     for batch in taken.items {
         fx = fx.or(editor.picker_items(batch.picker, batch.source, batch.items));
+        if batch.cut {
+            fx = fx.or(editor.picker_cut(batch.picker, batch.source));
+        }
         if batch.done {
             fx = fx.or(editor.picker_listed(batch.picker, batch.source));
         }

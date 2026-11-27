@@ -1318,3 +1318,220 @@ fn a_dropped_old_ranking_does_not_unmark_the_running_one() {
     let (more, _) = jobs(&mut ed);
     assert!(more.is_empty(), "{} redundant jobs", more.len());
 }
+
+// ---- Task 6: global search ----
+
+/// The global searches in `reqs`.
+fn searches(reqs: &[Request]) -> Vec<crate::picker::SearchFilesJob> {
+    reqs.iter()
+        .filter_map(|r| match r {
+            Request::PickerSearch(job) => Some(job.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A result at `line` (0-based) of the file `path`, not open.
+fn hit(path: &str, line: u32) -> PickerItem {
+    PickerItem {
+        label: format!("{}:{}", path.trim_start_matches("/w/"), line + 1),
+        detail: String::new(),
+        target: PickTarget::Place {
+            path: PathBuf::from(path),
+            open: None,
+            range: 0..0,
+            line_col: Some(crate::LineCol {
+                line: line + 1,
+                col: None,
+            }),
+        },
+    }
+}
+
+#[test]
+fn the_query_reruns_after_275_ms() {
+    let (mut ed, docs, _) = three();
+    type_at(&mut ed, "space /", ms(0));
+    assert!(
+        searches(&settle(&mut ed)).is_empty(),
+        "nothing for no query"
+    );
+    type_at(&mut ed, "t", ms(1_000));
+    type_at(&mut ed, "e", ms(1_100));
+    assert_eq!(ed.deadline(), Some(ms(1_375)));
+    ed.tick_at(ms(1_374));
+    assert!(searches(&settle(&mut ed)).is_empty());
+    ed.tick_at(ms(1_375));
+    let job = searches(&settle(&mut ed)).pop().expect("a search");
+    // Smart case: no uppercase letter, any case.
+    assert_eq!(job.matcher.pattern(), "(?i)te");
+    assert_eq!(job.root, PathBuf::from("/w"));
+    // Open documents go with it, to be searched from memory.
+    let mut open: Vec<_> = job.open.iter().map(|o| o.doc).collect();
+    open.sort();
+    let mut want = docs.to_vec();
+    want.sort();
+    assert_eq!(open, want);
+}
+
+#[test]
+fn a_stale_search_is_dropped() {
+    let (mut ed, _, _) = three();
+    type_at(&mut ed, "space /", ms(0));
+    type_at(&mut ed, "a", ms(10));
+    ed.tick_at(ms(285));
+    let a = searches(&settle(&mut ed)).pop().unwrap();
+    ed.picker_items(a.picker, a.source, vec![hit("/w/one", 0)]);
+    settle(&mut ed);
+    assert_eq!(labels(&ed), ["one:1"]);
+    // A new query stops the old search at once (not after the debounce).
+    type_at(&mut ed, "b", ms(400));
+    assert!(a.cancel.load(Ordering::Relaxed));
+    ed.tick_at(ms(675));
+    let b = searches(&settle(&mut ed)).pop().unwrap();
+    assert_ne!(a.source, b.source);
+    assert!(labels(&ed).is_empty(), "the old results go");
+    ed.picker_items(b.picker, b.source, vec![hit("/w/two", 4)]);
+    ed.picker_listed(b.picker, b.source);
+    settle(&mut ed);
+    assert_eq!(labels(&ed), ["two:5"]);
+}
+
+#[test]
+fn a_late_batch_from_an_older_query_is_dropped() {
+    let (mut ed, _, _) = three();
+    type_at(&mut ed, "space /", ms(0));
+    type_at(&mut ed, "a", ms(10));
+    ed.tick_at(ms(285));
+    let a = searches(&settle(&mut ed)).pop().unwrap();
+    type_at(&mut ed, "b", ms(400));
+    ed.tick_at(ms(675));
+    let b = searches(&settle(&mut ed)).pop().unwrap();
+    ed.picker_items(a.picker, a.source, vec![hit("/w/late", 0)]);
+    ed.picker_listed(a.picker, a.source);
+    settle(&mut ed);
+    assert!(labels(&ed).is_empty());
+    assert!(ed.picker().unwrap().listing(), "b is still searching");
+    ed.picker_items(b.picker, b.source, vec![hit("/w/b", 1)]);
+    settle(&mut ed);
+    assert_eq!(labels(&ed), ["b:2"]);
+}
+
+#[test]
+fn closing_stops_the_global_search() {
+    let (mut ed, _, _) = three();
+    type_at(&mut ed, "space /", ms(0));
+    type_at(&mut ed, "a", ms(10));
+    ed.tick_at(ms(285));
+    let job = searches(&settle(&mut ed)).pop().unwrap();
+    assert!(!job.cancel.load(Ordering::Relaxed));
+    key(&mut ed, "esc");
+    assert!(job.cancel.load(Ordering::Relaxed));
+    // A debounce still due when the picker closed asks nothing.
+    type_at(&mut ed, "space /", ms(300));
+    type_at(&mut ed, "x", ms(310));
+    key(&mut ed, "esc");
+    ed.tick_at(ms(600));
+    assert!(searches(&settle(&mut ed)).is_empty());
+}
+
+#[test]
+fn space_slash_opens_and_selects_the_line() {
+    let (mut ed, docs, _) = three();
+    type_at(&mut ed, "space /", ms(0));
+    type_at(&mut ed, "x", ms(10));
+    ed.tick_at(ms(285));
+    let job = searches(&settle(&mut ed)).pop().unwrap();
+    // A line of an open document, and one of a file not open.
+    let text = ed.document(docs[1]).unwrap().text().clone();
+    let in_b = PickerItem {
+        label: "b.rs:1".into(),
+        detail: "b text".into(),
+        target: PickTarget::Place {
+            path: PathBuf::from("/w/b.rs"),
+            open: Some((docs[1], ed.document(docs[1]).unwrap().revision())),
+            range: text.line_range_with_terminator(0).unwrap(),
+            line_col: None,
+        },
+    };
+    ed.picker_items(job.picker, job.source, vec![in_b, hit("/w/far.rs", 1)]);
+    ed.picker_listed(job.picker, job.source);
+    settle(&mut ed);
+    key(&mut ed, "ret");
+    let v = ed.focus().unwrap();
+    assert_eq!(ed.view(v).unwrap().doc, docs[1]);
+    let s = ed.selection(v).unwrap().primary();
+    assert_eq!(
+        (s.start(), s.end()),
+        (0, 7),
+        "the whole line, its break too"
+    );
+    // The file not open: loaded, then its line selected.
+    key(&mut ed, "space '");
+    settle(&mut ed);
+    key(&mut ed, "down");
+    let reqs = key(&mut ed, "ret");
+    let target = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::Open { path, target } if path == Path::new("/w/far.rs") => Some(*target),
+            _ => None,
+        })
+        .expect("an open");
+    let far = "zero\none\ntwo\n";
+    ed.opened_at(
+        PathBuf::from("/w/far.rs"),
+        target,
+        Ok(crate::file::Loaded {
+            text: Text::from(far),
+            bom: false,
+            lone_crs: 0,
+            crs: 0,
+            line_ending: crate::LineEnding::Lf,
+            disk: crate::file::DiskState {
+                size: far.len() as u64,
+                modified: None,
+                hash: 1,
+            },
+        }),
+    );
+    assert!(ed.picker().is_none());
+    let v = ed.focus().unwrap();
+    let s = ed.selection(v).unwrap().primary();
+    assert_eq!((s.start(), s.end()), (5, 9), "`one` and its break");
+    key(&mut ed, "v");
+    type_at(&mut ed, "space /", ms(5_000));
+    assert_eq!(
+        ed.picker().unwrap().kind(),
+        crate::picker::PickerKind::GlobalSearch
+    );
+    covers(&ed, &["normal space /", "select space /"]);
+}
+
+#[test]
+fn a_bad_pattern_says_so_and_opens_nothing() {
+    let (mut ed, _, views) = three();
+    let view = views[0];
+    type_at(&mut ed, "space /", ms(0));
+    type_at(&mut ed, "(", ms(10));
+    type_at(&mut ed, "ret", ms(20));
+    ed.tick_at(ms(285));
+    assert!(searches(&settle(&mut ed)).is_empty());
+    assert!(ed.message().starts_with("bad pattern"), "{}", ed.message());
+    assert!(ed.picker().is_some());
+    assert!(!ed.picker().unwrap().listing(), "nothing is coming");
+    assert_eq!(ed.focus(), Some(view));
+}
+
+#[test]
+fn a_cut_search_says_so() {
+    let (mut ed, _, _) = three();
+    type_at(&mut ed, "space /", ms(0));
+    type_at(&mut ed, "a", ms(10));
+    ed.tick_at(ms(285));
+    let job = searches(&settle(&mut ed)).pop().unwrap();
+    assert_eq!(job.limit, crate::picker::PICKER_SEARCH_MAX);
+    ed.picker_items(job.picker, job.source, vec![hit("/w/a", 0)]);
+    ed.picker_cut(job.picker, job.source);
+    assert!(ed.picker().unwrap().cut());
+}
