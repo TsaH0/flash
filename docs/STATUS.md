@@ -14,7 +14,9 @@ automatic LSP completion (a feature request) was built alongside it.
 Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
 11c-1 (the shell runner) approved by the owner (2026-11-27) at
 `c6b62e9`, branch `stage-11c`, with the `/dev/tty` limitation accepted
-(DECISIONS 102); 11c-2 (the pickers) is next, being planned.
+(DECISIONS 102); 11c-2 (the pickers) is done on the same branch,
+awaiting the owner's approval (the plan's fresh branch-wide review has
+not run yet).
 
 ## Completed and tested
 
@@ -254,6 +256,24 @@ Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
     and review commits on the same branch; the shared-terminal
     limitation (a command that opens `/dev/tty`) accepted as is
     (DECISIONS 102).
+- **Stage 11c-2** (2026-11-27, [stage-11c-2.md](stages/stage-11c-2.md),
+  DECISIONS 103–113, branch `stage-11c`): all 24 rows of gate `11c-2`
+  are bound and claimed, and the table test holds all four gates.
+  - Pickers over the editor (query, list, preview at 74 columns):
+    `space f`/`F` files (Helix's walk rules), `b` buffers, `j` jumps,
+    `d`/`D` diagnostics, `?` commands, `'` the last picker, `s`/`S`
+    symbols, `g r` references, `/` global search (regex, smart case,
+    open documents from memory).
+  - Ranking (frizbee), the walk, global search and previews run on one
+    picker worker, off the main loop, with one wake queued at most and
+    at most 8,192 items taken a frame.
+  - `ret` never opens a row of an older query and is not lost before
+    results arrive (DECISIONS 105, 108, 110).
+  - Real pty, a picker over a 100,000-file walk with a command
+    streaming: the log's key p99 is 436–677 µs; write-to-screen p99
+    1.4–1.8 ms.
+  - The owner reviewed each task; all findings fixed (DECISIONS 105,
+    108, 110, 112). Awaiting approval.
 - **Automatic LSP completion** (2026-11-22, DECISIONS 085):
   `auto-completion = true` (and `auto-completion-delay-ms`, 250) asks
   after a typing pause in insert mode; the core takes time as an input

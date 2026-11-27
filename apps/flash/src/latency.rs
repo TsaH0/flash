@@ -278,8 +278,34 @@ impl RunCounts {
     }
 }
 
-/// The runner's wake messages (Stage 11c-1), counted where the real main
-/// loop sends and receives them: the runner's wake calls
+/// What the picker worker's results did to the frames (Stage 11c-2), for
+/// the latency log's `"source":"picker"` line.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PickCounts {
+    /// Frames that took from the picker worker.
+    pub takes: u64,
+    /// Walk or search items they took.
+    pub items: u64,
+    /// Takes that left items behind (more than a frame's share waiting).
+    pub backlogged_takes: u64,
+    /// The most picker wakes ([`WakeCount`]) ever queued at once: the
+    /// one-wake bound holds while it is at most 1.
+    pub most_wakes_queued: u64,
+}
+
+impl PickCounts {
+    /// One JSON object: `fields`, then the counts.
+    pub fn to_json(&self, fields: &str) -> String {
+        format!(
+            r#"{{{fields},"takes":{},"items":{},"backlogged_takes":{},"most_wakes_queued":{}}}"#,
+            self.takes, self.items, self.backlogged_takes, self.most_wakes_queued
+        )
+    }
+}
+
+/// Wake messages (the runner's, Stage 11c-1; the picker worker's, Stage
+/// 11c-2), counted where the real main loop sends and receives them: the
+/// worker's wake calls
 /// [`WakeCount::sent`] just before sending, and the main loop calls
 /// [`WakeCount::received`] as it dequeues one. A wake is queued from its
 /// send to its receipt.
@@ -417,6 +443,20 @@ mod tests {
     use super::*;
 
     /// Stage 11c-1: the runner's counts, after the given fields.
+    #[test]
+    fn pick_counts_json() {
+        let c = PickCounts {
+            takes: 9,
+            items: 100_000,
+            backlogged_takes: 4,
+            most_wakes_queued: 1,
+        };
+        assert_eq!(
+            c.to_json(r#""source":"picker""#),
+            r#"{"source":"picker","takes":9,"items":100000,"backlogged_takes":4,"most_wakes_queued":1}"#
+        );
+    }
+
     #[test]
     fn run_counts_json() {
         let c = RunCounts {
