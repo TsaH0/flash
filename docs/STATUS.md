@@ -487,9 +487,12 @@ implementation and regression evidence; the review's line numbers are stale.
     0.5 µs per drained message with nothing to find, against 160–240 µs
     of layout. Dirty-document tracking could save at most that.
   - So the cost that shows is the per-key syntax job in typing bursts,
-    which dirty tracking would not remove; coalescing it per frame is a
-    dispatch-timing change, the owner's call. Not measured yet: the 8 ms
-    drain budget, readiness polls and the blocking flush.
+    which dirty tracking would not remove. **Done (DECISIONS 117):** syntax
+    jobs are built once a frame, before drawing; other requests still go
+    out after each message. Same benchmark, three runs each, request
+    handling per frame p99 128–230 µs → 17–40 µs (`take_requests` p99
+    70–123 → 8–17 µs). Not measured yet: the 8 ms drain budget,
+    readiness polls and the blocking flush.
 - [x] **Shell runner, measured and left:** `sh -c` with a process group,
   piped and `current_dir` spawns in 0.11–0.19 ms p50, 0.36–0.43 ms p99
   (std's posix_spawn, the same with 1 GiB of parent memory); a thread
