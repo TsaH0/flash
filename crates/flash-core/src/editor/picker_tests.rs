@@ -187,6 +187,20 @@ fn next_previous_and_paging_wrap_and_clamp() {
 }
 
 #[test]
+fn a_page_is_the_rows_drawn() {
+    // 24 rows: the status line, the inset, the border, the query and its
+    // rule leave 17 rows of list (flash-term draws the same).
+    let mut ed = Editor::new(80, 24);
+    let items = (0..100).map(|i| item(&format!("i{i:03}"))).collect();
+    ed.open_picker(crate::picker::PickerKind::Commands, items);
+    settle(&mut ed);
+    key(&mut ed, "pagedown");
+    assert_eq!(current(&ed), "i017");
+    key(&mut ed, "C-d");
+    assert_eq!(current(&ed), "i034", "C-d pages as Helix's picker does");
+}
+
+#[test]
 fn ret_opens_and_closes_a_ret_stays_c_s_and_c_v_split() {
     let (mut ed, docs, views) = three();
     key(&mut ed, "space b");

@@ -16,9 +16,11 @@ use crate::selection::{Range, Selection};
 /// What `space j` and the rest say during a macro replay (DECISIONS 103).
 pub(super) const REFUSED_IN_MACRO: &str = "pickers do not run in macros";
 
-/// The picker's rows a page moves by: the list's height in a full-screen
-/// picker (the border, the query line and its rule take four rows).
-const PAGE_CHROME: u16 = 4;
+/// The screen rows that are not the picker's list, so a page moves by
+/// the rows drawn: the status line, the box's inset above and below,
+/// its border, and the query line with its rule (flash-term's
+/// `render/picker.rs`).
+const PAGE_CHROME: u16 = 7;
 
 /// How an item is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

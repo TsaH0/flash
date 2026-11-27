@@ -3979,3 +3979,36 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **What would reopen it:** Helix's synchronous matching (accepting
   whatever is shown) if the worker's round trip is ever measured to
   delay accepts noticeably.
+
+## 106 — Stage 11c-2 Task 3: drawing the picker, and its worker
+
+- **Date:** 2026-11-27 (Stage 11c-2 Task 3; within DECISIONS 103)
+- **Decision:**
+  - **Box:** over the views, inset one cell from the area above the
+    status line (the status line stays), in `ui.popup` with a rounded
+    `ui.popup.border`. Row one is `> ` and the query (scrolled to keep
+    its cursor in view, where the terminal cursor goes) with
+    `matched/total` right-aligned (`+` after a cut listing), then a rule,
+    then the rows a page at a time (Helix's paging). The current row is
+    in `ui.selection`; the bytes the matcher highlighted in the new
+    `ui.picker.match` (default bold); an item's detail follows its label,
+    dimmed. Without room the inset goes first (under 7 × 7), then the
+    border (under 5 × 3): a 20 × 4 terminal still shows the query.
+  - **Preview:** when the box is at least 72 wide and `C-t` has not hidden
+    it, the right half (a `┬`/`│`/`┴` separator) shows an open
+    document's text, plain, tabs expanded, with the target line centered
+    but never scrolled above line one: a buffer at the cursor of the
+    focused (else any) view showing it, a jump at its selection, a place
+    at its start. Files not open preview nothing until Task 4 reads them.
+  - **Paging** moves by the rows drawn: the screen's height less seven
+    (status line, inset ×2, border ×2, query, rule); DECISIONS 104 said
+    four.
+  - **Worker:** one thread, a latest-wins job slot and result slot, at
+    most one `Msg::Picker` wake queued (cleared by `take`), as the
+    runner's. The main loop takes the result when the wake arrives (a
+    result is one small set of rows, so it is not deferred like run
+    output), and the requests it makes (an accept waiting for it) are
+    handled in the same step. `--replay` ranks matches synchronously,
+    at most four rounds per event.
+- **What would reopen it:** a measured frame cost from taking results at
+  once during a 100,000-file walk (then take in the frame's request step).

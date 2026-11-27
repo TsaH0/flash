@@ -47,6 +47,7 @@ use flash_app::io::{Done, Io};
 use flash_app::latency::{
     Frame, LspTimes, MAX_SAMPLES, RunCounts, Stages, Timing, WakeCount, event_time,
 };
+use flash_app::picker::{self as pick, PickerWorker};
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::runner::Runner;
 use flash_app::schedule::{RunSchedule, deadline_due};
@@ -84,6 +85,10 @@ const IO_EXIT_WAIT: Duration = Duration::from_secs(30);
 /// How long quitting waits for the language servers to stop (each is
 /// killed a second after `exit`).
 const LSP_EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// A replayed event's picker matches are answered in at most this many
+/// rounds (each answer can owe one more; with every item listed, one).
+const REPLAY_PICKER_ROUNDS: usize = 4;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
@@ -197,6 +202,9 @@ enum Msg {
     /// The runner has output or results (Stage 11c-1): at most one is
     /// queued at a time.
     Run,
+    /// The picker worker has a result (Stage 11c-2): at most one is
+    /// queued at a time.
+    Picker,
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -341,6 +349,11 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         )
         .map_err(|e| format!("language server thread: {e}"))?
     };
+    // Picker ranking (Stage 11c-2), latest wins; one wake queued at most.
+    let picker = {
+        let send = sender(&tx);
+        PickerWorker::spawn(move || send(Msg::Picker)).map_err(|e| format!("picker thread: {e}"))?
+    };
     // Saves and opens run here, off the main loop (PLAN 2.8).
     let mut io_worker = {
         let send = sender(&tx);
@@ -430,6 +443,7 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             run_counts: &mut run_counts,
             wakes: &wakes,
             runner: &mut runner,
+            picker: &picker,
         },
         &mut stages,
         &mut recording,
@@ -587,6 +601,7 @@ struct Workers<'a> {
     /// The runner's wakes sent and received.
     wakes: &'a WakeCount,
     runner: &'a mut Runner,
+    picker: &'a PickerWorker,
 }
 
 /// What handling the editor's requests did.
@@ -636,6 +651,10 @@ fn handle_requests(
             }
             Request::StopRun(id) => {
                 workers.runner.stop(id);
+                continue;
+            }
+            Request::PickerMatch(job) => {
+                workers.picker.submit_match(job);
                 continue;
             }
             other => other,
@@ -829,6 +848,13 @@ fn run_loop(
                 // delays a key's frame and a frame takes at most once. The
                 // wake is received: the runner queues no other wake until a
                 // take clears its flag.
+                // Taken at once (a result is small, and only the newest is
+                // kept); an accept waiting for it runs now.
+                Msg::Picker => {
+                    if let Some(done) = workers.picker.take().matched {
+                        redraw |= editor.picker_matched(done).needs_redraw();
+                    }
+                }
                 Msg::Run => {
                     workers.wakes.received();
                     workers.runner.received();
@@ -1053,9 +1079,24 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
         // Searches run here, synchronously, so the replay is exact; every
         // other request is dropped (a replay never touches a file and
         // runs no shell command).
-        for request in editor.take_requests() {
-            if let Request::Search(job) = request {
-                fx = fx.or(editor.search_done(job.run()));
+        // Picker matches too (Stage 11c-2), until none is owed: an
+        // answered match can owe another (items arrived meanwhile).
+        for _ in 0..REPLAY_PICKER_ROUNDS {
+            let mut matched = false;
+            for request in editor.take_requests() {
+                match request {
+                    Request::Search(job) => fx = fx.or(editor.search_done(job.run())),
+                    Request::PickerMatch(job) => {
+                        matched = true;
+                        if let Some(done) = pick::run_match(&job) {
+                            fx = fx.or(editor.picker_matched(done));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !matched {
+                break;
             }
         }
         let t1 = Instant::now();

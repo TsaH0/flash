@@ -224,6 +224,9 @@ pub struct UiStyles {
     pub linenr_selected: Style,
     /// Jump labels over the text (`ui.virtual.jump-label`; Stage 11b-2).
     pub jump_label: Style,
+    /// A picker row's characters that match the query (`ui.picker.match`;
+    /// Stage 11c-2), drawn over the row's style.
+    pub picker_match: Style,
 }
 
 /// The theme: the default and user layers, resolved.
@@ -237,7 +240,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 17] = [
+pub const UI_SCOPES: [&str; 18] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -257,6 +260,7 @@ pub const UI_SCOPES: [&str; 17] = [
     "ui.linenr",
     "ui.linenr.selected",
     "ui.virtual.jump-label",
+    "ui.picker.match",
 ];
 
 impl Theme {
@@ -307,6 +311,7 @@ impl Theme {
                 .get("ui.linenr.selected")
                 .unwrap_or_else(|| get("ui.linenr")),
             jump_label: get("ui.virtual.jump-label"),
+            picker_match: get("ui.picker.match"),
         };
     }
 }

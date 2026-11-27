@@ -416,6 +416,7 @@ dependencies = [
  "crossterm",
  "flash-core",
  "flash-lsp",
+ "flash-pick",
  "flash-syntax",
  "flash-term",
  "rustix",
