@@ -22,7 +22,7 @@ const PAGE_CHROME: u16 = 4;
 
 /// How an item is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Accept {
+pub(super) enum Accept {
     Close,
     Stay,
     Split { vertical: bool },
@@ -160,10 +160,19 @@ impl Editor {
     pub fn picker_matched(&mut self, done: MatchDone) -> Effects {
         match self.picker.as_mut() {
             Some(p) if p.id() == done.picker => {
-                if p.matched_done(done) {
-                    shown()
-                } else {
-                    Effects::default()
+                if !p.matched_done(done) {
+                    return Effects::default();
+                }
+                // An accept pressed while this match ran (decision 6).
+                let owed = self
+                    .picker_accept_owed
+                    .filter(|&(id, _)| id == p.id() && p.current_shown());
+                match owed {
+                    Some((_, how)) => {
+                        self.picker_accept_owed = None;
+                        self.picker_accept(how).or(shown())
+                    }
+                    None => shown(),
                 }
             }
             _ => Effects::default(),
@@ -221,6 +230,7 @@ impl Editor {
 
     /// Closes the open picker, keeping it for `space '`.
     pub(super) fn close_picker(&mut self) -> Effects {
+        self.picker_accept_owed = None;
         match self.picker.take() {
             Some(mut p) => {
                 p.stop();
@@ -261,6 +271,7 @@ impl Editor {
         edit(&mut p.query);
         if p.query.input() != before {
             p.query_changed();
+            self.picker_accept_owed = None;
         }
         shown()
     }
@@ -282,12 +293,17 @@ impl Editor {
     /// Opens the current row's item as `how` says. An item whose target is
     /// gone says so, and the picker stays open.
     fn picker_accept(&mut self, how: Accept) -> Effects {
-        let Some(target) = self
-            .picker
-            .as_ref()
-            .and_then(|p| p.item(p.cursor()))
-            .map(|i| i.target.clone())
-        else {
+        self.picker_accept_owed = None;
+        let Some(p) = self.picker.as_ref() else {
+            return Effects::default();
+        };
+        // The rows shown are for an older query: accept once the current
+        // query's match is back, so a fast `abc ret` is not lost.
+        if !p.current_shown() {
+            self.picker_accept_owed = Some((p.id(), how));
+            return Effects::default();
+        }
+        let Some(target) = p.current_row().map(|i| i.target.clone()) else {
             return Effects::default();
         };
         let place = match how {
@@ -298,6 +314,23 @@ impl Editor {
         if let PickTarget::Command(name) = &target {
             let fx = self.close_picker();
             return fx.or(self.run_named(name, &Context::default()));
+        }
+        self.navigation += 1;
+        self.picker_open = None;
+        let pending = match &target {
+            PickTarget::Path(path) => Some((path.clone(), None)),
+            PickTarget::Place {
+                open: None,
+                path,
+                line_col,
+                ..
+            } => Some((path.clone(), *line_col)),
+            _ => None,
+        };
+        if let Some((path, at)) = pending {
+            let id = self.picker.as_ref().expect("selected picker item").id();
+            self.picker_open = Some((self.navigation, id, how != Accept::Stay));
+            return self.request_open(path, place, self.focus, at);
         }
         let opened = self.open_target(target, place);
         let Ok(mut fx) = opened else {
@@ -317,34 +350,38 @@ impl Editor {
                 let view = self.view_for(doc, place)?;
                 Ok(self.focused_on(view))
             }
-            PickTarget::Jump { doc, selection } => {
+            PickTarget::Jump {
+                doc,
+                marker,
+                view: source,
+                ..
+            } => {
+                let Some(selection) = self.resolve_picker_jump(source, doc, marker) else {
+                    return Err(self.notify("that jump is gone"));
+                };
                 let view = self.view_for(doc, place)?;
                 Ok(self.select_in(view, selection))
             }
             PickTarget::Place {
-                path,
                 open: Some((doc, revision)),
                 range,
                 ..
             } if self.documents.contains_key(doc) => {
                 let mut ends = [range.start, range.end];
-                if let Some(d) = self.documents.get(doc) {
-                    let _ = d.map_from(revision, &mut ends, crate::Assoc::After);
+                if self.documents[doc]
+                    .map_from(revision, &mut ends, crate::Assoc::After)
+                    .is_err()
+                {
+                    return Err(self.notify("that location is stale"));
                 }
                 if let Some(v) = origin {
                     self.push_jump(v);
                 }
                 let view = self.view_for(doc, place)?;
-                let _ = path;
                 Ok(self.select_in(view, Selection::single(Range::new(ends[0], ends[1]))))
             }
-            PickTarget::Place { path, line_col, .. } => {
-                if let Some(v) = origin {
-                    self.push_jump(v);
-                }
-                Ok(self.request_open(path, place, origin, line_col))
-            }
-            PickTarget::Path(path) => Ok(self.request_open(path, place, origin, None)),
+            PickTarget::Place { .. } => Err(self.notify("that location is gone")),
+            PickTarget::Path(_) => unreachable!("file opens are asynchronous"),
             PickTarget::Command(_) => Ok(Effects::default()),
         }
     }
@@ -362,7 +399,7 @@ impl Editor {
                 origin,
                 place,
                 at,
-                visit: None,
+                visit: Some(self.navigation),
             },
         });
         Effects {
@@ -463,7 +500,7 @@ impl Editor {
         let items = self
             .jump_entries(view)
             .into_iter()
-            .filter_map(|(doc, selection)| {
+            .filter_map(|(doc, selection, marker)| {
                 let text = self.documents.get(doc)?.text();
                 let at = selection.primary().head();
                 let line = text.line_of_offset(at).ok()?;
@@ -471,7 +508,12 @@ impl Editor {
                 Some(PickerItem {
                     label: format!("{}:{}", self.document_label(doc), line + 1),
                     detail: content.trim().to_owned(),
-                    target: PickTarget::Jump { doc, selection },
+                    target: PickTarget::Jump {
+                        doc,
+                        selection,
+                        marker,
+                        view,
+                    },
                 })
             })
             .collect();
@@ -507,6 +549,9 @@ impl Editor {
             } else {
                 String::new()
             };
+            // Markers arrive in ascending byte order. Count only the gap
+            // since the previous diagnostic on this line.
+            let mut previous = None;
             d.markers().for_each_in(0..=text.byte_len(), |m| {
                 if m.namespace != ns {
                     return;
@@ -515,11 +560,17 @@ impl Editor {
                     return;
                 };
                 let line = text.line_of_offset(m.start).unwrap_or(0);
-                let start = text.line_start(line).unwrap_or(0);
-                let col = text
-                    .slice(start..m.start)
-                    .map(|s| s.to_string().chars().count())
-                    .unwrap_or(0);
+                let (from, col) = previous
+                    .filter(|&(l, _, _)| l == line)
+                    .map(|(_, at, col)| (at, col))
+                    .unwrap_or_else(|| (text.line_start(line).unwrap_or(0), 0));
+                let col = col
+                    + text
+                        .byte_chunks(from..m.start)
+                        .flatten()
+                        .filter(|&&b| b & 0xc0 != 0x80)
+                        .count();
+                previous = Some((line, m.start, col));
                 found.push((
                     rank(*severity),
                     order,

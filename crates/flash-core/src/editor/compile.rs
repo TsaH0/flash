@@ -251,6 +251,7 @@ impl Editor {
     /// `*compilation*` in normal mode and no prompt is open.
     pub(crate) fn compilation_layer(&self) -> bool {
         self.prompt.is_none()
+            && self.picker.is_none()
             && self
                 .focus
                 .and_then(|f| self.views.get(f))

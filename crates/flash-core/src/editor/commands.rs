@@ -489,12 +489,21 @@ impl Editor {
         // either completed), or it is open under another spelling (owner
         // review 4): show that document, so the panes share its text and
         // history (backlog B01).
+        let picker = self
+            .picker_open
+            .filter(|(visit, _, _)| Some(*visit) == target.visit);
+        if let Some((_, id, _)) = picker {
+            self.picker_open = None;
+            if self.picker().map(|p| p.id()) != Some(id) {
+                return Effects::default();
+            }
+        }
         let open = self.document_at(&path);
         let (document, message) = match (open, result) {
             (Some(_), Ok(_) | Err(LoadError::NotFound)) => (None, None),
             (None, Ok(loaded)) => (Some(Document::from_loaded(loaded, path.clone())), None),
             // An error's file (Stage 11c-1) is never made up.
-            (None, Err(LoadError::NotFound)) if target.at.is_some() => {
+            (None, Err(LoadError::NotFound)) if target.at.is_some() || picker.is_some() => {
                 (None, Some(format!("{}: no such file", display(&path))))
             }
             (None, Err(LoadError::NotFound)) => (
@@ -507,6 +516,13 @@ impl Editor {
             Some(d) => Some(self.insert_document(d)),
             None => open.filter(|_| message.is_none()),
         };
+        if picker.is_some()
+            && doc.is_some()
+            && target.at.is_some()
+            && let Some(origin) = target.origin
+        {
+            self.push_jump(origin);
+        }
         let view = doc.and_then(|doc| match target.at {
             Some(at) => self.show_at(doc, target, at).ok(),
             None => self.place_document(doc, target).ok(),
@@ -520,6 +536,9 @@ impl Editor {
         };
         // A definition waiting for this file (Stage 10); a failed load
         // drops it.
+        if view.is_some() && picker.is_some_and(|(_, _, close)| close) {
+            fx = fx.or(self.close_picker());
+        }
         fx = fx.or(self.lsp_opened(&path, view));
         if let Some(view) = self.focus {
             fx.scroll |= self.scroll(view);

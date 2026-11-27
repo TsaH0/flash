@@ -193,17 +193,32 @@ impl Editor {
 
     /// `view`'s tile's entries as they stand now, newest first (the jump
     /// picker, Stage 11c-2).
-    pub(crate) fn jump_entries(&self, view: ViewId) -> Vec<(DocumentId, Selection)> {
+    pub(crate) fn jump_entries(&self, view: ViewId) -> Vec<(DocumentId, Selection, MarkerId)> {
         self.jumps
             .get(view)
             .map(|list| {
                 list.list
                     .iter()
                     .rev()
-                    .filter_map(|j| self.resolve(j))
+                    .filter_map(|j| self.resolve(j).map(|(doc, sel)| (doc, sel, j.markers[0])))
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub(super) fn resolve_picker_jump(
+        &self,
+        view: ViewId,
+        doc: DocumentId,
+        marker: MarkerId,
+    ) -> Option<Selection> {
+        let jump = self
+            .jumps
+            .get(view)?
+            .list
+            .iter()
+            .find(|j| j.doc == doc && j.markers.first() == Some(&marker))?;
+        self.resolve(jump).map(|(_, selection)| selection)
     }
 
     /// Drops `view`'s list (the view closed).

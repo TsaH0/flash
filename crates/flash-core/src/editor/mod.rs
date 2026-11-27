@@ -414,6 +414,11 @@ pub struct Editor {
     picker: Option<crate::picker::Picker>,
     last_picker: Option<crate::picker::Picker>,
     next_picker: u64,
+    /// Pending picker navigation: visit, originating picker, close on success.
+    picker_open: Option<(u64, crate::picker::PickerId, bool)>,
+    /// An accept pressed before the current query's match came back: it
+    /// runs when that match arrives, and a query edit cancels it.
+    picker_accept_owed: Option<(crate::picker::PickerId, picker::Accept)>,
     /// When each document was last focused, for the buffer picker
     /// (`focus_to` stamps it).
     focused_at: slotmap::SecondaryMap<DocumentId, u64>,
@@ -496,6 +501,8 @@ impl Editor {
             picker: None,
             last_picker: None,
             next_picker: 1,
+            picker_open: None,
+            picker_accept_owed: None,
             focused_at: slotmap::SecondaryMap::new(),
             focus_clock: 0,
             navigation: 0,
@@ -1146,6 +1153,7 @@ impl Editor {
             }
             // A paste is one transaction and its own undo step (PLAN 2.9);
             // into the prompt, its text (not into a yes/no question).
+            Event::Paste { text } if self.input_mode() == ModeId::PICKER => self.picker_type(text),
             Event::Paste { text } => match self.prompt.as_mut() {
                 Some(p) if !p.kind().is_question() => match prompt_paste(p.kind(), text) {
                     Ok(text) => {

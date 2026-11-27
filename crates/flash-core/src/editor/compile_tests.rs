@@ -354,6 +354,19 @@ fn recompile_reruns_without_a_prompt() {
 }
 
 #[test]
+fn picker_in_compilation_owns_c_c() {
+    let (mut ed, _) = editor();
+    let job = compile(&mut ed, "make");
+    ed.set_focus(output_view(&ed)).unwrap();
+    press(&mut ed, "space b");
+    assert!(ed.picker().is_some());
+    press(&mut ed, "C-c");
+    assert!(ed.picker().is_none());
+    assert!(runs(&mut ed).is_empty());
+    assert_eq!(ed.compile_running(), Some(job.id));
+}
+
+#[test]
 fn c_c_in_the_output_pane_stops_and_elsewhere_toggles_comments() {
     let (mut ed, v) = editor();
     let job = compile(&mut ed, "make");
