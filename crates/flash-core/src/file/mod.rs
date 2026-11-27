@@ -137,21 +137,11 @@ pub fn load(path: &Path) -> Result<Loaded, LoadError> {
 /// [`load`], calling `between` after the path is checked and before it is
 /// opened (tests replace the file there).
 pub(crate) fn load_with(path: &Path, between: &mut dyn FnMut()) -> Result<Loaded, LoadError> {
-    // By path first, so a FIFO or device already there is refused without
-    // opening it (an open of a FIFO waits for a writer).
-    if !fs::metadata(path)?.is_file() {
-        return Err(LoadError::NotAFile);
-    }
-    between();
-    let file = File::open(path)?;
-    // Then from the open file: if another program replaced the path in
-    // between, this is the file read, and the one the next save's conflict
-    // check must compare against (Stage 10b #9). A writer racing with the
-    // read is caught at save time by the hash.
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(LoadError::NotAFile);
-    }
+    // If another program replaced the path between the check and the
+    // open, the opened file is the one read, and the one the next save's
+    // conflict check must compare against (Stage 10b #9). A writer racing
+    // with the read is caught at save time by the hash.
+    let (file, meta) = open_regular_with(path, between)?;
     let mut loaded = load_from(file, CHUNK)?;
     loaded.disk.modified = meta.modified().ok();
     Ok(loaded)
@@ -163,14 +153,50 @@ pub(crate) fn load_with(path: &Path, between: &mut dyn FnMut()) -> Result<Loaded
 /// as it is read; once it returns `false` the read ends with
 /// [`LoadError::Stopped`] (a stop flag set, a NUL found). O(n).
 pub fn read_text(path: &Path, check: &mut dyn FnMut(&[u8]) -> bool) -> Result<Text, LoadError> {
+    let (file, _) = open_regular(path)?;
+    stream(file, CHUNK, false, check).map(|l| l.text)
+}
+
+/// Opens `path` for reading if it is a regular file, never waiting on a
+/// FIFO: checked by path first (a FIFO, device or socket already there
+/// is refused unopened); then opened, on Unix with `O_NONBLOCK |
+/// O_NOCTTY`, so a FIFO swapped in after the check does not wait for a
+/// writer (nor a terminal become the controlling one); then checked again
+/// on the opened file (`fstat`), whose metadata is returned. `O_NONBLOCK`
+/// does not change reads of a regular file.
+pub fn open_regular(path: &Path) -> Result<(File, fs::Metadata), LoadError> {
+    open_regular_with(path, &mut || {})
+}
+
+/// [`open_regular`], calling `between` after the path is checked and
+/// before it is opened (tests swap the file there).
+pub(crate) fn open_regular_with(
+    path: &Path,
+    between: &mut dyn FnMut(),
+) -> Result<(File, fs::Metadata), LoadError> {
     if !fs::metadata(path)?.is_file() {
         return Err(LoadError::NotAFile);
     }
-    let file = File::open(path)?;
-    if !file.metadata()?.is_file() {
+    between();
+    let file = open_nonblocking(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(LoadError::NotAFile);
     }
-    stream(file, CHUNK, false, check).map(|l| l.text)
+    Ok((file, meta))
+}
+
+#[cfg(unix)]
+fn open_nonblocking(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let fd = rustix::fs::open(path, flags, Mode::empty())?;
+    Ok(File::from(fd))
+}
+
+#[cfg(not(unix))]
+fn open_nonblocking(path: &Path) -> io::Result<File> {
+    File::open(path)
 }
 
 /// Streams `input` in reads of `chunk` bytes. `disk.modified` is `None`.

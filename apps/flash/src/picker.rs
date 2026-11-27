@@ -13,7 +13,6 @@
 //! wait, the main loop's schedule takes again in a later frame).
 
 use std::collections::VecDeque;
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -229,13 +228,13 @@ pub fn read_preview(path: &Path) -> Preview {
     if meta.len() > PREVIEW_MAX_BYTES {
         return Preview::TooLarge;
     }
-    let Ok(file) = File::open(path) else {
-        return Preview::NotFound;
+    // Opened without waiting on a FIFO swapped in since, and checked
+    // again on the opened file.
+    let file = match flash_core::file::open_regular(path) {
+        Ok((file, _)) => file,
+        Err(flash_core::file::LoadError::NotAFile) => return Preview::NotAFile,
+        Err(_) => return Preview::NotFound,
     };
-    // Then the opened file, in case the path was replaced in between.
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Preview::NotAFile;
-    }
     let mut bytes = Vec::new();
     if file
         .take(PREVIEW_MAX_BYTES + 1)
@@ -473,7 +472,7 @@ fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, File};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};

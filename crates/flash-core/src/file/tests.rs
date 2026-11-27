@@ -1170,3 +1170,39 @@ fn loading_counts_lone_crs_across_reads() {
     let bom = load_from(Cursor::new(b"\xEF\xBB\xBF\ra"), 1).unwrap();
     assert_eq!(bom.lone_crs, 1);
 }
+
+/// A FIFO swapped in between the path check and the open: refused, not
+/// waited on (the open is non-blocking, then checked on the file).
+#[cfg(unix)]
+#[test]
+fn a_fifo_swapped_in_after_the_check_is_refused_without_waiting() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let d = dir();
+    let p = d.path().join("f");
+    fs::write(&p, "text").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let swap_path = p.clone();
+    std::thread::spawn(move || {
+        let swap = || {
+            fs::remove_file(&swap_path).unwrap();
+            rustix::fs::mknodat(
+                rustix::fs::CWD,
+                &swap_path,
+                rustix::fs::FileType::Fifo,
+                rustix::fs::Mode::from_raw_mode(0o600),
+                0,
+            )
+            .unwrap();
+        };
+        let mut swap = Some(swap);
+        let opened = open_regular_with(&swap_path, &mut || (swap.take().unwrap())());
+        tx.send(opened.map(|_| ()).unwrap_err()).unwrap();
+    });
+    let err = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the open waited for a FIFO writer");
+    assert_eq!(err, LoadError::NotAFile);
+    // And `load` itself goes through it.
+    assert_eq!(load(&p).unwrap_err(), LoadError::NotAFile);
+}
