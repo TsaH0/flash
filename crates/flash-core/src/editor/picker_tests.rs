@@ -1164,3 +1164,98 @@ fn no_server_says_so() {
         );
     }
 }
+
+// ---- Review of Task 5 (2026-11-27) ----
+
+#[test]
+fn a_late_answer_for_an_older_workspace_query_is_dropped() {
+    let (mut ed, doc, view) = attached_editor("fn alpha() {}\nfn beta() {}\n");
+    type_at(&mut ed, "space S", ms(1_000));
+    let first = lsp_calls(&ed.take_requests()).pop().unwrap();
+    // `b ret` before the empty query's answer; it lands in the debounce.
+    type_at(&mut ed, "b", ms(1_010));
+    type_at(&mut ed, "ret", ms(1_020));
+    let old = vec![symbol("alpha", 12, None, place(&ed, doc, 0, 3, 8))];
+    ed.lsp_reply(reply(&first, ReplyBody::Symbols(old)));
+    settle(&mut ed);
+    assert!(ed.picker().is_some(), "not opened from the old answer");
+    ed.tick_at(ms(1_285));
+    let call = lsp_calls(&ed.take_requests()).pop().expect("b is asked");
+    assert_eq!(call.kind, CallKind::WorkspaceSymbols { query: "b".into() });
+    let new = vec![symbol("beta", 12, None, place(&ed, doc, 1, 17, 21))];
+    ed.lsp_reply(reply(&call, ReplyBody::Symbols(new)));
+    settle(&mut ed);
+    assert!(ed.picker().is_none());
+    assert_eq!(ed.selection(view).unwrap().primary().head(), 17);
+}
+
+#[test]
+fn a_failed_workspace_query_does_not_open_the_older_rows() {
+    let (mut ed, doc, view) = attached_editor("fn alpha() {}\nfn beta() {}\n");
+    type_at(&mut ed, "space S", ms(0));
+    let first = lsp_calls(&ed.take_requests()).pop().unwrap();
+    let old = vec![symbol("alpha", 12, None, place(&ed, doc, 0, 3, 8))];
+    ed.lsp_reply(reply(&first, ReplyBody::Symbols(old)));
+    settle(&mut ed);
+    type_at(&mut ed, "b", ms(100));
+    type_at(&mut ed, "ret", ms(110));
+    ed.tick_at(ms(375));
+    // The local match for `b` is answered too (its rows: alpha's answer).
+    let call = lsp_calls(&settle(&mut ed)).pop().unwrap();
+    assert_eq!(labels(&ed), ["alpha"]);
+    ed.lsp_reply(reply(&call, ReplyBody::TimedOut));
+    settle(&mut ed);
+    assert!(ed.picker().is_some());
+    assert_eq!(ed.cursor_position(view), Some(0));
+    // Nor does a later `ret`: alpha answered another query.
+    type_at(&mut ed, "ret", ms(500));
+    settle(&mut ed);
+    assert!(ed.picker().is_some());
+    assert_eq!(ed.cursor_position(view), Some(0));
+}
+
+#[test]
+fn symbols_answered_after_an_edit_are_mapped_forward() {
+    let (mut ed, doc, view) = attached_editor("fn alpha() {}\n");
+    let call = lsp_calls(&key(&mut ed, "space s")).pop().unwrap();
+    let at_call = place(&ed, doc, 0, 3, 8);
+    // An edit before the answer: two bytes before the name.
+    ed.commit(
+        view,
+        Transaction::new(ChangeSet::from_edits(14, [(0..0, "//")]).unwrap(), None),
+    )
+    .unwrap();
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Symbols(vec![symbol("alpha", 12, None, at_call)]),
+    ));
+    settle(&mut ed);
+    assert_eq!(labels(&ed), ["alpha"]);
+    key(&mut ed, "ret");
+    let s = ed.selection(view).unwrap().primary();
+    assert_eq!((s.anchor(), s.head()), (10, 5));
+}
+
+#[test]
+fn a_reopened_symbol_picker_maps_its_places_through_edits() {
+    let (mut ed, doc, view) = attached_editor("fn alpha() {}\n");
+    let call = lsp_calls(&key(&mut ed, "space s")).pop().unwrap();
+    let at = place(&ed, doc, 0, 3, 8);
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Symbols(vec![symbol("alpha", 12, None, at)]),
+    ));
+    settle(&mut ed);
+    key(&mut ed, "esc");
+    // One byte before the name (same line): the old column is now `" a"`.
+    ed.commit(
+        view,
+        Transaction::new(ChangeSet::from_edits(14, [(3..3, "x")]).unwrap(), None),
+    )
+    .unwrap();
+    key(&mut ed, "space '");
+    settle(&mut ed);
+    key(&mut ed, "ret");
+    let s = ed.selection(view).unwrap().primary();
+    assert_eq!((s.anchor(), s.head()), (9, 4), "still `alpha`");
+}

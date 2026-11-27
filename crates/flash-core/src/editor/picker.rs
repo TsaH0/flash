@@ -244,14 +244,21 @@ impl Editor {
         if !p.listed(source) {
             return Effects::default();
         }
+        let Some((_, how)) = self.picker_accept_owed.filter(|&(id, _)| id == picker) else {
+            return Effects::default();
+        };
+        // The rows answer another query and nothing more comes for this
+        // one (a dynamic picker's ask failed): the accept is spent.
+        if p.rows_stale() {
+            self.picker_accept_owed = None;
+            return Effects::default();
+        }
         // Its last items may not be matched yet: then the match owed for
         // them decides.
-        let owed = self
-            .picker_accept_owed
-            .filter(|&(id, _)| id == picker && (p.current_row().is_some() || p.settled()));
-        match owed {
-            Some((_, how)) => self.picker_accept(how),
-            None => Effects::default(),
+        if p.current_row().is_some() || p.settled() {
+            self.picker_accept(how)
+        } else {
+            Effects::default()
         }
     }
 
@@ -379,7 +386,9 @@ impl Editor {
             // A workspace symbol picker asks its server again once the
             // query has not changed for 275 ms (Helix's debounce).
             if p.kind() == PickerKind::WorkspaceSymbols {
-                p.awaiting();
+                // A new source: an answer still due for the older query is
+                // dropped when it lands.
+                p.feed();
                 let due = self.now.saturating_add(REQUERY_DELAY);
                 self.picker_requery = Some((p.id(), due));
             }
@@ -418,7 +427,13 @@ impl Editor {
         // once the current query has a row (a fast `abc ret`, `ret` on 0/0
         // during a walk, `ret` before the server's answer), or does
         // nothing once its rows are final.
-        if !p.current_shown() || p.rows_stale() || (p.current_row().is_none() && !p.settled()) {
+        // A dynamic picker's rows answering another query, with no ask
+        // under way for this one, are never opened.
+        let stale = p.rows_stale();
+        if stale && !p.listing() {
+            return Effects::default();
+        }
+        if !p.current_shown() || stale || (p.current_row().is_none() && !p.settled()) {
             self.picker_accept_owed = Some((p.id(), how));
             return Effects::default();
         }

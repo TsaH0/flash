@@ -454,8 +454,15 @@ impl Editor {
         let Some(call) = self.lsp_call.take_if(|c| c.id == reply.id) else {
             return stale;
         };
+        // A picker's places are tagged with the call's revision and mapped
+        // forward when used, so its answer stays good after an edit; the
+        // others are about the text as it was asked.
+        let mapped = matches!(
+            call.kind,
+            CallKind::References | CallKind::DocumentSymbols | CallKind::WorkspaceSymbols { .. }
+        );
         let current = self.documents.get(call.doc).is_some_and(|d| {
-            d.revision() == call.revision
+            (mapped || d.revision() == call.revision)
                 && d.lsp_state().map(|l| (l.session, l.attachment))
                     == Some((Some(call.session), call.attachment))
         });
@@ -773,10 +780,18 @@ impl Editor {
         if let Some((doc, revision, start)) = location.open
             && let Some(document) = self.documents.get(doc)
         {
-            if document.revision() == revision {
-                let end = location.end.and_then(|e| e.offset).unwrap_or(start);
-                return Some((doc, start..end.max(start)));
+            // Mapped through the edits since (an insertion at the start
+            // goes before the range, one at the end after it).
+            let end = location.end.and_then(|e| e.offset).unwrap_or(start);
+            let mut s = [start];
+            let mut e = [end];
+            if document.map_from(revision, &mut s, Assoc::After).is_ok()
+                && document.map_from(revision, &mut e, Assoc::Before).is_ok()
+            {
+                return Some((doc, s[0]..e[0].max(s[0])));
             }
+            // The history no longer reaches the answer's revision: its
+            // line and character, read against the text now.
             let start = position_in(document, location.line, location.character, location.utf16);
             let end = end_of(document).unwrap_or(start);
             return Some((doc, start..end.max(start)));
