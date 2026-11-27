@@ -194,8 +194,8 @@ normal	C-i	jump_forward	S	jump-forward	build	11b-1	-
 normal	tab	jump_forward	S	jump-forward	build	11b-1	-
 normal	C-o	jump_backward	S	jump-backward	rebind	11b-1	-
 normal	C-s	save_selection	S	save-selection	rebind	11b-1	-
-normal	space f	file_picker	D	-	unbound	-	11c (pickers)
-normal	space F	file_picker_in_current_directory	D	-	unbound	-	11c (pickers)
+normal	space f	file_picker	P	picker-files	bound	11c-2	Helix's %column filters and its ignore files in its config dir and .helix/ignore are not read (DECISIONS 103, 107)
+normal	space F	file_picker_in_current_directory	P	picker-files-here	bound	11c-2	Helix's %column filters and its ignore files in its config dir and .helix/ignore are not read (DECISIONS 103, 107)
 normal	space e	file_explorer	D	-	unbound	-	no file explorer in any stage
 normal	space E	file_explorer_in_current_buffer_directory	D	-	unbound	-	no file explorer in any stage
 normal	space b	buffer_picker	P	picker-buffers	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
@@ -516,8 +516,8 @@ select	C-i	jump_forward	S	jump-forward	build	11b-1	-
 select	tab	jump_forward	S	jump-forward	build	11b-1	-
 select	C-o	jump_backward	S	jump-backward	build	11b-1	-
 select	C-s	save_selection	S	save-selection	rebind	11b-1	-
-select	space f	file_picker	D	-	unbound	-	11c (pickers)
-select	space F	file_picker_in_current_directory	D	-	unbound	-	11c (pickers)
+select	space f	file_picker	P	picker-files	bound	11c-2	Helix's %column filters and its ignore files in its config dir and .helix/ignore are not read (DECISIONS 103, 107)
+select	space F	file_picker_in_current_directory	P	picker-files-here	bound	11c-2	Helix's %column filters and its ignore files in its config dir and .helix/ignore are not read (DECISIONS 103, 107)
 select	space e	file_explorer	D	-	unbound	-	no file explorer in any stage
 select	space E	file_explorer_in_current_buffer_directory	D	-	unbound	-	no file explorer in any stage
 select	space b	buffer_picker	P	picker-buffers	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)

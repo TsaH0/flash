@@ -2,7 +2,7 @@
 //! (DECISIONS 103). The worker is played here: every `PickerMatch`
 //! request is ranked with `flash_pick::rank`, as the binary's worker does.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use super::lsp_tests::{attached_editor, batch};
@@ -563,5 +563,197 @@ fn the_pickers_open_in_select_mode_too() {
             "select space '",
             "select space b",
         ],
+    );
+}
+
+// ---- Task 4: the file pickers and file previews ----
+
+/// The walk `reqs` asks for.
+fn walk_job(reqs: &[Request]) -> crate::picker::WalkJob {
+    reqs.iter()
+        .find_map(|r| match r {
+            Request::PickerWalk(job) => Some(job.clone()),
+            _ => None,
+        })
+        .expect("a walk")
+}
+
+fn file(path: &str) -> PickerItem {
+    PickerItem {
+        label: path.trim_start_matches("/w/").into(),
+        detail: String::new(),
+        target: PickTarget::Path(PathBuf::from(path)),
+    }
+}
+
+#[test]
+fn space_f_and_space_f_upper_open_files() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    assert_eq!(
+        ed.picker().unwrap().kind(),
+        crate::picker::PickerKind::Files { here: false }
+    );
+    assert_eq!((walk.root.as_path(), walk.here), (Path::new("/w"), false));
+    assert_eq!(walk.source, ed.picker().unwrap().source());
+    ed.picker_items(
+        walk.picker,
+        walk.source,
+        vec![file("/w/x.rs"), file("/w/y.rs")],
+    );
+    settle(&mut ed);
+    typed(&mut ed, "y");
+    let reqs = key(&mut ed, "ret");
+    assert!(reqs.iter().any(|r| matches!(
+        r,
+        Request::Open { path, .. } if path == Path::new("/w/y.rs")
+    )));
+    // The picker stays until the file is loaded; closed here instead.
+    assert!(ed.picker().is_some());
+    key(&mut ed, "esc");
+    // `space F`: from Flash's working directory.
+    let walk = walk_job(&key(&mut ed, "space F"));
+    assert!(walk.here);
+    key(&mut ed, "esc");
+    key(&mut ed, "v");
+    walk_job(&key(&mut ed, "space f"));
+    key(&mut ed, "esc");
+    walk_job(&key(&mut ed, "space F"));
+    covers(
+        &ed,
+        &[
+            "normal space f",
+            "normal space F",
+            "select space f",
+            "select space F",
+        ],
+    );
+}
+
+#[test]
+fn closing_the_picker_cancels_its_walk() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/x.rs")]);
+    assert!(!walk.cancel.load(Ordering::Relaxed));
+    key(&mut ed, "esc");
+    assert!(walk.cancel.load(Ordering::Relaxed));
+    // A late batch is dropped.
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/late.rs")]);
+    assert!(ed.picker().is_none());
+    // Another picker opening cancels it too.
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.open_picker(crate::picker::PickerKind::Buffers, Vec::new());
+    assert!(walk.cancel.load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_paused_walk_shows_matches_for_the_items_so_far() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(
+        walk.picker,
+        walk.source,
+        vec![file("/w/one.rs"), file("/w/two.rs")],
+    );
+    settle(&mut ed);
+    typed(&mut ed, "tw");
+    assert_eq!(labels(&ed), ["two.rs"]);
+    // The walk goes on: the row stays, and new matches join it.
+    ed.picker_items(
+        walk.picker,
+        walk.source,
+        vec![file("/w/twelve.rs"), file("/w/z.rs")],
+    );
+    settle(&mut ed);
+    assert_eq!(labels(&ed), ["two.rs", "twelve.rs"]);
+    assert_eq!(ed.picker().unwrap().total(), 4);
+}
+
+#[test]
+fn a_file_name_that_is_not_utf8_opens_by_its_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(b"/w/caf\xe9.txt"));
+    ed.picker_items(
+        walk.picker,
+        walk.source,
+        vec![PickerItem {
+            label: path
+                .strip_prefix("/w")
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            detail: String::new(),
+            target: PickTarget::Path(path.clone()),
+        }],
+    );
+    settle(&mut ed);
+    assert_eq!(labels(&ed), ["caf\u{fffd}.txt"]);
+    let reqs = key(&mut ed, "ret");
+    assert!(reqs.iter().any(|r| matches!(
+        r,
+        Request::Open { path: p, .. } if *p == path
+    )));
+}
+
+#[test]
+fn a_file_preview_is_asked_once_and_cached() {
+    use crate::picker::{Preview, PreviewDone};
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    let items = (0..20).map(|i| file(&format!("/w/f{i:02}"))).collect();
+    ed.picker_items(walk.picker, walk.source, items);
+    let previews = |reqs: &[Request]| -> Vec<PathBuf> {
+        reqs.iter()
+            .filter_map(|r| match r {
+                Request::PickerPreview(job) => Some(job.path.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(previews(&settle(&mut ed)), [PathBuf::from("/w/f00")]);
+    // Asked once until it arrives.
+    assert!(previews(&ed.take_requests()).is_empty());
+    let done = |path: &str| PreviewDone {
+        picker: walk.picker,
+        path: PathBuf::from(path),
+        preview: Preview::Text(Text::from("zero\n")),
+    };
+    ed.picker_preview(done("/w/f00"));
+    assert!(matches!(
+        ed.picker().unwrap().preview_of(Path::new("/w/f00")),
+        Some(Preview::Text(_))
+    ));
+    // Each new row asks for its file; at most 16 are kept.
+    for i in 1..20 {
+        let reqs = key(&mut ed, "down");
+        let want = format!("/w/f{i:02}");
+        assert_eq!(previews(&reqs), [PathBuf::from(&want)]);
+        ed.picker_preview(done(&want));
+    }
+    let p = ed.picker().unwrap();
+    assert!(p.preview_of(Path::new("/w/f19")).is_some());
+    assert!(p.preview_of(Path::new("/w/f03")).is_none(), "evicted");
+    // Back to a cached one: nothing asked.
+    key(&mut ed, "up");
+    assert!(previews(&ed.take_requests()).is_empty());
+    // C-t hides the preview: nothing asked either.
+    key(&mut ed, "C-t");
+    key(&mut ed, "home");
+    assert!(previews(&ed.take_requests()).is_empty());
+}
+
+#[test]
+fn no_preview_is_asked_below_72_columns() {
+    let mut ed = Editor::new(70, 24);
+    ed.set_working_dir(Some(PathBuf::from("/w")));
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/x.rs")]);
+    assert!(
+        !settle(&mut ed)
+            .iter()
+            .any(|r| matches!(r, Request::PickerPreview(_)))
     );
 }

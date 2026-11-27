@@ -1,24 +1,66 @@
 //! The picker worker (Stage 11c-2, DECISIONS 103): one thread that ranks
-//! picker items off the main thread. Each job kind has a latest-wins
-//! slot, and at most one wake message is queued: the worker sends one
-//! only when none is outstanding, and the main loop's [`PickerWorker::take`]
-//! clears it.
+//! picker items, walks the files for a files picker and reads file
+//! previews, off the main thread.
+//!
+//! Each job kind has a latest-wins slot. The thread runs a waiting match
+//! first, then a waiting preview, and only then the walk's next batch (at
+//! most [`PICKER_BATCH`] files), so a query typed during a long walk is
+//! answered at once. Untaken items are bounded: the walk waits while
+//! [`PICKER_PENDING_ITEMS`] are held. At most one wake message is queued:
+//! the worker sends one only when none is outstanding, and the main
+//! loop's [`PickerWorker::take`] clears it once everything is taken
+//! (it takes at most [`PICKER_TAKE_ITEMS`] items at a time; while more
+//! wait, the main loop's schedule takes again in a later frame).
 
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use flash_core::picker::{MatchDone, MatchJob};
+use flash_core::Text;
+use flash_core::picker::{
+    MatchDone, MatchJob, PICKER_BATCH, PICKER_ITEMS_MAX, PICKER_PENDING_ITEMS, PICKER_TAKE_ITEMS,
+    PREVIEW_MAX_BYTES, PickTarget, PickerId, PickerItem, Preview, PreviewDone, PreviewJob, WalkJob,
+};
+
+use crate::walk;
+
+/// A batch of a walk's items, tagged with the picker and walk they are
+/// for.
+pub type ItemBatch = (PickerId, u64, Vec<PickerItem>);
 
 /// What a take hands the main loop.
 #[derive(Debug, Default)]
 pub struct PickerTaken {
     pub matched: Option<MatchDone>,
+    pub items: Vec<ItemBatch>,
+    pub preview: Option<PreviewDone>,
+    /// Items are still waiting: take again in a later frame.
+    pub more: bool,
 }
 
-/// The worker's slots: a job waiting, a result waiting, the wake flag.
+/// What the thread does next.
+#[derive(Debug)]
+enum Work {
+    Start(WalkJob),
+    Match(MatchJob),
+    Preview(PreviewJob),
+    /// The walk's next batch, at most this many items.
+    Batch(usize),
+}
+
+/// The worker's slots: jobs waiting, results waiting, the wake flag.
 #[derive(Default)]
 struct Slots {
     job: Option<MatchJob>,
+    preview_job: Option<PreviewJob>,
+    walk_job: Option<WalkJob>,
     matched: Option<MatchDone>,
+    items: VecDeque<ItemBatch>,
+    pending: usize,
+    preview: Option<PreviewDone>,
     woken: bool,
     closed: bool,
 }
@@ -29,28 +71,78 @@ impl Slots {
         self.job = Some(job);
     }
 
-    /// The next job to run.
+    /// The next thing to do (`walking`: a walk is under way): a new walk,
+    /// a match, a preview, then the walk's batch if items have room.
+    fn next_work(&mut self, walking: bool) -> Option<Work> {
+        if let Some(job) = self.walk_job.take() {
+            return Some(Work::Start(job));
+        }
+        if let Some(job) = self.job.take() {
+            return Some(Work::Match(job));
+        }
+        if let Some(job) = self.preview_job.take() {
+            return Some(Work::Preview(job));
+        }
+        let room = PICKER_PENDING_ITEMS - self.pending;
+        (walking && room > 0).then(|| Work::Batch(room.min(PICKER_BATCH)))
+    }
+
+    /// The next job to run (the match slot only).
+    #[cfg(test)]
     fn next_job(&mut self) -> Option<MatchJob> {
         self.job.take()
+    }
+
+    /// Whether a wake must be sent for what was just stored.
+    fn wake_owed(&mut self) -> bool {
+        !std::mem::replace(&mut self.woken, true)
     }
 
     /// Stores a result (the newest wins); whether a wake must be sent.
     fn finished(&mut self, done: MatchDone) -> bool {
         self.matched = Some(done);
-        !std::mem::replace(&mut self.woken, true)
+        self.wake_owed()
     }
 
+    fn previewed(&mut self, done: PreviewDone) -> bool {
+        self.preview = Some(done);
+        self.wake_owed()
+    }
+
+    fn listed(&mut self, batch: ItemBatch) -> bool {
+        self.pending += batch.2.len();
+        self.items.push_back(batch);
+        self.wake_owed()
+    }
+
+    /// The result, at most [`PICKER_TAKE_ITEMS`] items (whole batches)
+    /// and the preview. The wake flag is cleared only if nothing is left.
     fn take(&mut self) -> PickerTaken {
-        self.woken = false;
+        let mut items = Vec::new();
+        let mut taken = 0;
+        while let Some(batch) = self.items.front() {
+            let n = batch.2.len();
+            if taken > 0 && taken + n > PICKER_TAKE_ITEMS {
+                break;
+            }
+            taken += n;
+            items.extend(self.items.pop_front());
+        }
+        self.pending -= taken;
+        let more = !self.items.is_empty();
+        self.woken = more;
         PickerTaken {
             matched: self.matched.take(),
+            items,
+            preview: self.preview.take(),
+            more,
         }
     }
 }
 
 /// Ranks `job`'s items (`None`: it was cancelled).
 pub fn run_match(job: &MatchJob) -> Option<MatchDone> {
-    let chunks: Vec<&[flash_core::picker::PickerItem]> = job.items.iter().map(|c| &c[..]).collect();
+    let chunks: Vec<&[PickerItem]> = job.items.iter().map(|c| &c[..]).collect();
     let ranked = flash_pick::rank(&job.query, &chunks, job.limit, &job.cancel)?;
     Some(MatchDone {
         picker: job.picker,
@@ -66,6 +158,96 @@ pub fn run_match(job: &MatchJob) -> Option<MatchDone> {
             .collect(),
         matched: ranked.matched,
     })
+}
+
+/// Reads `path` for a preview: at most [`PREVIEW_MAX_BYTES`] (one byte
+/// more tells a larger file); binary if its first KiB holds a NUL or it
+/// is not UTF-8.
+pub fn read_preview(path: &Path) -> Preview {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Preview::NotFound;
+    };
+    if meta.is_dir() {
+        return Preview::Directory;
+    }
+    if meta.len() > PREVIEW_MAX_BYTES {
+        return Preview::TooLarge;
+    }
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|f| f.take(PREVIEW_MAX_BYTES + 1).read_to_end(&mut bytes));
+    if read.is_err() {
+        return Preview::NotFound;
+    }
+    if bytes.len() as u64 > PREVIEW_MAX_BYTES {
+        return Preview::TooLarge;
+    }
+    if bytes[..bytes.len().min(1024)].contains(&0) {
+        return Preview::Binary;
+    }
+    match String::from_utf8(bytes) {
+        Ok(s) => Preview::Text(Text::from(s)),
+        Err(_) => Preview::Binary,
+    }
+}
+
+/// A walk under way on the thread.
+struct Walking {
+    job: WalkJob,
+    root: PathBuf,
+    entries: ignore::Walk,
+    /// Items listed so far, and the most it lists.
+    listed: usize,
+    limit: usize,
+}
+
+impl Walking {
+    fn start(job: WalkJob, limit: usize) -> Walking {
+        let root = if job.here {
+            job.root.clone()
+        } else {
+            walk::workspace_root(&job.root)
+        };
+        Walking {
+            entries: walk::walker(&root),
+            root,
+            job,
+            listed: 0,
+            limit,
+        }
+    }
+
+    /// The next at most `max` files as items; `None` once the walk is
+    /// done (its last items are in the batch before).
+    fn batch(&mut self, max: usize) -> Option<Vec<PickerItem>> {
+        let max = max.min(self.limit - self.listed);
+        let mut batch = Vec::with_capacity(max);
+        while batch.len() < max {
+            if self.job.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let Some(entry) = self.entries.next() else {
+                break;
+            };
+            if let Some(path) = walk::file_of(entry) {
+                let label = path
+                    .strip_prefix(&self.root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned();
+                batch.push(PickerItem {
+                    label,
+                    detail: String::new(),
+                    target: PickTarget::Path(path),
+                });
+            }
+        }
+        self.listed += batch.len();
+        (!batch.is_empty()).then_some(batch)
+    }
+
+    fn done(&self) -> bool {
+        self.listed >= self.limit || self.job.cancel.load(Ordering::Relaxed)
+    }
 }
 
 type Shared = Arc<(Mutex<Slots>, Condvar)>;
@@ -87,60 +269,124 @@ impl PickerWorker {
     /// Starts the thread; `wake` sends the main loop one wake message
     /// (`false`: the receiver is gone, and the thread stops).
     pub fn spawn(wake: impl Fn() -> bool + Send + 'static) -> std::io::Result<PickerWorker> {
+        // One more than a picker holds, so the picker sees the cut.
+        Self::spawn_with(wake, PICKER_ITEMS_MAX + 1)
+    }
+
+    /// As [`spawn`](Self::spawn), a walk listing at most `item_limit`
+    /// files.
+    fn spawn_with(
+        wake: impl Fn() -> bool + Send + 'static,
+        item_limit: usize,
+    ) -> std::io::Result<PickerWorker> {
         let shared: Shared = Arc::default();
         let worker = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("flash-picker".to_owned())
-            .spawn(move || {
-                let (lock, ready) = &*worker;
-                loop {
-                    let job = {
-                        let mut slots = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                        loop {
-                            if slots.closed {
-                                return;
-                            }
-                            if let Some(job) = slots.next_job() {
-                                break job;
-                            }
-                            slots = ready.wait(slots).unwrap_or_else(PoisonError::into_inner);
-                        }
-                    };
-                    let Some(done) = run_match(&job) else {
-                        continue;
-                    };
-                    let send = lock
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .finished(done);
-                    if send && !wake() {
-                        return;
-                    }
-                }
-            })?;
+            .spawn(move || work(&worker, &wake, item_limit))?;
         Ok(PickerWorker { shared })
     }
 
-    pub fn submit_match(&self, job: MatchJob) {
+    fn with<T>(&self, f: impl FnOnce(&mut Slots) -> T) -> T {
         let (lock, ready) = &*self.shared;
-        lock.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .submit(job);
+        let out = f(&mut lock.lock().unwrap_or_else(PoisonError::into_inner));
         ready.notify_one();
+        out
     }
 
-    /// Everything waiting; clears the wake flag.
+    pub fn submit_match(&self, job: MatchJob) {
+        self.with(|s| s.submit(job));
+    }
+
+    /// Starts `job`'s walk, replacing any other.
+    pub fn submit_walk(&self, job: WalkJob) {
+        self.with(|s| s.walk_job = Some(job));
+    }
+
+    /// Reads a preview, replacing one not started.
+    pub fn submit_preview(&self, job: PreviewJob) {
+        self.with(|s| s.preview_job = Some(job));
+    }
+
+    /// What is waiting, within a frame's amounts (see [`PickerTaken`]).
     pub fn take(&self) -> PickerTaken {
-        self.shared
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        self.with(Slots::take)
+    }
+
+    #[cfg(test)]
+    fn pending(&self) -> usize {
+        self.with(|s| s.pending)
+    }
+}
+
+/// The thread: waits for work, does it, sends a wake for each result
+/// stored while none is outstanding.
+fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
+    let (lock, ready) = &**shared;
+    let mut walking: Option<Walking> = None;
+    loop {
+        let next = {
+            let mut slots = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if slots.closed {
+                    return;
+                }
+                if walking.as_ref().is_some_and(Walking::done) {
+                    walking = None;
+                }
+                if let Some(w) = slots.next_work(walking.is_some()) {
+                    break w;
+                }
+                slots = ready.wait(slots).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        let store = |f: &mut dyn FnMut(&mut Slots) -> bool| {
+            let send = f(&mut lock.lock().unwrap_or_else(PoisonError::into_inner));
+            !send || wake()
+        };
+        let alive = match next {
+            Work::Start(job) => {
+                walking = Some(Walking::start(job, item_limit));
+                true
+            }
+            Work::Match(job) => {
+                let mut done = run_match(&job);
+                store(&mut |s| done.take().is_some_and(|d| s.finished(d)))
+            }
+            Work::Preview(job) => {
+                let preview = read_preview(&job.path);
+                let mut done = Some(PreviewDone {
+                    picker: job.picker,
+                    path: job.path,
+                    preview,
+                });
+                store(&mut |s| done.take().is_some_and(|d| s.previewed(d)))
+            }
+            Work::Batch(max) => {
+                let w = walking
+                    .as_mut()
+                    .expect("a batch is asked only while walking");
+                match w.batch(max) {
+                    Some(items) => {
+                        let mut batch = Some((w.job.picker, w.job.source, items));
+                        store(&mut |s| batch.take().is_some_and(|b| s.listed(b)))
+                    }
+                    None => {
+                        walking = None;
+                        true
+                    }
+                }
+            }
+        };
+        if !alive {
+            return;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -159,7 +405,7 @@ mod tests {
             })
             .collect();
         MatchJob {
-            picker: flash_core::picker::PickerId(1),
+            picker: PickerId(1),
             query_generation: generation,
             query: query.into(),
             items: vec![items.into()],
@@ -168,12 +414,39 @@ mod tests {
         }
     }
 
+    fn walk_job(root: &Path) -> WalkJob {
+        WalkJob {
+            picker: PickerId(1),
+            source: 7,
+            root: root.to_owned(),
+            here: true,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// A tree of `n` empty files, a thousand per directory.
+    fn tree(n: usize) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..n {
+            let sub = dir.path().join(format!("d{:03}", i / 1000));
+            if i % 1000 == 0 {
+                fs::create_dir(&sub).unwrap();
+            }
+            File::create(sub.join(format!("f{i:06}"))).unwrap();
+        }
+        dir
+    }
+
     fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + Duration::from_secs(20);
         while !ok() {
             assert!(Instant::now() < end, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    fn quiet() -> PickerWorker {
+        PickerWorker::spawn(|| true).unwrap()
     }
 
     #[test]
@@ -201,6 +474,49 @@ mod tests {
         assert_eq!(slots.take().matched.unwrap().query_generation, 2);
         assert!(slots.take().matched.is_none());
         assert!(slots.finished(run_match(&job("a", 3, &["a"])).unwrap()));
+    }
+
+    #[test]
+    fn a_walk_yields_to_a_waiting_match() {
+        let mut slots = Slots::default();
+        assert!(matches!(
+            slots.next_work(true),
+            Some(Work::Batch(PICKER_BATCH))
+        ));
+        slots.submit(job("a", 1, &["a"]));
+        slots.preview_job = Some(PreviewJob {
+            picker: PickerId(1),
+            path: "x".into(),
+        });
+        assert!(matches!(slots.next_work(true), Some(Work::Match(_))));
+        assert!(matches!(slots.next_work(true), Some(Work::Preview(_))));
+        assert!(matches!(slots.next_work(true), Some(Work::Batch(_))));
+        assert!(slots.next_work(false).is_none());
+    }
+
+    #[test]
+    fn a_take_is_bounded_and_keeps_the_wake_while_items_wait() {
+        let mut slots = Slots::default();
+        for _ in 0..10 {
+            let items = vec![
+                PickerItem {
+                    label: String::new(),
+                    detail: String::new(),
+                    target: PickTarget::Command("x".into()),
+                };
+                PICKER_BATCH
+            ];
+            slots.listed((PickerId(1), 1, items));
+        }
+        let taken = slots.take();
+        let n: usize = taken.items.iter().map(|b| b.2.len()).sum();
+        assert_eq!(n, PICKER_TAKE_ITEMS);
+        assert!(taken.more);
+        assert!(!slots.wake_owed(), "the wake stays owed");
+        let taken = slots.take();
+        assert!(!taken.more);
+        assert_eq!(slots.pending, 0);
+        assert!(slots.wake_owed());
     }
 
     #[test]
@@ -236,5 +552,118 @@ mod tests {
         .unwrap();
         drop(worker);
         wait_until("the thread to end", || Arc::strong_count(&alive) == 1);
+    }
+
+    /// Takes everything the worker lists for `job` until the walk is done.
+    fn collect(worker: &PickerWorker, done: impl Fn(usize) -> bool) -> Vec<PickerItem> {
+        let mut items = Vec::new();
+        wait_until("the walk", || {
+            for (_, _, batch) in worker.take().items {
+                items.extend(batch);
+            }
+            done(items.len())
+        });
+        items
+    }
+
+    #[test]
+    fn a_walk_lists_files_relative_to_its_root() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("sub/b.rs"), "").unwrap();
+        let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        fs::write(&odd, "").unwrap();
+        let worker = quiet();
+        worker.submit_walk(walk_job(dir.path()));
+        let items = collect(&worker, |n| n == 2);
+        assert_eq!(items[0].label, "caf\u{fffd}");
+        assert_eq!(items[0].target, PickTarget::Path(odd));
+        assert_eq!(items[1].label, "sub/b.rs");
+    }
+
+    #[test]
+    fn the_walk_stops_at_the_item_limit() {
+        let dir = tree(10);
+        let worker = PickerWorker::spawn_with(|| true, 4).unwrap();
+        worker.submit_walk(walk_job(dir.path()));
+        collect(&worker, |n| n >= 4);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(worker.take().items.is_empty());
+    }
+
+    #[test]
+    fn pending_items_are_bounded_and_closing_stops_the_walk() {
+        let dir = tree(100_000);
+        let worker = quiet();
+        let walk = walk_job(dir.path());
+        let cancel = Arc::clone(&walk.cancel);
+        worker.submit_walk(walk);
+        // Nothing taken: the walk waits at the bound.
+        wait_until("the bound", || worker.pending() == PICKER_PENDING_ITEMS);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(worker.pending(), PICKER_PENDING_ITEMS);
+        // A match still runs while the walk waits.
+        worker.submit_match(job("a", 1, &["a"]));
+        wait_until("the match", || {
+            let mut slots = worker.shared.0.lock().unwrap();
+            slots.matched.take().is_some()
+        });
+        // Closed (the editor sets the flag): no item past what was listed.
+        cancel.store(true, Ordering::Relaxed);
+        let mut taken = 0;
+        loop {
+            let t = worker.take();
+            taken += t.items.iter().map(|b| b.2.len()).sum::<usize>();
+            if !t.more {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(worker.take().items.is_empty());
+        assert!(taken <= PICKER_PENDING_ITEMS + PICKER_BATCH, "{taken}");
+    }
+
+    #[test]
+    fn previews_say_too_large_binary_missing_and_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |name: &str| dir.path().join(name);
+        fs::write(p("text"), "one\ntwo\n").unwrap();
+        let big = File::create(p("big")).unwrap();
+        big.set_len(PREVIEW_MAX_BYTES + 1).unwrap();
+        fs::write(p("edge"), "x".repeat(PREVIEW_MAX_BYTES as usize)).unwrap();
+        fs::write(p("nul"), b"ab\0cd").unwrap();
+        fs::write(p("latin1"), b"caf\xe9\n").unwrap();
+        match read_preview(&p("text")) {
+            Preview::Text(t) => assert_eq!(t.to_string(), "one\ntwo\n"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(read_preview(&p("big")), Preview::TooLarge);
+        assert!(matches!(read_preview(&p("edge")), Preview::Text(_)));
+        assert_eq!(read_preview(&p("nul")), Preview::Binary);
+        assert_eq!(read_preview(&p("latin1")), Preview::Binary);
+        assert_eq!(read_preview(&p("gone")), Preview::NotFound);
+        assert_eq!(read_preview(dir.path()), Preview::Directory);
+    }
+
+    #[test]
+    fn a_preview_comes_back_with_a_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        fs::write(&path, "hi\n").unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w = Arc::clone(&wakes);
+        let worker = PickerWorker::spawn(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+            true
+        })
+        .unwrap();
+        worker.submit_preview(PreviewJob {
+            picker: PickerId(3),
+            path: path.clone(),
+        });
+        wait_until("the wake", || wakes.load(Ordering::SeqCst) == 1);
+        let done = worker.take().preview.unwrap();
+        assert_eq!((done.picker, done.path), (PickerId(3), path));
     }
 }

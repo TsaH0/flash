@@ -59,6 +59,9 @@ streaming-iterator = "=0.1.9"
 # the cached version, which declares Rust 1.89. Its SIMD `unsafe` stays in
 # the crate; flash-pick wraps it with `forbid(unsafe_code)`.
 frizbee = "=0.13.0"
+# The file pickers' walk: Helix's walker, honouring .gitignore and the
+# rest (Stage 11c-2, DECISIONS 091).
+ignore = "=0.4.34"
 
 [patch.crates-io]
 # crop 0.4.3 plus `Rope::line_breaks` (O(1)) and `Rope::chunk_at_byte` (O(log n), no allocation),

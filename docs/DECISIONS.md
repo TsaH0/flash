@@ -4012,3 +4012,43 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     at most four rounds per event.
 - **What would reopen it:** a measured frame cost from taking results at
   once during a 100,000-file walk (then take in the frame's request step).
+
+## 107 — Stage 11c-2 Task 4: the file pickers and file previews
+
+- **Date:** 2026-11-27 (Stage 11c-2 Task 4; within DECISIONS 103)
+- **Decision:**
+  - **Keys:** `space f` (`picker-files`, from the workspace root) and
+    `space F` (`picker-files-here`, from Flash's working directory) in
+    normal and select mode. The root is found on the picker worker
+    (`WalkJob.here`), since the core reads no files: the nearest of the
+    working directory and its ancestors holding `.git .pijul .jj .hg
+    .svn`, else the working directory.
+  - **Walk:** `ignore` 0.4.34 with Helix 25.07.1's defaults (decision 5);
+    Helix's extra ignore files (its config directory's `ignore`,
+    `.helix/ignore`) have no Flash counterpart and are not read (class P
+    with the `%column` filters). Labels are the path relative to the
+    root, lossy; the target is the real path.
+  - **Worker:** a new walk, then a waiting match, then a waiting
+    preview, then the walk's next batch of at most 1,024 files, while
+    fewer than 65,536 items wait untaken. A walk lists at most
+    `PICKER_ITEMS_MAX + 1` files, so the picker sees the cut and its
+    count says `listing stopped`. Closing the picker (or opening another,
+    or a new walk) sets the walk's stop flag; batches of an old walk or
+    picker are dropped by the editor.
+  - **Takes:** picker results are now taken on the runner's schedule
+    (`RunSchedule`, a second instance): a wake is taken in its frame
+    unless that frame handled keys or already took, else at the next
+    frame's start, and while items are left a take is due every frame.
+    A take hands at most 8,192 items (whole batches), the match result
+    and one preview; the wake flag clears only once nothing is left.
+    This replaces DECISIONS 106's "taken when the wake arrives".
+  - **Previews:** asked for by the editor for the current row's file
+    (a path, or a place in a file not open) when the screen is at least
+    72 wide and the preview is on; once per file until it arrives; 16
+    kept per picker, the oldest dropped. Read on the worker: over 10 MiB
+    `<File too large to preview>`, a NUL in the first KiB or not UTF-8
+    `<Binary file>`, unreadable `<File not found>`, a directory
+    `<Directory>`, centered in the preview. A file preview is the file on
+    disk, not an open document's unsaved text.
+- **What would reopen it:** a Flash ignore file of its own (then the walk
+  adds it as Helix adds `.helix/ignore`).

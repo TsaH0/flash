@@ -85,6 +85,8 @@ N = "search-previous"
 # 11c-1, DECISIONS 093).
 "space x" = "compile"
 # Pickers (Stage 11c-2, DECISIONS 103).
+"space f" = "picker-files"
+"space F" = "picker-files-here"
 "space b" = "picker-buffers"
 "space j" = "picker-jumps"
 "space d" = "picker-diagnostics"
@@ -423,6 +425,8 @@ q = "replay-macro"
 "C-c" = "toggle-comments"
 "space c" = "toggle-comments"
 # Pickers (Stage 11c-2, DECISIONS 103).
+"space f" = "picker-files"
+"space F" = "picker-files-here"
 "space b" = "picker-buffers"
 "space j" = "picker-jumps"
 "space d" = "picker-diagnostics"
