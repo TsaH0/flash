@@ -4160,3 +4160,12 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     `space '` after edits still selects the name. Only when the history
     no longer reaches that revision is its line and character read
     against the text now.
+  - **Rankings of replaced items (owner's follow-up):** a ranking job
+    and its result carry the picker's item-set generation, which changes
+    when the items are replaced (a dynamic picker's new answer) and not
+    when items are appended. A result for another item set is dropped
+    even if it is for the current query, so a ranking of the old list
+    that lands after the replacement cannot show `2/0` and block the
+    correct empty ranking. Appended items keep incremental ranking as
+    before. Task 6's global search, if it replaces its results, gets the
+    same guard.

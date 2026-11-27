@@ -19,6 +19,7 @@ fn rank_job(job: &MatchJob) -> Option<MatchDone> {
     Some(MatchDone {
         picker: job.picker,
         query_generation: job.query_generation,
+        items_generation: job.items_generation,
         covered: job.items.iter().map(|c| c.len()).sum(),
         rows: ranked
             .rows
@@ -246,6 +247,7 @@ fn a_stale_result_is_dropped_and_the_cursor_clamped() {
     ed.picker_matched(MatchDone {
         picker: first[0].picker,
         query_generation: first[0].query_generation,
+        items_generation: first[0].items_generation,
         covered: 3,
         rows: vec![PickerRow {
             item: 0,
@@ -1258,4 +1260,33 @@ fn a_reopened_symbol_picker_maps_its_places_through_edits() {
     key(&mut ed, "ret");
     let s = ed.selection(view).unwrap().primary();
     assert_eq!((s.anchor(), s.head()), (9, 4), "still `alpha`");
+}
+
+#[test]
+fn a_ranking_of_replaced_items_is_dropped() {
+    let (mut ed, doc, _) = attached_editor("fn alpha() {}\nfn beta() {}\n");
+    type_at(&mut ed, "space S", ms(0));
+    let first = lsp_calls(&ed.take_requests()).pop().unwrap();
+    let two = vec![
+        symbol("alpha", 12, None, place(&ed, doc, 0, 3, 8)),
+        symbol("beta", 12, None, place(&ed, doc, 1, 17, 21)),
+    ];
+    ed.lsp_reply(reply(&first, ReplyBody::Symbols(two)));
+    settle(&mut ed);
+    type_at(&mut ed, "z", ms(100));
+    // The ranking of the two old items for `z` is computed, not yet back.
+    let (old_jobs, _) = jobs(&mut ed);
+    assert_eq!(old_jobs.len(), 1);
+    // It finishes before the new answer replaces the items.
+    let old = rank_job(&old_jobs[0]).unwrap();
+    assert_eq!(old.covered, 2);
+    ed.tick_at(ms(375));
+    let call = lsp_calls(&ed.take_requests()).pop().unwrap();
+    ed.lsp_reply(reply(&call, ReplyBody::Symbols(Vec::new())));
+    // It lands after the replacement: dropped.
+    ed.picker_matched(old);
+    settle(&mut ed);
+    let p = ed.picker().unwrap();
+    assert_eq!((p.matched(), p.total()), (0, 0));
+    assert!(p.rows().is_empty());
 }
