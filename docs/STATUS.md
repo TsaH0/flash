@@ -520,6 +520,22 @@ implementation and regression evidence; the review's line numbers are stale.
   attach, sync and each change carry it. Definition jumps no longer scan
   on the UI thread; the manager no longer reconstructs the count.
 
+**Audit pasted 2026-11-27 (branch `audit-2026-11-27`, DECISIONS 115–118):**
+
+- [x] Picker previews refuse FIFOs, devices and sockets without opening
+  them (`c2b154e`).
+- [x] Global search reads are stoppable between 64 KiB reads, end at a
+  NUL, skip hashing; a stat per walked file only while documents are
+  open; a result copies at most 256 bytes of its line (`c2b154e`).
+- [x] Picker and status line look (`05ffb43`, DECISIONS 116).
+- [x] Syntax jobs once a frame (`c9a9c0e`, DECISIONS 117).
+- [x] Completion replies matched before decoding (DECISIONS 118).
+- [ ] Not done, need a plan or the owner's call: `Copy` grid cells (the
+  7c trade-off above), a printable-ASCII layout fast path for long
+  lines, LSP trigger characters, stopping an in-flight document search,
+  registries that reuse freed slots (Stage 12 prep with the other
+  plugin-API gaps), syntax colors in previews, undercurl diagnostics.
+
 **GUI proposals, not terminal bugs:** pixel metrics, pointer/IME/clipboard
 events, per-view damage and alpha/underline themes are frontend-boundary work.
 On-demand presentation and frame pacing, cached ASCII/full shaping, and an
