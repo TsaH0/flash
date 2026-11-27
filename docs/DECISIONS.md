@@ -4088,3 +4088,50 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **What would reopen it:** the owner choosing to refuse open buffers
   whose file is gone (then the check goes before the open-document
   lookup in `opened_at`).
+
+## 109 — Stage 11c-2 Task 5: symbols, workspace symbols and references
+
+- **Date:** 2026-11-27 (Stage 11c-2 Task 5; within DECISIONS 103)
+- **Decision:**
+  - **Keys:** `space s` (`picker-symbols`), `space S`
+    (`picker-workspace-symbols`) and `g r` (`goto-references`) in normal
+    and select mode; asked of the focused document's server. Without one
+    the status line says why (`no language server for this document`,
+    or the server's state) and nothing opens. Refused in a macro.
+  - **Calls:** `CallKind` gains `References` (`includeDeclaration: true`,
+    Helix's default), `DocumentSymbols` and `WorkspaceSymbols { query }`
+    (so it is no longer `Copy`). Replies: `ReplyBody::Locations` and
+    `ReplyBody::Symbols`. A `Location` now carries its range's end
+    (`LocationEnd`); a definition still uses its start only.
+  - **Conversion:** places in the call's own document are converted
+    against its text and lone-CR state at the call's revision (the
+    server answers in order) and tagged with that revision, so the
+    editor maps them forward after edits; places in other open
+    documents against their text now, as definitions are.
+  - **Symbols:** a nested `DocumentSymbol` tree is flattened depth first
+    without recursion, each child with its parent's name as container
+    (Helix leaves it empty; the plan asked for it) and its name's range
+    (`selectionRange`, as Helix); flat `SymbolInformation` keeps its
+    `containerName`; a workspace symbol with only a URI is skipped.
+    Rows: the name (matched), then kind (Helix's names), container and,
+    for `space S`, the file.
+  - **References:** none says `no references found`; one is gone to at
+    once (Helix's `goto_impl`); more open a picker of `path:line` with
+    the line's text when the document is open.
+  - **Accept:** a place selects its range with the cursor at its start
+    (Helix flips the range) and records a jump. A place in a file not
+    open (new target `PickTarget::Lsp`) loads the file through the
+    definition path, which converts the LSP column against the loaded
+    text, and puts the cursor at the start; the jump is recorded once
+    the file opens.
+  - **Workspace symbols are dynamic:** the picker opens at once and asks
+    for the empty query; a query change asks again 275 ms after the last
+    change (`Editor::deadline`), and each answer replaces the items. The
+    query is the server's: rows are not filtered locally (Helix's name
+    column `without_filtering`). While an answer is due the shown rows
+    belong to an older query, so an accept waits for the answer (unlike
+    Helix, which accepts the old row; it follows DECISIONS 108's rule
+    that `ret` never opens a row of an older query). A failed or timed
+    out ask ends the wait.
+- **What would reopen it:** several servers per document (Helix asks
+  each and merges); Helix's `%column` filters.

@@ -217,11 +217,20 @@ pub struct Diagnostics {
 }
 
 /// What a call asks the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallKind {
     Definition,
     Hover,
     Completion,
+    /// `textDocument/references` at the offset, the declaration included
+    /// (Stage 11c-2, as Helix).
+    References,
+    /// `textDocument/documentSymbol` (the offset is not used).
+    DocumentSymbols,
+    /// `workspace/symbol` for `query`, asked of the document's server.
+    WorkspaceSymbols {
+        query: String,
+    },
 }
 
 /// A request to a document's server about the byte `offset` of its text
@@ -236,7 +245,7 @@ pub struct Call {
     pub kind: CallKind,
 }
 
-/// Where a definition is.
+/// Where a definition, reference or symbol is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
     pub path: std::path::PathBuf,
@@ -248,6 +257,65 @@ pub struct Location {
     pub character: u32,
     /// Whether `character` counts UTF-16 units (else bytes).
     pub utf16: bool,
+    /// The range's end, where it is selected (a reference, a symbol's
+    /// name; Stage 11c-2): its line and character, and in an open
+    /// document its offset, converted as `open`'s. `None`: a cursor.
+    pub end: Option<LocationEnd>,
+}
+
+/// The end of a [`Location`]'s range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocationEnd {
+    pub line: u32,
+    pub character: u32,
+    pub offset: Option<usize>,
+}
+
+/// A document or workspace symbol (Stage 11c-2): its name, its LSP
+/// `SymbolKind`, the symbol it is in (a nested symbol's parent, or a
+/// flat one's `containerName`), and its name's place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Symbol {
+    pub name: String,
+    pub kind: u32,
+    pub container: Option<String>,
+    pub location: Location,
+}
+
+/// Helix's word for an LSP `SymbolKind` (`display_symbol_kind`).
+pub fn symbol_kind_name(kind: u32) -> &'static str {
+    const NAMES: [&str; 26] = [
+        "file",
+        "module",
+        "namespace",
+        "package",
+        "class",
+        "method",
+        "property",
+        "field",
+        "construct",
+        "enum",
+        "interface",
+        "function",
+        "variable",
+        "constant",
+        "string",
+        "number",
+        "boolean",
+        "array",
+        "object",
+        "key",
+        "null",
+        "enummem",
+        "struct",
+        "event",
+        "operator",
+        "typeparam",
+    ];
+    kind.checked_sub(1)
+        .and_then(|i| NAMES.get(i as usize))
+        .copied()
+        .unwrap_or("symbol")
 }
 
 /// A completion item, plain text (no snippets are asked for).
@@ -269,6 +337,10 @@ pub struct CompletionItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplyBody {
     Definition(Option<Location>),
+    /// References (Stage 11c-2), in the server's order.
+    Locations(Vec<Location>),
+    /// Document or workspace symbols, flattened, in the server's order.
+    Symbols(Vec<Symbol>),
     /// Plain text (Markdown shown as written).
     Hover(Option<String>),
     /// The items that match the word before the call's offset, in the

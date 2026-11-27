@@ -39,10 +39,14 @@ impl Editor {
     /// prefix's sequence timeout (owner audit: it waited for a key).
     pub fn deadline(&self) -> Option<Timestamp> {
         let prefix = self.keymap.pending_deadline(self.sequence_timeout_ns());
-        match (self.auto_completion.map(|a| a.due), prefix) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [
+            self.auto_completion.map(|a| a.due),
+            prefix,
+            self.picker_requery.map(|(_, due)| due),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Tells the editor the time is `now` with no event: whatever is due
@@ -60,7 +64,7 @@ impl Editor {
     /// (which the new ask replaces: its answer would be stale anyway;
     /// review of `9a8af5b`).
     pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
-        let fx = self.fire_prefix(now);
+        let fx = self.fire_prefix(now).or(self.fire_picker_requery(now));
         let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
             return fx;
         };
@@ -69,7 +73,7 @@ impl Editor {
             && self
                 .lsp_call
                 .as_ref()
-                .is_none_or(|c| c.kind() == CallKind::Completion)
+                .is_none_or(|c| *c.kind() == CallKind::Completion)
             && self
                 .views
                 .get(a.view)

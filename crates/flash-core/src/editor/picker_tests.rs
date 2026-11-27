@@ -899,3 +899,268 @@ fn a_reopened_picker_whose_walk_was_stopped_is_not_listing() {
     press(&mut ed, "backspace");
     assert!(opens(&settle(&mut ed)).is_empty(), "the accept was spent");
 }
+
+// ---- Task 5: the language-server pickers ----
+
+/// The language-server calls in `reqs`.
+fn lsp_calls(reqs: &[Request]) -> Vec<crate::lsp::Call> {
+    reqs.iter()
+        .filter_map(|r| match r {
+            Request::LspCall(c) => Some(c.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `name`'s place in `doc` of `ed`: bytes `start..end` on line `line`.
+fn place(
+    ed: &Editor,
+    doc: DocumentId,
+    line: u32,
+    start: usize,
+    end: usize,
+) -> crate::lsp::Location {
+    let text = ed.document(doc).unwrap().text();
+    let line_start = text.line_start(line as usize).unwrap();
+    crate::lsp::Location {
+        path: ed.document(doc).unwrap().path().unwrap().to_owned(),
+        open: Some((doc, ed.document(doc).unwrap().revision(), start)),
+        line,
+        character: (start - line_start) as u32,
+        utf16: false,
+        end: Some(crate::lsp::LocationEnd {
+            line,
+            character: (end - line_start) as u32,
+            offset: Some(end),
+        }),
+    }
+}
+
+fn symbol(
+    name: &str,
+    kind: u32,
+    container: Option<&str>,
+    location: crate::lsp::Location,
+) -> Symbol {
+    Symbol {
+        name: name.into(),
+        kind,
+        container: container.map(Into::into),
+        location,
+    }
+}
+
+fn ms(n: u64) -> crate::Timestamp {
+    crate::Timestamp::from_nanos(n * 1_000_000)
+}
+
+fn type_at(ed: &mut Editor, keys: &str, at: crate::Timestamp) {
+    for k in crate::parse_sequence(keys).unwrap() {
+        ed.handle_at(&Event::Key(k), at);
+    }
+}
+
+use super::lsp_calls_tests::reply;
+use crate::lsp::{CallKind, ReplyBody, Symbol};
+
+#[test]
+fn space_s_lists_symbols() {
+    let (mut ed, doc, view) = attached_editor("fn alpha() {}\nfn beta() {}\n");
+    let reqs = key(&mut ed, "space s");
+    let call = lsp_calls(&reqs).pop().expect("a call");
+    assert_eq!(call.kind, CallKind::DocumentSymbols);
+    assert!(ed.picker().is_none(), "the picker opens with the answer");
+    let symbols = vec![
+        symbol("alpha", 12, None, place(&ed, doc, 0, 3, 8)),
+        symbol("beta", 12, Some("alpha"), place(&ed, doc, 1, 17, 21)),
+    ];
+    ed.lsp_reply(reply(&call, ReplyBody::Symbols(symbols)));
+    settle(&mut ed);
+    assert_eq!(labels(&ed), ["alpha", "beta"]);
+    assert_eq!(
+        ed.picker().unwrap().item(1).unwrap().detail,
+        "function  alpha"
+    );
+    typed(&mut ed, "bet");
+    key(&mut ed, "ret");
+    // The name selected, the cursor at its start (Helix flips the range).
+    let s = ed.selection(view).unwrap().primary();
+    assert_eq!((s.anchor(), s.head()), (21, 17));
+    key(&mut ed, "C-o");
+    assert_eq!(ed.cursor_position(view), Some(0), "a jump was recorded");
+    // Nothing found says so.
+    let call = lsp_calls(&key(&mut ed, "space s")).pop().unwrap();
+    ed.lsp_reply(reply(&call, ReplyBody::Symbols(Vec::new())));
+    assert!(ed.picker().is_none());
+    assert_eq!(ed.message(), "no symbols found");
+    key(&mut ed, "v");
+    assert_eq!(lsp_calls(&key(&mut ed, "space s")).len(), 1);
+    covers(&ed, &["normal space s", "select space s"]);
+}
+
+#[test]
+fn space_s_upper_reasks_after_the_debounce() {
+    let (mut ed, doc, view) = attached_editor("fn alpha() {}\nfn beta() {}\n");
+    type_at(&mut ed, "space S", ms(1_000));
+    let call = lsp_calls(&ed.take_requests()).pop().expect("a call");
+    assert_eq!(
+        call.kind,
+        CallKind::WorkspaceSymbols {
+            query: String::new()
+        }
+    );
+    assert_eq!(
+        ed.picker().unwrap().kind(),
+        crate::picker::PickerKind::WorkspaceSymbols
+    );
+    let first = vec![symbol("alpha", 12, None, place(&ed, doc, 0, 3, 8))];
+    ed.lsp_reply(reply(&call, ReplyBody::Symbols(first)));
+    settle(&mut ed);
+    assert_eq!(labels(&ed), ["alpha"]);
+    // Typing: asked 275 ms after the last change, not before.
+    type_at(&mut ed, "b", ms(2_000));
+    type_at(&mut ed, "e", ms(2_100));
+    assert_eq!(ed.deadline(), Some(ms(2_375)));
+    ed.tick_at(ms(2_374));
+    assert!(lsp_calls(&settle(&mut ed)).is_empty());
+    // The query is the server's: rows are not filtered by it here.
+    assert_eq!(labels(&ed), ["alpha"]);
+    ed.tick_at(ms(2_375));
+    let call = lsp_calls(&ed.take_requests()).pop().expect("asked again");
+    assert_eq!(call.kind, CallKind::WorkspaceSymbols { query: "be".into() });
+    // `ret` before the answer waits for it.
+    type_at(&mut ed, "ret", ms(2_400));
+    let second = vec![symbol("beta", 12, None, place(&ed, doc, 1, 17, 21))];
+    ed.lsp_reply(reply(&call, ReplyBody::Symbols(second)));
+    settle(&mut ed);
+    assert!(ed.picker().is_none());
+    assert_eq!(ed.selection(view).unwrap().primary().head(), 17);
+    key(&mut ed, "v");
+    type_at(&mut ed, "space S", ms(3_000));
+    assert_eq!(lsp_calls(&ed.take_requests()).len(), 1);
+    covers(&ed, &["normal space S", "select space S"]);
+}
+
+#[test]
+fn a_failed_workspace_query_ends_the_wait() {
+    let (mut ed, _, _) = attached_editor("fn alpha() {}\n");
+    type_at(&mut ed, "space S", ms(0));
+    let call = lsp_calls(&ed.take_requests()).pop().unwrap();
+    type_at(&mut ed, "ret", ms(10));
+    ed.lsp_reply(reply(&call, ReplyBody::Failed("boom".into())));
+    settle(&mut ed);
+    assert!(ed.picker().is_some(), "nothing to open, the picker stays");
+    assert!(!ed.picker().unwrap().listing());
+    assert_eq!(ed.message(), "language server: boom");
+}
+
+#[test]
+fn g_r_lists_references_and_opens_one() {
+    let (mut ed, doc, view) = attached_editor("let x = 1;\nx + x\n");
+    ed.set_working_dir(Some(std::env::current_dir().unwrap()));
+    ed.set_selection(view, Selection::point(4)).unwrap();
+    let call = lsp_calls(&key(&mut ed, "g r")).pop().expect("a call");
+    assert_eq!((call.kind.clone(), call.offset), (CallKind::References, 4));
+    let elsewhere = crate::lsp::Location {
+        path: PathBuf::from("/elsewhere/b.rs"),
+        open: None,
+        line: 4,
+        character: 2,
+        utf16: true,
+        end: Some(crate::lsp::LocationEnd {
+            line: 4,
+            character: 3,
+            offset: None,
+        }),
+    };
+    let refs = vec![
+        place(&ed, doc, 0, 4, 5),
+        place(&ed, doc, 1, 11, 12),
+        place(&ed, doc, 1, 15, 16),
+        elsewhere,
+    ];
+    ed.lsp_reply(reply(&call, ReplyBody::Locations(refs)));
+    settle(&mut ed);
+    assert_eq!(
+        labels(&ed),
+        ["a.rs:1", "a.rs:2", "a.rs:2", "/elsewhere/b.rs:5"]
+    );
+    assert_eq!(ed.picker().unwrap().item(1).unwrap().detail, "x + x");
+    key(&mut ed, "down");
+    key(&mut ed, "down");
+    key(&mut ed, "ret");
+    let s = ed.selection(view).unwrap().primary();
+    assert_eq!((s.anchor(), s.head()), (16, 15));
+    // A file not open: loaded, then the cursor at the converted place.
+    key(&mut ed, "space '");
+    settle(&mut ed);
+    key(&mut ed, "end");
+    let reqs = key(&mut ed, "ret");
+    let target = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::Open { path, target } if path == Path::new("/elsewhere/b.rs") => Some(*target),
+            _ => None,
+        })
+        .expect("an open");
+    assert!(ed.picker().is_some(), "until it loads");
+    let text = "a\nb\nc\nd\n😀xy\n";
+    ed.opened_at(
+        PathBuf::from("/elsewhere/b.rs"),
+        target,
+        Ok(crate::file::Loaded {
+            text: Text::from(text),
+            bom: false,
+            lone_crs: 0,
+            crs: 0,
+            line_ending: crate::LineEnding::Lf,
+            disk: crate::file::DiskState {
+                size: text.len() as u64,
+                modified: None,
+                hash: 1,
+            },
+        }),
+    );
+    assert!(ed.picker().is_none());
+    let v = ed.focus().unwrap();
+    // UTF-16 column 2 is after the emoji: byte 12.
+    assert_eq!(ed.cursor_position(v), Some(12));
+    key(&mut ed, "C-o");
+    assert_eq!(
+        ed.view(ed.focus().unwrap()).unwrap().doc,
+        doc,
+        "jumped back"
+    );
+    covers(&ed, &["normal g r"]);
+}
+
+#[test]
+fn g_r_with_one_reference_goes_there_and_none_says_so() {
+    let (mut ed, doc, view) = attached_editor("let x = 1;\nx\n");
+    let call = lsp_calls(&key(&mut ed, "g r")).pop().unwrap();
+    let only = place(&ed, doc, 1, 11, 12);
+    ed.lsp_reply(reply(&call, ReplyBody::Locations(vec![only])));
+    assert!(ed.picker().is_none());
+    let s = ed.selection(view).unwrap().primary();
+    assert_eq!((s.anchor(), s.head()), (12, 11));
+    key(&mut ed, "v");
+    let call = lsp_calls(&key(&mut ed, "g r")).pop().unwrap();
+    ed.lsp_reply(reply(&call, ReplyBody::Locations(Vec::new())));
+    assert_eq!(ed.message(), "no references found");
+    covers(&ed, &["select g r"]);
+}
+
+#[test]
+fn no_server_says_so() {
+    for keys in ["space s", "space S", "g r"] {
+        let (mut ed, _, _) = three();
+        let reqs = key(&mut ed, keys);
+        assert!(lsp_calls(&reqs).is_empty(), "{keys}");
+        assert!(ed.picker().is_none(), "{keys}");
+        assert_eq!(
+            ed.message(),
+            "no language server for this document",
+            "{keys}"
+        );
+    }
+}

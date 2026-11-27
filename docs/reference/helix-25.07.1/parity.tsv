@@ -37,7 +37,7 @@ normal	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	bound	11b-1	-
 normal	g d	goto_definition	S	goto-definition	bound	11b-1	-
 normal	g D	goto_declaration	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 normal	g y	goto_type_definition	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-normal	g r	goto_reference	D	-	unbound	-	11c (pickers)
+normal	g r	goto_reference	S	goto-references	bound	11c-2	one server per document (DECISIONS 103)
 normal	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 normal	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
 normal	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
@@ -200,8 +200,8 @@ normal	space e	file_explorer	D	-	unbound	-	no file explorer in any stage
 normal	space E	file_explorer_in_current_buffer_directory	D	-	unbound	-	no file explorer in any stage
 normal	space b	buffer_picker	P	picker-buffers	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
 normal	space j	jumplist_picker	P	picker-jumps	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
-normal	space s	symbol_picker	D	-	remove	-	11c (pickers)
-normal	space S	workspace_symbol_picker	D	-	unbound	-	11c (pickers)
+normal	space s	symbol_picker	P	picker-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
+normal	space S	workspace_symbol_picker	P	picker-workspace-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
 normal	space d	diagnostics_picker	P	picker-diagnostics	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
 normal	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Flash keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
 normal	space g	changed_file_picker	D	-	unbound	-	needs version-control diff data; no stage
@@ -359,7 +359,7 @@ select	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	bound	11b-1	-
 select	g d	goto_definition	S	goto-definition	bound	11b-1	-
 select	g D	goto_declaration	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 select	g y	goto_type_definition	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-select	g r	goto_reference	D	-	unbound	-	11c (pickers)
+select	g r	goto_reference	S	goto-references	bound	11c-2	one server per document (DECISIONS 103)
 select	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 select	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
 select	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
@@ -522,8 +522,8 @@ select	space e	file_explorer	D	-	unbound	-	no file explorer in any stage
 select	space E	file_explorer_in_current_buffer_directory	D	-	unbound	-	no file explorer in any stage
 select	space b	buffer_picker	P	picker-buffers	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
 select	space j	jumplist_picker	P	picker-jumps	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
-select	space s	symbol_picker	D	-	remove	-	11c (pickers)
-select	space S	workspace_symbol_picker	D	-	unbound	-	11c (pickers)
+select	space s	symbol_picker	P	picker-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
+select	space S	workspace_symbol_picker	P	picker-workspace-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
 select	space d	diagnostics_picker	P	picker-diagnostics	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
 select	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Flash keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
 select	space g	changed_file_picker	D	-	unbound	-	needs version-control diff data; no stage

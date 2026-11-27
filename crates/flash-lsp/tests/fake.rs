@@ -526,6 +526,103 @@ fn replies_convert_positions() {
     assert!(matches!(h.reply(4), ReplyBody::Failed(m) if m.contains("stale")));
 }
 
+// ---- Stage 11c-2: the pickers' calls ----
+
+/// `(start, end)` offsets of `l` in the harness's document.
+fn offsets(h: &Harness, l: &flash_core::lsp::Location) -> (usize, usize) {
+    let (doc, _, start) = l.open.expect("open");
+    assert_eq!(doc, h.doc);
+    (start, l.end.and_then(|e| e.offset).expect("an end"))
+}
+
+#[test]
+fn references_include_the_declaration() {
+    let mut h = Harness::new(
+        "refs",
+        &["--encoding", "utf-16"],
+        "let 😀x = 1;\n😀x + 😀x\n",
+    );
+    h.attached();
+    // On `x` after the emoji: UTF-16 positions converted to bytes.
+    h.call(1, 8, CallKind::References);
+    let body = h.reply(1);
+    let ReplyBody::Locations(found) = body else {
+        panic!("not locations: {body:?}");
+    };
+    let got: Vec<(usize, usize)> = found.iter().map(|l| offsets(&h, l)).collect();
+    assert_eq!(got, [(8, 9), (19, 20), (27, 28)], "the declaration first");
+    let path = h.ed.document(h.doc).unwrap().path().unwrap().to_owned();
+    assert!(found.iter().all(|l| l.path == path));
+}
+
+#[test]
+fn document_and_workspace_symbols_are_converted() {
+    let text = "fn alpha() { let one = 1; }\nfn beta() {}\n";
+    let mut h = Harness::new("symbols", &[], text);
+    h.attached();
+    h.call(1, 0, CallKind::DocumentSymbols);
+    let ReplyBody::Symbols(symbols) = h.reply(1) else {
+        panic!("not symbols");
+    };
+    let got: Vec<(&str, Option<&str>, (usize, usize))> = symbols
+        .iter()
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.container.as_deref(),
+                offsets(&h, &s.location),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("alpha", None, (3, 8)),
+            ("one", Some("alpha"), (17, 20)),
+            ("beta", None, (31, 35)),
+        ]
+    );
+    h.call(2, 0, CallKind::WorkspaceSymbols { query: "et".into() });
+    let ReplyBody::Symbols(symbols) = h.reply(2) else {
+        panic!("not symbols");
+    };
+    assert_eq!(symbols.len(), 1);
+    assert_eq!(
+        (symbols[0].name.as_str(), symbols[0].container.as_deref()),
+        ("beta", Some("fake"))
+    );
+    assert_eq!(offsets(&h, &symbols[0].location), (31, 35));
+}
+
+#[test]
+fn a_symbol_in_an_edited_document_is_converted_from_its_snapshot() {
+    // The answer waits 200 ms; an edit lands meanwhile and changes the
+    // lone-CR count. The symbol is where it was in the call's text, at
+    // the call's revision, for the editor to map forward.
+    let options = Options {
+        timeout: Duration::from_secs(5),
+        ..options()
+    };
+    let mut h = Harness::new_with(
+        "snap",
+        &["--delay-ms", "200"],
+        "a\rb\nfn foo() {}\n",
+        options,
+    );
+    h.attached();
+    let asked = h.ed.document(h.doc).unwrap().revision();
+    h.call(1, 0, CallKind::DocumentSymbols);
+    h.settle();
+    h.commit(&[(2..2, "\n")]);
+    assert_eq!(h.lsp.debug_lone_cr(h.doc, WAIT), Some(false));
+    let ReplyBody::Symbols(symbols) = h.reply(1) else {
+        panic!("not symbols");
+    };
+    let l = &symbols[0].location;
+    assert_eq!(l.open.map(|(_, r, at)| (r, at)), Some((asked, 7)));
+    assert_eq!(l.end.and_then(|e| e.offset), Some(10));
+}
+
 // ---- Review (2026-11-19): backpressure, initialization, sync kinds ----
 
 fn harness_with(name: &str, args: &[&str], text: &str, options: Options) -> Harness {

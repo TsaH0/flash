@@ -221,6 +221,7 @@ fn cross_document_jump() {
             line: 0,
             character: 3,
             utf16: true,
+            end: None,
         })),
     ));
     let shown = ed.focus().unwrap();

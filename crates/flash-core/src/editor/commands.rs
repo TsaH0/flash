@@ -522,9 +522,11 @@ impl Editor {
             Some(d) => Some(self.insert_document(d)),
             None => open.filter(|_| message.is_none()),
         };
+        // A place picked (an error's line, or a language server's place
+        // waiting for this file) is recorded in the jumplist once it opens.
         if picker.is_some()
             && doc.is_some()
-            && target.at.is_some()
+            && (target.at.is_some() || self.lsp_goto_waits(&path, target.visit))
             && let Some(origin) = target.origin
         {
             self.push_jump(origin);
