@@ -31,7 +31,7 @@ branch-wide pass ran in session (Review below).
 | T6 review 2 | `46e6ccf` | A saved line result keeps to its line; long lines in pieces |
 | T6 review 3 | `c492f03` | The long-line search cases checked one at a time |
 | T7 | `11afd99` | pty tests, latency, the gate (DECISIONS 113) |
-| Final review | (this commit) | The benchmark overlaps every key with a walk and the stream; the report's figures replaced; a limit recorded |
+| Final review | (this commit) | The benchmark samples listing per answer and stream growth per run; the report's figures replaced; a limit recorded |
 
 ## What changed for the user
 
@@ -156,13 +156,12 @@ picker picker-yes`, three runs of each (results in
   under 2 ms.
 - **Every measured key overlapped a walk:** all 140 answers in each run
   were drawn while that round's walk was still listing.
-- **Every measured key overlapped the stream.** The command wrote
-  during the whole window: 125–386 KiB (`picker`) and about 50 MiB
-  (`picker-yes`). With `picker-yes`, all 170 events of the window (the
-  140 keys, each round's `space f` and `esc`) were handled while its
+- **The command produced output during the measured window:** 125–386 KiB (`picker`) and about 50 MiB
+  (`picker-yes`). With `picker-yes`, the session log counted 170 events handled while its
   output waited to be taken, a backlog 254–255 takes long. The steady
   flood is small output, which the runner coalesces (DECISIONS 098), so
-  only 5–11 events found it waiting.
+  only 5–11 events found it waiting. These aggregate counters do not
+  establish stream activity for each measured key.
 - **The write-to-screen p99 is 0.7–2.3 ms.** It includes the picker
   worker's round trip (the ranking off the main thread, taken in the
   next non-key frame) and the frame the terminal receives.
@@ -255,8 +254,8 @@ agent) looked at how the pieces interact:
 - **The benchmark:** it did not measure what the report claimed. The
   stream stopped at the output cap partway through, and only the first
   round overlapped a walk. Fixed (fresh walk per round, the target
-  sorted first, a steady stream as well as `yes`, overlap recorded per
-  answer) and re-run; the table above replaces the first figures.
+  sorted first, a steady stream as well as `yes`, listing recorded per
+  answer and stream growth per window) and re-run; the table above replaces the first figures.
 
 Approved by the owner at `57245fe` (DECISIONS 114), from the committed
 report and diff. The benchmark bounds the file picker's latency under
