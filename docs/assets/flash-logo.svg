@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="title">
+  <title id="title">Flash lightning bolt</title>
+  <defs>
+    <linearGradient id="plate" x1="10" y1="8" x2="118" y2="120" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#202A3D"/>
+      <stop offset="1" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="65" y1="21" x2="55" y2="108" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFE17A"/>
+      <stop offset="1" stop-color="#FFAD32"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="29" fill="url(#plate)" stroke="#475569" stroke-width="2"/>
+  <path d="M76 20 33 70h25l-7 38 44-55H70l6-33Z" fill="url(#bolt)" stroke="url(#bolt)" stroke-width="3" stroke-linejoin="round"/>
+</svg>
