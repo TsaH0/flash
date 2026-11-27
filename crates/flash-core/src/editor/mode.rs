@@ -436,9 +436,12 @@ impl Editor {
     pub fn cursor_position(&self, view: ViewId) -> Option<usize> {
         let v = self.views.get(view)?;
         let doc = self.documents.get(v.doc)?;
-        let r = *doc.selection(view)?.primary();
+        self.range_cursor(view, doc.text(), *doc.selection(view)?.primary())
+    }
+
+    pub(super) fn range_cursor(&self, view: ViewId, text: &Text, r: Range) -> Option<usize> {
         if self.block_cursor(view) {
-            cursor_grapheme(doc.text(), r).ok()
+            cursor_grapheme(text, r).ok()
         } else {
             Some(r.head())
         }

@@ -7,15 +7,28 @@
 //! requests, so it can never write a file.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::mode::ModeId;
 use super::prompt::{Prompt, PromptKind};
 use super::{Context, DocumentId, Editor, EditorError, Effects, OptionError, Scope, ViewId};
-use crate::document::{Document, NodeId};
+use crate::document::{Document, NodeId, Revision, Timestamp};
 use crate::file::{DiskState, LoadError, Loaded, SaveError, SaveMethod, Saved};
 use crate::text::Text;
 use crate::transaction::Transaction;
 use crate::{ChangeSet, Range, Selection};
+
+const YANK_FLASH_DURATION: Duration = Duration::from_millis(150);
+
+/// The copied ranges in their original view and text revision.
+#[derive(Debug, Clone)]
+pub(super) struct YankFlash {
+    view: ViewId,
+    doc: DocumentId,
+    revision: Revision,
+    ranges: Vec<Range>,
+    pub(super) due: Timestamp,
+}
 
 /// Where an opened file goes ([`Request::Open`], Stage 11b-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -776,7 +789,26 @@ impl Editor {
             };
         }
         let n = pieces.len();
-        let message = match self.write_register(register, pieces) {
+        let written = self.write_register(register, pieces);
+        let flash = written.is_ok() && register != '_';
+        if flash {
+            self.yank_flash = self.view_document(view).and_then(|(v, doc)| {
+                let selection = doc.selection(view)?;
+                let ranges = if primary_only {
+                    vec![*selection.primary()]
+                } else {
+                    selection.ranges().to_vec()
+                };
+                Some(YankFlash {
+                    view,
+                    doc: v.doc(),
+                    revision: doc.revision(),
+                    ranges,
+                    due: self.now.saturating_add(YANK_FLASH_DURATION),
+                })
+            });
+        }
+        let message = match written {
             Ok(()) if primary_only => format!("yanked primary selection to register {register}"),
             Ok(()) => {
                 let s = if n == 1 { "" } else { "s" };
@@ -787,9 +819,25 @@ impl Editor {
         let fx = Effects {
             message: self.report(Some(message)),
             requests: !self.requests.is_empty(),
+            yank_flash: flash,
             ..Effects::default()
         };
         fx.or(self.exit_select(view))
+    }
+
+    /// The ranges briefly highlighted after a yank in this view.
+    pub fn yank_highlight(&self, view: ViewId) -> &[Range] {
+        let Some(flash) = self.yank_flash.as_ref().filter(|f| f.view == view) else {
+            return &[];
+        };
+        if self
+            .view_document(view)
+            .is_some_and(|(v, doc)| v.doc() == flash.doc && doc.revision() == flash.revision)
+        {
+            &flash.ranges
+        } else {
+            &[]
+        }
     }
 
     /// `d`/`c` (and `A-d`/`A-c` without `yank`): the selections go to the

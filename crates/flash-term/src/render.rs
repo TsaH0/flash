@@ -388,6 +388,7 @@ fn draw_view(
         }
     }
     let selection = doc.selection(id)?;
+    let yanked = editor.yank_highlight(id);
     let text = doc.text();
     let tab = view.options().tab_width;
     let cols = usize::from(rect.width);
@@ -459,6 +460,7 @@ fn draw_view(
                     syntax,
                     editor,
                     block,
+                    yanked,
                     labels: &label_cells,
                 };
                 draw_span(grid, text, selection, &paint, &s, ui);
@@ -506,6 +508,7 @@ fn draw_view(
                 syntax,
                 editor,
                 block,
+                yanked,
                 labels: &label_cells,
             };
             draw_span(grid, text, selection, &paint, &s, ui);
@@ -597,6 +600,8 @@ struct Paint<'a> {
     /// Whether cursors are blocks over their cursor grapheme (normal
     /// mode), else at the head.
     block: bool,
+    /// Ranges briefly highlighted after a yank in this view.
+    yanked: &'a [flash_core::Range],
     /// Jump-label letters by offset, sorted (Stage 11b-2): drawn over the
     /// grapheme starting there.
     labels: &'a [(usize, char)],
@@ -687,32 +692,47 @@ fn draw_span(
             .filter(|h| h.start <= pos)
             .map(|h| paint.editor.scope_style(h.scope))
     };
-    // Text, then its syntax highlight, then decorations (in order of
-    // start), then the search highlight, then the selection or cursor.
+    let mut next_yank = paint.yanked.partition_point(|r| r.end() <= from);
+    let mut in_yank = |pos: usize| {
+        while next_yank < paint.yanked.len() && paint.yanked[next_yank].end() <= pos {
+            next_yank += 1;
+        }
+        paint
+            .yanked
+            .get(next_yank)
+            .is_some_and(|r| r.start() <= pos)
+    };
+    // Syntax, decorations, search, selection/cursor, then the yank flash.
     // A decoration styles a grapheme if it covers any of its `len` bytes
     // (one that starts inside a cluster, on a combining mark, is drawn:
     // Stage 8 review F5).
-    let style_at = |m: Mark, matched: bool, pos: usize, len: usize, highlight: Option<Style>| {
-        let mut base = ui.text;
-        if let Some(h) = highlight {
-            base = base.patch(h);
-        }
-        let end = pos + len.max(1);
-        for (r, style) in decorations.iter().take_while(|(r, _)| r.start < end) {
-            if pos < r.end {
-                base = base.patch(*style);
+    let style_at =
+        |m: Mark, matched: bool, pos: usize, len: usize, highlight: Option<Style>, yanked: bool| {
+            let mut base = ui.text;
+            if let Some(h) = highlight {
+                base = base.patch(h);
             }
-        }
-        if matched {
-            base = base.patch(ui.search);
-        }
-        match m {
-            Mark::None => base,
-            Mark::Selection { primary: true } => base.patch(ui.primary_selection),
-            Mark::Selection { primary: false } => base.patch(ui.selection),
-            Mark::Cursor => base.patch(ui.cursor),
-        }
-    };
+            let end = pos + len.max(1);
+            for (r, style) in decorations.iter().take_while(|(r, _)| r.start < end) {
+                if pos < r.end {
+                    base = base.patch(*style);
+                }
+            }
+            if matched {
+                base = base.patch(ui.search);
+            }
+            let selected = match m {
+                Mark::None => base,
+                Mark::Selection { primary: true } => base.patch(ui.primary_selection),
+                Mark::Selection { primary: false } => base.patch(ui.selection),
+                Mark::Cursor => base.patch(ui.cursor),
+            };
+            if yanked {
+                selected.patch(ui.yank)
+            } else {
+                selected
+            }
+        };
     let (left, tab) = (s.left, s.tab);
     let right = left.saturating_add(s.width);
     let x_right = x0 + s.width as u16;
@@ -730,7 +750,14 @@ fn draw_span(
             pos += g.len();
             continue;
         }
-        let style = style_at(mark(pos), in_match(pos), pos, g.len(), syntax_at(pos));
+        let style = style_at(
+            mark(pos),
+            in_match(pos),
+            pos,
+            g.len(),
+            syntax_at(pos),
+            in_yank(pos),
+        );
         let x = x0 + (column.max(left) - left) as u16;
         let visible = end.min(right) - column.max(left);
         while next_label < labels.len() && labels[next_label].0 < pos {
@@ -757,7 +784,8 @@ fn draw_span(
     // A secondary cursor (or a selection) at the end of the line.
     if s.eol && pos == content.end && (left..right).contains(&column) {
         let m = mark(content.end);
-        if m != Mark::None {
+        let yanked = in_yank(content.end);
+        if m != Mark::None || yanked {
             let x = x0 + (column - left) as u16;
             grid.put(
                 x,
@@ -765,7 +793,7 @@ fn draw_span(
                 x_right,
                 " ",
                 1,
-                style_at(m, false, content.end, 1, None),
+                style_at(m, false, content.end, 1, None, yanked),
                 false,
             );
         }

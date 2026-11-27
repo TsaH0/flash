@@ -34,15 +34,15 @@ pub(crate) struct AutoCompletion {
 }
 
 impl Editor {
-    /// When the editor next needs [`tick_at`](Self::tick_at), if ever: an
-    /// automatic completion's typing pause ends then, or an ambiguous key
-    /// prefix's sequence timeout (owner audit: it waited for a key).
+    /// When the editor next needs [`tick_at`](Self::tick_at), for example
+    /// to expire a key prefix or a yank flash.
     pub fn deadline(&self) -> Option<Timestamp> {
         let prefix = self.keymap.pending_deadline(self.sequence_timeout_ns());
         [
             self.auto_completion.map(|a| a.due),
             prefix,
             self.picker_requery.map(|(_, due)| due),
+            self.yank_flash.as_ref().map(|flash| flash.due),
         ]
         .into_iter()
         .flatten()
@@ -64,7 +64,9 @@ impl Editor {
     /// (which the new ask replaces: its answer would be stale anyway;
     /// review of `9a8af5b`).
     pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
-        let fx = self.fire_prefix(now).or(self.fire_picker_requery(now));
+        let yank_flash = self.yank_flash.take_if(|f| f.due <= now).is_some();
+        let mut fx = self.fire_prefix(now).or(self.fire_picker_requery(now));
+        fx.yank_flash |= yank_flash;
         let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
             return fx;
         };

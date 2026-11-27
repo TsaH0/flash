@@ -2206,6 +2206,102 @@ fn the_picker_draws_query_count_rows_and_preview() {
 }
 
 #[test]
+fn the_jumplist_preview_highlights_the_selected_jump_line() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("one\ntwo\nthree\n"), Some("j.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    for at in [8, 4] {
+        ed.set_selection(view, Selection::point(at)).unwrap();
+        keys(&mut ed, "g g");
+    }
+    keys(&mut ed, "space j");
+    answer_picker(&mut ed);
+
+    // Highlight the whole preview row, including the space after the text.
+    let s = screen(&ed);
+    assert!(s.row(4).contains("j.rs:2"));
+    assert!(s.reversed[5][41..78].iter().all(|&cell| cell));
+    assert!(!s.reversed[6][41]);
+
+    keys(&mut ed, "down");
+    let s = screen(&ed);
+    assert!(s.row(5).contains("j.rs:3"));
+    assert!(s.row(6).contains("three"));
+    assert!(s.reversed[6][41..78].iter().all(|&cell| cell));
+    assert!(!s.reversed[5][41]);
+}
+
+#[test]
+fn reopened_jump_preview_follows_edits_and_the_block_cursor() {
+    use flash_core::{ChangeSet, Transaction};
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("one\ntwo\nthree\n"), Some("j.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    // Forward selection including the newline: its block cursor is on line two.
+    ed.set_selection(view, Selection::single(Range::new(4, 8)))
+        .unwrap();
+    keys(&mut ed, "g g space j");
+    answer_picker(&mut ed);
+    assert!(screen(&ed).row(4).contains("j.rs:2"));
+    assert!(screen(&ed).reversed[5][41]);
+    keys(&mut ed, "esc");
+    ed.commit(
+        view,
+        Transaction::new(ChangeSet::from_edits(14, [(0..0, "new\n")]).unwrap(), None),
+    )
+    .unwrap();
+    keys(&mut ed, "space '");
+    answer_picker(&mut ed);
+    let s = screen(&ed);
+    assert!(s.row(6).contains("two"));
+    assert!(s.reversed[6][41]);
+    assert!(!s.reversed[5][41]);
+    keys(&mut ed, "ret");
+    assert_eq!(ed.cursor_position(view), Some(11));
+}
+
+#[test]
+fn yank_flashes_the_copied_ranges_until_the_deadline() {
+    use flash_core::Timestamp;
+    let mut ed = Editor::new(40, 5);
+    let doc = ed.open(Text::from("one two\n"), None);
+    let view = ed.open_view(doc).unwrap();
+    ed.set_selection(
+        view,
+        Selection::new(vec![Range::new(0, 3), Range::new(4, 7)], 0).unwrap(),
+    )
+    .unwrap();
+    let before = screen(&ed);
+    assert!(!before.underlined[0][..7].iter().any(|&cell| cell));
+
+    let now = Timestamp::from_nanos(1_000_000_000);
+    let yank = plain(KeyCode::Char('y'));
+    assert!(ed.handle_at(&yank, now).needs_redraw());
+    let s = screen(&ed);
+    assert_eq!(
+        &s.underlined[0][..7],
+        &[true, true, true, false, true, true, true]
+    );
+    assert_eq!(s.cells[0], before.cells[0]);
+
+    let due = ed.deadline().expect("the flash schedules its own redraw");
+    assert!(due > now);
+    ed.tick_at(Timestamp::from_nanos(due.as_nanos() - 1));
+    assert!(screen(&ed).underlined[0][0]);
+    assert!(ed.tick_at(due).needs_redraw());
+    assert_eq!(ed.deadline(), None);
+    assert_eq!(screen(&ed).underlined[0], before.underlined[0]);
+
+    // The primary-only clipboard command flashes just the copied range.
+    keys(&mut ed, "space Y");
+    let s = screen(&ed);
+    assert_eq!(
+        &s.underlined[0][..7],
+        &[true, true, true, false, false, false, false]
+    );
+}
+
+#[test]
 fn the_preview_needs_a_box_72_wide() {
     for (w, shown) in [(73, false), (74, true)] {
         let s = screen(&picker_editor(w, 24));

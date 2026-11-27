@@ -206,6 +206,17 @@ impl Editor {
             .unwrap_or_default()
     }
 
+    /// Cursor byte for a jumplist preview, or None if the entry is gone.
+    pub fn picker_jump_cursor(
+        &self,
+        view: ViewId,
+        doc: DocumentId,
+        marker: MarkerId,
+    ) -> Option<usize> {
+        let selection = self.resolve_picker_jump(view, doc, marker)?;
+        self.range_cursor(view, self.document(doc)?.text(), *selection.primary())
+    }
+
     pub(super) fn resolve_picker_jump(
         &self,
         view: ViewId,

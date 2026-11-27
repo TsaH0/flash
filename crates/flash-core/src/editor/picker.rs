@@ -992,18 +992,13 @@ impl Editor {
             .into_iter()
             .filter_map(|(doc, selection, marker)| {
                 let text = self.documents.get(doc)?.text();
-                let at = selection.primary().head();
+                let at = self.range_cursor(view, text, *selection.primary())?;
                 let line = text.line_of_offset(at).ok()?;
                 let content = text.line(line).ok()?.to_string();
                 Some(PickerItem {
                     label: format!("{}:{}", self.document_label(doc), line + 1),
                     detail: content.trim().to_owned(),
-                    target: PickTarget::Jump {
-                        doc,
-                        selection,
-                        marker,
-                        view,
-                    },
+                    target: PickTarget::Jump { doc, marker, view },
                 })
             })
             .collect();

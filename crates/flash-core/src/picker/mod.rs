@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::LineCol;
 use crate::document::Revision;
 use crate::editor::{DocumentId, PromptKind};
-use crate::selection::Selection;
 use crate::text::Text;
 
 /// Rows a result set holds (matches past them are counted, not kept).
@@ -156,10 +155,9 @@ pub enum PickTarget {
     },
     /// An open document.
     Document(DocumentId),
-    /// A jumplist entry. `selection` is for display; `marker` identifies the live entry.
+    /// A jumplist entry. Both preview and accept resolve its live marker.
     Jump {
         doc: DocumentId,
-        selection: Selection,
         marker: crate::marker::MarkerId,
         view: crate::ViewId,
     },

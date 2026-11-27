@@ -259,6 +259,8 @@ pub struct Effects {
     pub popup: bool,
     /// The picker opened, changed, or closed (Stage 11c-2).
     pub picker: bool,
+    /// A temporary highlight of yanked text appeared or expired.
+    pub yank_flash: bool,
 }
 
 impl Effects {
@@ -279,6 +281,7 @@ impl Effects {
             syntax: self.syntax || other.syntax,
             popup: self.popup || other.popup,
             picker: self.picker || other.picker,
+            yank_flash: self.yank_flash || other.yank_flash,
         }
     }
 
@@ -296,6 +299,7 @@ impl Effects {
             || self.syntax
             || self.popup
             || self.picker
+            || self.yank_flash
     }
 }
 
@@ -399,6 +403,7 @@ pub struct Editor {
     labels: Option<labels::JumpLabels>,
     /// The completion `auto-completion` will ask for after a pause.
     auto_completion: Option<auto_completion::AutoCompletion>,
+    yank_flash: Option<commands::YankFlash>,
     /// A completion was accepted during this event: it starts no pause.
     completion_accepted: bool,
     /// The last compile (Stage 11c-1), the directory a command runs in
@@ -496,6 +501,7 @@ impl Editor {
             next_object_request: 1,
             labels: None,
             auto_completion: None,
+            yank_flash: None,
             completion_accepted: false,
             compilation: None,
             working_dir: None,
