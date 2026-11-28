@@ -136,6 +136,8 @@ mod markers_tests;
 #[cfg(test)]
 mod objects_tests;
 #[cfg(test)]
+mod override_tests;
+#[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
 mod parity_tests;

@@ -65,6 +65,9 @@ pub enum CommandError {
     Unknown(CommandId),
     /// The owner was removed (DECISIONS 122).
     Retired(Owner),
+    /// No live command has this name, so there is nothing to override
+    /// (DECISIONS 138).
+    NothingToOverride(String),
 }
 
 impl fmt::Display for CommandError {
@@ -74,6 +77,7 @@ impl fmt::Display for CommandError {
             CommandError::BadName(n) => write!(f, "bad command name {n:?}"),
             CommandError::Unknown(id) => write!(f, "no command #{}", id.0.index),
             CommandError::Retired(o) => write!(f, "owner {} was removed", o.get()),
+            CommandError::NothingToOverride(n) => write!(f, "no command {n:?} to override"),
         }
     }
 }
@@ -86,6 +90,10 @@ struct Entry {
     owner: Owner,
     doc: String,
     run: Arc<CommandFn>,
+    /// The override registered over this one, if any (DECISIONS 138).
+    above: Option<CommandId>,
+    /// The command this one overrides, if any.
+    beneath: Option<CommandId>,
 }
 
 /// One command as listed by [`Commands::iter`].
@@ -97,7 +105,9 @@ pub struct CommandInfo<'a> {
     pub doc: &'a str,
 }
 
-/// The registry.
+/// The registry. A name's live commands form a stack of overrides
+/// (DECISIONS 138): `by_name` maps to the top, each entry links to the
+/// ones above and beneath it, and running any of them runs the top.
 #[derive(Clone, Default)]
 pub struct Commands {
     entries: Slots<Entry>,
@@ -126,32 +136,96 @@ impl Commands {
         if self.by_name.contains_key(name) {
             return Err(CommandError::Duplicate(name.to_owned()));
         }
-        let id = CommandId(
-            self.entries
-                .insert(Entry {
-                    name: name.to_owned(),
-                    owner,
-                    doc: doc.to_owned(),
-                    run,
-                })
-                .ok_or_else(|| CommandError::BadName(name.into()))?,
-        );
+        let id = self.insert(name, owner, doc, run, None)?;
         self.by_name.insert(name.to_owned(), id);
         Ok(id)
     }
 
+    /// Puts a command named `name` on top of the live one; `owner` must
+    /// not own a command of that name already.
+    pub(crate) fn push_override(
+        &mut self,
+        name: &str,
+        owner: Owner,
+        doc: &str,
+        run: Arc<CommandFn>,
+    ) -> Result<CommandId, CommandError> {
+        let top = self
+            .id(name)
+            .ok_or_else(|| CommandError::NothingToOverride(name.to_owned()))?;
+        if self.find(top, owner).is_some() {
+            return Err(CommandError::Duplicate(name.to_owned()));
+        }
+        let id = self.insert(name, owner, doc, run, Some(top))?;
+        self.entries.get_mut(top.0).expect("live top").above = Some(id);
+        self.by_name.insert(name.to_owned(), id);
+        Ok(id)
+    }
+
+    fn insert(
+        &mut self,
+        name: &str,
+        owner: Owner,
+        doc: &str,
+        run: Arc<CommandFn>,
+        beneath: Option<CommandId>,
+    ) -> Result<CommandId, CommandError> {
+        let key = self
+            .entries
+            .insert(Entry {
+                name: name.to_owned(),
+                owner,
+                doc: doc.to_owned(),
+                run,
+                above: None,
+                beneath,
+            })
+            .ok_or_else(|| CommandError::BadName(name.into()))?;
+        Ok(CommandId(key))
+    }
+
+    /// `owner`'s entry in the stack from `top` down, if any.
+    fn find(&self, top: CommandId, owner: Owner) -> Option<CommandId> {
+        let mut at = Some(top);
+        while let Some(id) = at {
+            let e = self.entries.get(id.0)?;
+            if e.owner == owner {
+                return Some(id);
+            }
+            at = e.beneath;
+        }
+        None
+    }
+
+    /// Removes `id`, splicing it out of its name's stack: what it
+    /// overrode is back where it was.
     pub(crate) fn remove(&mut self, id: CommandId) -> Result<(), CommandError> {
         let entry = self.entries.remove(id.0).ok_or(CommandError::Unknown(id))?;
-        self.by_name.remove(&entry.name);
+        if let Some(b) = entry.beneath.and_then(|b| self.entries.get_mut(b.0)) {
+            b.above = entry.above;
+        }
+        match entry.above.and_then(|a| self.entries.get_mut(a.0)) {
+            Some(a) => a.beneath = entry.beneath,
+            None => match entry.beneath {
+                Some(b) => {
+                    self.by_name.insert(entry.name, b);
+                }
+                None => {
+                    self.by_name.remove(&entry.name);
+                }
+            },
+        }
         Ok(())
     }
 
-    /// Removes every command of `owner`; returns their IDs.
+    /// Removes every command of `owner`, overridden or not; returns their
+    /// IDs.
     pub(crate) fn remove_owner(&mut self, owner: Owner) -> Vec<CommandId> {
         let ids: Vec<CommandId> = self
+            .entries
             .iter()
-            .filter(|c| c.owner == owner)
-            .map(|c| c.id)
+            .filter(|(_, e)| e.owner == owner)
+            .map(|(key, _)| CommandId(key))
             .collect();
         for &id in &ids {
             let _ = self.remove(id);
@@ -173,15 +247,19 @@ impl Commands {
         })
     }
 
-    /// Every live command, by slot: the built-ins in registration order,
-    /// then the rest (a removed command's slot is reused).
+    /// Every live command a name runs (the top of each stack of
+    /// overrides), by slot: the built-ins in registration order, then the
+    /// rest (a removed command's slot is reused).
     pub fn iter(&self) -> impl Iterator<Item = CommandInfo<'_>> {
-        self.entries.iter().map(|(key, e)| CommandInfo {
-            id: CommandId(key),
-            name: &e.name,
-            owner: e.owner,
-            doc: &e.doc,
-        })
+        self.entries
+            .iter()
+            .filter(|(_, e)| e.above.is_none())
+            .map(|(key, e)| CommandInfo {
+                id: CommandId(key),
+                name: &e.name,
+                owner: e.owner,
+                doc: &e.doc,
+            })
     }
 
     /// Slots in use or free (bounded by the most commands live at once).
@@ -192,6 +270,22 @@ impl Commands {
     /// The body of `id` (a reference count, no allocation).
     pub(crate) fn body(&self, id: CommandId) -> Option<Arc<CommandFn>> {
         Some(Arc::clone(&self.entries.get(id.0)?.run))
+    }
+
+    /// The command that runs for `id`: the top of its stack (one branch
+    /// when it is not overridden).
+    pub(crate) fn top(&self, id: CommandId) -> CommandId {
+        let mut id = id;
+        while let Some(above) = self.entries.get(id.0).and_then(|e| e.above) {
+            id = above;
+        }
+        id
+    }
+
+    /// What `owner`'s override of `name` overrides.
+    pub(crate) fn beneath(&self, owner: Owner, name: &str) -> Option<CommandId> {
+        let mine = self.find(self.id(name)?, owner)?;
+        self.entries.get(mine.0)?.beneath
     }
 }
 
@@ -216,6 +310,37 @@ impl Editor {
         self.commands.register(name, owner, doc, Arc::new(run))
     }
 
+    /// Overrides the live command named `name` (another owner's): `run`
+    /// runs wherever the name runs (its key bindings, the palette,
+    /// `:name`) until `owner` is removed, which restores what was beneath
+    /// (DECISIONS 138).
+    pub fn override_command(
+        &mut self,
+        name: &str,
+        owner: Owner,
+        doc: &str,
+        run: impl Fn(&mut Editor, &Context<'_>) -> Effects + 'static,
+    ) -> Result<CommandId, CommandError> {
+        self.owners
+            .check(owner)
+            .map_err(|_| CommandError::Retired(owner))?;
+        self.commands.push_override(name, owner, doc, Arc::new(run))
+    }
+
+    /// Runs the command `owner`'s override of `name` hides, so the
+    /// override can wrap it.
+    pub fn run_beneath(&mut self, owner: Owner, name: &str, cx: &Context<'_>) -> Effects {
+        match self.commands.beneath(owner, name) {
+            Some(id) => self.run_exact(id, cx),
+            None => {
+                let who = self
+                    .owner_name(owner)
+                    .map_or_else(|| owner.get().to_string(), str::to_owned);
+                self.notify(format_args!("owner {who} does not override {name:?}"))
+            }
+        }
+    }
+
     /// Removes a command. Key bindings to it then do nothing (and say so).
     pub fn remove_command(&mut self, id: CommandId) -> Result<(), CommandError> {
         self.commands.remove(id)
@@ -224,6 +349,12 @@ impl Editor {
     /// Runs command `id`. An unknown ID changes nothing and sets the
     /// message.
     pub fn run(&mut self, id: CommandId, cx: &Context<'_>) -> Effects {
+        let id = self.commands.top(id);
+        self.run_exact(id, cx)
+    }
+
+    /// Runs `id` itself, not what overrides it.
+    fn run_exact(&mut self, id: CommandId, cx: &Context<'_>) -> Effects {
         self.delivering(|ed| match ed.commands.body(id) {
             Some(body) => body(ed, cx),
             None => ed.notify(CommandError::Unknown(id)),
