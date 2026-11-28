@@ -1216,6 +1216,67 @@ fn a_recorded_session_replays() {
     assert_eq!(fs::read_to_string(&doc).unwrap(), "abc\n");
 }
 
+/// Stage 12c: a trace records the init script's hash; `--replay` with the
+/// same `--init` replays without a warning, and without it warns.
+#[test]
+fn a_trace_recorded_with_an_init_plugin_replays_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    let trace = dir.path().join("session.jsonl");
+    fs::write(&doc, "abc\n").unwrap();
+    let init = write_files(
+        dir.path(),
+        &[(
+            "init.luau",
+            r#"local ed = ...
+ed:command("stamp", "", function(ed)
+    local v = ed:focus()
+    ed:propose(v, ed:revision(v), { 0, 0, "Z" })
+end)
+ed:bind("normal", { Q = "stamp" })"#,
+        )],
+    );
+    let mut s = Session::start(
+        &[Path::new("--init"), &init, &doc],
+        &[("FLASH_TRACE", trace.to_str().unwrap())],
+    );
+    s.wait_ready();
+    s.send(b"Q:q\r");
+    s.wait_until("the quit question", |s| s.text().contains("quit anyway"));
+    s.send(b"y");
+    assert!(s.wait_exit().success());
+    let recorded = fs::read_to_string(&trace).unwrap();
+    let header = recorded.lines().next().unwrap();
+    assert!(header.contains(r#""init":"#), "{header}");
+    let replay = |with_init: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_flash"));
+        cmd.arg("--replay").arg(&trace);
+        if with_init {
+            cmd.arg("--init").arg(&init);
+        }
+        cmd.output().unwrap()
+    };
+    let same = replay(true);
+    assert!(
+        same.status.success(),
+        "{}",
+        String::from_utf8_lossy(&same.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&same.stderr).contains("warning"),
+        "{}",
+        String::from_utf8_lossy(&same.stderr)
+    );
+    let without = replay(false);
+    assert!(without.status.success());
+    assert!(
+        String::from_utf8_lossy(&without.stderr).contains("recorded with init"),
+        "{}",
+        String::from_utf8_lossy(&without.stderr)
+    );
+    assert_eq!(fs::read_to_string(&doc).unwrap(), "abc\n");
+}
+
 /// PLAN Stage 7: a config file binds keys at startup, and after the file
 /// changes `:config-reload` applies the new bindings without a restart.
 #[test]

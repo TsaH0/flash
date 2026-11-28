@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use flash_core::{Editor, Effects, OptionId, OptionValue, Owner, PluginOp};
+use flash_core::{Editor, Effects, OptionId, OptionValue, Owner, PluginOp, Text, trace};
 use flash_plugin::{Host, Limits};
 
 /// The init script: `cli` (`--init`), else
@@ -29,6 +29,13 @@ pub fn init_path_from(
     let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
     cli.or_else(|| nonempty(xdg).map(|d| d.join("flash/init.luau")))
         .or_else(|| nonempty(home).map(|h| h.join(".config/flash/init.luau")))
+}
+
+/// The [`trace::content_hash`] of the init script at `path`, if it can be
+/// read: a trace's `init` (Stage 12c).
+pub fn init_hash(path: Option<&Path>) -> Option<u64> {
+    let source = fs::read_to_string(path?).ok()?;
+    Some(trace::content_hash(&Text::from(source.as_str())))
 }
 
 /// The plugin limits the options set (DECISIONS 143).

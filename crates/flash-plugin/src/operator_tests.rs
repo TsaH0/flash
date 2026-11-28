@@ -143,6 +143,7 @@ fn a_trace_recorded_with_the_plugin_replays_identically() {
         size: (80, 24),
         cursor: 0,
         config: None,
+        init: None,
     };
     let mut recorded = Vec::new();
     let live = {

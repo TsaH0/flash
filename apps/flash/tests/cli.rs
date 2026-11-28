@@ -107,6 +107,7 @@ fn replay_prints_latency_summary() {
         size: (80, 24),
         cursor: 0,
         config: None,
+        init: None,
     };
     let events = [
         Event::Key(KeyEvent::plain(KeyCode::Char('x'))),
@@ -151,6 +152,7 @@ fn replay_warns_when_the_config_differs() {
         size: (80, 24),
         cursor: 0,
         config: Some(content_hash(&Text::from(config_text))),
+        init: None,
     };
     let trace = dir.join("session.jsonl");
     write_trace(
@@ -194,6 +196,7 @@ fn replay_rejects_bad_traces() {
         size: (80, 24),
         cursor: 0,
         config: None,
+        init: None,
     };
     let mismatch = dir.join("mismatch.jsonl");
     write_trace(&mismatch, &header, &[]);

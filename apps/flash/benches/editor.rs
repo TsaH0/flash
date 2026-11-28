@@ -76,6 +76,7 @@ fn trace_for(fx: &Fixture, text: &Text, width: u16, height: u16) -> (TraceHeader
         size: (width, height),
         cursor: middle as u64,
         config: None,
+        init: None,
     };
     let events = pattern();
     let mut writer = TraceWriter::new(Vec::new(), &header).unwrap();
