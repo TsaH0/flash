@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """PTY burst profile for Flash: spaced keys vs. bursts written at once.
 
-Usage: python3 bench/pty_burst.py target/release/flash [MODE...]
+Usage: python3 bench/pty_burst.py target/release/flash [--plugin FILE]
+       [--keys N] [MODE...]
+`--plugin FILE` starts Flash with that plugin (Stage 12b); `--env K=V`
+sets a variable for Flash (others starting FLASH_ are cleared); `--keys N`
+writes N keys in the typing modes (spaced: N writes; burst: N/32 writes
+of 32 keys; default 300 and 1280).
 Modes: spaced, burst (typing in insert mode), spaced-motion, burst-motion
 (`jk` in normal mode), picker and picker-yes (Stage 11c-2: see
 `run_picker`). One JSON
@@ -63,7 +68,7 @@ def drain(master, until, quiet_ns=None):
     return bytes(out), last
 
 
-def run(binary, mode):
+def run(binary, mode, extra=(), keys=None, extra_env=None):
     with tempfile.TemporaryDirectory(prefix="flash-burst-") as tmp:
         path = Path(tmp) / "medium.rs"
         path.write_text(FIXTURE)
@@ -71,10 +76,11 @@ def run(binary, mode):
         env = {k: v for k, v in os.environ.items() if not k.startswith("FLASH_")}
         env.update(TERM="xterm-256color", XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp,
                    XDG_DATA_HOME=tmp, XDG_STATE_HOME=tmp, FLASH_LATENCY_LOG=str(log))
+        env.update(extra_env or {})
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         os.set_blocking(master, False)
-        child = subprocess.Popen(["setsid", binary, str(path)], cwd=tmp, env=env,
+        child = subprocess.Popen(["setsid", binary, *extra, str(path)], cwd=tmp, env=env,
                                  stdin=slave, stdout=slave, stderr=subprocess.PIPE)
         try:
             deadline = now() + 10_000_000_000
@@ -96,7 +102,8 @@ def run(binary, mode):
             spans, attempted, timeouts, late = [], 0, 0, 0
             letters = b"jk" * 16 if motion else b"abcdefghijklmnopqrstuvwxyzABCDEF"
             spaced = mode.startswith("spaced")
-            for i in range(300 if spaced else 40):
+            writes = (keys or 300) if spaced else max(1, (keys or 1280) // 32)
+            for i in range(writes):
                 if drain(master, now())[0]:
                     late += 1
                 t = now()
@@ -379,8 +386,23 @@ if __name__ == "__main__":
     binary = os.path.abspath(sys.argv[1])
     if not os.access(binary, os.X_OK):
         sys.exit(f"{sys.argv[1]}: not an executable")
-    for mode in sys.argv[2:] or ["spaced", "burst", "spaced-motion", "burst-motion"]:
+    args, extra, keys, modes, extra_env = sys.argv[2:], [], None, [], {}
+    while args:
+        arg = args.pop(0)
+        if arg == "--plugin" and args:
+            extra = ["--plugin", os.path.abspath(args.pop(0))]
+        elif arg == "--env" and args:
+            k, _, v = args.pop(0).partition("=")
+            extra_env[k] = v
+        elif arg == "--keys" and args:
+            keys = int(args.pop(0))
+        else:
+            modes.append(arg)
+    for mode in modes or ["spaced", "burst", "spaced-motion", "burst-motion"]:
         if mode.startswith("picker"):
             print(json.dumps(run_picker(binary, heavy=mode == "picker-yes")))
         else:
-            print(json.dumps(run(binary, mode)))
+            out = run(binary, mode, extra, keys, extra_env)
+            out["plugin"] = extra[1] if extra else None
+            out["env"] = extra_env
+            print(json.dumps(out))

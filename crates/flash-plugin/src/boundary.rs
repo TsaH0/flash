@@ -214,18 +214,45 @@ fn innermost(e: &mlua::Error) -> String {
     }
 }
 
-/// What a finished entry reports: everything may have changed; an error
-/// is the editor's message and the host's last error.
+/// The focused view, its document's revision and its selection version:
+/// compared before and after an entry, to report what it changed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    focus: Option<ViewId>,
+    revision: Option<Revision>,
+    selection: Option<u64>,
+}
+
+fn seen(ed: &Editor) -> Seen {
+    let focus = ed.focus();
+    let doc = focus.and_then(|v| ed.view_document(v));
+    Seen {
+        focus,
+        revision: doc.map(|(_, d)| d.revision()),
+        selection: focus
+            .zip(doc)
+            .and_then(|(v, (_, d))| d.selection_version(v)),
+    }
+}
+
+/// What a finished entry reports: the focused view's text or selection if
+/// they changed (and so its scroll), as a native command would; an error
+/// is the editor's message and the host's last error. Reporting more makes
+/// the frontend redo work for nothing on every key (12b, M5).
 fn settle(
     ed: &mut Editor,
     shared: &Shared,
     owner: Owner,
+    before: Seen,
     result: Result<(), PluginError>,
 ) -> Effects {
+    let after = seen(ed);
+    let text = after.revision != before.revision || after.focus != before.focus;
+    let selection = text || after.selection != before.selection;
     let mut fx = Effects {
-        text: true,
-        selection: true,
-        scroll: true,
+        text,
+        selection,
+        scroll: selection,
         ..Effects::default()
     };
     if let Err(e) = result {
@@ -256,11 +283,12 @@ fn command_body(
         };
         let arg = cx.arg.map(str::to_owned);
         let budget = shared.limits.command_budget;
+        let before = seen(ed);
         let result = lua
             .registry_value::<Function>(&key)
             .map_err(classify)
             .and_then(|f| enter(&lua, &shared, owner, budget, ed, |h| f.call::<()>((h, arg))));
-        settle(ed, &shared, owner, result)
+        settle(ed, &shared, owner, before, result)
     })
 }
 
@@ -278,6 +306,7 @@ fn hook_body(
             return Effects::default();
         };
         let budget = shared.limits.hook_budget;
+        let before = seen(ed);
         let kinds = events.iter().map(|e| kind_name(e.kind()));
         let result = lua
             .create_sequence_from(kinds)
@@ -288,7 +317,7 @@ fn hook_body(
                     f.call::<()>((h, batch))
                 })
             });
-        settle(ed, &shared, owner, result)
+        settle(ed, &shared, owner, before, result)
     })
 }
 
@@ -367,7 +396,11 @@ fn register_editor(lua: &Lua) -> mlua::Result<()> {
                     "ranges: anchor, head pairs, at least one",
                 ));
             }
-            let ranges = ends.as_chunks::<2>().0.iter().map(|&[a, h]| Range::new(a, h));
+            let ranges = ends
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[a, h]| Range::new(a, h));
             let sel = Selection::new(ranges, 0).map_err(mlua::Error::external)?;
             ed.set_selection(view, sel).map_err(mlua::Error::external)
         });

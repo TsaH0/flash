@@ -21,6 +21,9 @@ pub struct Summary {
     pub p50: u64,
     pub p95: u64,
     pub p99: u64,
+    /// The 99.9th percentile (stages only print it: 12b's collector
+    /// measurement, DECISIONS 129).
+    pub p999: u64,
     pub max: u64,
 }
 
@@ -35,6 +38,7 @@ pub fn summarize(samples: &[u64]) -> Option<Summary> {
         p50: pct(0.50),
         p95: pct(0.95),
         p99: pct(0.99),
+        p999: pct(0.999),
         max,
     })
 }
@@ -178,6 +182,7 @@ impl Stages {
                 p50: 0,
                 p95: 0,
                 p99: 0,
+                p999: 0,
                 max: 0,
             })
         };
@@ -217,8 +222,8 @@ impl Stages {
                 json.push(',');
             }
             json.push_str(&format!(
-                r#""{name}":{{"p50_ns":{},"p95_ns":{},"p99_ns":{},"max_ns":{}}}"#,
-                s.p50, s.p95, s.p99, s.max
+                r#""{name}":{{"p50_ns":{},"p95_ns":{},"p99_ns":{},"p999_ns":{},"max_ns":{}}}"#,
+                s.p50, s.p95, s.p99, s.p999, s.max
             ));
         }
         json.push_str(&format!(
@@ -418,6 +423,7 @@ impl LspTimes {
                     p50: 0,
                     p95: 0,
                     p99: 0,
+                    p999: 0,
                     max: 0,
                 })
                 .to_json("")
@@ -550,6 +556,9 @@ mod tests {
     #[test]
     fn summarize_percentiles() {
         assert!(summarize(&[]).is_none());
+        let thousand: Vec<u64> = (1..=1000).collect();
+        let t = summarize(&thousand).unwrap();
+        assert_eq!((t.p99, t.p999, t.max), (991, 1000, 1000));
         let samples: Vec<u64> = (1..=100).rev().collect();
         let s = summarize(&samples).unwrap();
         assert_eq!(
@@ -590,7 +599,7 @@ mod tests {
         );
         assert!(json.contains(r#""stages":{"queue":{"p50_ns":3,"#), "{json}");
         assert!(
-            json.contains(r#""flush":{"p50_ns":30,"p95_ns":30,"p99_ns":30,"max_ns":30},"requests":{"p50_ns":40,"p95_ns":40,"p99_ns":40,"max_ns":40},"take_requests":{"p50_ns":10,"p95_ns":10,"p99_ns":10,"max_ns":10}}"#),
+            json.contains(r#""flush":{"p50_ns":30,"p95_ns":30,"p99_ns":30,"p999_ns":30,"max_ns":30},"requests":{"p50_ns":40,"p95_ns":40,"p99_ns":40,"p999_ns":40,"max_ns":40},"take_requests":{"p50_ns":10,"p95_ns":10,"p99_ns":10,"p999_ns":10,"max_ns":10}}"#),
             "{json}"
         );
         assert!(
