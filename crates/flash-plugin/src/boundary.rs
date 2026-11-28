@@ -13,7 +13,7 @@
 use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use flash_core::{Context, Editor, EditorEvent, Effects, EventKinds, Owner, Revision, ViewId};
 use mlua::{
@@ -37,6 +37,12 @@ pub(crate) struct Shared {
     fx: Cell<Effects>,
     /// The init script's owner: the one that may `load_plugin`.
     pub(crate) init: Cell<Option<Owner>>,
+    /// The view the running command was asked to act on, if any: what an
+    /// override's `run_beneath` passes on (owner review of 12c).
+    pub(crate) target: Cell<Option<ViewId>>,
+    /// The dispatch the last hook ran in, and when its hooks' shared
+    /// budget runs out (owner review of 12c).
+    dispatch: Cell<(u64, Option<Instant>)>,
 }
 
 impl Shared {
@@ -46,6 +52,10 @@ impl Shared {
 
     pub(crate) fn set_limits(&self, limits: Limits) {
         self.limits.set(limits);
+    }
+
+    pub(crate) fn limits(&self) -> Limits {
+        self.limits.get()
     }
 }
 
@@ -109,6 +119,8 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         error: Cell::new(None),
         fx: Cell::new(Effects::default()),
         init: Cell::new(None),
+        target: Cell::new(None),
+        dispatch: Cell::new((0, None)),
     });
     let clock = Rc::clone(&shared);
     lua.set_interrupt(move |_| match clock.deadline.get() {
@@ -153,9 +165,9 @@ pub(crate) fn run_chunk(
         .set_environment(env.clone())
         .into_function()
         .map_err(|e| PluginError::Load(innermost(&e)))?;
-    let budget = shared.limits.get().command_budget;
+    let due = Instant::now() + shared.limits.get().command_budget;
     let before = seen(editor);
-    let result = enter(lua, shared, owner, budget, editor, |handle| {
+    let result = enter(lua, shared, owner, due, editor, |handle| {
         chunk.call::<()>(handle)
     });
     // Taken either way: a failed load's effects are not the next entry's.
@@ -178,7 +190,7 @@ fn enter(
     lua: &Lua,
     shared: &Shared,
     owner: Owner,
-    budget: Duration,
+    due: Instant,
     editor: &mut Editor,
     call: impl FnOnce(AnyUserData) -> mlua::Result<()>,
 ) -> Result<(), PluginError> {
@@ -190,10 +202,9 @@ fn enter(
     }
     shared.depth.set(depth + 1);
     let outer = shared.deadline.get();
-    let mine = Instant::now() + budget;
     shared
         .deadline
-        .set(Some(outer.map_or(mine, |due| due.min(mine))));
+        .set(Some(outer.map_or(due, |outer| outer.min(due))));
     let result = editor.acting_as(owner, |ed| {
         lua.scope(|scope| {
             let handle = scope.create_any_userdata_ref_mut(ed)?;
@@ -320,16 +331,18 @@ pub(crate) fn command_body(
         };
         let arg = cx.arg.map(str::to_owned);
         let count = cx.count.map(std::num::NonZeroUsize::get);
-        let budget = shared.limits.get().command_budget;
+        let due = Instant::now() + shared.limits.get().command_budget;
         let before = seen(ed);
+        let outer_target = shared.target.replace(cx.view);
         let result = lua
             .registry_value::<Function>(&key)
             .map_err(classify)
             .and_then(|f| {
-                enter(&lua, &shared, owner, budget, ed, |h| {
+                enter(&lua, &shared, owner, due, ed, |h| {
                     f.call::<()>((h, arg, count))
                 })
             });
+        shared.target.set(outer_target);
         settle(ed, &shared, owner, before, result)
     })
 }
@@ -347,15 +360,23 @@ pub(crate) fn hook_body(
         let Some(lua) = weak.try_upgrade() else {
             return Effects::default();
         };
-        let budget = shared.limits.get().hook_budget;
+        // One budget for every hook on this dispatch, counting from the
+        // first, before its event tables are built (owner review of 12c).
+        let now = Instant::now();
+        let due = match shared.dispatch.get() {
+            (id, Some(due)) if id == ed.dispatch_id() => due,
+            _ => now + shared.limits.get().hook_budget,
+        };
+        shared.dispatch.set((ed.dispatch_id(), Some(due)));
         let before = seen(ed);
+        if now >= due {
+            return settle(ed, &shared, owner, before, Err(PluginError::Interrupted));
+        }
         let result = event_tables(&lua, ed, events)
             .and_then(|batch| Ok((lua.registry_value::<Function>(&key)?, batch)))
             .map_err(classify)
             .and_then(|(f, batch)| {
-                enter(&lua, &shared, owner, budget, ed, |h| {
-                    f.call::<()>((h, batch))
-                })
+                enter(&lua, &shared, owner, due, ed, |h| f.call::<()>((h, batch)))
             });
         settle(ed, &shared, owner, before, result)
     })
@@ -381,7 +402,8 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
             EditorEvent::ModeChanged { view: v, to, .. } => {
                 t.raw_set("kind", "mode")?;
                 t.raw_set("view", view(v)?)?;
-                t.raw_set("mode", ed.modes().info(to).map(|m| m.name))?;
+                // Named even if the mode was removed since (owner review).
+                t.raw_set("mode", ed.modes().name_of(to))?;
             }
             EditorEvent::ViewOpened { view: v } => {
                 t.raw_set("kind", "view-opened")?;
