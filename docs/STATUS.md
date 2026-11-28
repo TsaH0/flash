@@ -556,11 +556,11 @@ have been verified by the PTY measurements.
   pieces with the stop flag between them.
 - Stage 12 (was 11): Luau scripting and plugins, as in [PLAN.md](PLAN.md).
   Plan approved 2026-11-28 (DECISIONS 122–131). **12a (the plugin-ready
-  core) done on branch `stage-12`, awaiting the owner's approval**
+  core) approved by the owner (2026-11-28) at `ca3a621`** (DECISIONS 133)
   (`docs/stages/stage-12a.md`): owners, slot-reusing registries, owned
   option kinds, revision-checked proposals, per-view plugin state, owned
   pending work. 12b (`flash-plugin`, the Luau measurement, the Stage 13
-  gate) follows the approval.
+  gate) in progress on the same branch.
 - Stage 13 (owner request 2026-11-22, PLAN revision 5): a Neovim keymap
   preset beside Helix's, after Stage 12; design and parity table approved
   before it is built.
