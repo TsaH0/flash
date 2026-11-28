@@ -176,3 +176,30 @@ fn a_thousand_override_cycles_keep_the_registry_bounded() {
     press(&mut ed, "d");
     assert_eq!(text(&ed, v), "bc", "the built-in is back on top");
 }
+
+#[test]
+fn bind_keys_takes_an_argument_like_the_config() {
+    let (mut ed, v) = editor("abcdef");
+    let p = ed.new_owner("p").unwrap();
+    ed.bind_keys(
+        p,
+        crate::ModeId::NORMAL,
+        &[("Q", "count 3"), ("W", "count  ")],
+    )
+    .unwrap();
+    press(&mut ed, "Q l");
+    let head = ed.selection(v).unwrap().primary().head();
+    assert_eq!(head, 4, "count 3 then l moves three");
+    let seq = parse_sequence("Q").unwrap();
+    let action = ed.keymap().lookup(crate::ModeId::NORMAL, &seq).unwrap();
+    assert_eq!(action.arg.as_deref(), Some("3"));
+    let blank = parse_sequence("W").unwrap();
+    assert_eq!(
+        ed.keymap()
+            .lookup(crate::ModeId::NORMAL, &blank)
+            .unwrap()
+            .arg,
+        None,
+        "a blank argument is none"
+    );
+}

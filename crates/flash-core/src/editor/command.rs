@@ -420,7 +420,8 @@ impl std::error::Error for BindError {}
 impl Editor {
     /// Sets `owner`'s key layer for `mode`, replacing the one it had: each
     /// `(keys, command)` binds a key sequence (`"g Q"`) to a live command
-    /// by name. Layers rank as in the keymap: the user's config above
+    /// by name, with an optional argument after a space (`"count 3"`, as
+    /// in the config). Layers rank as in the keymap: the user's config above
     /// plugins above the default config. The layer goes when its owner or
     /// its mode is removed; a removed owner binds nothing (Stage 12b, for
     /// plugins).
@@ -440,11 +441,17 @@ impl Editor {
                     keys: keys.to_owned(),
                     reason: e.to_string(),
                 })?;
+                // `"command [argument]"`, as in the config (`"count 3"`).
+                let (name, arg) = match command.trim().split_once(' ') {
+                    Some((name, arg)) => (name, Some(arg.trim())),
+                    None => (command.trim(), None),
+                };
                 let id = self
                     .commands
-                    .id(command)
-                    .ok_or_else(|| BindError::UnknownCommand(command.to_owned()))?;
-                Ok((seq, super::Bind::Command { id, arg: None }))
+                    .id(name)
+                    .ok_or_else(|| BindError::UnknownCommand(name.to_owned()))?;
+                let arg = arg.filter(|a| !a.is_empty()).map(Arc::from);
+                Ok((seq, super::Bind::Command { id, arg }))
             })
             .collect::<Result<Vec<_>, BindError>>()?;
         self.keymap.set_layer(owner, mode, layer);

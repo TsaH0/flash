@@ -443,6 +443,40 @@ ed:notify("churning")"#,
     assert_eq!(fs::read_to_string(doc).unwrap(), "XYabc\n");
 }
 
+/// The demonstration mode (`plugins/lines.luau`), loaded by an init
+/// script, moves a line in the real terminal.
+#[test]
+fn the_lines_mode_moves_a_line_up_in_the_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "a\nbb\nccc\n").unwrap();
+    let lines = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/lines.luau");
+    let init = write_files(
+        dir.path(),
+        &[(
+            "init.luau",
+            &format!(
+                "local ed = ... ed:load_plugin({:?})",
+                lines.to_str().unwrap()
+            ),
+        )],
+    );
+    let mut s = Session::start(&[Path::new("--init"), &init, &doc], &[]);
+    s.wait_ready();
+    s.wait_until("lines loaded", |s| s.text().contains("loaded lines"));
+    s.send(b"j l");
+    s.wait_until("the lines mode", |s| s.text().contains("LINES"));
+    s.send(b"K");
+    s.wait_until("the move", |s| s.text().contains("[+]"));
+    // Esc alone: followed at once by `:` it would read as Alt-:.
+    let before = s.text().len();
+    s.send(b"\x1b");
+    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
+    s.send(b":wq\r");
+    assert!(s.wait_exit().success());
+    assert_eq!(fs::read_to_string(doc).unwrap(), "bb\na\nccc\n");
+}
+
 #[test]
 fn a_broken_init_script_is_reported_and_config_still_applies() {
     for (source, says) in [

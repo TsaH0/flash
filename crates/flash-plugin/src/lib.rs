@@ -400,4 +400,6 @@ mod api_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
+mod lines_tests;
+#[cfg(test)]
 mod operator_tests;
