@@ -756,12 +756,8 @@ esc = "prompt-no"
 "diagnostic.warning" = { fg = "yellow", modifiers = ["underline"] }
 "diagnostic.info" = { fg = "blue", modifiers = ["underline"] }
 "diagnostic.hint" = "underline"
-# The status line (DECISIONS 116): the mode's name in a colored badge
-# (`ui.statusline.<mode>`; a mode without one is bold), the rest reversed.
+# The status line: one reversed row.
 "ui.statusline" = "reverse"
-"ui.statusline.normal" = { fg = "black", bg = "blue", modifiers = ["bold"] }
-"ui.statusline.insert" = { fg = "black", bg = "green", modifiers = ["bold"] }
-"ui.statusline.select" = { fg = "black", bg = "magenta", modifiers = ["bold"] }
 "ui.prompt" = {}
 # Split lines, popup borders and line numbers dimmed (gray: bright black),
 # so they frame the text without competing with it (DECISIONS 116).
