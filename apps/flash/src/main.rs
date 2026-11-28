@@ -83,7 +83,7 @@ macro_rules! warn {
 }
 
 const USAGE: &str = "usage: flash [--config <file>] [--init <file>] [--tab-width N] [file]\n       \
-                     flash --replay <trace> [--config <file>]\n       flash --help\n\n\
+                     flash --replay <trace> [--config <file>] [--init <file>]\n       flash --help\n\n\
                      --init <file>  the Luau init script (default: init.luau beside config.toml)";
 
 /// How long one batch may keep draining queued events before rendering.
@@ -106,7 +106,11 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Replay { trace, config }) => replay(&trace, config).map(|()| Exit::Quit),
+        Ok(Command::Replay {
+            trace,
+            config,
+            init,
+        }) => replay(&trace, config, init.as_deref()).map(|()| Exit::Quit),
         Ok(Command::Edit {
             path,
             tab_width,
@@ -140,6 +144,7 @@ enum Command {
     Replay {
         trace: PathBuf,
         config: Option<PathBuf>,
+        init: Option<PathBuf>,
     },
     Edit {
         path: Option<PathBuf>,
@@ -184,10 +189,14 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         }
     }
     match replay {
-        Some(_) if path.is_some() || tab_width.is_some() || init.is_some() => {
-            Err("--replay takes only a trace file (and --config)".to_owned())
+        Some(_) if path.is_some() || tab_width.is_some() => {
+            Err("--replay takes only a trace file (and --config, --init)".to_owned())
         }
-        Some(trace) => Ok(Command::Replay { trace, config }),
+        Some(trace) => Ok(Command::Replay {
+            trace,
+            config,
+            init,
+        }),
         None => Ok(Command::Edit {
             path,
             tab_width,
@@ -313,6 +322,7 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
                 size: (width, height),
                 cursor: 0,
                 config: config_hash,
+                init: flash_app::plugins::init_hash(settings.init.as_deref()),
             };
             let file = File::create(&trace_path)
                 .map_err(|e| format!("{}: {e}", Path::new(&trace_path).display()))?;
@@ -1222,12 +1232,13 @@ fn lsp_event(editor: &mut Editor, lsp: &Lsp, times: &mut LspTimes, event: LspEve
 
 /// Replays a trace headless: every event through the editor at its
 /// recorded time, each frame rendered into a memory sink; prints one JSON
-/// latency summary line. Searches run synchronously; every other request
-/// is dropped: a replay never touches a file or the terminal. Keys mean
-/// what a config binds them to: `config` (or the default keymap) is
-/// applied, and a mismatch with the recorded config is reported on
-/// stderr.
-fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
+/// latency summary line. Searches and plugin requests run synchronously;
+/// every other request is dropped: a replay touches no file but the
+/// plugins' and never the terminal. Keys mean what a config and the init
+/// script's plugins bind them to: `config` (or the default keymap) and
+/// `init` (or none) are applied, and a mismatch with the recorded config
+/// or init script is reported on stderr.
+fn replay(trace_path: &Path, config: Option<PathBuf>, init: Option<&Path>) -> Result<(), String> {
     let file = File::open(trace_path).map_err(|e| format!("{}: {e}", trace_path.display()))?;
     let at = |e: trace::TraceError| format!("{}: {e}", trace_path.display());
     let mut reader = TraceReader::new(BufReader::new(file), DEFAULT_MAX_LINE).map_err(at)?;
@@ -1267,6 +1278,24 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
             }
         );
     }
+    // The init script given, as the session ran it: its plugin requests
+    // are served here, synchronously (Stage 12c).
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut editor, init);
+    for request in editor.take_requests() {
+        if let Request::Plugin { by, op } = request {
+            plugins.serve(&mut editor, by, op);
+        }
+    }
+    let given = flash_app::plugins::init_hash(init);
+    if given != reader.header().init {
+        let show = |h: Option<u64>| h.map_or("none".to_owned(), |h| format!("{h:x}"));
+        warn!(
+            "flash: warning: the trace was recorded with init {}, replaying with {}",
+            show(reader.header().init),
+            show(given)
+        );
+    }
     let mut renderer = Renderer::new();
     renderer.set_strategy(strategy_from_env());
     let mut sink: Vec<u8> = Vec::with_capacity(1 << 16);
@@ -1290,6 +1319,7 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
             for request in editor.take_requests() {
                 match request {
                     Request::Search(job) => fx = fx.or(editor.search_done(job.run())),
+                    Request::Plugin { by, op } => fx = fx.or(plugins.serve(&mut editor, by, op)),
                     Request::PickerMatch(job) => {
                         matched = true;
                         if let Some(done) = pick::run_match(&job) {

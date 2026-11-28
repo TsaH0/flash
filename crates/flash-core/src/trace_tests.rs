@@ -18,6 +18,7 @@ fn header_for(text: &Text) -> TraceHeader {
         size: (40, 12),
         cursor: 0,
         config: None,
+        init: None,
     }
 }
 
@@ -373,4 +374,27 @@ fn the_line_limit_excludes_a_crlf_terminator() {
             "one byte over"
         );
     }
+}
+
+#[test]
+fn a_header_without_init_reads_as_none() {
+    let text = Text::from("abc");
+    let old = r#"{"flash_trace":1,"document":{"fixture":"test"},"len":3,"hash":0,"size":[40,12],"cursor":0}"#;
+    let old = format!("{old}\n");
+    let reader = TraceReader::new(old.as_bytes(), DEFAULT_MAX_LINE).unwrap();
+    assert_eq!(reader.header().init, None);
+    let header = TraceHeader {
+        init: Some(42),
+        ..header_for(&text)
+    };
+    let bytes = write_trace(&header, &[]);
+    let line = String::from_utf8_lossy(&bytes);
+    assert!(line.contains(r#""init":42"#), "{line}");
+    let reader = TraceReader::new(bytes.as_slice(), DEFAULT_MAX_LINE).unwrap();
+    assert_eq!(reader.header().init, Some(42));
+    let none = write_trace(&header_for(&text), &[]);
+    assert!(
+        !String::from_utf8_lossy(&none).contains("init"),
+        "absent when None"
+    );
 }
