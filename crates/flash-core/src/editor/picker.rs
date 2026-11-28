@@ -385,6 +385,8 @@ impl Editor {
         self.next_picker += 1;
         p.reopened(id);
         self.picker = Some(p);
+        // Reopened now: whoever acts now owns it (DECISIONS 127).
+        self.plugins.picker = self.acting();
         fx
     }
 

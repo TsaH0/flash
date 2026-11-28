@@ -732,6 +732,7 @@ impl Editor {
             self.tiling.remove(view);
             self.drop_jumps(view);
             self.options.forget_view(view);
+            self.forget_view_state(view);
             self.emit(EditorEvent::ViewClosed { view });
         }
         self.forget_jumps_in(doc);

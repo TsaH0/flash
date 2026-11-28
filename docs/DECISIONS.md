@@ -4637,3 +4637,25 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   with the owner's written amendment of §2.10's hot-path rule, recorded
   as its own DECISIONS entry. If any check fails, they are native
   `flash-core` primitives in Stage 13 and §2.10 stands.
+
+## 132 — Stage 12a gate review
+
+- **Date:** 2026-11-28 (the gate's review, in this session: the owner
+  asked on 2026-11-27 for branch reviews without a paid agent).
+- **Fixed, each with a test that failed first:**
+  - Reopening the last picker (`picker-last`) did not record who acted,
+    so a picker a plugin opened, closed and the user reopened closed with
+    the plugin (`a_picker_the_user_reopens_is_the_users`).
+  - `close_document` removed its views without their plugin state, so
+    the values stayed alive (`closing_a_document_drops_its_views_state`).
+  - `apply_config` (public) took a removed owner and set its key layers;
+    it now refuses with one error and changes nothing
+    (`a_removed_owner_cannot_apply_a_config`).
+- **Rulings:** the deadlines a plugin owns are the automatic completion
+  and the yank flash (and its picker's requery); a key prefix being typed
+  is the user's. Hooks delivered while a plugin acts run with it acting;
+  12b's `Host` sets the acting owner per entry into a script.
+- **Left (minor):** a definition reply already used by a removed plugin's
+  call still moves the cursor when its file finishes loading; owner
+  records keep 16 bytes per owner ever allocated; `Hooks::scanned` is an
+  always-on counter that only a test reads.
