@@ -244,6 +244,7 @@ impl Editor {
     pub(super) fn next_run_id(&mut self) -> RunId {
         let id = RunId(self.next_run);
         self.next_run += 1;
+        self.record_run(id);
         id
     }
 

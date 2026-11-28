@@ -259,6 +259,7 @@ impl Editor {
         self.hooks.remove_owner(owner);
         self.remove_markers_of(owner);
         self.remove_languages_of(owner);
+        self.remove_plugin_work(owner);
         self.refresh_options();
     }
 }

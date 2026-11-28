@@ -802,6 +802,7 @@ impl Editor {
         let written = self.write_register(register, pieces);
         let flash = written.is_ok() && register != '_';
         if flash {
+            self.plugins.yank_flash = self.acting();
             self.yank_flash = self.view_document(view).and_then(|(v, doc)| {
                 let selection = doc.selection(view)?;
                 let ranges = if primary_only {

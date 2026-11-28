@@ -60,6 +60,7 @@ mod options;
 mod owner;
 mod pending_input;
 mod picker;
+mod plugin_state;
 mod prompt;
 mod propose;
 mod registers;
@@ -88,6 +89,7 @@ pub use options::{
     OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Scope, ViewOptions,
 };
 pub use owner::{Owner, OwnerError};
+pub use plugin_state::{MAX_VIEW_KEYS, ViewStateError};
 pub use prompt::{Prompt, PromptKind, ShellAction};
 pub use propose::ProposeError;
 pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
@@ -141,6 +143,8 @@ mod parity_tests;
 mod pending_input_tests;
 #[cfg(test)]
 mod picker_tests;
+#[cfg(test)]
+mod plugin_state_tests;
 #[cfg(test)]
 mod propose_tests;
 #[cfg(test)]
@@ -336,6 +340,8 @@ pub struct Editor {
     modes: Modes,
     /// Allocated owners and which are retired (DECISIONS 122).
     owners: owner::Owners,
+    /// Plugin view state, the acting owner, owned work (DECISIONS 126–127).
+    plugins: plugin_state::PluginState,
     keymap: Keymap,
     /// A count typed before a command.
     count: Option<std::num::NonZeroUsize>,
@@ -475,6 +481,7 @@ impl Editor {
             hooks: hooks::Hooks::default(),
             modes: Modes::default(),
             owners: owner::Owners::default(),
+            plugins: plugin_state::PluginState::default(),
             keymap: Keymap::default(),
             count: None,
             quit_after: None,
@@ -688,6 +695,7 @@ impl Editor {
             doc.remove_view(view);
         }
         self.options.forget_view(view);
+        self.forget_view_state(view);
         self.emit(EditorEvent::ViewClosed { view });
         self.refocus();
         Ok(())

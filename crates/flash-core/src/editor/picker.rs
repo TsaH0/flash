@@ -355,6 +355,7 @@ impl Editor {
         let id = PickerId(self.next_picker);
         self.next_picker += 1;
         self.picker = Some(Picker::new(id, kind, items));
+        self.plugins.picker = self.acting();
         fx
     }
 
