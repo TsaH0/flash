@@ -4445,7 +4445,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Preview tab stops:** an open buffer's preview uses the `tab-width`
   of the view that shows it (focused first), and a file preview the
   global `tab-width`, not the built-in default of 4.
-- **Left (owner to decide):**
+- **Left (owner to decide; the first two settled by DECISIONS 121):**
   - Pairing and skipping collapse each range to a point at the new
     head, where a plain typed character keeps the range's shape: with
     `abc` selected, `i (` loses the selection; `i x` keeps it. Keeping
@@ -4458,3 +4458,41 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     `xbc` and `w a x backspace` deletes the word and the `x`. Helix
     deletes before the cursor in both cases.
   - Brackets pair even before a word (`(` before `abc` gives `()abc`).
+
+## 121 — Insert mode's Backspace and Delete act at the head
+
+- **Date:** 2026-11-28 (owner: "go ahead" with DECISIONS 120's first two
+  open items; then chose Helix's rule over keeping Shift-arrow
+  selections deletable).
+- **Finding:** `delete-backward` and `delete-forward` (bound only in
+  Insert mode) used the Stage 3 constructors, which delete a non-empty
+  range's text. `i` and `a` keep the Normal-mode range, so `i x
+  backspace` on `abc` gave `xbc`, and `w a x backspace` deleted the word
+  with the `x`.
+- **Decision:** both commands delete the grapheme before (after) every
+  head, whatever the range covers, as Helix's `delete_char_backward` and
+  `delete_char_forward` do; with `auto-pairs`, Backspace also deletes the
+  closer of an empty pair. Each range is then mapped through the
+  deletions (`Selection::map`), so it keeps the rest of its text:
+  `i x backspace` restores the range over `a`. New `pub(crate)`
+  constructors `Transaction::delete_before_heads` and
+  `delete_after_heads`; the public `backspace` and `delete_forward` are
+  unchanged.
+- **Auto-pairs keep shapes:** pairing, skipping and a plain typed
+  delimiter now shape each range as `Transaction::insert` does, with the
+  head after the typed byte, so a pair's closer sits inside a backward
+  range. Typing `( f o o )` with auto-pairs gives the same text and
+  selection as without it, in Insert and after Escape, and `( backspace`
+  gives back the text and selection from before the `(`.
+- **Changed test:** `editor::tests::shift_extends` (Stage 4) expected
+  Shift-Right twice then Backspace on `abc` to delete `ab`; it now
+  deletes `b` and leaves `a` selected. Insert mode's Shift-arrows (parity
+  `F`) still extend; only what Backspace does with the result changed.
+- **Alternatives:** delete a range only when Shift-arrows made it in this
+  Insert session (needs the selection's origin tracked); collapse ranges
+  on entering Insert (drops Helix's range-keeping `i`/`a`).
+- **Evidence:** `editor::edit_tests::insert_backspace_and_delete_act_at_the_head_not_on_the_selection`,
+  `auto_pairs_keep_selections_as_plain_typing_does`,
+  `auto_pairs_erasing_a_pair_restores_the_selection` (each failed before
+  the change).
+- **Left:** brackets still pair before a word (DECISIONS 120).

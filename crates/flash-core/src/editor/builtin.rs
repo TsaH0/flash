@@ -192,23 +192,22 @@ static COMMANDS: &[(&str, &str, Body)] = &[
     ),
     (
         "delete-backward",
-        "Delete the grapheme before each cursor, or the selection.",
+        "Delete the grapheme before each head; selections keep the rest of their text.",
         |ed, cx| {
             on_view(ed, cx, |ed, v| {
-                if ed.auto_pairs_enabled(v) {
-                    ed.edit(v, true, |t, sel, _| Transaction::paired_backspace(t, sel))
-                } else {
-                    ed.edit(v, true, |t, sel, _| Transaction::backspace(t, sel))
-                }
+                let pairs = ed.auto_pairs_enabled(v);
+                ed.edit(v, true, |t, sel, _| {
+                    Transaction::delete_before_heads(t, sel, pairs)
+                })
             })
         },
     ),
     (
         "delete-forward",
-        "Delete the grapheme after each cursor, or the selection.",
+        "Delete the grapheme after each head; selections keep the rest of their text.",
         |ed, cx| {
             on_view(ed, cx, |ed, v| {
-                ed.edit(v, true, |t, sel, _| Transaction::delete_forward(t, sel))
+                ed.edit(v, true, |t, sel, _| Transaction::delete_after_heads(t, sel))
             })
         },
     ),
