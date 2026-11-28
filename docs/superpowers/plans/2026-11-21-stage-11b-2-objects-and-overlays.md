@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner at `dd75e4a` (2026-11-21), with all
+**Status:** approved by the owner at `587d444` (2026-11-21), with all
 four recommended decisions below and these additions: the `m m` rows are
 class P, and the report says brackets inside strings and comments can
 affect `m m` and the closest pair; `[ e ] e [ T ] T` are tested by real

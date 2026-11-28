@@ -4,7 +4,7 @@ Status: **review findings fixed; awaiting owner approval.** The owner's
 review (2026-11-19, section G.2) held approval on a reproduced sync
 blocker and four more findings; all are fixed with tests, and the claims
 it questioned are corrected below. Branch `stage-10`, from
-`stage-9` at `1e18f15`. Design:
+`stage-9` at `2000e8c`. Design:
 `docs/superpowers/specs/2026-11-18-stage-10-design.md` (approved
 2026-11-18); plan: `docs/superpowers/plans/2026-11-18-stage-10-lsp.md`.
 
@@ -30,17 +30,17 @@ it questioned are corrected below. Branch `stage-10`, from
 
 | Commit | Subtask |
 |---|---|
-| `1e18f15` (on `stage-9`) | Design |
-| `5ec0af9` | Plan |
-| `c5c1eb5` | 10.1 Configuration, attachment, and the change log in the core |
-| `aad774f` | 10.2 `flash-lsp`: processes, framing, JSON-RPC, encodings, sync; the fake server |
-| `b80de52` | 10.3 Diagnostics as markers, on the status line |
-| `60828d3` | 10.4 Definition, hover, completion, and the popup |
-| `49052aa` | 10.5 App wiring, relative-path fix, pty tests, latency, report |
-| `9ba6511` | Review: no let-chains (the 1.85 build minimum) |
-| `948efde` | Review: the LSP worker owns backpressure and session state |
-| `a766717` | Review: completion filtered by the typed word; completion-after-pause tests |
-| `c7fa2ed` | Review: answer times by outcome; real rust-analyzer measurements |
+| `2000e8c` (on `stage-9`) | Design |
+| `1325d51` | Plan |
+| `dcbe9ed` | 10.1 Configuration, attachment, and the change log in the core |
+| `66b273f` | 10.2 `flash-lsp`: processes, framing, JSON-RPC, encodings, sync; the fake server |
+| `da3a3f6` | 10.3 Diagnostics as markers, on the status line |
+| `7cbcbc1` | 10.4 Definition, hover, completion, and the popup |
+| `3f7780c` | 10.5 App wiring, relative-path fix, pty tests, latency, report |
+| `0658658` | Review: no let-chains (the 1.85 build minimum) |
+| `ac1bde5` | Review: the LSP worker owns backpressure and session state |
+| `e2b3151` | Review: completion filtered by the typed word; completion-after-pause tests |
+| `4e737e0` | Review: answer times by outcome; real rust-analyzer measurements |
 | (this commit) | Review: report, decisions, status |
 
 No new dependency: `flash-lsp` uses `serde_json` (already in the tree)
@@ -209,7 +209,7 @@ were rewritten. The overflow test's edits had ended after the stall, so
 later syncs carried the text. The slow-server test closed a view, which
 leaves the document open. Each now asserts what it needs: the edits end
 during the stall, and the document is closed. The overflow test failed
-on the code the owner reviewed (`49052aa`), as the owner's probe did.
+on the code the owner reviewed (`3f7780c`), as the owner's probe did.
 
 Workspace: 623 passed, 0 failed, 4 ignored (the pty and rust-analyzer
 measurements).
@@ -224,7 +224,7 @@ On the final tree (after the review fixes):
 - `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --lib`: 482 of 482 (71 s).
 - `PROPTEST_CASES=4096 cargo test --offline --release -p flash-lsp`: 29 of 29 (the 2 real-server measurements ignored).
 - `cargo +1.90.0 build --offline --workspace --all-targets`: builds.
-- **Not run: a 1.85 build.** No 1.85 toolchain is installed, and the sandbox cannot write `~/.rustup`. The first version of this report cited clippy's `incompatible_msrv` lint as evidence for 1.85. That was wrong: the lint checks library APIs, not syntax. Three `if let … && …` chains (stable in 1.88) were in the tree, two of them from Stage 9. They are nested `if`s now (`9ba6511`), but no compiler has checked the 1.85 claim.
+- **Not run: a 1.85 build.** No 1.85 toolchain is installed, and the sandbox cannot write `~/.rustup`. The first version of this report cited clippy's `incompatible_msrv` lint as evidence for 1.85. That was wrong: the lint checks library APIs, not syntax. Three `if let … && …` chains (stable in 1.88) were in the tree, two of them from Stage 9. They are nested `if`s now (`0658658`), but no compiler has checked the 1.85 claim.
 - `FLASH_PTY_LSP={none,fake} FLASH_PTY_EXT=rs cargo test --offline --release -p flash --test pty interactive_latency -- --ignored`, three times each, alternating (`fake` with `FLASH_PTY_ANSWER_S=2`); then `FLASH_PTY_LSP=rust-analyzer FLASH_PTY_SETTLE_S=30 FLASH_PTY_ANSWER_S=60` twice.
 - `cargo test --offline --release -p flash-lsp --test real -- --ignored --nocapture`.
 
@@ -287,7 +287,7 @@ not a measured cost per key.
 | 8 | Note | Through the app, the pty tests cover a flood and a hung server at quit; late answers, crashes and restarts are tested against the transport only (`fake.rs`), with the editor's stale-reply rules tested in the core. | Deferred: an app-level crash test needs a way to observe a restart from the screen. |
 | 9 | Note | Quitting waits for servers up to 2 s (a hung one is killed after 1 s), after the terminal is restored. | Measured: under 4 s in `quitting_with_a_hung_server_exits_promptly`. |
 
-### G.2 Owner's review (2026-11-19, of `49052aa`)
+### G.2 Owner's review (2026-11-19, of `3f7780c`)
 
 The owner held approval: one reproduced blocker, four more findings, and
 a challenge to how the benchmark was read. Every finding was checked
@@ -295,12 +295,12 @@ against the code before changing it, and each holds.
 
 | # | Severity | Finding | Resolution |
 |---|---|---|---|
-| 1 | Blocker | A `didChange` that did not fit the writer's queue set the document's server revision to "none", which also meant "not open", and every later sync returned early on it. The server kept stale text for good, and every call failed as stale. The owner reproduced it, and so did `a_full_writer_queue_recovers_without_another_edit` before the fix. | `948efde`: the manager tracks `Closed`, `At(revision)` and `Behind` per document, apart from the editor's newest revision. What did not fit is resent from the newest snapshot by a 20 ms retry, with no further edit. A call is sent only behind its revision's sync in the same writer queue. |
-| 2 | High | A server that refused `initialize` was reported as started (missing capabilities read as defaults). A server that never answered left Flash "starting" for good. | `948efde`: an error, or an answer without capabilities, is "initialization failed", and the server is stopped and not restarted. `start_timeout` (30 s) stops and restarts a silent one as a crash. |
-| 3 | High | Attach and detach used a blocking `send` on the UI thread, and the manager waited (up to 1 s) for a server to stop when its last document closed, holding up every other server. | `948efde`: an inbox under one short lock, never blocking. Syncs merge per document, and only calls can be refused. Stops run on their own threads (joined at shutdown). |
-| 4 | High | The 1.85 build promise was broken by `if let … && …` (stable in 1.88), and the clippy lint I cited does not check syntax. | `9ba6511`: all three chains (two from Stage 9) are nested `if`s. A 1.85 compile is still not run here (section E). |
-| 5 | Medium | `textDocumentSync` was reduced to a bool, so a server asking for None got whole texts. | `948efde`: None, Full and Incremental, plus `openClose` (object form: a missing `change` is None, a missing `openClose` false). None sends no `didChange`. |
-| 6 | (benchmark) | The 1 MB run never paused. Superseded requests weren't cancelled on the server. Replies were timed before anyone knew whether they were usable. "The fixture, not the client" claimed more than the evidence showed. | `948efde`, `c7fa2ed`: replaced and timed-out calls are cancelled (`$/cancelRequest`). Replies are logged by outcome. The run pauses and asks once more, and `real.rs` measures rust-analyzer directly (section F). Adding the completion-after-pause test against rust-analyzer found a client bug the review had not named. Flash showed the server's unfiltered candidates (`self::` first after `matc`), so Tab would insert the wrong item. Fixed in `a766717` (C.5). |
+| 1 | Blocker | A `didChange` that did not fit the writer's queue set the document's server revision to "none", which also meant "not open", and every later sync returned early on it. The server kept stale text for good, and every call failed as stale. The owner reproduced it, and so did `a_full_writer_queue_recovers_without_another_edit` before the fix. | `ac1bde5`: the manager tracks `Closed`, `At(revision)` and `Behind` per document, apart from the editor's newest revision. What did not fit is resent from the newest snapshot by a 20 ms retry, with no further edit. A call is sent only behind its revision's sync in the same writer queue. |
+| 2 | High | A server that refused `initialize` was reported as started (missing capabilities read as defaults). A server that never answered left Flash "starting" for good. | `ac1bde5`: an error, or an answer without capabilities, is "initialization failed", and the server is stopped and not restarted. `start_timeout` (30 s) stops and restarts a silent one as a crash. |
+| 3 | High | Attach and detach used a blocking `send` on the UI thread, and the manager waited (up to 1 s) for a server to stop when its last document closed, holding up every other server. | `ac1bde5`: an inbox under one short lock, never blocking. Syncs merge per document, and only calls can be refused. Stops run on their own threads (joined at shutdown). |
+| 4 | High | The 1.85 build promise was broken by `if let … && …` (stable in 1.88), and the clippy lint I cited does not check syntax. | `0658658`: all three chains (two from Stage 9) are nested `if`s. A 1.85 compile is still not run here (section E). |
+| 5 | Medium | `textDocumentSync` was reduced to a bool, so a server asking for None got whole texts. | `ac1bde5`: None, Full and Incremental, plus `openClose` (object form: a missing `change` is None, a missing `openClose` false). None sends no `didChange`. |
+| 6 | (benchmark) | The 1 MB run never paused. Superseded requests weren't cancelled on the server. Replies were timed before anyone knew whether they were usable. "The fixture, not the client" claimed more than the evidence showed. | `ac1bde5`, `4e737e0`: replaced and timed-out calls are cancelled (`$/cancelRequest`). Replies are logged by outcome. The run pauses and asks once more, and `real.rs` measures rust-analyzer directly (section F). Adding the completion-after-pause test against rust-analyzer found a client bug the review had not named. Flash showed the server's unfiltered candidates (`self::` first after `matc`), so Tab would insert the wrong item. Fixed in `e2b3151` (C.5). |
 
 Kept, as the owner advised: the transport-free core, the single
 diagnostic namespace, and the descending-order incremental edits.

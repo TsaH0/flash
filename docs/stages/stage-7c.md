@@ -4,7 +4,7 @@ Status: **complete; awaiting owner approval.** An independent
 architecture review of this tree
 ([reviews/stage-7c-architecture-review.md](../reviews/stage-7c-architecture-review.md))
 found nine issues; all nine are fixed (section C.4). Branch `main`,
-commit `c399783` (section B). Scope is PLAN revision
+commit `191ebb6` (section B). Scope is PLAN revision
 3, Stage 7c, plus the twelve Stage 7 review findings that STATUS listed
 as open, plus the nine architecture-review findings.
 
@@ -26,11 +26,11 @@ as open, plus the nine architecture-review findings.
 
 ## B. Commits
 
-`c399783` (on `main`): everything in this report, the two rounds of
+`191ebb6` (on `main`): everything in this report, the two rounds of
 review fixes included, in one commit (the two rounds touch the same
 hunks). The 7c code was first committed as the snapshot `2a8c37a`
 (then merged as `006ee99`) before it had been built or measured;
-`c399783` sits on top of it. `cargo fmt` also
+`191ebb6` sits on top of it. `cargo fmt` also
 reformatted four files from that snapshot (`main.rs`, `source.rs`,
 `grid.rs`, `lib.rs`; whitespace and import order only).
 

@@ -8,8 +8,8 @@ fixes) done on branch `stage-10b` (from `stage-10`), awaiting approval.
 Stage 11a (keymap correctness, line numbers) approved by the owner
 (2026-11-21), branch `stage-11a` (from `stage-10b`). Stage 11b-1 (the
 engine and the plain keys) approved by the owner (2026-11-21) at
-`e202912`, branch `stage-11b`. Stage 11b-2 (objects and overlays)
-approved by the owner (2026-11-22) at `84b7b55`, branch `stage-11b`;
+`9e07f22`, branch `stage-11b`. Stage 11b-2 (objects and overlays)
+approved by the owner (2026-11-22) at `c97c46d`, branch `stage-11b`;
 automatic LSP completion (a feature request) was built alongside it.
 Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
 11c-1 (the shell runner) approved by the owner (2026-11-27) at
@@ -133,7 +133,7 @@ Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
   offsets (Phase B; 27 µs per commit at 100k markers, Phase A 1.7 ms);
   decorations drawn in a theme scope; `mark`, `mark-clear`. Review
   finding G.7 (decorations collected to a long line's end every frame)
-  fixed on `stage-8` (`c39ae35`).
+  fixed on `stage-8` (`4eef5ff`).
 
 - **Stage 9** (2026-11-18, [stage-9.md](stages/stage-9.md), DECISIONS
   057–059, branch `stage-9`): Tree-sitter highlighting off the main
@@ -220,18 +220,18 @@ Stage 11c (shell commands and pickers) is two gates (DECISIONS 091):
   [ D`); the owner's `X` and `V`. Review fixes: four jump-label bugs
   (paste, outside selection change, empty prefix, hidden words) and a
   comment-toggle panic on wide chars. The owner's review of the gate
-  (`9a8af5b`) found seven more (two High: `m r` after a paste, a late
+  (`8fb3eda`) found seven more (two High: `m r` after a paste, a late
   completion in normal mode), a quadratic bracket seek and a pre-11b-2
   soft-wrap cache bug (CR becoming CRLF); all fixed with failing-first
-  tests (DECISIONS 087). Its second review (`b0e476b`) found five more
+  tests (DECISIONS 087). Its second review (`411cae1`) found five more
   (two High: a completion over the save question, `m r` after a
-  definition jump); all fixed (DECISIONS 088). Its third (`26d75ed`)
+  definition jump); all fixed (DECISIONS 088). Its third (`c084354`)
   found four (select-mode `X`, counts past the end, two label cases); all
   fixed (DECISIONS 089). The independent fresh-context review
-  (`c3843d6`) found five (two Medium: highlights lost under an object
+  (`879ec5b`) found five (two Medium: highlights lost under an object
   job, `g w` on long lines; one pre-existing grapheme-boundary bug at
   chunk starts); all fixed (DECISIONS 090). Approved by the owner
-  (2026-11-22) at `84b7b55`.
+  (2026-11-22) at `c97c46d`.
 - **Stage 11c-1** (2026-11-22, [stage-11c-1.md](stages/stage-11c-1.md),
   DECISIONS 092–096, branch `stage-11c`): all 16 rows of gate `11c-1`
   are bound and claimed, and the table test holds all three gates.
@@ -334,13 +334,13 @@ the bundled C parser, so C++-specific syntax is only partially highlighted.
 
 
 - Stages 7b and 7c: complete, awaiting the owner's approval; committed
-  on `main` as `c399783`.
+  on `main` as `191ebb6`.
 - Stages 8 and 9: independent reviews ran 2026-11-18 (owner-authorized);
   every finding is fixed with its failing test (stage-8.md G.2,
   stage-9.md G.2), as are four highlighting bugs the owner reproduced.
   The owner kept the 8 MiB cap and deferred new grammars. Fixes are on
   `stage-9`. Awaiting the owner's approval of Stages 8 and 9.
-- Owner keymap change landed separately (`3045755`, DECISIONS 060).
+- Owner keymap change landed separately (`484aa35`, DECISIONS 060).
 - Stage 10 (LSP): the owner's review (2026-11-19) held approval; all
   its findings are fixed on `stage-10` (stage-10.md G.2). Awaiting the
   owner's approval.
@@ -523,12 +523,12 @@ implementation and regression evidence; the review's line numbers are stale.
 **Audit pasted 2026-11-27 (branch `audit-2026-11-27`, DECISIONS 115–118):**
 
 - [x] Picker previews refuse FIFOs, devices and sockets without opening
-  them (`c2b154e`).
+  them (`2d3cc0d`).
 - [x] Global search reads are stoppable between 64 KiB reads, end at a
   NUL, skip hashing; a stat per walked file only while documents are
-  open; a result copies at most 256 bytes of its line (`c2b154e`).
-- [x] Picker and status line look (`05ffb43`, DECISIONS 116).
-- [x] Syntax jobs once a frame (`c9a9c0e`, DECISIONS 117).
+  open; a result copies at most 256 bytes of its line (`2d3cc0d`).
+- [x] Picker and status line look (`e6b96a0`, DECISIONS 116).
+- [x] Syntax jobs once a frame (`8ad3fe7`, DECISIONS 117).
 - [x] Completion replies matched before decoding (DECISIONS 118).
 - [x] Registries that reuse freed slots, and the other plugin-API gaps:
   Stage 12a (DECISIONS 122–127).
@@ -556,11 +556,11 @@ have been verified by the PTY measurements.
   pieces with the stop flag between them.
 - Stage 12 (was 11): Luau scripting and plugins, as in [PLAN.md](PLAN.md).
   Plan approved 2026-11-28 (DECISIONS 122–131). **12a (the plugin-ready
-  core) approved by the owner (2026-11-28) at `ca3a621`** (DECISIONS 133)
+  core) approved by the owner (2026-11-28) at `1862fe7`** (DECISIONS 133)
   (`docs/stages/stage-12a.md`): owners, slot-reusing registries, owned
   option kinds, revision-checked proposals, per-view plugin state, owned
   pending work. **12b (`flash-plugin`, the Luau measurement, the Stage 13
-  gate) approved by the owner (2026-11-29) at `4e2de6c`**
+  gate) approved by the owner (2026-11-29) at `95b4071`**
   (`docs/stages/stage-12b.md`; DECISIONS 134–136): the gate failed G1 and
   G2, and the owner accepted its recommendation, so Stage 13's operators
   and `.` are native. **12c (the script API, command overrides, the plugin
@@ -633,7 +633,7 @@ Found by a line-by-line audit of the committed tree; the full test suite and
 clippy pass, so none is covered by a regression test. Two are fixed by
 Stage 10b and one on 2026-11-22, as marked.
 
-- **Fixed 2026-11-22 (`7982c80`, DECISIONS 086) — false save conflict for an equivalent path spelling**
+- **Fixed 2026-11-22 (`944f311`, DECISIONS 086) — false save conflict for an equivalent path spelling**
   (`editor/commands.rs:125`, `save_snapshot`). The expected disk state is
   chosen with exact `PathBuf` equality (`d.path() == Some(path)`), but
   `file::save::check` (`file/save.rs:214`) treats `expected = None` plus an
@@ -641,13 +641,13 @@ Stage 10b and one on 2026-11-22, as marked.
   (or `dir/../foo.txt`, absolute vs. relative, a symlink) therefore asks to
   overwrite the file that was open; declining loses the save. Fix: compare
   resolved paths (`file::save::resolve`) rather than the literal strings.
-- **Fixed in Stage 10b (#5, `c4d6cd8`) — a late save conflict can replace an open prompt**
+- **Fixed in Stage 10b (#5, `7598f7f`) — a late save conflict can replace an open prompt**
   (`editor/commands.rs:195`, `saved_node`). On `SaveError::Conflict` the
   Overwrite question is installed unconditionally; a conflict reported by the
   I/O worker while the user has a command-line or search prompt open clobbers
   that prompt and discards the typed input. Fix: defer the question until no
   prompt is open.
-- **Fixed in Stage 10b (C12, `388750a`) — kitty keyboard flag desync on a write error**
+- **Fixed in Stage 10b (C12, `8833914`) — kitty keyboard flag desync on a write error**
   (`flash-term/src/terminal.rs:65`, `set_kitty_keyboard`). `KITTY_PUSHED` is
   swapped before `execute!(...)?`, so a failed write records a push/pop that
   never happened and `restore()` later emits an unmatched pop. Cosmetic

@@ -5,11 +5,11 @@ Previous review: [stage-7c-architecture-review.md](stage-7c-architecture-review.
 
 ## Scope and revision control
 
-This pass began on `main` at `006ee99`, with the Stage 7c review fixes still uncommitted. Source files started changing during the pass: marker work appeared, Stage 7c was committed as `c399783`, its reports were updated in `4d571fd`, and Stage 8.1 was committed as `ac61382` on `stage-8`.
+This pass began on `main` at `006ee99`, with the Stage 7c review fixes still uncommitted. Source files started changing during the pass: marker work appeared, Stage 7c was committed as `191ebb6`, its reports were updated in `9133121`, and Stage 8.1 was committed as `b36f066` on `stage-8`.
 
 To avoid mixing revisions, the primary results below use an **exact frozen copy of the working tree as this review began**. It was reconstructed from the initial HEAD and saved patch, plus the initially present untracked files. All **219 captured files** were verified against their initial SHA-256 values. Snapshot: `/tmp/flash-review2-snapshot.HAyxZD`. Builds and tests used a separate target directory, `/tmp/flash-review2-target`.
 
-A separate read-only archive of `ac61382` was used for the limited Stage 8.1 observation in section 5. **This report does not approve Stage 8 as complete, and its Stage 7c test counts must not be presented as a test run of the evolving Stage 8 working tree.**
+A separate read-only archive of `b36f066` was used for the limited Stage 8.1 observation in section 5. **This report does not approve Stage 8 as complete, and its Stage 7c test counts must not be presented as a test run of the evolving Stage 8 working tree.**
 
 No implementation changes, commits, branch switches, or pushes were made by this review. The previous report is preserved rather than overwritten.
 
@@ -168,7 +168,7 @@ The previous recommendations about bounded I/O queues, a root README, CI, and re
 
 ## 5. Limited Stage 8.1 observation — do not assume marker IDs are session-global
 
-This is a **separate static observation of `ac61382`**, not part of the Stage 7c test results.
+This is a **separate static observation of `b36f066`**, not part of the Stage 7c test results.
 
 `crates/flash-core/src/marker/mod.rs:54–57` documents `MarkerId` as unique among all documents of an editor session. However, each document's `Markers` owns a separate default `SlotMap<MarkerId, Entry>` (`marker/mod.rs`, `Markers::entries`). A generational slot-map key identifies a slot/generation within that map; independent maps do not establish editor-wide uniqueness. Cloning stores also does not produce fresh IDs.
 

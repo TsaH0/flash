@@ -15,14 +15,14 @@ Status: **done, awaiting the owner's approval** (2026-11-29). Approving
 
 | Task | Commit | What |
 |---|---|---|
-| T1 | `eb0bb28` | Command overrides (core) |
-| T2 | `20e825c` | Plugin lifecycle: `Request::Plugin`, the four commands, `Host` by name, the authority check |
-| T3 | `ffa172a` | The script API (`api.rs`) |
-| T4 | `5f9bff7` | The app: the init script, plugin requests, the limit options, the collector step |
-| T5 | `65c8e42` | Traces record the init script; `--replay --init` |
-| T6 | `41e6b3c` | `plugins/lines.luau`; `bind_keys` takes an argument |
-| T7 | `4c590cd` | Measurements, the API reference, the out-of-process note, this report |
-| Review | `6f78035` | The final review's two fixes |
+| T1 | `df3109b` | Command overrides (core) |
+| T2 | `45ea9f2` | Plugin lifecycle: `Request::Plugin`, the four commands, `Host` by name, the authority check |
+| T3 | `409652b` | The script API (`api.rs`) |
+| T4 | `c45a2c1` | The app: the init script, plugin requests, the limit options, the collector step |
+| T5 | `f550618` | Traces record the init script; `--replay --init` |
+| T6 | `0ed60da` | `plugins/lines.luau`; `bind_keys` takes an argument |
+| T7 | `1a54ce4` | Measurements, the API reference, the out-of-process note, this report |
+| Review | `9c63384` | The final review's two fixes |
 
 ## What 12c built
 
@@ -156,7 +156,7 @@ and costs no new surface.
 
 A self-review of the whole branch, against the reviewer checklist, as the
 owner asked (no paid agent); it is weaker than a fresh reviewer. Two
-Important findings, both fixed in `6f78035`, each with a test that failed
+Important findings, both fixed in `9c63384`, each with a test that failed
 first (DECISIONS 150):
 
 1. **Plugins could reach files through Flash's commands.**

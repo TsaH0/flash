@@ -3,7 +3,7 @@
 Status: **complete; awaiting owner approval.** The owner reproduced
 four highlighting bugs and authorized an independent review (2026-11-18);
 both are in section G.2 and fixed. The implementer's review is section
-G.1. Branch `stage-9`, from `stage-8` at `c39ae35` (Stage 8 plus its
+G.1. Branch `stage-9`, from `stage-8` at `4eef5ff` (Stage 8 plus its
 review fix G.7). Design: `docs/superpowers/specs/2026-11-18-stage-9-design.md`
 (approved 2026-11-18); plan: `docs/superpowers/plans/2026-11-18-stage-9-syntax.md`.
 
@@ -26,14 +26,14 @@ Not in the PLAN, added from measurement: the `syntax-max-bytes` cap
 
 | Commit | Subtask |
 |---|---|
-| `c39ae35` (on `stage-8`) | Stage 8 review finding G.7: decorations queried over the visible bytes only |
-| `c67a15b` | Design |
-| `109b339` | Plan |
-| `3a1ff80` | 9.1 Languages, detection, edit points recorded at commit |
-| `e170fb3` | 9.2 Span cache, syntax requests and results, scope style table |
-| `9f742d0` | 9.3 `flash-syntax`: grammars, incremental parse from rope chunks, highlight spans, worker |
-| `2c3b9d8` | 9.4 Highlights drawn, worker wired into the main loop, default syntax theme |
-| `1b879c4` | `syntax-max-bytes`; edit points without slices; stress test and benchmarks |
+| `4eef5ff` (on `stage-8`) | Stage 8 review finding G.7: decorations queried over the visible bytes only |
+| `ee4edd8` | Design |
+| `7f24be4` | Plan |
+| `1be471c` | 9.1 Languages, detection, edit points recorded at commit |
+| `6db2fa9` | 9.2 Span cache, syntax requests and results, scope style table |
+| `0928cd1` | 9.3 `flash-syntax`: grammars, incremental parse from rope chunks, highlight spans, worker |
+| `0b2e450` | 9.4 Highlights drawn, worker wired into the main loop, default syntax theme |
+| `b03ac01` | `syntax-max-bytes`; edit points without slices; stress test and benchmarks |
 | (this report) | 9.5 Report, decisions, status |
 
 New dependencies (all pinned with `=`, all in the local cache, built
@@ -225,9 +225,9 @@ key 3.1 ms (uncapped `large`, second run).
 
 The owner reproduced four bugs; an independent fresh-context reviewer,
 asked for failing tests around late results after a close or a language
-change, found three of the same and one more (its tests: `5de959d`).
+change, found three of the same and one more (its tests: `3aae637`).
 
-| # | Finding | Resolution (`5230c66`, `5de959d`; DECISIONS 058 amended) |
+| # | Finding | Resolution (`460b353`, `3aae637`; DECISIONS 058 amended) |
 |---|---|---|
 | 1 (owner; review F1) | Medium. A result for new windows at the same revision (a scroll, a split) was dropped as "not newer", and the new lines stayed plain until an edit. | Jobs carry an editor-wide number; a result is installed when its job is newer than the installed one's. `scrolling_past_the_highlights_installs_the_new_window`, `review_result_for_scrolled_windows_…`, `review_result_for_a_split_view_…`. |
 | 2 (owner; review F3) | Medium. Crossing `syntax-max-bytes` cleared the language and nothing re-checked it, so an undo back under the cap stayed plain. | The language is kept apart from highlighting (the owner's Stage 10 decision); highlighting is a session started or ended at every job queueing. `highlighting_returns_when_undo_brings_a_file_under_the_cap`, `review_document_shrinking_below_the_cap_is_parsed_again` (adapted: the language stays). |
