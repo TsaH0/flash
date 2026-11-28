@@ -17,7 +17,7 @@
 //! the next key does not continue it, or when that key comes after the
 //! sequence timeout (input time, so replay is exact).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -349,6 +349,9 @@ fn trie_of(tries: &[Option<(u32, Trie)>], mode: ModeId) -> Option<&Trie> {
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
     layers: Vec<Layer>,
+    /// Owners that rank where another did (a reloaded plugin's new owner
+    /// takes its predecessor's place).
+    ranks: HashMap<Owner, u64>,
     /// Indexed by mode slot, with the mode's generation; `None` for a mode
     /// without bindings.
     tries: Vec<Option<(u32, Trie)>>,
@@ -361,7 +364,7 @@ pub struct Keymap {
 }
 
 /// Higher wins: the user's config, then plugins (later owners higher),
-/// then the default config.
+/// then the default config. An owner's own rank, before successions.
 fn rank(owner: Owner) -> u64 {
     match owner {
         Owner::CONFIG => u64::MAX,
@@ -371,6 +374,29 @@ fn rank(owner: Owner) -> u64 {
 }
 
 impl Keymap {
+    /// Where `owner`'s layers rank.
+    fn rank_of(&self, owner: Owner) -> u64 {
+        self.ranks
+            .get(&owner)
+            .copied()
+            .unwrap_or_else(|| rank(owner))
+    }
+
+    /// `owner` ranks where `predecessor` did.
+    pub(crate) fn succeed(&mut self, owner: Owner, predecessor: Owner) {
+        let r = self.rank_of(predecessor);
+        self.ranks.insert(owner, r);
+        for mode in self
+            .layers
+            .iter()
+            .filter(|l| l.owner == owner)
+            .map(|l| l.mode)
+            .collect::<Vec<_>>()
+        {
+            self.compile(mode);
+        }
+    }
+
     /// Replaces `owner`'s layer for `mode` with `binds` and recompiles the
     /// mode.
     pub fn set_layer(&mut self, owner: Owner, mode: ModeId, binds: Vec<(KeySeq, Bind)>) {
@@ -391,6 +417,7 @@ impl Keymap {
             .map(|l| l.mode)
             .collect();
         self.layers.retain(|l| l.owner != owner);
+        self.ranks.remove(&owner);
         for mode in modes {
             self.compile(mode);
         }
@@ -413,7 +440,7 @@ impl Keymap {
     /// in key order.
     pub fn bindings(&self, mode: ModeId) -> Vec<(KeySeq, Action)> {
         let mut layers: Vec<&Layer> = self.layers.iter().filter(|l| l.mode == mode).collect();
-        layers.sort_by_key(|l| rank(l.owner));
+        layers.sort_by_key(|l| self.rank_of(l.owner));
         let mut map: BTreeMap<Vec<u64>, (KeySeq, Action)> = BTreeMap::new();
         for layer in layers {
             for (keys, bind) in &layer.binds {
@@ -447,7 +474,7 @@ impl Keymap {
     /// The sticky prefixes of `mode` (each sequence's highest layer).
     fn sticky_prefixes(&self, mode: ModeId) -> Vec<Vec<u64>> {
         let mut layers: Vec<&Layer> = self.layers.iter().filter(|l| l.mode == mode).collect();
-        layers.sort_by_key(|l| rank(l.owner));
+        layers.sort_by_key(|l| self.rank_of(l.owner));
         let mut set: std::collections::BTreeSet<Vec<u64>> = std::collections::BTreeSet::new();
         for layer in layers {
             for (keys, bind) in &layer.binds {

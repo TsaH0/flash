@@ -53,6 +53,17 @@ impl OptionId {
     pub const PLUGIN_MEMORY_MIB: OptionId = OptionId::at(16);
     pub const PLUGIN_COMMAND_MS: OptionId = OptionId::at(17);
     pub const PLUGIN_HOOK_MS: OptionId = OptionId::at(18);
+    /// The key that unloads every plugin, past their keys, modes and hooks
+    /// (owner review of 12c).
+    pub const PLUGIN_RECOVERY_KEY: OptionId = OptionId::at(19);
+    /// Options only the user sets: plugins cannot raise their own limits
+    /// or take the way out away.
+    pub const USER_ONLY: [OptionId; 4] = [
+        OptionId::PLUGIN_MEMORY_MIB,
+        OptionId::PLUGIN_COMMAND_MS,
+        OptionId::PLUGIN_HOOK_MS,
+        OptionId::PLUGIN_RECOVERY_KEY,
+    ];
 }
 
 /// What values an option takes. Kinds own their data, so an option
@@ -136,6 +147,9 @@ pub enum OptionError {
     NoSuchScope,
     /// The owner was removed (DECISIONS 122).
     Retired(Owner),
+    /// The user's alone: a plugin's limits and the recovery key (owner
+    /// review of 12c).
+    UserOnly(String),
 }
 
 impl fmt::Display for OptionError {
@@ -146,6 +160,9 @@ impl fmt::Display for OptionError {
             OptionError::Invalid { name, reason } => write!(f, "option {name}: {reason}"),
             OptionError::NoSuchScope => write!(f, "no such view or document"),
             OptionError::Retired(o) => write!(f, "owner {} was removed", o.get()),
+            OptionError::UserOnly(name) => {
+                write!(f, "option {name} is the user's: plugins cannot set it")
+            }
         }
     }
 }
@@ -190,7 +207,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 19] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 20] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -322,6 +339,12 @@ impl Options {
                 "How long one call of a plugin's event hook may run.",
                 OptionKind::Int { min: 1, max: 1000 },
                 OptionValue::Int(1),
+            ),
+            (
+                "plugin-recovery-key",
+                "The key that unloads every plugin, whatever their keys and modes.",
+                OptionKind::Str { max_len: 32 },
+                OptionValue::Str("C-A-p".into()),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {

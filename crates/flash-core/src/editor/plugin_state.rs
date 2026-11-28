@@ -74,6 +74,13 @@ pub enum Capability {
     Shell,
 }
 
+/// A grant in the user's config: the file it is for, and what it allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Grant {
+    pub(crate) path: String,
+    pub(crate) allow: Vec<Capability>,
+}
+
 impl Capability {
     pub const ALL: [Capability; 2] = [Capability::Save, Capability::Shell];
 
@@ -102,9 +109,13 @@ impl Capability {
 #[derive(Clone)]
 pub(crate) struct PluginState {
     acting: Owner,
-    /// What the user's config grants each plugin, by name
-    /// (`[plugins.<name>] allow = [...]`; owner review of 12c).
-    pub(crate) grants: HashMap<String, Vec<Capability>>,
+    /// What the user's config grants each plugin, by name, for the file
+    /// it names (`[plugins.<name>] path = "…" allow = [...]`; owner review
+    /// of 12c).
+    pub(crate) grants: HashMap<String, Grant>,
+    /// The file each plugin was loaded from, as its host reports it: a
+    /// grant applies only to the file it names.
+    sources: HashMap<Owner, String>,
     views: SecondaryMap<ViewId, Vec<Value>>,
     /// Runs started while a non-built-in owner acted, not known to have
     /// ended (pruned as new ones start).
@@ -123,6 +134,7 @@ impl Default for PluginState {
         PluginState {
             acting: Owner::BUILTIN,
             grants: HashMap::new(),
+            sources: HashMap::new(),
             views: SecondaryMap::new(),
             runs: Vec::new(),
             picker: Owner::BUILTIN,
@@ -272,15 +284,36 @@ impl Editor {
         if self.yank_flash.is_some() && self.plugins.yank_flash == owner {
             self.yank_flash = None;
         }
+        // An accept it queued on another's picker goes too (owner review
+        // of 12c).
+        if self
+            .picker_accept_owed
+            .is_some_and(|(_, _, by)| by == owner)
+        {
+            self.picker_accept_owed = None;
+        }
+        self.plugins.sources.remove(&owner);
     }
 }
 
 impl Editor {
-    /// Whether the user's config grants plugin `owner` `capability`.
+    /// The file plugin `owner` was loaded from (its host says so, once it
+    /// has read it): what a grant in the user's config must name.
+    pub fn set_plugin_source(&mut self, owner: Owner, path: &str) {
+        self.plugins.sources.insert(owner, path.to_owned());
+    }
+
+    /// Whether the user's config grants plugin `owner` `capability`: a
+    /// grant under its name, for the file it was loaded from.
     pub fn plugin_may(&self, owner: Owner, capability: Capability) -> bool {
-        self.owner_name(owner)
-            .and_then(|name| self.plugins.grants.get(name))
-            .is_some_and(|granted| granted.contains(&capability))
+        let (Some(name), Some(source)) = (self.owner_name(owner), self.plugins.sources.get(&owner))
+        else {
+            return false;
+        };
+        self.plugins
+            .grants
+            .get(name)
+            .is_some_and(|g| g.path == *source && g.allow.contains(&capability))
     }
 
     /// The refusal of `capability` to the plugin acting, if one acts
@@ -293,12 +326,93 @@ impl Editor {
         Some(self.notify(self.refusal(plugin, capability)))
     }
 
+    /// Why `plugin` may not use `capability`, and the config that would
+    /// let it (valid TOML for any plugin name).
     pub(crate) fn refusal(&self, plugin: Owner, capability: Capability) -> String {
         let name = self.owner_name(plugin).unwrap_or("?");
-        format!(
-            "plugin {name} may not {} without [plugins.{name}] allow = [\"{}\"]",
-            capability.refused(),
-            capability.name()
-        )
+        let what = capability.refused();
+        match self.plugins.sources.get(&plugin) {
+            None => format!(
+                "plugin {name} may not {what}: it was loaded without a file, so it cannot be granted"
+            ),
+            Some(path) => format!(
+                "plugin {name} may not {what}; to allow it, add to config.toml: [plugins.{}] path = {} allow = [{}]",
+                toml_key(name),
+                toml_string(path),
+                toml_string(capability.name()),
+            ),
+        }
     }
+
+    /// Unloads every plugin at once, past their keys, modes and hooks (the
+    /// recovery key, `plugin-recover`): their owners go now, so nothing of
+    /// theirs runs again, and their hosts are asked to forget them.
+    pub fn recover_plugins(&mut self) -> super::Effects {
+        if let Some(plugin) = self.plugin_acting() {
+            let name = self.owner_name(plugin).unwrap_or("?").to_owned();
+            return self.notify(format_args!("plugin {name} may not unload plugins"));
+        }
+        let plugins: Vec<(Owner, String)> = self
+            .owners
+            .live()
+            .filter_map(|o| Some((o, self.owner_name(o)?.to_owned())))
+            .collect();
+        if plugins.is_empty() {
+            return self.notify("no plugins loaded");
+        }
+        for (owner, name) in &plugins {
+            self.remove_owner(*owner);
+            self.request(Request::Plugin {
+                by: Owner::BUILTIN,
+                op: super::PluginOp::Unload { name: name.clone() },
+            });
+        }
+        let names: Vec<&str> = plugins.iter().map(|(_, n)| n.as_str()).collect();
+        let fx = self.notify(format_args!(
+            "plugins unloaded (recovery): {}; :plugin-load to load one again",
+            names.join(", ")
+        ));
+        super::Effects {
+            text: true,
+            selection: true,
+            scroll: true,
+            mode: true,
+            markers: true,
+            requests: true,
+            ..fx
+        }
+    }
+
+    /// Whether `key` is the recovery key.
+    pub(crate) fn is_recovery_key(&self, key: super::KeyEvent) -> bool {
+        self.recovery_key == Some(super::keymap::normalize(key))
+    }
+}
+
+/// `name` as a TOML key: bare when it can be, else a quoted string.
+fn toml_key(name: &str) -> String {
+    if !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        name.to_owned()
+    } else {
+        toml_string(name)
+    }
+}
+
+/// `text` as a TOML basic string.
+fn toml_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }

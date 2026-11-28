@@ -36,6 +36,7 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::PLUGIN_MEMORY_MIB, "plugin-memory-mib"),
             (OptionId::PLUGIN_COMMAND_MS, "plugin-command-ms"),
             (OptionId::PLUGIN_HOOK_MS, "plugin-hook-ms"),
+            (OptionId::PLUGIN_RECOVERY_KEY, "plugin-recovery-key"),
         ]
     );
     assert!(
@@ -108,7 +109,7 @@ fn registering_removing_and_owners() {
     o.remove_owner(plugin);
     assert_eq!((o.id("a"), o.id("b")), (None, None));
     assert!(o.info(b).is_none());
-    assert_eq!(o.iter().count(), 19, "built-ins stay");
+    assert_eq!(o.iter().count(), 20, "built-ins stay");
 }
 
 #[test]

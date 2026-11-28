@@ -19,6 +19,20 @@ use super::{Editor, Effects, ViewId};
 #[cfg(test)]
 mod tests;
 
+/// Commands no plugin may override: the user's way to manage plugins and
+/// to leave a plugin's mode (owner review of 12c).
+pub const RESERVED: &[&str] = &[
+    "plugin-load",
+    "plugin-unload",
+    "plugin-reload",
+    "plugin-list",
+    "plugin-recover",
+    "config-reload",
+    "command-line",
+    "quit",
+    "quit-force",
+];
+
 /// A registered command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CommandId(pub(crate) SlotKey);
@@ -68,6 +82,9 @@ pub enum CommandError {
     /// No live command has this name, so there is nothing to override
     /// (DECISIONS 138).
     NothingToOverride(String),
+    /// The user's way to manage or leave plugins: no plugin overrides it
+    /// (owner review of 12c).
+    Reserved(String),
 }
 
 impl fmt::Display for CommandError {
@@ -78,6 +95,9 @@ impl fmt::Display for CommandError {
             CommandError::Unknown(id) => write!(f, "no command #{}", id.0.index),
             CommandError::Retired(o) => write!(f, "owner {} was removed", o.get()),
             CommandError::NothingToOverride(n) => write!(f, "no command {n:?} to override"),
+            CommandError::Reserved(n) => {
+                write!(f, "command {n:?} is reserved: plugins cannot override it")
+            }
         }
     }
 }
@@ -335,6 +355,9 @@ impl Editor {
         self.owners
             .check(owner)
             .map_err(|_| CommandError::Retired(owner))?;
+        if RESERVED.contains(&name) {
+            return Err(CommandError::Reserved(name.to_owned()));
+        }
         self.commands.push_override(name, owner, doc, Arc::new(run))
     }
 
@@ -414,6 +437,9 @@ pub enum BindError {
     Keys { keys: String, reason: String },
     /// No live command has this name.
     UnknownCommand(String),
+    /// Two entries bind one key sequence (two spellings of one key: `F1`
+    /// and `F01`): which wins would depend on their order.
+    Duplicate(String),
 }
 
 impl fmt::Display for BindError {
@@ -422,6 +448,7 @@ impl fmt::Display for BindError {
             BindError::Retired(o) => write!(f, "owner {} was removed", o.get()),
             BindError::Keys { keys, reason } => write!(f, "keys {keys:?}: {reason}"),
             BindError::UnknownCommand(n) => write!(f, "unknown command {n:?}"),
+            BindError::Duplicate(k) => write!(f, "keys {k:?} are bound twice"),
         }
     }
 }
@@ -465,6 +492,14 @@ impl Editor {
                 Ok((seq, super::Bind::Command { id, arg }))
             })
             .collect::<Result<Vec<_>, BindError>>()?;
+        let mut seen = std::collections::HashSet::new();
+        for (seq, _) in &layer {
+            let normal: Vec<_> = seq.iter().map(|&k| super::keymap::normalize(k)).collect();
+            if !seen.insert(normal) {
+                let keys: Vec<String> = seq.iter().map(|&k| super::key_name(k)).collect();
+                return Err(BindError::Duplicate(keys.join(" ")));
+            }
+        }
         self.keymap.set_layer(owner, mode, layer);
         Ok(())
     }
