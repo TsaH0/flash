@@ -22,6 +22,7 @@ Status: **done, awaiting the owner's approval** (2026-11-29). Approving
 | T5 | `65c8e42` | Traces record the init script; `--replay --init` |
 | T6 | `41e6b3c` | `plugins/lines.luau`; `bind_keys` takes an argument |
 | T7 | `4c590cd` | Measurements, the API reference, the out-of-process note, this report |
+| Review | `6f78035` | The final review's two fixes |
 
 ## What 12c built
 
@@ -151,6 +152,34 @@ options:
 The report recommends option 2 as a small follow-up. It keeps Q9's API
 and costs no new surface.
 
+## Review
+
+A self-review of the whole branch, against the reviewer checklist, as the
+owner asked (no paid agent); it is weaker than a fresh reviewer. Two
+Important findings, both fixed in `6f78035`, each with a test that failed
+first (DECISIONS 150):
+
+1. **Plugins could reach files through Flash's commands.**
+   `ed:run("save", path)` wrote a buffer the plugin controls to any path,
+   and `ed:run("open", path)` followed by `ed:text` read any file. A
+   plugin key layer's `Q = "open x"` ran as the user.
+
+   Now, while a plugin acts, Flash refuses:
+   - saving anywhere but the document's own path;
+   - opening a file (the picker's open included);
+   - the system clipboard.
+
+   A plugin binding with an argument runs as the plugin. This amends 12a's
+   DECISIONS 127: plugins can no longer queue a save elsewhere, or an
+   open.
+2. **Keys bound during an override died with it.** A key bound while a
+   command was overridden held the override's ID, through
+   `:config-reload` or another plugin's `bind_keys`. Bindings now hold the
+   bottom of the name's stack.
+
+The suite after the fixes: 1,460 passed, 0 failed, 4 ignored. fmt and
+clippy are clean.
+
 ## Deferred minors
 
 - A plugin mode with no bindings leaves the user no key out of it.
@@ -164,5 +193,16 @@ and costs no new surface.
   Lua-side wrapper per method, a cost on every call.
 - The interrupt still makes a tight pure-Luau loop about 5× slower (12b
   M3). Not in 12c, per the plan.
+- A message set by a refusal inside `Editor::request` carries no
+  `Effects`. A plugin entry doesn't report a message change it didn't
+  note, so the refusal can wait for the next redraw to show.
+- The limit options apply at startup and after `:config-reload`, not
+  after `:set`.
+- If a plugin overrides another plugin's command and the bottom plugin
+  then unloads, keys bound to that name point at the removed command
+  until they are bound again. The common case, overriding a built-in, is
+  covered: built-ins are never removed.
+- `:plugin-load` of a path with no file stem gives the plugin an empty
+  name, which `new_owner` accepts.
 - 12b's minor "the host keeps one empty slot per load" and "effects noted
   while a plugin loads stay in the shared cell" are fixed (T2).
