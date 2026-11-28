@@ -1,7 +1,7 @@
 # Stage 12a — The plugin-ready core
 
 Status: **approved by the owner** (2026-11-28, "continue" after the
-gate report) at `ca3a621` (DECISIONS 133). Branch `stage-12`, local
+gate report) at `1862fe7` (DECISIONS 133). Branch `stage-12`, local
 commits, nothing pushed.
 
 - Plan: `docs/superpowers/plans/2026-11-27-stage-12ab-plugin-core-and-luau-measurement.md`,
@@ -18,10 +18,10 @@ that Rust tests can drive and that 12b's Luau adapter will call.
 
 | Task | Commit | What |
 |---|---|---|
-| T1 | `b78df58` | Owners, and registries that reuse their slots (DECISIONS 122–123; 122–131 record P1–P10) |
-| T2 | `8f7ba20` | Owned option kinds and string options (DECISIONS 124) |
-| T3 | `fef663b` | Revision-checked proposals (DECISIONS 125) |
-| T4 | `1a3de7a` | View state, the acting owner, owned pending work (DECISIONS 126–127) |
+| T1 | `31a4cfa` | Owners, and registries that reuse their slots (DECISIONS 122–123; 122–131 record P1–P10) |
+| T2 | `801706e` | Owned option kinds and string options (DECISIONS 124) |
+| T3 | `5e35e79` | Revision-checked proposals (DECISIONS 125) |
+| T4 | `9845d0c` | View state, the acting owner, owned pending work (DECISIONS 126–127) |
 | Gate | this commit | Review fixes (DECISIONS 132), this report, STATUS |
 
 ## What changed
@@ -92,7 +92,7 @@ highest of the three runs.
 
 **`cargo bench -p flash-core --features internals --bench latency`**
 (the plan's `-- --quick` doesn't exist; this bench ignores its
-arguments), `main` `7c6ab04` against the 12a head, in ns:
+arguments), `main` `7b92134` against the 12a head, in ns:
 
 | Case | p50 `main` | p50 12a | p99 `main` | p99 12a |
 |---|---|---|---|---|
@@ -119,7 +119,7 @@ three more ran `main` first:
 | 12a, branch-first pairs | 107–110 | 262–290 | 16.2–18.3 | 10–12 |
 | `main`, main-first pairs | 111–113 | 264–327 | 17.7–21.1 | 12–13 |
 | 12a, main-first pairs | 119–124 (one 194) | 272–333 | 20.6–31.0 | 13–16 |
-| `2665bcd`, the branch before 12a | 111, 116 (one 193) | 300–348 | 18.6–33.1 | 12–16 |
+| `e8963ab`, the branch before 12a | 111, 116 (one 193) | 300–348 | 18.6–33.1 | 12–16 |
 | 12a, same pairs | 113, 113, 128 | 250–312 | 18.2–26.0 | 12–13 |
 
 - **p99:** key p99 and the request stage stay within `main`'s own
@@ -128,7 +128,7 @@ three more ran `main` first:
   in the `command` stage. But `main` lacks the two commits that came
   before 12a (auto-pairs and the Insert-mode Backspace fix, DECISIONS
   120–121), and `layout`, which 12a does not touch, moved too.
-- **Against `2665bcd`:** measured against the branch just before 12a, the
+- **Against `e8963ab`:** measured against the branch just before 12a, the
   12a head is level at p50, p99 and in every stage. So **12a adds no
   per-key cost.** The in-process bench agrees: `editor handle key 'x'`
   is level.

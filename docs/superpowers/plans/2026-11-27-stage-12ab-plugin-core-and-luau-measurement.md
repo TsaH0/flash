@@ -153,7 +153,7 @@ budget.
 - Hot path: typing, deleting, built-in motions and rendering never enter
   the VM (§2.10), in 12a and 12b alike.
 - One local commit per task on branch `stage-12` (from `main` at
-  `7c6ab04`), never pushed; DECISIONS and STATUS updated per PLAN §3.
+  `7b92134`), never pushed; DECISIONS and STATUS updated per PLAN §3.
 - Stage gate per PLAN §3 after Task 4 (12a) and after Task 7 (12b), each
   with its `docs/stages/stage-12a.md` / `stage-12b.md`; stop for the
   owner's approval after each.

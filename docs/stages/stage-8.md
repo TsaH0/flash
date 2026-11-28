@@ -21,14 +21,14 @@ section G.1. Branch `stage-8` (from `main` at the Stage 7c close, with
 
 | Commit | Subtask |
 |---|---|
-| `ac61382` | 8.1 Marker store (Phase A) mapped on every commit |
-| `6e439f3` | 8.2 Markers through the editor: namespaces, scopes, `mark` |
-| `a18e21d` | Merge of `main` (the Stage 7c follow-up review fixes, `1968129`) |
-| `7bdf379` | Marker IDs resolve only in their own document (follow-up review note) |
-| `fb10f88` | 8.3 Decorations drawn by the renderer |
-| `2049854` | 8.4 Phase B chunked store; marker benchmarks |
-| `99a29c8` | Clear an owner's markers without removing its registrations |
-| `8d9afc6` | 8.5 Report, decisions, status |
+| `b36f066` | 8.1 Marker store (Phase A) mapped on every commit |
+| `f5678dd` | 8.2 Markers through the editor: namespaces, scopes, `mark` |
+| `1a764c3` | Merge of `main` (the Stage 7c follow-up review fixes, `d8ff6f6`) |
+| `39368ac` | Marker IDs resolve only in their own document (follow-up review note) |
+| `aaff45b` | 8.3 Decorations drawn by the renderer |
+| `0a9738d` | 8.4 Phase B chunked store; marker benchmarks |
+| `cc54786` | Clear an owner's markers without removing its registrations |
+| `207a592` | 8.5 Report, decisions, status |
 | (next) | Decorations queried over the visible bytes only (finding G.7) |
 
 No new dependencies.
@@ -147,7 +147,7 @@ On the final tree (`stage-8`):
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --offline --workspace --all-targets --all-features -- -D warnings`: clean.
 - `cargo test --offline --workspace --no-fail-fast`: 483 passed, 0 failed, 2 ignored (the pty measurements).
-- `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --features small-chunks --lib`: 396 of 396 (369 s; built at `2049854`, before the clear-by-owner test).
+- `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --features small-chunks --lib`: 396 of 396 (369 s; built at `0a9738d`, before the clear-by-owner test).
 - `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --lib`: 397 of 397 (108 s; the final tree).
 - `cargo bench --offline -p flash-core --bench document -- markers` (Phase A
   then Phase B, same day; one rerun of the noisy 0/100k cases).
@@ -195,8 +195,8 @@ stays well under 100 µs at 100k markers; event to flush stays under
 A fresh-context reviewer given this document and the code, asked for
 failing tests around marker ranges and cleanup across edits. It ran the
 store against a naive per-marker model on 63,000 random cases (no
-failure) and committed six failing tests, all Minor (`4b8ae49` on
-`stage-9`). Fixes in `7ebc59e` (DECISIONS 055, amended):
+failure) and committed six failing tests, all Minor (`c3d4cf9` on
+`stage-9`). Fixes in `777774e` (DECISIONS 055, amended):
 
 | # | Finding | Resolution |
 |---|---|---|

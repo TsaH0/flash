@@ -1,6 +1,6 @@
 # Stage 11b-1 — The engine and the plain keys
 
-Status: **approved by the owner, 2026-11-21**, at `e202912`.
+Status: **approved by the owner, 2026-11-21**, at `9e07f22`.
 Branch `stage-11b`. Stage 11b-2 has not started.
 
 - Design: `docs/superpowers/specs/2026-11-21-stage-11b-design.md` (§8
@@ -14,13 +14,13 @@ Branch `stage-11b`. Stage 11b-2 has not started.
 
 | Task | Commit | What |
 |---|---|---|
-| T1 | `8042e1d` | The table test, pending input, `f t F T r A-.` |
-| T2 | `b8d8d25` | Registers, yank and paste |
-| T3 | `65e4d7d` | Goto, visual-row motions, paging, view mode `z` |
-| T4 | `8f20f01` | Edits, selections, history, `space v` |
-| T5 | `202cdac` | Windows, sticky `Z`, opening files in place or in a split |
-| Backlog | `414659e` | B01–B30, each with a regression test (DECISIONS 077) |
-| T6 | `e4134c4` | Macros, the jumplist, removed bindings, the full table (DECISIONS 078) |
+| T1 | `a533cc2` | The table test, pending input, `f t F T r A-.` |
+| T2 | `6982034` | Registers, yank and paste |
+| T3 | `5da2a14` | Goto, visual-row motions, paging, view mode `z` |
+| T4 | `1035201` | Edits, selections, history, `space v` |
+| T5 | `200097b` | Windows, sticky `Z`, opening files in place or in a split |
+| Backlog | `0ac8f53` | B01–B30, each with a regression test (DECISIONS 077) |
+| T6 | `f64107f` | Macros, the jumplist, removed bindings, the full table (DECISIONS 078) |
 
 ## What changed for the user (Task 6 and the backlog)
 
@@ -583,7 +583,7 @@ fails if any row here is unbound, bound elsewhere or unclaimed.
 - Backlog: `editor::backlog_tests` (26 tests for 28 entries), the
   `increment` unit tests (B16, B17, B21, B24), `flash-term`
   `render::tests::the_prompt_shows_*` (B30), `classify.py` exiting 0
-  (B14). Each failed on `202cdac` (run in an export of that commit with
+  (B14). Each failed on `200097b` (run in an export of that commit with
   the new tests added; B23's test needs the new `set_home_dir` and was
   checked by its assertions only).
 - Macros: `editor::macros_tests` (13). The replay merge and the closed

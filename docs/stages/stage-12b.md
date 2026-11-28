@@ -1,7 +1,7 @@
 # Stage 12b — The Luau measurement
 
 Status: **approved by the owner** (2026-11-29, "continue" after the
-gate report) at `4e2de6c`, with the P10 recommendation accepted: Stage
+gate report) at `95b4071`, with the P10 recommendation accepted: Stage
 13's operators and `.` are native (DECISIONS 136). Branch `stage-12`,
 local commits, nothing pushed.
 
@@ -20,10 +20,10 @@ editing never enters the VM") stands. The owner accepted this
 
 | Task | Commit | What |
 |---|---|---|
-| T5 | `515f3fd` | `flash-plugin` and the Rust↔Luau boundary |
-| T6 | `f2747a4` | The measurements, `--plugin`, p99.9 in the latency log |
-| T7 | `9baea08` | The operator prototype, the gate, `bind_keys`, the effects of modes and messages |
-| Fix | `125b4cd` | `Cargo.lock`: `flash` → `flash-plugin`, missed in T6; `f2747a4` and `9baea08` alone fail `--locked` |
+| T5 | `5e86fb3` | `flash-plugin` and the Rust↔Luau boundary |
+| T6 | `d65cc48` | The measurements, `--plugin`, p99.9 in the latency log |
+| T7 | `81ce37b` | The operator prototype, the gate, `bind_keys`, the effects of modes and messages |
+| Fix | `7fd7c37` | `Cargo.lock`: `flash` → `flash-plugin`, missed in T6; `d65cc48` and `81ce37b` alone fail `--locked` |
 
 ## What 12b built
 
@@ -65,7 +65,7 @@ release builds. The raw output is in the ledger directory (`t6-*`).
 
 ### M1: build
 
-| | `main` `7c6ab04` | branch |
+| | `main` `7b92134` | branch |
 |---|---|---|
 | Clean `cargo build --release --offline --locked -p flash` | 134.6 s wall, 232 s CPU | 166.9 s wall, 343 s CPU |
 | Rebuild after touching `flash-core` | — | 126.8 s wall: the fat-LTO relink. Luau is not recompiled |

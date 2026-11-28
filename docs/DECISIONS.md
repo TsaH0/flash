@@ -1443,7 +1443,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   "the code has no let-chains" stopped being true in Stage 9 (two) and
   Stage 10 (one): edition 2024 on a 1.88+ compiler accepts them, and
   clippy's `incompatible_msrv` checks library APIs, not syntax, so
-  nothing here caught it. They are nested `if`s again (`9ba6511`). The
+  nothing here caught it. They are nested `if`s again (`0658658`). The
   guard remains a 1.85 compile, which is still not run here (no 1.85
   toolchain; the sandbox cannot install one). A CI job on 1.85 would
   be the guard.
@@ -2415,7 +2415,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 
 - **Date:** 2026-11-21 (Stage 11b-1, between Tasks 5 and 6; the 30
   entries of `docs/reviews/stage-11b-1-bug-backlog.md`, each fixed with a
-  regression test that failed on `202cdac`)
+  regression test that failed on `200097b`)
 - **Decision:** most entries are plain bugs fixed to the backlog's
   stated behaviour. These choices are deliberate and worth recording:
   - **`c` and the typing after it are one undo step** (B02), as one
@@ -2859,7 +2859,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   existing file still a conflict, a change behind the editor still a
   conflict; it fails with the old exact comparison).
 
-## 087 — The review of `9a8af5b`: stale waits, answers and reads
+## 087 — The review of `8fb3eda`: stale waits, answers and reads
 
 - **Date:** 2026-11-22 (owner's review of the 11b-2 gate; seven findings
   reproduced with tests, plus a quadratic seek and a layout bug)
@@ -2906,7 +2906,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   with the proptest seed; the reviewer's seven tests also pass unchanged
   against the tree. Layout proptests at 100 000 release cases pass.
 
-## 088 — The second review (`b0e476b`): what a wait and a popup belong to
+## 088 — The second review (`411cae1`): what a wait and a popup belong to
 
 - **Date:** 2026-11-22 (owner's second review of 11b-2; five findings and
   two neighbouring cases, each reproduced by a failing test)
@@ -2946,7 +2946,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `textobject::tests::closest_pairs_shared_searches`. The reviewer's 14
   tests from both rounds pass unchanged against the tree.
 
-## 089 — The third review (`26d75ed`): heads, counts, and label cells
+## 089 — The third review (`c084354`): heads, counts, and label cells
 
 - **Date:** 2026-11-22 (owner's third review of 11b-2; four findings,
   each reproduced by a failing test, plus the same count bug in `A-.`)
@@ -2974,7 +2974,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `review_labels_are_not_shown_under_a_question`. The reviewer's 18
   tests from the three rounds pass unchanged.
 
-## 090 — The independent review (`c3843d6`): windows, hidden words, answers, boundaries
+## 090 — The independent review (`879ec5b`): windows, hidden words, answers, boundaries
 
 - **Date:** 2026-11-22 (gate step 3, a fresh-context reviewer given only
   the stage report and the code; owner: fix all, the faster way where
@@ -4664,7 +4664,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 
 - **Date:** 2026-11-28. The owner answered the 12a gate report
   (`docs/stages/stage-12a.md`) with "continue": 12a is approved at
-  `ca3a621`, with the report's rulings and deferred minors as listed
+  `1862fe7`, with the report's rulings and deferred minors as listed
   there. The approval rests on that report; the owner did not re-run the
   tests or benchmarks. 12b (plan Tasks 5–7) starts.
 
@@ -4714,7 +4714,7 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 
 - **Date:** 2026-11-29. The owner answered the 12b gate report
   (`docs/stages/stage-12b.md`) with "continue": 12b is approved at
-  `4e2de6c`, with the report's rulings and deferred minors as listed
+  `95b4071`, with the report's rulings and deferred minors as listed
   there, and the P10 recommendation (DECISIONS 135) is accepted.
 - **Consequence:** Stage 13's operator-pending composition and `.` repeat
   are native `flash-core` primitives (a target registry and a repeat

@@ -1,6 +1,6 @@
 # Stage 11a — Keymap correctness and line numbers
 
-Status: **approved by the owner, 2026-11-21**, at `12ac824` (owner's run:
+Status: **approved by the owner, 2026-11-21**, at `32913cd` (owner's run:
 723 passed, 0 failed, 4 ignored). Branch `stage-11a` (from `stage-10b`,
 with `stage-10b` merged in).
 
@@ -15,12 +15,12 @@ with `stage-10b` merged in).
 
 | Task | Commit | What |
 |---|---|---|
-| T1 | `daca837` | Focus changes in one place (`focus_to`) |
-| T2 | `d1c6cbf` | The word scanner, ported from Helix 25.07.1 (MPL-2.0); new dependency `unicode-general-category` 1.1.0 |
-| T3 | `bb4783c` | `w b e W B E` in normal and extend mode; insert word keys on insertion boundaries |
-| T4 | `704c33f` | The line-number gutter: one text width in the core, painted from its labels |
-| R1 | `3d3c0ce` | Owner's review: word keys align the selection to graphemes before they scan |
-| R2 | `13e19d8` | Owner's review: a view's gutter is resolved once per frame, not per row |
+| T1 | `df60c57` | Focus changes in one place (`focus_to`) |
+| T2 | `d367c3c` | The word scanner, ported from Helix 25.07.1 (MPL-2.0); new dependency `unicode-general-category` 1.1.0 |
+| T3 | `ebbf634` | `w b e W B E` in normal and extend mode; insert word keys on insertion boundaries |
+| T4 | `ee17a6d` | The line-number gutter: one text width in the core, painted from its labels |
+| R1 | `2c63c6e` | Owner's review: word keys align the selection to graphemes before they scan |
+| R2 | `1516f2b` | Owner's review: a view's gutter is resolved once per frame, not per row |
 
 ## What changed for the user
 
@@ -94,7 +94,7 @@ cluster's edge.
 Machine: 13th Gen Intel Core i7-1355U.
 
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-  and `git diff --check 32d1a0c HEAD`: clean.
+  and `git diff --check ef0f43a HEAD`: clean.
 - `cargo test --offline --workspace --no-fail-fast`: 719 passed, 0
   failed, 4 ignored.
 - `PROPTEST_CASES=4096 cargo test --offline --release -p flash-core --lib`:

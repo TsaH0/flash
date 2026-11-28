@@ -1,6 +1,6 @@
 # Stage 11b-1 bug backlog
 
-All entries are fixed (DECISIONS 077), each with a regression test in `crates/flash-core/src/editor/backlog_tests.rs` (B30: `flash-term` `render::tests::the_prompt_shows_*`; B14: `python3 -I classify.py`) that failed on `202cdac`, where they were reproduced (through Task 5). This is a fix-later list, not a list of stage-gate blockers. B25–B30 are from the latest pass; B01–B24 consolidate earlier reviews. The workspace suite at that revision passed (820 passed, 4 ignored); the cases below were probed separately.
+All entries are fixed (DECISIONS 077), each with a regression test in `crates/flash-core/src/editor/backlog_tests.rs` (B30: `flash-term` `render::tests::the_prompt_shows_*`; B14: `python3 -I classify.py`) that failed on `200097b`, where they were reproduced (through Task 5). This is a fix-later list, not a list of stage-gate blockers. B25–B30 are from the latest pass; B01–B24 consolidate earlier reviews. The workspace suite at that revision passed (820 passed, 4 ignored); the cases below were probed separately.
 
 ## P2 — Editing, undo, or buffer correctness
 

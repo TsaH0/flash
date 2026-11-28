@@ -1,17 +1,17 @@
 # Stage 11b-2 — Objects and overlays
 
-Status: **approved by the owner, 2026-11-22**, at `84b7b55`. Branch
-`stage-11b`. The owner's review of the gate (`9a8af5b`) held approval
+Status: **approved by the owner, 2026-11-22**, at `c97c46d`. Branch
+`stage-11b`. The owner's review of the gate (`8fb3eda`) held approval
 with seven findings, a quadratic seek and a layout bug; all fixed
-(DECISIONS 087). The second review (`b0e476b`) found five more; all
-fixed (DECISIONS 088). The third (`26d75ed`) found four; all fixed
+(DECISIONS 087). The second review (`411cae1`) found five more; all
+fixed (DECISIONS 088). The third (`c084354`) found four; all fixed
 (DECISIONS 089). All in section "Owner's review". The independent
-fresh-context review (`c3843d6`) found five, one of them pre-existing;
+fresh-context review (`879ec5b`) found five, one of them pre-existing;
 all fixed (DECISIONS 090, section "Independent review").
 
 - Design: `docs/superpowers/specs/2026-11-21-stage-11b-design.md`.
 - Plan: `docs/superpowers/plans/2026-11-21-stage-11b-2-objects-and-overlays.md`
-  (approved at `dd75e4a` with the four recommended decisions).
+  (approved at `587d444` with the four recommended decisions).
 - Manifest: `docs/reference/helix-25.07.1/parity.tsv` (gate column `11b-2`,
   61 S/E/P/F rows).
 
@@ -19,34 +19,34 @@ all fixed (DECISIONS 090, section "Independent review").
 
 | Task | Commit | What |
 |---|---|---|
-| T1 | `17dbed7` | Plain text objects with the seek rule, `m m`, `[ p`/`] p` (DECISIONS 079) |
-| T2 | `468766f` | Surround `m s`, `m r`, `m d` (DECISIONS 080) |
-| T3 | `283ca74` | Tree-sitter objects and `[`/`]` jumps through the worker (DECISIONS 081) |
-| T4 | `e45c98d` | Jump labels `g w` and `ret`, with four review fixes (DECISIONS 082) |
-| T5 | `0b7ef9f` | Comment toggles and diagnostic jumps (DECISIONS 083) |
-| T6 | `18a0df3` | `X`, `V`, and both gates in the table test (DECISIONS 084) |
-| Review | `fcdce09` | Comment toggle panic on a wide first char |
-| Owner request | `913b2c7` | Automatic LSP completion (DECISIONS 085) |
-| Known bug | `7982c80` | No false save conflict for another spelling of the open file (DECISIONS 086) |
-| Gate | `9a8af5b` | Report, key table, interactive latency, STATUS, PLAN revision 5 |
-| Owner's review | `a6a1a2e` | An edit while a key is awaited drops the wait (`m r` after a paste) |
-| Owner's review | `adeee84` | Completion answers only in their mode; a new auto ask replaces a slow one |
-| Owner's review | `84f1e8b` | Object answers need the current syntax session |
-| Owner's review | `7dac6af` | A jump label needs both letters on screen |
-| Owner's review | `31ba289` | `comment-token` with blanks at either end refused |
-| Owner's review | `06b4b92` | A hard link to the open file is the same file |
-| Owner's review | `2fd669f` | The bracket seek in one pass (140 ms → 156 µs) |
-| Owner's review | `3b9a79b` | Layout: a row's read reaches into the next character (pre-11b-2) |
-| Review 2 | `dd83550` | A key awaited also belongs to its selection |
-| Review 2 | `96c9e51` | Completion lists stay out of prompts, accepts and old modes |
-| Review 2 | `ea2535a` | No line breaks or control chars in `comment-token` |
-| Review 2 | `b746417` | The closest-pair search shares its backward searches (1.6 s → 0.8 ms) |
-| Review 3 | `a1cc7b2`, `cf36d67`, `8d47edc` | Select-mode `X` on the head's line; counts stop when nothing is left; jump letters need a cell and no prompt over them |
-| Independent | `903b56f` | An object job keeps the highlight windows it replaces |
-| Independent | `acbc67c` | Object answers sort once (1.2 s → 87 ms) |
-| Independent | `05b048e` | `g w` skips what is hidden sideways (1.3 s → 0.1 ms) |
-| Independent | `5987cf2` | An interrupted `m r` puts the selection back |
-| Independent | `e3de6d0` | Grapheme boundaries at chunk starts follow UAX #29 (pre-existing) |
+| T1 | `792d253` | Plain text objects with the seek rule, `m m`, `[ p`/`] p` (DECISIONS 079) |
+| T2 | `4d79ee2` | Surround `m s`, `m r`, `m d` (DECISIONS 080) |
+| T3 | `fe5fe29` | Tree-sitter objects and `[`/`]` jumps through the worker (DECISIONS 081) |
+| T4 | `4b3af4e` | Jump labels `g w` and `ret`, with four review fixes (DECISIONS 082) |
+| T5 | `c71fa71` | Comment toggles and diagnostic jumps (DECISIONS 083) |
+| T6 | `e39f5d6` | `X`, `V`, and both gates in the table test (DECISIONS 084) |
+| Review | `3a9c096` | Comment toggle panic on a wide first char |
+| Owner request | `a40eb68` | Automatic LSP completion (DECISIONS 085) |
+| Known bug | `944f311` | No false save conflict for another spelling of the open file (DECISIONS 086) |
+| Gate | `8fb3eda` | Report, key table, interactive latency, STATUS, PLAN revision 5 |
+| Owner's review | `4d402a2` | An edit while a key is awaited drops the wait (`m r` after a paste) |
+| Owner's review | `c7d67f8` | Completion answers only in their mode; a new auto ask replaces a slow one |
+| Owner's review | `f458534` | Object answers need the current syntax session |
+| Owner's review | `3af7aff` | A jump label needs both letters on screen |
+| Owner's review | `859f286` | `comment-token` with blanks at either end refused |
+| Owner's review | `b79d461` | A hard link to the open file is the same file |
+| Owner's review | `3b9394c` | The bracket seek in one pass (140 ms → 156 µs) |
+| Owner's review | `7d23435` | Layout: a row's read reaches into the next character (pre-11b-2) |
+| Review 2 | `91c15d6` | A key awaited also belongs to its selection |
+| Review 2 | `93d34b6` | Completion lists stay out of prompts, accepts and old modes |
+| Review 2 | `252f97b` | No line breaks or control chars in `comment-token` |
+| Review 2 | `e31eae3` | The closest-pair search shares its backward searches (1.6 s → 0.8 ms) |
+| Review 3 | `ab2af59`, `3d30393`, `0e206c2` | Select-mode `X` on the head's line; counts stop when nothing is left; jump letters need a cell and no prompt over them |
+| Independent | `217dcd3` | An object job keeps the highlight windows it replaces |
+| Independent | `10250ee` | Object answers sort once (1.2 s → 87 ms) |
+| Independent | `cba66e1` | `g w` skips what is hidden sideways (1.3 s → 0.1 ms) |
+| Independent | `e4d4eab` | An interrupted `m r` puts the selection back |
+| Independent | `c8ed787` | Grapheme boundaries at chunk starts follow UAX #29 (pre-existing) |
 
 ## What changed for the user
 
@@ -197,9 +197,9 @@ before).
 
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
   --offline -- -D warnings`, `cargo test --workspace --offline`: pass at
-  `fcdce09` (`flash-core` lib 775 of 775; pty 28 of 28, 2 ignored).
+  `3a9c096` (`flash-core` lib 775 of 775; pty 28 of 28, 2 ignored).
 - `PROPTEST_CASES=4096 cargo test --workspace --offline --release
-  --no-fail-fast`: pass at `7982c80` (`flash-core` lib 774 of 774; the
+  --no-fail-fast`: pass at `944f311` (`flash-core` lib 774 of 774; the
   pty tests needing debug-only hooks skipped in release, as in 11b-1).
 - `python3 -I docs/reference/helix-25.07.1/keytable.py . 11b-2`: 61 rows,
   0 unclaimed; `editor::parity_tests` holds both gates.
@@ -231,40 +231,40 @@ before).
     took labels.
   - Comment toggle: a non-blank line not starting with the token was
     sliced inside a multi-byte char (`日本` with `//`) and panicked;
-    fixed (`fcdce09`).
+    fixed (`3a9c096`).
   - A scan of the stage's non-test code for byte slicing of `&str` found
     nothing else (the new modules go through `Text`'s checked API).
-- **Owner's review** of `9a8af5b` (2026-11-22), each finding reproduced
+- **Owner's review** of `8fb3eda` (2026-11-22), each finding reproduced
   by a failing test first (DECISIONS 087):
 
 | Priority | Finding | Fix |
 |---|---|---|
-| High | `m r` edited stale offsets after a paste while it waited | a pending argument ends when its document changes (`a6a1a2e`) |
-| High | a late completion opened its list in normal mode; `ret` accepted it | answers only in the mode they were asked in (`adeee84`) |
-| Medium | a slow automatic answer swallowed the next pause | a new automatic ask replaces an outstanding completion (`adeee84`) |
-| Medium | an object answer after `syntax = false` moved the selection | the syntax session is checked (`84f1e8b`) |
-| Medium | a jump label with its second letter off screen | both letters must be drawn (`7dac6af`) |
-| Low | `comment-token = ' //'` accepted but never toggled off | refused at config time (`31ba289`) |
-| Low | saving through a hard link: false conflict | same device and inode is the same file (`06b4b92`) |
-| Perf | `m i (` quadratic in unmatched openers (140 ms at 16 000) | one pass, 156 µs (`2fd669f`) |
-| Pre-11b-2 | wrapped layout cache wrong after `\r` becomes `\r\n` | a read reaches into the next character (`3b9a79b`) |
+| High | `m r` edited stale offsets after a paste while it waited | a pending argument ends when its document changes (`4d402a2`) |
+| High | a late completion opened its list in normal mode; `ret` accepted it | answers only in the mode they were asked in (`c7d67f8`) |
+| Medium | a slow automatic answer swallowed the next pause | a new automatic ask replaces an outstanding completion (`c7d67f8`) |
+| Medium | an object answer after `syntax = false` moved the selection | the syntax session is checked (`f458534`) |
+| Medium | a jump label with its second letter off screen | both letters must be drawn (`3af7aff`) |
+| Low | `comment-token = ' //'` accepted but never toggled off | refused at config time (`859f286`) |
+| Low | saving through a hard link: false conflict | same device and inode is the same file (`b79d461`) |
+| Perf | `m i (` quadratic in unmatched openers (140 ms at 16 000) | one pass, 156 µs (`3b9394c`) |
+| Pre-11b-2 | wrapped layout cache wrong after `\r` becomes `\r\n` | a read reaches into the next character (`7d23435`) |
 
   After the fixes: fmt, clippy, `cargo test --workspace --offline`
   (`flash-core` lib 785 of 785) and `PROPTEST_CASES=4096 cargo test
   --workspace --offline --release --no-fail-fast` pass; the layout
   proptests pass at 100 000 release cases; the reviewer's seven tests
   pass unchanged against the tree.
-- **Owner's second review** of `b0e476b` (2026-11-22), each reproduced by
+- **Owner's second review** of `411cae1` (2026-11-22), each reproduced by
   a failing test first (DECISIONS 088):
 
 | Priority | Finding | Fix |
 |---|---|---|
-| High | a late completion opened over the save-conflict question; `ret` accepted it | popups and the pause need no prompt open (`96c9e51`) |
-| High | `m r` replaced the old pair after a definition reply moved the cursor | a wait also belongs to its selection version (`dd83550`) |
-| Medium | accepting a completion scheduled another ask; the next `ret` accepted again | an accept starts no pause (`96c9e51`) |
-| Medium | `m i m` quadratic in unmatched closes (1.6 s at 32 000) | shared backward searches, 0.8 ms (`b746417`) |
-| Low | `comment-token = "//\n//"` accepted | no line breaks or control characters (`ea2535a`) |
-| Also | the pause fired behind a prompt; an answer came back after `esc i` | fixed with the above (`96c9e51`) |
+| High | a late completion opened over the save-conflict question; `ret` accepted it | popups and the pause need no prompt open (`93d34b6`) |
+| High | `m r` replaced the old pair after a definition reply moved the cursor | a wait also belongs to its selection version (`91c15d6`) |
+| Medium | accepting a completion scheduled another ask; the next `ret` accepted again | an accept starts no pause (`93d34b6`) |
+| Medium | `m i m` quadratic in unmatched closes (1.6 s at 32 000) | shared backward searches, 0.8 ms (`e31eae3`) |
+| Low | `comment-token = "//\n//"` accepted | no line breaks or control characters (`252f97b`) |
+| Also | the pause fired behind a prompt; an answer came back after `esc i` | fixed with the above (`93d34b6`) |
 
   After the fixes: fmt, clippy, `cargo test --workspace --offline`
   (`flash-core` lib 794 of 794) and `PROPTEST_CASES=4096 cargo test
@@ -272,7 +272,7 @@ before).
   proptests included) pass; the reviewer's 14 tests pass unchanged. The
   interactive pty check (release, 1 MB as Rust, three runs) measured key
   p50 / p99 of 83–101 / 234–278 µs.
-- **Owner's third review** of `26d75ed` (2026-11-22), each reproduced by a
+- **Owner's third review** of `c084354` (2026-11-22), each reproduced by a
   failing test first (DECISIONS 089):
 
 | Priority | Finding | Fix |
@@ -287,17 +287,17 @@ before).
   --workspace --offline --release --no-fail-fast` (finished, syntax
   proptests included) pass; the reviewer's 18 tests pass unchanged.
 - **Independent review** (gate step 3; a fresh-context reviewer given
-  only this report and the code, over `0732165..c3843d6`; 2026-11-22).
-  Each finding came with a reproducer that failed at `c3843d6`; each fix
+  only this report and the code, over `d15374e..879ec5b`; 2026-11-22).
+  Each finding came with a reproducer that failed at `879ec5b`; each fix
   has its own failing-first test (DECISIONS 090):
 
 | Priority | Finding | Fix |
 |---|---|---|
-| Medium | an object job merged over a queued highlight job dropped its windows; stale highlights until the next edit | the merge keeps them (`903b56f`) |
-| Medium | `g w` walked every hidden word of long lines (3 MB: 1.3 s) | skips to line starts and category boundaries at the edges (0.1 ms; `05b048e`) |
-| Low | an `m r` wait ended by a question left the brackets selected; `d` deleted them | the selection is put back (`5987cf2`) |
-| Low | object answers quadratic on the worker (`99999 ] f`, 40 000 functions: 1.2 s) | sorted once (87 ms; `acbc67c`) |
-| Low, pre-existing | `is_grapheme_boundary` disagreed with UAX #29 at chunk starts (Prepend before CR); the chunked iterator split a Prepend + flag | windowed query, confirmed steps (`e3de6d0`) |
+| Medium | an object job merged over a queued highlight job dropped its windows; stale highlights until the next edit | the merge keeps them (`217dcd3`) |
+| Medium | `g w` walked every hidden word of long lines (3 MB: 1.3 s) | skips to line starts and category boundaries at the edges (0.1 ms; `cba66e1`) |
+| Low | an `m r` wait ended by a question left the brackets selected; `d` deleted them | the selection is put back (`e4d4eab`) |
+| Low | object answers quadratic on the worker (`99999 ] f`, 40 000 functions: 1.2 s) | sorted once (87 ms; `10250ee`) |
+| Low, pre-existing | `is_grapheme_boundary` disagreed with UAX #29 at chunk starts (Prepend before CR); the chunked iterator split a Prepend + flag | windowed query, confirmed steps (`c8ed787`) |
 
   The reviewer also found no defect in: the pair searches (60 000
   differential cases against a Helix port each), the seek rule, quotes,
