@@ -569,8 +569,9 @@ have been verified by the PTY measurements.
   the owner's approval** (`docs/stages/stage-12c.md`; DECISIONS 137–149;
   plan `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`). The
   standing benchmark's hook cost is about twice 12b's, because of the
-  per-event tables (Q9); the report lists the options. Approving 12c
-  closes Stage 12.
+  per-event tables (Q9); the report lists the options. The final review
+  closed a sandbox hole (plugins reaching files through Flash's commands;
+  DECISIONS 150). Approving 12c closes Stage 12.
 - Stage 13 (owner request 2026-11-22, PLAN revision 5): a Neovim keymap
   preset beside Helix's, after Stage 12; design and parity table approved
   before it is built.
