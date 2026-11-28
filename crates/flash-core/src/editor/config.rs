@@ -344,7 +344,7 @@ impl Editor {
                 };
                 let id = self
                     .commands
-                    .id(name)
+                    .base(name)
                     .ok_or_else(|| format!("unknown command {name:?}"))?;
                 Ok(Bind::Command {
                     id,

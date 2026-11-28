@@ -133,3 +133,9 @@ impl Editor {
         }
     }
 }
+
+/// Whether `owner` is a plugin's: allocated by [`Editor::new_owner`], not
+/// one of the built-in, default-config or user-config owners.
+pub(crate) fn is_plugin(owner: Owner) -> bool {
+    ![Owner::BUILTIN, Owner::DEFAULTS, Owner::CONFIG].contains(&owner)
+}

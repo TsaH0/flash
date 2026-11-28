@@ -1582,3 +1582,21 @@ fn a_reopened_line_result_does_not_take_the_next_line() {
     let s = ed.selection(views[1]).unwrap().primary();
     assert_eq!((s.start(), s.end()), (0, 7), "`needle` and its break only");
 }
+
+/// Stage 12c final review: accepting a file in a picker while a plugin
+/// acts opens nothing (a plugin may not open files).
+#[test]
+fn a_plugin_cannot_open_a_file_through_the_picker() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/x.rs")]);
+    settle(&mut ed);
+    let p = ed.new_owner("p").unwrap();
+    ed.acting_as(p, |ed| ed.run_named("picker-accept", &Context::default()));
+    assert!(
+        !settle(&mut ed)
+            .iter()
+            .any(|r| matches!(r, Request::Open { .. })),
+    );
+    assert_eq!(ed.message(), "plugin p may not open files");
+}

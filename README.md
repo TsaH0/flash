@@ -98,8 +98,9 @@ ed:load_plugin("lines.luau") -- relative to the init script's directory
 entirely as a plugin: copy it next to your init script, then press
 `Space l` to enter it and `J`/`K` to move lines. `:plugin-list`,
 `:plugin-reload <name>` and `:plugin-unload <name>` manage loaded plugins;
-`:plugin-load <file>` loads one by hand. Plugins have no file, process or
-network access. The API is documented in
+`:plugin-load <file>` loads one by hand. Plugins cannot open files, write
+to other paths or use the system clipboard, even through Flash's commands.
+The API is documented in
 [docs/reference/plugins.md](docs/reference/plugins.md).
 
 Language servers are installed separately. For Rust, the defaults already

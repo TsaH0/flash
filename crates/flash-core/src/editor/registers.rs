@@ -41,6 +41,9 @@ pub enum RegisterError {
     Empty(char),
     /// `/` was given text that is not a valid pattern.
     BadPattern(String),
+    /// `+`, `*` written while plugin `.0` acts: plugins may not use the
+    /// system clipboard (Stage 12c final review).
+    PluginClipboard(String),
 }
 
 impl fmt::Display for RegisterError {
@@ -53,6 +56,9 @@ impl fmt::Display for RegisterError {
             ),
             RegisterError::Empty(c) => write!(f, "register [{c}] is empty"),
             RegisterError::BadPattern(e) => write!(f, "register [/]: {e}"),
+            RegisterError::PluginClipboard(p) => {
+                write!(f, "plugin {p} may not use the system clipboard")
+            }
         }
     }
 }
@@ -144,6 +150,10 @@ impl Editor {
                 Ok(())
             }
             '+' | '*' => {
+                if let Some(plugin) = self.plugin_acting() {
+                    let name = self.owner_name(plugin).unwrap_or("?").to_owned();
+                    return Err(RegisterError::PluginClipboard(name));
+                }
                 self.request(Request::Clipboard {
                     text: values.join(NATIVE),
                 });

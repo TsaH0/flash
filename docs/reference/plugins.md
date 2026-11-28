@@ -155,7 +155,22 @@ Plugins see Luau's safe libraries: `table`, `string`, `utf8`, `bit32`,
   same).
 
 The standard library is read-only, and each plugin has its own globals.
-Plugins have no file, process or network access.
+
+Plugins have no file or network access of their own. The same holds
+through Flash's commands: while a plugin's code runs, Flash refuses to
+- save a document anywhere but its own path ("plugin p may not write
+  other files");
+- open a file, from `open`, a picker or a language server's answer
+  ("plugin p may not open files");
+- write the system clipboard (`+`, `*`).
+
+A plugin's key binding that carries an argument (`Q = "open x"`) runs with
+the plugin's rights, not the user's, even when the user presses it. A
+binding without one runs as the user, who chose to press it.
+
+A plugin can still run Flash's other commands. That includes `recompile`,
+which runs the user's last shell command again; a new shell command can
+only be typed by the user, into the `compile` or `shell-pipe` prompt.
 
 ## Ownership
 
