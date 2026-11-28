@@ -375,6 +375,85 @@ fn mode_badge_cursor_and_typing_agree_across_escape() {
 }
 
 #[test]
+fn a_plugin_given_with_plugin_loads_and_its_command_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let plugin = dir.path().join("p.luau");
+    fs::write(
+        &plugin,
+        r#"local ed = ...
+ed:notify("plugin says hi")
+ed:command("stamp", function(ed)
+    local v = ed:focus()
+    ed:propose(v, ed:revision(v), { 0, 0, "Z" })
+end)"#,
+    )
+    .unwrap();
+    let flag = Path::new("--plugin");
+    let mut s = Session::start(&[flag, &plugin, &doc], &[]);
+    s.wait_ready();
+    s.wait_until("the plugin's message", |s| {
+        s.text().contains("plugin says hi")
+    });
+    s.send(b":stamp\r");
+    s.send(b":wq\r");
+    assert!(s.wait_exit().success());
+    assert_eq!(fs::read_to_string(doc).unwrap(), "Zabc\n");
+}
+
+#[test]
+fn a_plugin_with_a_collection_step_each_frame_still_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let plugin = dir.path().join("churn.luau");
+    fs::write(
+        &plugin,
+        r#"local ed = ...
+local ring = {}
+ed:on("document,selection", function(ed, batch)
+    ring[#ring % 8 + 1] = { n = #batch, r = ed:ranges(ed:focus()) }
+end)
+ed:notify("churning")"#,
+    )
+    .unwrap();
+    let flag = Path::new("--plugin");
+    let mut s = Session::start(&[flag, &plugin, &doc], &[("FLASH_PLUGIN_GC", "frame")]);
+    s.wait_ready();
+    s.wait_until("the plugin's message", |s| s.text().contains("churning"));
+    let before = s.text().len();
+    s.send(b"iXY\x1b");
+    s.wait_until("normal mode again", |s| {
+        s.text()[before..].contains("NORMAL")
+    });
+    s.send(b":wq\r");
+    assert!(s.wait_exit().success());
+    assert_eq!(fs::read_to_string(doc).unwrap(), "XYabc\n");
+}
+
+#[test]
+fn a_plugin_that_fails_to_load_is_reported_and_editing_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let plugin = dir.path().join("bad.luau");
+    fs::write(&plugin, "local x = ").unwrap();
+    let flag = Path::new("--plugin");
+    let mut s = Session::start(&[flag, &plugin, &doc], &[]);
+    s.wait_ready();
+    s.wait_until("the load error", |s| s.text().contains("cannot load"));
+    let before = s.text().len();
+    s.send(b"iY\x1b");
+    s.wait_until("normal mode again", |s| {
+        s.text()[before..].contains("NORMAL")
+    });
+    s.send(b":wq\r");
+    assert!(s.wait_exit().success());
+    assert_eq!(fs::read_to_string(doc).unwrap(), "Yabc\n");
+}
+
+#[test]
 fn type_save_and_quit() {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("doc.txt");

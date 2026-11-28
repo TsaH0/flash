@@ -339,3 +339,29 @@ fn a_load_error_is_reported_and_registers_nothing() {
     ));
     assert_eq!(ed.commands().id("half"), None, "a failed load is undone");
 }
+
+#[test]
+fn an_entry_reports_only_what_it_changed() {
+    let (mut ed, _) = editor("abc");
+    let mut h = host();
+    h.load(
+        &mut ed,
+        "fx",
+        r#"
+        local ed = ...
+        ed:command("idle", function(ed) ed:revision(ed:focus()) end)
+        ed:command("edit", function(ed)
+            local v = ed:focus()
+            ed:propose(v, ed:revision(v), { 0, 0, "x" })
+        end)
+        ed:command("move", function(ed) ed:set_ranges(ed:focus(), { 2, 2 }) end)
+        "#,
+    )
+    .unwrap();
+    let fx = ed.run_named("idle", &Context::default());
+    assert!(!fx.text && !fx.selection && !fx.scroll, "{fx:?}");
+    let fx = ed.run_named("edit", &Context::default());
+    assert!(fx.text && fx.scroll, "{fx:?}");
+    let fx = ed.run_named("move", &Context::default());
+    assert!(fx.selection && !fx.text, "{fx:?}");
+}
