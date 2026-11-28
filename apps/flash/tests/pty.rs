@@ -374,24 +374,35 @@ fn mode_badge_cursor_and_typing_agree_across_escape() {
     assert_eq!(fs::read_to_string(doc).unwrap(), "Xabc\n");
 }
 
-#[test]
-fn a_plugin_given_with_plugin_loads_and_its_command_runs() {
-    let dir = tempfile::tempdir().unwrap();
-    let doc = dir.path().join("doc.txt");
-    fs::write(&doc, "abc\n").unwrap();
-    let plugin = dir.path().join("p.luau");
-    fs::write(
-        &plugin,
-        r#"local ed = ...
+/// Writes `files` into `dir` and returns the path of the first.
+fn write_files(dir: &Path, files: &[(&str, &str)]) -> std::path::PathBuf {
+    for (name, text) in files {
+        fs::write(dir.join(name), text).unwrap();
+    }
+    dir.join(files[0].0)
+}
+
+/// A plugin with a command `stamp` that inserts `Z` at the start.
+const STAMP: &str = r#"local ed = ...
 ed:notify("plugin says hi")
 ed:command("stamp", "", function(ed)
     local v = ed:focus()
     ed:propose(v, ed:revision(v), { 0, 0, "Z" })
-end)"#,
-    )
-    .unwrap();
-    let flag = Path::new("--plugin");
-    let mut s = Session::start(&[flag, &plugin, &doc], &[]);
+end)"#;
+
+#[test]
+fn an_init_script_loads_a_plugin_whose_command_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let init = write_files(
+        dir.path(),
+        &[
+            ("init.luau", r#"local ed = ... ed:load_plugin("p.luau")"#),
+            ("p.luau", STAMP),
+        ],
+    );
+    let mut s = Session::start(&[Path::new("--init"), &init, &doc], &[]);
     s.wait_ready();
     s.wait_until("the plugin's message", |s| {
         s.text().contains("plugin says hi")
@@ -403,23 +414,23 @@ end)"#,
 }
 
 #[test]
-fn a_plugin_with_a_collection_step_each_frame_still_edits() {
+fn the_collector_steps_after_frames_while_a_plugin_edits() {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("doc.txt");
     fs::write(&doc, "abc\n").unwrap();
-    let plugin = dir.path().join("churn.luau");
-    fs::write(
-        &plugin,
-        r#"local ed = ...
+    let init = write_files(
+        dir.path(),
+        &[(
+            "init.luau",
+            r#"local ed = ...
 local ring = {}
 ed:on("document,selection", function(ed, batch)
     ring[#ring % 8 + 1] = { n = #batch, r = ed:ranges(ed:focus()) }
 end)
 ed:notify("churning")"#,
-    )
-    .unwrap();
-    let flag = Path::new("--plugin");
-    let mut s = Session::start(&[flag, &plugin, &doc], &[("FLASH_PLUGIN_GC", "frame")]);
+        )],
+    );
+    let mut s = Session::start(&[Path::new("--init"), &init, &doc], &[]);
     s.wait_ready();
     s.wait_until("the plugin's message", |s| s.text().contains("churning"));
     let before = s.text().len();
@@ -433,24 +444,147 @@ ed:notify("churning")"#,
 }
 
 #[test]
-fn a_plugin_that_fails_to_load_is_reported_and_editing_goes_on() {
+fn a_broken_init_script_is_reported_and_config_still_applies() {
+    for (source, says) in [
+        ("local x = ", "cannot load"),
+        ("error('nope')", "nope"),
+        ("while true do end", "interrupted"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("doc.txt");
+        fs::write(&doc, "abc\n").unwrap();
+        let config = write_files(
+            dir.path(),
+            &[
+                ("config.toml", "[keys.normal]\nZ = \"insert-mode\"\n"),
+                ("init.luau", source),
+            ],
+        );
+        let init = dir.path().join("init.luau");
+        let mut s = Session::start(
+            &[
+                Path::new("--config"),
+                &config,
+                Path::new("--init"),
+                &init,
+                &doc,
+            ],
+            &[],
+        );
+        s.wait_ready();
+        s.wait_until("the init error", |s| {
+            let t = s.text();
+            t.contains("init:") && t.contains(says)
+        });
+        let before = s.text().len();
+        s.send(b"Zq\x1b");
+        s.wait_until("normal mode again", |s| {
+            s.text()[before..].contains("NORMAL")
+        });
+        s.send(b":wq\r");
+        assert!(s.wait_exit().success(), "{source}");
+        assert_eq!(fs::read_to_string(&doc).unwrap(), "qabc\n", "{source}");
+    }
+}
+
+#[test]
+fn plugin_unload_from_the_prompt_redraws() {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("doc.txt");
     fs::write(&doc, "abc\n").unwrap();
-    let plugin = dir.path().join("bad.luau");
-    fs::write(&plugin, "local x = ").unwrap();
-    let flag = Path::new("--plugin");
-    let mut s = Session::start(&[flag, &plugin, &doc], &[]);
+    let init = write_files(
+        dir.path(),
+        &[
+            ("init.luau", r#"local ed = ... ed:load_plugin("p.luau")"#),
+            (
+                "p.luau",
+                r#"local ed = ...
+ed:mode("pmode")
+ed:bind("pmode", { [":"] = "command-line" })
+ed:set_mode(ed:focus(), "pmode")"#,
+            ),
+        ],
+    );
+    let mut s = Session::start(&[Path::new("--init"), &init, &doc], &[]);
     s.wait_ready();
-    s.wait_until("the load error", |s| s.text().contains("cannot load"));
+    s.wait_until("the plugin's mode", |s| s.text().contains("PMODE"));
     let before = s.text().len();
-    s.send(b"iY\x1b");
-    s.wait_until("normal mode again", |s| {
-        s.text()[before..].contains("NORMAL")
+    s.send(b":plugin-unload p\r");
+    s.wait_until("normal mode, redrawn", |s| {
+        let t = s.text();
+        t[before..].contains("NORMAL") && t[before..].contains("unloaded p")
     });
-    s.send(b":wq\r");
+    s.send(b":q\r");
     assert!(s.wait_exit().success());
-    assert_eq!(fs::read_to_string(doc).unwrap(), "Yabc\n");
+}
+
+#[test]
+fn plugin_reload_picks_up_an_edited_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let init = write_files(
+        dir.path(),
+        &[
+            ("init.luau", r#"local ed = ... ed:load_plugin("p.luau")"#),
+            ("p.luau", STAMP),
+        ],
+    );
+    let mut s = Session::start(&[Path::new("--init"), &init, &doc], &[]);
+    s.wait_ready();
+    s.wait_until("the plugin's message", |s| {
+        s.text().contains("plugin says hi")
+    });
+    fs::write(dir.path().join("p.luau"), STAMP.replace("\"Z\"", "\"W\"")).unwrap();
+    // The reload's own load message is the one on screen: no frame need
+    // follow it, so the check is what the reloaded command does.
+    s.send(b":plugin-reload p\r:stamp\r:wq\r");
+    assert!(s.wait_exit().success());
+    assert_eq!(fs::read_to_string(doc).unwrap(), "Wabc\n");
+}
+
+#[test]
+fn plugin_limits_follow_the_options_and_a_config_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let config = write_files(
+        dir.path(),
+        &[
+            ("config.toml", ""),
+            (
+                "init.luau",
+                r#"local ed = ...
+ed:command("grow", "", function(ed)
+    local t = {}
+    for i = 1, 200000 do t[i] = i end
+    ed:notify("grown " .. #t)
+end)"#,
+            ),
+        ],
+    );
+    let init = dir.path().join("init.luau");
+    let mut s = Session::start(
+        &[
+            Path::new("--config"),
+            &config,
+            Path::new("--init"),
+            &init,
+            &doc,
+        ],
+        &[],
+    );
+    s.wait_ready();
+    s.send(b":grow\r");
+    s.wait_until("16 MiB holds it", |s| s.text().contains("grown 200000"));
+    fs::write(&config, "[options]\nplugin-memory-mib = 1\n").unwrap();
+    let before = s.text().len();
+    s.send(b":config-reload\r:grow\r");
+    s.wait_until("1 MiB does not", |s| {
+        s.text()[before..].contains("out of memory")
+    });
+    s.send(b":q\r");
+    assert!(s.wait_exit().success());
 }
 
 #[test]

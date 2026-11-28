@@ -16,6 +16,8 @@ pub struct Settings {
     pub config: Option<PathBuf>,
     /// `--tab-width`: wins over the config, also after a reload.
     pub tab_width: Option<NonZeroU8>,
+    /// The Luau init script ([`crate::plugins::init_path`]).
+    pub init: Option<PathBuf>,
 }
 
 impl Settings {

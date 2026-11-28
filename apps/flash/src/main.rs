@@ -25,12 +25,13 @@
 //!   the language servers' answer times and the runner's counts
 //!   (`"source":"run"`, Stage 11c-1). Without it no per-event history is
 //!   kept.
-//! - `--plugin <file>` (experimental, Stage 12b; repeatable): load Luau
-//!   plugins after the config, in order, into one VM, for the plugin
-//!   measurements; 12c replaces it with the init script. A plugin that fails to load is reported on the
-//!   status line, and editing goes on. With `FLASH_PLUGIN_GC=frame` the
-//!   plugin VM runs one incremental collection step after each frame is
-//!   written (12b's collector measurement, M5).
+//! - `--init <file>`: the Luau init script (default
+//!   `$XDG_CONFIG_HOME/flash/init.luau`, else `~/.config/flash/init.luau`),
+//!   run after the config and the first document as plugin `init`; it
+//!   loads other plugins with `ed:load_plugin` (Stage 12c, DECISIONS 141).
+//!   A script that fails is reported on the status line, and editing goes
+//!   on. While a plugin is loaded, its VM runs one incremental collection
+//!   step after each frame is written (DECISIONS 144).
 //! - `FLASH_TRACE=<file>`: record the session's input as a trace
 //!   (`flash_core::trace`), replayable with `--replay`. The trace contains
 //!   everything typed or pasted; the document is referenced by path,
@@ -54,6 +55,7 @@ use flash_app::latency::{
     Frame, LspTimes, MAX_SAMPLES, PickCounts, RunCounts, Stages, Timing, WakeCount, event_time,
 };
 use flash_app::picker::{self as pick, PickerWorker};
+use flash_app::plugins::Plugins;
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::runner::Runner;
 use flash_app::schedule::{RunSchedule, deadline_due};
@@ -80,10 +82,9 @@ macro_rules! warn {
     }};
 }
 
-const USAGE: &str = "usage: flash [--config <file>] [--tab-width N] [--plugin <file>] [file]\n       \
+const USAGE: &str = "usage: flash [--config <file>] [--init <file>] [--tab-width N] [file]\n       \
                      flash --replay <trace> [--config <file>]\n       flash --help\n\n\
-                     --plugin <file>  load one Luau plugin (experimental: for measurements;\n                  \
-                     its script API will change)";
+                     --init <file>  the Luau init script (default: init.luau beside config.toml)";
 
 /// How long one batch may keep draining queued events before rendering.
 const DRAIN_BUDGET: Duration = Duration::from_millis(8);
@@ -110,14 +111,14 @@ fn main() -> ExitCode {
             path,
             tab_width,
             config,
-            plugins,
+            init,
         }) => run(
             path.as_deref(),
             &Settings {
                 config: Settings::config_path(config),
                 tab_width,
+                init: flash_app::plugins::init_path(init),
             },
-            &plugins,
         ),
         Err(message) => {
             warn!("flash: {message}\n{USAGE}");
@@ -144,7 +145,7 @@ enum Command {
         path: Option<PathBuf>,
         tab_width: Option<NonZeroU8>,
         config: Option<PathBuf>,
-        plugins: Vec<PathBuf>,
+        init: Option<PathBuf>,
     },
 }
 
@@ -153,7 +154,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     let mut tab_width = None;
     let mut config = None;
     let mut replay = None;
-    let mut plugins = Vec::new();
+    let mut init = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.to_str() {
@@ -162,9 +163,9 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
                 let trace = it.next().ok_or("--replay needs a trace file")?;
                 replay = Some(PathBuf::from(trace));
             }
-            Some("--plugin") => {
-                let file = it.next().ok_or("--plugin needs a file")?;
-                plugins.push(PathBuf::from(file));
+            Some("--init") => {
+                let file = it.next().ok_or("--init needs a file")?;
+                init = Some(PathBuf::from(file));
             }
             Some("--config") => {
                 let file = it.next().ok_or("--config needs a file")?;
@@ -183,7 +184,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         }
     }
     match replay {
-        Some(_) if path.is_some() || tab_width.is_some() || !plugins.is_empty() => {
+        Some(_) if path.is_some() || tab_width.is_some() || init.is_some() => {
             Err("--replay takes only a trace file (and --config)".to_owned())
         }
         Some(trace) => Ok(Command::Replay { trace, config }),
@@ -191,7 +192,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             path,
             tab_width,
             config,
-            plugins,
+            init,
         }),
     }
 }
@@ -224,36 +225,6 @@ enum Msg {
     Picker,
 }
 
-/// Loads `files` as the experimental plugins, in order, into one VM; a
-/// failure is the status line's message, and the host is kept either way.
-fn load_plugins(editor: &mut Editor, files: &[PathBuf]) -> Option<flash_plugin::Host> {
-    let mut host = match flash_plugin::Host::new(flash_plugin::Limits::default()) {
-        Ok(host) => host,
-        Err(e) => {
-            editor.notify(format_args!("plugin: {e}"));
-            return None;
-        }
-    };
-    for file in files {
-        let name = file
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("plugin")
-            .to_owned();
-        let loaded = fs::read_to_string(file)
-            .map_err(|e| format!("{}: {e}", file.display()))
-            .and_then(|source| {
-                host.load(editor, &name, &source)
-                    .map(drop)
-                    .map_err(|e| e.to_string())
-            });
-        if let Err(e) = loaded {
-            editor.notify(format_args!("plugin {name}: {e}"));
-        }
-    }
-    Some(host)
-}
-
 fn nanos(d: Duration) -> u64 {
     u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
@@ -284,7 +255,7 @@ fn initial_document(path: Option<&Path>) -> Result<Initial, String> {
     }
 }
 
-fn run(path: Option<&Path>, settings: &Settings, plugins: &[PathBuf]) -> Result<Exit, String> {
+fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     if let Some(path) = path {
         for var in ["FLASH_TRACE", "FLASH_LATENCY_LOG"] {
             if let Some(out) = env::var_os(var)
@@ -351,10 +322,11 @@ fn run(path: Option<&Path>, settings: &Settings, plugins: &[PathBuf]) -> Result<
     };
 
     editor.open_document(document);
-    // After the config and the first document: the plugin sees both. The
-    // host outlives the main loop; the editor's plugin closures hold only
-    // a weak handle to it.
-    let plugins = (!plugins.is_empty()).then(|| load_plugins(&mut editor, plugins));
+    // After the config and the first document: the init script sees both.
+    // The host outlives the main loop; the editor's plugin closures hold
+    // only a weak handle to it.
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut editor, settings.init.as_deref());
 
     let (tx, rx) = mpsc::channel();
     // Where keys come from (DECISIONS 045): a poll on the main thread over
@@ -508,10 +480,7 @@ fn run(path: Option<&Path>, settings: &Settings, plugins: &[PathBuf]) -> Result<
             picker: &picker,
             pick_counts: &mut pick_counts,
             picker_wakes: &picker_wakes,
-            plugin_gc: plugins
-                .as_ref()
-                .and_then(Option::as_ref)
-                .filter(|_| env::var("FLASH_PLUGIN_GC").is_ok_and(|v| v == "frame")),
+            plugins: &mut plugins,
         },
         &mut stages,
         &mut recording,
@@ -677,9 +646,9 @@ struct Workers<'a> {
     picker: &'a PickerWorker,
     pick_counts: &'a mut PickCounts,
     picker_wakes: &'a WakeCount,
-    /// The plugin VM to step its collector after each frame
-    /// (`FLASH_PLUGIN_GC=frame`), if a plugin is loaded.
-    plugin_gc: Option<&'a flash_plugin::Host>,
+    /// The plugin VM (Stage 12c): serves plugin requests, and steps its
+    /// collector after each frame.
+    plugins: &'a mut Plugins,
 }
 
 /// What handling the editor's requests did.
@@ -789,7 +758,19 @@ fn handle_requests(
             }
             Err(request) => request,
         };
-        match requests::execute(editor, request, out, settings)? {
+        let request = match request {
+            Request::Plugin { by, op } => {
+                handled.redraw |= workers.plugins.serve(editor, by, op).needs_redraw();
+                continue;
+            }
+            other => other,
+        };
+        let config = matches!(request, Request::LoadConfig);
+        let outcome = requests::execute(editor, request, out, settings)?;
+        if config {
+            workers.plugins.reload_limits(editor);
+        }
+        match outcome {
             Outcome::Done(fx) => handled.redraw |= fx.needs_redraw(),
             Outcome::Suspend => {
                 out.flush()?;
@@ -1098,11 +1079,9 @@ fn run_loop(
             out.flush()?;
         }
         let done = Instant::now();
-        if (redraw || full_redraw)
-            && let Some(host) = workers.plugin_gc
-        {
+        if redraw || full_redraw {
             // After the frame is out: no key waits on this step.
-            host.gc_step();
+            workers.plugins.gc_step();
         }
         if redraw || full_redraw {
             // Every frame written, once, with or without input events.
@@ -1270,6 +1249,7 @@ fn replay(trace_path: &Path, config: Option<PathBuf>) -> Result<(), String> {
     let settings = Settings {
         config,
         tab_width: None,
+        init: None,
     };
     let (_, hash) = requests::load_config(&mut editor, &settings);
     if !editor.config_errors().is_empty() || hash != reader.header().config {
