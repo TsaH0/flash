@@ -384,7 +384,7 @@ fn a_plugin_given_with_plugin_loads_and_its_command_runs() {
         &plugin,
         r#"local ed = ...
 ed:notify("plugin says hi")
-ed:command("stamp", function(ed)
+ed:command("stamp", "", function(ed)
     local v = ed:focus()
     ed:propose(v, ed:revision(v), { 0, 0, "Z" })
 end)"#,

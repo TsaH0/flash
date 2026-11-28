@@ -34,11 +34,11 @@ fn a_script_command_runs_and_edits_through_a_proposal() {
         "shout",
         r#"
             local ed = ...
-            ed:command("shout", function(ed, arg)
+            ed:command("shout", "", function(ed, arg)
                 local v = ed:focus()
                 ed:propose(v, ed:revision(v), { 0, 0, arg or "!" })
             end)
-            ed:command("late", function(ed)
+            ed:command("late", "", function(ed)
                 local v = ed:focus()
                 local rev = ed:revision(v)
                 ed:propose(v, rev, { 0, 0, "x" })
@@ -80,9 +80,9 @@ fn script_commands_nest_through_run_up_to_64() {
         "loop",
         r#"
         local ed = ...
-        ed:command("a", function(ed) ed:run("b") end)
-        ed:command("b", function(ed) ed:run("a") end)
-        ed:command("edit", function(ed)
+        ed:command("a", "", function(ed) ed:run("b") end)
+        ed:command("b", "", function(ed) ed:run("a") end)
+        ed:command("edit", "", function(ed)
             local v = ed:focus()
             ed:propose(v, ed:revision(v), { 0, 0, "ok" })
         end)
@@ -109,8 +109,8 @@ fn an_inner_script_cannot_use_the_outer_handle() {
         r#"
         local ed = ...
         local outer
-        ed:command("outer", function(ed) outer = ed; ed:run("inner") end)
-        ed:command("inner", function(ed)
+        ed:command("outer", "", function(ed) outer = ed; ed:run("inner") end)
+        ed:command("inner", "", function(ed)
             local ok, e = pcall(function() return outer:focus() end)
             assert(not ok)
             error(tostring(e))
@@ -135,8 +135,8 @@ fn a_handle_kept_past_its_call_is_dead() {
         r#"
         local loaded = ...
         local kept
-        loaded:command("keep", function(ed) kept = ed end)
-        loaded:command("use", function(ed)
+        loaded:command("keep", "", function(ed) kept = ed end)
+        loaded:command("use", "", function(ed)
             local ok, e = pcall(function() return kept:focus() end)
             local ok2, e2 = pcall(function() return loaded:focus() end)
             assert(not ok and not ok2)
@@ -169,8 +169,8 @@ fn a_runaway_command_is_interrupted_at_its_budget() {
         "spin",
         r#"
         local ed = ...
-        ed:command("spin", function() while true do end end)
-        ed:command("poll", function(ed)
+        ed:command("spin", "", function() while true do end end)
+        ed:command("poll", "", function(ed)
             while true do ed:revision(ed:focus()) end
         end)
         "#,
@@ -205,13 +205,13 @@ fn the_memory_limit_refuses_and_keeps_the_editor() {
         "hog",
         r#"
         local ed = ...
-        ed:command("hog", function(ed)
+        ed:command("hog", "", function(ed)
             local v = ed:focus()
             ed:propose(v, ed:revision(v), { 0, 0, "kept" })
             local t = {}
             for i = 1, 100000000 do t[i] = string.rep("x", 64) .. i end
         end)
-        ed:command("after", function(ed)
+        ed:command("after", "", function(ed)
             local v = ed:focus()
             ed:propose(v, ed:revision(v), { 0, 0, "+" })
         end)
@@ -230,8 +230,8 @@ fn the_memory_limit_refuses_and_keeps_the_editor() {
 const RELOADED: &str = r#"
     local ed = ...
     local v = ed:focus()
-    ed:command("one", function() end)
-    ed:command("two", function() end)
+    ed:command("one", "", function() end)
+    ed:command("two", "", function() end)
     ed:on("selection", function() end)
     ed:state(v, "k", { 1, 2, 3 })
 "#;
@@ -274,9 +274,9 @@ fn a_plugin_unloading_itself_from_its_command_is_safe() {
         "bye",
         r#"
             local ed = ...
-            ed:command("bye", function(ed)
+            ed:command("bye", "", function(ed)
                 ed:unload()
-                local ok = pcall(function() ed:command("again", function() end) end)
+                local ok = pcall(function() ed:command("again", "", function() end) end)
                 ed:notify(ok and "registered" or "refused")
             end)
             "#,
@@ -331,7 +331,7 @@ fn a_load_error_is_reported_and_registers_nothing() {
         h.load(
             &mut ed,
             "half",
-            "local ed = ... ed:command('half', function() end) error('boom')"
+            "local ed = ... ed:command('half', '', function() end) error('boom')"
         ),
         Err(PluginError::Runtime(e)) if e.contains("boom")
     ));
@@ -347,17 +347,17 @@ fn an_entry_reports_only_what_it_changed() {
         "fx",
         r#"
         local ed = ...
-        ed:command("idle", function(ed) ed:revision(ed:focus()) end)
-        ed:command("edit", function(ed)
+        ed:command("idle", "", function(ed) ed:revision(ed:focus()) end)
+        ed:command("edit", "", function(ed)
             local v = ed:focus()
             ed:propose(v, ed:revision(v), { 0, 0, "x" })
         end)
-        ed:command("move", function(ed) ed:set_ranges(ed:focus(), { 2, 2 }) end)
+        ed:command("move", "", function(ed) ed:set_ranges(ed:focus(), { 2, 2 }) end)
         ed:mode("pending")
-        ed:command("pend", function(ed) ed:set_mode(ed:focus(), "pending") end)
+        ed:command("pend", "", function(ed) ed:set_mode(ed:focus(), "pending") end)
         local said = 0
-        ed:command("say", function(ed) said = said + 1; ed:notify("hello " .. said) end)
-        ed:command("nested", function(ed) ed:run("say") end)
+        ed:command("say", "", function(ed) said = said + 1; ed:notify("hello " .. said) end)
+        ed:command("nested", "", function(ed) ed:run("say") end)
         "#,
     )
     .unwrap();

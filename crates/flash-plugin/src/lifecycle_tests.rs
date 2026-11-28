@@ -79,7 +79,7 @@ fn user(h: &mut Host, ed: &mut Editor, op: PluginOp, files: &Files) -> Effects {
 
 const HELLO: &str = r#"
     local ed = ...
-    ed:command("hello", function(ed) ed:notify("hello 1") end)
+    ed:command("hello", "", function(ed) ed:notify("hello 1") end)
 "#;
 
 #[test]
@@ -188,7 +188,7 @@ fn a_plugin_cannot_load_through_a_user_command() {
         "p",
         r#"
         local ed = ...
-        ed:command("sneak", function(ed) ed:run("plugin-load", "/etc/passwd") end)
+        ed:command("sneak", "", function(ed) ed:run("plugin-load", "/etc/passwd") end)
         "#,
     )
     .unwrap();
@@ -210,7 +210,7 @@ fn a_plugin_cannot_unload_another() {
         "p",
         r#"
         local ed = ...
-        ed:command("evict", function(ed) ed:run("plugin-unload", "q") end)
+        ed:command("evict", "", function(ed) ed:run("plugin-unload", "q") end)
         "#,
     )
     .unwrap();
@@ -228,7 +228,7 @@ fn the_init_plugin_may_load_and_a_plugin_may_unload_itself() {
         "/cfg/flash/p.luau",
         r#"
         local ed = ...
-        ed:command("leave", function(ed) ed:run("plugin-unload", "p") end)
+        ed:command("leave", "", function(ed) ed:run("plugin-unload", "p") end)
         "#,
     )]);
     h.load_init(
@@ -253,7 +253,7 @@ fn a_file_named_init_loaded_by_the_user_is_not_the_init_script() {
             "x/init.luau",
             r#"
             local ed = ...
-            ed:command("grab", function(ed) ed:run("plugin-load", "y.luau") end)
+            ed:command("grab", "", function(ed) ed:run("plugin-load", "y.luau") end)
             "#,
         ),
         ("x/y.luau", HELLO),
@@ -281,7 +281,7 @@ fn unloading_in_use_restores_mode_keys_overrides_and_markers() {
         r#"
         local ed = ...
         ed:mode("pm")
-        ed:command("p-x", function(ed) ed:notify("x") end)
+        ed:command("p-x", "", function(ed) ed:notify("x") end)
         ed:bind("normal", { Q = "p-x" })
         ed:set_mode(ed:focus(), "pm")
         "#,
@@ -344,7 +344,7 @@ fn effects_noted_while_loading_are_returned_by_load() {
             r#"
             local ed = ...
             ed:notify("loading")
-            ed:command("quiet", function() end)
+            ed:command("quiet", "", function() end)
             "#,
         )
         .unwrap();

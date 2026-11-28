@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+mod api;
 mod boundary;
 #[cfg(test)]
 mod tests;
@@ -29,7 +30,8 @@ use std::time::Duration;
 use flash_core::{Editor, Effects, Owner, PluginOp};
 use mlua::{Lua, Table};
 
-pub use boundary::{MAX_NESTING, MAX_TEXT_BYTES};
+pub use api::{MAX_BULK, MAX_TEXT_BYTES};
+pub use boundary::MAX_NESTING;
 
 /// What a plugin may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +176,9 @@ impl Host {
         let owner = editor
             .new_owner(name)
             .map_err(|e| PluginError::Load(e.to_string()))?;
+        if init {
+            self.shared.init.set(Some(owner));
+        }
         let loaded = boundary::run_chunk(&self.lua, &self.shared, editor, owner, name, source);
         editor.flush_events();
         match loaded {
@@ -390,6 +395,8 @@ impl Host {
         &self.lua
     }
 }
+#[cfg(test)]
+mod api_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]

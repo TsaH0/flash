@@ -61,25 +61,25 @@ fn run(ed: &mut Editor, name: &str) {
 
 const COMMANDS: &str = r#"
 local ed = ...
-ed:command("noop", function() end)
-ed:command("calls-1000", function(ed)
+ed:command("noop", "", function() end)
+ed:command("calls-1000", "", function(ed)
     local v = ed:focus()
     for _ = 1, 1000 do ed:revision(v) end
 end)
-ed:command("ranges-roundtrip", function(ed)
+ed:command("ranges-roundtrip", "", function(ed)
     local v = ed:focus()
     ed:set_ranges(v, ed:ranges(v))
 end)
-ed:command("propose-one", function(ed)
+ed:command("propose-one", "", function(ed)
     local v = ed:focus()
     ed:propose(v, ed:revision(v), { 0, 1, "a" })
 end)
-ed:command("loop", function()
+ed:command("loop", "", function()
     local x = 0
     for i = 1, 100000 do x = x + i end
 end)
-ed:command("spin", function() while true do end end)
-ed:command("poll", function(ed)
+ed:command("spin", "", function() while true do end end)
+ed:command("poll", "", function(ed)
     local v = ed:focus()
     while true do ed:revision(v) end
 end)
@@ -276,8 +276,9 @@ fn main() {
     // ---- M6: live redefinition, 1000 reloads of a bound command ----
     let mut rhost = Host::new(Limits::default()).unwrap();
     let (mut red, _) = editor("abc\n");
-    let source =
-        |n: u32| format!("local ed = ... ed:command('x', function(ed) ed:notify('body {n}') end)");
+    let source = |n: u32| {
+        format!("local ed = ... ed:command('x', '', function(ed) ed:notify('body {n}') end)")
+    };
     rhost.load(&mut red, "redefined", &source(0)).unwrap();
     rhost.collect();
     let baseline = rhost.used_memory();

@@ -1,0 +1,371 @@
+//! The script API (Stage 12c T3, DECISIONS 137, 145, 146): each method
+//! through a loaded chunk, on a real `Editor`.
+
+use std::path::Path;
+
+use flash_core::{
+    Context, CursorShape, Editor, Event, ModeId, PluginOp, Range, Request, Selection, Text, ViewId,
+    parse_sequence,
+};
+
+use super::*;
+
+fn editor(s: &str) -> (Editor, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from(s), None);
+    let view = ed.open_view(doc).unwrap();
+    ed.set_selection(view, Selection::single(Range::new(0, 1)))
+        .unwrap();
+    (ed, view)
+}
+
+fn text(ed: &Editor, v: ViewId) -> String {
+    ed.view_document(v).unwrap().1.text().to_string()
+}
+
+fn press(ed: &mut Editor, keys: &str) {
+    for k in parse_sequence(keys).unwrap() {
+        ed.handle(&Event::Key(k));
+    }
+}
+
+/// Loads `source` as plugin `p` into a fresh host.
+fn plugin(ed: &mut Editor, source: &str) -> Host {
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(ed, "p", source).unwrap();
+    h
+}
+
+/// Runs command `t` and returns the message it left.
+fn t(ed: &mut Editor) -> String {
+    ed.run_named("t", &Context::default());
+    ed.message().to_owned()
+}
+
+#[test]
+fn bulk_lines_and_spans_match_the_text() {
+    let (mut ed, _) = editor("a\nbb\r\nccc");
+    let h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:command("t", "", function(ed)
+            local v = ed:focus()
+            ed:notify(table.concat(ed:lines(v, { 0, 2, 4, 7 }), ",")
+                .. "|" .. table.concat(ed:line_spans(v, { 0, 1, 2 }), ",")
+                .. "|" .. ed:line_count(v) .. "|" .. ed:len(v))
+        end)
+        "#,
+    );
+    assert_eq!(t(&mut ed), "0,1,1,2|0,2,2,6,6,9|3|9");
+    assert_eq!(h.take_error(), None);
+}
+
+#[test]
+fn a_bulk_call_over_max_bulk_is_refused() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits {
+        memory: 128 << 20,
+        ..Limits::default()
+    })
+    .unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        &format!(
+            r#"
+            local ed = ...
+            local function msg(e) return tostring(e):match("^runtime error: ([^\n]*)") end
+            ed:command("t", "", function(ed)
+                local many = table.create({}, 0)
+                local ok, why = pcall(ed.lines, ed, ed:focus(), many)
+                ed:notify(tostring(ok) .. " " .. msg(why))
+            end)
+            "#,
+            MAX_BULK + 2
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        t(&mut ed),
+        format!("false lines: at most {MAX_BULK} entries")
+    );
+}
+
+#[test]
+fn a_fractional_offset_is_refused() {
+    let (mut ed, v) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+            local function msg(e) return tostring(e):match("^runtime error: ([^\n]*)") end
+        ed:command("t", "", function(ed)
+            local v = ed:focus()
+            local a, why_a = pcall(ed.text, ed, v, 0.5, 1)
+            local b, why_b = pcall(ed.propose, ed, v, ed:revision(v), { 0.5, 1, "x" })
+            ed:notify(tostring(a) .. " " .. msg(why_a) .. "|" .. tostring(b) .. " " .. msg(why_b))
+        end)
+        "#,
+    );
+    assert_eq!(
+        t(&mut ed),
+        "false offsets are whole numbers|false offsets are whole numbers"
+    );
+    assert_eq!(text(&ed, v), "abc");
+}
+
+#[test]
+fn set_ranges_with_a_primary() {
+    let (mut ed, v) = editor("abcdef");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:command("t", "", function(ed)
+            ed:set_ranges(ed:focus(), { 0, 1, 2, 3 }, 2)
+        end)
+        "#,
+    );
+    t(&mut ed);
+    let sel = ed.selection(v).unwrap();
+    assert_eq!(sel.ranges().len(), 2);
+    assert_eq!(sel.primary_index(), 1);
+}
+
+#[test]
+fn clear_state_forgets_the_key() {
+    let (mut ed, _) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:command("t", "", function(ed)
+            local v = ed:focus()
+            ed:state(v, "k", 5)
+            local before = ed:state(v, "k")
+            ed:clear_state(v, "k")
+            ed:notify(before .. " " .. tostring(ed:state(v, "k")))
+        end)
+        "#,
+    );
+    assert_eq!(t(&mut ed), "5 nil");
+}
+
+#[test]
+fn an_override_from_a_script_wraps_the_native_command() {
+    let (mut ed, v) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:override("delete-selection", "wrapped", function(ed, arg, count)
+            ed:run_beneath("delete-selection", arg, count)
+            ed:notify("w")
+        end)
+        "#,
+    );
+    press(&mut ed, "d");
+    assert_eq!(text(&ed, v), "bc");
+    assert_eq!(ed.message(), "w");
+}
+
+#[test]
+fn a_script_mode_with_flags() {
+    let (mut ed, v) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:mode("ins", { insert = true, cursor = "bar" })
+        ed:command("t", "", function(ed)
+            local v = ed:focus()
+            ed:set_mode(v, "ins")
+            ed:notify(ed:mode_of(v))
+        end)
+        "#,
+    );
+    assert_eq!(t(&mut ed), "ins");
+    assert_eq!(ed.cursor_shape(Some(v)), CursorShape::Bar);
+    press(&mut ed, "x");
+    assert_eq!(
+        text(&ed, v),
+        "axbc",
+        "an insert mode takes typed text, at the head"
+    );
+}
+
+#[test]
+fn a_script_option_validates_and_reads_per_view() {
+    let (mut ed, _) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:option({ name = "o", doc = "", kind = "int", min = 1, max = 9, default = 5 })
+        ed:command("t", "", function(ed)
+            local v = ed:focus()
+            local ok = pcall(ed.set, ed, "o", 12)
+            ed:set("o", 3, v)
+            ed:notify(tostring(ok) .. " " .. ed:get("o", v) .. " " .. ed:get("o"))
+        end)
+        "#,
+    );
+    assert_eq!(t(&mut ed), "false 3 5");
+}
+
+#[test]
+fn option_kinds_round_trip() {
+    let (mut ed, _) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:option({ name = "b", doc = "", kind = "bool", default = true })
+        ed:option({ name = "c", doc = "", kind = "choice", choices = { "x", "y" }, default = "y" })
+        ed:option({ name = "s", doc = "", kind = "string", max_len = 3, default = "ab" })
+        ed:command("t", "", function(ed)
+            ed:set("b", false)
+            local bad_choice = pcall(ed.set, ed, "c", "z")
+            local long = pcall(ed.set, ed, "s", "abcd")
+            ed:notify(tostring(ed:get("b")) .. " " .. ed:get("c") .. " " .. ed:get("s")
+                .. " " .. tostring(bad_choice) .. " " .. tostring(long))
+        end)
+        "#,
+    );
+    assert_eq!(t(&mut ed), "false y ab false false");
+}
+
+#[test]
+fn marks_decorate_and_unmark_removes_them() {
+    let (mut ed, v) = editor("abcdef");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:command("t", "", function(ed)
+            ed:notify("marked " .. ed:mark(ed:focus(), { 0, 1, 2, 4 }, "ui.selection"))
+        end)
+        ed:command("u", "", function(ed)
+            ed:notify("cleared " .. ed:unmark(ed:focus()))
+        end)
+        "#,
+    );
+    let fx = ed.run_named("t", &Context::default());
+    assert_eq!(ed.message(), "marked 2");
+    assert!(fx.markers, "{fx:?}");
+    let doc = ed.view_document(v).unwrap().1;
+    let ns = ed.namespace("p").unwrap();
+    assert!(
+        doc.markers()
+            .iter()
+            .all(|m| m.namespace == ns && m.decoration.is_some())
+    );
+    assert_eq!(doc.markers().len(), 2);
+    ed.run_named("u", &Context::default());
+    assert_eq!(ed.message(), "cleared 2");
+    assert_eq!(ed.view_document(v).unwrap().1.markers().len(), 0);
+}
+
+#[test]
+fn hooks_get_one_table_per_event() {
+    let (mut ed, _) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        local log = {}
+        ed:on("document,selection,mode", function(ed, events)
+            for _, e in ipairs(events) do
+                if e.kind == "document" then
+                    table.insert(log, "document " .. type(e.revision))
+                elseif e.kind == "mode" then
+                    table.insert(log, "mode " .. e.mode)
+                else
+                    table.insert(log, e.kind .. " " .. tostring(e.view == ed:focus()))
+                end
+            end
+        end)
+        ed:command("t", "", function(ed) ed:notify(table.concat(log, ",")) end)
+        "#,
+    );
+    press(&mut ed, "i x");
+    let log = t(&mut ed);
+    assert!(log.contains("mode insert"), "{log}");
+    assert!(log.contains("document number"), "{log}");
+    assert!(log.contains("selection true"), "{log}");
+}
+
+#[test]
+fn load_plugin_is_the_init_scripts_alone() {
+    let (mut ed, _) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+            local function msg(e) return tostring(e):match("^runtime error: ([^\n]*)") end
+        ed:command("t", "", function(ed)
+            local ok, why = pcall(ed.load_plugin, ed, "x.luau")
+            ed:notify(tostring(ok) .. " " .. msg(why))
+        end)
+        "#,
+    );
+    assert_eq!(
+        t(&mut ed),
+        "false load_plugin: only the init script loads plugins"
+    );
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load_init(
+        &mut ed,
+        Path::new("/cfg/init.luau"),
+        r#"local ed = ... ed:load_plugin("lines.luau")"#,
+    )
+    .unwrap();
+    let init = h.owner(INIT).unwrap();
+    assert_eq!(
+        ed.take_requests(),
+        vec![Request::Plugin {
+            by: init,
+            op: PluginOp::Load {
+                path: "lines.luau".into()
+            }
+        }]
+    );
+}
+
+#[test]
+fn unload_from_a_script_queues_its_own_unload() {
+    let (mut ed, _) = editor("abc");
+    let h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:command("bye", "", function(ed) ed:unload() end)
+        "#,
+    );
+    let p = h.owner("p").unwrap();
+    ed.run_named("bye", &Context::default());
+    assert_eq!(ed.commands().id("bye"), None, "gone at once");
+    assert_eq!(
+        ed.take_requests(),
+        vec![Request::Plugin {
+            by: p,
+            op: PluginOp::Unload { name: "p".into() }
+        }]
+    );
+}
+
+#[test]
+fn a_mode_change_from_a_script_is_reported() {
+    let (mut ed, v) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:command("t", "", function(ed) ed:set_mode(ed:focus(), "insert") end)
+        "#,
+    );
+    let fx = ed.run_named("t", &Context::default());
+    assert!(fx.mode);
+    assert_eq!(ed.view(v).unwrap().mode(), ModeId::INSERT);
+}

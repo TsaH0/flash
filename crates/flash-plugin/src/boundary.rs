@@ -10,28 +10,21 @@
 //! [`MAX_NESTING`] deep, each under the tighter of its own budget and its
 //! caller's deadline, with its plugin's owner acting.
 
-use std::any::Any;
 use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use flash_core::{
-    ChangeSet, Context, CursorShape, Editor, EditorEvent, Effects, EventKinds, ModeFlags, Owner,
-    ProposeError, Range, Revision, Selection, Transaction, ViewId,
-};
+use flash_core::{Context, Editor, EditorEvent, Effects, EventKinds, Owner, Revision, ViewId};
 use mlua::{
-    AnyUserData, Function, Lua, LuaOptions, RegistryKey, StdLib, Table, UserDataMethods, Value,
-    VmState,
+    AnyUserData, Function, Lua, LuaOptions, MetaMethod, RegistryKey, StdLib, Table,
+    UserDataMethods, Value, VmState,
 };
 
 use crate::{Limits, PluginError};
 
 /// Entries into scripts in progress at once, at most.
 pub const MAX_NESTING: u32 = 64;
-/// The most text one `ed:text` call returns.
-pub const MAX_TEXT_BYTES: usize = 1 << 20;
 
 /// State every entry shares: in `Cell`s, never borrowed across a call.
 pub(crate) struct Shared {
@@ -42,6 +35,8 @@ pub(crate) struct Shared {
     /// What editor calls inside the current entry reported (a mode
     /// change, a message, a nested command), for the entry's result.
     fx: Cell<Effects>,
+    /// The init script's owner: the one that may `load_plugin`.
+    pub(crate) init: Cell<Option<Owner>>,
 }
 
 impl Shared {
@@ -68,10 +63,10 @@ impl std::error::Error for Interrupt {}
 
 /// A view, as scripts hold it.
 #[derive(Clone, Copy)]
-struct View(ViewId);
+pub(crate) struct View(pub(crate) ViewId);
 
 /// A Lua value a script keeps in view state.
-struct Kept(RegistryKey);
+pub(crate) struct Kept(pub(crate) RegistryKey);
 
 /// Globals the sandbox removes: loading code, printing to the terminal,
 /// and the environment functions.
@@ -113,6 +108,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         deadline: Cell::new(None),
         error: Cell::new(None),
         fx: Cell::new(Effects::default()),
+        init: Cell::new(None),
     });
     let clock = Rc::clone(&shared);
     lua.set_interrupt(move |_| match clock.deadline.get() {
@@ -120,8 +116,13 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         _ => Ok(VmState::Continue),
     });
     lua.set_app_data(Rc::clone(&shared));
-    lua.register_userdata_type::<View>(|_| {})?;
-    register_editor(&lua)?;
+    // Views compare by ID: `e.view == ed:focus()` (DECISIONS 145).
+    lua.register_userdata_type::<View>(|reg| {
+        reg.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
+            Ok(other.borrow::<View>().is_ok_and(|o| o.0 == this.0))
+        });
+    })?;
+    crate::api::register_editor(&lua)?;
     Ok((lua, shared))
 }
 
@@ -293,20 +294,20 @@ fn changed(ed: &Editor, before: Seen) -> Effects {
 
 /// Keeps `fx`, which an editor call inside an entry returned, for the
 /// entry's result.
-fn noted(lua: &Lua, fx: Effects) {
+pub(crate) fn noted(lua: &Lua, fx: Effects) {
     if let Some(shared) = lua.app_data_ref::<Rc<Shared>>() {
         shared.fx.set(shared.fx.get().or(fx));
     }
 }
 
-fn shared_of(lua: &Lua) -> mlua::Result<Rc<Shared>> {
+pub(crate) fn shared_of(lua: &Lua) -> mlua::Result<Rc<Shared>> {
     lua.app_data_ref::<Rc<Shared>>()
         .map(|s| Rc::clone(&s))
         .ok_or_else(|| mlua::Error::runtime("no plugin host"))
 }
 
 /// A core command whose body is the script function `key`.
-fn command_body(
+pub(crate) fn command_body(
     lua: &Lua,
     owner: Owner,
     key: RegistryKey,
@@ -333,9 +334,9 @@ fn command_body(
     })
 }
 
-/// A hook whose body is the script function `key`; it gets the batch's
-/// event kinds, in order.
-fn hook_body(
+/// A hook whose body is the script function `key`; it gets the batch as
+/// one table per event (DECISIONS 145).
+pub(crate) fn hook_body(
     lua: &Lua,
     owner: Owner,
     key: RegistryKey,
@@ -348,9 +349,7 @@ fn hook_body(
         };
         let budget = shared.limits.get().hook_budget;
         let before = seen(ed);
-        let kinds = events.iter().map(|e| kind_name(e.kind()));
-        let result = lua
-            .create_sequence_from(kinds)
+        let result = event_tables(&lua, ed, events)
             .and_then(|batch| Ok((lua.registry_value::<Function>(&key)?, batch)))
             .map_err(classify)
             .and_then(|(f, batch)| {
@@ -362,19 +361,44 @@ fn hook_body(
     })
 }
 
-fn kind_name(kind: EventKinds) -> &'static str {
-    if kind == EventKinds::DOCUMENT {
-        "document"
-    } else if kind == EventKinds::SELECTION {
-        "selection"
-    } else if kind == EventKinds::MODE {
-        "mode"
-    } else {
-        "view"
+/// `{kind = "document", revision = n}`, `{kind = "selection", view = v}`,
+/// `{kind = "mode", view = v, mode = name}`, `{kind = "view-opened" |
+/// "view-closed", view = v}`, in order.
+fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<Table> {
+    let batch = lua.create_table_with_capacity(events.len(), 0)?;
+    for e in events {
+        let t = lua.create_table_with_capacity(0, 3)?;
+        let view = |v: ViewId| lua.create_any_userdata(View(v));
+        match *e {
+            EditorEvent::DocumentChanged { to, .. } => {
+                t.raw_set("kind", "document")?;
+                t.raw_set("revision", to.get())?;
+            }
+            EditorEvent::SelectionChanged { view: v } => {
+                t.raw_set("kind", "selection")?;
+                t.raw_set("view", view(v)?)?;
+            }
+            EditorEvent::ModeChanged { view: v, to, .. } => {
+                t.raw_set("kind", "mode")?;
+                t.raw_set("view", view(v)?)?;
+                t.raw_set("mode", ed.modes().info(to).map(|m| m.name))?;
+            }
+            EditorEvent::ViewOpened { view: v } => {
+                t.raw_set("kind", "view-opened")?;
+                t.raw_set("view", view(v)?)?;
+            }
+            EditorEvent::ViewClosed { view: v } => {
+                t.raw_set("kind", "view-closed")?;
+                t.raw_set("view", view(v)?)?;
+            }
+            _ => continue,
+        }
+        batch.raw_push(t)?;
     }
+    Ok(batch)
 }
 
-fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
+pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
     names
         .split(',')
         .map(str::trim)
@@ -394,212 +418,12 @@ fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
         })
 }
 
-fn view_of(handle: &AnyUserData) -> mlua::Result<ViewId> {
+pub(crate) fn view_of(handle: &AnyUserData) -> mlua::Result<ViewId> {
     Ok(handle.borrow::<View>()?.0)
 }
 
-fn document(ed: &Editor, view: ViewId) -> mlua::Result<&flash_core::Document> {
+pub(crate) fn document(ed: &Editor, view: ViewId) -> mlua::Result<&flash_core::Document> {
     ed.view_document(view)
         .map(|(_, d)| d)
         .ok_or_else(|| mlua::Error::runtime("no such view"))
-}
-
-/// The handle's methods: the measurement API (12c designs the real one).
-fn register_editor(lua: &Lua) -> mlua::Result<()> {
-    lua.register_userdata_type::<Editor>(|reg| {
-        reg.add_method("focus", |lua, ed, ()| {
-            ed.focus()
-                .map(|v| lua.create_any_userdata(View(v)))
-                .transpose()
-        });
-        reg.add_method("revision", |_, ed, view: AnyUserData| {
-            Ok(document(ed, view_of(&view)?)?.revision().get())
-        });
-        // Every range, as one flat array: anchor, head, anchor, head, ...
-        reg.add_method("ranges", |lua, ed, view: AnyUserData| {
-            let sel = ed
-                .selection(view_of(&view)?)
-                .ok_or_else(|| mlua::Error::runtime("no such view"))?;
-            let flat = lua.create_table_with_capacity(2 * sel.ranges().len(), 0)?;
-            for (i, r) in sel.ranges().iter().enumerate() {
-                flat.raw_seti(2 * i + 1, r.anchor())?;
-                flat.raw_seti(2 * i + 2, r.head())?;
-            }
-            Ok(flat)
-        });
-        reg.add_method_mut("set_ranges", |_, ed, (view, flat): (AnyUserData, Table)| {
-            let view = view_of(&view)?;
-            let ends: Vec<usize> = flat
-                .sequence_values::<usize>()
-                .collect::<mlua::Result<_>>()?;
-            if ends.is_empty() || !ends.len().is_multiple_of(2) {
-                return Err(mlua::Error::runtime(
-                    "ranges: anchor, head pairs, at least one",
-                ));
-            }
-            let ranges = ends
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&[a, h]| Range::new(a, h));
-            let sel = Selection::new(ranges, 0).map_err(mlua::Error::external)?;
-            ed.set_selection(view, sel).map_err(mlua::Error::external)
-        });
-        reg.add_method(
-            "text",
-            |lua, ed, (view, from, to): (AnyUserData, usize, usize)| {
-                if to < from || to - from > MAX_TEXT_BYTES {
-                    return Err(mlua::Error::runtime(format!(
-                        "text: at most {MAX_TEXT_BYTES} bytes, from <= to"
-                    )));
-                }
-                let text = document(ed, view_of(&view)?)?.text();
-                let slice = text.slice(from..to).map_err(mlua::Error::external)?;
-                lua.create_string(slice.to_string())
-            },
-        );
-        // Edits as one flat array: from, to, text, from, to, text, ...
-        // (sorted, not overlapping). The new revision, or nil and "stale".
-        reg.add_method_mut(
-            "propose",
-            |_, ed, (view, revision, edits): (AnyUserData, u64, Table)| {
-                let view = view_of(&view)?;
-                let len = document(ed, view)?.text().byte_len();
-                let mut triples = Vec::new();
-                let mut values = edits.sequence_values::<Value>();
-                while let Some(from) = values.next() {
-                    let (from, to, text) = match (from?, values.next(), values.next()) {
-                        (Value::Integer(f), Some(t), Some(s)) => (f as f64, t?, s?),
-                        (Value::Number(f), Some(t), Some(s)) => (f, t?, s?),
-                        _ => return Err(mlua::Error::runtime("edits: from, to, text triples")),
-                    };
-                    let to = match to {
-                        Value::Integer(n) => n as f64,
-                        Value::Number(n) => n,
-                        _ => return Err(mlua::Error::runtime("edits: `to` is a number")),
-                    };
-                    let text = match text {
-                        Value::String(s) => s.to_str()?.to_owned(),
-                        _ => return Err(mlua::Error::runtime("edits: `text` is a string")),
-                    };
-                    if from < 0.0 || to < from {
-                        return Err(mlua::Error::runtime("edits: 0 <= from <= to"));
-                    }
-                    triples.push((from as usize..to as usize, text));
-                }
-                let changes = ChangeSet::from_edits(len, triples).map_err(mlua::Error::external)?;
-                match ed.propose(
-                    view,
-                    Revision::from_raw(revision),
-                    Transaction::new(changes, None),
-                ) {
-                    Ok(r) => Ok((Some(r.get()), None)),
-                    Err(ProposeError::Stale { .. }) => Ok((None, Some("stale"))),
-                    Err(e) => Err(mlua::Error::external(e)),
-                }
-            },
-        );
-        // `ed:state(view, key)` reads, `ed:state(view, key, value)` keeps.
-        reg.add_method_mut(
-            "state",
-            |lua, ed, (view, key, value): (AnyUserData, String, Option<Value>)| {
-                let view = view_of(&view)?;
-                let owner = ed.acting();
-                match value {
-                    Some(value) => {
-                        let kept: Arc<dyn Any> = Arc::new(Kept(lua.create_registry_value(value)?));
-                        ed.set_view_state(view, owner, &key, kept)
-                            .map_err(mlua::Error::external)?;
-                        Ok(Value::Nil)
-                    }
-                    None => match ed
-                        .view_state(view, owner, &key)
-                        .and_then(|v| v.downcast_ref::<Kept>())
-                    {
-                        Some(Kept(k)) => lua.registry_value::<Value>(k),
-                        None => Ok(Value::Nil),
-                    },
-                }
-            },
-        );
-        reg.add_method_mut("notify", |lua, ed, text: String| {
-            noted(lua, ed.notify(text));
-            Ok(())
-        });
-        reg.add_method_mut("command", |lua, ed, (name, f): (String, Function)| {
-            let owner = ed.acting();
-            let body = command_body(lua, owner, lua.create_registry_value(f)?)?;
-            ed.register_command(&name, owner, "", body)
-                .map(drop)
-                .map_err(mlua::Error::external)
-        });
-        reg.add_method_mut("on", |lua, ed, (kinds, f): (String, Function)| {
-            let owner = ed.acting();
-            let kinds = kinds_of(&kinds)?;
-            let body = hook_body(lua, owner, lua.create_registry_value(f)?)?;
-            ed.subscribe(kinds, owner, body)
-                .map(drop)
-                .map_err(mlua::Error::external)
-        });
-        // Removes the calling plugin (its owner) from inside its own call.
-        reg.add_method_mut("unload", |_, ed, ()| {
-            let owner = ed.acting();
-            ed.remove_owner(owner);
-            Ok(())
-        });
-        // A mode of the plugin's: normal mode's flags, an underline cursor.
-        reg.add_method_mut("mode", |_, ed, name: String| {
-            let flags = ModeFlags {
-                min_grapheme: true,
-                ..ModeFlags::default()
-            };
-            ed.register_mode(&name, ed.acting(), flags, CursorShape::Underline)
-                .map(drop)
-                .map_err(mlua::Error::external)
-        });
-        reg.add_method_mut("set_mode", |lua, ed, (view, name): (AnyUserData, String)| {
-            let view = view_of(&view)?;
-            let mode = ed
-                .modes()
-                .id(&name)
-                .ok_or_else(|| mlua::Error::runtime(format!("no mode {name:?}")))?;
-            noted(lua, ed.set_mode(view, mode));
-            Ok(())
-        });
-        // `ed:bind(mode, { keys = command, ... })`: the plugin's key layer
-        // for that mode, replacing the one it had.
-        reg.add_method_mut("bind", |_, ed, (mode, binds): (String, Table)| {
-            let mode = ed
-                .modes()
-                .id(&mode)
-                .ok_or_else(|| mlua::Error::runtime(format!("no mode {mode:?}")))?;
-            let pairs: Vec<(String, String)> = binds
-                .pairs::<String, String>()
-                .collect::<mlua::Result<_>>()?;
-            let pairs: Vec<(&str, &str)> = pairs
-                .iter()
-                .map(|(k, c)| (k.as_str(), c.as_str()))
-                .collect();
-            ed.bind_keys(ed.acting(), mode, &pairs)
-                .map_err(mlua::Error::external)
-        });
-        // Can enter the VM again: borrows the handle for the nested entry.
-        reg.add_function(
-            "run",
-            |lua, (handle, name, arg, count): (AnyUserData, String, Option<String>, Option<usize>)| {
-                let fx = handle.borrow_mut_scoped::<Editor, _>(|ed| {
-                    ed.run_named(
-                        &name,
-                        &Context {
-                            arg: arg.as_deref(),
-                            count: count.and_then(std::num::NonZeroUsize::new),
-                            ..Context::default()
-                        },
-                    )
-                })?;
-                noted(lua, fx);
-                Ok(())
-            },
-        );
-    })
 }

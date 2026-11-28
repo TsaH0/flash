@@ -33,14 +33,14 @@ end
 ed:mode("operator")
 
 for op in pairs(operators) do
-    ed:command("operator-" .. op, function(ed, _, count)
+    ed:command("operator-" .. op, "", function(ed, _, count)
         pending = { op = op, count = count }
         ed:set_mode(ed:focus(), "operator")
     end)
 end
 
 for motion in pairs(motions) do
-    ed:command("operator-motion-" .. motion, function(ed, _, count)
+    ed:command("operator-motion-" .. motion, "", function(ed, _, count)
         local p = pending
         pending = nil
         ed:set_mode(ed:focus(), "normal")
@@ -53,12 +53,12 @@ for motion in pairs(motions) do
     end)
 end
 
-ed:command("operator-cancel", function(ed)
+ed:command("operator-cancel", "", function(ed)
     pending = nil
     ed:set_mode(ed:focus(), "normal")
 end)
 
-ed:command("operator-repeat", function(ed, _, count)
+ed:command("operator-repeat", "", function(ed, _, count)
     if last ~= nil then
         apply(ed, last.op, last.motion, count or last.count)
     end
