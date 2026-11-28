@@ -72,7 +72,7 @@ pub(crate) struct PendingInput {
     /// The document's revision and the view's selection version once the
     /// event that asked for it settled: an edit (a paste) or a new
     /// selection (a definition reply, a click) while it waits makes what
-    /// it holds stale, so it is dropped (reviews of `9a8af5b`, `b0e476b`).
+    /// it holds stale, so it is dropped (reviews of `8fb3eda`, `411cae1`).
     revision: crate::document::Revision,
     selection: Option<u64>,
     /// Asked during the event being handled: stamped at its end, so the
@@ -219,7 +219,7 @@ impl Editor {
     /// Ends `p` without its key. An `m r` wait puts back the selection it
     /// replaced with the pair's positions, if the document and the view's
     /// selection are still as it left them (a question or a mode change
-    /// ended it; independent review of `c3843d6`: a following `d` deleted
+    /// ended it; independent review of `879ec5b`: a following `d` deleted
     /// the brackets). After an edit or a new selection, nothing is put
     /// back over them.
     fn abandon(&mut self, p: PendingInput) {
@@ -352,7 +352,7 @@ impl Editor {
             let before = self.selection(view).cloned();
             fx = fx.or(self.apply_motion(view, motion));
             // Nothing moved: more of the same would not either (a huge
-            // count; review of `26d75ed`).
+            // count; review of `c084354`).
             if self.selection(view) == before.as_ref() {
                 break;
             }

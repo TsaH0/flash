@@ -501,3 +501,30 @@ fn config_entries_for_a_plugin_apply_when_it_loads_and_survive_its_reload() {
         "the key and the value survive a reload"
     );
 }
+
+// ---- B8: every API error has the documented form ----
+
+#[test]
+fn the_documented_matcher_reads_every_api_error() {
+    let (mut ed, _) = editor("abc");
+    let mut h = host();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("t", "", function(ed)
+            local out = {}
+            for _, call in ipairs({
+                function() return ed:text(ed:focus(), 0, 99) end,
+                function() ed:set_ranges(ed:focus(), { 0, 99 }) end,
+                function() ed:command("bad name", "", function() end) end,
+            }) do
+                local ok, e = pcall(call)
+                out[#out + 1] = tostring(not ok and tostring(e):match("^runtime error: ([^\n]*)") ~= nil)
+            end
+            ed:notify(table.concat(out, ","))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(t(&mut ed), "true,true,true");
+}

@@ -1130,7 +1130,7 @@ fn a_document_saved_under_another_spelling_of_its_path_is_not_a_conflict() {
     assert!(!same_path_target(&p, &d.path().join("nope")));
 }
 
-/// Review of `9a8af5b` (Low): a hard link to the open file is the same
+/// Review of `8fb3eda` (Low): a hard link to the open file is the same
 /// file without resolving to the same path; saving through it was a
 /// conflict. It is written in place (it has two links) with no question.
 #[cfg(unix)]

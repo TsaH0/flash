@@ -163,7 +163,7 @@ fn errors() {
     assert_eq!(text(&ed, v), "x \"a\" y");
 }
 
-/// Review of `9a8af5b` (High): a paste while `m r` waits for the new pair
+/// Review of `8fb3eda` (High): a paste while `m r` waits for the new pair
 /// moved the text, and the second key edited the pair's old offsets
 /// (`(ABCx)ABC` became `[A]Cx)ABC`). An edit while a key is awaited
 /// drops the wait; the next key acts as usual.
@@ -186,7 +186,7 @@ fn review_a_paste_while_m_r_waits_drops_it() {
     assert!(!ed.awaiting_input());
 }
 
-/// Review of `b0e476b` (High): a selection changed while `m r` waited,
+/// Review of `411cae1` (High): a selection changed while `m r` waited,
 /// with no edit (a definition reply moving the cursor, a click), and the
 /// second key still replaced the old pair. The wait belongs to the
 /// selection it was asked with too.
@@ -207,7 +207,7 @@ fn review_a_new_selection_while_m_r_waits_drops_it() {
     assert_eq!(text(&ed, v), "[x]\n");
 }
 
-/// Independent review of `c3843d6` (Low): an `m r` wait ended by a
+/// Independent review of `879ec5b` (Low): an `m r` wait ended by a
 /// question (the save conflict) or a mode change left the two brackets
 /// selected, so a following `d` deleted them. A wait that ends with the
 /// text and selection as it left them puts the selection back.

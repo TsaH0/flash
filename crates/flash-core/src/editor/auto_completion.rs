@@ -62,7 +62,7 @@ impl Editor {
     /// its view focused in insert mode, its document at the same revision,
     /// one cursor where it was, and no call outstanding but a completion
     /// (which the new ask replaces: its answer would be stale anyway;
-    /// review of `9a8af5b`).
+    /// review of `8fb3eda`).
     pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
         let yank_flash = self.yank_flash.take_if(|f| f.due <= now).is_some();
         let mut fx = self.fire_prefix(now).or(self.fire_picker_requery(now));

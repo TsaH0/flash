@@ -663,7 +663,7 @@ impl Editor {
         }
         let popup = self.popup.take().expect("checked current popup");
         // The accepted text is not typing: no automatic ask after it
-        // (review of `b0e476b`: the next `ret` accepted a second item).
+        // (review of `411cae1`: the next `ret` accepted a second item).
         self.completion_accepted = true;
         let fx = Effects {
             popup: true,

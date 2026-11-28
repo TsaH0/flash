@@ -215,7 +215,7 @@ fn the_keys_still_ask_with_it_on() {
     let _ = Duration::ZERO;
 }
 
-/// Review of `9a8af5b` (High): a completion answered after `esc`, with the
+/// Review of `8fb3eda` (High): a completion answered after `esc`, with the
 /// cursor where it was asked, opened its list in normal mode, and `ret`
 /// there accepted it instead of running normal mode's `ret`.
 #[test]
@@ -246,7 +246,7 @@ fn review_a_late_completion_does_not_open_in_normal_mode() {
     }
 }
 
-/// Review of `9a8af5b` (Medium): typing again and pausing while an
+/// Review of `8fb3eda` (Medium): typing again and pausing while an
 /// automatic ask was outstanding lost the new pause (the old call blocked
 /// it, and its answer was then stale).
 #[test]
@@ -268,7 +268,7 @@ fn review_a_slow_answer_does_not_swallow_the_next_pause() {
     assert_eq!(next, [11], "the latest pause asks, once");
 }
 
-// ---- Review of `b0e476b` ----
+// ---- Review of `411cae1` ----
 
 /// A save conflict's question while insert mode waits for an answer.
 fn conflict_question(ed: &mut Editor, view: ViewId) {

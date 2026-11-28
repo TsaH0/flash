@@ -165,7 +165,7 @@ pub fn paragraph(text: &Text, r: Range, object: Object, count: usize) -> Result<
     let mut count_done = 0;
     for _ in 0..count {
         // Past the last line every step does nothing (review of
-        // `26d75ed`: a huge count kept looping).
+        // `c084354`: a huge count kept looping).
         if line >= n {
             break;
         }
@@ -236,7 +236,7 @@ pub fn pair_seek(
 /// One pass with a stack of the open brackets not yet closed: an opener's
 /// close does not depend on the openers before it, so this finds what
 /// searching from each opener in turn would, in O(scanned) instead of
-/// O(openers × scanned) (review of `9a8af5b`: 16 000 unmatched `(` took
+/// O(openers × scanned) (review of `8fb3eda`: 16 000 unmatched `(` took
 /// 140 ms). It stops once the leftmost candidate closed so far has no
 /// open candidate left of it, or past the line with no candidate open.
 pub(crate) fn seek_bracket(

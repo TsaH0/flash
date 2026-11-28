@@ -628,7 +628,7 @@ fn byte_chunks_of_long_ranges_across_leaves_and_gaps() {
     }
 }
 
-/// Independent review of `c3843d6` (pre-existing): `is_grapheme_boundary`
+/// Independent review of `879ec5b` (pre-existing): `is_grapheme_boundary`
 /// said a Prepend char (U+0600) before CR, LF or a control does not break
 /// when the offset began a rope chunk, against UAX #29 GB5 and against
 /// `graphemes` (unicode-segmentation 1.13.3 decides GB9b first in

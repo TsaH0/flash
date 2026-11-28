@@ -132,7 +132,7 @@ fn v_in_select_mode_keeps_the_anchor() {
     covers(&ed, &["select V"]);
 }
 
-/// Review of `26d75ed` (Medium): select-mode `X` on a forward selection
+/// Review of `c084354` (Medium): select-mode `X` on a forward selection
 /// went to the start of the anchor's line, not the head's: the head (its
 /// cursor on line three) goes to its own line's start.
 #[test]

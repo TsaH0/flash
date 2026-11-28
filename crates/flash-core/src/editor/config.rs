@@ -339,8 +339,8 @@ impl Editor {
                                 // Matched at a line's first non-blank, so
                                 // blanks at its ends could never match: it
                                 // would only ever be added (review of
-                                // `9a8af5b`); a line token holds no line
-                                // break (review of `b0e476b`).
+                                // `8fb3eda`); a line token holds no line
+                                // break (review of `411cae1`).
                                 "comment-token" => match value.as_str() {
                                     Some(token)
                                         if !token.is_empty()

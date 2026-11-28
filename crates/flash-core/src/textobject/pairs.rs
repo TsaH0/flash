@@ -297,7 +297,7 @@ pub(crate) fn oriented(r: Range, open: usize, close: usize) -> (usize, usize) {
 /// Each close bracket that does not close the innermost open one is
 /// matched by a backward search, as in Helix; those searches share what
 /// they learn, so many unmatched closes cost O(scanned), not O(closes ×
-/// scanned) (review of `b0e476b`: 32 000 unmatched `)` took 1.6 s). See
+/// scanned) (review of `411cae1`: 32 000 unmatched `)` took 1.6 s). See
 /// [`OpenSearch`].
 pub(crate) fn find_nth_closest_pairs(
     text: &Text,

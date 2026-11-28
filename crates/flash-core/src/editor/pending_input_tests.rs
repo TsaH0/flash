@@ -222,7 +222,7 @@ fn pending_input_is_owned() {
     covers(&ed3, &["normal x"]);
 }
 
-/// Review of `26d75ed` (the same class as a counted `m i p`): `A-.` ran
+/// Review of `c084354` (the same class as a counted `m i p`): `A-.` ran
 /// the find `count` times even after it stopped moving; a huge count
 /// now ends when the selection does.
 #[test]

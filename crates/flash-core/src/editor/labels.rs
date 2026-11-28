@@ -266,7 +266,7 @@ impl Editor {
     /// they were made for).
     pub fn jump_labels(&self) -> Option<&JumpLabels> {
         // Not drawn under a prompt or question, which owns the keys
-        // (review of `26d75ed`).
+        // (review of `c084354`).
         (self.labels_current() && self.awaiting_input() && self.prompt.is_none())
             .then_some(self.labels.as_ref())
             .flatten()
@@ -365,7 +365,7 @@ impl Editor {
             Some((place, loc.line))
         };
         // A letter needs a cell: a zero-width grapheme (U+1160) gets none
-        // drawn (review of `26d75ed`). Word graphemes are never tabs, so
+        // drawn (review of `c084354`). Word graphemes are never tabs, so
         // the column does not matter.
         let has_cell = |at: usize| {
             text.graphemes(at, Direction::Forward)
@@ -375,7 +375,7 @@ impl Editor {
         };
         // What follows a hidden word on its line, in the scan's direction,
         // is hidden too as far as the visible part: the scan skips there
-        // instead of walking it (independent review of `c3843d6`: a 3 MB
+        // instead of walking it (independent review of `879ec5b`: a 3 MB
         // line on screen made `g w` take a second).
         let next_line = |line: usize| line_to_offset(text, line + 1);
         let mut seen = |at: usize, forward: bool| {
@@ -398,7 +398,7 @@ impl Editor {
                 ),
                 (Place::Shown, _) => {
                     // Both letters must be drawn: the word's first grapheme
-                    // and its second (a review of `9a8af5b`).
+                    // and its second (a review of `8fb3eda`).
                     let second = mode::next(text, at);
                     match place(layout, second, forward).map(|p| p.0) {
                         Some(Place::Shown) if has_cell(at) && has_cell(second) => Seen::Shown,

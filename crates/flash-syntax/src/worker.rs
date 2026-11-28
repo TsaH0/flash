@@ -138,7 +138,7 @@ pub(crate) fn merge(old: SyntaxJob, new: SyntaxJob) -> SyntaxJob {
         .or_else(|| old.objects.clone().filter(|_| old.revision == new.revision));
     // An object job asks for no windows; the highlight job it replaces
     // still needs its own, or they never arrive (the editor counts them as
-    // asked for; independent review of `c3843d6`). They are moved through
+    // asked for; independent review of `879ec5b`). They are moved through
     // the edits between the two texts and kept on character boundaries
     // (owner audit: only clamped, they could cut a character).
     let windows = if new.windows.is_empty() {

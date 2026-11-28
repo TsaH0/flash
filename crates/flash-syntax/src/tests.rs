@@ -923,7 +923,7 @@ fn review_merged_windows_follow_the_edits_and_objects_their_revision() {
     );
 }
 
-/// Independent review of `c3843d6` (Medium): an object job merged over an
+/// Independent review of `879ec5b` (Medium): an object job merged over an
 /// unstarted highlight job took its empty windows, so the edit's
 /// highlights never arrived (and were not asked for again). The merge
 /// keeps the highlight job's windows when the later job asks for none.
@@ -952,7 +952,7 @@ fn review_an_object_job_keeps_the_highlight_windows_it_replaces() {
     let _ = view;
 }
 
-/// Independent review of `c3843d6` (Low): object answers scanned every
+/// Independent review of `879ec5b` (Low): object answers scanned every
 /// node per range and per count step, quadratic on the shared worker.
 /// `resolve` sorts once; it gives what the scans gave.
 mod resolve_equivalence {
