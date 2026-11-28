@@ -56,7 +56,8 @@ impl Harness {
                 first_lines: vec![],
             },
             Owner::BUILTIN,
-        );
+        )
+        .unwrap();
         let args: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
         let config = format!(
             "[options]\nlsp = true\n[language-server.fake]\ncommand = {:?}\nargs = [{}]\n[languages.rust]\nlanguage-servers = [\"fake\"]\n",
@@ -977,7 +978,8 @@ fn dropping_lsp_or_refusing_events_stops_the_manager() {
                 first_lines: vec![],
             },
             Owner::BUILTIN,
-        );
+        )
+        .unwrap();
         let config = format!(
             "[options]\nlsp = true\n[language-server.fake]\ncommand = {:?}\n[languages.rust]\nlanguage-servers = [\"fake\"]\n",
             fake()
@@ -1221,7 +1223,8 @@ fn a_late_publish_from_before_a_same_uri_reopen_is_dropped() {
                 first_lines: vec![],
             },
             Owner::BUILTIN,
-        );
+        )
+        .unwrap();
     }
     let config = format!(
         "[options]\nlsp = true\n[language-server.fake]\ncommand = {:?}\nargs = [\"--stale-on-reopen\"]\n\

@@ -11,6 +11,12 @@
 //! further rounds, at most [`MAX_ROUNDS`]; the rest are dropped and the
 //! message says so, so hooks cannot recurse without bound.
 //!
+//! Subscribers are called in subscription order. A batch goes to the
+//! subscribers live when it starts: one unsubscribed during it gets
+//! nothing more, one subscribed during it waits for the next batch, and
+//! delivery scans live subscribers only, however many came and went
+//! (DECISIONS 123).
+//!
 //! Text changes report the document (`DocumentChanged`); every view of it
 //! had its selection mapped. `SelectionChanged` names the view whose
 //! selection a command set.
@@ -18,7 +24,8 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::owner::Owner;
+use super::owner::{Owner, OwnerError};
+use super::slots::{SlotKey, Slots};
 use super::{DocumentId, Editor, Effects, ViewId};
 use crate::document::Revision;
 
@@ -97,7 +104,7 @@ impl std::ops::BitOr for EventKinds {
 
 /// A subscription.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct HookId(pub(crate) u32);
+pub struct HookId(pub(crate) SlotKey);
 
 /// A subscriber's body: the batch, and what it changed.
 pub type HookFn = dyn Fn(&mut Editor, &[EditorEvent]) -> Effects;
@@ -112,7 +119,14 @@ struct Sub {
 /// The subscriptions, the queued events, and the delivery depth.
 #[derive(Clone, Default)]
 pub(crate) struct Hooks {
-    subs: Vec<Option<Sub>>,
+    subs: Slots<Sub>,
+    /// Live subscriptions in subscription order.
+    order: Vec<HookId>,
+    /// `order` as a batch started: reused, so delivery does not allocate.
+    scratch: Vec<HookId>,
+    /// Subscriptions looked at by the last batch (tests: bounded by the
+    /// live count).
+    pub(crate) scanned: usize,
     pub(crate) queue: Vec<EditorEvent>,
     /// Nesting of `handle`/`run`; delivery happens when it returns to 0.
     pub(crate) depth: u32,
@@ -123,7 +137,7 @@ pub(crate) struct Hooks {
 impl fmt::Debug for Hooks {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Hooks")
-            .field("subscribers", &self.subs.iter().flatten().count())
+            .field("subscribers", &self.subs.len())
             .field("queued", &self.queue.len())
             .finish()
     }
@@ -131,11 +145,14 @@ impl fmt::Debug for Hooks {
 
 impl Hooks {
     pub(crate) fn remove_owner(&mut self, owner: Owner) {
-        for slot in &mut self.subs {
-            if slot.as_ref().is_some_and(|s| s.owner == owner) {
-                *slot = None;
+        let subs = &mut self.subs;
+        self.order.retain(|&id| {
+            let theirs = subs.get(id.0).is_some_and(|s| s.owner == owner);
+            if theirs {
+                subs.remove(id.0);
             }
-        }
+            !theirs
+        });
         self.recompute_wanted();
     }
 
@@ -143,39 +160,56 @@ impl Hooks {
         self.wanted = self
             .subs
             .iter()
-            .flatten()
-            .fold(EventKinds::NONE, |k, s| k | s.kinds);
+            .fold(EventKinds::NONE, |k, (_, s)| k | s.kinds);
+    }
+
+    /// Live subscriptions.
+    #[cfg(test)]
+    pub(crate) fn live(&self) -> usize {
+        self.subs.len()
+    }
+
+    /// Slots in use or free (bounded by the most subscriptions live at
+    /// once).
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.subs.capacity()
     }
 }
 
 impl Editor {
-    /// Subscribes `run` to batches holding any of `kinds`.
+    /// Subscribes `run` to batches holding any of `kinds`, after every
+    /// live subscriber. A removed owner subscribes nothing.
     pub fn subscribe(
         &mut self,
         kinds: EventKinds,
         owner: Owner,
         run: impl Fn(&mut Editor, &[EditorEvent]) -> Effects + 'static,
-    ) -> HookId {
-        let id = HookId(u32::try_from(self.hooks.subs.len()).unwrap_or(u32::MAX));
-        self.hooks.subs.push(Some(Sub {
-            owner,
-            kinds,
-            run: Arc::new(run),
-        }));
+    ) -> Result<HookId, OwnerError> {
+        self.owners.check(owner)?;
+        let id = HookId(
+            self.hooks
+                .subs
+                .insert(Sub {
+                    owner,
+                    kinds,
+                    run: Arc::new(run),
+                })
+                .ok_or(OwnerError::Exhausted)?,
+        );
+        self.hooks.order.push(id);
         self.hooks.wanted = self.hooks.wanted | kinds;
-        id
+        Ok(id)
     }
 
-    /// Ends a subscription. `false` if it was not live.
+    /// Ends a subscription. `false` if it was not live. O(live).
     pub fn unsubscribe(&mut self, id: HookId) -> bool {
-        let removed = self
-            .hooks
-            .subs
-            .get_mut(id.0 as usize)
-            .and_then(Option::take)
-            .is_some();
+        if self.hooks.subs.remove(id.0).is_none() {
+            return false;
+        }
+        self.hooks.order.retain(|&h| h != id);
         self.hooks.recompute_wanted();
-        removed
+        true
     }
 
     /// Queues `event` if some subscriber wants its kind. O(1).
@@ -226,9 +260,16 @@ impl Editor {
             }
             let batch = std::mem::take(&mut self.hooks.queue);
             let kinds = batch.iter().fold(EventKinds::NONE, |k, e| k | e.kind());
-            for i in 0..self.hooks.subs.len() {
-                let body = match self.hooks.subs.get(i) {
-                    Some(Some(s)) if s.kinds.intersects(kinds) => Arc::clone(&s.run),
+            // The subscribers live now, in order; a nested delivery (a
+            // subscriber calling `flush_events`) gets its own list.
+            let mut subscribers = std::mem::take(&mut self.hooks.scratch);
+            subscribers.clear();
+            subscribers.extend_from_slice(&self.hooks.order);
+            self.hooks.scanned = subscribers.len();
+            for &id in &subscribers {
+                // Unsubscribed by an earlier subscriber: its key is stale.
+                let body = match self.hooks.subs.get(id.0) {
+                    Some(s) if s.kinds.intersects(kinds) => Arc::clone(&s.run),
                     _ => continue,
                 };
                 // Nested `handle`/`run` calls from a subscriber queue
@@ -237,6 +278,7 @@ impl Editor {
                 fx = fx.or(body(self, &batch));
                 self.hooks.depth -= 1;
             }
+            self.hooks.scratch = subscribers;
             // Reuse the batch's storage when nothing new was queued.
             if self.hooks.queue.is_empty() {
                 let mut batch = batch;

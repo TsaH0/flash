@@ -32,7 +32,15 @@ mod tests;
 
 /// A registered language ([`crate::Editor::register_language`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct LanguageId(pub(crate) u32);
+pub struct LanguageId(pub(crate) crate::editor::slots::SlotKey);
+
+impl LanguageId {
+    /// The ID at `index`, generation 0 (tests).
+    #[cfg(test)]
+    pub(crate) const fn at(index: u32) -> LanguageId {
+        LanguageId(crate::editor::slots::SlotKey::builtin(index))
+    }
+}
 
 /// How to recognise a language: its name (the parser's, in
 /// `flash-syntax`), file extensions (compared without case), and

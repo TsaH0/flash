@@ -1511,7 +1511,8 @@ fn highlighted(s: &str, w: u16, h: u16) -> Editor {
             first_lines: vec![],
         },
         flash_core::Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     let doc = ed.open(Text::from(s), Some("a.rs".into()));
     ed.open_view(doc).unwrap();
     let job = ed
@@ -1626,7 +1627,8 @@ fn the_status_line_shows_the_diagnostic_at_the_cursor() {
             first_lines: vec![],
         },
         flash_core::Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     ed.load_config("test", Some("[options]\nlsp = true\n"));
     let doc = ed.open(Text::from("let a = b;\n"), Some("a.rs".into()));
     let view = ed.open_view(doc).unwrap();
@@ -1682,7 +1684,8 @@ fn lsp_editor(text: &str, width: u16, height: u16, at: usize) -> (Editor, flash_
             first_lines: vec![],
         },
         flash_core::Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     ed.load_config("test", Some("[options]\nlsp = true\n"));
     let doc = ed.open(Text::from(text), Some("a.rs".into()));
     let view = ed.open_view(doc).unwrap();

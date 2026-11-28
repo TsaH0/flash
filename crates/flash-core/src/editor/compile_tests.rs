@@ -24,7 +24,8 @@ fn editor_at(s: &str, path: Option<&str>) -> (Editor, ViewId) {
             first_lines: vec![],
         },
         Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     ed.set_working_dir(Some(PathBuf::from("/work")));
     let doc = ed.open(Text::from(s), path.map(PathBuf::from));
     let view = ed.open_view(doc).unwrap();

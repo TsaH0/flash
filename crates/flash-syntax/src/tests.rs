@@ -15,7 +15,7 @@ use crate::{DocState, Syntax, SyntaxWorker, flatten, languages};
 fn editor_with(text: &str, path: &str) -> (Editor, DocumentId, ViewId) {
     let mut ed = Editor::new(80, 24);
     for info in languages() {
-        ed.register_language(info, Owner::BUILTIN);
+        ed.register_language(info, Owner::BUILTIN).unwrap();
     }
     let doc = ed.open(Text::from(text), Some(path.into()));
     let view = ed.open_view(doc).unwrap();

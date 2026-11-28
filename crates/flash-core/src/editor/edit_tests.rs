@@ -243,7 +243,8 @@ fn join_lines() {
             first_lines: vec![],
         },
         Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     let doc = ed4.open(Text::from("// a\n// b\n"), None);
     ed4.set_language(doc, Some("rust")).unwrap();
     let v4 = ed4.open_view(doc).unwrap();
@@ -269,7 +270,8 @@ fn join_overlapping_line_requests_once_with_comment_context() {
                 first_lines: vec![],
             },
             Owner::BUILTIN,
-        );
+        )
+        .unwrap();
         let doc = ed.view(v).unwrap().doc;
         ed.set_language(doc, Some("rust")).unwrap();
         select(&mut ed, v, &[(0, 1), (17, 3), (18, 19)]);

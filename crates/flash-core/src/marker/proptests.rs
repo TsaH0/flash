@@ -52,7 +52,7 @@ fn spec_for(s: &str, w: Want) -> MarkerSpec {
             OnDelete::Collapse
         },
         data: w.a as u64,
-        ..MarkerSpec::new(x.min(y), x.max(y), Namespace(1), Owner::CONFIG)
+        ..MarkerSpec::new(x.min(y), x.max(y), Namespace::at(1), Owner::CONFIG)
     }
 }
 
@@ -158,7 +158,7 @@ proptest! {
     ) {
         let t = Text::from("x".repeat(2400).as_str());
         let mut m = Markers::with_chunk_max(chunk);
-        m.add_all(&t, spans.iter().map(|&(s, l)| MarkerSpec::new(s, s + l, Namespace(1), Owner::CONFIG)))
+        m.add_all(&t, spans.iter().map(|&(s, l)| MarkerSpec::new(s, s + l, Namespace::at(1), Owner::CONFIG)))
             .unwrap();
         let all: Vec<Marker> = m.iter().collect();
         for (a, l) in queries {

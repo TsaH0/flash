@@ -2,7 +2,7 @@
 
 use super::*;
 
-const NS: Namespace = Namespace(7);
+const NS: Namespace = Namespace::at(7);
 
 fn text(s: &str) -> Text {
     Text::from(s)
@@ -197,7 +197,7 @@ fn queries_include_touching_and_empty_markers() {
 fn remove_and_remove_where() {
     let t = text("0123456789");
     let mut m = Markers::default();
-    let other = Namespace(8);
+    let other = Namespace::at(8);
     let a = m.add(&t, spec(1, 2)).unwrap();
     let b = m
         .add(

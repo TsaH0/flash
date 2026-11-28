@@ -198,7 +198,8 @@ fn a_gutter_toggle_queues_syntax_windows_with_wrap_off() {
             first_lines: vec![],
         },
         Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     let text = "x".repeat(200_000) + "\n";
     let doc = ed.open(Text::from(text), Some("main.rs".into()));
     let v = ed.open_view(doc).unwrap();

@@ -33,6 +33,8 @@ pub enum MarkerApiError {
         owner: Owner,
     },
     Marker(MarkerError),
+    /// The owner was removed (DECISIONS 122).
+    Retired(Owner),
 }
 
 impl fmt::Display for MarkerApiError {
@@ -44,6 +46,7 @@ impl fmt::Display for MarkerApiError {
                 write!(f, "namespace {name:?} belongs to owner {}", owner.get())
             }
             Self::Marker(e) => e.fmt(f),
+            Self::Retired(o) => write!(f, "owner {} was removed", o.get()),
         }
     }
 }
@@ -52,15 +55,20 @@ impl std::error::Error for MarkerApiError {}
 
 impl Editor {
     /// Registers namespace `name` for `owner`, or returns it if `owner`
-    /// already did. IDs are never reused. Removing the owner
-    /// ([`Editor::remove_owner`]) removes the namespace and its markers.
+    /// already did. A removed namespace's ID stays invalid (its slot is
+    /// reused under a new generation). Removing the owner
+    /// ([`Editor::remove_owner`]) removes the namespace and its markers; a
+    /// removed owner registers nothing.
     pub fn register_namespace(
         &mut self,
         name: &str,
         owner: Owner,
     ) -> Result<Namespace, MarkerApiError> {
+        self.owners
+            .check(owner)
+            .map_err(|_| MarkerApiError::Retired(owner))?;
         if let Some(ns) = self.namespace(name) {
-            let entry = self.namespaces[ns.0 as usize].as_ref().expect("live");
+            let entry = self.namespaces.get(ns.0).expect("live");
             return if entry.owner == owner {
                 Ok(ns)
             } else {
@@ -70,27 +78,28 @@ impl Editor {
                 })
             };
         }
-        let ns = Namespace(u32::try_from(self.namespaces.len()).unwrap_or(u32::MAX));
-        self.namespaces.push(Some(NamespaceEntry {
-            name: name.to_owned(),
-            owner,
-        }));
-        Ok(ns)
+        let key = self
+            .namespaces
+            .insert(NamespaceEntry {
+                name: name.to_owned(),
+                owner,
+            })
+            .ok_or(MarkerApiError::Retired(owner))?;
+        Ok(Namespace(key))
     }
 
     /// The registered namespace called `name`.
     pub fn namespace(&self, name: &str) -> Option<Namespace> {
         self.namespaces
             .iter()
-            .position(|e| e.as_ref().is_some_and(|e| e.name == name))
-            .map(|i| Namespace(i as u32))
+            .find(|(_, e)| e.name == name)
+            .map(|(key, _)| Namespace(key))
     }
 
     /// `ns`'s name and owner, if registered.
     pub fn namespace_info(&self, ns: Namespace) -> Option<(&str, Owner)> {
         self.namespaces
-            .get(ns.0 as usize)?
-            .as_ref()
+            .get(ns.0)
             .map(|e| (e.name.as_str(), e.owner))
     }
 
@@ -208,16 +217,14 @@ impl Editor {
     /// it registered, and those namespaces. Part of
     /// [`Editor::remove_owner`].
     pub(crate) fn remove_markers_of(&mut self, owner: Owner) -> usize {
-        let owned: Vec<Namespace> = (0..self.namespaces.len())
-            .filter(|&i| {
-                self.namespaces[i]
-                    .as_ref()
-                    .is_some_and(|e| e.owner == owner)
-            })
-            .map(|i| Namespace(i as u32))
+        let owned: Vec<Namespace> = self
+            .namespaces
+            .iter()
+            .filter(|(_, e)| e.owner == owner)
+            .map(|(key, _)| Namespace(key))
             .collect();
         for ns in &owned {
-            self.namespaces[ns.0 as usize] = None;
+            self.namespaces.remove(ns.0);
         }
         self.documents
             .values_mut()
@@ -226,9 +233,9 @@ impl Editor {
     }
 
     fn check_namespace(&self, ns: Namespace) -> Result<(), MarkerApiError> {
-        match self.namespaces.get(ns.0 as usize) {
-            Some(Some(_)) => Ok(()),
-            _ => Err(MarkerApiError::NoSuchNamespace(ns)),
+        match self.namespaces.get(ns.0) {
+            Some(_) => Ok(()),
+            None => Err(MarkerApiError::NoSuchNamespace(ns)),
         }
     }
 

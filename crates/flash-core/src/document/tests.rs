@@ -369,7 +369,7 @@ fn markers_follow_commits_and_history() {
     use crate::marker::{MarkerSpec, Namespace, OnDelete};
     let (mut doc, views) = doc_with_views("hello world", 1);
     let v = views[0];
-    let ns = Namespace(1);
+    let ns = Namespace::at(1);
     let world = doc
         .add_marker(MarkerSpec::new(6, 11, ns, Owner::CONFIG))
         .unwrap();
@@ -440,7 +440,7 @@ fn review_goto_maps_markers_as_undoing_each_step_does() {
         let (mut doc, v) = review_history("aQb", &[(1..2, ""), (1..1, "Z")]);
         assert_eq!(doc.text().to_string(), "aZb");
         let id = doc
-            .add_marker(MarkerSpec::new(1, 2, Namespace(1), Owner::CONFIG))
+            .add_marker(MarkerSpec::new(1, 2, Namespace::at(1), Owner::CONFIG))
             .unwrap();
         (doc, v, id)
     };
@@ -475,7 +475,7 @@ fn review_goto_invalidates_markers_as_undoing_each_step_does() {
                 start_gravity: Assoc::Before,
                 end_gravity: Assoc::Before,
                 on_delete: OnDelete::Invalidate,
-                ..MarkerSpec::new(2, 2, Namespace(1), Owner::CONFIG)
+                ..MarkerSpec::new(2, 2, Namespace::at(1), Owner::CONFIG)
             })
             .unwrap();
         (doc, v, id)
@@ -504,7 +504,7 @@ fn review_markers_added_after_a_clone_have_distinct_ids() {
     use crate::Owner;
     use crate::marker::{MarkerSpec, Namespace};
     let (mut doc, _) = doc_with_views("abcdef", 1);
-    let ns = Namespace(1);
+    let ns = Namespace::at(1);
     doc.add_marker(MarkerSpec::new(0, 1, ns, Owner::CONFIG))
         .unwrap();
     let mut copy = doc.clone();
@@ -680,7 +680,7 @@ fn append_untracked_maps_selections_and_leaves_no_history() {
         .add_marker(MarkerSpec::new(
             1,
             2,
-            crate::marker::Namespace(7),
+            crate::marker::Namespace::at(7),
             crate::editor::Owner::CONFIG,
         ))
         .expect("marker in range");

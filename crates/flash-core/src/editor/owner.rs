@@ -1,6 +1,16 @@
-//! Who registered something: every command, hook, mode, option, and key
-//! layer has an owner, and removing an owner removes all of them
-//! (PLAN Stage 7: owned, removable registrations).
+//! Who registered something: every command, hook, mode, option, key
+//! layer, namespace and language has an owner, and removing an owner
+//! removes all of them (PLAN Stage 7: owned, removable registrations).
+//!
+//! Owners other than the three constants are allocated by
+//! [`Editor::new_owner`] and never reused (Stage 12a, DECISIONS 122): once
+//! [`Editor::remove_owner`] retires one, anything registered under it is
+//! refused, so a plugin's closure still running after its own removal
+//! cannot leave a registration behind.
+
+use std::fmt;
+
+use super::Editor;
 
 /// An owner of registrations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -16,5 +26,83 @@ impl Owner {
 
     pub fn get(self) -> u32 {
         self.0
+    }
+}
+
+/// The first number [`Editor::new_owner`] hands out.
+const FIRST: u32 = 3;
+
+/// Why an owner cannot register, or no owner could be allocated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerError {
+    /// The owner was removed; it registers nothing again.
+    Retired(Owner),
+    /// Every owner number has been handed out.
+    Exhausted,
+}
+
+impl fmt::Display for OwnerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OwnerError::Retired(o) => write!(f, "owner {} was removed", o.0),
+            OwnerError::Exhausted => f.write_str("no owners left"),
+        }
+    }
+}
+
+impl std::error::Error for OwnerError {}
+
+/// The allocated owners: names while live, `None` once retired. One entry
+/// per owner ever allocated, O(1) to check.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Owners {
+    names: Vec<Option<Box<str>>>,
+}
+
+impl Owners {
+    fn slot(&self, owner: Owner) -> Option<&Option<Box<str>>> {
+        self.names.get(owner.0.checked_sub(FIRST)? as usize)
+    }
+
+    /// `Err(Retired)` for an allocated owner that was removed. The three
+    /// constants are never retired; numbers not allocated (made inside the
+    /// crate, by tests) are not tracked.
+    pub(crate) fn check(&self, owner: Owner) -> Result<(), OwnerError> {
+        match self.slot(owner) {
+            Some(None) => Err(OwnerError::Retired(owner)),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn retire(&mut self, owner: Owner) {
+        if let Some(i) = owner.0.checked_sub(FIRST)
+            && let Some(name) = self.names.get_mut(i as usize)
+        {
+            *name = None;
+        }
+    }
+}
+
+impl Editor {
+    /// Allocates an owner for a plugin (or anything else that registers
+    /// and is later removed as a whole). Numbers are never reused.
+    pub fn new_owner(&mut self, name: &str) -> Result<Owner, OwnerError> {
+        let n = u32::try_from(self.owners.names.len())
+            .ok()
+            .and_then(|n| n.checked_add(FIRST))
+            .ok_or(OwnerError::Exhausted)?;
+        self.owners.names.push(Some(name.into()));
+        Ok(Owner(n))
+    }
+
+    /// The name `owner` was allocated with (the constants' are `builtin`,
+    /// `defaults` and `config`); `None` once it is removed.
+    pub fn owner_name(&self, owner: Owner) -> Option<&str> {
+        match owner {
+            Owner::BUILTIN => Some("builtin"),
+            Owner::DEFAULTS => Some("defaults"),
+            Owner::CONFIG => Some("config"),
+            _ => self.owners.slot(owner)?.as_deref(),
+        }
     }
 }

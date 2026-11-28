@@ -63,6 +63,7 @@ mod picker;
 mod prompt;
 mod registers;
 mod select;
+pub(crate) mod slots;
 mod syntax;
 mod tiles;
 
@@ -85,7 +86,7 @@ pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};
 pub use options::{
     OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Scope, ViewOptions,
 };
-pub use owner::Owner;
+pub use owner::{Owner, OwnerError};
 pub use prompt::{Prompt, PromptKind, ShellAction};
 pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
 pub use select::RegexAction;
@@ -130,6 +131,8 @@ mod macros_tests;
 mod markers_tests;
 #[cfg(test)]
 mod objects_tests;
+#[cfg(test)]
+mod owner_tests;
 #[cfg(test)]
 mod parity_tests;
 #[cfg(test)]
@@ -327,6 +330,8 @@ pub struct Editor {
     commands: Commands,
     hooks: hooks::Hooks,
     modes: Modes,
+    /// Allocated owners and which are retired (DECISIONS 122).
+    owners: owner::Owners,
     keymap: Keymap,
     /// A count typed before a command.
     count: Option<std::num::NonZeroUsize>,
@@ -346,12 +351,14 @@ pub struct Editor {
     config_errors: Vec<ConfigError>,
     /// Wall time of the last commit, for instrumentation only.
     last_commit_ns: u64,
-    /// Marker namespaces by ID (`None`: removed; IDs are not reused).
-    namespaces: Vec<Option<markers::NamespaceEntry>>,
+    /// Marker namespaces (a removed one's slot is reused, DECISIONS 123).
+    namespaces: slots::Slots<markers::NamespaceEntry>,
     /// Interned theme scopes for decorations, by [`ScopeId`].
     scopes: Vec<String>,
-    /// Registered languages by ID (`None`: removed; IDs are not reused).
-    languages: Vec<Option<syntax::LanguageEntry>>,
+    /// Registered languages (a removed one's slot is reused).
+    languages: slots::Slots<syntax::LanguageEntry>,
+    /// Live languages in registration order: detection's precedence.
+    language_order: Vec<crate::syntax::LanguageId>,
     /// Languages set with `set_language` instead of detected.
     chosen_language: slotmap::SecondaryMap<DocumentId, Option<crate::syntax::LanguageId>>,
     /// Per highlighted document, a hash of what decided its last syntax
@@ -463,6 +470,7 @@ impl Editor {
             commands: Commands::default(),
             hooks: hooks::Hooks::default(),
             modes: Modes::default(),
+            owners: owner::Owners::default(),
             keymap: Keymap::default(),
             count: None,
             quit_after: None,
@@ -474,9 +482,10 @@ impl Editor {
             separators: Vec::new(),
             config_errors: Vec::new(),
             last_commit_ns: 0,
-            namespaces: Vec::new(),
+            namespaces: slots::Slots::default(),
             scopes: Vec::new(),
-            languages: Vec::new(),
+            languages: slots::Slots::default(),
+            language_order: Vec::new(),
             chosen_language: slotmap::SecondaryMap::new(),
             syntax_keys: slotmap::SecondaryMap::new(),
             next_syntax_job: 1,
@@ -532,7 +541,7 @@ impl Editor {
         debug_assert!(compile.is_ok());
         // The native hook consumer: when a view closes, a key sequence or
         // count typed for it does not carry over to the next view.
-        editor.subscribe(EventKinds::VIEW, Owner::BUILTIN, |ed, events| {
+        let hook = editor.subscribe(EventKinds::VIEW, Owner::BUILTIN, |ed, events| {
             if events
                 .iter()
                 .any(|e| matches!(e, EditorEvent::ViewClosed { .. }))
@@ -543,6 +552,7 @@ impl Editor {
             }
             Effects::default()
         });
+        debug_assert!(hook.is_ok(), "the built-in owner is never retired");
         let errors = editor.apply_config(Owner::DEFAULTS, "default config", DEFAULT_CONFIG);
         debug_assert!(errors.is_empty(), "default config: {errors:?}");
         editor
@@ -988,7 +998,8 @@ impl Editor {
         &self.options
     }
 
-    /// Registers an option (see [`Options::register`]).
+    /// Registers an option (see [`Options::register`]). A removed owner
+    /// registers nothing.
     pub fn register_option(
         &mut self,
         name: &str,
@@ -997,6 +1008,9 @@ impl Editor {
         kind: OptionKind,
         default: OptionValue,
     ) -> Result<OptionId, OptionError> {
+        self.owners
+            .check(owner)
+            .map_err(|_| OptionError::Retired(owner))?;
         self.options.register(name, owner, doc, kind, default)
     }
 

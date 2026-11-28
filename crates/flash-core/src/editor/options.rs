@@ -18,29 +18,35 @@ use slotmap::SecondaryMap;
 
 use super::ids::{DocumentId, ViewId};
 use super::owner::Owner;
+use super::slots::{SlotKey, Slots};
 
-/// A registered option. IDs are never reused: a removed option's ID stays
-/// invalid.
+/// A registered option. A removed option's ID stays invalid: its slot is
+/// reused under a new generation (DECISIONS 123).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct OptionId(pub(crate) u32);
+pub struct OptionId(pub(crate) SlotKey);
 
 impl OptionId {
-    pub const TAB_WIDTH: OptionId = OptionId(0);
-    pub const UNDO_GROUP_PAUSE_MS: OptionId = OptionId(1);
-    pub const SEQUENCE_TIMEOUT_MS: OptionId = OptionId(2);
-    pub const NORMAL_MIN_GRAPHEME: OptionId = OptionId(3);
-    pub const DEFAULT_LINE_ENDING: OptionId = OptionId(4);
-    pub const UNDO_GROUP_MAX_BYTES: OptionId = OptionId(5);
-    pub const KITTY_KEYBOARD: OptionId = OptionId(6);
-    pub const SOFT_WRAP: OptionId = OptionId(7);
-    pub const STATUS_LATENCY: OptionId = OptionId(8);
-    pub const SYNTAX: OptionId = OptionId(9);
-    pub const SYNTAX_MAX_BYTES: OptionId = OptionId(10);
-    pub const LSP: OptionId = OptionId(11);
-    pub const LINE_NUMBERS: OptionId = OptionId(12);
-    pub const AUTO_COMPLETION: OptionId = OptionId(13);
-    pub const AUTO_COMPLETION_DELAY_MS: OptionId = OptionId(14);
-    pub const AUTO_PAIRS: OptionId = OptionId(15);
+    /// The ID at `index`, generation 0 (built-ins; tests).
+    pub(crate) const fn at(index: u32) -> OptionId {
+        OptionId(SlotKey::builtin(index))
+    }
+
+    pub const TAB_WIDTH: OptionId = OptionId::at(0);
+    pub const UNDO_GROUP_PAUSE_MS: OptionId = OptionId::at(1);
+    pub const SEQUENCE_TIMEOUT_MS: OptionId = OptionId::at(2);
+    pub const NORMAL_MIN_GRAPHEME: OptionId = OptionId::at(3);
+    pub const DEFAULT_LINE_ENDING: OptionId = OptionId::at(4);
+    pub const UNDO_GROUP_MAX_BYTES: OptionId = OptionId::at(5);
+    pub const KITTY_KEYBOARD: OptionId = OptionId::at(6);
+    pub const SOFT_WRAP: OptionId = OptionId::at(7);
+    pub const STATUS_LATENCY: OptionId = OptionId::at(8);
+    pub const SYNTAX: OptionId = OptionId::at(9);
+    pub const SYNTAX_MAX_BYTES: OptionId = OptionId::at(10);
+    pub const LSP: OptionId = OptionId::at(11);
+    pub const LINE_NUMBERS: OptionId = OptionId::at(12);
+    pub const AUTO_COMPLETION: OptionId = OptionId::at(13);
+    pub const AUTO_COMPLETION_DELAY_MS: OptionId = OptionId::at(14);
+    pub const AUTO_PAIRS: OptionId = OptionId::at(15);
 }
 
 /// What values an option takes.
@@ -107,6 +113,8 @@ pub enum OptionError {
     Invalid { name: String, reason: String },
     /// The view or document of the scope does not exist.
     NoSuchScope,
+    /// The owner was removed (DECISIONS 122).
+    Retired(Owner),
 }
 
 impl fmt::Display for OptionError {
@@ -116,6 +124,7 @@ impl fmt::Display for OptionError {
             OptionError::Duplicate(name) => write!(f, "option {name:?} already exists"),
             OptionError::Invalid { name, reason } => write!(f, "option {name}: {reason}"),
             OptionError::NoSuchScope => write!(f, "no such view or document"),
+            OptionError::Retired(o) => write!(f, "owner {} was removed", o.get()),
         }
     }
 }
@@ -149,8 +158,7 @@ pub struct OptionInfo<'a> {
 /// The registry and every scope's values.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    /// Indexed by `OptionId`; `None` once removed.
-    defs: Vec<Option<Def>>,
+    defs: Slots<Def>,
     by_name: HashMap<String, OptionId>,
     views: SecondaryMap<ViewId, Vec<(OptionId, OptionValue)>>,
     documents: SecondaryMap<DocumentId, Vec<(OptionId, OptionValue)>>,
@@ -276,7 +284,7 @@ impl Options {
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
             let id = o.register(name, Owner::BUILTIN, doc, kind, default);
-            debug_assert_eq!(id, Ok(OptionId(i as u32)));
+            debug_assert_eq!(id, Ok(OptionId::at(i as u32)));
         }
         o
     }
@@ -296,20 +304,21 @@ impl Options {
         }
         check(name, kind, default)?;
         let id = OptionId(
-            u32::try_from(self.defs.len()).map_err(|_| OptionError::Invalid {
-                name: name.to_owned(),
-                reason: "too many options".to_owned(),
-            })?,
+            self.defs
+                .insert(Def {
+                    name: name.to_owned(),
+                    owner,
+                    doc: doc.to_owned(),
+                    kind,
+                    default,
+                    global: None,
+                    global_from_config: false,
+                })
+                .ok_or_else(|| OptionError::Invalid {
+                    name: name.to_owned(),
+                    reason: "too many options".to_owned(),
+                })?,
         );
-        self.defs.push(Some(Def {
-            name: name.to_owned(),
-            owner,
-            doc: doc.to_owned(),
-            kind,
-            default,
-            global: None,
-            global_from_config: false,
-        }));
         self.by_name.insert(name.to_owned(), id);
         Ok(id)
     }
@@ -318,9 +327,8 @@ impl Options {
     pub fn remove(&mut self, id: OptionId) -> Result<(), OptionError> {
         let def = self
             .defs
-            .get_mut(id.0 as usize)
-            .and_then(Option::take)
-            .ok_or_else(|| OptionError::Unknown(format!("#{}", id.0)))?;
+            .remove(id.0)
+            .ok_or_else(|| OptionError::Unknown(format!("#{}", id.0.index)))?;
         self.by_name.remove(&def.name);
         for values in self.views.values_mut().chain(self.documents.values_mut()) {
             values.retain(|&(o, _)| o != id);
@@ -346,9 +354,8 @@ impl Options {
 
     fn def(&self, id: OptionId) -> Result<&Def, OptionError> {
         self.defs
-            .get(id.0 as usize)
-            .and_then(Option::as_ref)
-            .ok_or_else(|| OptionError::Unknown(format!("#{}", id.0)))
+            .get(id.0)
+            .ok_or_else(|| OptionError::Unknown(format!("#{}", id.0.index)))
     }
 
     pub fn info(&self, id: OptionId) -> Option<OptionInfo<'_>> {
@@ -363,9 +370,23 @@ impl Options {
         })
     }
 
-    /// Every live option, in registration order.
+    /// Every live option, by slot: the built-ins in registration order,
+    /// then the rest (a removed option's slot is reused).
     pub fn iter(&self) -> impl Iterator<Item = OptionInfo<'_>> {
-        (0..self.defs.len()).filter_map(|i| self.info(OptionId(i as u32)))
+        self.defs.iter().map(|(key, d)| OptionInfo {
+            id: OptionId(key),
+            name: &d.name,
+            owner: d.owner,
+            doc: &d.doc,
+            kind: d.kind,
+            default: d.default,
+        })
+    }
+
+    /// Slots in use or free (bounded by the most options live at once).
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.defs.capacity()
     }
 
     /// Parses `text` as a value of option `id`: `true`/`false`/`on`/`off`
@@ -410,7 +431,7 @@ impl Options {
         check(&d.name, d.kind, value)?;
         let slot = match scope {
             Scope::Global => {
-                if let Some(Some(d)) = self.defs.get_mut(id.0 as usize) {
+                if let Some(d) = self.defs.get_mut(id.0) {
                     d.global = Some(value);
                     d.global_from_config = false;
                 }
@@ -432,7 +453,7 @@ impl Options {
         self.def(id)?;
         match scope {
             Scope::Global => {
-                if let Some(Some(d)) = self.defs.get_mut(id.0 as usize) {
+                if let Some(d) = self.defs.get_mut(id.0) {
                     d.global = None;
                     d.global_from_config = false;
                 }
@@ -459,7 +480,7 @@ impl Options {
     ) -> Result<(), OptionError> {
         let d = self.def(id)?;
         check(&d.name, d.kind, value)?;
-        if let Some(Some(d)) = self.defs.get_mut(id.0 as usize) {
+        if let Some(d) = self.defs.get_mut(id.0) {
             d.default = value;
         }
         Ok(())
@@ -474,7 +495,7 @@ impl Options {
         value: OptionValue,
     ) -> Result<(), OptionError> {
         self.set(Scope::Global, id, value)?;
-        if let Some(Some(d)) = self.defs.get_mut(id.0 as usize) {
+        if let Some(d) = self.defs.get_mut(id.0) {
             d.global_from_config = true;
         }
         Ok(())
@@ -483,7 +504,7 @@ impl Options {
     /// Clears the global values the user config set (a reload replaces
     /// them); values set at runtime stay.
     pub(crate) fn unset_config_globals(&mut self) {
-        for d in self.defs.iter_mut().flatten() {
+        for d in self.defs.values_mut() {
             if d.global_from_config {
                 d.global = None;
                 d.global_from_config = false;

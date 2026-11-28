@@ -48,7 +48,8 @@ impl Probe {
                 first_lines: vec![],
             },
             Owner::BUILTIN,
-        );
+        )
+        .unwrap();
         ed.load_config("test", Some("[options]\nlsp = true\n"));
         assert_eq!(ed.config_errors(), []);
         let doc = ed.open(Text::from(text), Some(path.to_path_buf()));

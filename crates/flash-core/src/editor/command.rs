@@ -3,8 +3,9 @@
 //! Every user-visible action is a named command, so anything the editor
 //! can do can be bound to a key, run from the `:` command line, or called
 //! by a plugin. A command takes a [`Context`] (view, count, argument),
-//! never a key. Registrations have an owner and can be removed; IDs are
-//! never reused, so a stale ID fails cleanly.
+//! never a key. Registrations have an owner and can be removed; a removed
+//! command's slot is reused under a new generation, so a stale ID fails
+//! cleanly and never reaches the new occupant (DECISIONS 123).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -12,6 +13,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::owner::Owner;
+use super::slots::{SlotKey, Slots};
 use super::{Editor, Effects, ViewId};
 
 #[cfg(test)]
@@ -19,7 +21,15 @@ mod tests;
 
 /// A registered command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct CommandId(pub(crate) u32);
+pub struct CommandId(pub(crate) SlotKey);
+
+impl CommandId {
+    /// The ID at `index`, generation 0 (tests).
+    #[cfg(test)]
+    pub(crate) const fn at(index: u32) -> CommandId {
+        CommandId(SlotKey::builtin(index))
+    }
+}
 
 /// What a command runs on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,6 +63,8 @@ pub enum CommandError {
     BadName(String),
     /// No live command has this ID.
     Unknown(CommandId),
+    /// The owner was removed (DECISIONS 122).
+    Retired(Owner),
 }
 
 impl fmt::Display for CommandError {
@@ -60,7 +72,8 @@ impl fmt::Display for CommandError {
         match self {
             CommandError::Duplicate(n) => write!(f, "command {n:?} already exists"),
             CommandError::BadName(n) => write!(f, "bad command name {n:?}"),
-            CommandError::Unknown(id) => write!(f, "no command #{}", id.0),
+            CommandError::Unknown(id) => write!(f, "no command #{}", id.0.index),
+            CommandError::Retired(o) => write!(f, "owner {} was removed", o.get()),
         }
     }
 }
@@ -87,8 +100,7 @@ pub struct CommandInfo<'a> {
 /// The registry.
 #[derive(Clone, Default)]
 pub struct Commands {
-    /// Indexed by `CommandId`; `None` once removed.
-    entries: Vec<Option<Entry>>,
+    entries: Slots<Entry>,
     by_name: HashMap<String, CommandId>,
 }
 
@@ -115,24 +127,21 @@ impl Commands {
             return Err(CommandError::Duplicate(name.to_owned()));
         }
         let id = CommandId(
-            u32::try_from(self.entries.len()).map_err(|_| CommandError::BadName(name.into()))?,
+            self.entries
+                .insert(Entry {
+                    name: name.to_owned(),
+                    owner,
+                    doc: doc.to_owned(),
+                    run,
+                })
+                .ok_or_else(|| CommandError::BadName(name.into()))?,
         );
-        self.entries.push(Some(Entry {
-            name: name.to_owned(),
-            owner,
-            doc: doc.to_owned(),
-            run,
-        }));
         self.by_name.insert(name.to_owned(), id);
         Ok(id)
     }
 
     pub(crate) fn remove(&mut self, id: CommandId) -> Result<(), CommandError> {
-        let entry = self
-            .entries
-            .get_mut(id.0 as usize)
-            .and_then(Option::take)
-            .ok_or(CommandError::Unknown(id))?;
+        let entry = self.entries.remove(id.0).ok_or(CommandError::Unknown(id))?;
         self.by_name.remove(&entry.name);
         Ok(())
     }
@@ -155,7 +164,7 @@ impl Commands {
     }
 
     pub fn info(&self, id: CommandId) -> Option<CommandInfo<'_>> {
-        let e = self.entries.get(id.0 as usize)?.as_ref()?;
+        let e = self.entries.get(id.0)?;
         Some(CommandInfo {
             id,
             name: &e.name,
@@ -164,14 +173,26 @@ impl Commands {
         })
     }
 
-    /// Every live command, in registration order.
+    /// Every live command, by slot: the built-ins in registration order,
+    /// then the rest (a removed command's slot is reused).
     pub fn iter(&self) -> impl Iterator<Item = CommandInfo<'_>> {
-        (0..self.entries.len()).filter_map(|i| self.info(CommandId(i as u32)))
+        self.entries.iter().map(|(key, e)| CommandInfo {
+            id: CommandId(key),
+            name: &e.name,
+            owner: e.owner,
+            doc: &e.doc,
+        })
+    }
+
+    /// Slots in use or free (bounded by the most commands live at once).
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.entries.capacity()
     }
 
     /// The body of `id` (a reference count, no allocation).
     pub(crate) fn body(&self, id: CommandId) -> Option<Arc<CommandFn>> {
-        Some(Arc::clone(&self.entries.get(id.0 as usize)?.as_ref()?.run))
+        Some(Arc::clone(&self.entries.get(id.0)?.run))
     }
 }
 
@@ -182,7 +203,7 @@ impl Editor {
     }
 
     /// Registers a command. Names are unique among live commands and
-    /// contain no whitespace.
+    /// contain no whitespace; a removed owner registers nothing.
     pub fn register_command(
         &mut self,
         name: &str,
@@ -190,6 +211,9 @@ impl Editor {
         doc: &str,
         run: impl Fn(&mut Editor, &Context<'_>) -> Effects + 'static,
     ) -> Result<CommandId, CommandError> {
+        self.owners
+            .check(owner)
+            .map_err(|_| CommandError::Retired(owner))?;
         self.commands.register(name, owner, doc, Arc::new(run))
     }
 
@@ -216,14 +240,18 @@ impl Editor {
     }
 
     /// Removes everything `owner` registered: modes (their views return to
-    /// normal mode), key layers, commands, options, hooks, and markers
-    /// (its own, and all in its namespaces, which go too). The
-    /// built-in owner cannot be removed (this does nothing).
+    /// normal mode), key layers, commands, options, hooks, markers (its
+    /// own, and all in its namespaces, which go too) and languages. An
+    /// owner from [`Editor::new_owner`] is retired first, so it registers
+    /// nothing again, even from a body of its own still running. The
+    /// built-in owner cannot be removed (this does nothing); `DEFAULTS`
+    /// and `CONFIG` are emptied, not retired.
     pub fn remove_owner(&mut self, owner: Owner) {
         // The built-ins are what every key layer and option ID refers to.
         if owner == Owner::BUILTIN {
             return;
         }
+        self.owners.retire(owner);
         self.remove_modes_of(owner);
         self.keymap.remove_owner(owner);
         self.commands.remove_owner(owner);

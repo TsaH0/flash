@@ -6,7 +6,9 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{DocumentId, Editor, Effects, OptionId, OptionValue, Owner, Request, ViewId};
+use super::{
+    DocumentId, Editor, Effects, OptionId, OptionValue, Owner, OwnerError, Request, ViewId,
+};
 use crate::Assoc;
 use crate::changeset::Op;
 use crate::document::Revision;
@@ -45,45 +47,52 @@ pub(crate) struct LanguageEntry {
 impl Editor {
     /// Registers a language for detection and parsing (`info.name` is the
     /// parser's name in the syntax worker). A name registered again
-    /// replaces the entry and keeps its ID. Documents opened afterwards
-    /// are detected against it; open ones are detected again.
-    pub fn register_language(&mut self, info: LanguageInfo, owner: Owner) -> LanguageId {
+    /// replaces the entry and keeps its ID and its place in detection's
+    /// order. Documents opened afterwards are detected against it; open
+    /// ones are detected again. A removed owner registers nothing.
+    pub fn register_language(
+        &mut self,
+        info: LanguageInfo,
+        owner: Owner,
+    ) -> Result<LanguageId, OwnerError> {
+        self.owners.check(owner)?;
         let entry = LanguageEntry { info, owner };
         let id = match self.language_id(&entry.info.name) {
             Some(id) => {
-                self.languages[id.0 as usize] = Some(entry);
+                *self.languages.get_mut(id.0).expect("live") = entry;
                 id
             }
             None => {
-                self.languages.push(Some(entry));
-                LanguageId((self.languages.len() - 1) as u32)
+                let id = LanguageId(self.languages.insert(entry).ok_or(OwnerError::Exhausted)?);
+                self.language_order.push(id);
+                id
             }
         };
         self.apply_languages();
-        id
+        Ok(id)
     }
 
     /// The language registered as `name`.
     pub fn language_id(&self, name: &str) -> Option<LanguageId> {
         self.languages
             .iter()
-            .position(|e| e.as_ref().is_some_and(|e| e.info.name == name))
-            .map(|i| LanguageId(i as u32))
+            .find(|(_, e)| e.info.name == name)
+            .map(|(key, _)| LanguageId(key))
     }
 
     pub fn language_info(&self, id: LanguageId) -> Option<&LanguageInfo> {
-        self.languages.get(id.0 as usize)?.as_ref().map(|e| &e.info)
+        self.languages.get(id.0).map(|e| &e.info)
     }
 
     /// The language a document at `path` starting with `text` is in: the
     /// first exact extension match, else the first case-insensitive match,
-    /// else the first whose first-line prefix the text starts with.
+    /// else the first whose first-line prefix the text starts with
+    /// ("first": in registration order).
     pub fn detect_language(&self, path: Option<&Path>, text: &Text) -> Option<LanguageId> {
         let live = || {
-            self.languages
+            self.language_order
                 .iter()
-                .enumerate()
-                .filter_map(|(i, e)| Some((LanguageId(i as u32), &e.as_ref()?.info)))
+                .filter_map(|&id| Some((id, &self.languages.get(id.0)?.info)))
         };
         let extension = path
             .and_then(Path::extension)
@@ -218,7 +227,7 @@ impl Editor {
     /// least that many cannot have. O(changes in between); detection
     /// itself only when the start changed and no language was chosen.
     pub(crate) fn redetect_after(&mut self, doc: DocumentId, from: Revision, to: Revision) {
-        if self.chosen_language.contains_key(doc) || self.languages.iter().all(Option::is_none) {
+        if self.chosen_language.contains_key(doc) || self.languages.len() == 0 {
             return;
         }
         let Some(document) = self.documents.get(doc) else {
@@ -259,12 +268,15 @@ impl Editor {
     /// longer parsed. Part of [`Editor::remove_owner`].
     pub(crate) fn remove_languages_of(&mut self, owner: Owner) {
         let mut removed = false;
-        for e in &mut self.languages {
-            if e.as_ref().is_some_and(|e| e.owner == owner) {
-                *e = None;
+        let languages = &mut self.languages;
+        self.language_order.retain(|&id| {
+            let theirs = languages.get(id.0).is_some_and(|e| e.owner == owner);
+            if theirs {
+                languages.remove(id.0);
                 removed = true;
             }
-        }
+            !theirs
+        });
         if removed {
             let gone: Vec<DocumentId> = self
                 .chosen_language

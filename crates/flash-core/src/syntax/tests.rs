@@ -107,7 +107,7 @@ fn doc_with_language(s: &str) -> (Document, ViewId) {
     let mut views: slotmap::SlotMap<ViewId, ()> = slotmap::SlotMap::with_key();
     let v = views.insert(());
     doc.add_view(v);
-    doc.set_language(Some(LanguageId(0)));
+    doc.set_language(Some(LanguageId::at(0)));
     doc.set_highlighted(true, 1);
     (doc, v)
 }
@@ -184,7 +184,8 @@ fn editor_with_languages() -> Editor {
             first_lines: vec![],
         },
         Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     ed.register_language(
         LanguageInfo {
             name: "python".into(),
@@ -192,7 +193,8 @@ fn editor_with_languages() -> Editor {
             first_lines: vec!["#!/usr/bin/env python".into(), "#!/usr/bin/python".into()],
         },
         Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     ed
 }
 
