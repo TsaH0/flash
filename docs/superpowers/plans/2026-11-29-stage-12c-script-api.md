@@ -2,8 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written 2026-11-29 for the owner's review. Not approved. Its
-decisions Q1–Q12 become DECISIONS 137–148 on approval.
+**Status:** approved by the owner 2026-11-29 ("continue"); Q1–Q12 are
+DECISIONS 137–148. Executing inline; ledger in
+`.superpowers/sdd/2026-11-29-stage-12c-script-api/`.
 
 **Goal:** finish PLAN Stage 12. This means:
 - turn 12b's measurement API into the real script API, as thin adapters

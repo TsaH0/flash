@@ -4726,3 +4726,113 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   restated relative to native only if Luau operators are revisited.
 - The approval rests on the report; the owner did not re-run the tests or
   benchmarks. 12c is planned next and needs its own approval.
+
+## 137 — The script API is the editor handle, extended (Stage 12c, Q1)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** The chunk gets the handle as `...`; every call takes it as
+  `ed`, valid for that call only. No global `flash` table. The methods are
+  Task 3's table, documented in `docs/reference/plugins.md`; commands gain
+  a `doc` (`ed:command(name, doc, fn)`).
+
+## 138 — Plugins override commands by name (Stage 12c, Q2)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** `ed:override(name, doc, fn)` replaces a live command
+  another owner registered, wherever the name runs (bindings, palette,
+  `:name`, `ed:run`). `ed:run_beneath` runs what it hides. Overrides
+  stack; removing one restores what was beneath, even from the middle. The
+  palette lists each name once. Cost: one branch per command run. The one
+  way a plugin puts the VM on a key the user already uses; §2.10 is not
+  amended for it.
+
+## 139 — Plugin lifecycle commands issue a request (Stage 12c, Q3)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** `plugin-load <path>`, `plugin-unload <name>`,
+  `plugin-reload <name>`, `plugin-list` queue `Request::Plugin { by, op }`
+  with `by` the acting owner; the app serves it through `Host::serve`.
+  Plugins are named by file stem; a loaded name is refused. Lifecycle
+  operations, not command bodies, so P8's objection does not apply.
+
+## 140 — Reload compiles first (Stage 12c, Q4)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** A new source that does not compile keeps the old version
+  loaded; one that compiles but fails while running is undone and leaves
+  the plugin unloaded, with a message.
+
+## 141 — The Luau init script (Stage 12c, Q5)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** `--init <file>`, else `$XDG_CONFIG_HOME/flash/init.luau`,
+  else `~/.config/flash/init.luau`; runs after `config.toml` and the first
+  document as plugin `init`; its key layers rank with plugins (below
+  `config.toml`). Missing is not an error; failing is reported and the
+  editor starts. `ed:load_plugin(path)` is the init script's alone,
+  relative to its directory. `--plugin` and `FLASH_PLUGIN_GC` go;
+  `pty_burst.py --plugin` writes a temporary init script.
+
+## 142 — Who may load files (Stage 12c, Q6)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** `Host::serve` honours an op only when `by` is
+  `Owner::BUILTIN` (the user), the init script's owner, or the op unloads
+  `by`'s own plugin. Anything else is refused. 12c grants plugins no file,
+  process or network access.
+
+## 143 — Plugin limits are built-in options (Stage 12c, Q7)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** Global `plugin-memory-mib` (1..=1024, 16),
+  `plugin-command-ms` (1..=10000, 50), `plugin-hook-ms` (1..=1000, 1),
+  applied when the `Host` is created and after a config reload. A load
+  runs under the command budget.
+
+## 144 — The collector steps after every frame (Stage 12c, Q8)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** While a plugin is loaded, the app runs one incremental
+  collection step after each frame (12b's `FLASH_PLUGIN_GC=frame`,
+  shipped).
+
+## 145 — Hooks get one table per event (Stage 12c, Q9)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** `{kind="document", revision}`, `{kind="selection", view}`,
+  `{kind="mode", view, mode}`, `{kind="view-opened"|"view-closed", view}`;
+  views compare with `__eq`.
+
+## 146 — Plugin markers live in the plugin's namespace (Stage 12c, Q10)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** `ed:mark(v, ranges, scope)` and `ed:unmark(v)`; the
+  namespace is the plugin's name, registered on first use, and goes with
+  the plugin.
+
+## 147 — The demonstration is the `lines` mode (Stage 12c, Q11)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** `plugins/lines.luau`: `space l` enters; `j`/`k` move a
+  whole-line selection, `x` extends, `J`/`K` move lines (one undo step),
+  `d`/`y` native, `esc`/`i` leave; moved lines highlighted unless
+  `lines-highlight` is off. Built from bulk primitives only.
+
+## 148 — The out-of-process note is a design only (Stage 12c, Q12)
+
+- **Date:** 2026-11-29 (the owner approved the Stage 12c plan,
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`: "continue").
+- **Decision:** `docs/reference/out-of-process-extensions.md`: JSON lines
+  over a pipe, revision-stamped reads, `propose`-style writes rejected
+  when stale, an owner per process, a reply deadline. No code.
