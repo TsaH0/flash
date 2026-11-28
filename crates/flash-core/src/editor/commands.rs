@@ -626,10 +626,9 @@ impl Editor {
         // through the editor's own commands (Stage 12c final review): no
         // saving to another path, no opening, no OSC 52.
         if let Some(plugin) = self.plugin_acting()
-            && let Some(what) = self.refused_to_plugins(&request)
+            && let Some(refusal) = self.refused_to_plugin(plugin, &request)
         {
-            let name = self.owner_name(plugin).unwrap_or("?").to_owned();
-            self.notify(format_args!("plugin {name} may not {what}"));
+            self.notify(refusal);
             return;
         }
         if let Request::Save { doc, .. } = &request
@@ -647,16 +646,28 @@ impl Editor {
         super::owner::is_plugin(owner).then_some(owner)
     }
 
-    /// What `request` would do that a plugin may not, if anything.
-    fn refused_to_plugins(&self, request: &Request) -> Option<&'static str> {
+    /// Why `plugin` may not have `request` done, if it may not: this is
+    /// where the external effects are dispatched, so the check is here
+    /// (owner review of 12c). Saving to the document's own path and shell
+    /// commands need the user's grant; opening files, writing other paths
+    /// and the system clipboard are never a plugin's.
+    fn refused_to_plugin(&self, plugin: super::Owner, request: &Request) -> Option<String> {
+        use super::Capability;
+        let name = self.owner_name(plugin).unwrap_or("?");
+        let never = |what: &str| Some(format!("plugin {name} may not {what}"));
+        let unless = |capability| {
+            (!self.plugin_may(plugin, capability)).then(|| self.refusal(plugin, capability))
+        };
         match request {
             Request::Save { doc, path, .. }
                 if self.documents.get(*doc).and_then(|d| d.path()) != Some(path.as_path()) =>
             {
-                Some("write other files")
+                never("write other files")
             }
-            Request::Open { .. } => Some("open files"),
-            Request::Clipboard { .. } => Some("use the system clipboard"),
+            Request::Save { .. } => unless(Capability::Save),
+            Request::Open { .. } => never("open files"),
+            Request::Clipboard { .. } => never("use the system clipboard"),
+            Request::Compile(_) | Request::Filter(_) => unless(Capability::Shell),
             _ => None,
         }
     }

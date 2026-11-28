@@ -27,6 +27,15 @@ fn press(ed: &mut Editor, keys: &str) {
     }
 }
 
+/// The user's config granting plugin `name` `capability`; its errors.
+fn grant(ed: &mut Editor, name: &str, capability: &str) -> Vec<ConfigError> {
+    ed.apply_config(
+        Owner::CONFIG,
+        "config.toml",
+        &format!("[plugins.{name}]\nallow = [\"{capability}\"]\n"),
+    )
+}
+
 fn saves(ed: &mut Editor) -> Vec<PathBuf> {
     ed.take_requests()
         .into_iter()
@@ -38,11 +47,59 @@ fn saves(ed: &mut Editor) -> Vec<PathBuf> {
 }
 
 #[test]
-fn a_plugin_may_save_a_document_to_its_own_path() {
+fn a_plugin_saves_its_own_file_only_when_granted() {
     let (mut ed, _, _) = editor();
     let p = ed.new_owner("p").unwrap();
     ed.acting_as(p, |ed| ed.run_named("save", &arg("/w/a.txt")));
+    assert_eq!(saves(&mut ed), Vec::<PathBuf>::new());
+    assert_eq!(
+        ed.message(),
+        "plugin p may not save files without [plugins.p] allow = [\"save\"]"
+    );
+    assert!(grant(&mut ed, "p", "save").is_empty());
+    ed.acting_as(p, |ed| ed.run_named("save", &arg("/w/a.txt")));
     assert_eq!(saves(&mut ed), [PathBuf::from("/w/a.txt")]);
+}
+
+#[test]
+fn a_plugin_runs_shell_commands_only_when_granted() {
+    let (mut ed, _, _) = editor();
+    let p = ed.new_owner("p").unwrap();
+    // A plugin reaches a compile through `recompile` or the prompt; both
+    // go through `compile_command`'s path.
+    ed.acting_as(p, |ed| ed.compile_command("make"));
+    assert!(
+        !ed.take_requests()
+            .iter()
+            .any(|r| matches!(r, Request::Compile(_)))
+    );
+    assert_eq!(
+        ed.message(),
+        "plugin p may not run shell commands without [plugins.p] allow = [\"shell\"]"
+    );
+    assert!(grant(&mut ed, "p", "shell").is_empty());
+    ed.acting_as(p, |ed| ed.compile_command("make"));
+    assert!(
+        ed.take_requests()
+            .iter()
+            .any(|r| matches!(r, Request::Compile(_)))
+    );
+}
+
+#[test]
+fn only_the_users_config_grants_and_unknown_capabilities_are_reported() {
+    let (mut ed, _, _) = editor();
+    let errors = ed.apply_config(
+        Owner::DEFAULTS,
+        "defaults",
+        "[plugins.p]\nallow = [\"save\"]\n",
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let errors = grant(&mut ed, "p", "network");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let p = ed.new_owner("p").unwrap();
+    ed.acting_as(p, |ed| ed.run_named("save", &arg("/w/a.txt")));
+    assert_eq!(saves(&mut ed), Vec::<PathBuf>::new(), "nothing was granted");
 }
 
 #[test]
@@ -115,16 +172,17 @@ fn a_plugin_key_with_an_argument_runs_as_the_plugin() {
 }
 
 #[test]
-fn a_plugin_key_without_an_argument_runs_as_the_user() {
+fn a_plugin_key_without_an_argument_runs_as_the_plugin_too() {
     let (mut ed, _, _) = editor();
     let p = ed.new_owner("p").unwrap();
     ed.bind_keys(p, ModeId::NORMAL, &[("Q", "yank-to-clipboard")])
         .unwrap();
     press(&mut ed, "Q");
     assert!(
-        ed.take_requests()
+        !ed.take_requests()
             .iter()
             .any(|r| matches!(r, Request::Clipboard { .. })),
-        "the user chose the key; the command takes nothing from the plugin"
+        "a plugin's layer runs with the plugin's rights"
     );
+    assert_eq!(ed.message(), "plugin p may not use the system clipboard");
 }

@@ -158,6 +158,9 @@ impl Editor {
         if self.replaying() {
             return self.notify(REFUSED_IN_MACRO);
         }
+        if let Some(refused) = self.refuse_to_plugin(super::Capability::Shell) {
+            return refused;
+        }
         let Some(view) = self.focus.filter(|&v| self.views.contains_key(v)) else {
             return Effects::default();
         };

@@ -18,6 +18,7 @@
 //!   loses data. A key prefix being typed is the user's, never a plugin's.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -60,10 +61,50 @@ struct Value {
     value: Arc<dyn Any>,
 }
 
+/// What a plugin may do beyond the editor itself, only when the user's
+/// config grants it (`[plugins.<name>] allow = ["save", "shell"]`; owner
+/// review of 12c). Opening files, writing other paths and the system
+/// clipboard are never granted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Capability {
+    /// Save a document to its own path.
+    Save,
+    /// Start a shell command: a compile (`recompile` included) or a
+    /// selection filter.
+    Shell,
+}
+
+impl Capability {
+    pub const ALL: [Capability; 2] = [Capability::Save, Capability::Shell];
+
+    /// Its name in the config.
+    pub fn name(self) -> &'static str {
+        match self {
+            Capability::Save => "save",
+            Capability::Shell => "shell",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Capability> {
+        Capability::ALL.into_iter().find(|c| c.name() == name)
+    }
+
+    /// What a refusal says the plugin may not do without it.
+    fn refused(self) -> &'static str {
+        match self {
+            Capability::Save => "save files",
+            Capability::Shell => "run shell commands",
+        }
+    }
+}
+
 /// The plugin bookkeeping of one [`Editor`].
 #[derive(Clone)]
 pub(crate) struct PluginState {
     acting: Owner,
+    /// What the user's config grants each plugin, by name
+    /// (`[plugins.<name>] allow = [...]`; owner review of 12c).
+    pub(crate) grants: HashMap<String, Vec<Capability>>,
     views: SecondaryMap<ViewId, Vec<Value>>,
     /// Runs started while a non-built-in owner acted, not known to have
     /// ended (pruned as new ones start).
@@ -81,6 +122,7 @@ impl Default for PluginState {
     fn default() -> Self {
         PluginState {
             acting: Owner::BUILTIN,
+            grants: HashMap::new(),
             views: SecondaryMap::new(),
             runs: Vec::new(),
             picker: Owner::BUILTIN,
@@ -230,5 +272,33 @@ impl Editor {
         if self.yank_flash.is_some() && self.plugins.yank_flash == owner {
             self.yank_flash = None;
         }
+    }
+}
+
+impl Editor {
+    /// Whether the user's config grants plugin `owner` `capability`.
+    pub fn plugin_may(&self, owner: Owner, capability: Capability) -> bool {
+        self.owner_name(owner)
+            .and_then(|name| self.plugins.grants.get(name))
+            .is_some_and(|granted| granted.contains(&capability))
+    }
+
+    /// The refusal of `capability` to the plugin acting, if one acts
+    /// without it: the message, and its effects.
+    pub(crate) fn refuse_to_plugin(&mut self, capability: Capability) -> Option<super::Effects> {
+        let plugin = self.plugin_acting()?;
+        if self.plugin_may(plugin, capability) {
+            return None;
+        }
+        Some(self.notify(self.refusal(plugin, capability)))
+    }
+
+    pub(crate) fn refusal(&self, plugin: Owner, capability: Capability) -> String {
+        let name = self.owner_name(plugin).unwrap_or("?");
+        format!(
+            "plugin {name} may not {} without [plugins.{name}] allow = [\"{}\"]",
+            capability.refused(),
+            capability.name()
+        )
     }
 }

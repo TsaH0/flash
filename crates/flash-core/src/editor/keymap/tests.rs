@@ -139,7 +139,14 @@ fn higher_layers_win_and_unbinding_hides_lower_ones() {
         names(&map),
         [("g g".into(), 3), ("x".into(), 4), ("z".into(), 5)]
     );
-    assert_eq!(map.lookup(N, &seq("x")), Some(&act(4)));
+    // A plugin's binding runs as that plugin (owner review of 12c).
+    assert_eq!(
+        map.lookup(N, &seq("x")),
+        Some(&Action {
+            acting: Some(Owner(10)),
+            ..act(4)
+        })
+    );
     assert_eq!(map.lookup(N, &seq("y")), None);
     assert_eq!(map.lookup(N, &seq("g")), None, "a prefix is not a binding");
     // The user's layer outranks plugins even when the plugin binds later.
@@ -147,7 +154,13 @@ fn higher_layers_win_and_unbinding_hides_lower_ones() {
     assert_eq!(map.lookup(N, &seq("z")), Some(&act(5)));
     map.remove_owner(Owner::CONFIG);
     assert_eq!(map.lookup(N, &seq("y")), Some(&act(2)));
-    assert_eq!(map.lookup(N, &seq("z")), Some(&act(6)));
+    assert_eq!(
+        map.lookup(N, &seq("z")),
+        Some(&Action {
+            acting: Some(Owner(11)),
+            ..act(6)
+        })
+    );
     map.remove_owner(Owner(10));
     assert_eq!(map.lookup(N, &seq("x")), Some(&act(1)));
     // Modes are separate.

@@ -72,6 +72,9 @@ struct Checked {
     languages: BTreeMap<String, Vec<String>>,
     /// `[languages.<name>] comment-token` (Stage 11b-2).
     comment_tokens: BTreeMap<String, String>,
+    /// `[plugins.<name>] allow = [...]`, if the file has a `[plugins]`
+    /// section (owner review of 12c).
+    grants: Option<std::collections::HashMap<String, Vec<super::Capability>>>,
 }
 
 impl Editor {
@@ -132,6 +135,17 @@ impl Editor {
                 });
             }
         }
+        // Only the user grants plugins anything; a reload replaces the
+        // grants as a whole.
+        if owner == Owner::CONFIG {
+            self.plugins.grants = checked.grants.unwrap_or_default();
+        } else if checked.grants.is_some() {
+            errors.push(ConfigError {
+                source: source.to_owned(),
+                entry: "plugins".into(),
+                reason: "plugin grants belong in the user's config".into(),
+            });
+        }
         self.keymap.remove_owner(owner);
         for (mode, binds) in checked.keys {
             self.keymap.set_layer(owner, mode, binds);
@@ -154,6 +168,7 @@ impl Editor {
             servers: BTreeMap::new(),
             languages: BTreeMap::new(),
             comment_tokens: BTreeMap::new(),
+            grants: None,
         };
         let error = |entry: String, reason: String| ConfigError {
             source: source.to_owned(),
@@ -324,9 +339,34 @@ impl Editor {
                         }
                     }
                 }
+                ("plugins", toml::Value::Table(plugins)) => {
+                    let grants = checked.grants.get_or_insert_default();
+                    for (name, value) in plugins {
+                        let entry = format!("plugins.{name}.allow");
+                        let allowed = value
+                            .as_table()
+                            .filter(|t| t.len() == 1)
+                            .and_then(|t| t.get("allow"))
+                            .and_then(toml::Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .map(|v| v.as_str().and_then(super::Capability::from_name))
+                                    .collect::<Option<Vec<_>>>()
+                            });
+                        match allowed {
+                            Some(Some(capabilities)) => {
+                                grants.insert(name.clone(), capabilities);
+                            }
+                            _ => errors.push(error(
+                                entry,
+                                "expected allow = [\"save\", \"shell\"] (a list of save, shell)".into(),
+                            )),
+                        }
+                    }
+                }
                 (name, _) => errors.push(error(
                     name.to_owned(),
-                    "unknown section (expected [options], [keys.<mode>], [theme], [language-server.<name>], or [languages.<name>])".into(),
+                    "unknown section (expected [options], [keys.<mode>], [theme], [language-server.<name>], [languages.<name>], or [plugins.<name>])".into(),
                 )),
             }
         }

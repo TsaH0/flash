@@ -1600,3 +1600,20 @@ fn a_plugin_cannot_open_a_file_through_the_picker() {
     );
     assert_eq!(ed.message(), "plugin p may not open files");
 }
+
+/// Owner review of 12c: an accept a plugin made before the rows came is
+/// still the plugin's when the rows arrive.
+#[test]
+fn a_plugins_deferred_picker_accept_opens_no_file() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    let p = ed.new_owner("p").unwrap();
+    ed.acting_as(p, |ed| ed.run_named("picker-accept", &Context::default()));
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/x.rs")]);
+    let requests = settle(&mut ed);
+    assert!(
+        !requests.iter().any(|r| matches!(r, Request::Open { .. })),
+        "{requests:?}"
+    );
+    assert_eq!(ed.message(), "plugin p may not open files");
+}
