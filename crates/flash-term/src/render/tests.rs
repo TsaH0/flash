@@ -262,14 +262,14 @@ fn draws_lines_status_and_cursor() {
     assert_eq!(s.row(0), "hello");
     assert_eq!(s.row(1), "world");
     assert_eq!(s.row(2), "");
-    // The mode's badge, the name after it, the position right-aligned.
-    assert!(s.row(3).starts_with(" INSERT  [scratch]"), "{}", s.row(3));
-    assert!(s.row(3).ends_with(" 2:6"), "{}", s.row(3));
-    assert_eq!(s.cells[3][35..39].iter().collect::<String>(), " 2:6");
+    assert!(
+        s.row(3).starts_with("INSERT  [scratch]  2:6"),
+        "{}",
+        s.row(3)
+    );
     assert!(!s.row(3).contains("µs"), "no latency unless asked for");
     assert_eq!(s.cursor_style, Some(6), "a bar in insert mode");
-    assert!(!s.reversed[3][0], "the badge has its own colors");
-    assert!(s.reversed[3][10], "the rest of the status line is reversed");
+    assert!(s.reversed[3][0], "status line is reversed");
     assert_eq!(s.cursor, Some((5, 1)));
     let bytes = frame(&ed);
     assert!(bytes.starts_with(b"\x1b[?2026h"), "synchronized update");
@@ -284,13 +284,13 @@ fn status_shows_a_recording_macro() {
     ed.open_view(doc).unwrap();
     ed.handle(&plain(KeyCode::Char('Q')));
     assert!(
-        screen(&ed).row(2).starts_with(" NORMAL  [@]  [scratch]"),
+        screen(&ed).row(2).starts_with("NORMAL [@]  "),
         "{}",
         screen(&ed).row(2)
     );
     ed.handle(&plain(KeyCode::Char('Q')));
     assert!(
-        screen(&ed).row(2).starts_with(" NORMAL  [scratch]"),
+        screen(&ed).row(2).starts_with("NORMAL  "),
         "{}",
         screen(&ed).row(2)
     );
@@ -321,10 +321,10 @@ fn status_shows_path_modified_cursors_and_message() {
     );
     let status = screen(&ed).row(2);
     assert!(
-        status.starts_with(" INSERT  dir/a.txt [+]  nothing selected"),
+        status.starts_with("INSERT  dir/a.txt [+]  2 cursors  1:1"),
         "{status}"
     );
-    assert!(status.ends_with("  2 cursors  1:1"), "{status}");
+    assert!(status.ends_with("nothing selected"), "{status}");
 }
 
 #[test]
@@ -970,19 +970,26 @@ fn normal_mode_draws_the_block_and_shows_the_mode() {
     let s = screen(&ed);
     assert_eq!(s.cursor, Some((0, 0)));
     assert!(s.reversed[0][0] && !s.reversed[0][1], "the block is drawn");
-    assert!(s.row(2).starts_with(" NORMAL  [scratch]"), "{}", s.row(2));
-    assert!(s.row(2).ends_with(" 1:1"), "{}", s.row(2));
+    assert!(
+        s.row(2).starts_with("NORMAL  [scratch]  1:1"),
+        "{}",
+        s.row(2)
+    );
     assert_eq!(s.cursor_style, Some(2), "a steady block");
     for c in ['l', 'l'] {
         ed.handle(&plain(KeyCode::Char(c)));
     }
     let s = screen(&ed);
     assert_eq!(s.cursor, Some((2, 0)), "on 漢, not after it");
-    assert!(s.row(2).ends_with(" 1:3"), "{}", s.row(2));
+    assert!(
+        s.row(2).starts_with("NORMAL  [scratch]  1:3"),
+        "{}",
+        s.row(2)
+    );
     ed.handle(&plain(KeyCode::Char('2')));
     ed.handle(&plain(KeyCode::Char('g')));
     assert!(
-        screen(&ed).row(2).starts_with(" NORMAL  2 g  [scratch]"),
+        screen(&ed).row(2).starts_with("NORMAL 2 g  "),
         "{}",
         screen(&ed).row(2)
     );
@@ -1654,17 +1661,12 @@ fn the_status_line_shows_the_diagnostic_at_the_cursor() {
     }
     assert_eq!(ed.cursor_position(view), Some(8));
     let status = screen(&ed).row(2);
-    assert!(
-        status.contains("a.rs  error: cannot find value `b`"),
-        "{status}"
-    );
-    // The document's error count, right-aligned before the position.
-    assert!(status.ends_with("E1 1:9"), "{status}");
+    assert!(status.ends_with("error: cannot find value `b`"), "{status}");
     // Another message takes precedence.
     ed.notify("saved");
     let status = screen(&ed).row(2);
     assert!(
-        status.contains("a.rs  saved") && !status.contains("cannot find"),
+        status.ends_with("saved") && !status.contains("cannot find"),
         "{status}"
     );
     ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Left)));
@@ -2048,13 +2050,13 @@ fn a_pending_argument_shows_on_the_status_line() {
     ed.handle(&plain(KeyCode::Char('2')));
     ed.handle(&plain(KeyCode::Char('f')));
     assert!(
-        screen(&ed).row(2).starts_with(" NORMAL  f  [scratch]"),
+        screen(&ed).row(2).starts_with("NORMAL f  "),
         "{}",
         screen(&ed).row(2)
     );
     ed.handle(&plain(KeyCode::Char('o')));
     assert!(
-        screen(&ed).row(2).starts_with(" NORMAL  [scratch]"),
+        screen(&ed).row(2).starts_with("NORMAL  "),
         "{}",
         screen(&ed).row(2)
     );
@@ -2161,7 +2163,7 @@ fn a_named_document_shows_its_name() {
     }
     let s = screen(&ed);
     assert!(
-        s.row(9).starts_with(" NORMAL  *compilation*"),
+        s.row(9).starts_with("NORMAL  *compilation*"),
         "{:?}",
         s.row(9)
     );
@@ -2631,17 +2633,25 @@ fn a_long_list_draws_a_scroll_thumb_on_its_edge() {
     assert!(!(4..22).any(|y| s.cells[y][39] == '┃'));
 }
 
+/// The status line as before 2026-11-27 (owner, 2026-11-29): one row
+/// in the status line's style: the mode, the document, the cursors, the
+/// position, then the message.
 #[test]
-fn the_mode_badge_takes_its_modes_style() {
-    let mut ed = editor_with("abc", 30, 3);
-    ed.load_config(
-        "test",
-        Some("[theme]\n\"ui.statusline.insert\" = { fg = \"red\", bg = \"#102030\" }\n"),
-    );
-    assert_eq!(ed.config_errors(), []);
+fn the_status_line_is_one_plain_row_with_the_position_before_the_message() {
+    let mut ed = Editor::new(60, 3);
+    let doc = ed.open(Text::from("ab\ncd"), Some(PathBuf::from("/w/a.txt")));
+    let view = ed.open_view(doc).unwrap();
+    ed.set_selection(
+        view,
+        Selection::new([Range::new(0, 1), Range::new(3, 4)], 1).unwrap(),
+    )
+    .unwrap();
+    ed.notify("saved");
+    let status = screen(&ed).row(2);
+    assert_eq!(status.trim_end(), "NORMAL  /w/a.txt  2 cursors  2:1  saved");
     let bytes = frame(&ed);
     let s = String::from_utf8_lossy(&bytes);
-    assert!(s.contains("\x1b[0;31;48;2;16;32;48m INSERT "), "{s:?}");
+    assert!(!s.contains(" NORMAL "), "no badge: {s:?}");
 }
 
 #[test]
@@ -2660,30 +2670,10 @@ fn mode_badge_scopes_are_accepted_by_name_only() {
 }
 
 #[test]
-fn a_long_path_gives_way_to_the_message() {
-    let mut ed = Editor::new(50, 3);
-    let long = format!("/{}/main.rs", "deep/".repeat(8));
-    let doc = ed.open(Text::from("x"), Some(PathBuf::from(&long)));
-    ed.open_view(doc).unwrap();
-    let status = screen(&ed).row(2);
-    assert!(
-        status.contains("/deep/deep/"),
-        "no message: the path: {status}"
-    );
-    ed.notify("written 1 line");
-    let status = screen(&ed).row(2);
-    assert!(
-        status.starts_with(" NORMAL  main.rs  written 1 line"),
-        "{status}"
-    );
-    assert!(status.ends_with(" 1:1"), "{status}");
-}
-
-#[test]
 fn a_path_under_the_working_directory_is_shown_relative() {
     let mut ed = Editor::new(50, 3);
     ed.set_working_dir(Some(PathBuf::from("/w")));
     let doc = ed.open(Text::from("x"), Some(PathBuf::from("/w/src/a.rs")));
     ed.open_view(doc).unwrap();
-    assert!(screen(&ed).row(2).starts_with(" NORMAL  src/a.rs"));
+    assert!(screen(&ed).row(2).starts_with("NORMAL  src/a.rs"));
 }

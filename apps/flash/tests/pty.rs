@@ -1201,9 +1201,9 @@ fn a_resize_while_suspended_is_seen_on_resume() {
     s.wait_until("a frame at the new size", |s| {
         let out = s.output.lock().unwrap();
         let t = String::from_utf8_lossy(&out[before..]);
-        // The mode's badge starts the row, in whatever style.
+        // The mode starts the row, in whatever style.
         t.match_indices("\u{1b}[10;1H")
-            .any(|(i, _)| unstyled(&t[i..]).starts_with(" NORMAL "))
+            .any(|(i, _)| unstyled(&t[i..]).starts_with("NORMAL  "))
     });
     s.send(b":q\r");
     assert!(s.wait_exit().success());
