@@ -88,7 +88,7 @@ pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};
 pub use options::{
     OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Scope, ViewOptions,
 };
-pub use owner::{Owner, OwnerError};
+pub use owner::{Owner, OwnerError, RegistrySlots};
 pub use plugin_state::{MAX_VIEW_KEYS, ViewStateError};
 pub use prompt::{Prompt, PromptKind, ShellAction};
 pub use propose::ProposeError;
