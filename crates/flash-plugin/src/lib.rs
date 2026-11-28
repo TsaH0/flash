@@ -148,7 +148,7 @@ impl Host {
         name: &str,
         source: &str,
     ) -> Result<Effects, PluginError> {
-        self.load_as(editor, name, source, None, false)
+        self.load_as(editor, name, source, None, false, None)
     }
 
     /// Loads the init script at `path` as plugin [`INIT`]: the one plugin
@@ -159,7 +159,7 @@ impl Host {
         path: &Path,
         source: &str,
     ) -> Result<Effects, PluginError> {
-        self.load_as(editor, INIT, source, Some(path.to_owned()), true)
+        self.load_as(editor, INIT, source, Some(path.to_owned()), true, None)
     }
 
     fn load_as(
@@ -169,13 +169,22 @@ impl Host {
         source: &str,
         path: Option<PathBuf>,
         init: bool,
+        owner: Option<Owner>,
     ) -> Result<Effects, PluginError> {
         if self.index(name).is_some() {
             return Err(PluginError::AlreadyLoaded(name.to_owned()));
         }
-        let owner = editor
-            .new_owner(name)
-            .map_err(|e| PluginError::Load(e.to_string()))?;
+        let owner = match owner {
+            Some(owner) => owner,
+            None => editor
+                .new_owner(name)
+                .map_err(|e| PluginError::Load(e.to_string()))?,
+        };
+        // A grant in the user's config applies to the file it names
+        // (owner review of 12c).
+        if let Some(path) = &path {
+            editor.set_plugin_source(owner, &path.to_string_lossy());
+        }
         if init {
             self.shared.init.set(Some(owner));
         }
@@ -229,8 +238,13 @@ impl Host {
             .ok_or_else(|| PluginError::Load(format!("no plugin {name:?}")))?;
         boundary::compile(&self.lua, name, source)?;
         let (path, init) = (self.plugins[i].path.clone(), self.plugins[i].init);
+        // The new version's keys rank where the old one's did (owner
+        // review of 12c): its owner is made before the old one goes.
+        let owner = editor
+            .new_owner_succeeding(name, self.plugins[i].owner)
+            .map_err(|e| PluginError::Load(e.to_string()))?;
         let fx = self.unload(editor, name).unwrap_or_default();
-        self.load_as(editor, name, source, path, init)
+        self.load_as(editor, name, source, path, init, Some(owner))
             .map(|loaded| fx.or(loaded))
     }
 
@@ -257,7 +271,7 @@ impl Host {
         editor: &mut Editor,
         by: Owner,
         op: PluginOp,
-        read: &dyn Fn(&Path) -> io::Result<String>,
+        read: &dyn Fn(&Path) -> io::Result<(PathBuf, String)>,
     ) -> Effects {
         let by_init = self
             .plugins
@@ -289,8 +303,8 @@ impl Host {
                     .unwrap_or_default();
                 match read(&path) {
                     Err(e) => editor.notify(format_args!("plugin-load {}: {e}", path.display())),
-                    Ok(source) => {
-                        let loaded = self.load_as(editor, &name, &source, Some(path), false);
+                    Ok((path, source)) => {
+                        let loaded = self.load_as(editor, &name, &source, Some(path), false, None);
                         self.report(editor, &name, loaded, "loaded")
                     }
                 }
@@ -308,7 +322,7 @@ impl Host {
                 };
                 match read(&path) {
                     Err(e) => editor.notify(format_args!("plugin-reload {}: {e}", path.display())),
-                    Ok(source) => {
+                    Ok((_, source)) => {
                         let reloaded = self.reload(editor, &name, &source);
                         self.report(editor, &name, reloaded, "reloaded")
                     }

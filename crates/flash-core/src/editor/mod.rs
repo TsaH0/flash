@@ -154,6 +154,8 @@ pub(crate) mod proptests;
 #[cfg(test)]
 mod registers_tests;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
 mod selections_tests;
@@ -447,6 +449,9 @@ pub struct Editor {
     /// An accept pressed before its rows came, and who pressed it (owner
     /// review of 12c: it opens with that authority).
     picker_accept_owed: Option<(crate::picker::PickerId, picker::Accept, super::Owner)>,
+    /// The recovery key (`plugin-recovery-key`), parsed when options
+    /// change (owner review of 12c).
+    recovery_key: Option<KeyEvent>,
     /// A workspace symbol picker's query changed: asked of the server
     /// when the debounce ends (Stage 11c-2).
     picker_requery: Option<(crate::picker::PickerId, Timestamp)>,
@@ -538,6 +543,7 @@ impl Editor {
             next_picker: 1,
             picker_open: None,
             picker_accept_owed: None,
+            recovery_key: None,
             picker_requery: None,
             focused_at: slotmap::SecondaryMap::new(),
             focus_clock: 0,
@@ -1040,6 +1046,7 @@ impl Editor {
         id: OptionId,
         value: OptionValue,
     ) -> Result<(), OptionError> {
+        self.check_user_only(id)?;
         self.check_scope(scope)?;
         self.options.set(scope, id, value)?;
         self.refresh_options();
@@ -1063,9 +1070,19 @@ impl Editor {
 
     /// Removes the value of option `id` at `scope`.
     pub fn unset_option(&mut self, scope: Scope, id: OptionId) -> Result<(), OptionError> {
+        self.check_user_only(id)?;
         self.check_scope(scope)?;
         self.options.unset(scope, id)?;
         self.refresh_options();
+        Ok(())
+    }
+
+    /// `Err(UserOnly)` for a plugin setting a user-only option.
+    fn check_user_only(&self, id: OptionId) -> Result<(), OptionError> {
+        if self.plugin_acting().is_some() && OptionId::USER_ONLY.contains(&id) {
+            let name = self.options.info(id).map_or("?", |i| i.name).to_owned();
+            return Err(OptionError::UserOnly(name));
+        }
         Ok(())
     }
 
@@ -1094,6 +1111,10 @@ impl Editor {
     /// layout follows the tab width and wrapping). A view off screen is
     /// re-scrolled when shown.
     pub(crate) fn refresh_options(&mut self) {
+        self.recovery_key = match self.options.get(OptionId::PLUGIN_RECOVERY_KEY, None, None) {
+            Some(OptionValue::Str(key)) => parse_key(&key).ok().map(keymap::normalize),
+            _ => None,
+        };
         for (id, view) in &mut self.views {
             view.options = self.options.resolve(Some(id), Some(view.doc));
         }
@@ -1252,6 +1273,12 @@ impl Editor {
     /// to; an unbound printable key is typed in a mode that inserts
     /// unbound keys. No key is handled anywhere else (PLAN 2.11).
     fn key(&mut self, key: KeyEvent) -> Effects {
+        // The recovery key, before anything a plugin could have bound or
+        // be waiting on (owner review of 12c).
+        if self.is_recovery_key(key) {
+            self.keymap.cancel();
+            return self.recover_plugins();
+        }
         // A command waiting for the next key takes it first (Stage 11b-1).
         if let Some(fx) = self.feed_input(key) {
             return fx;

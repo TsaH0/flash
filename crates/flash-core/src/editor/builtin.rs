@@ -396,6 +396,11 @@ static COMMANDS: &[(&str, &str, Body)] = &[
             })
         },
     ),
+    (
+        "plugin-recover",
+        "Unload every plugin at once, whatever their keys and modes (also the plugin-recovery-key).",
+        |ed, _| ed.recover_plugins(),
+    ),
     ("plugin-list", "Show the loaded plugins.", |ed, _| {
         let by = ed.acting();
         ed.request(Request::Plugin {

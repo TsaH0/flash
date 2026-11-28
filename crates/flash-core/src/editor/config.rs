@@ -74,7 +74,7 @@ struct Checked {
     comment_tokens: BTreeMap<String, String>,
     /// `[plugins.<name>] allow = [...]`, if the file has a `[plugins]`
     /// section (owner review of 12c).
-    grants: Option<std::collections::HashMap<String, Vec<super::Capability>>>,
+    grants: Option<std::collections::HashMap<String, super::plugin_state::Grant>>,
 }
 
 impl Editor {
@@ -342,24 +342,34 @@ impl Editor {
                 ("plugins", toml::Value::Table(plugins)) => {
                     let grants = checked.grants.get_or_insert_default();
                     for (name, value) in plugins {
-                        let entry = format!("plugins.{name}.allow");
-                        let allowed = value
-                            .as_table()
-                            .filter(|t| t.len() == 1)
+                        let entry = format!("plugins.{name}");
+                        let table = value.as_table();
+                        let path = table
+                            .and_then(|t| t.get("path"))
+                            .and_then(toml::Value::as_str)
+                            .filter(|p| p.starts_with('/'));
+                        let allow = table
                             .and_then(|t| t.get("allow"))
                             .and_then(toml::Value::as_array)
-                            .map(|a| {
+                            .and_then(|a| {
                                 a.iter()
                                     .map(|v| v.as_str().and_then(super::Capability::from_name))
                                     .collect::<Option<Vec<_>>>()
                             });
-                        match allowed {
-                            Some(Some(capabilities)) => {
-                                grants.insert(name.clone(), capabilities);
+                        let known = table.is_some_and(|t| t.keys().all(|k| k == "path" || k == "allow"));
+                        match (path, allow, known) {
+                            (Some(path), Some(allow), true) => {
+                                grants.insert(
+                                    name.clone(),
+                                    super::plugin_state::Grant {
+                                        path: path.to_owned(),
+                                        allow,
+                                    },
+                                );
                             }
                             _ => errors.push(error(
                                 entry,
-                                "expected allow = [\"save\", \"shell\"] (a list of save, shell)".into(),
+                                "expected path = \"/absolute/path/to/plugin.luau\" and allow = [\"save\", \"shell\"] (a list of save, shell)".into(),
                             )),
                         }
                     }

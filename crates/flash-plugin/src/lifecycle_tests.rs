@@ -53,11 +53,11 @@ impl Files {
         }
     }
 
-    fn read(&self, path: &Path) -> io::Result<String> {
+    fn read(&self, path: &Path) -> io::Result<(PathBuf, String)> {
         self.reads.set(self.reads.get() + 1);
         self.files
             .get(path)
-            .cloned()
+            .map(|s| (path.to_owned(), s.clone()))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
     }
 }
@@ -398,4 +398,67 @@ fn a_missing_file_is_reported() {
         &Files::new(&[]),
     );
     assert_eq!(ed.message(), "plugin-load gone.luau: not found");
+}
+
+/// Owner review of 12c (C2): reloading a plugin keeps its keys' place
+/// among other plugins'.
+#[test]
+fn a_reload_keeps_the_plugins_key_precedence() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    let binds = |word: &str| {
+        format!(
+            r#"local ed = ...
+            ed:command("{word}-q", "", function(ed) ed:notify("{word}") end)
+            ed:bind("normal", {{ Q = "{word}-q" }})"#
+        )
+    };
+    h.load(&mut ed, "older", &binds("older")).unwrap();
+    h.load(&mut ed, "newer", &binds("newer")).unwrap();
+    press(&mut ed, "Q");
+    assert_eq!(ed.message(), "newer");
+    h.reload(&mut ed, "older", &binds("older")).unwrap();
+    press(&mut ed, "Q");
+    assert_eq!(
+        ed.message(),
+        "newer",
+        "the reload did not take the key over"
+    );
+}
+
+/// Owner review of 12c (C9): a grant for the file a plugin was loaded
+/// from applies; the host reports the file.
+#[test]
+fn a_plugin_loaded_from_its_granted_file_may_save() {
+    let (mut ed, _) = editor("abc");
+    let doc = ed.open(Text::from("x"), Some("/w/x.txt".into()));
+    let v = ed.open_view(doc).unwrap();
+    ed.set_focus(v).unwrap();
+    ed.apply_config(
+        Owner::CONFIG,
+        "config.toml",
+        "[plugins.p]\npath = \"/cfg/p.luau\"\nallow = [\"save\"]\n",
+    );
+    let mut h = Host::new(Limits::default()).unwrap();
+    let files = Files::new(&[(
+        "/cfg/p.luau",
+        r#"local ed = ... ed:command("p-save", "", function(ed) ed:run("save") end)"#,
+    )]);
+    user(
+        &mut h,
+        &mut ed,
+        PluginOp::Load {
+            path: "/cfg/p.luau".into(),
+        },
+        &files,
+    );
+    ed.take_requests();
+    ed.run_named("p-save", &Context::default());
+    assert!(
+        ed.take_requests()
+            .iter()
+            .any(|r| matches!(r, Request::Save { .. })),
+        "{}",
+        ed.message()
+    );
 }

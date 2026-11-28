@@ -27,13 +27,21 @@ fn press(ed: &mut Editor, keys: &str) {
     }
 }
 
-/// The user's config granting plugin `name` `capability`; its errors.
+/// The user's config granting plugin `name` (loaded from
+/// `/cfg/<name>.luau`) `capability`; its errors.
 fn grant(ed: &mut Editor, name: &str, capability: &str) -> Vec<ConfigError> {
     ed.apply_config(
         Owner::CONFIG,
         "config.toml",
-        &format!("[plugins.{name}]\nallow = [\"{capability}\"]\n"),
+        &format!("[plugins.{name}]\npath = \"/cfg/{name}.luau\"\nallow = [\"{capability}\"]\n"),
     )
+}
+
+/// A plugin `name`, loaded from `/cfg/<name>.luau`.
+fn plugin(ed: &mut Editor, name: &str) -> Owner {
+    let p = ed.new_owner(name).unwrap();
+    ed.set_plugin_source(p, &format!("/cfg/{name}.luau"));
+    p
 }
 
 fn saves(ed: &mut Editor) -> Vec<PathBuf> {
@@ -49,12 +57,12 @@ fn saves(ed: &mut Editor) -> Vec<PathBuf> {
 #[test]
 fn a_plugin_saves_its_own_file_only_when_granted() {
     let (mut ed, _, _) = editor();
-    let p = ed.new_owner("p").unwrap();
+    let p = plugin(&mut ed, "p");
     ed.acting_as(p, |ed| ed.run_named("save", &arg("/w/a.txt")));
     assert_eq!(saves(&mut ed), Vec::<PathBuf>::new());
     assert_eq!(
         ed.message(),
-        "plugin p may not save files without [plugins.p] allow = [\"save\"]"
+        "plugin p may not save files; to allow it, add to config.toml: [plugins.p] path = \"/cfg/p.luau\" allow = [\"save\"]"
     );
     assert!(grant(&mut ed, "p", "save").is_empty());
     ed.acting_as(p, |ed| ed.run_named("save", &arg("/w/a.txt")));
@@ -64,7 +72,7 @@ fn a_plugin_saves_its_own_file_only_when_granted() {
 #[test]
 fn a_plugin_runs_shell_commands_only_when_granted() {
     let (mut ed, _, _) = editor();
-    let p = ed.new_owner("p").unwrap();
+    let p = plugin(&mut ed, "p");
     // A plugin reaches a compile through `recompile` or the prompt; both
     // go through `compile_command`'s path.
     ed.acting_as(p, |ed| ed.compile_command("make"));
@@ -75,7 +83,7 @@ fn a_plugin_runs_shell_commands_only_when_granted() {
     );
     assert_eq!(
         ed.message(),
-        "plugin p may not run shell commands without [plugins.p] allow = [\"shell\"]"
+        "plugin p may not run shell commands; to allow it, add to config.toml: [plugins.p] path = \"/cfg/p.luau\" allow = [\"shell\"]"
     );
     assert!(grant(&mut ed, "p", "shell").is_empty());
     ed.acting_as(p, |ed| ed.compile_command("make"));
@@ -92,12 +100,12 @@ fn only_the_users_config_grants_and_unknown_capabilities_are_reported() {
     let errors = ed.apply_config(
         Owner::DEFAULTS,
         "defaults",
-        "[plugins.p]\nallow = [\"save\"]\n",
+        "[plugins.p]\npath = \"/cfg/p.luau\"\nallow = [\"save\"]\n",
     );
     assert_eq!(errors.len(), 1, "{errors:?}");
     let errors = grant(&mut ed, "p", "network");
     assert_eq!(errors.len(), 1, "{errors:?}");
-    let p = ed.new_owner("p").unwrap();
+    let p = plugin(&mut ed, "p");
     ed.acting_as(p, |ed| ed.run_named("save", &arg("/w/a.txt")));
     assert_eq!(saves(&mut ed), Vec::<PathBuf>::new(), "nothing was granted");
 }

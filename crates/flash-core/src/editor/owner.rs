@@ -74,6 +74,15 @@ impl Owners {
         }
     }
 
+    /// The allocated owners still live, oldest first.
+    pub(crate) fn live(&self) -> impl Iterator<Item = Owner> + '_ {
+        self.names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.is_some())
+            .map(|(i, _)| Owner(i as u32 + FIRST))
+    }
+
     pub(crate) fn retire(&mut self, owner: Owner) {
         if let Some(i) = owner.0.checked_sub(FIRST)
             && let Some(name) = self.names.get_mut(i as usize)
@@ -93,6 +102,19 @@ impl Editor {
             .ok_or(OwnerError::Exhausted)?;
         self.owners.names.push(Some(name.into()));
         Ok(Owner(n))
+    }
+
+    /// [`new_owner`](Self::new_owner) for the next version of
+    /// `predecessor` (a plugin's reload): its key layers rank where the
+    /// predecessor's did, not as the newest (owner review of 12c).
+    pub fn new_owner_succeeding(
+        &mut self,
+        name: &str,
+        predecessor: Owner,
+    ) -> Result<Owner, OwnerError> {
+        let owner = self.new_owner(name)?;
+        self.keymap.succeed(owner, predecessor);
+        Ok(owner)
     }
 
     /// The name `owner` was allocated with (the constants' are `builtin`,

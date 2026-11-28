@@ -1617,3 +1617,20 @@ fn a_plugins_deferred_picker_accept_opens_no_file() {
     );
     assert_eq!(ed.message(), "plugin p may not open files");
 }
+
+/// Owner review of 12c (C10): an accept a plugin queued on the user's
+/// picker goes with the plugin.
+#[test]
+fn unloading_a_plugin_cancels_the_accept_it_queued() {
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    let p = ed.new_owner("p").unwrap();
+    ed.acting_as(p, |ed| ed.run_named("picker-accept", &Context::default()));
+    ed.remove_owner(p);
+    ed.notify("");
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/x.rs")]);
+    let requests = settle(&mut ed);
+    assert!(!requests.iter().any(|r| matches!(r, Request::Open { .. })));
+    assert_eq!(ed.message(), "", "nothing ran for the removed plugin");
+    assert!(ed.picker().is_some(), "the user's picker stays open");
+}

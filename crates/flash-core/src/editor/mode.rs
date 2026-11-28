@@ -120,9 +120,20 @@ pub struct ModeInfo<'a> {
 pub struct Modes {
     defs: Slots<ModeDef>,
     by_name: HashMap<String, ModeId>,
+    /// Removed modes' names, so an event about one still names it (owner
+    /// review of 12c). One per mode ever removed.
+    removed: HashMap<ModeId, Box<str>>,
 }
 
 impl Modes {
+    /// Mode `id`'s name, also after it was removed.
+    pub fn name_of(&self, id: ModeId) -> Option<&str> {
+        match self.defs.get(id.0) {
+            Some(def) => Some(&def.name),
+            None => self.removed.get(&id).map(|n| &**n),
+        }
+    }
+
     pub fn id(&self, name: &str) -> Option<ModeId> {
         self.by_name.get(name).copied()
     }
@@ -224,6 +235,7 @@ impl Editor {
         for id in ids {
             if let Some(def) = self.modes.defs.remove(id.0) {
                 self.modes.by_name.remove(&def.name);
+                self.modes.removed.insert(id, def.name.clone().into());
             }
             self.keymap.remove_mode(id);
             let views: Vec<ViewId> = self

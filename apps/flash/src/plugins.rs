@@ -79,7 +79,8 @@ impl Plugins {
         let Some(host) = self.ensure(editor) else {
             return Effects::default();
         };
-        match host.load_init(editor, path, &source) {
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        match host.load_init(editor, &path, &source) {
             Ok(fx) => fx,
             Err(e) => editor.notify(format_args!("init: {e}")),
         }
@@ -98,7 +99,12 @@ impl Plugins {
             }
         }
         match self.ensure(editor) {
-            Some(host) => host.serve(editor, by, op, &|p| fs::read_to_string(p)),
+            // The canonical path: what a grant in config.toml names.
+            Some(host) => host.serve(editor, by, op, &|p| {
+                let path = fs::canonicalize(p)?;
+                let text = fs::read_to_string(&path)?;
+                Ok((path, text))
+            }),
             None => Effects::default(),
         }
     }
