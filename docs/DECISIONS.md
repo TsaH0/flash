@@ -4659,3 +4659,11 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   call still moves the cursor when its file finishes loading; owner
   records keep 16 bytes per owner ever allocated; `Hooks::scanned` is an
   always-on counter that only a test reads.
+
+## 133 — Stage 12a approved
+
+- **Date:** 2026-11-28. The owner answered the 12a gate report
+  (`docs/stages/stage-12a.md`) with "continue": 12a is approved at
+  `ca3a621`, with the report's rulings and deferred minors as listed
+  there. The approval rests on that report; the owner did not re-run the
+  tests or benchmarks. 12b (plan Tasks 5–7) starts.

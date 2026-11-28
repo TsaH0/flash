@@ -1,8 +1,8 @@
 # Stage 12a — The plugin-ready core
 
-Status: **done, awaiting the owner's approval** (2026-11-28). Branch
-`stage-12`, local commits, nothing pushed. 12b (the Luau measurement)
-starts only after this gate is approved.
+Status: **approved by the owner** (2026-11-28, "continue" after the
+gate report) at `ca3a621` (DECISIONS 133). Branch `stage-12`, local
+commits, nothing pushed.
 
 - Plan: `docs/superpowers/plans/2026-11-27-stage-12ab-plugin-core-and-luau-measurement.md`,
   approved by the owner 2026-11-28 ("start with next stage"). Its
