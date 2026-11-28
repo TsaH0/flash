@@ -37,6 +37,9 @@ impl Transaction {
     }
 
     /// Typed ASCII delimiter, independently paired or skipped at each head.
+    /// Each range changes shape as [`Transaction::insert`] changes it, with
+    /// the head after the typed byte: a pair's closer lands after the head
+    /// (inside a backward range), and a skip moves the head over the closer.
     pub(crate) fn type_delimiter(
         text: &Text,
         selection: &Selection,
@@ -47,6 +50,13 @@ impl Transaction {
         let ch = c as u8;
         for r in selection.ranges() {
             let h = r.head();
+            // The range once `inserted` bytes are at `n` (the new `h`) and
+            // the head is one byte past `n`.
+            let shaped = |n: usize, inserted: usize| match r.anchor().cmp(&h) {
+                Ordering::Equal => Range::point(n + 1),
+                Ordering::Less => Range::new(r.anchor() + n - h, n + 1),
+                Ordering::Greater => Range::new(r.anchor() + n - h + inserted, n + 1),
+            };
             let next = byte_at(text, h);
             let quote = matches!(c, '\'' | '"' | '`');
             let mut slash = h;
@@ -61,7 +71,7 @@ impl Transaction {
                 && text.is_grapheme_boundary(h + 1)
             {
                 let n = walk.edit(h, h, "")?;
-                walk.push(Range::point(n + 1));
+                walk.push(shaped(n, 0));
             } else if let Some(end) = closer.filter(|_| {
                 !escaped
                     && (!quote
@@ -77,15 +87,10 @@ impl Transaction {
             }) {
                 let pair = [ch, end];
                 let n = walk.edit(h, h, std::str::from_utf8(&pair).expect("ASCII pair"))?;
-                walk.push(Range::point(n + 1));
+                walk.push(shaped(n, 2));
             } else {
                 let n = walk.edit(h, h, c.encode_utf8(&mut [0; 4]))?;
-                let after = n + 1;
-                walk.push(match r.anchor().cmp(&h) {
-                    Ordering::Equal => Range::point(after),
-                    Ordering::Less => Range::new(n - (h - r.anchor()), after),
-                    Ordering::Greater => Range::new(after + (r.anchor() - h), after),
-                });
+                walk.push(shaped(n, 1));
             }
         }
         walk.finish(selection)
@@ -151,14 +156,7 @@ impl Transaction {
     /// Deletes every non-empty range's text, and the grapheme before every
     /// cursor. Overlapping deletions merge (module docs).
     pub fn backspace(text: &Text, selection: &Selection) -> Result<Transaction, TransactionError> {
-        delete_around(text, selection, Direction::Backward, false)
-    }
-
-    pub(crate) fn paired_backspace(
-        text: &Text,
-        selection: &Selection,
-    ) -> Result<Transaction, TransactionError> {
-        delete_around(text, selection, Direction::Backward, true)
+        delete_around(text, selection, Direction::Backward, Around::Ranges)
     }
 
     /// Deletes every non-empty range's text, and the grapheme after every
@@ -167,8 +165,51 @@ impl Transaction {
         text: &Text,
         selection: &Selection,
     ) -> Result<Transaction, TransactionError> {
-        delete_around(text, selection, Direction::Forward, false)
+        delete_around(text, selection, Direction::Forward, Around::Ranges)
     }
+
+    /// Insert mode's Backspace: deletes the grapheme before every head,
+    /// whatever the ranges cover, and with `pairs` also the closer right
+    /// after it when the two are an empty ASCII pair. Every range maps
+    /// through the deletion, so it keeps the rest of its text. Overlapping
+    /// deletions merge.
+    pub(crate) fn delete_before_heads(
+        text: &Text,
+        selection: &Selection,
+        pairs: bool,
+    ) -> Result<Transaction, TransactionError> {
+        delete_around(
+            text,
+            selection,
+            Direction::Backward,
+            Around::Heads { pairs },
+        )
+    }
+
+    /// Insert mode's Delete: as [`Transaction::delete_before_heads`], with
+    /// the grapheme after every head and no pairs.
+    pub(crate) fn delete_after_heads(
+        text: &Text,
+        selection: &Selection,
+    ) -> Result<Transaction, TransactionError> {
+        delete_around(
+            text,
+            selection,
+            Direction::Forward,
+            Around::Heads { pairs: false },
+        )
+    }
+}
+
+/// What [`delete_around`] deletes at each range.
+#[derive(Clone, Copy)]
+enum Around {
+    /// A non-empty range's text, else the grapheme next to the cursor;
+    /// every range becomes a cursor.
+    Ranges,
+    /// The grapheme next to the head (and, with `pairs`, an empty pair's
+    /// closer); ranges are mapped through the deletions.
+    Heads { pairs: bool },
 }
 
 fn byte_at(text: &Text, at: usize) -> Option<u8> {
@@ -191,7 +232,7 @@ fn delete_around(
     text: &Text,
     selection: &Selection,
     direction: Direction,
-    pairs: bool,
+    around: Around,
 ) -> Result<Transaction, TransactionError> {
     selection.validate(text)?;
     // Merged deletions as (start, end, index of the first range in the
@@ -199,11 +240,15 @@ fn delete_around(
     // new deletion only ever merges with the groups at the top of the stack.
     let mut groups: SmallVec<[(usize, usize, usize); 1]> = SmallVec::new();
     for (i, range) in selection.ranges().iter().enumerate() {
-        let (mut start, mut end) = (range.start(), range.end());
-        if range.is_empty() {
+        let (mut start, mut end) = match around {
+            Around::Ranges => (range.start(), range.end()),
+            Around::Heads { .. } => (range.head(), range.head()),
+        };
+        if start == end {
             let other = text.move_graphemes(range.head(), 1, direction)?;
             (start, end) = (start.min(other), end.max(other));
-            if pairs
+            if matches!(around, Around::Heads { pairs: true })
+                && direction == Direction::Backward
                 && end - start == 1
                 && byte_at(text, start)
                     .and_then(matching_byte)
@@ -228,12 +273,17 @@ fn delete_around(
     let count = selection.ranges().len();
     for (g, &(start, end, first)) in groups.iter().enumerate() {
         let n = walk.edit(start, end, "")?;
-        let next_first = groups.get(g + 1).map_or(count, |&(_, _, f)| f);
-        for _ in first..next_first {
-            walk.push(Range::point(n));
+        if let Around::Ranges = around {
+            let next_first = groups.get(g + 1).map_or(count, |&(_, _, f)| f);
+            for _ in first..next_first {
+                walk.push(Range::point(n));
+            }
         }
     }
-    walk.finish(selection)
+    match around {
+        Around::Ranges => walk.finish(selection),
+        Around::Heads { .. } => walk.finish_mapped(selection),
+    }
 }
 
 /// Emits edits in order through one builder and collects result ranges.
@@ -284,6 +334,15 @@ impl Walk {
         self.builder.retain_rest();
         let changes = self.builder.finish()?;
         let selection = normalise(self.ranges, selection.primary_index());
+        Ok(Transaction::new(changes, Some(selection)))
+    }
+
+    /// Finishes the change set, with `selection` mapped through it in place
+    /// of pushed ranges (for pure deletions, where mapping is exact).
+    fn finish_mapped(mut self, selection: &Selection) -> Result<Transaction, TransactionError> {
+        self.builder.retain_rest();
+        let changes = self.builder.finish()?;
+        let selection = selection.map(&changes)?;
         Ok(Transaction::new(changes, Some(selection)))
     }
 }

@@ -117,8 +117,14 @@ fn shift_extends() {
         ed.selection(view),
         Some(&Selection::single(Range::new(0, 2)))
     );
+    // Insert mode's Backspace deletes before the head, as Helix does
+    // (DECISIONS 121); the range keeps the rest of its text.
     ed.handle(&plain(KeyCode::Backspace));
-    assert_eq!(text(&ed, doc), "c");
+    assert_eq!(text(&ed, doc), "ac");
+    assert_eq!(
+        ed.selection(view),
+        Some(&Selection::single(Range::new(0, 1)))
+    );
 }
 
 #[test]

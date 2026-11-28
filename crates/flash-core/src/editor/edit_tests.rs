@@ -65,6 +65,57 @@ fn auto_pairs_insert_skip_and_erase() {
 }
 
 #[test]
+fn auto_pairs_keep_selections_as_plain_typing_does() {
+    for keys in ["w i ( f o o )", "w a ( f o o )", "i ( x )", "a [ ]"] {
+        let typed = |pairs: bool| {
+            let (mut ed, v) = editor("abc def");
+            if pairs {
+                ed.load_config("test", Some("[options]\nauto-pairs = true\n"));
+            }
+            press(&mut ed, keys);
+            let insert = (text(&ed, v), *ed.selection(v).unwrap().primary());
+            press(&mut ed, "esc");
+            (insert, *ed.selection(v).unwrap().primary())
+        };
+        assert_eq!(typed(true), typed(false), "{keys}");
+    }
+}
+
+#[test]
+fn auto_pairs_erasing_a_pair_restores_the_selection() {
+    for keys in ["i", "a", "w i", "w a"] {
+        let (mut ed, v) = editor("abc def");
+        ed.load_config("test", Some("[options]\nauto-pairs = true\n"));
+        press(&mut ed, keys);
+        let before = *ed.selection(v).unwrap().primary();
+        press(&mut ed, "( backspace");
+        assert_eq!(text(&ed, v), "abc def", "{keys}");
+        assert_eq!(*ed.selection(v).unwrap().primary(), before, "{keys}");
+    }
+}
+
+#[test]
+fn insert_backspace_and_delete_act_at_the_head_not_on_the_selection() {
+    let (mut ed, v) = editor("abc def");
+    press(&mut ed, "i backspace");
+    assert_eq!(text(&ed, v), "abc def", "nothing before the head");
+    press(&mut ed, "x backspace");
+    assert_eq!(text(&ed, v), "abc def");
+    assert_eq!(selected(&ed, v), ["a"]);
+    press(&mut ed, "del");
+    assert_eq!(text(&ed, v), "bc def");
+    assert_eq!(ranges(&ed, v), [(0, 0)]);
+
+    let (mut ed, v) = editor("abc def");
+    press(&mut ed, "w a x backspace");
+    assert_eq!(text(&ed, v), "abc def");
+    assert_eq!(selected(&ed, v), ["abc "]);
+    press(&mut ed, "C-d");
+    assert_eq!(text(&ed, v), "abc ef");
+    assert_eq!(selected(&ed, v), ["abc "]);
+}
+
+#[test]
 fn auto_pairs_leave_literal_input_alone() {
     let (mut ed, v) = editor("");
     press(&mut ed, "i (");
