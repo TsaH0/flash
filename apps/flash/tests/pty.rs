@@ -1311,6 +1311,55 @@ ed:bind("normal", { Q = "stamp" })"#,
     assert_eq!(fs::read_to_string(&doc).unwrap(), "abc\n");
 }
 
+/// Owner review of 12c (W3): the trace's fingerprint covers the plugins
+/// the init script loaded, so a changed plugin is reported on replay.
+#[test]
+fn a_replay_with_a_changed_plugin_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    let trace = dir.path().join("session.jsonl");
+    fs::write(&doc, "abc\n").unwrap();
+    let init = write_files(
+        dir.path(),
+        &[
+            ("init.luau", r#"local ed = ... ed:load_plugin("p.luau")"#),
+            ("p.luau", STAMP),
+        ],
+    );
+    let mut s = Session::start(
+        &[Path::new("--init"), &init, &doc],
+        &[("FLASH_TRACE", trace.to_str().unwrap())],
+    );
+    s.wait_ready();
+    s.wait_until("the plugin's message", |s| {
+        s.text().contains("plugin says hi")
+    });
+    s.send(b":q\r");
+    assert!(s.wait_exit().success());
+    let replay = || {
+        Command::new(env!("CARGO_BIN_EXE_flash"))
+            .arg("--replay")
+            .arg(&trace)
+            .arg("--init")
+            .arg(&init)
+            .output()
+            .unwrap()
+    };
+    let same = replay();
+    assert!(
+        !String::from_utf8_lossy(&same.stderr).contains("warning"),
+        "{}",
+        String::from_utf8_lossy(&same.stderr)
+    );
+    fs::write(dir.path().join("p.luau"), STAMP.replace("\"Z\"", "\"W\"")).unwrap();
+    let changed = replay();
+    assert!(
+        String::from_utf8_lossy(&changed.stderr).contains("recorded with init"),
+        "the init script is the same, its plugin is not: {}",
+        String::from_utf8_lossy(&changed.stderr)
+    );
+}
+
 /// PLAN Stage 7: a config file binds keys at startup, and after the file
 /// changes `:config-reload` applies the new bindings without a restart.
 #[test]

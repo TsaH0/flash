@@ -639,6 +639,22 @@ impl Editor {
         self.requests.push(request);
     }
 
+    /// Takes only the plugin requests queued, leaving the others for the
+    /// frontend's loop (a plugin host serving its startup loads).
+    pub fn take_plugin_requests(&mut self) -> Vec<(super::Owner, PluginOp)> {
+        let (plugin, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.requests)
+            .into_iter()
+            .partition(|r| matches!(r, Request::Plugin { .. }));
+        self.requests = rest;
+        plugin
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Plugin { by, op } => Some((by, op)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The plugin whose code is running, if any: an owner from
     /// [`Editor::new_owner`] acting, not the user's or the built-ins'.
     pub(crate) fn plugin_acting(&self) -> Option<super::Owner> {

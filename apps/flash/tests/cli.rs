@@ -257,3 +257,35 @@ fn output_files_never_clobber_the_document() {
         }
     }
 }
+
+/// Owner review of 12c (C8): an output file is never the init script or
+/// the config, whose contents it would replace.
+#[test]
+fn outputs_never_overwrite_the_init_script_or_the_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    let init = dir.path().join("init.luau");
+    let config = dir.path().join("config.toml");
+    fs::write(&doc, "abc\n").unwrap();
+    fs::write(&init, "local ed = ...\n").unwrap();
+    fs::write(&config, "[options]\n").unwrap();
+    for var in ["FLASH_TRACE", "FLASH_LATENCY_LOG"] {
+        for (target, what) in [(&init, "the init script"), (&config, "the config")] {
+            let out = flash()
+                .arg("--config")
+                .arg(&config)
+                .arg("--init")
+                .arg(&init)
+                .arg(&doc)
+                .env(var, target)
+                .env("XDG_CONFIG_HOME", "/nonexistent/flash-test-config")
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{var} = {what}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains(&format!("is {what}")), "{var}: {stderr}");
+        }
+    }
+    assert_eq!(fs::read_to_string(&init).unwrap(), "local ed = ...\n");
+    assert_eq!(fs::read_to_string(&config).unwrap(), "[options]\n");
+}

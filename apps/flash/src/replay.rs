@@ -1,0 +1,46 @@
+//! A replay's requests: what a replayed event asks for that the replay
+//! answers itself, synchronously, so the replay is exact.
+
+use flash_core::{Editor, Effects, Request};
+
+use crate::plugins::Plugins;
+
+/// Rounds of requests one replayed event is served in, at most: each
+/// round's answers can queue more (a picker match owing another, a plugin
+/// reload asking for loads).
+pub const ROUNDS: usize = 8;
+
+/// Serves the searches, picker matches and plugin requests `editor` has
+/// queued, and those their answers queue, until none is owed (at most
+/// [`ROUNDS`] rounds). Every other request is dropped: a replay touches
+/// no file but the plugins' and runs no shell command.
+pub fn serve(editor: &mut Editor, plugins: &mut Plugins) -> Effects {
+    let mut fx = Effects::default();
+    for _ in 0..ROUNDS {
+        let mut more = false;
+        for request in editor.take_requests() {
+            match request {
+                Request::Search(job) => fx = fx.or(editor.search_done(job.run())),
+                Request::Plugin { by, op } => {
+                    more = true;
+                    fx = fx.or(plugins.serve(editor, by, op));
+                }
+                Request::PickerMatch(job) => {
+                    more = true;
+                    if let Some(done) = crate::picker::run_match(&job) {
+                        fx = fx.or(editor.picker_matched(done));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    fx
+}
+
+#[cfg(test)]
+#[path = "replay_tests.rs"]
+mod tests;

@@ -83,6 +83,7 @@ impl Editor {
     /// line how it went. The skipped entries are in
     /// [`config_errors`](Self::config_errors).
     pub fn load_config(&mut self, source: &str, text: Option<&str>) -> super::Effects {
+        self.user_config = Some((source.to_owned(), text.map(str::to_owned)));
         let errors = self.apply_config(Owner::CONFIG, source, text.unwrap_or(""));
         let message = match (text, errors.first()) {
             (_, Some(first)) if errors.len() == 1 => format!("config: 1 entry skipped: {first}"),
@@ -91,6 +92,28 @@ impl Editor {
             }
             (Some(_), None) => format!("config: loaded {source}"),
             (None, None) => String::new(),
+        };
+        self.config_errors = errors;
+        self.notify(message)
+    }
+
+    /// Applies the user's config again, as last loaded: entries that name a
+    /// plugin's commands, modes or options resolve once it has registered
+    /// them, and again after it reloads (its registrations are new). Says
+    /// so only if what is skipped changed. Plugin hosts call it after a
+    /// load, an unload or a reload (owner review of 12c).
+    pub fn reapply_config(&mut self) -> super::Effects {
+        let Some((source, text)) = self.user_config.clone() else {
+            return super::Effects::default();
+        };
+        let errors = self.apply_config(Owner::CONFIG, &source, text.as_deref().unwrap_or(""));
+        if errors == self.config_errors {
+            return super::Effects::default();
+        }
+        let message = match errors.first() {
+            Some(first) if errors.len() == 1 => format!("config: 1 entry skipped: {first}"),
+            Some(first) => format!("config: {} entries skipped; first: {first}", errors.len()),
+            None => format!("config: every entry of {source} applies"),
         };
         self.config_errors = errors;
         self.notify(message)
