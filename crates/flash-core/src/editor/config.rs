@@ -29,7 +29,7 @@ use std::sync::Arc;
 use super::keymap::{Bind, KeySeq, parse_sequence};
 use super::mode::ModeId;
 use super::owner::Owner;
-use super::{Editor, OptionId, OptionValue};
+use super::{Editor, OptionId, OptionKind, OptionValue};
 use crate::theme::{Style, UI_SCOPES};
 
 #[cfg(test)]
@@ -168,8 +168,20 @@ impl Editor {
                             errors.push(error(entry, "unknown option".into()));
                             continue;
                         };
+                        let string = matches!(
+                            self.options.info(id).map(|i| i.kind),
+                            Some(OptionKind::Str { .. })
+                        );
                         let text = match value {
                             toml::Value::String(s) => s.clone(),
+                            // A string option takes strings only.
+                            other if string => {
+                                errors.push(error(
+                                    entry,
+                                    format!("expected a string, got {}", other.type_str()),
+                                ));
+                                continue;
+                            }
                             toml::Value::Integer(n) => n.to_string(),
                             toml::Value::Boolean(b) => b.to_string(),
                             other => {

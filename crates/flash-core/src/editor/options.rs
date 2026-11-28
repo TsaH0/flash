@@ -13,6 +13,7 @@ mod tests;
 use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroU8;
+use std::sync::Arc;
 
 use slotmap::SecondaryMap;
 
@@ -49,8 +50,10 @@ impl OptionId {
     pub const AUTO_PAIRS: OptionId = OptionId::at(15);
 }
 
-/// What values an option takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What values an option takes. Kinds own their data, so an option
+/// registered at run time (a plugin's) needs nothing `'static`
+/// (DECISIONS 124).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionKind {
     Bool,
     /// An integer in `min..=max`.
@@ -59,15 +62,28 @@ pub enum OptionKind {
         max: i64,
     },
     /// One of these names, stored as its index.
-    Choice(&'static [&'static str]),
+    Choice(Arc<[Box<str>]>),
+    /// Text of at most `max_len` bytes.
+    Str {
+        max_len: usize,
+    },
 }
 
-/// An option value. A `Choice` holds the index of the chosen name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl OptionKind {
+    /// A [`OptionKind::Choice`] of copies of `names`.
+    pub fn choice(names: &[&str]) -> OptionKind {
+        OptionKind::Choice(names.iter().map(|&n| Box::from(n)).collect())
+    }
+}
+
+/// An option value. A `Choice` holds the index of the chosen name. Cloning
+/// is a copy, or a reference count for `Str`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionValue {
     Bool(bool),
     Int(i64),
     Choice(u16),
+    Str(Arc<str>),
 }
 
 /// Where a value is set.
@@ -151,8 +167,8 @@ pub struct OptionInfo<'a> {
     pub name: &'a str,
     pub owner: Owner,
     pub doc: &'a str,
-    pub kind: OptionKind,
-    pub default: OptionValue,
+    pub kind: &'a OptionKind,
+    pub default: &'a OptionValue,
 }
 
 /// The registry and every scope's values.
@@ -203,7 +219,7 @@ impl Options {
             (
                 "default-line-ending",
                 "Line ending of new documents.",
-                OptionKind::Choice(&["lf", "crlf"]),
+                OptionKind::choice(&["lf", "crlf"]),
                 OptionValue::Choice(0),
             ),
             (
@@ -257,7 +273,7 @@ impl Options {
             (
                 "line-numbers",
                 "Line numbers in a column left of the text: off, absolute, or relative (distance in file lines from the primary cursor's line, which shows its own number). Hidden in a view too narrow to keep 8 text columns.",
-                OptionKind::Choice(&["off", "absolute", "relative"]),
+                OptionKind::choice(&["off", "absolute", "relative"]),
                 OptionValue::Choice(0),
             ),
             (
@@ -302,7 +318,7 @@ impl Options {
         if self.by_name.contains_key(name) {
             return Err(OptionError::Duplicate(name.to_owned()));
         }
-        check(name, kind, default)?;
+        check(name, &kind, &default)?;
         let id = OptionId(
             self.defs
                 .insert(Def {
@@ -331,7 +347,7 @@ impl Options {
             .ok_or_else(|| OptionError::Unknown(format!("#{}", id.0.index)))?;
         self.by_name.remove(&def.name);
         for values in self.views.values_mut().chain(self.documents.values_mut()) {
-            values.retain(|&(o, _)| o != id);
+            values.retain(|(o, _)| *o != id);
         }
         Ok(())
     }
@@ -365,8 +381,8 @@ impl Options {
             name: &d.name,
             owner: d.owner,
             doc: &d.doc,
-            kind: d.kind,
-            default: d.default,
+            kind: &d.kind,
+            default: &d.default,
         })
     }
 
@@ -378,8 +394,8 @@ impl Options {
             name: &d.name,
             owner: d.owner,
             doc: &d.doc,
-            kind: d.kind,
-            default: d.default,
+            kind: &d.kind,
+            default: &d.default,
         })
     }
 
@@ -397,7 +413,7 @@ impl Options {
             name: d.name.clone(),
             reason,
         };
-        let value = match d.kind {
+        let value = match &d.kind {
             OptionKind::Bool => match text {
                 "true" | "on" | "yes" => OptionValue::Bool(true),
                 "false" | "off" | "no" => OptionValue::Bool(false),
@@ -410,12 +426,13 @@ impl Options {
             OptionKind::Choice(names) => OptionValue::Choice(
                 names
                     .iter()
-                    .position(|&n| n == text)
+                    .position(|n| **n == *text)
                     .and_then(|i| u16::try_from(i).ok())
                     .ok_or_else(|| invalid(format!("expected one of {names:?}, got {text:?}")))?,
             ),
+            OptionKind::Str { .. } => OptionValue::Str(text.into()),
         };
-        check(&d.name, d.kind, value)?;
+        check(&d.name, &d.kind, &value)?;
         Ok(value)
     }
 
@@ -428,7 +445,7 @@ impl Options {
         value: OptionValue,
     ) -> Result<(), OptionError> {
         let d = self.def(id)?;
-        check(&d.name, d.kind, value)?;
+        check(&d.name, &d.kind, &value)?;
         let slot = match scope {
             Scope::Global => {
                 if let Some(d) = self.defs.get_mut(id.0) {
@@ -460,12 +477,12 @@ impl Options {
             }
             Scope::View(v) => {
                 if let Some(values) = self.views.get_mut(v) {
-                    values.retain(|&(o, _)| o != id);
+                    values.retain(|(o, _)| *o != id);
                 }
             }
             Scope::Document(d) => {
                 if let Some(values) = self.documents.get_mut(d) {
-                    values.retain(|&(o, _)| o != id);
+                    values.retain(|(o, _)| *o != id);
                 }
             }
         }
@@ -479,7 +496,7 @@ impl Options {
         value: OptionValue,
     ) -> Result<(), OptionError> {
         let d = self.def(id)?;
-        check(&d.name, d.kind, value)?;
+        check(&d.name, &d.kind, &value)?;
         if let Some(d) = self.defs.get_mut(id.0) {
             d.default = value;
         }
@@ -540,12 +557,12 @@ impl Options {
     ) -> Option<OptionValue> {
         let d = self.def(id).ok()?;
         let find = |values: Option<&Vec<(OptionId, OptionValue)>>| {
-            values.and_then(|v| v.iter().find(|(o, _)| *o == id).map(|&(_, x)| x))
+            values.and_then(|v| v.iter().find(|(o, _)| *o == id).map(|(_, x)| x.clone()))
         };
         find(view.and_then(|v| self.views.get(v)))
             .or_else(|| find(doc.and_then(|d| self.documents.get(d))))
-            .or(d.global)
-            .or(Some(d.default))
+            .or_else(|| d.global.clone())
+            .or_else(|| Some(d.default.clone()))
     }
 
     /// The built-in options for `view` showing `doc`.
@@ -573,13 +590,14 @@ impl Options {
 
     /// Formats a value of `id` as [`parse`](Self::parse) reads it.
     pub fn format(&self, id: OptionId, value: OptionValue) -> String {
-        match (value, self.def(id).map(|d| d.kind)) {
+        match (value, self.def(id).map(|d| &d.kind)) {
             (OptionValue::Bool(b), _) => b.to_string(),
             (OptionValue::Int(n), _) => n.to_string(),
             (OptionValue::Choice(i), Ok(OptionKind::Choice(names))) => names
                 .get(usize::from(i))
-                .map_or_else(|| i.to_string(), |n| (*n).to_owned()),
+                .map_or_else(|| i.to_string(), |n| n.to_string()),
             (OptionValue::Choice(i), _) => i.to_string(),
+            (OptionValue::Str(s), _) => s.to_string(),
         }
     }
 }
@@ -589,11 +607,12 @@ fn entry<K: slotmap::Key, V: Default>(map: &mut SecondaryMap<K, V>, key: K) -> O
 }
 
 /// Whether `value` fits `kind`.
-fn check(name: &str, kind: OptionKind, value: OptionValue) -> Result<(), OptionError> {
+fn check(name: &str, kind: &OptionKind, value: &OptionValue) -> Result<(), OptionError> {
     let ok = match (kind, value) {
         (OptionKind::Bool, OptionValue::Bool(_)) => true,
-        (OptionKind::Int { min, max }, OptionValue::Int(n)) => (min..=max).contains(&n),
-        (OptionKind::Choice(names), OptionValue::Choice(i)) => usize::from(i) < names.len(),
+        (OptionKind::Int { min, max }, OptionValue::Int(n)) => (*min..=*max).contains(n),
+        (OptionKind::Choice(names), OptionValue::Choice(i)) => usize::from(*i) < names.len(),
+        (OptionKind::Str { max_len }, OptionValue::Str(s)) => s.len() <= *max_len,
         _ => false,
     };
     if ok {
@@ -603,6 +622,7 @@ fn check(name: &str, kind: OptionKind, value: OptionValue) -> Result<(), OptionE
             OptionKind::Int { min, max } => format!("expected an integer in {min}..={max}"),
             OptionKind::Bool => "expected true or false".to_owned(),
             OptionKind::Choice(names) => format!("expected one of {names:?}"),
+            OptionKind::Str { max_len } => format!("expected text of at most {max_len} bytes"),
         };
         Err(OptionError::Invalid {
             name: name.to_owned(),
