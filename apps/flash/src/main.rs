@@ -242,7 +242,11 @@ fn load_plugins(editor: &mut Editor, files: &[PathBuf]) -> Option<flash_plugin::
             .to_owned();
         let loaded = fs::read_to_string(file)
             .map_err(|e| format!("{}: {e}", file.display()))
-            .and_then(|source| host.load(editor, &name, &source).map_err(|e| e.to_string()));
+            .and_then(|source| {
+                host.load(editor, &name, &source)
+                    .map(drop)
+                    .map_err(|e| e.to_string())
+            });
         if let Err(e) = loaded {
             editor.notify(format_args!("plugin {name}: {e}"));
         }

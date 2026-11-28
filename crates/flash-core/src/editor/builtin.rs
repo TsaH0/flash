@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::num::NonZeroUsize;
 
 use super::command::{CommandFn, Context};
-use super::commands::Paste;
+use super::commands::{Paste, PluginOp};
 use super::mode::{self, ModeId};
 use super::owner::Owner;
 use super::pending_input::InputKind;
@@ -375,6 +375,33 @@ static COMMANDS: &[(&str, &str, Body)] = &[
     }),
     ("config-reload", "Read the config file again.", |ed, _| {
         ed.request(Request::LoadConfig);
+        Effects::default()
+    }),
+    ("plugin-load", "Load a Luau plugin file.", |ed, cx| {
+        plugin_op(ed, "plugin-load", "a plugin file", cx, |a| PluginOp::Load {
+            path: a.into(),
+        })
+    }),
+    ("plugin-unload", "Unload a plugin by name.", |ed, cx| {
+        plugin_op(ed, "plugin-unload", "a plugin name", cx, |a| {
+            PluginOp::Unload { name: a.into() }
+        })
+    }),
+    (
+        "plugin-reload",
+        "Read a plugin's file again and reload it.",
+        |ed, cx| {
+            plugin_op(ed, "plugin-reload", "a plugin name", cx, |a| {
+                PluginOp::Reload { name: a.into() }
+            })
+        },
+    ),
+    ("plugin-list", "Show the loaded plugins.", |ed, _| {
+        let by = ed.acting();
+        ed.request(Request::Plugin {
+            by,
+            op: PluginOp::List,
+        });
         Effects::default()
     }),
     ("previous-view", "Focus the previous view.", |ed, _| {
@@ -1111,5 +1138,24 @@ pub(crate) fn register(ed: &mut Editor) {
             let registered = ed.commands.register(&full, Owner::BUILTIN, &doc, run);
             debug_assert!(registered.is_ok(), "built-in {full}: {registered:?}");
         }
+    }
+}
+
+/// Queues a plugin lifecycle request for the command's argument, or says
+/// what argument it needs.
+fn plugin_op(
+    ed: &mut Editor,
+    name: &str,
+    what: &str,
+    cx: &Context<'_>,
+    op: impl FnOnce(&str) -> PluginOp,
+) -> Effects {
+    match cx.arg.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(arg) => {
+            let by = ed.acting();
+            ed.request(Request::Plugin { by, op: op(arg) });
+            Effects::default()
+        }
+        None => ed.notify(format_args!("{name}: {what}")),
     }
 }

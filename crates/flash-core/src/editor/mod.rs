@@ -70,7 +70,7 @@ mod syntax;
 mod tiles;
 
 pub use command::{BindError, CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
-pub use commands::{LineCol, OpenTarget, Place, Request, SaveSnapshot};
+pub use commands::{LineCol, OpenTarget, Place, PluginOp, Request, SaveSnapshot};
 pub use config::{ConfigError, DEFAULT_CONFIG};
 pub use event::{Event, KeyCode, KeyEvent, Modifiers};
 pub use find::{INLINE_MAX as SEARCH_INLINE_MAX, SearchDone, SearchJob};

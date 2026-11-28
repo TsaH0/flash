@@ -35,7 +35,7 @@ pub const MAX_TEXT_BYTES: usize = 1 << 20;
 
 /// State every entry shares: in `Cell`s, never borrowed across a call.
 pub(crate) struct Shared {
-    limits: Limits,
+    limits: Cell<Limits>,
     depth: Cell<u32>,
     deadline: Cell<Option<Instant>>,
     error: Cell<Option<PluginError>>,
@@ -47,6 +47,10 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn take_error(&self) -> Option<PluginError> {
         self.error.take()
+    }
+
+    pub(crate) fn set_limits(&self, limits: Limits) {
+        self.limits.set(limits);
     }
 }
 
@@ -104,7 +108,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     lua.sandbox(true)?;
     lua.set_memory_limit(limits.memory)?;
     let shared = Rc::new(Shared {
-        limits,
+        limits: Cell::new(limits),
         depth: Cell::new(0),
         deadline: Cell::new(None),
         error: Cell::new(None),
@@ -121,7 +125,18 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     Ok((lua, shared))
 }
 
-/// Compiles `source` with its own globals and runs it with the handle.
+/// Compiles `source` without running it: whether it would load.
+pub(crate) fn compile(lua: &Lua, name: &str, source: &str) -> Result<(), PluginError> {
+    lua.load(source)
+        .set_name(format!("={name}"))
+        .into_function()
+        .map(drop)
+        .map_err(|e| PluginError::Load(innermost(&e)))
+}
+
+/// Compiles `source` with its own globals and runs it with the handle;
+/// its globals, and what it changed (as a command reports it, editor
+/// calls' effects included).
 pub(crate) fn run_chunk(
     lua: &Lua,
     shared: &Shared,
@@ -129,7 +144,7 @@ pub(crate) fn run_chunk(
     owner: Owner,
     name: &str,
     source: &str,
-) -> Result<Table, PluginError> {
+) -> Result<(Table, Effects), PluginError> {
     let env = plugin_env(lua).map_err(classify)?;
     let chunk = lua
         .load(source)
@@ -137,11 +152,14 @@ pub(crate) fn run_chunk(
         .set_environment(env.clone())
         .into_function()
         .map_err(|e| PluginError::Load(innermost(&e)))?;
-    let budget = shared.limits.command_budget;
-    enter(lua, shared, owner, budget, editor, |handle| {
+    let budget = shared.limits.get().command_budget;
+    let before = seen(editor);
+    let result = enter(lua, shared, owner, budget, editor, |handle| {
         chunk.call::<()>(handle)
-    })?;
-    Ok(env)
+    });
+    // Taken either way: a failed load's effects are not the next entry's.
+    let fx = changed(editor, before).or(shared.fx.take());
+    result.map(|()| (env, fx))
 }
 
 /// A plugin's globals: its own writes, the shared library underneath.
@@ -250,22 +268,27 @@ fn settle(
     before: Seen,
     result: Result<(), PluginError>,
 ) -> Effects {
-    let after = seen(ed);
-    let text = after.revision != before.revision || after.focus != before.focus;
-    let selection = text || after.selection != before.selection;
-    let mut fx = Effects {
-        text,
-        selection,
-        scroll: selection,
-        ..Effects::default()
-    }
-    .or(shared.fx.take());
+    let mut fx = changed(ed, before).or(shared.fx.take());
     if let Err(e) = result {
         let name = ed.owner_name(owner).unwrap_or("plugin").to_owned();
         fx = fx.or(ed.notify(format_args!("{name}: {e}")));
         shared.error.set(Some(e));
     }
     fx
+}
+
+/// The focused view's text or selection, if they changed since `before`
+/// (and so its scroll).
+fn changed(ed: &Editor, before: Seen) -> Effects {
+    let after = seen(ed);
+    let text = after.revision != before.revision || after.focus != before.focus;
+    let selection = text || after.selection != before.selection;
+    Effects {
+        text,
+        selection,
+        scroll: selection,
+        ..Effects::default()
+    }
 }
 
 /// Keeps `fx`, which an editor call inside an entry returned, for the
@@ -296,7 +319,7 @@ fn command_body(
         };
         let arg = cx.arg.map(str::to_owned);
         let count = cx.count.map(std::num::NonZeroUsize::get);
-        let budget = shared.limits.command_budget;
+        let budget = shared.limits.get().command_budget;
         let before = seen(ed);
         let result = lua
             .registry_value::<Function>(&key)
@@ -323,7 +346,7 @@ fn hook_body(
         let Some(lua) = weak.try_upgrade() else {
             return Effects::default();
         };
-        let budget = shared.limits.hook_budget;
+        let budget = shared.limits.get().hook_budget;
         let before = seen(ed);
         let kinds = events.iter().map(|e| kind_name(e.kind()));
         let result = lua

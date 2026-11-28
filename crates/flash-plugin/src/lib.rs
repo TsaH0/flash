@@ -21,10 +21,12 @@ mod boundary;
 mod tests;
 
 use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flash_core::{Editor, Owner};
+use flash_core::{Editor, Effects, Owner, PluginOp};
 use mlua::{Lua, Table};
 
 pub use boundary::{MAX_NESTING, MAX_TEXT_BYTES};
@@ -59,6 +61,8 @@ pub enum PluginError {
     Build(String),
     /// A plugin's source did not compile, or it could not get an owner.
     Load(String),
+    /// A plugin of this name is loaded already.
+    AlreadyLoaded(String),
     /// A script raised an error (or broke a rule of the boundary).
     Runtime(String),
     /// A script ran past its time budget.
@@ -72,6 +76,9 @@ impl fmt::Display for PluginError {
         match self {
             PluginError::Build(e) => write!(f, "cannot start the plugin VM: {e}"),
             PluginError::Load(e) => write!(f, "cannot load: {e}"),
+            PluginError::AlreadyLoaded(n) => {
+                write!(f, "{n} is already loaded; plugin-reload {n}")
+            }
             PluginError::Runtime(e) => f.write_str(e),
             PluginError::Interrupted => f.write_str("interrupted: ran past its time budget"),
             PluginError::Memory => f.write_str("out of memory"),
@@ -81,23 +88,39 @@ impl fmt::Display for PluginError {
 
 impl std::error::Error for PluginError {}
 
-/// A loaded plugin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PluginId(u32);
+/// The plugin the init script is loaded as (DECISIONS 141).
+pub const INIT: &str = "init";
 
 struct Plugin {
     name: String,
     owner: Owner,
+    /// The file it was loaded from, for reload.
+    path: Option<PathBuf>,
+    /// Loaded by [`Host::load_init`]: may load plugins (DECISIONS 142).
+    init: bool,
     /// The plugin's globals (reads fall through to the shared, read-only
     /// standard library).
     _env: Table,
 }
 
-/// The plugin VM, and the plugins loaded into it.
+/// What an unload may have changed on screen: the views' modes, their
+/// decorations, their key layers' effect on the status line.
+fn unloaded() -> Effects {
+    Effects {
+        text: true,
+        selection: true,
+        scroll: true,
+        mode: true,
+        markers: true,
+        ..Effects::default()
+    }
+}
+
+/// The plugin VM, and the plugins loaded into it, by name.
 pub struct Host {
     lua: Lua,
     shared: Rc<boundary::Shared>,
-    plugins: Vec<Option<Plugin>>,
+    plugins: Vec<Plugin>,
 }
 
 impl Host {
@@ -115,30 +138,54 @@ impl Host {
 
     /// Runs `source` as plugin `name` under a new owner: the chunk gets the
     /// editor handle as `...` and registers what it needs. A chunk that
-    /// fails is undone: what it registered is removed.
+    /// fails is undone: what it registered is removed. A name already
+    /// loaded is refused. Returns what the chunk changed.
     pub fn load(
         &mut self,
         editor: &mut Editor,
         name: &str,
         source: &str,
-    ) -> Result<PluginId, PluginError> {
+    ) -> Result<Effects, PluginError> {
+        self.load_as(editor, name, source, None, false)
+    }
+
+    /// Loads the init script at `path` as plugin [`INIT`]: the one plugin
+    /// that may load others (DECISIONS 141–142).
+    pub fn load_init(
+        &mut self,
+        editor: &mut Editor,
+        path: &Path,
+        source: &str,
+    ) -> Result<Effects, PluginError> {
+        self.load_as(editor, INIT, source, Some(path.to_owned()), true)
+    }
+
+    fn load_as(
+        &mut self,
+        editor: &mut Editor,
+        name: &str,
+        source: &str,
+        path: Option<PathBuf>,
+        init: bool,
+    ) -> Result<Effects, PluginError> {
+        if self.index(name).is_some() {
+            return Err(PluginError::AlreadyLoaded(name.to_owned()));
+        }
         let owner = editor
             .new_owner(name)
             .map_err(|e| PluginError::Load(e.to_string()))?;
         let loaded = boundary::run_chunk(&self.lua, &self.shared, editor, owner, name, source);
         editor.flush_events();
         match loaded {
-            Ok(env) => {
-                let id = PluginId(
-                    u32::try_from(self.plugins.len())
-                        .map_err(|_| PluginError::Load("too many plugins loaded".into()))?,
-                );
-                self.plugins.push(Some(Plugin {
+            Ok((env, fx)) => {
+                self.plugins.push(Plugin {
                     name: name.to_owned(),
                     owner,
+                    path,
+                    init,
                     _env: env,
-                }));
-                Ok(id)
+                });
+                Ok(fx)
             }
             Err(e) => {
                 editor.remove_owner(owner);
@@ -148,42 +195,172 @@ impl Host {
         }
     }
 
-    /// Removes plugin `id` and everything it registered (its owner goes);
-    /// its VM memory is reclaimed at the next [`collect`](Self::collect).
-    pub fn unload(&mut self, editor: &mut Editor, id: PluginId) {
-        if let Some(plugin) = self.plugins.get_mut(id.0 as usize).and_then(Option::take) {
-            editor.remove_owner(plugin.owner);
-        }
-        self.collect();
+    fn index(&self, name: &str) -> Option<usize> {
+        self.plugins.iter().position(|p| p.name == name)
     }
 
-    /// Unloads `id` and loads `source` under its name and a new owner.
+    /// Removes plugin `name` and everything it registered (its owner goes);
+    /// what that may have changed on screen, or `None` if it was not
+    /// loaded. Its VM memory is reclaimed here.
+    pub fn unload(&mut self, editor: &mut Editor, name: &str) -> Option<Effects> {
+        let plugin = self.plugins.remove(self.index(name)?);
+        editor.remove_owner(plugin.owner);
+        self.collect();
+        Some(unloaded())
+    }
+
+    /// Loads `source` in place of plugin `name`, compiled first: if it
+    /// does not compile, the loaded version stays (DECISIONS 140). If it
+    /// compiles but fails while running, it is undone and `name` is left
+    /// unloaded.
     pub fn reload(
         &mut self,
         editor: &mut Editor,
-        id: PluginId,
+        name: &str,
         source: &str,
-    ) -> Result<PluginId, PluginError> {
-        let name = self
-            .plugins
-            .get(id.0 as usize)
-            .and_then(Option::as_ref)
-            .map(|p| p.name.clone())
-            .ok_or_else(|| PluginError::Load("no such plugin".into()))?;
-        self.unload(editor, id);
-        self.load(editor, &name, source)
+    ) -> Result<Effects, PluginError> {
+        let i = self
+            .index(name)
+            .ok_or_else(|| PluginError::Load(format!("no plugin {name:?}")))?;
+        boundary::compile(&self.lua, name, source)?;
+        let (path, init) = (self.plugins[i].path.clone(), self.plugins[i].init);
+        let fx = self.unload(editor, name).unwrap_or_default();
+        self.load_as(editor, name, source, path, init)
+            .map(|loaded| fx.or(loaded))
     }
 
-    /// The owner of plugin `id`, while it is loaded.
-    pub fn owner(&self, id: PluginId) -> Option<Owner> {
+    /// The owner of plugin `name`, while it is loaded.
+    pub fn owner(&self, name: &str) -> Option<Owner> {
         self.plugins
-            .get(id.0 as usize)
-            .and_then(Option::as_ref)
+            .iter()
+            .find(|p| p.name == name)
             .map(|p| p.owner)
     }
 
-    /// The last error a plugin's command, hook or load raised, taken (each
-    /// is also the editor's message).
+    /// The loaded plugins' names, in load order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.plugins.iter().map(|p| p.name.as_str())
+    }
+
+    /// Serves a [`flash_core::Request::Plugin`]: `op`, asked for while
+    /// `by` acted, reading files with `read`. Only the user
+    /// ([`Owner::BUILTIN`]) and the init script may load, unload or
+    /// reload; a plugin may unload itself (DECISIONS 142). The outcome is
+    /// the editor's message.
+    pub fn serve(
+        &mut self,
+        editor: &mut Editor,
+        by: Owner,
+        op: PluginOp,
+        read: &dyn Fn(&Path) -> io::Result<String>,
+    ) -> Effects {
+        let by_init = self
+            .plugins
+            .iter()
+            .find(|p| p.owner == by)
+            .is_some_and(|p| p.init);
+        let allowed = by == Owner::BUILTIN
+            || by_init
+            || matches!(&op, PluginOp::List)
+            || matches!(&op, PluginOp::Unload { name } if self.owner(name) == Some(by));
+        if !allowed {
+            let who = editor.owner_name(by).unwrap_or("?").to_owned();
+            let verb = match op {
+                PluginOp::Load { .. } => "load",
+                PluginOp::Unload { .. } => "unload",
+                PluginOp::Reload { .. } | PluginOp::List => "reload",
+            };
+            return editor.notify(format_args!("plugin {who} may not {verb} plugins"));
+        }
+        match op {
+            PluginOp::Load { path } => {
+                let path = match self.init_dir() {
+                    Some(dir) if by_init && path.is_relative() => dir.join(path),
+                    _ => path,
+                };
+                let name = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match read(&path) {
+                    Err(e) => editor.notify(format_args!("plugin-load {}: {e}", path.display())),
+                    Ok(source) => {
+                        let loaded = self.load_as(editor, &name, &source, Some(path), false);
+                        self.report(editor, &name, loaded, "loaded")
+                    }
+                }
+            }
+            PluginOp::Unload { name } => match self.unload(editor, &name) {
+                Some(fx) => fx.or(editor.notify(format_args!("unloaded {name}"))),
+                None => editor.notify(format_args!("no plugin {name:?}")),
+            },
+            PluginOp::Reload { name } => {
+                let Some(i) = self.index(&name) else {
+                    return editor.notify(format_args!("no plugin {name:?}"));
+                };
+                let Some(path) = self.plugins[i].path.clone() else {
+                    return editor.notify(format_args!("{name} has no file to reload"));
+                };
+                match read(&path) {
+                    Err(e) => editor.notify(format_args!("plugin-reload {}: {e}", path.display())),
+                    Ok(source) => {
+                        let reloaded = self.reload(editor, &name, &source);
+                        self.report(editor, &name, reloaded, "reloaded")
+                    }
+                }
+            }
+            PluginOp::List => {
+                let names: Vec<&str> = self.names().collect();
+                if names.is_empty() {
+                    editor.notify("no plugins loaded")
+                } else {
+                    editor.notify(format_args!("plugins: {}", names.join(", ")))
+                }
+            }
+        }
+    }
+
+    /// The message for a load or reload of `name`: `done` unless the
+    /// plugin set one itself; the error, and whether `name` is still
+    /// loaded after a failed reload.
+    fn report(
+        &self,
+        editor: &mut Editor,
+        name: &str,
+        outcome: Result<Effects, PluginError>,
+        done: &str,
+    ) -> Effects {
+        match outcome {
+            Ok(fx) if fx.message => fx,
+            Ok(fx) => fx.or(editor.notify(format_args!("{done} {name}"))),
+            Err(e @ PluginError::AlreadyLoaded(_)) => editor.notify(e),
+            Err(e) if done == "reloaded" && self.owner(name).is_none() => {
+                unloaded().or(editor.notify(format_args!("{name}: {e}; unloaded")))
+            }
+            Err(e) => editor.notify(format_args!("{name}: {e}")),
+        }
+    }
+
+    /// The directory of the init script, if one is loaded.
+    fn init_dir(&self) -> Option<&Path> {
+        self.plugins
+            .iter()
+            .find(|p| p.init)
+            .and_then(|p| p.path.as_deref())
+            .and_then(Path::parent)
+    }
+
+    /// Applies new limits: the memory limit now, the budgets from the next
+    /// entry on (DECISIONS 143).
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.shared.set_limits(limits);
+        // Below what is in use, the next allocation fails (and is reported
+        // as `Memory`); the VM stays usable.
+        let _ = self.lua.set_memory_limit(limits.memory);
+    }
+
+    /// The last error a plugin's command or hook raised, taken (each is
+    /// also the editor's message).
     pub fn take_error(&self) -> Option<PluginError> {
         self.shared.take_error()
     }
@@ -202,7 +379,7 @@ impl Host {
         let _ = self.lua.gc_collect();
     }
 
-    /// One incremental collection step (12b's collector measurement).
+    /// One incremental collection step (after each frame, DECISIONS 144).
     pub fn gc_step(&self) {
         let _ = self.lua.gc_step();
     }
@@ -213,5 +390,7 @@ impl Host {
         &self.lua
     }
 }
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod operator_tests;

@@ -999,3 +999,53 @@ fn quit_ignores_read_only_documents() {
     let fx = ed.handle(&ctrl('q'));
     assert!(fx.quit && !fx.prompt, "a read-only document never asks");
 }
+
+#[test]
+fn plugin_commands_queue_requests_with_the_acting_owner() {
+    let mut ed = Editor::new(40, 10);
+    let arg = |a| Context {
+        arg: Some(a),
+        ..Context::default()
+    };
+    ed.run_named("plugin-load", &arg("a/b.luau"));
+    let p = ed.new_owner("p").unwrap();
+    ed.acting_as(p, |ed| ed.run_named("plugin-unload", &arg("lines")));
+    ed.run_named("plugin-reload", &arg("lines"));
+    ed.run_named("plugin-list", &Context::default());
+    assert_eq!(
+        ed.take_requests(),
+        vec![
+            Request::Plugin {
+                by: Owner::BUILTIN,
+                op: PluginOp::Load {
+                    path: PathBuf::from("a/b.luau")
+                }
+            },
+            Request::Plugin {
+                by: p,
+                op: PluginOp::Unload {
+                    name: "lines".into()
+                }
+            },
+            Request::Plugin {
+                by: Owner::BUILTIN,
+                op: PluginOp::Reload {
+                    name: "lines".into()
+                }
+            },
+            Request::Plugin {
+                by: Owner::BUILTIN,
+                op: PluginOp::List
+            },
+        ]
+    );
+    for (name, what) in [
+        ("plugin-load", "a plugin file"),
+        ("plugin-unload", "a plugin name"),
+        ("plugin-reload", "a plugin name"),
+    ] {
+        ed.run_named(name, &Context::default());
+        assert_eq!(ed.message(), format!("{name}: {what}"));
+    }
+    assert_eq!(ed.take_requests(), vec![]);
+}

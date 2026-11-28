@@ -191,6 +191,23 @@ pub enum Request {
     /// Stop this run: SIGTERM to its process group, SIGKILL after
     /// [`STOP_GRACE`](crate::run::STOP_GRACE). Its end is still reported.
     StopRun(crate::run::RunId),
+    /// A plugin lifecycle operation (Stage 12c, DECISIONS 139), asked for
+    /// while `by` was acting: the frontend's plugin host serves it and
+    /// decides whether `by` may (DECISIONS 142).
+    Plugin { by: super::Owner, op: PluginOp },
+}
+
+/// What [`Request::Plugin`] asks the plugin host for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginOp {
+    /// Read the file at `path` and load it as a plugin named by its stem.
+    Load { path: PathBuf },
+    /// Unload the plugin `name` and everything it registered.
+    Unload { name: String },
+    /// Read plugin `name`'s file again and reload it (compiled first).
+    Reload { name: String },
+    /// Say which plugins are loaded.
+    List,
 }
 
 /// What a save off the main thread writes: taken by
