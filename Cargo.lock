@@ -429,6 +429,7 @@ dependencies = [
  "flash-core",
  "flash-lsp",
  "flash-pick",
+ "flash-plugin",
  "flash-syntax",
  "flash-term",
  "ignore",
