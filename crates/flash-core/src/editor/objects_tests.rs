@@ -494,7 +494,7 @@ fn refused_in_a_replay() {
     assert_eq!(spans_of(&ed, v), [(13, 14)]);
 }
 
-/// Review of `9a8af5b` (Medium): an object answer arriving after `syntax`
+/// Review of `8fb3eda` (Medium): an object answer arriving after `syntax`
 /// was turned off (or the language changed) still moved the selection;
 /// highlighting drops such a job by its session, objects did not.
 #[test]

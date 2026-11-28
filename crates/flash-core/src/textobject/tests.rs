@@ -575,7 +575,7 @@ fn helix_paragraph_moves() {
     }
 }
 
-/// Review of `9a8af5b`: `seek_bracket` searched forward from each opener
+/// Review of `8fb3eda`: `seek_bracket` searched forward from each opener
 /// on the line in turn, quadratic in unmatched openers (16 000 `(` took
 /// 140 ms in release). One pass with a stack finds the same pair.
 mod seek_bracket_one_pass {
@@ -622,7 +622,7 @@ mod seek_bracket_one_pass {
     }
 }
 
-/// Review of `b0e476b`: the closest-pair search (`m i m`, `m d m`) ran a
+/// Review of `411cae1`: the closest-pair search (`m i m`, `m d m`) ran a
 /// backward search per unmatched close, quadratic (32 000 `)` took 1.6 s
 /// in release). The searches now share results; this checks it against
 /// the old one.
@@ -683,7 +683,7 @@ mod closest_pairs_shared_searches {
     }
 }
 
-/// Review of `26d75ed` (Medium): a counted paragraph object kept looping
+/// Review of `c084354` (Medium): a counted paragraph object kept looping
 /// after the text's end (`100000000 m i p` took 54 ms in release and
 /// gave `m i p`'s range). It stops once there is nothing left: even the
 /// largest count ends at once.

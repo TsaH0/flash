@@ -604,7 +604,7 @@ pub struct Popup {
     /// The primary cursor's offset it was asked at (the anchor).
     pub(crate) at: usize,
     /// The view's mode when it was asked: shown only in that mode
-    /// (review of `9a8af5b`: a completion list in normal mode took `ret`).
+    /// (review of `8fb3eda`: a completion list in normal mode took `ret`).
     pub(crate) mode: crate::editor::ModeId,
     pub(crate) content: PopupContent,
 }

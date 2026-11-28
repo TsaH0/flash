@@ -1,6 +1,6 @@
 //! Regression tests for the Stage 11b-1 bug backlog
 //! (`docs/reviews/stage-11b-1-bug-backlog.md`), one per entry, named by
-//! its number. Each failed on `202cdac`.
+//! its number. Each failed on `200097b`.
 
 use std::path::PathBuf;
 

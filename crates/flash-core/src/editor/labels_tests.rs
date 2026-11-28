@@ -255,7 +255,7 @@ fn review_no_labels_for_horizontally_hidden_words() {
     assert!(!t.iter().any(|w| w == "mm"), "{t:?}");
 }
 
-/// Review of `9a8af5b` (Medium): in a four-column pane, `x  ab` labelled
+/// Review of `8fb3eda` (Medium): in a four-column pane, `x  ab` labelled
 /// `ab` with its second letter off screen (a one-letter label cannot be
 /// read as a pair). Both cells must be drawn.
 #[test]
@@ -273,7 +273,7 @@ fn review_a_label_needs_both_letters_on_screen() {
     assert_eq!(targets(&ed, v), ["ab"]);
 }
 
-/// Review of `26d75ed` (Low): a zero-width word grapheme (U+1160) as a
+/// Review of `c084354` (Low): a zero-width word grapheme (U+1160) as a
 /// word's second grapheme got the second letter, which no cell shows.
 /// Both letters need a cell of their own.
 #[test]
@@ -291,7 +291,7 @@ fn review_a_zero_width_grapheme_takes_no_letter() {
     assert_eq!(starts, [8], "only bb");
 }
 
-/// Review of `26d75ed` (Low): labels stayed drawn behind a save-conflict
+/// Review of `c084354` (Low): labels stayed drawn behind a save-conflict
 /// question, which owns the keys.
 #[test]
 fn review_labels_are_not_shown_under_a_question() {
@@ -309,7 +309,7 @@ fn review_labels_are_not_shown_under_a_question() {
     assert!(!ed.awaiting_input());
 }
 
-/// Independent review of `c3843d6` (Medium): with wrap off, `g w` walked
+/// Independent review of `879ec5b` (Medium): with wrap off, `g w` walked
 /// every hidden word of each long line on screen (a 3 MB line: a second).
 /// The scan now skips hidden stretches; it finds exactly the labels the
 /// word-by-word scan finds.

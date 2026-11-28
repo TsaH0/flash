@@ -36,6 +36,12 @@ fn err(message: impl Into<String>) -> mlua::Error {
     mlua::Error::runtime(message.into())
 }
 
+/// A core error as a script sees every API error: `runtime error:
+/// <message>` (owner review of 12c: one form, the one documented).
+fn ext(e: impl std::fmt::Display) -> mlua::Error {
+    err(e.to_string())
+}
+
 /// A whole, non-negative number (offsets, lines, counts).
 fn whole(v: &Value) -> mlua::Result<usize> {
     match *v {
@@ -281,7 +287,7 @@ fn reads(reg: &mut mlua::UserDataRegistry<Editor>) {
                 )));
             }
             let text = document(ed, view_of(&view)?)?.text();
-            let slice = text.slice(from..to).map_err(mlua::Error::external)?;
+            let slice = text.slice(from..to).map_err(ext)?;
             lua.create_string(slice.to_string())
         },
     );
@@ -290,7 +296,7 @@ fn reads(reg: &mut mlua::UserDataRegistry<Editor>) {
         let text = document(ed, view_of(&view)?)?.text();
         let lines = wholes(&offsets, "lines")?
             .into_iter()
-            .map(|o| text.line_of_offset(o).map_err(mlua::Error::external))
+            .map(|o| text.line_of_offset(o).map_err(ext))
             .collect::<mlua::Result<Vec<_>>>()?;
         sequence(lua, lines.into_iter())
     });
@@ -305,9 +311,7 @@ fn reads(reg: &mut mlua::UserDataRegistry<Editor>) {
             }
             let mut spans = Vec::with_capacity(2 * lines.len());
             for line in lines {
-                let r = text
-                    .line_range_with_terminator(line)
-                    .map_err(mlua::Error::external)?;
+                let r = text.line_range_with_terminator(line).map_err(ext)?;
                 spans.extend([r.start, r.end]);
             }
             sequence(lua, spans.into_iter())
@@ -352,8 +356,8 @@ fn selections_and_edits(reg: &mut mlua::UserDataRegistry<Editor>) {
                 .0
                 .iter()
                 .map(|&[a, h]| Range::new(a, h));
-            let sel = Selection::new(ranges, primary - 1).map_err(mlua::Error::external)?;
-            ed.set_selection(view, sel).map_err(mlua::Error::external)?;
+            let sel = Selection::new(ranges, primary - 1).map_err(ext)?;
+            ed.set_selection(view, sel).map_err(ext)?;
             noted(
                 lua,
                 Effects {
@@ -410,7 +414,7 @@ fn selections_and_edits(reg: &mut mlua::UserDataRegistry<Editor>) {
                 }
                 triples.push((from..to, text));
             }
-            let changes = ChangeSet::from_edits(len, triples).map_err(mlua::Error::external)?;
+            let changes = ChangeSet::from_edits(len, triples).map_err(ext)?;
             match ed.propose(
                 view,
                 Revision::from_raw(revision),
@@ -421,7 +425,7 @@ fn selections_and_edits(reg: &mut mlua::UserDataRegistry<Editor>) {
                     Ok((Some(r.get()), None))
                 }
                 Err(ProposeError::Stale { .. }) => Ok((None, Some("stale"))),
-                Err(e) => Err(mlua::Error::external(e)),
+                Err(e) => Err(ext(e)),
             }
         },
     );
@@ -434,8 +438,7 @@ fn selections_and_edits(reg: &mut mlua::UserDataRegistry<Editor>) {
             match value {
                 Some(value) => {
                     let kept: Arc<dyn Any> = Arc::new(Kept(lua.create_registry_value(value)?));
-                    ed.set_view_state(view, owner, &key, kept)
-                        .map_err(mlua::Error::external)?;
+                    ed.set_view_state(view, owner, &key, kept).map_err(ext)?;
                     Ok(Value::Nil)
                 }
                 None => match ed
@@ -468,7 +471,7 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             let body = command_body(lua, owner, lua.create_registry_value(f)?)?;
             ed.register_command(&name, owner, &doc, body)
                 .map(drop)
-                .map_err(mlua::Error::external)
+                .map_err(ext)
         },
     );
     reg.add_method_mut(
@@ -478,16 +481,14 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             let body = command_body(lua, owner, lua.create_registry_value(f)?)?;
             ed.override_command(&name, owner, &doc, body)
                 .map(drop)
-                .map_err(mlua::Error::external)
+                .map_err(ext)
         },
     );
     reg.add_method_mut("on", |lua, ed, (kinds, f): (String, Function)| {
         let owner = ed.acting();
         let kinds = kinds_of(&kinds)?;
         let body = hook_body(lua, owner, lua.create_registry_value(f)?)?;
-        ed.subscribe(kinds, owner, body)
-            .map(drop)
-            .map_err(mlua::Error::external)
+        ed.subscribe(kinds, owner, body).map(drop).map_err(ext)
     });
     // `ed:mode(name, {insert = bool, extend = bool, cursor = "bar"})`.
     reg.add_method_mut("mode", |_, ed, (name, spec): (String, Option<Table>)| {
@@ -508,7 +509,7 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         )?;
         ed.register_mode(&name, ed.acting(), flags, cursor)
             .map(drop)
-            .map_err(mlua::Error::external)
+            .map_err(ext)
     });
     reg.add_method("mode_of", |_, ed, view: AnyUserData| {
         let view = ed
@@ -536,8 +537,7 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .iter()
             .map(|(k, c)| (k.as_str(), c.as_str()))
             .collect();
-        ed.bind_keys(ed.acting(), mode, &pairs)
-            .map_err(mlua::Error::external)
+        ed.bind_keys(ed.acting(), mode, &pairs).map_err(ext)
     });
 }
 
@@ -551,7 +551,7 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
         let default = to_option(&name, &kind, spec.get("default")?)?;
         ed.register_option(&name, ed.acting(), &doc, kind, default)
             .map(drop)
-            .map_err(mlua::Error::external)
+            .map_err(ext)
     });
     // The value `view` sees, or the global one without a view.
     reg.add_method(
@@ -582,8 +582,7 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
                 .kind
                 .clone();
             let value = to_option(&name, &kind, value)?;
-            ed.set_option(scope, id, value)
-                .map_err(mlua::Error::external)?;
+            ed.set_option(scope, id, value).map_err(ext)?;
             noted(
                 lua,
                 Effects {
@@ -609,7 +608,7 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
             let owner = ed.acting();
             let ns = ed
                 .register_namespace(&namespace_name(ed)?, owner)
-                .map_err(mlua::Error::external)?;
+                .map_err(ext)?;
             let scope = ed.scope(&scope);
             let specs = ends
                 .as_chunks::<2>()
@@ -619,10 +618,7 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
                     decoration: Some(scope),
                     ..MarkerSpec::new(start, end, ns, owner)
                 });
-            let n = ed
-                .add_markers(doc, specs)
-                .map_err(mlua::Error::external)?
-                .len();
+            let n = ed.add_markers(doc, specs).map_err(ext)?.len();
             noted(
                 lua,
                 Effects {

@@ -128,7 +128,7 @@ pub(crate) fn answer(
 /// O((nodes + ranges) log nodes + steps log nodes): the nodes are sorted
 /// once and each answer is a binary search, or for selects one sweep of
 /// the cursors in order with a heap of the nodes open there
-/// (independent review of `c3843d6`: scanning every node per range and
+/// (independent review of `879ec5b`: scanning every node per range and
 /// per step was quadratic, 1.2 s for `99999 ] f` over 40 000 functions,
 /// on the worker that highlights every document).
 pub(crate) fn resolve(

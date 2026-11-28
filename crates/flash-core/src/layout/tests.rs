@@ -438,7 +438,7 @@ proptest! {
     }
 }
 
-/// Review of `9a8af5b` (found by the release proptests; also on the tree
+/// Review of `8fb3eda` (found by the release proptests; also on the tree
 /// before 11b-2): a row ending was placed after reading a lone `\r`, and
 /// a `\n` inserted right after it (making `\r\n` a line break) counted as
 /// untouched, so the cached break stayed where the shorter line needs

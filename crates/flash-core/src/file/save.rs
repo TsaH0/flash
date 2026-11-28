@@ -166,7 +166,7 @@ pub fn save_document(
 /// Whether `a` and `b` name the same file: equal, equal once resolved as
 /// a save resolves its target (symlinks followed, `.` and `..` gone), or
 /// (Unix) two existing names of one inode, as hard links are (review of
-/// `9a8af5b`). A path that cannot be resolved is only itself.
+/// `8fb3eda`). A path that cannot be resolved is only itself.
 pub fn same_path_target(a: &Path, b: &Path) -> bool {
     a == b || matches!((resolve(a), resolve(b)), (Ok(x), Ok(y)) if x == y) || same_inode(a, b)
 }

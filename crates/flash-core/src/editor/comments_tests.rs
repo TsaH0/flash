@@ -180,7 +180,7 @@ fn review_a_line_of_wide_chars_is_commented_without_a_panic() {
     assert_eq!(toggled("  é\n", "C-c"), "  // é\n");
 }
 
-/// Review of `9a8af5b` (Low): `comment-token = ' //'` was accepted, but a
+/// Review of `8fb3eda` (Low): `comment-token = ' //'` was accepted, but a
 /// token is matched at the first non-blank, so `C-c C-c` added it twice.
 /// A token with blanks at either end is a config error; the toggle round
 /// trips with every token the config accepts.
@@ -214,7 +214,7 @@ fn review_a_token_with_edge_blanks_is_refused() {
     }
 }
 
-/// Review of `b0e476b` (Low): `comment-token = "//\n//"` was accepted; a
+/// Review of `411cae1` (Low): `comment-token = "//\n//"` was accepted; a
 /// line token cannot hold a line break (toggling twice added lines). No
 /// control characters at all.
 #[test]

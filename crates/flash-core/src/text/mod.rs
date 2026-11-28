@@ -302,7 +302,7 @@ impl Text {
         // query is put to a window holding the char before and the char
         // at `offset` instead (contiguous text, `offset` inside it); any
         // further context comes from the rope as usual (independent review
-        // of `c3843d6`: `'a\u{600}\r\n` at 4).
+        // of `879ec5b`: `'a\u{600}\r\n` at 4).
         if chunk.start == offset {
             if let Some(found) = self.boundary_in_window(&mut cursor, offset) {
                 return found;
@@ -466,7 +466,7 @@ impl Text {
         // a chunk start that is not a boundary (a Prepend before regional
         // indicators: `\u{600}🇺|🇸`), though its `is_boundary` there is
         // right; such a stop is confirmed and stepped past (independent
-        // review of `c3843d6`). Only a step crossing chunks lands on a
+        // review of `879ec5b`). Only a step crossing chunks lands on a
         // chunk start, so a step within a chunk pays nothing.
         while at > 0
             && at < len
