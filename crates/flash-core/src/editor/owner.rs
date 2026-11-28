@@ -106,3 +106,30 @@ impl Editor {
         }
     }
 }
+
+/// How many slots each registry holds, live or free (DECISIONS 123): a
+/// plugin host checks that reloads reuse them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistrySlots {
+    pub commands: usize,
+    pub hooks: usize,
+    pub modes: usize,
+    pub options: usize,
+    pub namespaces: usize,
+    pub languages: usize,
+}
+
+impl Editor {
+    /// The registries' slot counts: at most the most entries each held at
+    /// once, however many came and went.
+    pub fn registry_slots(&self) -> RegistrySlots {
+        RegistrySlots {
+            commands: self.commands.capacity(),
+            hooks: self.hooks.capacity(),
+            modes: self.modes.capacity(),
+            options: self.options.capacity(),
+            namespaces: self.namespaces.capacity(),
+            languages: self.languages.capacity(),
+        }
+    }
+}

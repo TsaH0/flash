@@ -131,7 +131,6 @@ impl<T> Slots<T> {
     }
 
     /// Slots, live, free and retired.
-    #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.slots.len()
     }

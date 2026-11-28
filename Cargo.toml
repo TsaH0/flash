@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/flash-core", "crates/flash-term", "crates/flash-syntax", "crates/flash-lsp", "crates/flash-pick", "apps/flash"]
+members = ["crates/flash-core", "crates/flash-term", "crates/flash-syntax", "crates/flash-lsp", "crates/flash-pick", "crates/flash-plugin", "apps/flash"]
 # Vendored dependencies are patches, not workspace members.
 exclude = ["vendor", "crates/flash-core/fuzz"]
 
@@ -23,6 +23,7 @@ flash-term = { path = "crates/flash-term" }
 flash-syntax = { path = "crates/flash-syntax" }
 flash-lsp = { path = "crates/flash-lsp" }
 flash-pick = { path = "crates/flash-pick" }
+flash-plugin = { path = "crates/flash-plugin" }
 # Pinned exactly: Text's line model and validation are written against this
 # version's behaviour (docs/PLAN.md section 2.3).
 crop = { version = "=0.4.3", features = ["graphemes"] }
@@ -62,6 +63,10 @@ frizbee = "=0.13.0"
 # The file pickers' walk: Helix's walker, honouring .gitignore and the
 # rest (Stage 11c-2, DECISIONS 091).
 ignore = "=0.4.34"
+# Stage 12b (DECISIONS 129-130): the Luau VM, only in flash-plugin. Pinned
+# to the cached version; `luau` alone (no JIT, `send`, `async`, `serialize`
+# or `macros`). Its vendored Luau is C++17, built by `cc`.
+mlua = { version = "=0.12.1", default-features = false, features = ["luau"] }
 
 [patch.crates-io]
 # crop 0.4.3 plus `Rope::line_breaks` (O(1)) and `Rope::chunk_at_byte` (O(log n), no allocation),

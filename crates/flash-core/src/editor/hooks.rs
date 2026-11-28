@@ -171,7 +171,6 @@ impl Hooks {
 
     /// Slots in use or free (bounded by the most subscriptions live at
     /// once).
-    #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.subs.capacity()
     }

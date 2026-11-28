@@ -400,7 +400,6 @@ impl Options {
     }
 
     /// Slots in use or free (bounded by the most options live at once).
-    #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.defs.capacity()
     }

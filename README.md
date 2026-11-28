@@ -35,8 +35,9 @@ implemented; Flash is not a drop-in replacement for Helix or Neovim.
 
 ## Getting started
 
-Build from source on Linux with Rust 1.89 or newer and a C compiler (for the
-bundled Tree-sitter parsers).
+Build from source on Linux with Rust 1.89 or newer, a C compiler (for the
+bundled Tree-sitter parsers) and a C++17 compiler (for the bundled Luau
+plugin VM; `c++`, `g++` or `clang++` on `PATH`, or set `CXX`).
 
 ```sh
 git clone https://github.com/TsaH0/flash.git

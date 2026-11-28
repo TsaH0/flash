@@ -1,0 +1,341 @@
+//! The VM and its boundary, on a real `Editor` (Stage 12b T5).
+
+use std::time::{Duration, Instant};
+
+use flash_core::{Context, Editor, Text, ViewId};
+
+use super::*;
+
+fn editor(s: &str) -> (Editor, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from(s), None);
+    let view = ed.open_view(doc).unwrap();
+    (ed, view)
+}
+
+fn text(ed: &Editor, v: ViewId) -> String {
+    ed.view_document(v).unwrap().1.text().to_string()
+}
+
+fn host() -> Host {
+    Host::new(Limits::default()).unwrap()
+}
+
+fn run(ed: &mut Editor, name: &str) {
+    ed.run_named(name, &Context::default());
+}
+
+#[test]
+fn a_script_command_runs_and_edits_through_a_proposal() {
+    let (mut ed, v) = editor("abc");
+    let mut h = host();
+    let id = h
+        .load(
+            &mut ed,
+            "shout",
+            r#"
+            local ed = ...
+            ed:command("shout", function(ed, arg)
+                local v = ed:focus()
+                ed:propose(v, ed:revision(v), { 0, 0, arg or "!" })
+            end)
+            ed:command("late", function(ed)
+                local v = ed:focus()
+                local rev = ed:revision(v)
+                ed:propose(v, rev, { 0, 0, "x" })
+                local ok, why = ed:propose(v, rev, { 0, 0, "y" })
+                error(why)
+            end)
+            "#,
+        )
+        .unwrap();
+    let owner = h.owner(id).unwrap();
+    let cmd = ed.commands().id("shout").unwrap();
+    assert_eq!(ed.commands().info(cmd).unwrap().owner, owner);
+    ed.run_named(
+        "shout",
+        &Context {
+            arg: Some("hi"),
+            ..Context::default()
+        },
+    );
+    assert_eq!(text(&ed, v), "hiabc");
+    assert_eq!(h.take_error(), None);
+    ed.undo(v).unwrap();
+    assert_eq!(text(&ed, v), "abc", "one undo step");
+    run(&mut ed, "late");
+    assert_eq!(text(&ed, v), "xabc", "the stale proposal changed nothing");
+    match h.take_error() {
+        Some(PluginError::Runtime(why)) => assert!(why.contains("stale"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(ed.message().contains("stale"), "{}", ed.message());
+}
+
+#[test]
+fn script_commands_nest_through_run_up_to_64() {
+    let (mut ed, v) = editor("abc");
+    let mut h = host();
+    h.load(
+        &mut ed,
+        "loop",
+        r#"
+        local ed = ...
+        ed:command("a", function(ed) ed:run("b") end)
+        ed:command("b", function(ed) ed:run("a") end)
+        ed:command("edit", function(ed)
+            local v = ed:focus()
+            ed:propose(v, ed:revision(v), { 0, 0, "ok" })
+        end)
+        "#,
+    )
+    .unwrap();
+    run(&mut ed, "a");
+    assert_eq!(
+        h.take_error(),
+        Some(PluginError::Runtime("command nesting over 64".into()))
+    );
+    run(&mut ed, "edit");
+    assert_eq!(text(&ed, v), "okabc", "the editor is usable");
+    assert_eq!(h.take_error(), None);
+}
+
+#[test]
+fn an_inner_script_cannot_use_the_outer_handle() {
+    let (mut ed, _) = editor("abc");
+    let mut h = host();
+    h.load(
+        &mut ed,
+        "nest",
+        r#"
+        local ed = ...
+        local outer
+        ed:command("outer", function(ed) outer = ed; ed:run("inner") end)
+        ed:command("inner", function(ed)
+            local ok, e = pcall(function() return outer:focus() end)
+            assert(not ok)
+            error(tostring(e))
+        end)
+        "#,
+    )
+    .unwrap();
+    run(&mut ed, "outer");
+    match h.take_error() {
+        Some(PluginError::Runtime(e)) => assert!(e.contains("borrow"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_handle_kept_past_its_call_is_dead() {
+    let (mut ed, _) = editor("abc");
+    let mut h = host();
+    h.load(
+        &mut ed,
+        "keep",
+        r#"
+        local loaded = ...
+        local kept
+        loaded:command("keep", function(ed) kept = ed end)
+        loaded:command("use", function(ed)
+            local ok, e = pcall(function() return kept:focus() end)
+            local ok2, e2 = pcall(function() return loaded:focus() end)
+            assert(not ok and not ok2)
+            error(tostring(e) .. " / " .. tostring(e2))
+        end)
+        "#,
+    )
+    .unwrap();
+    run(&mut ed, "keep");
+    run(&mut ed, "use");
+    match h.take_error() {
+        Some(PluginError::Runtime(e)) => {
+            assert_eq!(e.matches("destructed").count(), 2, "{e}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_runaway_command_is_interrupted_at_its_budget() {
+    let (mut ed, v) = editor("abc");
+    let budget = Duration::from_millis(20);
+    let mut h = Host::new(Limits {
+        command_budget: budget,
+        ..Limits::default()
+    })
+    .unwrap();
+    h.load(
+        &mut ed,
+        "spin",
+        r#"
+        local ed = ...
+        ed:command("spin", function() while true do end end)
+        ed:command("poll", function(ed)
+            while true do ed:revision(ed:focus()) end
+        end)
+        "#,
+    )
+    .unwrap();
+    let before = ed.view_document(v).unwrap().1.revision();
+    for name in ["spin", "poll"] {
+        let start = Instant::now();
+        run(&mut ed, name);
+        let took = start.elapsed();
+        assert_eq!(h.take_error(), Some(PluginError::Interrupted), "{name}");
+        assert!(took >= budget, "{name}: {took:?}");
+        assert!(
+            took < budget + Duration::from_millis(10),
+            "{name}: {took:?}"
+        );
+        assert_eq!(text(&ed, v), "abc");
+        assert_eq!(ed.view_document(v).unwrap().1.revision(), before);
+    }
+}
+
+#[test]
+fn the_memory_limit_refuses_and_keeps_the_editor() {
+    let (mut ed, v) = editor("abc");
+    let mut h = Host::new(Limits {
+        command_budget: Duration::from_secs(10),
+        ..Limits::default()
+    })
+    .unwrap();
+    h.load(
+        &mut ed,
+        "hog",
+        r#"
+        local ed = ...
+        ed:command("hog", function(ed)
+            local v = ed:focus()
+            ed:propose(v, ed:revision(v), { 0, 0, "kept" })
+            local t = {}
+            for i = 1, 100000000 do t[i] = string.rep("x", 64) .. i end
+        end)
+        ed:command("after", function(ed)
+            local v = ed:focus()
+            ed:propose(v, ed:revision(v), { 0, 0, "+" })
+        end)
+        "#,
+    )
+    .unwrap();
+    run(&mut ed, "hog");
+    assert_eq!(h.take_error(), Some(PluginError::Memory));
+    assert_eq!(text(&ed, v), "keptabc", "the earlier proposal stays, whole");
+    h.collect();
+    run(&mut ed, "after");
+    assert_eq!(h.take_error(), None);
+    assert_eq!(text(&ed, v), "+keptabc");
+}
+
+const RELOADED: &str = r#"
+    local ed = ...
+    local v = ed:focus()
+    ed:command("one", function() end)
+    ed:command("two", function() end)
+    ed:on("selection", function() end)
+    ed:state(v, "k", { 1, 2, 3 })
+"#;
+
+#[test]
+fn unload_removes_everything_and_frees_the_vm_memory() {
+    let (mut ed, v) = editor("abc");
+    let mut h = host();
+    let baseline = ed.registry_slots();
+    let first = h.load(&mut ed, "p", RELOADED).unwrap();
+    let owner = h.owner(first).unwrap();
+    assert!(ed.view_state(v, owner, "k").is_some());
+    h.unload(&mut ed, first);
+    assert!(ed.view_state(v, owner, "k").is_none());
+    assert_eq!(ed.commands().id("one"), None);
+    h.collect();
+    let after_one = h.used_memory();
+    let one_load = ed.registry_slots();
+    for _ in 0..100 {
+        let id = h.load(&mut ed, "p", RELOADED).unwrap();
+        h.unload(&mut ed, id);
+    }
+    h.collect();
+    assert_eq!(
+        ed.registry_slots(),
+        one_load,
+        "slots reused, from {baseline:?}"
+    );
+    let grown = h.used_memory().abs_diff(after_one);
+    assert!(grown <= 64 * 1024, "VM memory moved {grown} bytes");
+    assert_eq!(h.owner(first), None, "an unloaded plugin is gone");
+}
+
+#[test]
+fn a_plugin_unloading_itself_from_its_command_is_safe() {
+    let (mut ed, _) = editor("abc");
+    let mut h = host();
+    let id = h
+        .load(
+            &mut ed,
+            "bye",
+            r#"
+            local ed = ...
+            ed:command("bye", function(ed)
+                ed:unload()
+                local ok = pcall(function() ed:command("again", function() end) end)
+                ed:notify(ok and "registered" or "refused")
+            end)
+            "#,
+        )
+        .unwrap();
+    run(&mut ed, "bye");
+    assert_eq!(ed.message(), "refused");
+    assert_eq!(ed.commands().id("bye"), None);
+    assert_eq!(ed.commands().id("again"), None);
+    h.unload(&mut ed, id);
+    assert_eq!(h.owner(id), None);
+}
+
+#[test]
+fn the_sandbox_has_no_io() {
+    let (mut ed, _) = editor("abc");
+    let mut h = host();
+    h.load(
+        &mut ed,
+        "probe",
+        r#"
+        local ed = ...
+        local seen = {
+            type(io), type(os), type(require), type(loadstring), type(load),
+            type(dofile), type(print), type(math.random), type(math.randomseed),
+            type(debug), type(getfenv), type(setfenv),
+        }
+        x_leaked = 1
+        local frozen = not pcall(function() string.rep = nil end)
+        ed:notify(table.concat(seen, ",") .. (frozen and " frozen" or " writable"))
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        ed.message(),
+        "nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil frozen"
+    );
+    h.load(&mut ed, "other", "local ed = ... ed:notify(type(x_leaked))")
+        .unwrap();
+    assert_eq!(ed.message(), "nil", "plugins do not share globals");
+}
+
+#[test]
+fn a_load_error_is_reported_and_registers_nothing() {
+    let (mut ed, _) = editor("abc");
+    let mut h = host();
+    assert!(matches!(
+        h.load(&mut ed, "bad", "local x = "),
+        Err(PluginError::Load(_))
+    ));
+    assert!(matches!(
+        h.load(
+            &mut ed,
+            "half",
+            "local ed = ... ed:command('half', function() end) error('boom')"
+        ),
+        Err(PluginError::Runtime(e)) if e.contains("boom")
+    ));
+    assert_eq!(ed.commands().id("half"), None, "a failed load is undone");
+}

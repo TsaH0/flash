@@ -185,7 +185,6 @@ impl Commands {
     }
 
     /// Slots in use or free (bounded by the most commands live at once).
-    #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.entries.capacity()
     }
