@@ -581,7 +581,7 @@ impl Editor {
         origin: Option<ViewId>,
         at: Option<crate::LineCol>,
     ) -> Effects {
-        self.requests.push(Request::Open {
+        self.request(Request::Open {
             path,
             target: OpenTarget {
                 origin,

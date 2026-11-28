@@ -237,6 +237,17 @@ impl Commands {
         self.by_name.get(name).copied()
     }
 
+    /// The command at the bottom of `name`'s stack of overrides: what a key
+    /// binding holds. Running it runs the top, so the binding follows
+    /// overrides as they come and go (Stage 12c final review).
+    pub fn base(&self, name: &str) -> Option<CommandId> {
+        let mut id = self.id(name)?;
+        while let Some(beneath) = self.entries.get(id.0).and_then(|e| e.beneath) {
+            id = beneath;
+        }
+        Some(id)
+    }
+
     pub fn info(&self, id: CommandId) -> Option<CommandInfo<'_>> {
         let e = self.entries.get(id.0)?;
         Some(CommandInfo {
@@ -448,7 +459,7 @@ impl Editor {
                 };
                 let id = self
                     .commands
-                    .id(name)
+                    .base(name)
                     .ok_or_else(|| BindError::UnknownCommand(name.to_owned()))?;
                 let arg = arg.filter(|a| !a.is_empty()).map(Arc::from);
                 Ok((seq, super::Bind::Command { id, arg }))

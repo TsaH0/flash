@@ -203,3 +203,28 @@ fn bind_keys_takes_an_argument_like_the_config() {
         "a blank argument is none"
     );
 }
+
+#[test]
+fn keys_bound_during_an_override_outlive_it() {
+    let (mut ed, v) = editor("abcd");
+    let p = ed.new_owner("p").unwrap();
+    ed.override_command("delete-selection", p, "", says("p"))
+        .unwrap();
+    // The user's config is read again, and another plugin binds a key,
+    // both while p's override is on top.
+    ed.load_config("test", Some("[keys.normal]\nQ = \"delete-selection\"\n"));
+    let q = ed.new_owner("q").unwrap();
+    ed.bind_keys(q, crate::ModeId::NORMAL, &[("W", "delete-selection")])
+        .unwrap();
+    press(&mut ed, "Q");
+    assert_eq!(ed.message(), "p", "the override runs while it lives");
+    ed.remove_owner(p);
+    press(&mut ed, "Q");
+    assert_eq!(
+        text(&ed, v),
+        "bcd",
+        "the user's key reaches the command beneath"
+    );
+    press(&mut ed, "W");
+    assert_eq!(text(&ed, v), "cd", "so does the other plugin's");
+}

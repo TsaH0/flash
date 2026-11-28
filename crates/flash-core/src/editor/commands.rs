@@ -622,12 +622,43 @@ impl Editor {
     // ---- key commands ----
 
     pub(crate) fn request(&mut self, request: Request) {
+        // A plugin's code may not reach files or the system clipboard
+        // through the editor's own commands (Stage 12c final review): no
+        // saving to another path, no opening, no OSC 52.
+        if let Some(plugin) = self.plugin_acting()
+            && let Some(what) = self.refused_to_plugins(&request)
+        {
+            let name = self.owner_name(plugin).unwrap_or("?").to_owned();
+            self.notify(format_args!("plugin {name} may not {what}"));
+            return;
+        }
         if let Request::Save { doc, .. } = &request
             && let Some(owed) = self.saves_owed.entry(*doc)
         {
             *owed.or_insert(0) += 1;
         }
         self.requests.push(request);
+    }
+
+    /// The plugin whose code is running, if any: an owner from
+    /// [`Editor::new_owner`] acting, not the user's or the built-ins'.
+    pub(crate) fn plugin_acting(&self) -> Option<super::Owner> {
+        let owner = self.acting();
+        super::owner::is_plugin(owner).then_some(owner)
+    }
+
+    /// What `request` would do that a plugin may not, if anything.
+    fn refused_to_plugins(&self, request: &Request) -> Option<&'static str> {
+        match request {
+            Request::Save { doc, path, .. }
+                if self.documents.get(*doc).and_then(|d| d.path()) != Some(path.as_path()) =>
+            {
+                Some("write other files")
+            }
+            Request::Open { .. } => Some("open files"),
+            Request::Clipboard { .. } => Some("use the system clipboard"),
+            _ => None,
+        }
     }
 
     pub(crate) fn open_prompt(&mut self, kind: PromptKind, label: impl Into<String>) -> Effects {

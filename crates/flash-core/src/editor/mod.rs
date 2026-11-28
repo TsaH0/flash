@@ -154,6 +154,8 @@ pub(crate) mod proptests;
 #[cfg(test)]
 mod registers_tests;
 #[cfg(test)]
+mod sandbox_tests;
+#[cfg(test)]
 mod selections_tests;
 #[cfg(test)]
 mod substitute_tests;
@@ -1362,7 +1364,10 @@ impl Editor {
             count,
             arg: action.arg.as_deref(),
         };
-        let fx = self.run(action.command, &cx);
+        let fx = match action.acting {
+            Some(plugin) => self.acting_as(plugin, |ed| ed.run(action.command, &cx)),
+            None => self.run(action.command, &cx),
+        };
         self.command_register = None;
         if self.count.is_some() {
             Effects {

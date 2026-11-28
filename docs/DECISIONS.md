@@ -4869,3 +4869,30 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `docs/stages/stage-12c.md`; the owner decides.
 - **Evidence:** `docs/stages/stage-12c.md`; the tests named there.
 
+## 150 — Stage 12c final review: what plugins may reach, and stable bindings
+
+- **Date:** 2026-11-29 (the branch review, in this session, without a
+  paid agent at the owner's request).
+- **Fixed (security):** a plugin could write any path and read any file
+  through Flash's own commands: `ed:run("save", "~/.bashrc")` after
+  proposing its content; `ed:run("open", path)` followed by `ed:text`.
+  T6's key arguments widened this, because a plugin layer's `Q = "open x"`
+  ran as the user. Now, while a plugin acts, `Editor::request` refuses a
+  `Save` to any path but the document's own, every `Open` (the picker's
+  included, now routed through `request`), and `Clipboard`. Writes to
+  `+`/`*` fail with "plugin p may not use the system clipboard". A plugin
+  layer's binding with an argument runs with that plugin acting
+  (`Action.acting`).
+  - **Amends 127:** a plugin may still save a document to its own path
+    and start what the compile prompt and `recompile` start, but saves
+    elsewhere and opens are no longer possible.
+  - Tests: `sandbox_tests` (7), `a_plugin_cannot_open_a_file_through_the_picker`.
+- **Fixed:** a key bound while a command was overridden (`:config-reload`,
+  or another plugin's `bind_keys`) held the override's ID, and went dead
+  when the override was removed. Bindings now hold the bottom of the
+  name's stack (`Commands::base`), and running climbs to the top as
+  before. Test: `keys_bound_during_an_override_outlive_it`.
+- **Not reachable, left as is:** a new shell command from a plugin.
+  `compile` and `shell-pipe` only open prompts, and nothing lets a plugin
+  type into one.
+

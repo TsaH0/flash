@@ -26,6 +26,7 @@ fn act(n: u32) -> Action {
     Action {
         command: CommandId::at(n),
         arg: None,
+        acting: None,
     }
 }
 
