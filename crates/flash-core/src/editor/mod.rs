@@ -1369,6 +1369,13 @@ impl Editor {
                         }
                     }
                     (None, Some(view)) => {
+                        if matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '\'' | '"' | '`')
+                            && self.auto_pairs_enabled(view)
+                        {
+                            return self.edit(view, true, |t, sel, _| {
+                                Transaction::type_delimiter(t, sel, c)
+                            });
+                        }
                         self.edit(view, true, |t, sel, _| Transaction::insert(t, sel, s))
                     }
                     (None, None) => Effects::default(),
@@ -1381,6 +1388,11 @@ impl Editor {
     }
 
     // ---- commands used by the key map ----
+
+    fn auto_pairs_enabled(&self, view: ViewId) -> bool {
+        self.view(view).is_some_and(|v| v.mode() == ModeId::INSERT)
+            && self.option(OptionId::AUTO_PAIRS, Some(view)) == Some(OptionValue::Bool(true))
+    }
 
     /// Builds a transaction for `view` with `make` and commits it at the
     /// current time; `group`: as typing, which may join the open undo group.
@@ -1398,6 +1410,7 @@ impl Editor {
             return Effects::default();
         };
         let before = doc.revision();
+        let version = doc.selection_version(view);
         let mut commit_ns = None;
         let result = match doc.selection(view) {
             Some(sel) => make(doc.text(), sel, doc.line_ending())
@@ -1410,17 +1423,20 @@ impl Editor {
                 }),
             None => Err(CommitError::NoSuchView(view)),
         };
+        let moved = version != doc.selection_version(view);
         if let Some(ns) = commit_ns {
             self.last_commit_ns = ns;
         }
         let changed = result.as_ref().is_ok_and(|&after| after != before);
         if changed {
             self.emit_document(view, before, true);
+        } else if moved {
+            self.emit(EditorEvent::SelectionChanged { view });
         }
         let error = result.err().map(|e| self.commit_error_text(view, &e));
         Effects {
             text: changed,
-            selection: changed,
+            selection: changed || moved,
             message: self.report(error),
             ..Effects::default()
         }

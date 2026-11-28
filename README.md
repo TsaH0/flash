@@ -76,6 +76,11 @@ line-numbers = "relative"
 lsp = true
 ```
 
+Add `auto-pairs = true` under `[options]` to pair parentheses, brackets, braces,
+quotes, and backticks in Insert mode. Type the closing delimiter to move past
+it, or press Backspace between an empty pair to remove both characters.
+Auto-pairing is off by default and does not change pasted text.
+
 Language servers are installed separately. For Rust, the defaults already
 configure `rust-analyzer`; put it on your `PATH` and open a Rust file in a
 Cargo project. The default configuration also shows how to add your own

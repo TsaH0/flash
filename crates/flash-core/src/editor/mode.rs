@@ -287,9 +287,14 @@ impl Editor {
     /// The cursor shape for the input mode, as `view` resolves the mode's
     /// option.
     pub fn cursor_shape(&self, view: Option<ViewId>) -> CursorShape {
+        let mode = if self.picker.is_none() && self.completion_open() {
+            ModeId::COMPLETION
+        } else {
+            self.input_mode()
+        };
         let shape = self
             .modes
-            .cursor_option(self.input_mode())
+            .cursor_option(mode)
             .and_then(|o| self.option(o, view));
         match shape {
             Some(OptionValue::Choice(1)) => CursorShape::Bar,

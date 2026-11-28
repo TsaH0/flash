@@ -619,6 +619,32 @@ fn a_wide_character_cut_by_the_right_edge_is_spaces() {
 }
 
 #[test]
+fn configured_thin_normal_cursor_preserves_the_rest_of_the_selection() {
+    let mut ed = Editor::new(20, 3);
+    let doc = ed.open(Text::from("abcd"), None);
+    let v = ed.open_view(doc).unwrap();
+    set(&mut ed, "line-numbers", "off");
+    set(&mut ed, "cursor-shape-normal", "underline");
+    ed.set_selection(v, Selection::single(Range::new(0, 3)))
+        .unwrap();
+    let s = screen(&ed);
+    assert_eq!(s.cursor, Some((2, 0)));
+    assert_eq!(s.reversed[0][..3], [true, true, false]);
+}
+
+#[test]
+fn entering_insert_does_not_paint_a_block_under_the_beam() {
+    let mut ed = Editor::new(20, 3);
+    let doc = ed.open(Text::from(" abc"), None);
+    ed.open_view(doc).unwrap();
+    set(&mut ed, "line-numbers", "off");
+    ed.handle(&plain(KeyCode::Char('i')));
+    let s = screen(&ed);
+    assert_eq!(s.cursor, Some((0, 0)));
+    assert!(!s.reversed[0][0], "selection masks the insert beam");
+}
+
+#[test]
 fn selections_and_secondary_cursors_are_reversed() {
     let mut ed = editor_with("abcdef\nxy", 20, 4);
     let view = ed.focus().unwrap();
@@ -1766,6 +1792,25 @@ fn a_popup_without_room_for_a_border_is_drawn_without_one() {
 }
 
 #[test]
+fn completion_cursor_shape_only_applies_while_list_is_open() {
+    use flash_core::lsp::{CompletionItem, ReplyBody};
+    let (mut ed, v) = lsp_editor("", 20, 5, 0);
+    ed.set_mode(v, flash_core::ModeId::INSERT);
+    set(&mut ed, "cursor-shape-completion", "underline");
+    let item = CompletionItem {
+        label: "abc".into(),
+        filter: "abc".into(),
+        insert: "abc".into(),
+        replace: None,
+        additional: vec![],
+    };
+    answer(&mut ed, "complete", ReplyBody::Completion(vec![item]));
+    assert_eq!(ed.cursor_shape(Some(v)), flash_core::CursorShape::Underline);
+    ed.handle(&plain(KeyCode::Esc));
+    assert_eq!(ed.cursor_shape(Some(v)), flash_core::CursorShape::Bar);
+}
+
+#[test]
 fn the_completion_list_keeps_its_selected_item_in_view() {
     use flash_core::lsp::{CompletionItem, ReplyBody};
     let (mut ed, view) = lsp_editor("\n", 30, 14, 0);
@@ -2394,6 +2439,43 @@ fn previewed(ed: &mut Editor, path: &str, preview: flash_core::picker::Preview) 
         path: PathBuf::from(path),
         preview,
     });
+}
+
+#[test]
+fn file_preview_uses_global_tab_stops() {
+    let mut ed = files_picker();
+    set(&mut ed, "tab-width", "8");
+    previewed(
+        &mut ed,
+        "/w/a.txt",
+        flash_core::picker::Preview::Text(Text::from("\tx")),
+    );
+    assert_eq!(screen(&ed).cells[4][41 + 8], 'x');
+}
+
+#[test]
+fn buffer_preview_centers_the_block_cursor_not_its_selection_end() {
+    let mut ed = Editor::new(80, 24);
+    let text = (0..30).map(|n| format!("L{n:02}\n")).collect::<String>();
+    let doc = ed.open(Text::from(text), Some("lines.rs".into()));
+    let v = ed.open_view(doc).unwrap();
+    ed.set_selection(v, Selection::single(Range::new(48, 52)))
+        .unwrap();
+    keys(&mut ed, "space b");
+    answer_picker(&mut ed);
+    assert_eq!(screen(&ed).cells[4 + 8][41..44], ['L', '1', '2']);
+}
+
+#[test]
+fn buffer_preview_uses_the_open_views_tab_stops() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("\tx"), Some("tabs.rs".into()));
+    let v = ed.open_view(doc).unwrap();
+    ed.set_option_text(flash_core::Scope::View(v), "tab-width", "2")
+        .unwrap();
+    keys(&mut ed, "space b");
+    answer_picker(&mut ed);
+    assert_eq!(screen(&ed).cells[4][41 + 2], 'x');
 }
 
 #[test]
