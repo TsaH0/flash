@@ -1,13 +1,16 @@
 # Stage 12b — The Luau measurement
 
-Status: **done, awaiting the owner's approval and the P10 decision**
-(2026-11-29). Branch `stage-12`, local commits, nothing pushed.
+Status: **approved by the owner** (2026-11-29, "continue" after the
+gate report) at `4e2de6c`, with the P10 recommendation accepted: Stage
+13's operators and `.` are native (DECISIONS 136). Branch `stage-12`,
+local commits, nothing pushed.
 
 **Verdict:** the gate fails on G1 (cost) and G2 (pauses), and passes G3
 (memory), G4 (replay) and G5 (repeat). By the plan's rule (P10,
 DECISIONS 131), Stage 13's operator-pending composition and `.` repeat
 are native `flash-core` primitives, and §2.10's hot-path rule ("ordinary
-editing never enters the VM") stands. The owner decides.
+editing never enters the VM") stands. The owner accepted this
+(DECISIONS 136).
 
 - Plan: `docs/superpowers/plans/2026-11-27-stage-12ab-plugin-core-and-luau-measurement.md`,
   Tasks 5–7. Decisions P8–P10 are DECISIONS 129–131.

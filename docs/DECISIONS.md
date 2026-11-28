@@ -4709,3 +4709,20 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Note for the owner:** G2's p99.9 bound sits below the native
   baseline. If Luau operators are revisited, the bound needs restating
   relative to native, as G1's is.
+
+## 136 — Stage 12b approved; Stage 13's operators are native (P10)
+
+- **Date:** 2026-11-29. The owner answered the 12b gate report
+  (`docs/stages/stage-12b.md`) with "continue": 12b is approved at
+  `4e2de6c`, with the report's rulings and deferred minors as listed
+  there, and the P10 recommendation (DECISIONS 135) is accepted.
+- **Consequence:** Stage 13's operator-pending composition and `.` repeat
+  are native `flash-core` primitives (a target registry and a repeat
+  record), and §2.10's hot-path rule stands unamended. Luau stays off the
+  per-key path for ordinary editing; 12c's API is designed for commands,
+  bulk motions and text objects, and light hooks, as the measurements
+  support.
+- **Open:** G2's p99.9 bound (25 µs) sits below native's own p99.9; it is
+  restated relative to native only if Luau operators are revisited.
+- The approval rests on the report; the owner did not re-run the tests or
+  benchmarks. 12c is planned next and needs its own approval.
