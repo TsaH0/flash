@@ -559,8 +559,11 @@ have been verified by the PTY measurements.
   core) approved by the owner (2026-11-28) at `ca3a621`** (DECISIONS 133)
   (`docs/stages/stage-12a.md`): owners, slot-reusing registries, owned
   option kinds, revision-checked proposals, per-view plugin state, owned
-  pending work. 12b (`flash-plugin`, the Luau measurement, the Stage 13
-  gate) in progress on the same branch.
+  pending work. **12b (`flash-plugin`, the Luau measurement, the Stage 13
+  gate) done, awaiting the owner's approval and the P10 decision**
+  (`docs/stages/stage-12b.md`; DECISIONS 134–135): the gate fails G1 and
+  G2, so the report recommends native operators and `.` for Stage 13.
+  12c (the script API) is planned after the approval.
 - Stage 13 (owner request 2026-11-22, PLAN revision 5): a Neovim keymap
   preset beside Helix's, after Stage 12; design and parity table approved
   before it is built.

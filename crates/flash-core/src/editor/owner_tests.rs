@@ -272,3 +272,38 @@ fn delivery_cost_does_not_grow_with_removed_hooks() {
     assert_eq!(ed.hooks.scanned, 4, "only live subscribers are scanned");
     assert!(ed.hooks.capacity() <= 5);
 }
+
+#[test]
+fn a_plugin_binds_keys_by_command_name_until_it_is_removed() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("abc"), None);
+    let view = ed.open_view(doc).unwrap();
+    let o = plugin(&mut ed, "p");
+    let hit = Rc::new(Cell::new(0));
+    let h = Rc::clone(&hit);
+    ed.register_command("ping", o, "", move |_, cx| {
+        h.set(h.get() + cx.count());
+        Effects::default()
+    })
+    .unwrap();
+    ed.bind_keys(o, ModeId::NORMAL, &[("Q", "ping"), ("g Q", "ping")])
+        .unwrap();
+    crate::editor::test_keys::press(&mut ed, "Q 3 g Q");
+    assert_eq!(hit.get(), 4, "one, then three");
+    assert!(matches!(
+        ed.bind_keys(o, ModeId::NORMAL, &[("Q", "no-such-command")]),
+        Err(BindError::UnknownCommand(_))
+    ));
+    assert!(matches!(
+        ed.bind_keys(o, ModeId::NORMAL, &[("not a key!", "ping")]),
+        Err(BindError::Keys { .. })
+    ));
+    ed.remove_owner(o);
+    crate::editor::test_keys::press(&mut ed, "Q");
+    assert_eq!(hit.get(), 4, "the layer went with its owner");
+    assert_eq!(
+        ed.bind_keys(o, ModeId::NORMAL, &[("Q", "move-left")]),
+        Err(BindError::Retired(o))
+    );
+    assert!(ed.view(view).is_some());
+}

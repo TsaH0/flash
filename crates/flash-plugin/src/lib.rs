@@ -213,3 +213,5 @@ impl Host {
         &self.lua
     }
 }
+#[cfg(test)]
+mod operator_tests;
