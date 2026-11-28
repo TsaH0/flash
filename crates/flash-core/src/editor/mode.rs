@@ -195,7 +195,7 @@ impl Editor {
                 &format!("cursor-shape-{name}"),
                 owner,
                 "Cursor shape in this mode: block, bar, or underline.",
-                OptionKind::Choice(SHAPES),
+                OptionKind::choice(SHAPES),
                 OptionValue::Choice(cursor as u16),
             )
             .map_err(|_| ModeError::Duplicate(name.to_owned()))?;

@@ -300,7 +300,7 @@ fn default_options_are_defaults() {
             .info(crate::OptionId::TAB_WIDTH)
             .unwrap()
             .default,
-        crate::OptionValue::Int(6)
+        &crate::OptionValue::Int(6)
     );
 }
 

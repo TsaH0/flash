@@ -1,6 +1,7 @@
 //! Option registry and scopes, alone and through the editor.
 
 use std::num::NonZeroU8;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
@@ -76,15 +77,15 @@ fn registering_removing_and_owners() {
     let plugin = Owner(7);
     let kind = OptionKind::Int { min: 0, max: 3 };
     assert_eq!(
-        o.register("tab-width", plugin, "", kind, OptionValue::Int(0)),
+        o.register("tab-width", plugin, "", kind.clone(), OptionValue::Int(0)),
         Err(OptionError::Duplicate("tab-width".into()))
     );
     assert!(
-        o.register("x", plugin, "", kind, OptionValue::Int(9))
+        o.register("x", plugin, "", kind.clone(), OptionValue::Int(9))
             .is_err()
     );
     let a = o
-        .register("a", plugin, "", kind, OptionValue::Int(1))
+        .register("a", plugin, "", kind.clone(), OptionValue::Int(1))
         .unwrap();
     let b = o
         .register("b", plugin, "", OptionKind::Bool, OptionValue::Bool(false))
@@ -96,9 +97,9 @@ fn registering_removing_and_owners() {
     assert_eq!(o.get(a, None, None), None);
     assert!(o.set(Scope::Global, a, OptionValue::Int(1)).is_err());
     assert!(o.remove(a).is_err());
-    // A new option never reuses a removed ID.
+    // A new option never gets a removed option's ID (its slot, maybe).
     let c = o
-        .register("a", plugin, "", kind, OptionValue::Int(0))
+        .register("a", plugin, "", kind.clone(), OptionValue::Int(0))
         .unwrap();
     assert_ne!(c, a);
     o.remove_owner(plugin);
@@ -209,4 +210,101 @@ fn group_pause_and_line_ending_reach_documents() {
     // The tab-width wrapper still works.
     ed.set_tab_width(NonZeroU8::new(2).unwrap());
     assert_eq!(ed.tab_width().get(), 2);
+}
+
+// ---- owned kinds and string options (Stage 12a T2, DECISIONS 124) ----
+
+#[test]
+fn a_runtime_choice_option_owns_its_names() {
+    let mut ed = Editor::new(80, 24);
+    let o = ed.new_owner("p").unwrap();
+    let (alpha, beta) = (String::from("alpha"), String::from("beta"));
+    let kind = OptionKind::choice(&[&alpha, &beta]);
+    let id = ed
+        .register_option("greek", o, "", kind, OptionValue::Choice(0))
+        .unwrap();
+    drop((alpha, beta));
+    ed.set_option_text(Scope::Global, "greek", "beta").unwrap();
+    assert_eq!(ed.option(id, None), Some(OptionValue::Choice(1)));
+    assert_eq!(ed.options().format(id, OptionValue::Choice(1)), "beta");
+    assert!(ed.set_option_text(Scope::Global, "greek", "gamma").is_err());
+}
+
+#[test]
+fn a_string_option_takes_strings_up_to_its_max() {
+    let mut ed = Editor::new(80, 24);
+    let o = ed.new_owner("p").unwrap();
+    let id = ed
+        .register_option(
+            "my-str",
+            o,
+            "",
+            OptionKind::Str { max_len: 8 },
+            OptionValue::Str("".into()),
+        )
+        .unwrap();
+    ed.set_option_text(Scope::Global, "my-str", "abcdefgh")
+        .unwrap();
+    assert_eq!(ed.option(id, None), Some(OptionValue::Str("abcdefgh".into())));
+    assert_eq!(ed.options().format(id, OptionValue::Str("x y".into())), "x y");
+    assert!(matches!(
+        ed.set_option_text(Scope::Global, "my-str", "abcdefghi"),
+        Err(OptionError::Invalid { .. })
+    ));
+    assert!(matches!(
+        ed.set_option(Scope::Global, id, OptionValue::Int(3)),
+        Err(OptionError::Invalid { .. })
+    ));
+    assert!(
+        ed.register_option(
+            "too-long",
+            o,
+            "",
+            OptionKind::Str { max_len: 2 },
+            OptionValue::Str("abc".into()),
+        )
+        .is_err(),
+        "the default must fit too"
+    );
+}
+
+#[test]
+fn a_string_option_is_set_from_config() {
+    let mut ed = Editor::new(80, 24);
+    let o = ed.new_owner("p").unwrap();
+    let id = ed
+        .register_option(
+            "my-str",
+            o,
+            "",
+            OptionKind::Str { max_len: 16 },
+            OptionValue::Str("".into()),
+        )
+        .unwrap();
+    ed.load_config("test", Some("[options]\nmy-str = \"x\"\n"));
+    assert_eq!(ed.config_errors(), []);
+    assert_eq!(ed.option(id, None), Some(OptionValue::Str("x".into())));
+    // A number is not a string: the entry is skipped, the rest applies.
+    ed.load_config("test", Some("[options]\nmy-str = 5\ntab-width = 2\n"));
+    assert_eq!(ed.config_errors().len(), 1, "{:?}", ed.config_errors());
+    assert_eq!(ed.option(OptionId::TAB_WIDTH, None), Some(OptionValue::Int(2)));
+    assert_eq!(ed.option(id, None), Some(OptionValue::Str("".into())));
+}
+
+#[test]
+fn removing_the_owner_drops_its_choice_names() {
+    let mut ed = Editor::new(80, 24);
+    let o = ed.new_owner("p").unwrap();
+    let names: Arc<[Box<str>]> = ["a".into(), "b".into()].into();
+    ed.register_option(
+        "pick",
+        o,
+        "",
+        OptionKind::Choice(Arc::clone(&names)),
+        OptionValue::Choice(0),
+    )
+    .unwrap();
+    assert!(Arc::strong_count(&names) > 1);
+    ed.remove_owner(o);
+    assert_eq!(Arc::strong_count(&names), 1);
 }
