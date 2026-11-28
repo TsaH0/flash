@@ -6,6 +6,6 @@ local seen = 0
 ed:on("document,selection", function(_, batch)
     seen = seen + #batch
 end)
-ed:command("standing-count", function(ed)
+ed:command("standing-count", "", function(ed)
     ed:notify("events seen: " .. seen)
 end)

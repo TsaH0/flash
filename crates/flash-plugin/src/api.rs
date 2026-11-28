@@ -1,0 +1,598 @@
+//! The script API (Stage 12c, DECISIONS 137): the editor handle's
+//! methods, each a thin adapter over one core call.
+//!
+//! Offsets are bytes and lines are 0-based; arrays in and out are flat
+//! sequences. Every method is bounded (the interrupt cannot pre-empt a
+//! host call): at most [`MAX_TEXT_BYTES`] of text, at most [`MAX_BULK`]
+//! entries in one array. The reference is `docs/reference/plugins.md`.
+
+use std::any::Any;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use flash_core::marker::MarkerSpec;
+use flash_core::{
+    ChangeSet, Context, CursorShape, Editor, Effects, ModeFlags, OptionKind, OptionValue,
+    ProposeError, Range, Revision, Scope, Selection, Transaction,
+};
+use mlua::{AnyUserData, Function, Lua, Table, UserDataMethods, Value};
+
+use crate::boundary::{
+    Kept, View, command_body, document, hook_body, kinds_of, noted, shared_of, view_of,
+};
+
+/// The most text one `ed:text` call returns.
+pub const MAX_TEXT_BYTES: usize = 1 << 20;
+/// The most entries one array passed to or returned by a method holds.
+pub const MAX_BULK: usize = 1 << 20;
+
+fn err(message: impl Into<String>) -> mlua::Error {
+    mlua::Error::runtime(message.into())
+}
+
+/// A whole, non-negative number (offsets, lines, counts).
+fn whole(v: &Value) -> mlua::Result<usize> {
+    match *v {
+        Value::Integer(n) if n >= 0 => usize::try_from(n).map_err(|_| err("offset too large")),
+        Value::Number(f) if f >= 0.0 && f.fract() == 0.0 && f < 2f64.powi(53) => Ok(f as usize),
+        _ => Err(err("offsets are whole numbers")),
+    }
+}
+
+/// The entries of `t` (a sequence), at most [`MAX_BULK`] of them.
+fn bulk(t: &Table, what: &str) -> mlua::Result<Vec<Value>> {
+    let n = t.raw_len();
+    if n > MAX_BULK {
+        return Err(err(format!("{what}: at most {MAX_BULK} entries")));
+    }
+    (1..=n).map(|i| t.raw_get::<Value>(i)).collect()
+}
+
+fn wholes(t: &Table, what: &str) -> mlua::Result<Vec<usize>> {
+    bulk(t, what)?.iter().map(whole).collect()
+}
+
+fn sequence(lua: &Lua, values: impl ExactSizeIterator<Item = usize>) -> mlua::Result<Table> {
+    let t = lua.create_table_with_capacity(values.len(), 0)?;
+    for (i, v) in values.enumerate() {
+        t.raw_set(i + 1, v)?;
+    }
+    Ok(t)
+}
+
+fn context(arg: Option<&str>, count: Option<usize>) -> Context<'_> {
+    Context {
+        arg,
+        count: count.and_then(NonZeroUsize::new),
+        ..Context::default()
+    }
+}
+
+/// The name of the plugin acting (its owner's name).
+fn plugin_name(ed: &Editor) -> mlua::Result<String> {
+    ed.owner_name(ed.acting())
+        .map(str::to_owned)
+        .ok_or_else(|| err("no plugin is acting"))
+}
+
+fn option_kind(spec: &Table) -> mlua::Result<OptionKind> {
+    let kind: String = spec.get("kind")?;
+    Ok(match kind.as_str() {
+        "bool" => OptionKind::Bool,
+        "int" => OptionKind::Int {
+            min: spec.get::<Option<i64>>("min")?.unwrap_or(i64::MIN),
+            max: spec.get::<Option<i64>>("max")?.unwrap_or(i64::MAX),
+        },
+        "choice" => {
+            let names: Vec<String> = spec.get("choices")?;
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            OptionKind::choice(&names)
+        }
+        "string" => OptionKind::Str {
+            max_len: spec.get::<Option<usize>>("max_len")?.unwrap_or(1024),
+        },
+        other => {
+            return Err(err(format!(
+                "option kind {other:?}: bool, int, choice or string"
+            )));
+        }
+    })
+}
+
+/// `value` as option kind `kind` (the registry validates ranges).
+fn to_option(kind: &OptionKind, value: Value) -> mlua::Result<OptionValue> {
+    match (kind, value) {
+        (OptionKind::Bool, Value::Boolean(b)) => Ok(OptionValue::Bool(b)),
+        (OptionKind::Int { .. }, Value::Integer(n)) => Ok(OptionValue::Int(n)),
+        (OptionKind::Int { .. }, Value::Number(f)) if f.fract() == 0.0 => {
+            Ok(OptionValue::Int(f as i64))
+        }
+        (OptionKind::Choice(names), Value::String(s)) => {
+            let s = s.to_str()?;
+            names
+                .iter()
+                .position(|n| **n == *s)
+                .and_then(|i| u16::try_from(i).ok())
+                .map(OptionValue::Choice)
+                .ok_or_else(|| err(format!("{s:?}: one of {}", names.join(", "))))
+        }
+        (OptionKind::Str { .. }, Value::String(s)) => {
+            Ok(OptionValue::Str(Arc::from(&*s.to_str()?)))
+        }
+        (kind, value) => Err(err(format!(
+            "a {} is not a value for this option ({kind:?})",
+            value.type_name()
+        ))),
+    }
+}
+
+fn from_option(lua: &Lua, kind: &OptionKind, value: &OptionValue) -> mlua::Result<Value> {
+    Ok(match (kind, value) {
+        (_, OptionValue::Bool(b)) => Value::Boolean(*b),
+        (_, OptionValue::Int(n)) => Value::Number(*n as f64),
+        (OptionKind::Choice(names), OptionValue::Choice(i)) => names
+            .get(usize::from(*i))
+            .map(|n| lua.create_string(&**n))
+            .transpose()?
+            .map_or(Value::Nil, Value::String),
+        (_, OptionValue::Choice(i)) => Value::Number(f64::from(*i)),
+        (_, OptionValue::Str(s)) => Value::String(lua.create_string(&**s)?),
+    })
+}
+
+fn option_id(ed: &Editor, name: &str) -> mlua::Result<flash_core::OptionId> {
+    ed.options()
+        .id(name)
+        .ok_or_else(|| err(format!("no option {name:?}")))
+}
+
+fn cursor_shape(name: Option<String>) -> mlua::Result<CursorShape> {
+    match name.as_deref() {
+        None | Some("block") => Ok(CursorShape::Block),
+        Some("bar") => Ok(CursorShape::Bar),
+        Some("underline") => Ok(CursorShape::Underline),
+        Some(other) => Err(err(format!("cursor {other:?}: block, bar or underline"))),
+    }
+}
+
+fn mode_id(ed: &Editor, name: &str) -> mlua::Result<flash_core::ModeId> {
+    ed.modes()
+        .id(name)
+        .ok_or_else(|| err(format!("no mode {name:?}")))
+}
+
+/// The handle's methods.
+pub(crate) fn register_editor(lua: &Lua) -> mlua::Result<()> {
+    lua.register_userdata_type::<Editor>(|reg| {
+        reads(reg);
+        selections_and_edits(reg);
+        registrations(reg);
+        options_and_markers(reg);
+        control(reg);
+    })
+}
+
+/// Views, revisions, text and lines.
+fn reads(reg: &mut mlua::UserDataRegistry<Editor>) {
+    reg.add_method("focus", |lua, ed, ()| {
+        ed.focus()
+            .map(|v| lua.create_any_userdata(View(v)))
+            .transpose()
+    });
+    reg.add_method("revision", |_, ed, view: AnyUserData| {
+        Ok(document(ed, view_of(&view)?)?.revision().get())
+    });
+    reg.add_method("len", |_, ed, view: AnyUserData| {
+        Ok(document(ed, view_of(&view)?)?.text().byte_len())
+    });
+    reg.add_method("line_count", |_, ed, view: AnyUserData| {
+        Ok(document(ed, view_of(&view)?)?.text().line_count())
+    });
+    reg.add_method(
+        "text",
+        |lua, ed, (view, from, to): (AnyUserData, Value, Value)| {
+            let (from, to) = (whole(&from)?, whole(&to)?);
+            if to < from || to - from > MAX_TEXT_BYTES {
+                return Err(err(format!(
+                    "text: at most {MAX_TEXT_BYTES} bytes, from <= to"
+                )));
+            }
+            let text = document(ed, view_of(&view)?)?.text();
+            let slice = text.slice(from..to).map_err(mlua::Error::external)?;
+            lua.create_string(slice.to_string())
+        },
+    );
+    // The line of each offset.
+    reg.add_method("lines", |lua, ed, (view, offsets): (AnyUserData, Table)| {
+        let text = document(ed, view_of(&view)?)?.text();
+        let lines = wholes(&offsets, "lines")?
+            .into_iter()
+            .map(|o| text.line_of_offset(o).map_err(mlua::Error::external))
+            .collect::<mlua::Result<Vec<_>>>()?;
+        sequence(lua, lines.into_iter())
+    });
+    // Each line's start and end (past its terminator): 2 entries a line.
+    reg.add_method(
+        "line_spans",
+        |lua, ed, (view, lines): (AnyUserData, Table)| {
+            let text = document(ed, view_of(&view)?)?.text();
+            let lines = wholes(&lines, "line_spans")?;
+            if 2 * lines.len() > MAX_BULK {
+                return Err(err(format!("line_spans: at most {MAX_BULK} entries")));
+            }
+            let mut spans = Vec::with_capacity(2 * lines.len());
+            for line in lines {
+                let r = text
+                    .line_range_with_terminator(line)
+                    .map_err(mlua::Error::external)?;
+                spans.extend([r.start, r.end]);
+            }
+            sequence(lua, spans.into_iter())
+        },
+    );
+}
+
+/// Selections, proposals and per-view state.
+fn selections_and_edits(reg: &mut mlua::UserDataRegistry<Editor>) {
+    // Every range, as one flat array: anchor, head, anchor, head, ...
+    reg.add_method("ranges", |lua, ed, view: AnyUserData| {
+        let sel = ed
+            .selection(view_of(&view)?)
+            .ok_or_else(|| err("no such view"))?;
+        if 2 * sel.ranges().len() > MAX_BULK {
+            return Err(err(format!("ranges: at most {MAX_BULK} entries")));
+        }
+        sequence(
+            lua,
+            sel.ranges()
+                .iter()
+                .flat_map(|r| [r.anchor(), r.head()])
+                .collect::<Vec<_>>()
+                .into_iter(),
+        )
+    });
+    // `ed:set_ranges(v, {anchor, head, ...}, primary)`, primary 1-based.
+    reg.add_method_mut(
+        "set_ranges",
+        |_, ed, (view, flat, primary): (AnyUserData, Table, Option<Value>)| {
+            let view = view_of(&view)?;
+            let ends = wholes(&flat, "set_ranges")?;
+            if ends.is_empty() || !ends.len().is_multiple_of(2) {
+                return Err(err("ranges: anchor, head pairs, at least one"));
+            }
+            let primary = primary.as_ref().map(whole).transpose()?.unwrap_or(1);
+            if primary == 0 || primary > ends.len() / 2 {
+                return Err(err("set_ranges: the primary is one of the ranges"));
+            }
+            let ranges = ends
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[a, h]| Range::new(a, h));
+            let sel = Selection::new(ranges, primary - 1).map_err(mlua::Error::external)?;
+            ed.set_selection(view, sel).map_err(mlua::Error::external)
+        },
+    );
+    // Edits as one flat array: from, to, text, from, to, text, ... (sorted,
+    // not overlapping). The new revision, or nil and "stale".
+    reg.add_method_mut(
+        "propose",
+        |_, ed, (view, revision, edits): (AnyUserData, Value, Table)| {
+            let view = view_of(&view)?;
+            let revision = whole(&revision)? as u64;
+            let len = document(ed, view)?.text().byte_len();
+            let values = bulk(&edits, "propose")?;
+            if !values.len().is_multiple_of(3) {
+                return Err(err("edits: from, to, text triples"));
+            }
+            let mut triples = Vec::with_capacity(values.len() / 3);
+            for edit in values.chunks(3) {
+                let (from, to) = (whole(&edit[0])?, whole(&edit[1])?);
+                let text = match &edit[2] {
+                    Value::String(s) => s.to_str()?.to_owned(),
+                    _ => return Err(err("edits: `text` is a string")),
+                };
+                if to < from {
+                    return Err(err("edits: from <= to"));
+                }
+                triples.push((from..to, text));
+            }
+            let changes = ChangeSet::from_edits(len, triples).map_err(mlua::Error::external)?;
+            match ed.propose(
+                view,
+                Revision::from_raw(revision),
+                Transaction::new(changes, None),
+            ) {
+                Ok(r) => Ok((Some(r.get()), None)),
+                Err(ProposeError::Stale { .. }) => Ok((None, Some("stale"))),
+                Err(e) => Err(mlua::Error::external(e)),
+            }
+        },
+    );
+    // `ed:state(view, key)` reads, `ed:state(view, key, value)` keeps.
+    reg.add_method_mut(
+        "state",
+        |lua, ed, (view, key, value): (AnyUserData, String, Option<Value>)| {
+            let view = view_of(&view)?;
+            let owner = ed.acting();
+            match value {
+                Some(value) => {
+                    let kept: Arc<dyn Any> = Arc::new(Kept(lua.create_registry_value(value)?));
+                    ed.set_view_state(view, owner, &key, kept)
+                        .map_err(mlua::Error::external)?;
+                    Ok(Value::Nil)
+                }
+                None => match ed
+                    .view_state(view, owner, &key)
+                    .and_then(|v| v.downcast_ref::<Kept>())
+                {
+                    Some(Kept(k)) => lua.registry_value::<Value>(k),
+                    None => Ok(Value::Nil),
+                },
+            }
+        },
+    );
+    reg.add_method_mut(
+        "clear_state",
+        |_, ed, (view, key): (AnyUserData, String)| {
+            let view = view_of(&view)?;
+            let owner = ed.acting();
+            ed.remove_view_state(view, owner, &key);
+            Ok(())
+        },
+    );
+}
+
+/// Commands, overrides, modes, keys and hooks.
+fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
+    reg.add_method_mut(
+        "command",
+        |lua, ed, (name, doc, f): (String, String, Function)| {
+            let owner = ed.acting();
+            let body = command_body(lua, owner, lua.create_registry_value(f)?)?;
+            ed.register_command(&name, owner, &doc, body)
+                .map(drop)
+                .map_err(mlua::Error::external)
+        },
+    );
+    reg.add_method_mut(
+        "override",
+        |lua, ed, (name, doc, f): (String, String, Function)| {
+            let owner = ed.acting();
+            let body = command_body(lua, owner, lua.create_registry_value(f)?)?;
+            ed.override_command(&name, owner, &doc, body)
+                .map(drop)
+                .map_err(mlua::Error::external)
+        },
+    );
+    reg.add_method_mut("on", |lua, ed, (kinds, f): (String, Function)| {
+        let owner = ed.acting();
+        let kinds = kinds_of(&kinds)?;
+        let body = hook_body(lua, owner, lua.create_registry_value(f)?)?;
+        ed.subscribe(kinds, owner, body)
+            .map(drop)
+            .map_err(mlua::Error::external)
+    });
+    // `ed:mode(name, {insert = bool, extend = bool, cursor = "bar"})`.
+    reg.add_method_mut("mode", |_, ed, (name, spec): (String, Option<Table>)| {
+        let get = |k: &str| -> mlua::Result<bool> {
+            spec.as_ref()
+                .map_or(Ok(None), |t| t.get::<Option<bool>>(k))
+                .map(Option::unwrap_or_default)
+        };
+        let insert = get("insert")?;
+        let flags = ModeFlags {
+            insert_unbound: insert,
+            min_grapheme: !insert,
+            extend: get("extend")?,
+        };
+        let cursor = cursor_shape(
+            spec.as_ref()
+                .map_or(Ok(None), |t| t.get::<Option<String>>("cursor"))?,
+        )?;
+        ed.register_mode(&name, ed.acting(), flags, cursor)
+            .map(drop)
+            .map_err(mlua::Error::external)
+    });
+    reg.add_method("mode_of", |_, ed, view: AnyUserData| {
+        let view = ed
+            .view(view_of(&view)?)
+            .ok_or_else(|| err("no such view"))?;
+        Ok(ed.modes().info(view.mode()).map(|m| m.name.to_owned()))
+    });
+    reg.add_method_mut(
+        "set_mode",
+        |lua, ed, (view, name): (AnyUserData, String)| {
+            let view = view_of(&view)?;
+            let mode = mode_id(ed, &name)?;
+            noted(lua, ed.set_mode(view, mode));
+            Ok(())
+        },
+    );
+    // `ed:bind(mode, { keys = command, ... })`: the plugin's key layer for
+    // that mode, replacing the one it had.
+    reg.add_method_mut("bind", |_, ed, (mode, binds): (String, Table)| {
+        let mode = mode_id(ed, &mode)?;
+        let pairs: Vec<(String, String)> = binds
+            .pairs::<String, String>()
+            .collect::<mlua::Result<_>>()?;
+        let pairs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(k, c)| (k.as_str(), c.as_str()))
+            .collect();
+        ed.bind_keys(ed.acting(), mode, &pairs)
+            .map_err(mlua::Error::external)
+    });
+}
+
+/// Options and markers.
+fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
+    // `ed:option{name, doc, kind, default, min, max, choices, max_len}`.
+    reg.add_method_mut("option", |_, ed, spec: Table| {
+        let name: String = spec.get("name")?;
+        let doc: String = spec.get::<Option<String>>("doc")?.unwrap_or_default();
+        let kind = option_kind(&spec)?;
+        let default = to_option(&kind, spec.get("default")?)?;
+        ed.register_option(&name, ed.acting(), &doc, kind, default)
+            .map(drop)
+            .map_err(mlua::Error::external)
+    });
+    // The value `view` sees, or the global one without a view.
+    reg.add_method(
+        "get",
+        |lua, ed, (name, view): (String, Option<AnyUserData>)| {
+            let id = option_id(ed, &name)?;
+            let view = view.as_ref().map(view_of).transpose()?;
+            let info = ed.options().info(id).ok_or_else(|| err("no such option"))?;
+            match ed.option(id, view) {
+                Some(v) => from_option(lua, info.kind, &v),
+                None => Ok(Value::Nil),
+            }
+        },
+    );
+    // Sets the value for `view`, or globally without a view.
+    reg.add_method_mut(
+        "set",
+        |lua, ed, (name, value, view): (String, Value, Option<AnyUserData>)| {
+            let id = option_id(ed, &name)?;
+            let scope = match view.as_ref().map(view_of).transpose()? {
+                Some(v) => Scope::View(v),
+                None => Scope::Global,
+            };
+            let kind = ed
+                .options()
+                .info(id)
+                .ok_or_else(|| err("no such option"))?
+                .kind
+                .clone();
+            let value = to_option(&kind, value)?;
+            ed.set_option(scope, id, value)
+                .map_err(mlua::Error::external)?;
+            noted(
+                lua,
+                Effects {
+                    text: true,
+                    scroll: true,
+                    ..Effects::default()
+                },
+            );
+            Ok(())
+        },
+    );
+    // One marker per `start, end` pair in the view's document, in the
+    // plugin's own namespace, drawn in theme scope `scope`.
+    reg.add_method_mut(
+        "mark",
+        |lua, ed, (view, flat, scope): (AnyUserData, Table, String)| {
+            let view = view_of(&view)?;
+            let doc = ed.view(view).ok_or_else(|| err("no such view"))?.doc();
+            let ends = wholes(&flat, "mark")?;
+            if !ends.len().is_multiple_of(2) {
+                return Err(err("mark: start, end pairs"));
+            }
+            let owner = ed.acting();
+            let ns = ed
+                .register_namespace(&plugin_name(ed)?, owner)
+                .map_err(mlua::Error::external)?;
+            let scope = ed.scope(&scope);
+            let specs = ends
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[start, end]| MarkerSpec {
+                    decoration: Some(scope),
+                    ..MarkerSpec::new(start, end, ns, owner)
+                });
+            let n = ed
+                .add_markers(doc, specs)
+                .map_err(mlua::Error::external)?
+                .len();
+            noted(
+                lua,
+                Effects {
+                    markers: true,
+                    ..Effects::default()
+                },
+            );
+            Ok(n)
+        },
+    );
+    // Removes the plugin's markers from the view's document.
+    reg.add_method_mut("unmark", |lua, ed, view: AnyUserData| {
+        let view = view_of(&view)?;
+        let doc = ed.view(view).ok_or_else(|| err("no such view"))?.doc();
+        let owner = ed.acting();
+        let Some(ns) = ed
+            .namespace(&plugin_name(ed)?)
+            .filter(|&ns| ed.namespace_info(ns).is_some_and(|(_, o)| o == owner))
+        else {
+            return Ok(0);
+        };
+        let n = ed.clear_namespace_in(doc, ns);
+        if n > 0 {
+            noted(
+                lua,
+                Effects {
+                    markers: true,
+                    ..Effects::default()
+                },
+            );
+        }
+        Ok(n)
+    });
+}
+
+/// Messages, running commands, and the plugin's own lifecycle.
+fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
+    reg.add_method_mut("notify", |lua, ed, text: String| {
+        noted(lua, ed.notify(text));
+        Ok(())
+    });
+    // The init script's alone: queues a load, served after its chunk
+    // (DECISIONS 141–142).
+    reg.add_method_mut("load_plugin", |lua, ed, path: String| {
+        if shared_of(lua)?.init.get() != Some(ed.acting()) {
+            return Err(err("load_plugin: only the init script loads plugins"));
+        }
+        noted(
+            lua,
+            ed.run_named("plugin-load", &context(Some(&path), None)),
+        );
+        Ok(())
+    });
+    // Removes the calling plugin at once (it registers nothing more) and
+    // queues its unload, so the host forgets it too.
+    reg.add_method_mut("unload", |lua, ed, ()| {
+        let owner = ed.acting();
+        let name = plugin_name(ed)?;
+        ed.remove_owner(owner);
+        noted(
+            lua,
+            ed.run_named("plugin-unload", &context(Some(&name), None)),
+        );
+        Ok(())
+    });
+    // Can enter the VM again: borrows the handle for the nested entry.
+    reg.add_function(
+        "run",
+        |lua, (handle, name, arg, count): (AnyUserData, String, Option<String>, Option<usize>)| {
+            let fx = handle.borrow_mut_scoped::<Editor, _>(|ed| {
+                ed.run_named(&name, &context(arg.as_deref(), count))
+            })?;
+            noted(lua, fx);
+            Ok(())
+        },
+    );
+    // What the caller's override of `name` hides (DECISIONS 138).
+    reg.add_function(
+        "run_beneath",
+        |lua, (handle, name, arg, count): (AnyUserData, String, Option<String>, Option<usize>)| {
+            let fx = handle.borrow_mut_scoped::<Editor, _>(|ed| {
+                let owner = ed.acting();
+                ed.run_beneath(owner, &name, &context(arg.as_deref(), count))
+            })?;
+            noted(lua, fx);
+            Ok(())
+        },
+    );
+}

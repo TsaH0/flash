@@ -236,3 +236,21 @@ fn review_mark_clear_leaves_another_owners_mark_namespace_alone() {
         "mark-clear removed another owner's marker (and `mark` added none)"
     );
 }
+
+#[test]
+fn clearing_a_namespace_in_one_document_leaves_the_others() {
+    let mut ed = Editor::new(80, 24);
+    let a = ed.open(Text::from("abc"), None);
+    let b = ed.open(Text::from("abc"), None);
+    let p = ed.new_owner("p").unwrap();
+    let ns = ed.register_namespace("p", p).unwrap();
+    let other = ed.register_namespace("q", p).unwrap();
+    for doc in [a, b] {
+        ed.add_marker(doc, MarkerSpec::new(0, 1, ns, p)).unwrap();
+    }
+    ed.add_marker(a, MarkerSpec::new(1, 2, other, p)).unwrap();
+    assert_eq!(ed.clear_namespace_in(a, ns), 1);
+    assert_eq!(ed.document(a).unwrap().markers().len(), 1, "q's stays");
+    assert_eq!(ed.document(b).unwrap().markers().len(), 1, "b untouched");
+    assert_eq!(ed.clear_namespace_in(a, ns), 0);
+}

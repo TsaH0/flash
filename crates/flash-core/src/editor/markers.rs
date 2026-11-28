@@ -204,6 +204,14 @@ impl Editor {
             .sum()
     }
 
+    /// Removes every marker in namespace `ns` from `doc`; how many (a
+    /// plugin's `unmark`, Stage 12c).
+    pub fn clear_namespace_in(&mut self, doc: DocumentId, ns: Namespace) -> usize {
+        self.documents
+            .get_mut(doc)
+            .map_or(0, |d| d.remove_markers_where(|m| m.namespace == ns))
+    }
+
     /// Removes every marker `owner` made, from every document; how many.
     /// Its namespaces stay registered.
     pub fn clear_owner_markers(&mut self, owner: Owner) -> usize {
