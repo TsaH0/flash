@@ -29,11 +29,10 @@ fn run(ed: &mut Editor, name: &str) {
 fn a_script_command_runs_and_edits_through_a_proposal() {
     let (mut ed, v) = editor("abc");
     let mut h = host();
-    let id = h
-        .load(
-            &mut ed,
-            "shout",
-            r#"
+    h.load(
+        &mut ed,
+        "shout",
+        r#"
             local ed = ...
             ed:command("shout", function(ed, arg)
                 local v = ed:focus()
@@ -47,9 +46,9 @@ fn a_script_command_runs_and_edits_through_a_proposal() {
                 error(why)
             end)
             "#,
-        )
-        .unwrap();
-    let owner = h.owner(id).unwrap();
+    )
+    .unwrap();
+    let owner = h.owner("shout").unwrap();
     let cmd = ed.commands().id("shout").unwrap();
     assert_eq!(ed.commands().info(cmd).unwrap().owner, owner);
     ed.run_named(
@@ -242,18 +241,18 @@ fn unload_removes_everything_and_frees_the_vm_memory() {
     let (mut ed, v) = editor("abc");
     let mut h = host();
     let baseline = ed.registry_slots();
-    let first = h.load(&mut ed, "p", RELOADED).unwrap();
-    let owner = h.owner(first).unwrap();
+    h.load(&mut ed, "p", RELOADED).unwrap();
+    let owner = h.owner("p").unwrap();
     assert!(ed.view_state(v, owner, "k").is_some());
-    h.unload(&mut ed, first);
+    h.unload(&mut ed, "p");
     assert!(ed.view_state(v, owner, "k").is_none());
     assert_eq!(ed.commands().id("one"), None);
     h.collect();
     let after_one = h.used_memory();
     let one_load = ed.registry_slots();
     for _ in 0..100 {
-        let id = h.load(&mut ed, "p", RELOADED).unwrap();
-        h.unload(&mut ed, id);
+        h.load(&mut ed, "p", RELOADED).unwrap();
+        h.unload(&mut ed, "p");
     }
     h.collect();
     assert_eq!(
@@ -263,18 +262,17 @@ fn unload_removes_everything_and_frees_the_vm_memory() {
     );
     let grown = h.used_memory().abs_diff(after_one);
     assert!(grown <= 64 * 1024, "VM memory moved {grown} bytes");
-    assert_eq!(h.owner(first), None, "an unloaded plugin is gone");
+    assert_eq!(h.owner("p"), None, "an unloaded plugin is gone");
 }
 
 #[test]
 fn a_plugin_unloading_itself_from_its_command_is_safe() {
     let (mut ed, _) = editor("abc");
     let mut h = host();
-    let id = h
-        .load(
-            &mut ed,
-            "bye",
-            r#"
+    h.load(
+        &mut ed,
+        "bye",
+        r#"
             local ed = ...
             ed:command("bye", function(ed)
                 ed:unload()
@@ -282,14 +280,14 @@ fn a_plugin_unloading_itself_from_its_command_is_safe() {
                 ed:notify(ok and "registered" or "refused")
             end)
             "#,
-        )
-        .unwrap();
+    )
+    .unwrap();
     run(&mut ed, "bye");
     assert_eq!(ed.message(), "refused");
     assert_eq!(ed.commands().id("bye"), None);
     assert_eq!(ed.commands().id("again"), None);
-    h.unload(&mut ed, id);
-    assert_eq!(h.owner(id), None);
+    h.unload(&mut ed, "bye");
+    assert_eq!(h.owner("bye"), None);
 }
 
 #[test]

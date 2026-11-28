@@ -264,13 +264,13 @@ fn main() {
     ] {
         mhost.collect();
         let before = mhost.used_memory();
-        let id = mhost.load(&mut med, name, source).unwrap();
+        mhost.load(&mut med, name, source).unwrap();
         mhost.collect();
         notes.push(format!(
             "used_memory per plugin, {name}: {} bytes",
             mhost.used_memory() - before
         ));
-        mhost.unload(&mut med, id);
+        mhost.unload(&mut med, name);
     }
 
     // ---- M6: live redefinition, 1000 reloads of a bound command ----
@@ -278,13 +278,13 @@ fn main() {
     let (mut red, _) = editor("abc\n");
     let source =
         |n: u32| format!("local ed = ... ed:command('x', function(ed) ed:notify('body {n}') end)");
-    let mut id = rhost.load(&mut red, "redefined", &source(0)).unwrap();
+    rhost.load(&mut red, "redefined", &source(0)).unwrap();
     rhost.collect();
     let baseline = rhost.used_memory();
     let slots = red.registry_slots();
     let t = Instant::now();
     for n in 1..=1000 {
-        id = rhost.reload(&mut red, id, &source(n)).unwrap();
+        rhost.reload(&mut red, "redefined", &source(n)).unwrap();
         run(&mut red, "x");
         assert_eq!(red.message(), format!("body {n}"), "the newest body runs");
     }
