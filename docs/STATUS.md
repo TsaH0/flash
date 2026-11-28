@@ -563,7 +563,10 @@ have been verified by the PTY measurements.
   gate) approved by the owner (2026-11-29) at `4e2de6c`**
   (`docs/stages/stage-12b.md`; DECISIONS 134–136): the gate failed G1 and
   G2, and the owner accepted its recommendation, so Stage 13's operators
-  and `.` are native. 12c (the script API) is being planned.
+  and `.` are native. 12c (the script API, the init script, the `lines`
+  demonstration mode) is planned in
+  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`, awaiting
+  the owner's review (decisions Q1–Q12).
 - Stage 13 (owner request 2026-11-22, PLAN revision 5): a Neovim keymap
   preset beside Helix's, after Stage 12; design and parity table approved
   before it is built.
