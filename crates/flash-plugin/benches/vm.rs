@@ -1,4 +1,5 @@
-//! Stage 12b measurements M2–M4 and M6 (plan Task 6): the boundary's
+//! Stage 12b measurements M2–M4 and M6 (plan Task 6), and Stage 12c's
+//! event tables and idle collector step (12c Task 7): the boundary's
 //! costs, timed one operation at a time (criterion reports means; these
 //! are p50/p99/max), against the native equivalents where there is one.
 //!
@@ -137,6 +138,37 @@ fn main() {
             at ^= 1;
             select(&mut hed, at)
         }),
+    ));
+    // Stage 12c (DECISIONS 145): a hook that reads its event tables.
+    let (mut ted, tv) = editor("abc\n");
+    let mut thost_tables = Host::new(Limits::default()).unwrap();
+    thost_tables
+        .load(
+            &mut ted,
+            "tables",
+            "local ed = ... local n = 0 \
+             ed:on('selection', function(ed, events) \
+               for _, e in ipairs(events) do \
+                 if e.kind == 'selection' and e.view ~= nil then n = n + 1 end \
+               end \
+             end)",
+        )
+        .unwrap();
+    let mut tat = 0;
+    rows.push(summary(
+        "hook_event_tables (selection + flush, hook reads e.kind, e.view)",
+        time(SAMPLES, || {
+            tat ^= 1;
+            ted.set_selection(tv, Selection::point(tat)).unwrap();
+            black_box(ted.flush_events());
+        }),
+    ));
+    // Stage 12c (DECISIONS 144): the step after each frame, with nothing
+    // allocated since the last.
+    thost_tables.collect();
+    rows.push(summary(
+        "gc_step_idle (one step, nothing to collect)",
+        time(SAMPLES, || thost_tables.gc_step()),
     ));
 
     // ranges_bulk/10_000: 10 000 cursors read and set back.

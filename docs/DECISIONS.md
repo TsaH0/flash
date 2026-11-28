@@ -4836,3 +4836,36 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Decision:** `docs/reference/out-of-process-extensions.md`: JSON lines
   over a pipe, revision-stamped reads, `propose`-style writes rejected
   when stale, an owner per process, a reply deadline. No code.
+
+## 149 — How 12c built the API, and what it measured
+
+- **Date:** 2026-11-29 (plan Tasks 1–7; the ledger's rulings).
+- **Core additions:** `Editor::override_command`, `Editor::run_beneath`
+  and `CommandError::NothingToOverride` (138); `Request::Plugin { by, op
+  }` and `PluginOp` (139); the options `plugin-memory-mib`,
+  `plugin-command-ms` and `plugin-hook-ms` (143);
+  `Editor::clear_namespace_in` (for `unmark`); `bind_keys` takes
+  `"command argument"` as the config does (a plugin mode needs `"count
+  N"` for its digits); and `TraceHeader.init`, optional and additive, so
+  trace version 1 still reads.
+- **Host:** plugins by name, with `load`, `load_init`, `unload`, `reload`
+  and `serve`. The init script's authority comes from `load_init`, not
+  from its name, so a file named `init.luau` loaded with `:plugin-load`
+  gets none. A load returns its effects (the 12b minor of effects left in
+  the shared cell is fixed), and unloaded plugins leave no slot behind.
+- **App:** `apps/flash/src/plugins.rs` (`Plugins`, `init_path`,
+  `limits_from`, `init_hash`). The VM is made on the first load. With no
+  VM, `:plugin-list`, `:plugin-unload` and `:plugin-reload` answer without
+  making one. Replay uses only the `--init` given.
+- **Errors in scripts:** a refused editor method raises an error object
+  whose `tostring` is `runtime error: <message>` and a traceback;
+  documented, not wrapped.
+- **Measured:** the per-event tables (145) cost about 740 ns hot per
+  event with a view (a `View` object about 360 ns; the table and its
+  names about 380 ns). In the pty they make the standing plugin's
+  `command` p99 105–195 µs spaced and 67–84 µs burst, against 12b's
+  69–75 µs and 51–59 µs. The plan's acceptance (within 10 µs) did not
+  hold. An idle collector step costs 282 ns p50. Options in
+  `docs/stages/stage-12c.md`; the owner decides.
+- **Evidence:** `docs/stages/stage-12c.md`; the tests named there.
+

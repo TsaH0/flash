@@ -563,10 +563,14 @@ have been verified by the PTY measurements.
   gate) approved by the owner (2026-11-29) at `4e2de6c`**
   (`docs/stages/stage-12b.md`; DECISIONS 134–136): the gate failed G1 and
   G2, and the owner accepted its recommendation, so Stage 13's operators
-  and `.` are native. 12c (the script API, the init script, the `lines`
-  demonstration mode) is planned in
-  `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`, awaiting
-  the owner's review (decisions Q1–Q12).
+  and `.` are native. **12c (the script API, command overrides, the plugin
+  lifecycle commands, the init script `init.luau`, the limits as options,
+  the `lines` demonstration mode, the out-of-process note) done, awaiting
+  the owner's approval** (`docs/stages/stage-12c.md`; DECISIONS 137–149;
+  plan `docs/superpowers/plans/2026-11-29-stage-12c-script-api.md`). The
+  standing benchmark's hook cost is about twice 12b's, because of the
+  per-event tables (Q9); the report lists the options. Approving 12c
+  closes Stage 12.
 - Stage 13 (owner request 2026-11-22, PLAN revision 5): a Neovim keymap
   preset beside Helix's, after Stage 12; design and parity table approved
   before it is built.

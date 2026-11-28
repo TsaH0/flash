@@ -82,6 +82,26 @@ quotes, and backticks in Insert mode. Type the closing delimiter to move past
 it, or press Backspace between an empty pair to remove both characters.
 Auto-pairing is off by default and does not change pasted text.
 
+### Plugins
+
+Flash runs Luau plugins. At startup it runs
+`$XDG_CONFIG_HOME/flash/init.luau` (or `~/.config/flash/init.luau`, or the
+file given with `--init <file>`) after `config.toml`. The init script can
+load other plugins:
+
+```lua
+local ed = ...
+ed:load_plugin("lines.luau") -- relative to the init script's directory
+```
+
+`plugins/lines.luau` in this repository is a line-wise editing mode written
+entirely as a plugin: copy it next to your init script, then press
+`Space l` to enter it and `J`/`K` to move lines. `:plugin-list`,
+`:plugin-reload <name>` and `:plugin-unload <name>` manage loaded plugins;
+`:plugin-load <file>` loads one by hand. Plugins have no file, process or
+network access. The API is documented in
+[docs/reference/plugins.md](docs/reference/plugins.md).
+
 Language servers are installed separately. For Rust, the defaults already
 configure `rust-analyzer`; put it on your `PATH` and open a Rust file in a
 Cargo project. The default configuration also shows how to add your own
