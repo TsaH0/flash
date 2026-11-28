@@ -1,4 +1,4 @@
-Updated: 2026-11-27. Stages 1–6 and 7a approved by the owner (6 and 7a
+Updated: 2026-11-28. Stages 1–6 and 7a approved by the owner (6 and 7a
 on 2026-11-17). Stage 7 is gated three times (owner decision
 2026-11-17): 7a done, 7b done, 7c done; 7b and 7c await approval.
 Stage 8 done on branch `stage-8`, awaiting approval. Stage 9 done on
@@ -530,11 +530,12 @@ implementation and regression evidence; the review's line numbers are stale.
 - [x] Picker and status line look (`05ffb43`, DECISIONS 116).
 - [x] Syntax jobs once a frame (`c9a9c0e`, DECISIONS 117).
 - [x] Completion replies matched before decoding (DECISIONS 118).
+- [x] Registries that reuse freed slots, and the other plugin-API gaps:
+  Stage 12a (DECISIONS 122–127).
 - [ ] Not done, need a plan or the owner's call: `Copy` grid cells (the
   7c trade-off above), a printable-ASCII layout fast path for long
   lines, LSP trigger characters, stopping an in-flight document search,
-  registries that reuse freed slots (Stage 12 prep with the other
-  plugin-API gaps), syntax colors in previews, undercurl diagnostics.
+  syntax colors in previews, undercurl diagnostics.
 
 **GUI proposals, not terminal bugs:** pixel metrics, pointer/IME/clipboard
 events, per-view damage and alpha/underline themes are frontend-boundary work.
@@ -554,6 +555,12 @@ have been verified by the PTY measurements.
   the picker worker until it is read; a size cap, or searching in
   pieces with the stop flag between them.
 - Stage 12 (was 11): Luau scripting and plugins, as in [PLAN.md](PLAN.md).
+  Plan approved 2026-11-28 (DECISIONS 122–131). **12a (the plugin-ready
+  core) done on branch `stage-12`, awaiting the owner's approval**
+  (`docs/stages/stage-12a.md`): owners, slot-reusing registries, owned
+  option kinds, revision-checked proposals, per-view plugin state, owned
+  pending work. 12b (`flash-plugin`, the Luau measurement, the Stage 13
+  gate) follows the approval.
 - Stage 13 (owner request 2026-11-22, PLAN revision 5): a Neovim keymap
   preset beside Helix's, after Stage 12; design and parity table approved
   before it is built.

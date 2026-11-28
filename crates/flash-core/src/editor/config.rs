@@ -102,6 +102,14 @@ impl Editor {
     /// ([`Owner::DEFAULTS`] or [`Owner::CONFIG`]), replacing that owner's
     /// previous bindings and values. Returns the entries it skipped.
     pub fn apply_config(&mut self, owner: Owner, source: &str, text: &str) -> Vec<ConfigError> {
+        // A removed owner sets nothing, key layers included (DECISIONS 122).
+        if let Err(e) = self.owners.check(owner) {
+            return vec![ConfigError {
+                source: source.to_owned(),
+                entry: String::new(),
+                reason: e.to_string(),
+            }];
+        }
         let mut errors = Vec::new();
         let checked = self.check_config(source, text, &mut errors);
         // Replace the owner's previous values and layers as a whole (only

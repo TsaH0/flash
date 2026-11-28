@@ -238,3 +238,53 @@ fn a_cloned_editor_shares_view_state_values() {
         copy.view_state(v, o, "k").unwrap()
     ));
 }
+
+// ---- the 12a gate review's findings ----
+
+#[test]
+fn a_picker_the_user_reopens_is_the_users() {
+    let (mut ed, _) = editor("");
+    let o = ed.new_owner("p").unwrap();
+    let item = PickerItem {
+        label: "x".into(),
+        detail: String::new(),
+        target: PickTarget::Command("x".into()),
+    };
+    ed.acting_as(o, |ed| ed.open_picker(PickerKind::Commands, vec![item]));
+    ed.run_named("picker-close", &Context::default());
+    assert!(ed.picker().is_none());
+    ed.run_named("picker-last", &Context::default());
+    assert!(ed.picker().is_some(), "reopened by the user");
+    ed.remove_owner(o);
+    assert!(ed.picker().is_some(), "not closed with the plugin");
+}
+
+#[test]
+fn closing_a_document_drops_its_views_state() {
+    let (mut ed, v) = editor("abc");
+    let doc = ed.view(v).unwrap().doc();
+    let o = ed.new_owner("p").unwrap();
+    let kept = value(1);
+    ed.set_view_state(v, o, "k", Arc::clone(&kept)).unwrap();
+    ed.close_document(doc).unwrap();
+    assert_eq!(Arc::strong_count(&kept), 1, "the view's state went with it");
+}
+
+#[test]
+fn a_removed_owner_cannot_apply_a_config() {
+    let (mut ed, _) = editor("");
+    let o = ed.new_owner("p").unwrap();
+    ed.remove_owner(o);
+    let errors = ed.apply_config(o, "plugin", "[keys.normal]\nq = \"move-left\"\n");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].reason.contains("removed"), "{errors:?}");
+    let q = crate::parse_sequence("q").unwrap();
+    assert!(
+        ed.keymap()
+            .bindings(ModeId::NORMAL)
+            .iter()
+            .all(|(keys, a)| *keys != q
+                || ed.commands().info(a.command).unwrap().name != "move-left"),
+        "no layer was set"
+    );
+}
