@@ -127,6 +127,7 @@ impl Editor {
             return;
         }
         self.auto_completion = self.auto_completion_after_typing();
+        self.plugins.auto_completion = self.acting();
     }
 
     /// Forgets a pending automatic ask for `view` (it left insert mode).

@@ -435,6 +435,7 @@ impl Editor {
             offset: at,
             kind: kind.clone(),
         }));
+        self.plugins.lsp_call = self.acting();
         self.lsp_call = Some(PendingCall {
             id,
             kind,
