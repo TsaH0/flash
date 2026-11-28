@@ -132,6 +132,10 @@ pub(crate) struct Hooks {
     pub(crate) depth: u32,
     /// The kinds some live subscriber wants: only these are queued.
     wanted: EventKinds,
+    /// Outermost deliveries so far, and whether one is under way: hooks
+    /// share one budget per dispatch (owner review of 12c).
+    dispatches: u64,
+    dispatching: bool,
 }
 
 impl fmt::Debug for Hooks {
@@ -252,6 +256,27 @@ impl Editor {
 
     /// The bounded delivery rounds of [`flush_events`](Self::flush_events).
     fn deliver_queued(&mut self) -> Effects {
+        if self.hooks.queue.is_empty() {
+            return Effects::default();
+        }
+        // A subscriber's own flush is part of the dispatch it runs in.
+        if self.hooks.dispatching {
+            return self.deliver_rounds();
+        }
+        self.hooks.dispatching = true;
+        self.hooks.dispatches += 1;
+        let fx = self.deliver_rounds();
+        self.hooks.dispatching = false;
+        fx
+    }
+
+    /// The dispatch under way, or the last one: which delivery a hook is
+    /// called for, so hooks on one event share one budget.
+    pub fn dispatch_id(&self) -> u64 {
+        self.hooks.dispatches
+    }
+
+    fn deliver_rounds(&mut self) -> Effects {
         let mut fx = Effects::default();
         for _ in 0..MAX_ROUNDS {
             if self.hooks.queue.is_empty() {

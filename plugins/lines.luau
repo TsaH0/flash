@@ -71,7 +71,8 @@ local function select_lines(ed, v, spans)
         flat[#flat + 1] = at[i] -- start of the first line
         flat[#flat + 1] = at[i + 3] -- end of the last line
     end
-    ed:set_ranges(v, flat)
+    -- The same ranges, in order: the primary stays the one it was.
+    ed:set_ranges(v, flat, ed:primary(v))
     return flat
 end
 

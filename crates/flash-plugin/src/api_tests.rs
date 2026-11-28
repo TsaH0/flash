@@ -239,7 +239,7 @@ fn option_kinds_round_trip() {
 #[test]
 fn marks_decorate_and_unmark_removes_them() {
     let (mut ed, v) = editor("abcdef");
-    let _h = plugin(
+    let h = plugin(
         &mut ed,
         r#"
         local ed = ...
@@ -255,7 +255,10 @@ fn marks_decorate_and_unmark_removes_them() {
     assert_eq!(ed.message(), "marked 2");
     assert!(fx.markers, "{fx:?}");
     let doc = ed.view_document(v).unwrap().1;
-    let ns = ed.namespace("p").unwrap();
+    // The plugin's own namespace: its name and owner (owner review).
+    let ns = ed
+        .namespace(&format!("p#{}", h.owner("p").unwrap().get()))
+        .unwrap();
     assert!(
         doc.markers()
             .iter()

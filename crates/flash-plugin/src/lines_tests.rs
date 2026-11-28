@@ -196,3 +196,26 @@ fn unloading_lines_mid_use() {
     assert_eq!(ed.commands().id("lines-enter"), None);
     assert_eq!(ed.modes().id("lines"), None);
 }
+
+/// Owner review of 12c (B6): entering and moving keep the primary
+/// selection where it was.
+#[test]
+fn the_primary_selection_stays_primary() {
+    let (mut ed, v, _h) = with_lines(ABC, 0);
+    ed.set_selection(
+        v,
+        Selection::new([Range::new(0, 1), Range::new(5, 6)], 1).unwrap(),
+    )
+    .unwrap();
+    press(&mut ed, "space l");
+    assert_eq!(ed.selection(v).unwrap().primary_index(), 1);
+    press(&mut ed, "k");
+    assert_eq!(ed.selection(v).unwrap().primary_index(), 1);
+    press(&mut ed, "K");
+    assert_eq!(
+        ed.selection(v).unwrap().primary_index(),
+        1,
+        "{:?}",
+        ranges(&ed, v)
+    );
+}

@@ -189,9 +189,11 @@ impl Host {
             self.shared.init.set(Some(owner));
         }
         let loaded = boundary::run_chunk(&self.lua, &self.shared, editor, owner, name, source);
-        editor.flush_events();
         match loaded {
             Ok((env, fx)) => {
+                // Its hooks see the events of its load only once it has
+                // loaded (owner review of 12c).
+                editor.flush_events();
                 self.plugins.push(Plugin {
                     name: name.to_owned(),
                     owner,
@@ -202,7 +204,10 @@ impl Host {
                 Ok(fx)
             }
             Err(e) => {
+                // Undone before any event is delivered: none of its hooks
+                // runs (owner review of 12c).
                 editor.remove_owner(owner);
+                editor.flush_events();
                 self.collect();
                 Err(e)
             }
@@ -219,6 +224,9 @@ impl Host {
     pub fn unload(&mut self, editor: &mut Editor, name: &str) -> Option<Effects> {
         let plugin = self.plugins.remove(self.index(name)?);
         editor.remove_owner(plugin.owner);
+        // Its globals go before the collection, or it keeps them (owner
+        // review of 12c).
+        drop(plugin);
         self.collect();
         Some(unloaded())
     }
@@ -400,6 +408,9 @@ impl Host {
 
     /// One incremental collection step (after each frame, DECISIONS 144).
     pub fn gc_step(&self) {
+        // References the editor dropped (cleared state, removed commands)
+        // are released here too, not only at an unload (owner review).
+        self.lua.expire_registry_values();
         let _ = self.lua.gc_step();
     }
 
@@ -417,3 +428,5 @@ mod lifecycle_tests;
 mod lines_tests;
 #[cfg(test)]
 mod operator_tests;
+#[cfg(test)]
+mod review_tests;
