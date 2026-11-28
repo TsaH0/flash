@@ -4418,3 +4418,43 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   open, the same test waits out its 5 s bound).
 - **Left:** a device swapped in is still opened (non-blocking, then
   refused); an open with side effects (a tape device) is not prevented.
+
+## 120 — Auto-pairs (opt-in), and three cursor and preview fixes
+
+- **Date:** 2026-11-28. Found uncommitted on `stage-12` (written
+  2026-11-28 16:44–17:49, not by a recorded session); the owner chose to
+  finish and commit it. Finishing meant updating two option-registry
+  tests for the new built-in (16, not 15); the rest is as found.
+- **Auto-pairs:** a new built-in `auto-pairs` (Bool, default false,
+  `OptionId::AUTO_PAIRS` = 15). In Insert mode a typed `( [ { ' " `` ` ``
+  inserts the pair with the head between; a typed closer (or quote)
+  right before the same byte moves over it; Backspace between an empty
+  ASCII pair deletes both. Quotes are not paired after a letter, digit or
+  `_` (`don't`) or after an odd run of `\`, and an escaped quote is not
+  skipped. Each head decides on its own. Pastes and other modes are
+  untouched. `Editor::edit` now reports a selection-only commit (the
+  skip-over) as a selection change.
+- **Completion cursor shape:** `cursor-shape-completion` applies only
+  while the completion list is open and no picker is; before, it
+  depended on the input mode alone.
+- **Thin caret:** when the focused view's cursor is a bar or an
+  underline (Insert, or a configured Normal shape) and no prompt or
+  picker has focus, the primary head's cell is not painted as selection,
+  so no solid block shows under the terminal caret; the rest of the
+  selection is still drawn.
+- **Preview tab stops:** an open buffer's preview uses the `tab-width`
+  of the view that shows it (focused first), and a file preview the
+  global `tab-width`, not the built-in default of 4.
+- **Left (owner to decide):**
+  - Pairing and skipping collapse each range to a point at the new
+    head, where a plain typed character keeps the range's shape: with
+    `abc` selected, `i (` loses the selection; `i x` keeps it. Keeping
+    shapes needs the next item first, or Backspace after `i (` would
+    delete the `)` instead of the pair.
+  - Pre-existing, not from this change: Insert-mode Backspace and
+    Delete remove a non-empty range's text (the Stage 3 constructors'
+    rule) instead of the grapheme before or after the head. Since `i`
+    and `a` keep the Normal-mode range, `i x backspace` on `abc` gives
+    `xbc` and `w a x backspace` deletes the word and the `x`. Helix
+    deletes before the cursor in both cases.
+  - Brackets pair even before a word (`(` before `abc` gives `()abc`).

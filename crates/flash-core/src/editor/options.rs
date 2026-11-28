@@ -40,6 +40,7 @@ impl OptionId {
     pub const LINE_NUMBERS: OptionId = OptionId(12);
     pub const AUTO_COMPLETION: OptionId = OptionId(13);
     pub const AUTO_COMPLETION_DELAY_MS: OptionId = OptionId(14);
+    pub const AUTO_PAIRS: OptionId = OptionId(15);
 }
 
 /// What values an option takes.
@@ -160,7 +161,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 15] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 16] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -265,6 +266,12 @@ impl Options {
                     max: 60_000,
                 },
                 OptionValue::Int(250),
+            ),
+            (
+                "auto-pairs",
+                "Pair brackets and quotes while typing in insert mode.",
+                OptionKind::Bool,
+                OptionValue::Bool(false),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {

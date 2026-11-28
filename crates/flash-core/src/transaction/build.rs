@@ -36,6 +36,61 @@ impl Transaction {
         walk.finish(selection)
     }
 
+    /// Typed ASCII delimiter, independently paired or skipped at each head.
+    pub(crate) fn type_delimiter(
+        text: &Text,
+        selection: &Selection,
+        c: char,
+    ) -> Result<Transaction, TransactionError> {
+        selection.validate(text)?;
+        let mut walk = Walk::new(text, selection);
+        let ch = c as u8;
+        for r in selection.ranges() {
+            let h = r.head();
+            let next = byte_at(text, h);
+            let quote = matches!(c, '\'' | '"' | '`');
+            let mut slash = h;
+            while quote && slash > 0 && byte_at(text, slash - 1) == Some(b'\\') {
+                slash -= 1;
+            }
+            let escaped = (h - slash) % 2 != 0;
+            let closer = matching_byte(ch);
+            if !escaped
+                && next == Some(ch)
+                && (quote || closer.is_none())
+                && text.is_grapheme_boundary(h + 1)
+            {
+                let n = walk.edit(h, h, "")?;
+                walk.push(Range::point(n + 1));
+            } else if let Some(end) = closer.filter(|_| {
+                !escaped
+                    && (!quote
+                        || !text
+                            .graphemes(h, Direction::Backward)
+                            .ok()
+                            .and_then(|mut gs| gs.next())
+                            .is_some_and(|g| {
+                                g.chars()
+                                    .next()
+                                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                            }))
+            }) {
+                let pair = [ch, end];
+                let n = walk.edit(h, h, std::str::from_utf8(&pair).expect("ASCII pair"))?;
+                walk.push(Range::point(n + 1));
+            } else {
+                let n = walk.edit(h, h, c.encode_utf8(&mut [0; 4]))?;
+                let after = n + 1;
+                walk.push(match r.anchor().cmp(&h) {
+                    Ordering::Equal => Range::point(after),
+                    Ordering::Less => Range::new(n - (h - r.anchor()), after),
+                    Ordering::Greater => Range::new(after + (r.anchor() - h), after),
+                });
+            }
+        }
+        walk.finish(selection)
+    }
+
     /// Deletes every range's text. Every range becomes a cursor where its
     /// text was.
     pub fn delete(text: &Text, selection: &Selection) -> Result<Transaction, TransactionError> {
@@ -96,7 +151,14 @@ impl Transaction {
     /// Deletes every non-empty range's text, and the grapheme before every
     /// cursor. Overlapping deletions merge (module docs).
     pub fn backspace(text: &Text, selection: &Selection) -> Result<Transaction, TransactionError> {
-        delete_around(text, selection, Direction::Backward)
+        delete_around(text, selection, Direction::Backward, false)
+    }
+
+    pub(crate) fn paired_backspace(
+        text: &Text,
+        selection: &Selection,
+    ) -> Result<Transaction, TransactionError> {
+        delete_around(text, selection, Direction::Backward, true)
     }
 
     /// Deletes every non-empty range's text, and the grapheme after every
@@ -105,8 +167,23 @@ impl Transaction {
         text: &Text,
         selection: &Selection,
     ) -> Result<Transaction, TransactionError> {
-        delete_around(text, selection, Direction::Forward)
+        delete_around(text, selection, Direction::Forward, false)
     }
+}
+
+fn byte_at(text: &Text, at: usize) -> Option<u8> {
+    let (s, start) = text.chunk_containing(at)?;
+    s.as_bytes().get(at - start).copied()
+}
+
+fn matching_byte(c: u8) -> Option<u8> {
+    Some(match c {
+        b'(' => b')',
+        b'[' => b']',
+        b'{' => b'}',
+        b'\'' | b'"' | b'`' => c,
+        _ => return None,
+    })
 }
 
 /// Backspace (`Backward`) or delete forward (`Forward`).
@@ -114,6 +191,7 @@ fn delete_around(
     text: &Text,
     selection: &Selection,
     direction: Direction,
+    pairs: bool,
 ) -> Result<Transaction, TransactionError> {
     selection.validate(text)?;
     // Merged deletions as (start, end, index of the first range in the
@@ -125,6 +203,15 @@ fn delete_around(
         if range.is_empty() {
             let other = text.move_graphemes(range.head(), 1, direction)?;
             (start, end) = (start.min(other), end.max(other));
+            if pairs
+                && end - start == 1
+                && byte_at(text, start)
+                    .and_then(matching_byte)
+                    .is_some_and(|c| byte_at(text, end) == Some(c))
+                && text.is_grapheme_boundary(end + 1)
+            {
+                end += 1;
+            }
         }
         let mut first = i;
         while let Some(&(s, e, f)) = groups.last() {

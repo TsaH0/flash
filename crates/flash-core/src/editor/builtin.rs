@@ -195,7 +195,11 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         "Delete the grapheme before each cursor, or the selection.",
         |ed, cx| {
             on_view(ed, cx, |ed, v| {
-                ed.edit(v, true, |t, sel, _| Transaction::backspace(t, sel))
+                if ed.auto_pairs_enabled(v) {
+                    ed.edit(v, true, |t, sel, _| Transaction::paired_backspace(t, sel))
+                } else {
+                    ed.edit(v, true, |t, sel, _| Transaction::backspace(t, sel))
+                }
             })
         },
     ),

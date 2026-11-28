@@ -347,6 +347,34 @@ fn state(pid: u32) -> char {
 }
 
 #[test]
+fn mode_badge_cursor_and_typing_agree_across_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let mut s = Session::start(&[&doc], &[]);
+    s.wait_ready();
+    s.wait_until("normal block cursor", |s| {
+        let out = s.text();
+        out.contains("NORMAL") && out.contains("\x1b[2 q")
+    });
+    let before = s.text().len();
+    s.send(b"i");
+    s.wait_until("insert bar cursor", |s| {
+        let out = s.text();
+        out[before..].contains("INSERT") && out[before..].contains("\x1b[6 q")
+    });
+    let before = s.text().len();
+    s.send(b"X\x1b");
+    s.wait_until("normal block cursor after Escape", |s| {
+        let out = s.text();
+        out[before..].contains("NORMAL") && out[before..].contains("\x1b[2 q")
+    });
+    s.send(b"hl:wq\r");
+    assert!(s.wait_exit().success());
+    assert_eq!(fs::read_to_string(doc).unwrap(), "Xabc\n");
+}
+
+#[test]
 fn type_save_and_quit() {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("doc.txt");

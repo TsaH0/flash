@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Status:** proposed 2026-11-27, awaiting the owner's approval. Nothing
-here is built. Proposed decisions P1–P10 go into DECISIONS 120–129 with
+here is built. Proposed decisions P1–P10 go into DECISIONS 121–130 with
 Task 1 once approved.
 
 **Goal:** make `flash-core` safe to extend at run time (owners, registries
@@ -265,7 +265,7 @@ budget.
 - [ ] **Step 5: Run** `cargo test -p flash-core` and `cargo test
   --workspace` → PASS (existing ID-constant tests unchanged).
 - [ ] **Step 6: Commit** `Stage 12a T1: owners and slot-reusing
-  registries` (DECISIONS 120–129 for P1–P10 in this commit, marked
+  registries` (DECISIONS 121–130 for P1–P10 in this commit, marked
   approved).
 
 ### Task 2: Option kinds that own their data

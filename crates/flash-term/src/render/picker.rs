@@ -354,8 +354,8 @@ fn draw_preview(
     if height == 0 || right <= left {
         return;
     }
-    let (text, line) = match preview_of(editor, picker, &item.target) {
-        Some(Shown::Lines(text, at)) => (text, at),
+    let (text, line, tab) = match preview_of(editor, picker, &item.target) {
+        Some(Shown::Lines { text, line, tab }) => (text, line, usize::from(tab.get())),
         Some(Shown::Placeholder(alt)) => {
             let cells = text_width(alt).min(usize::from(right - left)) as u16;
             let x = left + (right - left - cells) / 2;
@@ -370,7 +370,6 @@ fn draw_preview(
         item.target,
         PickTarget::Jump { .. } | PickTarget::Place { .. } | PickTarget::Lsp(_)
     );
-    let tab = usize::from(Editor::DEFAULT_TAB_WIDTH.get());
     let cells = usize::from(right - left);
     for (i, n) in (first..text.line_count()).take(height).enumerate() {
         let Some(shown) = visible_line(text, n, cells, tab) else {
@@ -391,7 +390,11 @@ fn draw_preview(
 /// What a preview shows.
 enum Shown<'a> {
     /// Text, and the line to center.
-    Lines(&'a Text, usize),
+    Lines {
+        text: &'a Text,
+        line: usize,
+        tab: std::num::NonZeroU8,
+    },
     Placeholder(&'static str),
 }
 
@@ -402,36 +405,57 @@ fn preview_of<'a>(
     picker: &'a Picker,
     target: &PickTarget,
 ) -> Option<Shown<'a>> {
-    let in_doc = |doc, at: usize| {
+    let view_of = |doc| {
+        editor
+            .focus()
+            .filter(|&v| editor.view(v).is_some_and(|v| v.doc() == doc))
+            .or_else(|| {
+                editor
+                    .views()
+                    .find(|(_, v)| v.doc() == doc)
+                    .map(|(id, _)| id)
+            })
+    };
+    let in_doc = |doc, at: usize, view| {
         let text = editor.document(doc)?.text();
         let line = text.line_of_offset(at.min(text.byte_len())).unwrap_or(0);
-        Some(Shown::Lines(text, line))
+        let tab = match editor
+            .options()
+            .get(flash_core::OptionId::TAB_WIDTH, view, Some(doc))
+        {
+            Some(flash_core::OptionValue::Int(n)) => {
+                u8::try_from(n).ok().and_then(std::num::NonZeroU8::new)
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| editor.tab_width());
+        Some(Shown::Lines { text, line, tab })
     };
     let in_file = |path: &std::path::Path, line: usize| match picker.preview_of(path)? {
-        Preview::Text(text) => Some(Shown::Lines(text, line)),
+        Preview::Text(text) => Some(Shown::Lines {
+            text,
+            line,
+            tab: editor.tab_width(),
+        }),
         other => other.placeholder().map(Shown::Placeholder),
     };
     match target {
         PickTarget::Document(doc) => {
             // Where the focused view (else any view) has its cursor.
-            let views = editor.views().filter(|(_, v)| v.doc() == *doc);
-            let view = editor
-                .focus()
-                .filter(|&f| editor.view(f).is_some_and(|v| v.doc() == *doc))
-                .or_else(|| views.map(|(id, _)| id).next());
-            let at = view
-                .and_then(|v| editor.selection(v))
-                .map_or(0, |s| s.primary().head());
-            in_doc(*doc, at)
+            let view = view_of(*doc);
+            let at = view.and_then(|v| editor.cursor_position(v)).unwrap_or(0);
+            in_doc(*doc, at, view)
         }
-        PickTarget::Jump { doc, marker, view } => {
-            in_doc(*doc, editor.picker_jump_cursor(*view, *doc, *marker)?)
-        }
+        PickTarget::Jump { doc, marker, view } => in_doc(
+            *doc,
+            editor.picker_jump_cursor(*view, *doc, *marker)?,
+            view_of(*doc),
+        ),
         PickTarget::Place {
             open: Some((doc, _)),
             range,
             ..
-        } => in_doc(*doc, range.start),
+        } => in_doc(*doc, range.start, view_of(*doc)),
         PickTarget::Place {
             path,
             open: None,
@@ -443,7 +467,7 @@ fn preview_of<'a>(
         ),
         PickTarget::Path(path) => in_file(path, 0),
         PickTarget::Lsp(l) => match l.open {
-            Some((doc, _, at)) if editor.document(doc).is_some() => in_doc(doc, at),
+            Some((doc, _, at)) if editor.document(doc).is_some() => in_doc(doc, at, view_of(doc)),
             _ => in_file(&l.path, l.line as usize),
         },
         PickTarget::Command(_) => None,

@@ -50,6 +50,45 @@ fn head(ed: &Editor, v: ViewId) -> usize {
 }
 
 #[test]
+fn auto_pairs_insert_skip_and_erase() {
+    let (mut ed, v) = editor("");
+    ed.load_config("test", Some("[options]\nauto-pairs = true\n"));
+    press(&mut ed, "i ( [");
+    assert_eq!(text(&ed, v), "([])");
+    assert_eq!(head(&ed, v), 2);
+    press(&mut ed, "backspace");
+    assert_eq!(text(&ed, v), "()");
+    press(&mut ed, "x");
+    assert!(press(&mut ed, ")").selection);
+    assert_eq!(text(&ed, v), "(x)");
+    assert_eq!(head(&ed, v), 3);
+}
+
+#[test]
+fn auto_pairs_leave_literal_input_alone() {
+    let (mut ed, v) = editor("");
+    press(&mut ed, "i (");
+    assert_eq!(text(&ed, v), "(");
+    ed.load_config("test", Some("[options]\nauto-pairs = true\n"));
+    press(&mut ed, "d o n ' t");
+    ed.handle(&Event::Paste { text: "{".into() });
+    assert_eq!(text(&ed, v), "(don't{");
+}
+
+#[test]
+fn auto_pairs_work_at_multiple_heads() {
+    let (mut ed, v) = editor("a b");
+    ed.load_config("test", Some("[options]\nauto-pairs = true\n"));
+    press(&mut ed, "i");
+    select(&mut ed, v, &[(0, 0), (2, 2)]);
+    press(&mut ed, "{");
+    assert_eq!(text(&ed, v), "{}a {}b");
+    assert_eq!(ranges(&ed, v), [(1, 1), (5, 5)]);
+    press(&mut ed, "backspace");
+    assert_eq!(text(&ed, v), "a b");
+}
+
+#[test]
 fn case_keys() {
     let (mut ed, v) = editor("aBc ß");
     press(&mut ed, "% ~");

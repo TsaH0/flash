@@ -416,6 +416,13 @@ fn draw_view(
     };
     let highlight = editor.search_highlight();
     let block = editor.block_cursor(id);
+    // Don't paint a solid selection cell beneath the focused terminal
+    // beam or underline, regardless of which mode requested it.
+    let thin_caret = (editor.focus() == Some(id)
+        && editor.cursor_shape(Some(id)) != CursorShape::Block
+        && editor.prompt().is_none()
+        && editor.picker().is_none())
+    .then_some(head);
     let span = |content, eol, row: usize, left, from| Span_ {
         content,
         eol,
@@ -467,6 +474,7 @@ fn draw_view(
                     syntax,
                     editor,
                     block,
+                    thin_caret,
                     yanked,
                     labels: &label_cells,
                 };
@@ -515,6 +523,7 @@ fn draw_view(
                 syntax,
                 editor,
                 block,
+                thin_caret,
                 yanked,
                 labels: &label_cells,
             };
@@ -607,6 +616,7 @@ struct Paint<'a> {
     /// Whether cursors are blocks over their cursor grapheme (normal
     /// mode), else at the head.
     block: bool,
+    thin_caret: Option<usize>,
     /// Ranges briefly highlighted after a yank in this view.
     yanked: &'a [flash_core::Range],
     /// Jump-label letters by offset, sorted (Stage 11b-2): drawn over the
@@ -668,6 +678,9 @@ fn draw_span(
         for (i, &r) in ranges.iter().enumerate().skip(next).take(2) {
             if i != primary && cursor_of(i, r) == pos {
                 return Mark::Cursor;
+            }
+            if i == primary && paint.thin_caret == Some(pos) {
+                continue;
             }
             if !r.is_empty() && r.start() <= pos && pos < r.end() {
                 return Mark::Selection {
