@@ -355,6 +355,11 @@ fn an_entry_reports_only_what_it_changed() {
             ed:propose(v, ed:revision(v), { 0, 0, "x" })
         end)
         ed:command("move", function(ed) ed:set_ranges(ed:focus(), { 2, 2 }) end)
+        ed:mode("pending")
+        ed:command("pend", function(ed) ed:set_mode(ed:focus(), "pending") end)
+        local said = 0
+        ed:command("say", function(ed) said = said + 1; ed:notify("hello " .. said) end)
+        ed:command("nested", function(ed) ed:run("say") end)
         "#,
     )
     .unwrap();
@@ -364,4 +369,10 @@ fn an_entry_reports_only_what_it_changed() {
     assert!(fx.text && fx.scroll, "{fx:?}");
     let fx = ed.run_named("move", &Context::default());
     assert!(fx.selection && !fx.text, "{fx:?}");
+    let fx = ed.run_named("pend", &Context::default());
+    assert!(fx.mode, "a mode change is drawn: {fx:?}");
+    for name in ["say", "nested"] {
+        let fx = ed.run_named(name, &Context::default());
+        assert!(fx.message, "{name}: a message is drawn: {fx:?}");
+    }
 }

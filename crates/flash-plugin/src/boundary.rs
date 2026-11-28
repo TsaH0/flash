@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flash_core::{
-    ChangeSet, Context, Editor, EditorEvent, Effects, EventKinds, Owner, ProposeError, Range,
-    Revision, Selection, Transaction, ViewId,
+    ChangeSet, Context, CursorShape, Editor, EditorEvent, Effects, EventKinds, ModeFlags, Owner,
+    ProposeError, Range, Revision, Selection, Transaction, ViewId,
 };
 use mlua::{
     AnyUserData, Function, Lua, LuaOptions, RegistryKey, StdLib, Table, UserDataMethods, Value,
@@ -39,6 +39,9 @@ pub(crate) struct Shared {
     depth: Cell<u32>,
     deadline: Cell<Option<Instant>>,
     error: Cell<Option<PluginError>>,
+    /// What editor calls inside the current entry reported (a mode
+    /// change, a message, a nested command), for the entry's result.
+    fx: Cell<Effects>,
 }
 
 impl Shared {
@@ -105,6 +108,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         depth: Cell::new(0),
         deadline: Cell::new(None),
         error: Cell::new(None),
+        fx: Cell::new(Effects::default()),
     });
     let clock = Rc::clone(&shared);
     lua.set_interrupt(move |_| match clock.deadline.get() {
@@ -254,13 +258,22 @@ fn settle(
         selection,
         scroll: selection,
         ..Effects::default()
-    };
+    }
+    .or(shared.fx.take());
     if let Err(e) = result {
         let name = ed.owner_name(owner).unwrap_or("plugin").to_owned();
         fx = fx.or(ed.notify(format_args!("{name}: {e}")));
         shared.error.set(Some(e));
     }
     fx
+}
+
+/// Keeps `fx`, which an editor call inside an entry returned, for the
+/// entry's result.
+fn noted(lua: &Lua, fx: Effects) {
+    if let Some(shared) = lua.app_data_ref::<Rc<Shared>>() {
+        shared.fx.set(shared.fx.get().or(fx));
+    }
 }
 
 fn shared_of(lua: &Lua) -> mlua::Result<Rc<Shared>> {
@@ -282,12 +295,17 @@ fn command_body(
             return ed.notify("the plugin VM is gone");
         };
         let arg = cx.arg.map(str::to_owned);
+        let count = cx.count.map(std::num::NonZeroUsize::get);
         let budget = shared.limits.command_budget;
         let before = seen(ed);
         let result = lua
             .registry_value::<Function>(&key)
             .map_err(classify)
-            .and_then(|f| enter(&lua, &shared, owner, budget, ed, |h| f.call::<()>((h, arg))));
+            .and_then(|f| {
+                enter(&lua, &shared, owner, budget, ed, |h| {
+                    f.call::<()>((h, arg, count))
+                })
+            });
         settle(ed, &shared, owner, before, result)
     })
 }
@@ -481,8 +499,8 @@ fn register_editor(lua: &Lua) -> mlua::Result<()> {
                 }
             },
         );
-        reg.add_method_mut("notify", |_, ed, text: String| {
-            ed.notify(text);
+        reg.add_method_mut("notify", |lua, ed, text: String| {
+            noted(lua, ed.notify(text));
             Ok(())
         });
         reg.add_method_mut("command", |lua, ed, (name, f): (String, Function)| {
@@ -506,19 +524,58 @@ fn register_editor(lua: &Lua) -> mlua::Result<()> {
             ed.remove_owner(owner);
             Ok(())
         });
+        // A mode of the plugin's: normal mode's flags, an underline cursor.
+        reg.add_method_mut("mode", |_, ed, name: String| {
+            let flags = ModeFlags {
+                min_grapheme: true,
+                ..ModeFlags::default()
+            };
+            ed.register_mode(&name, ed.acting(), flags, CursorShape::Underline)
+                .map(drop)
+                .map_err(mlua::Error::external)
+        });
+        reg.add_method_mut("set_mode", |lua, ed, (view, name): (AnyUserData, String)| {
+            let view = view_of(&view)?;
+            let mode = ed
+                .modes()
+                .id(&name)
+                .ok_or_else(|| mlua::Error::runtime(format!("no mode {name:?}")))?;
+            noted(lua, ed.set_mode(view, mode));
+            Ok(())
+        });
+        // `ed:bind(mode, { keys = command, ... })`: the plugin's key layer
+        // for that mode, replacing the one it had.
+        reg.add_method_mut("bind", |_, ed, (mode, binds): (String, Table)| {
+            let mode = ed
+                .modes()
+                .id(&mode)
+                .ok_or_else(|| mlua::Error::runtime(format!("no mode {mode:?}")))?;
+            let pairs: Vec<(String, String)> = binds
+                .pairs::<String, String>()
+                .collect::<mlua::Result<_>>()?;
+            let pairs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(k, c)| (k.as_str(), c.as_str()))
+                .collect();
+            ed.bind_keys(ed.acting(), mode, &pairs)
+                .map_err(mlua::Error::external)
+        });
         // Can enter the VM again: borrows the handle for the nested entry.
         reg.add_function(
             "run",
-            |_, (handle, name, arg): (AnyUserData, String, Option<String>)| {
-                handle.borrow_mut_scoped::<Editor, _>(|ed| {
+            |lua, (handle, name, arg, count): (AnyUserData, String, Option<String>, Option<usize>)| {
+                let fx = handle.borrow_mut_scoped::<Editor, _>(|ed| {
                     ed.run_named(
                         &name,
                         &Context {
                             arg: arg.as_deref(),
+                            count: count.and_then(std::num::NonZeroUsize::new),
                             ..Context::default()
                         },
-                    );
-                })
+                    )
+                })?;
+                noted(lua, fx);
+                Ok(())
             },
         );
     })

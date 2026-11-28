@@ -298,6 +298,42 @@ fn main() {
         red.registry_slots()
     ));
 
+    // ---- G3 (Stage 13 gate): VM memory over 10 000 operator keys ----
+    {
+        let (mut ged, gv) = editor(&"one two three four five six seven eight\n".repeat(5_000));
+        let mut ghost = Host::new(Limits::default()).unwrap();
+        ghost
+            .load(
+                &mut ged,
+                "operator",
+                include_str!("../../../bench/plugins/operator.luau"),
+            )
+            .unwrap();
+        ghost
+            .load(
+                &mut ged,
+                "churn",
+                include_str!("../../../bench/plugins/churn.luau"),
+            )
+            .unwrap();
+        ghost.collect();
+        let start = ghost.used_memory();
+        let keys = flash_core::parse_sequence("d w").unwrap();
+        for _ in 0..5_000 {
+            for k in &keys {
+                black_box(ged.handle(&flash_core::Event::Key(*k)));
+            }
+        }
+        assert_eq!(ghost.take_error(), None);
+        let edited = ged.view_document(gv).unwrap().1.text().byte_len();
+        ghost.collect();
+        notes.push(format!(
+            "G3: used_memory {start} -> {} bytes after 10000 operator keys (operator + churn) and a full collection ({} bytes of text left)",
+            ghost.used_memory(),
+            edited
+        ));
+    }
+
     println!(
         "{:<54} {:>8} {:>10} {:>10} {:>12}",
         "group (ns)", "samples", "p50", "p99", "max"

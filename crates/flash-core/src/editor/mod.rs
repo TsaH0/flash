@@ -69,7 +69,7 @@ pub(crate) mod slots;
 mod syntax;
 mod tiles;
 
-pub use command::{CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
+pub use command::{BindError, CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
 pub use commands::{LineCol, OpenTarget, Place, Request, SaveSnapshot};
 pub use config::{ConfigError, DEFAULT_CONFIG};
 pub use event::{Event, KeyCode, KeyEvent, Modifiers};

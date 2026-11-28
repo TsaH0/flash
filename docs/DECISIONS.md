@@ -4667,3 +4667,45 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `ca3a621`, with the report's rulings and deferred minors as listed
   there. The approval rests on that report; the owner did not re-run the
   tests or benchmarks. 12b (plan Tasks 5–7) starts.
+
+## 134 — How 12b built the boundary and measured it
+
+- **Date:** 2026-11-28/29 (plan Tasks 5–7; the ledger's rulings).
+- **Measurement API:** the editor handle's methods, the chunk getting the
+  handle as `...`. Registration goes through the handle (`ed:command`,
+  `ed:on`, `ed:mode`, `ed:bind`), not a global `flash` table, because it
+  needs the lent `&mut Editor`. Views cross as userdata (Luau numbers are
+  doubles; a slotmap key is 64 bits). 12c designs the real API.
+- **Core additions:** `Editor::registry_slots` (slot counts, so a host
+  can check reloads); `Editor::bind_keys` (a plugin's key layer by
+  command name, refused for a removed owner).
+- **Entries report what they changed:** the focused view's text and
+  selection (by revision and selection version), and the effects of
+  editor calls made inside them (mode changes, messages, nested
+  commands). Reporting "everything" made the frontend redo work on every
+  key. Reporting too little left mode changes undrawn.
+- **The sandbox:** the safe libraries only, with `print`, `load`,
+  `loadstring`, `dofile`, `require`, `getfenv`, `setfenv`, `math.random`
+  and `math.randomseed` removed (trace replay needs no randomness), the
+  library read-only, and a global table per plugin.
+- **Experimental app switches:** `--plugin <file>` (repeatable) and
+  `FLASH_PLUGIN_GC=frame`. The latency log's stages report a p99.9, and
+  `pty_burst.py` gains `--plugin`, `--env`, `--keys`, `--seq` and the
+  `spaced-normal` mode. 12c replaces `--plugin` with the init script.
+- **Evidence:** `docs/stages/stage-12b.md`; tests in `crates/flash-plugin`.
+
+## 135 — The Stage 13 gate: measured, recommends native operators
+
+- **Date:** 2026-11-29 (plan Task 7, P10 / DECISIONS 131). The owner
+  decides; this entry records what was measured and what the plan's rule
+  gives.
+- **Result:** G1 fails: an operator key's `command` p99 is 37–45 µs over
+  native `w d`, where the bound is 20 µs. G2 fails: max up to 548 µs, and
+  p99.9 134–185 µs against a 25 µs bound that native `w d` itself
+  (67–95 µs) does not meet. G3, G4 and G5 pass.
+- **The rule's outcome:** Stage 13's operator-pending composition and `.`
+  repeat are native `flash-core` primitives (a target registry and a
+  repeat record), and §2.10's hot-path rule stands, unamended.
+- **Note for the owner:** G2's p99.9 bound sits below the native
+  baseline. If Luau operators are revisited, the bound needs restating
+  relative to native, as G1's is.

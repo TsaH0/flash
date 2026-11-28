@@ -42,7 +42,7 @@ pub use document::{
     RevisionLog, Timestamp,
 };
 pub use editor::{
-    Action, Bind, CommandError, CommandId, CommandInfo, Commands, ConfigError, Context,
+    Action, Bind, BindError, CommandError, CommandId, CommandInfo, Commands, ConfigError, Context,
     CursorShape, DEFAULT_CONFIG, DocumentId, Editor, EditorError, EditorEvent, Effects, Event,
     EventKinds, Geometry, Gutter, HookId, KeyCode, KeyError, KeyEvent, KeySeq, Keymap, Label,
     LineCol, LineNumbers, MAX_VIEW_KEYS, MIN_TEXT_WIDTH, MarkerApiError, ModeError, ModeFlags,

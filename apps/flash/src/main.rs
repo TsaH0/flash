@@ -25,9 +25,9 @@
 //!   the language servers' answer times and the runner's counts
 //!   (`"source":"run"`, Stage 11c-1). Without it no per-event history is
 //!   kept.
-//! - `--plugin <file>` (experimental, Stage 12b): load one Luau plugin
-//!   after the config, for the plugin measurements; 12c replaces it with
-//!   the init script. A plugin that fails to load is reported on the
+//! - `--plugin <file>` (experimental, Stage 12b; repeatable): load Luau
+//!   plugins after the config, in order, into one VM, for the plugin
+//!   measurements; 12c replaces it with the init script. A plugin that fails to load is reported on the
 //!   status line, and editing goes on. With `FLASH_PLUGIN_GC=frame` the
 //!   plugin VM runs one incremental collection step after each frame is
 //!   written (12b's collector measurement, M5).
@@ -110,14 +110,14 @@ fn main() -> ExitCode {
             path,
             tab_width,
             config,
-            plugin,
+            plugins,
         }) => run(
             path.as_deref(),
             &Settings {
                 config: Settings::config_path(config),
                 tab_width,
             },
-            plugin.as_deref(),
+            &plugins,
         ),
         Err(message) => {
             warn!("flash: {message}\n{USAGE}");
@@ -144,7 +144,7 @@ enum Command {
         path: Option<PathBuf>,
         tab_width: Option<NonZeroU8>,
         config: Option<PathBuf>,
-        plugin: Option<PathBuf>,
+        plugins: Vec<PathBuf>,
     },
 }
 
@@ -153,7 +153,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     let mut tab_width = None;
     let mut config = None;
     let mut replay = None;
-    let mut plugin = None;
+    let mut plugins = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.to_str() {
@@ -164,7 +164,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             }
             Some("--plugin") => {
                 let file = it.next().ok_or("--plugin needs a file")?;
-                plugin = Some(PathBuf::from(file));
+                plugins.push(PathBuf::from(file));
             }
             Some("--config") => {
                 let file = it.next().ok_or("--config needs a file")?;
@@ -183,7 +183,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         }
     }
     match replay {
-        Some(_) if path.is_some() || tab_width.is_some() || plugin.is_some() => {
+        Some(_) if path.is_some() || tab_width.is_some() || !plugins.is_empty() => {
             Err("--replay takes only a trace file (and --config)".to_owned())
         }
         Some(trace) => Ok(Command::Replay { trace, config }),
@@ -191,7 +191,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             path,
             tab_width,
             config,
-            plugin,
+            plugins,
         }),
     }
 }
@@ -224,9 +224,9 @@ enum Msg {
     Picker,
 }
 
-/// Loads `file` as the one experimental plugin; a failure is the status
-/// line's message, and the host is kept (empty) either way.
-fn load_plugin(editor: &mut Editor, file: &Path) -> Option<flash_plugin::Host> {
+/// Loads `files` as the experimental plugins, in order, into one VM; a
+/// failure is the status line's message, and the host is kept either way.
+fn load_plugins(editor: &mut Editor, files: &[PathBuf]) -> Option<flash_plugin::Host> {
     let mut host = match flash_plugin::Host::new(flash_plugin::Limits::default()) {
         Ok(host) => host,
         Err(e) => {
@@ -234,16 +234,18 @@ fn load_plugin(editor: &mut Editor, file: &Path) -> Option<flash_plugin::Host> {
             return None;
         }
     };
-    let name = file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("plugin")
-        .to_owned();
-    let loaded = fs::read_to_string(file)
-        .map_err(|e| format!("{}: {e}", file.display()))
-        .and_then(|source| host.load(editor, &name, &source).map_err(|e| e.to_string()));
-    if let Err(e) = loaded {
-        editor.notify(format_args!("plugin {name}: {e}"));
+    for file in files {
+        let name = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("plugin")
+            .to_owned();
+        let loaded = fs::read_to_string(file)
+            .map_err(|e| format!("{}: {e}", file.display()))
+            .and_then(|source| host.load(editor, &name, &source).map_err(|e| e.to_string()));
+        if let Err(e) = loaded {
+            editor.notify(format_args!("plugin {name}: {e}"));
+        }
     }
     Some(host)
 }
@@ -278,7 +280,7 @@ fn initial_document(path: Option<&Path>) -> Result<Initial, String> {
     }
 }
 
-fn run(path: Option<&Path>, settings: &Settings, plugin: Option<&Path>) -> Result<Exit, String> {
+fn run(path: Option<&Path>, settings: &Settings, plugins: &[PathBuf]) -> Result<Exit, String> {
     if let Some(path) = path {
         for var in ["FLASH_TRACE", "FLASH_LATENCY_LOG"] {
             if let Some(out) = env::var_os(var)
@@ -348,7 +350,7 @@ fn run(path: Option<&Path>, settings: &Settings, plugin: Option<&Path>) -> Resul
     // After the config and the first document: the plugin sees both. The
     // host outlives the main loop; the editor's plugin closures hold only
     // a weak handle to it.
-    let plugins = plugin.map(|file| load_plugin(&mut editor, file));
+    let plugins = (!plugins.is_empty()).then(|| load_plugins(&mut editor, plugins));
 
     let (tx, rx) = mpsc::channel();
     // Where keys come from (DECISIONS 045): a poll on the main thread over

@@ -6,7 +6,9 @@ Usage: python3 bench/pty_burst.py target/release/flash [--plugin FILE]
 `--plugin FILE` starts Flash with that plugin (Stage 12b); `--env K=V`
 sets a variable for Flash (others starting FLASH_ are cleared); `--keys N`
 writes N keys in the typing modes (spaced: N writes; burst: N/32 writes
-of 32 keys; default 300 and 1280).
+of 32 keys; default 300 and 1280). Mode `spaced-normal` writes the keys
+of `--seq STR` (repeated) one at a time in normal mode (Stage 12b's
+operator gate: `--seq dw`, against `--seq wd`). `--plugin` repeats.
 Modes: spaced, burst (typing in insert mode), spaced-motion, burst-motion
 (`jk` in normal mode), picker and picker-yes (Stage 11c-2: see
 `run_picker`). One JSON
@@ -68,7 +70,7 @@ def drain(master, until, quiet_ns=None):
     return bytes(out), last
 
 
-def run(binary, mode, extra=(), keys=None, extra_env=None):
+def run(binary, mode, extra=(), keys=None, extra_env=None, seq=None):
     with tempfile.TemporaryDirectory(prefix="flash-burst-") as tmp:
         path = Path(tmp) / "medium.rs"
         path.write_text(FIXTURE)
@@ -92,7 +94,8 @@ def run(binary, mode, extra=(), keys=None, extra_env=None):
                 seen.extend(drain(master, now() + 20_000_000)[0])
             drain(master, now() + 300_000_000)
             motion = mode.endswith("motion")
-            if not motion:
+            normal = mode == "spaced-normal"
+            if not motion and not normal:
                 os.write(master, b"i")
                 drain(master, now() + 100_000_000)
             # Per write: the time to its last output inside its window
@@ -101,13 +104,17 @@ def run(binary, mode, extra=(), keys=None, extra_env=None):
             # the write before, and drained first, not given to the next.
             spans, attempted, timeouts, late = [], 0, 0, 0
             letters = b"jk" * 16 if motion else b"abcdefghijklmnopqrstuvwxyzABCDEF"
+            if normal:
+                unit = (seq or "jk").encode()
+                letters = (unit * (32 // len(unit) + 1))[:32 - 32 % len(unit)]
             spaced = mode.startswith("spaced")
             writes = (keys or 300) if spaced else max(1, (keys or 1280) // 32)
             for i in range(writes):
                 if drain(master, now())[0]:
                     late += 1
                 t = now()
-                os.write(master, letters[i % 32:i % 32 + 1] if spaced else letters)
+                width = len(letters)
+                os.write(master, letters[i % width:i % width + 1] if spaced else letters)
                 attempted += 1
                 if spaced:
                     _, last = drain(master, t + 5_000_000)
@@ -386,11 +393,13 @@ if __name__ == "__main__":
     binary = os.path.abspath(sys.argv[1])
     if not os.access(binary, os.X_OK):
         sys.exit(f"{sys.argv[1]}: not an executable")
-    args, extra, keys, modes, extra_env = sys.argv[2:], [], None, [], {}
+    args, extra, keys, modes, extra_env, seq = sys.argv[2:], [], None, [], {}, None
     while args:
         arg = args.pop(0)
         if arg == "--plugin" and args:
-            extra = ["--plugin", os.path.abspath(args.pop(0))]
+            extra += ["--plugin", os.path.abspath(args.pop(0))]
+        elif arg == "--seq" and args:
+            seq = args.pop(0)
         elif arg == "--env" and args:
             k, _, v = args.pop(0).partition("=")
             extra_env[k] = v
@@ -402,7 +411,8 @@ if __name__ == "__main__":
         if mode.startswith("picker"):
             print(json.dumps(run_picker(binary, heavy=mode == "picker-yes")))
         else:
-            out = run(binary, mode, extra, keys, extra_env)
-            out["plugin"] = extra[1] if extra else None
+            out = run(binary, mode, extra, keys, extra_env, seq)
+            out["plugin"] = extra[1::2] or None
+            out["seq"] = seq
             out["env"] = extra_env
             print(json.dumps(out))

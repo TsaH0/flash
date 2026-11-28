@@ -262,3 +262,61 @@ impl Editor {
         self.refresh_options();
     }
 }
+
+/// Why [`Editor::bind_keys`] refused a layer (nothing was bound).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindError {
+    /// The owner was removed (DECISIONS 122).
+    Retired(Owner),
+    /// A key sequence did not parse.
+    Keys { keys: String, reason: String },
+    /// No live command has this name.
+    UnknownCommand(String),
+}
+
+impl fmt::Display for BindError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BindError::Retired(o) => write!(f, "owner {} was removed", o.get()),
+            BindError::Keys { keys, reason } => write!(f, "keys {keys:?}: {reason}"),
+            BindError::UnknownCommand(n) => write!(f, "unknown command {n:?}"),
+        }
+    }
+}
+
+impl std::error::Error for BindError {}
+
+impl Editor {
+    /// Sets `owner`'s key layer for `mode`, replacing the one it had: each
+    /// `(keys, command)` binds a key sequence (`"g Q"`) to a live command
+    /// by name. Layers rank as in the keymap: the user's config above
+    /// plugins above the default config. The layer goes when its owner or
+    /// its mode is removed; a removed owner binds nothing (Stage 12b, for
+    /// plugins).
+    pub fn bind_keys(
+        &mut self,
+        owner: Owner,
+        mode: super::ModeId,
+        binds: &[(&str, &str)],
+    ) -> Result<(), BindError> {
+        self.owners
+            .check(owner)
+            .map_err(|_| BindError::Retired(owner))?;
+        let layer = binds
+            .iter()
+            .map(|&(keys, command)| {
+                let seq = super::parse_sequence(keys).map_err(|e| BindError::Keys {
+                    keys: keys.to_owned(),
+                    reason: e.to_string(),
+                })?;
+                let id = self
+                    .commands
+                    .id(command)
+                    .ok_or_else(|| BindError::UnknownCommand(command.to_owned()))?;
+                Ok((seq, super::Bind::Command { id, arg: None }))
+            })
+            .collect::<Result<Vec<_>, BindError>>()?;
+        self.keymap.set_layer(owner, mode, layer);
+        Ok(())
+    }
+}
