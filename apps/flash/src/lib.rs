@@ -9,6 +9,7 @@ pub mod grep;
 pub mod io;
 pub mod latency;
 pub mod picker;
+pub mod plugins;
 pub mod requests;
 pub mod runner;
 pub mod schedule;

@@ -33,6 +33,9 @@ fn builtins_are_at_their_constant_ids() {
                 "auto-completion-delay-ms"
             ),
             (OptionId::AUTO_PAIRS, "auto-pairs"),
+            (OptionId::PLUGIN_MEMORY_MIB, "plugin-memory-mib"),
+            (OptionId::PLUGIN_COMMAND_MS, "plugin-command-ms"),
+            (OptionId::PLUGIN_HOOK_MS, "plugin-hook-ms"),
         ]
     );
     assert!(
@@ -105,7 +108,7 @@ fn registering_removing_and_owners() {
     o.remove_owner(plugin);
     assert_eq!((o.id("a"), o.id("b")), (None, None));
     assert!(o.info(b).is_none());
-    assert_eq!(o.iter().count(), 16, "built-ins stay");
+    assert_eq!(o.iter().count(), 19, "built-ins stay");
 }
 
 #[test]
@@ -316,4 +319,33 @@ fn removing_the_owner_drops_its_choice_names() {
     assert!(Arc::strong_count(&names) > 1);
     ed.remove_owner(o);
     assert_eq!(Arc::strong_count(&names), 1);
+}
+
+#[test]
+fn plugin_limits_are_options_with_twelve_b_defaults() {
+    let o = Options::with_builtins();
+    for (id, kind, default) in [
+        (
+            OptionId::PLUGIN_MEMORY_MIB,
+            OptionKind::Int { min: 1, max: 1024 },
+            16,
+        ),
+        (
+            OptionId::PLUGIN_COMMAND_MS,
+            OptionKind::Int {
+                min: 1,
+                max: 10_000,
+            },
+            50,
+        ),
+        (
+            OptionId::PLUGIN_HOOK_MS,
+            OptionKind::Int { min: 1, max: 1000 },
+            1,
+        ),
+    ] {
+        let info = o.info(id).unwrap();
+        assert_eq!(info.kind, &kind, "{}", info.name);
+        assert_eq!(info.default, &OptionValue::Int(default), "{}", info.name);
+    }
 }

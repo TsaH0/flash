@@ -2,13 +2,15 @@
 """PTY burst profile for Flash: spaced keys vs. bursts written at once.
 
 Usage: python3 bench/pty_burst.py target/release/flash [--plugin FILE]
-       [--keys N] [MODE...]
-`--plugin FILE` starts Flash with that plugin (Stage 12b); `--env K=V`
+       [--init FILE] [--keys N] [MODE...]
+`--plugin FILE` starts Flash with that plugin, through a temporary init
+script that loads it (Stage 12c; `--plugin` repeats); `--init FILE` passes
+an init script of your own instead; `--env K=V`
 sets a variable for Flash (others starting FLASH_ are cleared); `--keys N`
 writes N keys in the typing modes (spaced: N writes; burst: N/32 writes
 of 32 keys; default 300 and 1280). Mode `spaced-normal` writes the keys
 of `--seq STR` (repeated) one at a time in normal mode (Stage 12b's
-operator gate: `--seq dw`, against `--seq wd`). `--plugin` repeats.
+operator gate: `--seq dw`, against `--seq wd`).
 Modes: spaced, burst (typing in insert mode), spaced-motion, burst-motion
 (`jk` in normal mode), picker and picker-yes (Stage 11c-2: see
 `run_picker`). One JSON
@@ -70,10 +72,20 @@ def drain(master, until, quiet_ns=None):
     return bytes(out), last
 
 
-def run(binary, mode, extra=(), keys=None, extra_env=None, seq=None):
+def init_args(tmp, plugins=(), init=None):
+    """`--init` for `init`, or for a script in `tmp` loading `plugins`."""
+    if plugins:
+        init = Path(tmp) / "bench-init.luau"
+        init.write_text("local ed = ...\n" + "".join(
+            f"ed:load_plugin({json.dumps(p)})\n" for p in plugins))
+    return ["--init", str(init)] if init else []
+
+
+def run(binary, mode, plugins=(), keys=None, extra_env=None, seq=None, init=None):
     with tempfile.TemporaryDirectory(prefix="flash-burst-") as tmp:
         path = Path(tmp) / "medium.rs"
         path.write_text(FIXTURE)
+        extra = init_args(tmp, plugins, init)
         log = Path(tmp) / "latency.jsonl"
         env = {k: v for k, v in os.environ.items() if not k.startswith("FLASH_")}
         env.update(TERM="xterm-256color", XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp,
@@ -393,11 +405,14 @@ if __name__ == "__main__":
     binary = os.path.abspath(sys.argv[1])
     if not os.access(binary, os.X_OK):
         sys.exit(f"{sys.argv[1]}: not an executable")
-    args, extra, keys, modes, extra_env, seq = sys.argv[2:], [], None, [], {}, None
+    args, plugins, keys, modes, extra_env, seq = sys.argv[2:], [], None, [], {}, None
+    init = None
     while args:
         arg = args.pop(0)
         if arg == "--plugin" and args:
-            extra += ["--plugin", os.path.abspath(args.pop(0))]
+            plugins.append(os.path.abspath(args.pop(0)))
+        elif arg == "--init" and args:
+            init = os.path.abspath(args.pop(0))
         elif arg == "--seq" and args:
             seq = args.pop(0)
         elif arg == "--env" and args:
@@ -411,8 +426,9 @@ if __name__ == "__main__":
         if mode.startswith("picker"):
             print(json.dumps(run_picker(binary, heavy=mode == "picker-yes")))
         else:
-            out = run(binary, mode, extra, keys, extra_env, seq)
-            out["plugin"] = extra[1::2] or None
+            out = run(binary, mode, plugins, keys, extra_env, seq, init)
+            out["plugin"] = plugins or None
+            out["init"] = init
             out["seq"] = seq
             out["env"] = extra_env
             print(json.dumps(out))

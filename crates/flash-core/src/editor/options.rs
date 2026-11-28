@@ -48,6 +48,11 @@ impl OptionId {
     pub const AUTO_COMPLETION: OptionId = OptionId::at(13);
     pub const AUTO_COMPLETION_DELAY_MS: OptionId = OptionId::at(14);
     pub const AUTO_PAIRS: OptionId = OptionId::at(15);
+    /// The plugin limits (Stage 12c, DECISIONS 143): global only, read by
+    /// the frontend's plugin host.
+    pub const PLUGIN_MEMORY_MIB: OptionId = OptionId::at(16);
+    pub const PLUGIN_COMMAND_MS: OptionId = OptionId::at(17);
+    pub const PLUGIN_HOOK_MS: OptionId = OptionId::at(18);
 }
 
 /// What values an option takes. Kinds own their data, so an option
@@ -185,7 +190,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 16] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 19] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -296,6 +301,27 @@ impl Options {
                 "Pair brackets and quotes while typing in insert mode.",
                 OptionKind::Bool,
                 OptionValue::Bool(false),
+            ),
+            (
+                "plugin-memory-mib",
+                "The plugin VM's heap, for every plugin together, in MiB.",
+                OptionKind::Int { min: 1, max: 1024 },
+                OptionValue::Int(16),
+            ),
+            (
+                "plugin-command-ms",
+                "How long a plugin command or load may run before it is interrupted.",
+                OptionKind::Int {
+                    min: 1,
+                    max: 10_000,
+                },
+                OptionValue::Int(50),
+            ),
+            (
+                "plugin-hook-ms",
+                "How long one call of a plugin's event hook may run.",
+                OptionKind::Int { min: 1, max: 1000 },
+                OptionValue::Int(1),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
