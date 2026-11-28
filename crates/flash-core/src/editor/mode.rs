@@ -23,6 +23,7 @@ use std::fmt;
 mod tests;
 
 use super::owner::Owner;
+use super::slots::{SlotKey, Slots};
 use super::{Editor, Effects, OptionId, OptionKind, OptionValue, ViewId};
 use crate::motion::word::{WordTarget, align, word_move};
 use crate::selection::{Range, Selection};
@@ -31,26 +32,31 @@ use crate::{Motion, Movement};
 
 /// A registered mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ModeId(pub(crate) u32);
+pub struct ModeId(pub(crate) SlotKey);
 
 impl ModeId {
-    pub const NORMAL: ModeId = ModeId(0);
-    pub const INSERT: ModeId = ModeId(1);
-    pub const EXTEND: ModeId = ModeId(2);
+    pub const NORMAL: ModeId = ModeId::at(0);
+    pub const INSERT: ModeId = ModeId::at(1);
+    pub const EXTEND: ModeId = ModeId::at(2);
     /// The one-line text prompt (file names, the command line).
-    pub const PROMPT: ModeId = ModeId(3);
+    pub const PROMPT: ModeId = ModeId::at(3);
     /// A yes/no question in the prompt line.
-    pub const QUESTION: ModeId = ModeId(4);
+    pub const QUESTION: ModeId = ModeId::at(4);
     /// The completion list (Stage 10): a key layer only, resolved before
     /// the view's mode while the list is open; no view is ever in it.
-    pub const COMPLETION: ModeId = ModeId(5);
+    pub const COMPLETION: ModeId = ModeId::at(5);
     /// The `*compilation*` output pane (Stage 11c-1): a key layer only,
     /// resolved before normal mode while the focused view shows the
     /// compilation's document; no view is ever in it.
-    pub const COMPILATION: ModeId = ModeId(6);
+    pub const COMPILATION: ModeId = ModeId::at(6);
     /// An open picker (Stage 11c-2): its layer takes every key while it is
     /// open; unbound printable keys are typed into its query.
-    pub const PICKER: ModeId = ModeId(7);
+    pub const PICKER: ModeId = ModeId::at(7);
+
+    /// The ID at `index`, generation 0 (built-ins; tests).
+    pub(crate) const fn at(index: u32) -> ModeId {
+        ModeId(SlotKey::builtin(index))
+    }
 }
 
 /// How a mode treats keys and selections.
@@ -76,6 +82,8 @@ const SHAPES: &[&str] = &["block", "bar", "underline"];
 pub enum ModeError {
     Duplicate(String),
     BadName(String),
+    /// The owner was removed (DECISIONS 122).
+    Retired(Owner),
 }
 
 impl fmt::Display for ModeError {
@@ -83,6 +91,7 @@ impl fmt::Display for ModeError {
         match self {
             ModeError::Duplicate(n) => write!(f, "mode {n:?} already exists"),
             ModeError::BadName(n) => write!(f, "bad mode name {n:?}"),
+            ModeError::Retired(o) => write!(f, "owner {} was removed", o.get()),
         }
     }
 }
@@ -109,7 +118,7 @@ pub struct ModeInfo<'a> {
 /// The mode registry.
 #[derive(Debug, Clone, Default)]
 pub struct Modes {
-    defs: Vec<Option<ModeDef>>,
+    defs: Slots<ModeDef>,
     by_name: HashMap<String, ModeId>,
 }
 
@@ -119,7 +128,7 @@ impl Modes {
     }
 
     pub fn info(&self, id: ModeId) -> Option<ModeInfo<'_>> {
-        let d = self.defs.get(id.0 as usize)?.as_ref()?;
+        let d = self.defs.get(id.0)?;
         Some(ModeInfo {
             id,
             name: &d.name,
@@ -128,8 +137,20 @@ impl Modes {
         })
     }
 
+    /// Every live mode, by slot: the built-ins first.
     pub fn iter(&self) -> impl Iterator<Item = ModeInfo<'_>> {
-        (0..self.defs.len()).filter_map(|i| self.info(ModeId(i as u32)))
+        self.defs.iter().map(|(key, d)| ModeInfo {
+            id: ModeId(key),
+            name: &d.name,
+            owner: d.owner,
+            flags: d.flags,
+        })
+    }
+
+    /// Slots in use or free (bounded by the most modes live at once).
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.defs.capacity()
     }
 
     /// The flags of `id`; a removed mode behaves as normal mode.
@@ -140,7 +161,7 @@ impl Modes {
     }
 
     fn cursor_option(&self, id: ModeId) -> Option<OptionId> {
-        Some(self.defs.get(id.0 as usize)?.as_ref()?.cursor_shape)
+        Some(self.defs.get(id.0)?.cursor_shape)
     }
 }
 
@@ -150,7 +171,8 @@ impl Editor {
         &self.modes
     }
 
-    /// Registers a mode and its `cursor-shape-<name>` option.
+    /// Registers a mode and its `cursor-shape-<name>` option. A removed
+    /// owner registers nothing.
     pub fn register_mode(
         &mut self,
         name: &str,
@@ -158,6 +180,9 @@ impl Editor {
         flags: ModeFlags,
         cursor: CursorShape,
     ) -> Result<ModeId, ModeError> {
+        self.owners
+            .check(owner)
+            .map_err(|_| ModeError::Retired(owner))?;
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(ModeError::BadName(name.to_owned()));
         }
@@ -174,13 +199,16 @@ impl Editor {
                 OptionValue::Choice(cursor as u16),
             )
             .map_err(|_| ModeError::Duplicate(name.to_owned()))?;
-        let id = ModeId(u32::try_from(self.modes.defs.len()).unwrap_or(u32::MAX));
-        self.modes.defs.push(Some(ModeDef {
+        let Some(key) = self.modes.defs.insert(ModeDef {
             name: name.to_owned(),
             owner,
             flags,
             cursor_shape: option,
-        }));
+        }) else {
+            let _ = self.options.remove(option);
+            return Err(ModeError::BadName(name.to_owned()));
+        };
+        let id = ModeId(key);
         self.modes.by_name.insert(name.to_owned(), id);
         Ok(id)
     }
@@ -191,16 +219,11 @@ impl Editor {
         let ids: Vec<ModeId> = self
             .modes
             .iter()
-            .filter(|m| m.owner == owner && m.id > ModeId::QUESTION)
+            .filter(|m| m.owner == owner && m.owner != Owner::BUILTIN)
             .map(|m| m.id)
             .collect();
         for id in ids {
-            if let Some(def) = self
-                .modes
-                .defs
-                .get_mut(id.0 as usize)
-                .and_then(Option::take)
-            {
+            if let Some(def) = self.modes.defs.remove(id.0) {
                 self.modes.by_name.remove(&def.name);
             }
             self.keymap.remove_mode(id);
@@ -266,7 +289,7 @@ impl Editor {
         ];
         for (i, (name, flags, cursor)) in modes.into_iter().enumerate() {
             let id = self.register_mode(name, Owner::BUILTIN, flags, cursor);
-            debug_assert_eq!(id, Ok(ModeId(i as u32)));
+            debug_assert_eq!(id, Ok(ModeId::at(i as u32)));
         }
     }
 
@@ -311,7 +334,7 @@ impl Editor {
             return Effects::default();
         };
         if self.modes.info(mode).is_none() {
-            return self.notify(format_args!("no mode #{}", mode.0));
+            return self.notify(format_args!("no mode #{}", mode.0.index));
         }
         let from = v.mode;
         v.mode = mode;

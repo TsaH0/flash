@@ -4,8 +4,8 @@ use proptest::prelude::*;
 
 use super::*;
 
-const N: ModeId = ModeId(0);
-const I: ModeId = ModeId(1);
+const N: ModeId = ModeId::at(0);
+const I: ModeId = ModeId::at(1);
 
 fn k(text: &str) -> KeyEvent {
     parse_key(text).unwrap()
@@ -17,14 +17,14 @@ fn seq(text: &str) -> KeySeq {
 
 fn cmd(n: u32) -> Bind {
     Bind::Command {
-        id: CommandId(n),
+        id: CommandId::at(n),
         arg: None,
     }
 }
 
 fn act(n: u32) -> Action {
     Action {
-        command: CommandId(n),
+        command: CommandId::at(n),
         arg: None,
     }
 }
@@ -130,7 +130,7 @@ fn higher_layers_win_and_unbinding_hides_lower_ones() {
             .into_iter()
             .map(|(s, a)| {
                 let keys: Vec<String> = s.iter().map(|&k| key_name(k)).collect();
-                (keys.join(" "), a.command.0)
+                (keys.join(" "), a.command.0.index)
             })
             .collect()
     };

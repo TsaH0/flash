@@ -21,7 +21,8 @@ pub(super) fn lsp_editor(lsp: bool) -> Editor {
                 first_lines: vec![],
             },
             Owner::BUILTIN,
-        );
+        )
+        .unwrap();
     }
     if lsp {
         ed.load_config("test", Some("[options]\nlsp = true\n"));

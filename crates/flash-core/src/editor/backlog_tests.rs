@@ -287,7 +287,8 @@ fn b09_history_by_time_reports_each_move_once() {
             .count();
         seen.set(seen.get() + n);
         Effects::default()
-    });
+    })
+    .unwrap();
     press(&mut ed, "A-u");
     assert_eq!(changes.get(), 1, "A-u");
     press(&mut ed, "A-U");

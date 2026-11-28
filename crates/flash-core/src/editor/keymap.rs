@@ -331,12 +331,22 @@ pub struct Resolved {
     pub step: Step,
 }
 
+/// `mode`'s compiled trie in `tries`: none for a mode whose slot another
+/// mode now holds (DECISIONS 123).
+fn trie_of(tries: &[Option<(u32, Trie)>], mode: ModeId) -> Option<&Trie> {
+    match tries.get(mode.0.index as usize)? {
+        Some((generation, trie)) if *generation == mode.0.generation => Some(trie),
+        _ => None,
+    }
+}
+
 /// Every layer, the compiled tries, and the pending sequence.
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
     layers: Vec<Layer>,
-    /// Indexed by mode ID; `None` for a mode without bindings.
-    tries: Vec<Option<Trie>>,
+    /// Indexed by mode slot, with the mode's generation; `None` for a mode
+    /// without bindings.
+    tries: Vec<Option<(u32, Trie)>>,
     pending: Option<Pending>,
     /// Test builds: every sequence that ran a binding, by mode, so a
     /// behaviour test can prove it pressed the keys it claims
@@ -384,7 +394,9 @@ impl Keymap {
     /// Removes every layer of `mode` (the mode was removed).
     pub fn remove_mode(&mut self, mode: ModeId) {
         self.layers.retain(|l| l.mode != mode);
-        if let Some(slot) = self.tries.get_mut(mode.0 as usize) {
+        if let Some(slot) = self.tries.get_mut(mode.0.index as usize)
+            && slot.as_ref().is_some_and(|(g, _)| *g == mode.0.generation)
+        {
             *slot = None;
         }
         if self.pending.as_ref().is_some_and(|p| p.mode == mode) {
@@ -445,7 +457,7 @@ impl Keymap {
 
     /// The binding of exactly `keys` in `mode`, if any.
     pub fn lookup(&self, mode: ModeId, keys: &[KeyEvent]) -> Option<&Action> {
-        let trie = self.tries.get(mode.0 as usize)?.as_ref()?;
+        let trie = trie_of(&self.tries, mode)?;
         let mut node = 0;
         for &k in keys {
             node = trie.child(node, k)?;
@@ -454,9 +466,17 @@ impl Keymap {
     }
 
     fn compile(&mut self, mode: ModeId) {
-        let i = mode.0 as usize;
+        let i = mode.0.index as usize;
         if self.tries.len() <= i {
             self.tries.resize(i + 1, None);
+        }
+        // A layer set for a removed mode never replaces its slot's newer
+        // occupant (generations only grow).
+        if self.tries[i]
+            .as_ref()
+            .is_some_and(|(g, _)| *g > mode.0.generation)
+        {
+            return;
         }
         let bindings: BTreeMap<Vec<u64>, Action> = self
             .bindings(mode)
@@ -482,7 +502,7 @@ impl Keymap {
                     trie.nodes[n as usize].sticky = true;
                 }
             }
-            Some(trie)
+            Some((mode.0.generation, trie))
         };
         // The trie changed under a pending sequence: drop it.
         if self.pending.as_ref().is_some_and(|p| p.mode == mode) {
@@ -503,7 +523,7 @@ impl Keymap {
     /// (a prefix with no action has nothing to run).
     pub(crate) fn pending_deadline(&self, timeout_ns: u64) -> Option<Timestamp> {
         let p = self.pending.as_ref()?;
-        let trie = self.tries.get(p.mode.0 as usize)?.as_ref()?;
+        let trie = trie_of(&self.tries, p.mode)?;
         let node = trie.node(p.node);
         if node.sticky || p.sticky.is_some() || node.action.is_none() {
             return None;
@@ -528,7 +548,7 @@ impl Keymap {
             return None;
         }
         let p = self.pending.take()?;
-        let trie = self.tries.get(mode.0 as usize)?.as_ref()?;
+        let trie = trie_of(&self.tries, mode)?;
         let action = trie.node(p.node).action.clone();
         #[cfg(test)]
         if action.is_some() {
@@ -562,7 +582,7 @@ impl Keymap {
         now: Timestamp,
         timeout_ns: u64,
     ) -> Resolved {
-        let Some(trie) = self.tries.get(mode.0 as usize).and_then(Option::as_ref) else {
+        let Some(trie) = trie_of(&self.tries, mode) else {
             self.pending = None;
             return Resolved {
                 first: None,
@@ -617,7 +637,7 @@ impl Keymap {
                 }
             }
         }
-        let Some(trie) = self.tries.get(mode.0 as usize).and_then(Option::as_ref) else {
+        let Some(trie) = trie_of(&self.tries, mode) else {
             return Resolved {
                 first,
                 step: Step::Unbound,
@@ -642,7 +662,7 @@ impl Keymap {
     /// prefix stays pending (a key leading deeper descends as usual);
     /// `esc` leaves it; any other key is swallowed (owner, design §8).
     fn feed_sticky(&mut self, mode: ModeId, p: Pending, key: KeyEvent, now: Timestamp) -> Resolved {
-        let Some(trie) = self.tries.get(mode.0 as usize).and_then(Option::as_ref) else {
+        let Some(trie) = trie_of(&self.tries, mode) else {
             return Resolved {
                 first: None,
                 step: Step::Unbound,
@@ -692,7 +712,7 @@ impl Keymap {
         keys: KeySeq,
         sticky: Option<(u32, usize)>,
     ) -> Resolved {
-        let Some(trie) = self.tries.get(mode.0 as usize).and_then(Option::as_ref) else {
+        let Some(trie) = trie_of(&self.tries, mode) else {
             return Resolved {
                 first: None,
                 step: Step::Unbound,

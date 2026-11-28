@@ -81,11 +81,19 @@ static NEXT_STORE: AtomicU64 = AtomicU64::new(1);
 /// A group of markers: who made them and what for. Registered with the
 /// editor ([`crate::Editor::register_namespace`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Namespace(pub(crate) u32);
+pub struct Namespace(pub(crate) crate::editor::slots::SlotKey);
 
 impl Namespace {
+    /// The namespace's slot (a removed namespace's slot is reused, under a
+    /// new generation: compare `Namespace`s, not this).
     pub fn get(self) -> u32 {
-        self.0
+        self.0.index
+    }
+
+    /// The ID at `index`, generation 0 (tests).
+    #[cfg(test)]
+    pub(crate) const fn at(index: u32) -> Namespace {
+        Namespace(crate::editor::slots::SlotKey::builtin(index))
     }
 }
 

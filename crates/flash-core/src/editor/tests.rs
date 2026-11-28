@@ -995,7 +995,8 @@ fn a_hook_edit_after_a_key_keeps_every_visible_view_current() {
             return Effects::default();
         }
         ed.run_named("insert-text", &cx_arg("X"))
-    });
+    })
+    .unwrap();
     ed.handle(&plain(KeyCode::Right));
     assert!(fired.get());
     assert_visible_views_current(&ed);

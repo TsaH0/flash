@@ -23,7 +23,8 @@ fn editor(s: &str, path: Option<&str>) -> (Editor, ViewId) {
                 first_lines: vec![],
             },
             Owner::BUILTIN,
-        );
+        )
+        .unwrap();
     }
     let doc = ed.open(Text::from(s), path.map(Into::into));
     let view = ed.open_view(doc).unwrap();

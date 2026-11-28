@@ -4496,3 +4496,144 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `auto_pairs_erasing_a_pair_restores_the_selection` (each failed before
   the change).
 - **Left:** brackets still pair before a word (DECISIONS 120).
+
+## 122 — Owners are allocated, never reused (Stage 12a, P1)
+
+- **Date:** 2026-11-28 (owner approved the Stage 12a–12b plan,
+  `docs/superpowers/plans/2026-11-27-stage-12ab-plugin-core-and-luau-measurement.md`:
+  "start with next stage"; P1–P10 become DECISIONS 122–131).
+- **Decision:** `Editor::new_owner(name)` hands out `Owner(3..)`, `u32`,
+  in order; exhaustion is `OwnerError::Exhausted`, not a wrap.
+  `Editor::remove_owner` retires an allocated owner before tearing its
+  registrations down, so a body of its own still running (its command,
+  its hook) registers nothing again: `register_command`,
+  `register_mode`, `register_option`, `register_namespace` refuse with
+  their error type's new `Retired(owner)`, `subscribe` and
+  `register_language` (now `Result`s) with `OwnerError::Retired`.
+  `owner_name` gives the allocated name, `None` once retired.
+- **Built in:** `BUILTIN` is never removed; `DEFAULTS` and `CONFIG` are
+  emptied by `remove_owner` but not retired (a config reload reuses
+  them). An owner number made inside the crate without `new_owner`
+  (older tests use `Owner(10)`) is not tracked, so it is never refused;
+  outside the crate an `Owner` can only come from the constants or
+  `new_owner`.
+- **Cost:** one `Option<Box<str>>` per owner ever allocated (16 bytes; a
+  thousand reloads, 16 KB), O(1) to check. Registrations go; only that
+  record stays.
+- **Evidence:** `editor::owner_tests` (`a_retired_owner_cannot_register`,
+  `removing_its_own_owner_inside_its_command_finishes_cleanly`,
+  `owners_are_allocated_named_and_never_reused`).
+
+## 123 — Registries reuse slots behind generations (Stage 12a, P2)
+
+- **Date:** 2026-11-28 (plan P2, approved with 122).
+- **Decision:** one crate-private `Slots<T>` (`editor/slots.rs`: slots of
+  `{generation, Option<T>}`, a last-in-first-out free list, a live count)
+  backs commands, hooks, modes, options, marker namespaces and languages.
+  `CommandId`, `HookId`, `ModeId`, `OptionId`, `Namespace` and
+  `LanguageId` wrap a `SlotKey {index, generation}`. Removing bumps the
+  slot's generation, so an old ID resolves to nothing, never to the new
+  occupant; a slot at `u32::MAX` is retired, not reused. Built-ins are
+  registered first and never removed: they keep their constant indices
+  at generation 0 (`ModeId::at`, `OptionId::at`). `Namespace::get` gives
+  the slot index.
+- **Order:** iteration is by slot. Callers checked (plan T1 step 1):
+  - Hook delivery keeps subscription order through a list of live IDs.
+    A batch goes to the subscribers live when it starts (a copy of that
+    list in a reused buffer, so delivery allocates nothing after
+    warm-up): one unsubscribed mid-batch gets nothing more, one
+    subscribed mid-batch waits for the next batch. Delivery scans live
+    subscribers only.
+  - Language detection ("the first match") keeps registration order
+    through a list of live language IDs, so its precedence is unchanged.
+  - The command palette's unfiltered order and `Commands::iter`,
+    `Modes::iter`, `Options::iter` follow slot order: built-ins first in
+    registration order, then plugin entries by slot (a reload can move
+    them). Nothing depends on more.
+- **The keymap** keeps each mode's compiled trie with the mode's
+  generation: a lookup with a stale `ModeId` finds nothing, and a layer
+  set for a removed mode never replaces a newer occupant's trie
+  (generations only grow).
+- **Bound:** a registry's capacity is at most the most entries live at
+  once (plus retired slots); a thousand load/remove cycles of a plugin
+  with 3 commands, 2 hooks, a mode, 2 options, a namespace and a language
+  add exactly one cycle's slots. Unsubscribing and removing an owner's
+  hooks are O(live).
+- **Evidence:** `editor::slots::tests`, `editor::owner_tests`
+  (`reloading_a_plugin_a_thousand_times_keeps_capacity_bounded`,
+  `a_stale_id_never_reaches_a_reused_slot`,
+  `hooks_deliver_in_subscription_order_across_slot_reuse`,
+  `a_hook_changing_subscriptions_mid_batch_is_delivered_once`,
+  `delivery_cost_does_not_grow_with_removed_hooks`).
+
+## 124 — Option kinds own their data (Stage 12a, P3; built in T2)
+
+- **Date:** 2026-11-28 (approved plan P3).
+- **Decision:** `OptionKind::Choice(Arc<[Box<str>]>)`, a new
+  `OptionKind::Str { max_len }` and `OptionValue::Str(Arc<str>)`; both
+  enums `Clone`, not `Copy`. Hot-path reads stay field reads of the
+  resolved `ViewOptions`. `Scope::Language` (§2.11) stays out of Stage 12.
+
+## 125 — Proposals are checked against one revision (Stage 12a, P4; T3)
+
+- **Date:** 2026-11-28 (approved plan P4).
+- **Decision:** `Editor::propose(view, expected, txn)` commits only if the
+  document is still at `expected`; else `ProposeError::Stale { expected,
+  current }` and nothing changes. No mapping of a stale proposal through
+  the revision log: a plugin re-reads and retries.
+
+## 126 — Per-view plugin state is owned by the core (Stage 12a, P5; T4)
+
+- **Date:** 2026-11-28 (approved plan P5).
+- **Decision:** `(view, owner, key) → Arc<dyn Any>`, at most 256 keys per
+  view and owner, dropped when the view closes or the owner is removed.
+  `Arc`, not `Box`, because `Editor` is `Clone`; values are replaced, not
+  mutated in place.
+
+## 127 — Pending work is owned by whoever was acting (Stage 12a, P6; T4)
+
+- **Date:** 2026-11-28 (approved plan P6).
+- **Decision:** `Editor::acting_as(owner, f)` sets the acting owner for
+  `f` (nested calls restore it). Runs, language-server calls, the picker
+  and deadlines started while a plugin acts are recorded under it;
+  `remove_owner` stops its runs (`StopRun`), forgets its calls (late
+  replies dropped), closes its picker and clears its deadlines. Queued
+  saves and opens finish (dropping a save loses data). `Request` and the
+  frontends do not change.
+
+## 128 — Custom motions and objects are bulk selection commands (P7)
+
+- **Date:** 2026-11-28 (approved plan P7).
+- **Decision:** a Luau motion or text object in Stage 12 is a command
+  that reads every range at once and sets the selection at once
+  (`Editor::selection`, `Editor::set_selection`); no per-range or
+  per-character host call. A registry of operator targets is Stage 13's
+  question, decided by the gate (DECISIONS 131).
+
+## 129 — The Rust↔Luau boundary (Stage 12b, P8; T5)
+
+- **Date:** 2026-11-28 (approved plan P8).
+- **Decision:** `flash-core` never links `mlua`. The VM lives in
+  `flash-plugin::Host` on the main thread. An entry into a script lends
+  the `&mut Editor` it was called with through `Lua::scope` and
+  `create_any_userdata_ref_mut`; leaf primitives are methods, a
+  primitive that can re-enter the VM is an `add_function` working inside
+  `borrow_mut_scoped`. Nesting bounded at 64. `#![forbid(unsafe_code)]`
+  in `flash-plugin`; no `Rc<RefCell>` in our code. Rejected: plugin
+  commands as deferred `Request`s, the VM inside `Editor`, mlua's `send`.
+
+## 130 — The VM's build (Stage 12b, P9; T5)
+
+- **Date:** 2026-11-28 (approved plan P9).
+- **Decision:** `mlua =0.12.1`, feature `luau` only (no `luau-jit`,
+  `send`, `async`, `serialize`, `macros`). Building needs a C++17
+  compiler; README says so. The Rust floor stays 1.89.
+
+## 131 — The Stage 13 gate (Stage 12b, P10; T7)
+
+- **Date:** 2026-11-28 (approved plan P10).
+- **Decision:** operator-pending composition and `.` repeat may live in
+  Luau only if every check G1–G5 of plan Task 7 passes, and then only
+  with the owner's written amendment of §2.10's hot-path rule, recorded
+  as its own DECISIONS entry. If any check fails, they are native
+  `flash-core` primitives in Stage 13 and §2.10 stands.

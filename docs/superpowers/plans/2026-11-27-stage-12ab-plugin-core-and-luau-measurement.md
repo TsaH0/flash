@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** proposed 2026-11-27, awaiting the owner's approval. Nothing
-here is built. Proposed decisions P1–P10 go into DECISIONS 122–131 with
-Task 1 once approved.
+**Status:** approved by the owner 2026-11-28 ("start with next stage");
+P1–P10 are DECISIONS 122–131. Executing inline; ledger in
+`.superpowers/sdd/2026-11-27-stage-12ab-plugin-core-and-luau-measurement/`.
 
 **Goal:** make `flash-core` safe to extend at run time (owners, registries
 that reuse their slots, owned option kinds, revision-checked proposals,

@@ -21,7 +21,8 @@ fn rust_editor(text: &str) -> (Editor, DocumentId, ViewId) {
             first_lines: vec![],
         },
         Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     let doc = ed.open(Text::from(text), Some("main.rs".into()));
     let view = ed.open_view(doc).unwrap();
     (ed, doc, view)
@@ -225,7 +226,8 @@ fn results_for_another_language_are_dropped() {
             first_lines: vec![],
         },
         Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     ed.set_language(doc, Some("toml")).unwrap();
     assert!(!ed.syntax_done(done(&job, &[(0, 3)])).syntax);
     ed.set_language(doc, None).unwrap();
@@ -743,7 +745,8 @@ fn typing_a_shebang_detects_the_language() {
             first_lines: vec!["#!/usr/bin/env python".into()],
         },
         Owner::BUILTIN,
-    );
+    )
+    .unwrap();
     let doc = ed.open(Text::from("print(1)\n"), None);
     let view = ed.open_view(doc).unwrap();
     assert_eq!(ed.language_name(doc), None);

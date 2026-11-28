@@ -67,7 +67,7 @@ fn markers_added_through_the_editor_follow_typing() {
 #[test]
 fn unknown_documents_and_namespaces_are_refused() {
     let (mut ed, doc, _) = editor("abc");
-    let ghost = Namespace(999);
+    let ghost = Namespace::at(999);
     assert_eq!(
         ed.add_marker(doc, MarkerSpec::new(0, 1, ghost, Owner(10))),
         Err(MarkerApiError::NoSuchNamespace(ghost))

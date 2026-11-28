@@ -404,7 +404,9 @@ fn syntax_case(json: &mut Option<std::fs::File>, idle: &str, fx: &Fixture, mode:
     let mut editor = flash_core::Editor::new(80, 24);
     if mode != SyntaxMode::Off {
         for info in flash_syntax::languages() {
-            editor.register_language(info, flash_core::Owner::BUILTIN);
+            editor
+                .register_language(info, flash_core::Owner::BUILTIN)
+                .expect("the built-in owner is never retired");
         }
     }
     let options = if mode == SyntaxMode::Uncapped {

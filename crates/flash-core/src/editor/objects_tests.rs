@@ -197,7 +197,8 @@ fn lang_editor(text: &str, path: &str) -> (Editor, ViewId) {
                 first_lines: vec![],
             },
             Owner::BUILTIN,
-        );
+        )
+        .unwrap();
     }
     let doc = ed.open(Text::from(text), Some(path.into()));
     let view = ed.open_view(doc).unwrap();

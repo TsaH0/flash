@@ -272,7 +272,9 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     editor.set_working_dir(env::current_dir().ok());
     // Languages parsed on the syntax worker (Stage 9).
     for info in flash_syntax::languages() {
-        editor.register_language(info, Owner::BUILTIN);
+        editor
+            .register_language(info, Owner::BUILTIN)
+            .expect("the built-in owner is never retired");
     }
     let (_, config_hash) = requests::load_config(&mut editor, settings);
     let document = match initial {

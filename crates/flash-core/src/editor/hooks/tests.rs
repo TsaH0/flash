@@ -20,10 +20,12 @@ fn editor(s: &str) -> (Editor, DocumentId, ViewId) {
 fn record(ed: &mut Editor, kinds: EventKinds, owner: Owner) -> (Log, HookId) {
     let log: Log = Rc::default();
     let l = Rc::clone(&log);
-    let id = ed.subscribe(kinds, owner, move |_, batch| {
-        l.borrow_mut().push(batch.to_vec());
-        Effects::default()
-    });
+    let id = ed
+        .subscribe(kinds, owner, move |_, batch| {
+            l.borrow_mut().push(batch.to_vec());
+            Effects::default()
+        })
+        .unwrap();
     (log, id)
 }
 
@@ -152,10 +154,12 @@ fn hooks_that_keep_causing_events_stop_after_the_round_limit() {
     let (mut ed, _, view) = editor("abcdefghijklmnopqrstuvwxyz");
     let calls = Rc::new(RefCell::new(0));
     let c = Rc::clone(&calls);
-    let looping = ed.subscribe(EventKinds::SELECTION, Owner(3), move |ed, _| {
-        *c.borrow_mut() += 1;
-        ed.run_named("move-right", &Context::default())
-    });
+    let looping = ed
+        .subscribe(EventKinds::SELECTION, Owner(3), move |ed, _| {
+            *c.borrow_mut() += 1;
+            ed.run_named("move-right", &Context::default())
+        })
+        .unwrap();
     let fx = ed.handle(&key(KeyCode::Right));
     assert_eq!(*calls.borrow(), MAX_ROUNDS);
     assert!(
