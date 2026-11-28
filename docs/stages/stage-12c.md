@@ -21,7 +21,7 @@ Status: **done, awaiting the owner's approval** (2026-11-29). Approving
 | T4 | `5f9bff7` | The app: the init script, plugin requests, the limit options, the collector step |
 | T5 | `65c8e42` | Traces record the init script; `--replay --init` |
 | T6 | `41e6b3c` | `plugins/lines.luau`; `bind_keys` takes an argument |
-| T7 | (this commit) | Measurements, the API reference, the out-of-process note, this report |
+| T7 | `4c590cd` | Measurements, the API reference, the out-of-process note, this report |
 
 ## What 12c built
 
