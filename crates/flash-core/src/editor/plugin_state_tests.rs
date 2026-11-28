@@ -97,6 +97,12 @@ fn acting_as_nests_and_restores() {
 fn a_plugins_compile_is_stopped_when_it_is_removed() {
     let (mut ed, _) = editor("");
     let o = ed.new_owner("p").unwrap();
+    // A plugin's shell commands need the user's grant (owner review of 12c).
+    ed.apply_config(
+        Owner::CONFIG,
+        "config.toml",
+        "[plugins.p]\nallow = [\"shell\"]\n",
+    );
     ed.acting_as(o, |ed| ed.compile_command("make"));
     let id = ed
         .take_requests()
@@ -203,6 +209,12 @@ fn a_save_started_by_a_plugin_still_completes() {
     ed.commit(view, typed).unwrap();
     assert!(ed.document(doc).unwrap().is_modified());
     let o = ed.new_owner("p").unwrap();
+    // Saving its own file needs the user's grant (owner review of 12c).
+    ed.apply_config(
+        Owner::CONFIG,
+        "config.toml",
+        "[plugins.p]\nallow = [\"save\"]\n",
+    );
     ed.acting_as(o, |ed| ed.run_named("save", &Context::default()));
     let path = ed
         .take_requests()

@@ -837,3 +837,30 @@ fn a_reattach_on_the_same_session_drops_the_old_attachments_reply_and_diagnostic
     });
     assert!(!fx.markers, "the old attachment's diagnostics are dropped");
 }
+
+/// Owner review of 12c: a definition a plugin asked for opens no file when
+/// its answer comes, though the plugin is no longer acting then.
+#[test]
+fn a_plugins_definition_answer_opens_no_file() {
+    let (mut ed, _, _) = attached_editor("use b::f;\n");
+    let p = ed.new_owner("p").unwrap();
+    ed.acting_as(p, |ed| ed.run_named("goto-definition", &Context::default()));
+    let call = one_call(&mut ed);
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Definition(Some(Location {
+            path: "b.rs".into(),
+            open: None,
+            line: 1,
+            character: 3,
+            utf16: true,
+            end: None,
+        })),
+    ));
+    assert!(
+        !ed.take_requests()
+            .iter()
+            .any(|r| matches!(r, Request::Open { .. }))
+    );
+    assert_eq!(ed.message(), "plugin p may not open files");
+}

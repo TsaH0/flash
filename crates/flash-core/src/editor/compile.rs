@@ -336,6 +336,9 @@ impl Editor {
         if self.replaying() {
             return self.notify(REFUSED_IN_MACRO);
         }
+        if let Some(refused) = self.refuse_to_plugin(super::Capability::Shell) {
+            return refused;
+        }
         if self.compile_running().is_some() {
             return self.open_prompt(
                 PromptKind::StopRun { command, dir },
@@ -350,6 +353,9 @@ impl Editor {
     pub(crate) fn stop_and_compile(&mut self, command: String, dir: PathBuf) -> Effects {
         if self.replaying() {
             return self.notify(REFUSED_IN_MACRO);
+        }
+        if let Some(refused) = self.refuse_to_plugin(super::Capability::Shell) {
+            return refused;
         }
         if let Some(id) = self.compile_running() {
             self.request(Request::StopRun(id));

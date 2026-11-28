@@ -214,16 +214,16 @@ impl Editor {
                 // An accept pressed while this match ran (decision 6). With
                 // no row it waits until the rows are final (the walk or
                 // search ended and its last items are matched).
-                let owed = self.picker_accept_owed.filter(|&(id, _)| {
+                let owed = self.picker_accept_owed.filter(|&(id, _, _)| {
                     id == p.id()
                         && p.current_shown()
                         && !p.rows_stale()
                         && (p.current_row().is_some() || p.settled())
                 });
                 match owed {
-                    Some((_, how)) => {
+                    Some((_, how, by)) => {
                         self.picker_accept_owed = None;
-                        self.picker_accept(how).or(shown())
+                        self.acting_as(by, |ed| ed.picker_accept(how)).or(shown())
                     }
                     None => shown(),
                 }
@@ -263,7 +263,7 @@ impl Editor {
         if !p.listed(source) {
             return Effects::default();
         }
-        let Some((_, how)) = self.picker_accept_owed.filter(|&(id, _)| id == picker) else {
+        let Some((_, how, by)) = self.picker_accept_owed.filter(|&(id, _, _)| id == picker) else {
             return Effects::default();
         };
         // The rows answer another query and nothing more comes for this
@@ -275,7 +275,7 @@ impl Editor {
         // Its last items may not be matched yet: then the match owed for
         // them decides.
         if p.current_row().is_some() || p.settled() {
-            self.picker_accept(how)
+            self.acting_as(by, |ed| ed.picker_accept(how))
         } else {
             Effects::default()
         }
@@ -456,7 +456,7 @@ impl Editor {
             return Effects::default();
         }
         if !p.current_shown() || stale || (p.current_row().is_none() && !p.settled()) {
-            self.picker_accept_owed = Some((p.id(), how));
+            self.picker_accept_owed = Some((p.id(), how, self.acting()));
             return Effects::default();
         }
         let Some(target) = p.current_row().map(|i| i.target.clone()) else {

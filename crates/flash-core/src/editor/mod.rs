@@ -89,7 +89,7 @@ pub use options::{
     OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Scope, ViewOptions,
 };
 pub use owner::{Owner, OwnerError, RegistrySlots};
-pub use plugin_state::{MAX_VIEW_KEYS, ViewStateError};
+pub use plugin_state::{Capability, MAX_VIEW_KEYS, ViewStateError};
 pub use prompt::{Prompt, PromptKind, ShellAction};
 pub use propose::ProposeError;
 pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
@@ -444,7 +444,9 @@ pub struct Editor {
     picker_open: Option<picker::PickerOpen>,
     /// An accept pressed before the current query's match came back: it
     /// runs when that match arrives, and a query edit cancels it.
-    picker_accept_owed: Option<(crate::picker::PickerId, picker::Accept)>,
+    /// An accept pressed before its rows came, and who pressed it (owner
+    /// review of 12c: it opens with that authority).
+    picker_accept_owed: Option<(crate::picker::PickerId, picker::Accept, super::Owner)>,
     /// A workspace symbol picker's query changed: asked of the server
     /// when the debounce ends (Stage 11c-2).
     picker_requery: Option<(crate::picker::PickerId, Timestamp)>,

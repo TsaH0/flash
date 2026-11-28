@@ -57,10 +57,10 @@ pub enum Bind {
 pub struct Action {
     pub command: CommandId,
     pub arg: Option<Arc<str>>,
-    /// The plugin whose layer bound it, when the binding carries an
-    /// argument: the command runs with that plugin acting, so a key the
-    /// user presses lends a plugin's chosen argument no more rights than
-    /// the plugin has (Stage 12c final review). `None` runs as the user.
+    /// The plugin whose layer bound it: the command runs with that plugin
+    /// acting, so a key the user presses lends a plugin's binding no more
+    /// rights than the plugin has (owner review of 12c). `None` (the
+    /// built-in, default and user layers) runs as the user.
     pub acting: Option<Owner>,
 }
 
@@ -428,7 +428,7 @@ impl Keymap {
                                 Action {
                                     command: *id,
                                     arg: arg.clone(),
-                                    acting: (arg.is_some() && super::owner::is_plugin(layer.owner))
+                                    acting: super::owner::is_plugin(layer.owner)
                                         .then_some(layer.owner),
                                 },
                             ),

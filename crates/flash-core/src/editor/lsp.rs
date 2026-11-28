@@ -466,6 +466,13 @@ impl Editor {
 
     /// [`Editor::lsp_reply`], also saying what became of the reply.
     pub fn lsp_reply_outcome(&mut self, reply: Reply) -> (Effects, ReplyOutcome) {
+        // The answer acts with the authority of whoever asked: a plugin's
+        // definition opens no file (owner review of 12c).
+        let asker = self.plugins.lsp_call;
+        self.acting_as(asker, |ed| ed.lsp_reply_as_asked(reply))
+    }
+
+    fn lsp_reply_as_asked(&mut self, reply: Reply) -> (Effects, ReplyOutcome) {
         let stale = (Effects::default(), ReplyOutcome::Stale);
         let Some(call) = self.lsp_call.take_if(|c| c.id == reply.id) else {
             return stale;
