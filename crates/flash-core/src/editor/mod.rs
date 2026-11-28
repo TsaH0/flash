@@ -365,6 +365,9 @@ pub struct Editor {
     tiles: Vec<(ViewId, Rect)>,
     separators: Vec<Separator>,
     config_errors: Vec<ConfigError>,
+    /// The user's config as last loaded (its source and text), applied
+    /// again when plugins register what it names (owner review of 12c).
+    user_config: Option<(String, Option<String>)>,
     /// Wall time of the last commit, for instrumentation only.
     last_commit_ns: u64,
     /// Marker namespaces (a removed one's slot is reused, DECISIONS 123).
@@ -503,6 +506,7 @@ impl Editor {
             tiles: Vec::new(),
             separators: Vec::new(),
             config_errors: Vec::new(),
+            user_config: None,
             last_commit_ns: 0,
             namespaces: slots::Slots::default(),
             scopes: Vec::new(),

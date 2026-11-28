@@ -194,6 +194,8 @@ impl Host {
                 // Its hooks see the events of its load only once it has
                 // loaded (owner review of 12c).
                 editor.flush_events();
+                // The user's config may name what it registered.
+                let fx = fx.or(editor.reapply_config());
                 self.plugins.push(Plugin {
                     name: name.to_owned(),
                     owner,
@@ -228,6 +230,7 @@ impl Host {
         // review of 12c).
         drop(plugin);
         self.collect();
+        editor.reapply_config();
         Some(unloaded())
     }
 

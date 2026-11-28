@@ -54,7 +54,7 @@ use flash_app::io::{Done, Io};
 use flash_app::latency::{
     Frame, LspTimes, MAX_SAMPLES, PickCounts, RunCounts, Stages, Timing, WakeCount, event_time,
 };
-use flash_app::picker::{self as pick, PickerWorker};
+use flash_app::picker::PickerWorker;
 use flash_app::plugins::Plugins;
 use flash_app::requests::{self, Outcome, Settings};
 use flash_app::runner::Runner;
@@ -94,10 +94,6 @@ const IO_EXIT_WAIT: Duration = Duration::from_secs(30);
 /// How long quitting waits for the language servers to stop (each is
 /// killed a second after `exit`).
 const LSP_EXIT_WAIT: Duration = Duration::from_secs(2);
-
-/// A replayed event's picker matches are answered in at most this many
-/// rounds (each answer can owe one more; with every item listed, one).
-const REPLAY_PICKER_ROUNDS: usize = 4;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
@@ -265,13 +261,23 @@ fn initial_document(path: Option<&Path>) -> Result<Initial, String> {
 }
 
 fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
-    if let Some(path) = path {
-        for var in ["FLASH_TRACE", "FLASH_LATENCY_LOG"] {
-            if let Some(out) = env::var_os(var)
-                && same_file(Path::new(&out), path)
+    // An output file replaces what is there: never the document, the
+    // config or the init script (owner review of 12c).
+    let inputs = [
+        (path, "the document"),
+        (settings.config.as_deref(), "the config"),
+        (settings.init.as_deref(), "the init script"),
+    ];
+    for var in ["FLASH_TRACE", "FLASH_LATENCY_LOG"] {
+        let Some(out) = env::var_os(var) else {
+            continue;
+        };
+        for (input, what) in inputs {
+            if let Some(input) = input
+                && same_file(Path::new(&out), input)
             {
                 return Err(format!(
-                    "{var}={}: is the document; refusing to write to it",
+                    "{var}={}: is {what}; refusing to write to it",
                     Path::new(&out).display()
                 ));
             }
@@ -309,9 +315,13 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         Initial::New(path) => editor.new_document(path),
     };
 
-    let recorder = match env::var_os("FLASH_TRACE") {
-        Some(trace_path) => {
-            let header = TraceHeader {
+    // The trace's header describes the starting document as it was read;
+    // it is written once the init script's plugins have loaded, so its
+    // fingerprint covers them (owner review of 12c).
+    let mut header = env::var_os("FLASH_TRACE").map(|trace_path| {
+        (
+            trace_path,
+            TraceHeader {
                 flash_trace: TRACE_VERSION,
                 document: match path {
                     Some(p) => TraceSource::Path(p.display().to_string()),
@@ -322,21 +332,29 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
                 size: (width, height),
                 cursor: 0,
                 config: config_hash,
-                init: flash_app::plugins::init_hash(settings.init.as_deref()),
-            };
+                init: None,
+            },
+        )
+    });
+
+    editor.open_document(document);
+    // After the config and the first document: the init script sees both.
+    // The host outlives the main loop; the editor's plugin closures hold
+    // only a weak handle to it. The plugins it asks for load now, before
+    // the first key.
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut editor, settings.init.as_deref());
+    plugins.serve_startup(&mut editor);
+
+    let recorder = match header.take() {
+        Some((trace_path, mut header)) => {
+            header.init = plugins.fingerprint();
             let file = File::create(&trace_path)
                 .map_err(|e| format!("{}: {e}", Path::new(&trace_path).display()))?;
             Some(TraceWriter::new(BufWriter::new(file), &header).map_err(|e| e.to_string())?)
         }
         None => None,
     };
-
-    editor.open_document(document);
-    // After the config and the first document: the init script sees both.
-    // The host outlives the main loop; the editor's plugin closures hold
-    // only a weak handle to it.
-    let mut plugins = Plugins::default();
-    plugins.load_init(&mut editor, settings.init.as_deref());
 
     let (tx, rx) = mpsc::channel();
     // Where keys come from (DECISIONS 045): a poll on the main thread over
@@ -1282,12 +1300,8 @@ fn replay(trace_path: &Path, config: Option<PathBuf>, init: Option<&Path>) -> Re
     // are served here, synchronously (Stage 12c).
     let mut plugins = Plugins::default();
     plugins.load_init(&mut editor, init);
-    for request in editor.take_requests() {
-        if let Request::Plugin { by, op } = request {
-            plugins.serve(&mut editor, by, op);
-        }
-    }
-    let given = flash_app::plugins::init_hash(init);
+    plugins.serve_startup(&mut editor);
+    let given = plugins.fingerprint();
     if given != reader.header().init {
         let show = |h: Option<u64>| h.map_or("none".to_owned(), |h| format!("{h:x}"));
         warn!(
@@ -1309,30 +1323,11 @@ fn replay(trace_path: &Path, config: Option<PathBuf>, init: Option<&Path>) -> Re
             // As the interactive loop does after a resize.
             renderer.invalidate();
         }
-        // Searches run here, synchronously, so the replay is exact; every
-        // other request is dropped (a replay never touches a file and
-        // runs no shell command).
-        // Picker matches too (Stage 11c-2), until none is owed: an
-        // answered match can owe another (items arrived meanwhile).
-        for _ in 0..REPLAY_PICKER_ROUNDS {
-            let mut matched = false;
-            for request in editor.take_requests() {
-                match request {
-                    Request::Search(job) => fx = fx.or(editor.search_done(job.run())),
-                    Request::Plugin { by, op } => fx = fx.or(plugins.serve(&mut editor, by, op)),
-                    Request::PickerMatch(job) => {
-                        matched = true;
-                        if let Some(done) = pick::run_match(&job) {
-                            fx = fx.or(editor.picker_matched(done));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !matched {
-                break;
-            }
-        }
+        // Searches, picker matches and plugin requests run here,
+        // synchronously, until none is owed, so the replay is exact; every
+        // other request is dropped (owner review of 12c: a plugin request
+        // that queues another is served in the same event).
+        fx = fx.or(flash_app::replay::serve(&mut editor, &mut plugins));
         let t1 = Instant::now();
         let (mut layout, mut flush, mut bytes, mut cells) = (0, 0, 0, 0);
         if fx.needs_redraw() {

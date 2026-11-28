@@ -31,13 +31,6 @@ pub fn init_path_from(
         .or_else(|| nonempty(home).map(|h| h.join(".config/flash/init.luau")))
 }
 
-/// The [`trace::content_hash`] of the init script at `path`, if it can be
-/// read: a trace's `init` (Stage 12c).
-pub fn init_hash(path: Option<&Path>) -> Option<u64> {
-    let source = fs::read_to_string(path?).ok()?;
-    Some(trace::content_hash(&Text::from(source.as_str())))
-}
-
 /// The plugin limits the options set (DECISIONS 143).
 pub fn limits_from(editor: &Editor) -> Limits {
     let int = |id: OptionId, default: i64| match editor.option(id, None) {
@@ -56,6 +49,10 @@ pub fn limits_from(editor: &Editor) -> Limits {
 #[derive(Default)]
 pub struct Plugins {
     host: Option<Host>,
+    /// Every source read, in order: the init script's, then each plugin
+    /// file's (its canonical path), with its content hash: a trace's
+    /// fingerprint (owner review of 12c).
+    loaded: Vec<(String, u64)>,
 }
 
 impl Plugins {
@@ -76,6 +73,10 @@ impl Plugins {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Effects::default(),
             Err(e) => return editor.notify(format_args!("init {}: {e}", path.display())),
         };
+        self.loaded.push((
+            "init".to_owned(),
+            trace::content_hash(&Text::from(source.as_str())),
+        ));
         let Some(host) = self.ensure(editor) else {
             return Effects::default();
         };
@@ -98,15 +99,52 @@ impl Plugins {
                 PluginOp::Load { .. } => {}
             }
         }
-        match self.ensure(editor) {
+        let read = std::cell::RefCell::new(Vec::new());
+        let fx = match self.ensure(editor) {
             // The canonical path: what a grant in config.toml names.
             Some(host) => host.serve(editor, by, op, &|p| {
                 let path = fs::canonicalize(p)?;
                 let text = fs::read_to_string(&path)?;
+                let hash = trace::content_hash(&Text::from(text.as_str()));
+                read.borrow_mut().push((path.display().to_string(), hash));
                 Ok((path, text))
             }),
             None => Effects::default(),
+        };
+        self.loaded.extend(read.into_inner());
+        fx
+    }
+
+    /// Serves the plugin requests queued (the init script's loads, and the
+    /// loads those queue), leaving every other request queued: what
+    /// startup and a replay's start do before the first key.
+    pub fn serve_startup(&mut self, editor: &mut Editor) -> Effects {
+        let mut fx = Effects::default();
+        for _ in 0..crate::replay::ROUNDS {
+            let requests = editor.take_plugin_requests();
+            if requests.is_empty() {
+                break;
+            }
+            for (by, op) in requests {
+                fx = fx.or(self.serve(editor, by, op));
+            }
         }
+        fx
+    }
+
+    /// What a trace records of the plugins: a hash of every source read so
+    /// far, in order (the init script and the plugins it loaded), or `None`
+    /// when nothing was.
+    pub fn fingerprint(&self) -> Option<u64> {
+        if self.loaded.is_empty() {
+            return None;
+        }
+        let joined: String = self
+            .loaded
+            .iter()
+            .map(|(name, hash)| format!("{name}\0{hash:x}\n"))
+            .collect();
+        Some(trace::content_hash(&Text::from(joined.as_str())))
     }
 
     /// Applies the limit options again (after a config reload).

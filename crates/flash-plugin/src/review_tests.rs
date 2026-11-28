@@ -473,3 +473,31 @@ fn a_stale_proposal_past_a_shrunk_document_is_stale() {
     assert_eq!(text(&ed, v), "ef");
     assert_eq!(t(&mut ed), "nil stale");
 }
+
+// ---- B1: config entries naming a plugin's registrations ----
+
+#[test]
+fn config_entries_for_a_plugin_apply_when_it_loads_and_survive_its_reload() {
+    let (mut ed, _) = editor("abc");
+    ed.load_config(
+        "config.toml",
+        Some("[options]\np-level = 7\n[keys.normal]\nQ = \"p-say\"\n"),
+    );
+    assert_eq!(ed.config_errors().len(), 2, "nothing to bind them to yet");
+    let source = r#"local ed = ...
+        ed:option({ name = "p-level", doc = "", kind = "int", min = 0, max = 9, default = 1 })
+        ed:command("p-say", "", function(ed) ed:notify("level " .. ed:get("p-level")) end)"#;
+    let mut h = host();
+    h.load(&mut ed, "p", source).unwrap();
+    assert_eq!(ed.config_errors(), [], "resolved once p registered them");
+    press(&mut ed, "Q");
+    assert_eq!(ed.message(), "level 7");
+    h.reload(&mut ed, "p", source).unwrap();
+    ed.notify("");
+    press(&mut ed, "Q");
+    assert_eq!(
+        ed.message(),
+        "level 7",
+        "the key and the value survive a reload"
+    );
+}
