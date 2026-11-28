@@ -19,7 +19,8 @@ editing never enters the VM") stands. The owner decides.
 |---|---|---|
 | T5 | `515f3fd` | `flash-plugin` and the Rust↔Luau boundary |
 | T6 | `f2747a4` | The measurements, `--plugin`, p99.9 in the latency log |
-| T7 | (this) | The operator prototype, the gate, `bind_keys`, the effects of modes and messages |
+| T7 | `9baea08` | The operator prototype, the gate, `bind_keys`, the effects of modes and messages |
+| Fix | `125b4cd` | `Cargo.lock`: `flash` → `flash-plugin`, missed in T6; `f2747a4` and `9baea08` alone fail `--locked` |
 
 ## What 12b built
 
