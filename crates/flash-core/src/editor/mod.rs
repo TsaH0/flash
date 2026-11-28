@@ -61,6 +61,7 @@ mod owner;
 mod pending_input;
 mod picker;
 mod prompt;
+mod propose;
 mod registers;
 mod select;
 pub(crate) mod slots;
@@ -88,6 +89,7 @@ pub use options::{
 };
 pub use owner::{Owner, OwnerError};
 pub use prompt::{Prompt, PromptKind, ShellAction};
+pub use propose::ProposeError;
 pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
 pub use select::RegexAction;
 pub use tiles::{Rect, Separator};
@@ -139,6 +141,8 @@ mod parity_tests;
 mod pending_input_tests;
 #[cfg(test)]
 mod picker_tests;
+#[cfg(test)]
+mod propose_tests;
 #[cfg(test)]
 pub(crate) mod proptests;
 #[cfg(test)]
