@@ -245,8 +245,14 @@ fn a_string_option_takes_strings_up_to_its_max() {
         .unwrap();
     ed.set_option_text(Scope::Global, "my-str", "abcdefgh")
         .unwrap();
-    assert_eq!(ed.option(id, None), Some(OptionValue::Str("abcdefgh".into())));
-    assert_eq!(ed.options().format(id, OptionValue::Str("x y".into())), "x y");
+    assert_eq!(
+        ed.option(id, None),
+        Some(OptionValue::Str("abcdefgh".into()))
+    );
+    assert_eq!(
+        ed.options().format(id, OptionValue::Str("x y".into())),
+        "x y"
+    );
     assert!(matches!(
         ed.set_option_text(Scope::Global, "my-str", "abcdefghi"),
         Err(OptionError::Invalid { .. })
@@ -287,7 +293,10 @@ fn a_string_option_is_set_from_config() {
     // A number is not a string: the entry is skipped, the rest applies.
     ed.load_config("test", Some("[options]\nmy-str = 5\ntab-width = 2\n"));
     assert_eq!(ed.config_errors().len(), 1, "{:?}", ed.config_errors());
-    assert_eq!(ed.option(OptionId::TAB_WIDTH, None), Some(OptionValue::Int(2)));
+    assert_eq!(
+        ed.option(OptionId::TAB_WIDTH, None),
+        Some(OptionValue::Int(2))
+    );
     assert_eq!(ed.option(id, None), Some(OptionValue::Str("".into())));
 }
 

@@ -47,7 +47,7 @@ pub use editor::{
     EventKinds, Geometry, Gutter, HookId, KeyCode, KeyError, KeyEvent, KeySeq, Keymap, Label,
     LineCol, LineNumbers, MIN_TEXT_WIDTH, MarkerApiError, ModeError, ModeFlags, ModeId, ModeInfo,
     Modes, Modifiers, OpenTarget, OptionError, OptionId, OptionInfo, OptionKind, OptionValue,
-    Options, Owner, OwnerError, Place, Prompt, PromptKind, Rect, Request, Resolved,
+    Options, Owner, OwnerError, Place, Prompt, PromptKind, ProposeError, Rect, Request, Resolved,
     SEARCH_INLINE_MAX, SaveSnapshot, Scope, SearchDone, SearchJob, Separator, ShellAction, Step,
     View, ViewId, ViewOptions, file_lines, key_name, parse_key, parse_sequence,
 };
