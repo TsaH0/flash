@@ -1026,3 +1026,66 @@ fn a_plugin_event_reaches_hooks_on_its_name_with_copied_data() {
     assert_eq!(run(&mut ed, "go"), "false");
     assert_eq!(run(&mut ed, "got"), "p:changed p b");
 }
+
+// ---- Stage 13c-3 D8: editor data ----
+
+/// An editor on `text` as `a.rs`, attached to a pretend language server.
+fn attached(text: &str) -> (Editor, flash_core::DocumentId, ViewId) {
+    let mut ed = Editor::new(80, 24);
+    ed.register_language(
+        flash_core::syntax::LanguageInfo {
+            name: "rust".into(),
+            extensions: vec!["rs".into()],
+            first_lines: vec![],
+        },
+        Owner::BUILTIN,
+    )
+    .unwrap();
+    ed.load_config("test", Some("[options]\nlsp = true\n"));
+    let doc = ed.open(Text::from(text), Some("a.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    ed.take_requests();
+    ed.lsp_attached(doc, 7);
+    (ed, doc, view)
+}
+
+#[test]
+fn diagnostics_read_as_they_stand_now() {
+    use flash_core::lsp::{Diagnostic, Diagnostics, Severity};
+    let (mut ed, doc, view) = attached("fn main() {\n    bad;\n}\n");
+    let d = ed.document(doc).unwrap();
+    let batch = Diagnostics {
+        doc,
+        session: 7,
+        attachment: d.lsp_attachment().unwrap_or(0),
+        revision: d.revision(),
+        items: vec![Diagnostic {
+            start: 16,
+            end: 19,
+            severity: Severity::Warning,
+            message: "unused".into(),
+        }],
+        dropped: 0,
+    };
+    ed.lsp_diagnostics(batch);
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("diag", "", function(ed)
+            local out = {}
+            for _, d in ipairs(ed:diagnostics(ed:focus())) do
+                out[#out + 1] = d.line .. ":" .. d.col .. "-" .. d.end_line .. ":" .. d.end_col
+                    .. " " .. d.start .. " " .. d.severity .. " " .. d.message
+            end
+            ed:notify(table.concat(out, ","))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "diag"), "1:4-1:7 16 warning unused");
+    // A line typed above: it moved with its text.
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    press(&mut ed, "i x ret esc");
+    assert_eq!(run(&mut ed, "diag"), "2:4-2:7 18 warning unused");
+}

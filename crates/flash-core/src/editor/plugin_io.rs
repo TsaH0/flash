@@ -38,6 +38,9 @@ pub enum IoAnswer {
     Run(crate::procjob::RunResult),
     /// A plugin picker's chosen item, or `None` if it closed without one.
     Pick(Option<usize>),
+    /// The named syntax nodes around an offset, innermost first, or
+    /// `None` without a tree (Stage 13c).
+    Node(Option<Vec<crate::syntax::SyntaxNode>>),
 }
 
 #[derive(Debug, Clone)]

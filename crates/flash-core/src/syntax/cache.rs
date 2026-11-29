@@ -69,9 +69,27 @@ pub struct ObjectQuery {
 /// `m i`/`m a` (`Select`) or `]`/`[` (`Goto`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectKind {
-    Select { around: bool },
-    Goto { forward: bool },
+    Select {
+        around: bool,
+    },
+    Goto {
+        forward: bool,
+    },
+    /// The named nodes around the first range's head, innermost first
+    /// (Stage 13c, `ed:syntax_node`).
+    Node,
 }
+
+/// A syntax tree node: its grammar's kind and its byte range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxNode {
+    pub kind: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Nodes of a [`ObjectKind::Node`] answer, at most (innermost first).
+pub const MAX_NODE_DEPTH: usize = 64;
 
 /// The worker's answer to an [`ObjectQuery`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +99,9 @@ pub struct ObjectAnswer {
     pub ranges: Vec<Option<(usize, usize)>>,
     /// The language has no such capture, or no object query at all.
     pub missing: bool,
+    /// For [`ObjectKind::Node`]: the named nodes around the offset,
+    /// innermost first.
+    pub nodes: Vec<SyntaxNode>,
 }
 
 impl fmt::Debug for SyntaxJob {

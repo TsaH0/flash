@@ -317,6 +317,32 @@ impl Editor {
         }
     }
 
+    /// `doc`'s diagnostics as they stand now (their markers mapped through
+    /// the edits since), by start: (start, end, severity, message). At
+    /// most [`MAX_DIAGNOSTICS`](crate::lsp::MAX_DIAGNOSTICS) (Stage 13c,
+    /// for plugins).
+    pub fn diagnostics_of(&self, doc: DocumentId) -> Vec<(usize, usize, Severity, &str)> {
+        let mut out = Vec::new();
+        let (Some(ns), Some(document)) = (self.namespace(LSP_NAMESPACE), self.documents.get(doc))
+        else {
+            return out;
+        };
+        let Some(lsp) = document.lsp_state() else {
+            return out;
+        };
+        document
+            .markers()
+            .for_each_in(0..=document.text().byte_len(), |m| {
+                if m.namespace != ns || out.len() >= crate::lsp::MAX_DIAGNOSTICS {
+                    return;
+                }
+                if let Some((severity, message)) = lsp.messages.get(m.data as usize) {
+                    out.push((m.start, m.end, *severity, message.as_str()));
+                }
+            });
+        out
+    }
+
     /// The diagnostic under `view`'s primary cursor (the first, by
     /// start), for the status line. O(log markers + hits).
     pub fn diagnostic_at(&self, view: ViewId) -> Option<(Severity, &str)> {

@@ -746,6 +746,20 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         noted(lua, fx);
         Ok(ticket)
     });
+    // `__start_syntax_node(v, offset)` -> ticket (Stage 13c D8): the
+    // named node around `offset` from the syntax worker's tree, with its
+    // `parent`s, or nil without a tree.
+    reg.add_method_mut(
+        "__start_syntax_node",
+        |lua, ed, (v, offset): (AnyUserData, Value)| {
+            let ticket = task_ticket(lua)?;
+            let view = view_of(&v)?;
+            let offset = whole(&offset)?;
+            let fx = ed.ask_plugin_syntax_node(ed.acting(), ticket, view, offset);
+            noted(lua, fx);
+            Ok(ticket)
+        },
+    );
     // `__start_confirm(text)` -> ticket.
     reg.add_method_mut("__start_confirm", |lua, ed, text: String| {
         let ticket = task_ticket(lua)?;
@@ -1510,6 +1524,36 @@ fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
         let text = short(&text, "notify")?;
         noted(lua, ed.notify(text));
         Ok(())
+    });
+    // `ed:diagnostics(v)` -> `{{line, col, end_line, end_col, start, end,
+    // severity, message}, ...}` (Stage 13c D8): the document's, as they
+    // stand now, by start; lines from 0, columns in bytes from 0.
+    reg.add_method("diagnostics", |lua, ed, v: AnyUserData| {
+        let (w, doc) = ed
+            .view_document(view_of(&v)?)
+            .ok_or_else(|| err("no such view"))?;
+        let text = doc.text();
+        let list = ed.diagnostics_of(w.doc());
+        let out = lua.create_table_with_capacity(list.len(), 0)?;
+        let place = |at: usize| -> (usize, usize) {
+            let line = text.line_of_offset(at).unwrap_or(0);
+            (line, at - text.line_start(line).unwrap_or(0))
+        };
+        for (start, end, severity, message) in list {
+            let t = lua.create_table_with_capacity(0, 8)?;
+            let (line, col) = place(start);
+            let (end_line, end_col) = place(end);
+            t.raw_set("line", line)?;
+            t.raw_set("col", col)?;
+            t.raw_set("end_line", end_line)?;
+            t.raw_set("end_col", end_col)?;
+            t.raw_set("start", start)?;
+            t.raw_set("end", end)?;
+            t.raw_set("severity", severity.name())?;
+            t.raw_set("message", message)?;
+            out.raw_push(t)?;
+        }
+        Ok(out)
     });
     // `ed:screen()` -> width, height in cells (Stage 13c).
     reg.add_method("screen", |_, ed, ()| Ok(ed.screen()));

@@ -87,6 +87,7 @@ refused with `offsets are whole numbers`.
 | `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
 | `segment(name, fn)` | true | A status-line segment (Stage 13c): `fn(ed, view)` returns its text (cut to 64 cells) or nil, drawn after the position and before the message, in the order added. It runs again only when the focused view, its document's revision or its mode changed, under the hook budget; it should only read. When the message needs the room, segments are dropped from the right. `segment(name, nil)` removes it; a name belongs to the plugin that added it. |
 | `pending()` | table or nil | The unfinished key sequence (Stage 13c): `{keys = {"space", ...}, next = {{key, command?, doc?, prefix}, ...}}`, each key that may follow it in key order with the command it runs (none for a prefix only) and whether more keys may follow. |
+| `diagnostics(v)` | list | The document's diagnostics as they stand now (Stage 13c), by start: `{line, col, end_line, end_col, start, end, severity, message}`, lines and byte columns from 0, `severity` one of `"error"`, `"warning"`, `"info"`, `"hint"`. At most 10,000. |
 | `screen()` | width, height | The screen in cells. |
 | `load_plugin(path)` | | The init script only. |
 | `unload()` | | Removes the calling plugin. |
@@ -327,6 +328,12 @@ plugin ends its tasks; a late answer resumes nothing. A bare
 `path.join(a, b, …)`, `path.parent(p)`, `path.name(p)`, `path.ext(p)`,
 `path.home()` and `path.start()` work on strings (exact forms included)
 and need no grant.
+
+**Syntax nodes** (Stage 13c): `ed:syntax_node(v, offset)`, in a task,
+asks the syntax worker for the named node around `offset` and returns
+`{kind, start, end, parent}`, each `parent` the same shape up to the
+root (at most 64 deep), or nil if the document has no syntax tree. The
+node is for the text as it was when asked.
 
 **Picking** (Stage 13c): `ed:pick{title?, items = {{text, detail?,
 preview?, ...}, ...}}`, in a task, opens the editor's picker over the

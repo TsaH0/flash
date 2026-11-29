@@ -72,6 +72,7 @@ mod pending_input;
 mod pending_keys;
 mod picker;
 pub use pending_keys::{Continuation, PendingKeys};
+mod plugin_data;
 mod plugin_pick;
 mod plugin_state;
 mod prompt;
@@ -477,6 +478,8 @@ pub struct Editor {
     /// next request's number (Stage 11b-2).
     object_request: Option<builtin::objects::PendingObjects>,
     next_object_request: u64,
+    /// Plugins' syntax node questions in flight (Stage 13c D8).
+    node_asks: Vec<plugin_data::NodeAsk>,
     /// Jump labels waiting for their letters (Stage 11b-2).
     labels: Option<labels::JumpLabels>,
     /// The completion `auto-completion` will ask for after a pause.
@@ -608,6 +611,7 @@ impl Editor {
             jumps: slotmap::SecondaryMap::new(),
             object_request: None,
             next_object_request: 1,
+            node_asks: Vec::new(),
             labels: None,
             auto_completion: None,
             yank_flash: None,
