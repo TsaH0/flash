@@ -79,6 +79,7 @@ refused with `offsets are whole numbers`.
 | `target()` | View or nil | The view the running command acts on: its caller's, else the focused one (Stage 13e; an override's view). |
 | `set_focus(v)` | | Focuses view `v` (Stage 13e). |
 | `language(v)` | string or nil | The name of the language the view's document is in (Stage 13e). |
+| `indent(v)` | int, bool | The indent level the editor types in the view's document: its width in columns, and whether it is a tab. It is the style detected from the text (as Helix detects it), else `tab-width` spaces. The format plugin passes it to clang-format's fallback style and to the language server's formatting, so they write what the editor types (DECISIONS 165). |
 | `granted(scope)` | bool | Whether the calling plugin holds grant `scope` (`"save"`, `"run:git"`) (Stage 13e). |
 | `mode(name, {insert?, extend?, cursor?})` | | `insert = true` makes typed text insert. `cursor` is `"block"` (the default), `"bar"` or `"underline"`. If the mode leaves `esc` unbound, `esc` returns to normal mode. |
 | `mode_of(v)` / `set_mode(v, name)` | mode name | |

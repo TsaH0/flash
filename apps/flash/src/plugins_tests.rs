@@ -2740,6 +2740,71 @@ fn format_replaces_text_as_one_undo_step() {
     assert_eq!(buffer_text(&ed), "fn a() {}\nfn b() {}\n");
 }
 
+/// A clang-format stub: logs each call's arguments to `bin/args` and, for
+/// `--dump-config`, prints whether formatting is off: always with a
+/// project file that turns it off (`project = "off"`), never with one
+/// that formats (`"on"`), and only with the `none` fallback without one
+/// (`""`). Else it echoes its input.
+fn clang_stub(project: &str) -> String {
+    format!(
+        r#"echo "$@" >> "$(dirname "$0")/args"
+case "$*" in
+  *--dump-config*)
+    case "{project}:$*" in
+      off:*|:*fallback-style=none*) echo "DisableFormat:   true" ;;
+      *) echo "DisableFormat:   false" ;;
+    esac ;;
+  *) cat ;;
+esac"#
+    )
+}
+
+#[test]
+fn clang_format_is_told_the_editors_indent() {
+    // DECISIONS 165: with no .clang-format, the style is the indent the
+    // editor types in this buffer (detected: two spaces here; tab-width 4
+    // for a file with no indent yet), in --style (clang-format 23 refuses
+    // a style that is not a name in --fallback-style).
+    for (text, width) in [("int main() {\n  return 0;\n}\n", 2), ("int x;\n", 4)] {
+        let (_d, path, mut ed, mut plugins) =
+            format_session("a.cpp", text, None, &[("clang-format", &clang_stub(""))]);
+        ed.run_named("format", &Context::default());
+        pump(&mut ed, &mut plugins);
+        let args = fs::read_to_string(path.with_file_name("bin").join("args")).unwrap();
+        let last = args.lines().last().unwrap();
+        assert_eq!(
+            last,
+            format!(
+                "--assume-filename={} --style={{BasedOnStyle: LLVM, IndentWidth: {width}, TabWidth: {width}, UseTab: Never}}",
+                path.display()
+            ),
+            "{args}"
+        );
+        assert_eq!(buffer_text(&ed), text, "{}", ed.message());
+    }
+}
+
+#[test]
+fn a_projects_clang_format_file_wins() {
+    // A file that formats, or one that turns formatting off: --style=file.
+    for project in ["on", "off"] {
+        let (_d, path, mut ed, mut plugins) = format_session(
+            "a.cpp",
+            "int x;\n",
+            None,
+            &[("clang-format", &clang_stub(project))],
+        );
+        ed.run_named("format", &Context::default());
+        pump(&mut ed, &mut plugins);
+        let args = fs::read_to_string(path.with_file_name("bin").join("args")).unwrap();
+        assert_eq!(
+            args.lines().last().unwrap(),
+            format!("--assume-filename={} --style=file", path.display()),
+            "{project}: {args}"
+        );
+    }
+}
+
 #[test]
 fn format_on_save_formats_then_saves() {
     let (_d, path, mut ed, mut plugins) =
@@ -2945,6 +3010,20 @@ fn format_edits_are_minimal_and_lsp_edits_count_utf16() {
         if out ~= "aIR" then error("insert then replace: " .. tostring(out)) end
         if F.language(nil, "RS") ~= "rust" or F.language("python", "rs") ~= "python" then
             error("language")
+        end
+        -- clang-format's style follows the editor's indent (DECISIONS 165).
+        local style = F.clang_style({ indent_width = 4, indent_tabs = false })
+        if style ~= "{BasedOnStyle: LLVM, IndentWidth: 4, TabWidth: 4, UseTab: Never}" then
+            error("clang spaces: " .. style)
+        end
+        style = F.clang_style({ indent_width = 8, indent_tabs = true })
+        if style ~= "{BasedOnStyle: LLVM, IndentWidth: 8, TabWidth: 8, UseTab: ForIndentation}" then
+            error("clang tabs: " .. style)
+        end
+        if not F.clang_disabled("---\nLanguage: Cpp\nDisableFormat:   true\n")
+            or F.clang_disabled("DisableFormat: false\n")
+            or not F.clang_disabled("DisableFormat: true\n") then
+            error("clang disabled")
         end
         ed:notify("ok")"#,
     )

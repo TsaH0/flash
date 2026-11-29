@@ -5349,3 +5349,81 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     `C-s`, not `:w`, since its buffers have no file.
   - **Still no default grants** (the owner's rule: defaults only for the
     explorer and git). The README and `space m h` give the `allow` line.
+
+## 165 — Insert mode indents, with one indent for the editor and the formatter
+
+- **Date:** 2026-11-30 (owner: "take care of indentation while writing
+  code", `x c` "should stay at indentation of line being changed", Enter
+  after a brace indented properly, and no mismatch "between lsp
+  indentation width and our editor's". On Neovim: "neovim mismatch is
+  fine, just our lsp and editor should not have mismatch").
+- **Decision:**
+  - **One indent per document,** `Editor::indent_style`: the style is
+    detected from the first 1000 lines, as Helix 25.07.1's
+    `auto_detect_indent_style` does (a histogram of indent increases, with
+    tabs counted twice, used only when it is clear). Otherwise it is
+    `tab-width` spaces. It is computed again on each use, from a bounded
+    scan, so after a format rewrites the indent the editor follows the
+    new one at once. This replaces DECISIONS 075's "a tab if any line
+    starts with one" for `>` and `<`.
+  - **Enter** keeps the indent before the cursor and adds one level when
+    the last non-blank before the cursor is `{`, `(` or `[` (or `:` in
+    Python). Between a bracket and its matching closer, the closer goes on
+    its own line at the old indent, with the cursor on the line between.
+    Blanks after the cursor are dropped, and so is a line with only blanks
+    before the cursor (they move to the new line). Blanks after text stay,
+    so Enter then Backspace gives the line back.
+  - **`o`** is Enter at the line's end without removing anything. **`O`**
+    takes the line's indent, one level more on a line starting with a
+    closer.
+  - **`c` on whole lines** (`x c`) leaves one line with the first changed
+    line's indent, and the cursor after it. Before, the line was empty;
+    Helix opens a line indented by its syntax tree.
+  - **A typed `)`, `]` or `}`** on a line with only blanks before the
+    cursor takes the indent of its opener's line, found by scanning back
+    up to 10 000 chars (Helix's plain-text limit). If no opener is found,
+    the line loses one level. With auto-pairs, typing a closer just before
+    the same closer still moves over it.
+  - **Tab** inserts a tab, or spaces up to the next multiple of the level.
+    **Backspace** in an indent made only of spaces goes back to the
+    previous stop.
+  - **The formatter is told the same indent:** `ed:indent(v)` gives the
+    width and whether it is a tab. The format plugin sends it as the
+    language server's `tabSize`/`insertSpaces` (before, `insertSpaces` was
+    always true), and as clang-format's style when no `.clang-format`
+    applies. Before, that style was a fixed two-space LLVM while the
+    editor typed four. A project's `.clang-format` still wins, and the
+    editor then follows it from the formatted text.
+  - **clang-format's style goes in `--style`, not `--fallback-style`.**
+    clang-format 23.1.5 takes only a style's name there. With the old
+    `--fallback-style={BasedOnStyle: …}` it printed "Invalid fallback
+    style" and exited 1 for every C/C++ file without a `.clang-format`, so
+    those files were never formatted. Whether a file applies is asked of
+    clang-format (`--dump-config --style=file`, with the `none` fallback
+    and, if formatting comes out off, again with `LLVM`). No file-read
+    grant is needed for that. A project file that turns formatting off is
+    respected. That is up to two extra runs per C/C++ format, as the
+    owner's Neovim setup does with a file search.
+  - **`auto-indent`** (bool, default true) turns all of this off. Enter,
+    `o`, `O`, Tab, Backspace, closers and `x c` then do what they did
+    before.
+- **Alternatives:** tree-sitter indent queries, as Helix uses (more exact,
+  but Flash has no indent queries yet, and the text rules cover braces and
+  Python blocks); caching the detected style per document (stale after a
+  format, which is the mismatch this fixes); keeping the old fixed
+  two-space clang-format style (the mismatch itself).
+- **Limits:** the rules are on text, so a bracket in a string or comment
+  counts. Python's `else:` is not dedented. clangd 23's own formatting
+  ignores `tabSize`/`insertSpaces` (checked: 2 spaces with tabSize 4 and
+  8) and uses its fallback style unless the project has a
+  `.clang-format`. Flash formats through clangd only when clang-format is
+  not on PATH. clangd's code actions also indent in that style.
+- **Evidence:** `indent::tests` (detection, newline, closer, Tab,
+  Backspace), `editor::indent_tests` (every key, the detected style,
+  several cursors, `auto-indent = false`, undo), the updated
+  `edit_tests`, plugin `api_tests::indent_is_the_editors_level`, app
+  `plugins_tests::clang_format_is_told_the_editors_indent`,
+  `plugins_tests::a_projects_clang_format_file_wins`, the formatter unit
+  checks, and a run of the real clang-format and clangd 23.1.5.
+- **Reopen if:** Flash gets tree-sitter indent queries, or the owner
+  wants a per-language indent setting.

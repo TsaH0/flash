@@ -82,10 +82,39 @@ local function run_steps(ed, steps, text, file, opts)
     return text
 end
 
+-- Whether a .clang-format applies to `file`: true, false, or nil when
+-- clang-format cannot say. It is asked for the style it would use with
+-- no fallback: one that formats is a project's file. Formatting turned
+-- off is no file, or a project's file turning it off; asked again with
+-- the LLVM fallback, only the first changes.
+local function clang_config(ed, file, opts)
+    local function disabled(fallback)
+        local r = ed:run({
+            cmd = F.clang_probe(file, fallback),
+            stdin = "",
+            cwd = opts.cwd,
+            timeout_ms = TIMEOUT_MS,
+            max_output = 1024 * 1024,
+        })
+        if r == nil or r.timed_out or r.truncated or r.code ~= 0 then
+            return nil
+        end
+        return F.clang_disabled(r.stdout)
+    end
+    local none = disabled("none")
+    if none == nil or not none then
+        return none ~= nil or nil
+    end
+    return disabled("LLVM")
+end
+
 -- The language server's formatting of `text`, or nil and why.
 local function lsp_format(ed, v, text)
+    -- The editor's own indent level, so the server writes what Flash types
+    -- (DECISIONS 165).
+    local width, tabs = ed:indent(v)
     local r, why = ed:lsp_request(v, "textDocument/formatting", {
-        options = { tabSize = ed:get("tab-width", v), insertSpaces = true },
+        options = { tabSize = width, insertSpaces = not tabs },
     })
     if r == nil then
         return nil, why
@@ -108,14 +137,25 @@ local function format_view(ed, v)
     end
     local rev = ed:revision(v)
     local text = ed:text(v, 0, len)
-    local opts = { rust_edition = ed:get("format-rust-edition"), cwd = nil }
+    local width, tabs = ed:indent(v)
+    local opts = {
+        rust_edition = ed:get("format-rust-edition"),
+        cwd = nil,
+        -- What the editor indents this buffer with (DECISIONS 165).
+        indent_width = width,
+        indent_tabs = tabs,
+    }
     local start = path.start()
     if file and string.sub(file, 1, #start + 1) == start .. "/" then
         opts.cwd = path.parent(file)
     end
     local new, why
+    local name = file or ("stdin." .. (lang or "txt"))
+    if lang == "c" or lang == "cpp" then
+        opts.clang_config = clang_config(ed, name, opts)
+    end
     if steps then
-        new, why = run_steps(ed, steps, text, file or ("stdin." .. (lang or "txt")), opts)
+        new, why = run_steps(ed, steps, text, name, opts)
     end
     if not steps or why == "none" then
         local lsp, lwhy = lsp_format(ed, v, text)

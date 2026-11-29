@@ -39,14 +39,47 @@ end
 local function biome(file)
     return { "biome", "format", "--stdin-file-path=" .. file }
 end
-local function clang(file)
-    -- A project's .clang-format wins; else the owner's two-space LLVM.
+-- clang-format's style when no .clang-format applies: LLVM with the
+-- editor's indent (`opts.indent_width`, `opts.indent_tabs`, from
+-- `ed:indent`), so a format writes what the editor types (DECISIONS 165).
+-- It goes in `--style`: clang-format 23 takes only a style's name in
+-- `--fallback-style`, and refuses the file otherwise.
+function M.clang_style(opts)
+    local width = math.floor(tonumber(opts and opts.indent_width) or 4)
+    local tabs = opts ~= nil and opts.indent_tabs == true
+    return string.format(
+        "{BasedOnStyle: LLVM, IndentWidth: %d, TabWidth: %d, UseTab: %s}",
+        width,
+        width,
+        tabs and "ForIndentation" or "Never"
+    )
+end
+
+-- The command that prints the style clang-format would use for `file`,
+-- with `fallback` where no .clang-format applies.
+function M.clang_probe(file, fallback)
     return {
         "clang-format",
+        "--dump-config",
         "--assume-filename=" .. file,
         "--style=file",
-        "--fallback-style={BasedOnStyle: LLVM, IndentWidth: 2, TabWidth: 2, UseTab: Never}",
+        "--fallback-style=" .. fallback,
     }
+end
+
+-- Whether a printed style turns formatting off.
+function M.clang_disabled(config)
+    return string.find(config, "\nDisableFormat:%s*true") ~= nil
+        or string.find(config, "^DisableFormat:%s*true") ~= nil
+end
+
+-- `opts.clang_config`: false when no .clang-format applies (the editor's
+-- style is used), else the project's file (`--style=file`).
+local function clang(file, opts)
+    if opts ~= nil and opts.clang_config == false then
+        return { "clang-format", "--assume-filename=" .. file, "--style=" .. M.clang_style(opts) }
+    end
+    return { "clang-format", "--assume-filename=" .. file, "--style=file" }
 end
 local function shfmt(file)
     return { "shfmt", "-filename", file }
