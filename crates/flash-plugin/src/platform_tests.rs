@@ -828,3 +828,45 @@ fn decorate_adds_signs_and_text_and_unmark_removes_them() {
     assert_eq!(run(&mut ed, "clear"), "2");
     assert_eq!(ed.document(doc).unwrap().markers().signs(), 0);
 }
+
+#[test]
+fn a_visible_hook_decorates_the_lines_on_screen() {
+    let text: String = (0..50).map(|i| format!("{i}\n")).collect();
+    let (mut ed, view) = editor(&text);
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        SEEN = ""
+        ed:on("visible", function(ed, events)
+            for _, e in ipairs(events) do
+                SEEN = e.first .. "-" .. e.last
+                ed:unmark(e.view)
+                local items = {}
+                for l = e.first, e.last do items[#items + 1] = { line = l, text = "v" } end
+                ed:decorate(e.view, items)
+            end
+        end)
+        ed:command("seen", "", function(ed) ed:notify(SEEN) end)"#,
+    )
+    .unwrap();
+    ed.flush_events();
+    assert_eq!(run(&mut ed, "seen"), "0-22");
+    press(&mut ed, "g e");
+    let seen = run(&mut ed, "seen");
+    let (first, last) = seen.split_once('-').unwrap();
+    let (first, last): (usize, usize) = (first.parse().unwrap(), last.parse().unwrap());
+    assert!(first > 20 && last >= 49, "{seen}");
+    let doc = ed.view(view).unwrap().doc();
+    let markers = ed.document(doc).unwrap().markers();
+    // Decorated ones only: the jump list keeps markers too.
+    assert_eq!(
+        markers
+            .iter()
+            .filter(|m| markers.decor(m.id).is_some())
+            .count(),
+        last - first + 1,
+        "the lines shown, decorated: {seen}"
+    );
+}
