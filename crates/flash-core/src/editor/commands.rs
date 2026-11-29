@@ -241,6 +241,10 @@ pub enum PluginIoOp {
     /// a `run:` grant; the request's ticket is its exit's job ID (Stage
     /// 13d-2 D8).
     Terminal(Box<crate::term::TermJob>),
+    /// End the asking plugin's running programs (`ed:run`'s; not its jobs
+    /// or terminals). Nothing is answered: each run's own answer says it
+    /// was killed (Stage 13e).
+    StopRuns,
 }
 
 /// What [`Request::Plugin`] asks the plugin host for.

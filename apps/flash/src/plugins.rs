@@ -835,6 +835,12 @@ impl Plugins {
                 }
                 Effects::default()
             }
+            flash_core::PluginIoOp::StopRuns => {
+                if let Some(procs) = &self.procs {
+                    procs.kill_owner(by);
+                }
+                Effects::default()
+            }
             flash_core::PluginIoOp::Open { path, place } => {
                 let grants = crate::files::open_grants(editor, by, &places);
                 let dirs: Vec<&Path> = grants.iter().map(PathBuf::as_path).collect();

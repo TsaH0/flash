@@ -276,7 +276,7 @@ fn run_checked(job: &FsJob) -> Result<FsResult, String> {
         }
         FsOpKind::Write { path, text } => {
             let p = check(job, FsOp::Write, path, true)?;
-            write_atomic(&p, text.as_bytes()).map_err(io(&p))?;
+            write_atomic(&p, text).map_err(io(&p))?;
             FsResult::Done
         }
         FsOpKind::Mkdir(path) => {

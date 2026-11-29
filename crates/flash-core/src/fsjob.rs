@@ -38,7 +38,9 @@ pub enum FsOpKind {
     },
     Write {
         path: PathBuf,
-        text: String,
+        /// The bytes to write: text, or any bytes (Stage 13e: an image a
+        /// plugin received).
+        text: Vec<u8>,
     },
     Mkdir(PathBuf),
     Create(PathBuf),
