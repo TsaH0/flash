@@ -45,14 +45,15 @@ pub use editor::{
     Action, Bind, BindError, Capability, CommandError, CommandId, CommandInfo, Commands,
     ConfigError, Context, CursorShape, DEFAULT_CONFIG, DockLayout, DockSide, DocumentId, Editor,
     EditorError, EditorEvent, Effects, Event, EventKinds, FloatLayout, FsOp, Geometry, GrantDir,
-    GrantSet, Gutter, HookFilter, HookId, KeyCode, KeyError, KeyEvent, KeySeq, Keymap, Label,
-    LineCol, LineNumbers, LocalTarget, MAX_PANES, MAX_VIEW_KEYS, MIN_TEXT_WIDTH, MarkerApiError,
-    ModeError, ModeFlags, ModeId, ModeInfo, Modes, Modifiers, OpenTarget, OptionError, OptionId,
-    OptionInfo, OptionKind, OptionValue, Options, Owner, OwnerError, PaneSpec, PanelId, PanelKind,
-    PanelShown, PanelSpec, Place, PluginOp, Prompt, PromptKind, ProposeError, Rect, RegistrySlots,
-    Request, Resolved, SEARCH_INLINE_MAX, SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob,
-    Separator, ShellAction, Size, Step, View, ViewId, ViewOptions, ViewStateError, bundled_source,
-    file_lines, key_name, layout_docks, layout_float, parse_key, parse_sequence,
+    GrantSet, Gutter, HookFilter, HookId, IoAnswer, KeyCode, KeyError, KeyEvent, KeySeq, Keymap,
+    Label, LineCol, LineNumbers, LocalTarget, MAX_PANES, MAX_PLUGIN_TIMERS, MAX_VIEW_KEYS,
+    MIN_TEXT_WIDTH, MarkerApiError, ModeError, ModeFlags, ModeId, ModeInfo, Modes, Modifiers,
+    OpenTarget, OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Owner,
+    OwnerError, PaneSpec, PanelId, PanelKind, PanelShown, PanelSpec, Place, PluginOp, Prompt,
+    PromptKind, ProposeError, Rect, RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX,
+    SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob, Separator, ShellAction, Size, Step,
+    View, ViewId, ViewOptions, ViewStateError, bundled_source, file_lines, key_name, layout_docks,
+    layout_float, parse_key, parse_sequence,
 };
 pub use layout::{Layout, LayoutConfig, Location, Row};
 pub use motion::{Columns, Motion, Movement, NoColumns};

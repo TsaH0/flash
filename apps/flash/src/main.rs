@@ -876,7 +876,7 @@ fn run_loop(
         let due_at = deadline.map(|t| session + Duration::from_nanos(t.as_nanos()));
         // Keys still come first: the wait returns a queued message before
         // it times out.
-        let until = if schedule.is_due() || picks.is_due() {
+        let until = if schedule.is_due() || picks.is_due() || workers.plugins.has_work(editor) {
             Some(Instant::now())
         } else {
             due_at
@@ -1053,8 +1053,12 @@ fn run_loop(
                 next = source.try_next()?;
             }
         }
-        // Once a frame, before drawing: the syntax jobs for what the
-        // drained messages changed (and anything they queued since).
+        // Once a frame, before drawing: plugin tasks resumed and timers
+        // run, within their frame budget (Stage 13a-2); what they ask for
+        // is served below.
+        redraw |= workers.plugins.resume_due(editor).needs_redraw();
+        // The syntax jobs for what the drained messages changed (and
+        // anything they queued since).
         let requests_at = timed.then(Instant::now);
         let handled = handle_requests(
             editor,

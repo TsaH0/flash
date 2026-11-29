@@ -502,6 +502,35 @@ impl Plugins {
         }
     }
 
+    /// The resumes of one frame together, at most (design §3).
+    pub const FRAME_BUDGET: Duration = Duration::from_millis(2);
+
+    /// Once a frame, before drawing: answers delivered, fired timers run,
+    /// tasks resumed until [`FRAME_BUDGET`](Self::FRAME_BUDGET) is spent.
+    pub fn resume_due(&mut self, editor: &mut Editor) -> Effects {
+        self.resume_within(editor, Self::FRAME_BUDGET)
+    }
+
+    /// [`resume_due`](Self::resume_due) with another budget (a replay
+    /// resumes everything due, to be exact).
+    pub fn resume_within(&mut self, editor: &mut Editor, budget: Duration) -> Effects {
+        match &mut self.host {
+            Some(host) => host.resume_due(editor, budget),
+            None => {
+                // No VM, so nothing of a plugin's to answer.
+                editor.take_plugin_answers();
+                editor.take_fired_timers();
+                Effects::default()
+            }
+        }
+    }
+
+    /// Whether plugin work waits for the next frame: the frontend should
+    /// not block on input before it.
+    pub fn has_work(&self, editor: &Editor) -> bool {
+        editor.has_plugin_work() || self.host.as_ref().is_some_and(Host::has_ready)
+    }
+
     /// One incremental collection step, if a VM exists (after each frame,
     /// DECISIONS 144).
     pub fn gc_step(&self) {

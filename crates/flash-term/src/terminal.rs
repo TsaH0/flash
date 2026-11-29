@@ -32,8 +32,8 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 
 use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
@@ -45,8 +45,8 @@ static KITTY_PUSHED: AtomicBool = AtomicBool::new(false);
 /// Whether the terminal is entered (between [`enter`] and [`restore`]).
 static ENTERED: AtomicBool = AtomicBool::new(false);
 
-/// Raw mode, the alternate screen, bracketed paste, and (unless turned off)
-/// the keyboard flag on.
+/// Raw mode, the alternate screen, bracketed paste, focus reporting
+/// (Stage 13a-2), and (unless turned off) the keyboard flag on.
 pub fn enter() -> io::Result<()> {
     terminal::enable_raw_mode()?;
     let mut out = io::stdout();
@@ -102,7 +102,12 @@ fn push_flags() -> PushKeyboardEnhancementFlags {
 
 /// The escapes [`enter`] writes.
 fn write_enter(out: &mut impl Write, kitty: bool) -> io::Result<()> {
-    queue!(out, EnterAlternateScreen, EnableBracketedPaste)?;
+    queue!(
+        out,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )?;
     if kitty {
         queue!(out, push_flags())?;
     }
@@ -115,8 +120,11 @@ fn write_restore(out: &mut impl Write, pushed: bool) -> io::Result<()> {
     if pushed {
         queue!(out, PopKeyboardEnhancementFlags)?;
     }
+    // Focus reporting off too: here (exit, suspend, the panic hook all
+    // restore) so the shell never gets `CSI I` / `CSI O` (owner, 13a).
     queue!(
         out,
+        DisableFocusChange,
         DisableBracketedPaste,
         LeaveAlternateScreen,
         crossterm::cursor::SetCursorStyle::DefaultUserShape,
@@ -232,6 +240,15 @@ mod tests {
         assert!(on.contains("\u{1b}[?1049h") && on.ends_with(PUSH), "{on:?}");
         let off = text(|o| write_enter(o, false));
         assert!(!off.contains(PUSH), "{off:?}");
+    }
+
+    #[test]
+    fn focus_reporting_is_enabled_on_enter_and_disabled_on_restore() {
+        assert!(text(|o| write_enter(o, false)).contains("\u{1b}[?1004h"));
+        for pushed in [false, true] {
+            let out = text(|o| write_restore(o, pushed));
+            assert!(out.contains("\u{1b}[?1004l"), "{out:?}");
+        }
     }
 
     #[test]

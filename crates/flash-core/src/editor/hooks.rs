@@ -61,6 +61,25 @@ pub enum EditorEvent {
     ViewClosed {
         view: ViewId,
     },
+    /// A document was opened or closed (Stage 13a-2).
+    BufferOpened {
+        doc: DocumentId,
+    },
+    BufferClosed {
+        doc: DocumentId,
+    },
+    /// A document was saved to its path.
+    Saved {
+        doc: DocumentId,
+    },
+    /// The terminal gained or lost the focus.
+    FocusGained,
+    FocusLost,
+    /// The screen's new size.
+    Resized {
+        width: u16,
+        height: u16,
+    },
 }
 
 impl EditorEvent {
@@ -70,6 +89,12 @@ impl EditorEvent {
             EditorEvent::SelectionChanged { .. } => EventKinds::SELECTION,
             EditorEvent::ModeChanged { .. } => EventKinds::MODE,
             EditorEvent::ViewOpened { .. } | EditorEvent::ViewClosed { .. } => EventKinds::VIEW,
+            EditorEvent::BufferOpened { .. } | EditorEvent::BufferClosed { .. } => {
+                EventKinds::BUFFER
+            }
+            EditorEvent::Saved { .. } => EventKinds::SAVE,
+            EditorEvent::FocusGained | EditorEvent::FocusLost => EventKinds::FOCUS,
+            EditorEvent::Resized { .. } => EventKinds::RESIZE,
         }
     }
 }
@@ -83,7 +108,12 @@ impl EventKinds {
     pub const SELECTION: EventKinds = EventKinds(2);
     pub const MODE: EventKinds = EventKinds(4);
     pub const VIEW: EventKinds = EventKinds(8);
-    pub const ALL: EventKinds = EventKinds(15);
+    /// Documents opened and closed (Stage 13a-2).
+    pub const BUFFER: EventKinds = EventKinds(16);
+    pub const SAVE: EventKinds = EventKinds(32);
+    pub const FOCUS: EventKinds = EventKinds(64);
+    pub const RESIZE: EventKinds = EventKinds(128);
+    pub const ALL: EventKinds = EventKinds(255);
     pub const NONE: EventKinds = EventKinds(0);
 
     pub fn contains(self, other: EventKinds) -> bool {
@@ -311,14 +341,17 @@ impl Editor {
     /// Whether `event` is one `filter` matches, now.
     fn event_matches(&self, event: &EditorEvent, filter: &HookFilter) -> bool {
         let view = match *event {
-            EditorEvent::DocumentChanged { .. } => None,
             EditorEvent::SelectionChanged { view }
             | EditorEvent::ModeChanged { view, .. }
             | EditorEvent::ViewOpened { view }
             | EditorEvent::ViewClosed { view } => Some(view),
+            _ => None,
         };
         let doc = match *event {
-            EditorEvent::DocumentChanged { doc, .. } => Some(doc),
+            EditorEvent::DocumentChanged { doc, .. }
+            | EditorEvent::BufferOpened { doc }
+            | EditorEvent::BufferClosed { doc }
+            | EditorEvent::Saved { doc } => Some(doc),
             _ => view.and_then(|v| self.views.get(v)).map(|v| v.doc),
         };
         if filter.view.is_some() && filter.view != view {

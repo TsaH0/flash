@@ -44,6 +44,7 @@ impl Editor {
             self.occurrence_deadline(),
             self.picker_requery.map(|(_, due)| due),
             self.yank_flash.as_ref().map(|flash| flash.due),
+            self.timer_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -65,6 +66,7 @@ impl Editor {
     /// (which the new ask replaces: its answer would be stale anyway;
     /// review of `8fb3eda`).
     pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
+        self.fire_timers(now);
         let yank_flash = self.yank_flash.take_if(|f| f.due <= now).is_some();
         let mut fx = self.fire_prefix(now).or(self.fire_picker_requery(now));
         fx.yank_flash |= yank_flash;
@@ -122,7 +124,7 @@ impl Editor {
     pub(crate) fn note_auto_completion(&mut self, event: &Event, typed: bool) {
         let accepted = std::mem::take(&mut self.completion_accepted);
         match event {
-            Event::Resize { .. } => return,
+            Event::Resize { .. } | Event::Focus { .. } => return,
             Event::Key(_) | Event::Paste { .. } => self.auto_completion = None,
         }
         if !typed || accepted || !matches!(event, Event::Key(_)) {

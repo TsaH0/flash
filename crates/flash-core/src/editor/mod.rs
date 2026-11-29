@@ -60,10 +60,12 @@ mod occurrence;
 mod scratch;
 pub use scratch::ScratchSpec;
 mod panels;
+mod plugin_io;
 pub use panels::{
     DockLayout, DockSide, FloatLayout, MAX_PANES, PaneSpec, PanelId, PanelKind, PanelShown,
     PanelSpec, Size, layout_docks, layout_float,
 };
+pub use plugin_io::{IoAnswer, MAX_PLUGIN_TIMERS};
 mod options;
 mod owner;
 mod pending_input;
@@ -161,6 +163,8 @@ mod parity_tests;
 mod pending_input_tests;
 #[cfg(test)]
 mod picker_tests;
+#[cfg(test)]
+mod plugin_io_tests;
 #[cfg(test)]
 mod plugin_state_tests;
 #[cfg(test)]
@@ -460,6 +464,8 @@ pub struct Editor {
     yank_flash: Option<commands::YankFlash>,
     /// The cursor word's occurrences, pending or shown (`cursor-word`).
     occurrence: Option<occurrence::Occurrence>,
+    /// Plugin answers and timers (Stage 13a-2).
+    plugin_io: plugin_io::PluginIo,
     /// Scratch buffers' owners (Stage 13a-1).
     scratch: slotmap::SecondaryMap<DocumentId, scratch::ScratchEntry>,
     /// Panels (Stage 13a-1), in the order they opened; the panes on
@@ -578,6 +584,7 @@ impl Editor {
             auto_completion: None,
             yank_flash: None,
             occurrence: None,
+            plugin_io: plugin_io::PluginIo::default(),
             scratch: slotmap::SecondaryMap::new(),
             panels: slots::Slots::default(),
             panel_order: Vec::new(),
@@ -675,6 +682,7 @@ impl Editor {
         self.next_opened += 1;
         self.join_replay(doc);
         self.apply_language(doc);
+        self.emit(EditorEvent::BufferOpened { doc });
         doc
     }
 
@@ -804,6 +812,7 @@ impl Editor {
         self.forget_jumps_in(doc);
         self.options.forget_document(doc);
         self.chosen_language.remove(doc);
+        self.emit(EditorEvent::BufferClosed { doc });
         self.refocus();
         Ok(())
     }
@@ -1274,10 +1283,23 @@ impl Editor {
                     (view.width, view.height) = (w, h);
                 }
                 self.relayout();
+                self.emit(EditorEvent::Resized {
+                    width: *width,
+                    height: *height,
+                });
                 Effects {
                     resize: true,
                     ..Effects::default()
                 }
+            }
+            // The terminal's focus (Stage 13a-2): an event for hooks only.
+            Event::Focus { gained } => {
+                self.emit(if *gained {
+                    EditorEvent::FocusGained
+                } else {
+                    EditorEvent::FocusLost
+                });
+                Effects::default()
             }
             // A paste is one transaction and its own undo step (PLAN 2.9);
             // into the prompt, its text (not into a yes/no question).
@@ -2026,6 +2048,8 @@ pub enum EditorError {
     Commit(CommitError),
     /// A panel call was refused (Stage 13a-1).
     Panel(&'static str),
+    /// A plugin timer or ask was refused (Stage 13a-2).
+    Plugin(&'static str),
 }
 
 impl fmt::Display for EditorError {
@@ -2034,7 +2058,7 @@ impl fmt::Display for EditorError {
             Self::NoSuchDocument(d) => write!(f, "no such document: {d:?}"),
             Self::NoSuchView(v) => write!(f, "no such view: {v:?}"),
             Self::Commit(e) => e.fmt(f),
-            Self::Panel(why) => f.write_str(why),
+            Self::Panel(why) | Self::Plugin(why) => f.write_str(why),
         }
     }
 }

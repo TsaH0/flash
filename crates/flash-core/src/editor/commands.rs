@@ -434,6 +434,8 @@ impl Editor {
         // A save under another path (save-as) re-detects the language
         // and reattaches the language server (Stage 10).
         let mut relocated = false;
+        // A `saved` event for plugins (Stage 13a-2).
+        let mut saved_event = false;
         // What closing a prompt the conflict question replaced did.
         let mut closed = Effects::default();
         let message = match result {
@@ -447,6 +449,7 @@ impl Editor {
                 } else {
                     document.mark_saved_node(path.clone(), saved.disk, node);
                     relocated = true;
+                    saved_event = true;
                     "saved"
                 };
                 let how = match saved.method {
@@ -486,6 +489,9 @@ impl Editor {
         };
         if relocated {
             self.apply_language(doc);
+        }
+        if saved_event {
+            self.emit(super::EditorEvent::Saved { doc });
         }
         let fx = closed.or(Effects {
             message: self.report(Some(message).filter(|m| !m.is_empty())),
@@ -1285,6 +1291,11 @@ impl Editor {
         }
         let input = prompt.input().to_owned();
         match prompt.into_kind() {
+            // Answered to the plugin's task, Esc included (Stage 13a-2).
+            kind @ (PromptKind::Plugin { .. } | PromptKind::PluginConfirm { .. }) => {
+                self.plugin_prompt_answered(&kind, yes, &input);
+                fx.requests = true;
+            }
             PromptKind::Search { .. } => {
                 fx = fx.or(self.search_closed(yes));
             }

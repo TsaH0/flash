@@ -56,6 +56,10 @@ pub(crate) struct Shared {
     events: std::cell::RefCell<Option<(u64, Vec<EditorEvent>, Table)>>,
     /// Safepoints left before the interrupt reads the clock again.
     ticks: Cell<u16>,
+    /// Every plugin's tasks and timer functions (Stage 13a-2).
+    pub(crate) tasks: std::cell::RefCell<crate::tasks::Tasks>,
+    /// The task being resumed, if one is.
+    pub(crate) current_task: Cell<Option<u64>>,
 }
 
 /// The strings an event table is made of.
@@ -68,6 +72,16 @@ pub(crate) struct Names {
     selection: LuaString,
     view_opened: LuaString,
     view_closed: LuaString,
+    // Stage 13a-2.
+    buffer: LuaString,
+    buffer_opened: LuaString,
+    buffer_closed: LuaString,
+    saved: LuaString,
+    focus_gained: LuaString,
+    focus_lost: LuaString,
+    resize: LuaString,
+    width: LuaString,
+    height: LuaString,
 }
 
 impl Names {
@@ -81,6 +95,15 @@ impl Names {
             selection: lua.create_string("selection")?,
             view_opened: lua.create_string("view-opened")?,
             view_closed: lua.create_string("view-closed")?,
+            buffer: lua.create_string("buffer")?,
+            buffer_opened: lua.create_string("buffer-opened")?,
+            buffer_closed: lua.create_string("buffer-closed")?,
+            saved: lua.create_string("saved")?,
+            focus_gained: lua.create_string("focus-gained")?,
+            focus_lost: lua.create_string("focus-lost")?,
+            resize: lua.create_string("resize")?,
+            width: lua.create_string("width")?,
+            height: lua.create_string("height")?,
         })
     }
 }
@@ -118,6 +141,10 @@ pub(crate) struct View(pub(crate) ViewId);
 /// A scratch buffer (or any document), as scripts hold it (Stage 13a-1).
 #[derive(Clone, Copy)]
 pub(crate) struct Buffer(pub(crate) flash_core::DocumentId);
+
+/// A plugin timer, as scripts hold it (Stage 13a-2).
+#[derive(Clone, Copy)]
+pub(crate) struct Timer(pub(crate) u64);
 
 /// A panel, as scripts hold it (Stage 13a-1).
 #[derive(Clone, Copy)]
@@ -174,6 +201,8 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         names: std::cell::OnceCell::new(),
         events: std::cell::RefCell::new(None),
         ticks: Cell::new(0),
+        tasks: std::cell::RefCell::new(crate::tasks::Tasks::default()),
+        current_task: Cell::new(None),
     });
     let clock = Rc::clone(&shared);
     // The clock is read every `CLOCK_EVERY` safepoints, not at each:
@@ -201,6 +230,17 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     lua.register_userdata_type::<View>(|reg| {
         reg.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
             Ok(other.borrow::<View>().is_ok_and(|o| o.0 == this.0))
+        });
+    })?;
+    // A timer, as `ed:after` and `ed:every` return it (Stage 13a-2).
+    lua.register_userdata_type::<Timer>(|reg| {
+        reg.add_method("cancel", |lua, this, ()| {
+            let shared = shared_of(lua)?;
+            let mut tasks = shared.tasks.borrow_mut();
+            if tasks.timers.remove(&this.0).is_some() {
+                tasks.cancelled.insert(this.0);
+            }
+            Ok(())
         });
     })?;
     lua.register_userdata_type::<Buffer>(|reg| {
@@ -347,7 +387,7 @@ fn plugin_env(lua: &Lua) -> mlua::Result<Table> {
 
 /// One entry into the VM: `call` gets a handle to `editor`, valid for the
 /// call, with `owner` acting.
-fn enter(
+pub(crate) fn enter(
     lua: &Lua,
     shared: &Shared,
     owner: Owner,
@@ -413,7 +453,7 @@ fn innermost(e: &mlua::Error) -> String {
 /// The focused view, its document's revision and its selection version:
 /// compared before and after an entry, to report what it changed.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Seen {
+pub(crate) struct Seen {
     focus: Option<ViewId>,
     revision: Option<Revision>,
     selection: Option<u64>,
@@ -422,7 +462,7 @@ struct Seen {
     message: u64,
 }
 
-fn seen(ed: &Editor) -> Seen {
+pub(crate) fn seen(ed: &Editor) -> Seen {
     let focus = ed.focus();
     let doc = focus.and_then(|v| ed.view_document(v));
     Seen {
@@ -439,7 +479,7 @@ fn seen(ed: &Editor) -> Seen {
 /// they changed (and so its scroll), as a native command would; an error
 /// is the editor's message and the host's last error. Reporting more makes
 /// the frontend redo work for nothing on every key (12b, M5).
-fn settle(
+pub(crate) fn settle(
     ed: &mut Editor,
     shared: &Shared,
     owner: Owner,
@@ -665,6 +705,24 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
                 t.raw_set(&n.kind, &n.view_closed)?;
                 t.raw_set(&n.view, view(v)?)?;
             }
+            EditorEvent::BufferOpened { doc }
+            | EditorEvent::BufferClosed { doc }
+            | EditorEvent::Saved { doc } => {
+                let kind = match *e {
+                    EditorEvent::BufferOpened { .. } => &n.buffer_opened,
+                    EditorEvent::BufferClosed { .. } => &n.buffer_closed,
+                    _ => &n.saved,
+                };
+                t.raw_set(&n.kind, kind)?;
+                t.raw_set(&n.buffer, lua.create_any_userdata(Buffer(doc))?)?;
+            }
+            EditorEvent::FocusGained => t.raw_set(&n.kind, &n.focus_gained)?,
+            EditorEvent::FocusLost => t.raw_set(&n.kind, &n.focus_lost)?,
+            EditorEvent::Resized { width, height } => {
+                t.raw_set(&n.kind, &n.resize)?;
+                t.raw_set(&n.width, width)?;
+                t.raw_set(&n.height, height)?;
+            }
             _ => continue,
         }
         // Shared by the round's hooks: frozen, so none sees another's
@@ -686,6 +744,10 @@ pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
                 "selection" => EventKinds::SELECTION,
                 "mode" => EventKinds::MODE,
                 "view" => EventKinds::VIEW,
+                "buffer" => EventKinds::BUFFER,
+                "save" => EventKinds::SAVE,
+                "focus" => EventKinds::FOCUS,
+                "resize" => EventKinds::RESIZE,
                 "all" => EventKinds::ALL,
                 other => {
                     return Err(mlua::Error::runtime(format!(
