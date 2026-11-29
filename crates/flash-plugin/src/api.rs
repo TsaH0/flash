@@ -19,8 +19,8 @@ use flash_core::{
 use mlua::{AnyUserData, Function, Lua, Table, UserDataMethods, Value};
 
 use crate::boundary::{
-    Buffer, Kept, Panel, buffer_of, command_body, document, hook_body, kinds_of, noted, shared_of,
-    view_object, view_of,
+    Buffer, Kept, Panel, buffer_of, command_body, document, hook_body, kinds_of, noted,
+    segment_body, shared_of, view_object, view_of,
 };
 
 /// The most text one `ed:text` call returns.
@@ -647,6 +647,28 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .map(drop)
             .map_err(ext)
     });
+    // `ed:segment(name, fn(ed, view) -> text?)` (Stage 13c D4): a
+    // status-line segment, made again only when the focused view, its
+    // revision or its mode changed; `ed:segment(name, nil)` removes it.
+    reg.add_method_mut(
+        "segment",
+        |lua, ed, (name, f): (String, Option<Function>)| {
+            let owner = ed.acting();
+            let Some(f) = f else {
+                return Ok(ed.remove_segment(&name, owner));
+            };
+            let body = segment_body(lua, owner, lua.create_registry_value(f)?)?;
+            ed.add_segment(&name, owner, body).map_err(ext)?;
+            noted(
+                lua,
+                flash_core::Effects {
+                    message: true,
+                    ..flash_core::Effects::default()
+                },
+            );
+            Ok(true)
+        },
+    );
     // ---- Tasks, asking the user, timers (Stage 13a-2 T5) ----
     // `ed:task(fn)`: `fn(ed)` as a coroutine, started at the next resume.
     reg.add_method_mut("task", |lua, ed, f: Function| {

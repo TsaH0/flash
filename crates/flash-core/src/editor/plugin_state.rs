@@ -445,6 +445,7 @@ impl Editor {
             self.yank_flash = None;
         }
         self.remove_toasts(owner);
+        self.remove_segments(owner);
         // An accept it queued on another's picker goes too (owner review
         // of 12c).
         if self

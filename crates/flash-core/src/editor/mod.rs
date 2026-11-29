@@ -74,9 +74,11 @@ mod plugin_state;
 mod prompt;
 mod propose;
 mod registers;
+mod segments;
 mod select;
 pub(crate) mod slots;
 mod syntax;
+pub use segments::{MAX_SEGMENT_CELLS, MAX_SEGMENTS, SegmentError, SegmentFn};
 mod tiles;
 mod toasts;
 pub use toasts::{
@@ -185,6 +187,8 @@ mod review_tests;
 mod sandbox_tests;
 #[cfg(test)]
 mod scratch_tests;
+#[cfg(test)]
+mod segments_tests;
 #[cfg(test)]
 mod selections_tests;
 #[cfg(test)]
@@ -472,6 +476,8 @@ pub struct Editor {
     yank_flash: Option<commands::YankFlash>,
     /// Toasts (Stage 13c D3).
     toasts: toasts::Toasts,
+    /// Status-line segments (Stage 13c D4).
+    segments: segments::Segments,
     /// The cursor word's occurrences, pending or shown (`cursor-word`).
     occurrence: Option<occurrence::Occurrence>,
     /// Plugin answers and timers (Stage 13a-2).
@@ -594,6 +600,7 @@ impl Editor {
             auto_completion: None,
             yank_flash: None,
             toasts: toasts::Toasts::default(),
+            segments: segments::Segments::default(),
             occurrence: None,
             plugin_io: plugin_io::PluginIo::default(),
             scratch: slotmap::SecondaryMap::new(),
