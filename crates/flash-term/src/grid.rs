@@ -217,6 +217,23 @@ impl Grid {
         }
     }
 
+    /// Sets the background of `x..right` of row `y` to `bg` where a cell
+    /// has none of its own (a line's highlight under the selection and
+    /// the syntax colors; Stage 13c).
+    pub fn underlay(&mut self, x: u16, y: u16, right: u16, bg: flash_core::theme::Color) {
+        if y >= self.height {
+            return;
+        }
+        for cx in x..right.min(self.width) {
+            let i = usize::from(y) * usize::from(self.width) + usize::from(cx);
+            if let Some(cell) = self.cells.get_mut(i)
+                && cell.style.bg == flash_core::theme::Color::Reset
+            {
+                cell.style.bg = bg;
+            }
+        }
+    }
+
     /// Fills `x..right` of row `y` with blanks in `style`.
     pub fn fill(&mut self, x: u16, y: u16, right: u16, style: Style) {
         if y >= self.height {

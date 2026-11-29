@@ -755,6 +755,15 @@ esc = "prompt-no"
 "ui.panel.title" = { modifiers = ["bold"] }
 "ui.panel.footer" = { fg = "244" }
 "ui.cursor-line" = { bg = "236" }
+# Signs, line highlights and end-of-line text plugins draw (Stage 13c):
+# git's added, changed and removed lines; diagnostics' signs.
+"ui.sign.added" = { fg = "green" }
+"ui.sign.changed" = { fg = "yellow" }
+"ui.sign.removed" = { fg = "red" }
+"ui.sign.error" = { fg = "red" }
+"ui.sign.warning" = { fg = "yellow" }
+"ui.virtual-text" = { fg = "244", modifiers = ["italic"] }
+"ui.line.highlight" = { bg = "236" }
 "ui.mark" = "underline"
 # The compile output's error lines, and the current error: bold as well,
 # so it does not look like a selection (Stage 11c-1).

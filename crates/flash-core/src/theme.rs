@@ -250,7 +250,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 24] = [
+pub const UI_SCOPES: [&str; 31] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -278,6 +278,14 @@ pub const UI_SCOPES: [&str; 24] = [
     "ui.linenr.selected",
     "ui.virtual.jump-label",
     "ui.picker.match",
+    // Decorations plugins draw (Stage 13c), through `scope_style`.
+    "ui.sign.added",
+    "ui.sign.changed",
+    "ui.sign.removed",
+    "ui.sign.error",
+    "ui.sign.warning",
+    "ui.virtual-text",
+    "ui.line.highlight",
 ];
 
 impl Theme {

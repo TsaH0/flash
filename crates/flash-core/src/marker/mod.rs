@@ -102,6 +102,25 @@ impl Namespace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScopeId(pub(crate) u32);
 
+/// A sign: one character drawn in the sign column of its marker's start
+/// line (Stage 13c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sign {
+    pub ch: char,
+    pub scope: ScopeId,
+}
+
+/// What a marker draws besides its range's decoration (Stage 13c): a
+/// sign, its start line's background, and text after that line's end.
+/// Kept beside the marker, dropped with it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Decor {
+    pub sign: Option<Sign>,
+    pub line_scope: Option<ScopeId>,
+    /// End-of-line virtual text: never part of the text, never wrapped.
+    pub text: Option<(Box<str>, ScopeId)>,
+}
+
 /// What happens to a marker when the change deletes all of its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OnDelete {
@@ -300,6 +319,9 @@ pub struct Markers {
     groups: Vec<Group>,
     /// Scratch: the chunks an edit touched.
     touched: Vec<ChunkKey>,
+    /// Decorations beside markers, and how many have a sign (Stage 13c).
+    decor: std::collections::HashMap<Key, Decor>,
+    signs: usize,
 }
 
 impl Clone for Markers {
@@ -317,6 +339,8 @@ impl Clone for Markers {
             chunk_max: self.chunk_max,
             groups: Vec::new(),
             touched: Vec::new(),
+            decor: self.decor.clone(),
+            signs: self.signs,
         }
     }
 }
@@ -341,6 +365,38 @@ impl Markers {
 
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Sets marker `id`'s decoration (replacing any); whether it is here.
+    pub fn set_decor(&mut self, id: MarkerId, decor: Decor) -> bool {
+        let Some(key) = self.own(id).filter(|k| self.entries.contains_key(*k)) else {
+            return false;
+        };
+        let signed = decor.sign.is_some();
+        if let Some(old) = self.decor.insert(key, decor)
+            && old.sign.is_some()
+        {
+            self.signs -= 1;
+        }
+        if signed {
+            self.signs += 1;
+        }
+        true
+    }
+
+    /// Marker `id`'s decoration, if it has one.
+    pub fn decor(&self, id: MarkerId) -> Option<&Decor> {
+        self.decor.get(&self.own(id)?)
+    }
+
+    /// Whether any marker has a decoration. O(1).
+    pub fn has_decor(&self) -> bool {
+        !self.decor.is_empty()
+    }
+
+    /// Markers with a sign. O(1).
+    pub fn signs(&self) -> usize {
+        self.signs
     }
 
     pub fn is_empty(&self) -> bool {
@@ -440,9 +496,13 @@ impl Markers {
 
     /// Removes a marker; whether it existed. O(chunk size).
     pub fn remove(&mut self, id: MarkerId) -> bool {
-        let Some(entry) = self.own(id).and_then(|key| self.entries.remove(key)) else {
+        let Some(key) = self.own(id) else {
             return false;
         };
+        let Some(entry) = self.entries.remove(key) else {
+            return false;
+        };
+        drop_decor(&mut self.decor, &mut self.signs, key);
         let chunk = &mut self.chunks[entry.chunk];
         chunk.slots.remove(entry.index);
         if chunk.slots.is_empty() {
@@ -463,10 +523,12 @@ impl Markers {
             let chunk = &mut self.chunks[c];
             let delta = chunk.delta;
             let entries = &mut self.entries;
+            let (decor, signs) = (&mut self.decor, &mut self.signs);
             chunk.slots.retain(|slot| {
                 let m = marker(tag, delta, slot, &entries[slot.id]);
                 if remove(&m) {
                     entries.remove(slot.id);
+                    drop_decor(decor, signs, slot.id);
                     removed += 1;
                     false
                 } else {
@@ -562,10 +624,12 @@ impl Markers {
             let mut sorted = true;
             let mut prev: Option<(usize, usize, Key)> = None;
             let entries = &mut self.entries;
+            let (decor, signs) = (&mut self.decor, &mut self.signs);
             chunk.slots.retain_mut(|slot| {
                 let whole = deleted_whole(&groups, slot.start, slot.end);
                 if whole && slot.flags & INVALIDATE != 0 {
                     entries.remove(slot.id);
+                    drop_decor(decor, signs, slot.id);
                     return false;
                 }
                 let start = map_through(&groups, slot.start, slot.assoc(START_AFTER));
@@ -795,6 +859,15 @@ fn slot_for(id: Key, spec: &MarkerSpec) -> Slot {
         end: spec.end,
         id,
         flags,
+    }
+}
+
+/// Drops marker `key`'s decoration (it went), keeping the sign count.
+fn drop_decor(decor: &mut std::collections::HashMap<Key, Decor>, signs: &mut usize, key: Key) {
+    if let Some(old) = decor.remove(&key)
+        && old.sign.is_some()
+    {
+        *signs -= 1;
     }
 }
 

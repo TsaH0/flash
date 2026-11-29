@@ -62,6 +62,9 @@ impl OptionId {
     /// The cursor's row is drawn in `ui.cursor-line` (Stage 13a-1; list
     /// panes turn it on).
     pub const CURSOR_LINE: OptionId = OptionId::at(21);
+    /// The sign column: auto (while the document has signs), yes, no
+    /// (Stage 13c).
+    pub const SIGN_COLUMN: OptionId = OptionId::at(22);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -126,6 +129,7 @@ pub struct ViewOptions {
     pub soft_wrap: bool,
     pub line_numbers: super::gutter::LineNumbers,
     pub cursor_line: bool,
+    pub sign_column: super::gutter::SignColumn,
 }
 
 impl Default for ViewOptions {
@@ -137,6 +141,7 @@ impl Default for ViewOptions {
             soft_wrap: false,
             line_numbers: super::gutter::LineNumbers::Off,
             cursor_line: false,
+            sign_column: super::gutter::SignColumn::Auto,
         }
     }
 }
@@ -215,7 +220,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 22] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 23] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -365,6 +370,12 @@ impl Options {
                 "Draw the row of the primary cursor in ui.cursor-line.",
                 OptionKind::Bool,
                 OptionValue::Bool(false),
+            ),
+            (
+                "sign-column",
+                "The two-cell sign column left of the line numbers: auto (while the document has signs, from plugins such as git), yes, or no.",
+                OptionKind::choice(&["auto", "yes", "no"]),
+                OptionValue::Choice(0),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
@@ -650,6 +661,11 @@ impl Options {
             soft_wrap: self.get(OptionId::SOFT_WRAP, view, doc) == Some(OptionValue::Bool(true)),
             cursor_line: self.get(OptionId::CURSOR_LINE, view, doc)
                 == Some(OptionValue::Bool(true)),
+            sign_column: match self.get(OptionId::SIGN_COLUMN, view, doc) {
+                Some(OptionValue::Choice(1)) => super::gutter::SignColumn::Yes,
+                Some(OptionValue::Choice(2)) => super::gutter::SignColumn::No,
+                _ => super::gutter::SignColumn::Auto,
+            },
             line_numbers: match self.get(OptionId::LINE_NUMBERS, view, doc) {
                 Some(OptionValue::Choice(1)) => super::gutter::LineNumbers::Absolute,
                 Some(OptionValue::Choice(2)) => super::gutter::LineNumbers::Relative,
