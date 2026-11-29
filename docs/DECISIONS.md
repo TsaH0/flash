@@ -5183,3 +5183,35 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     revision is skipped. At most one task waits per view.
   - **Signs start when git loads** (it stays lazy). An eager-load key
     for bundled plugins is left to the owner *(call)*.
+
+## 159 — Stage 13c-2 as built: toasts, segments, picking, pending keys, services
+
+- **Date:** 2026-11-29 (plan `9038772`; report `docs/stages/stage-13c-2.md`).
+- **Decision:**
+  - **Toasts** expire on the editor's clock, at most three at once.
+    Progress is a toast replaced by its ID, by its owner only.
+  - **Segments** are editor-held closures with a cached text. They are
+    made again at the end of an operation only when the focused view,
+    its revision or its mode changed. They are drawn between the
+    position and the message, and dropped from the right when the
+    message needs the room.
+  - **`ed:pick`** opens the editor's own picker; the answer is the item's
+    index, which the task handle turns back into the item's table. Any
+    close but an accept answers nil, once.
+  - **The `pending` event** comes after `which-key-ms`, again at once as
+    a shown sequence grows, and `active = false` at its end. Nothing is
+    timed while no hook wants it.
+  - **which-key is lazy on that event.** The manifest's `events =
+    ["pending"]` gives it a Rust stub hook, so no VM is built until a
+    sequence is left pending. The plan's "loaded at startup, only its
+    hook" would build the VM in every session.
+  - **Service calls run as the provider and copy across:** arguments and
+    results are plain values, deep-copied tables without metatables, and
+    view, buffer and panel handles. A function is refused, since it
+    would run with the provider's grants.
+  - **Plugin events are named `<emitter>:<name>`,** with JSON data kept
+    beside the hook queue until delivered. Neither `pending` nor `plugin`
+    is part of `all`.
+  - **todo** marks its words in the lines on screen from `visible`
+    events and picks among the buffer's. Like git's signs, it starts
+    when it loads *(call)*.
