@@ -829,6 +829,51 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             Ok(ticket)
         },
     );
+    // `__start_run{cmd, cwd?, stdin?, timeout_ms?, max_output?}` (Stage
+    // 13b): a program through a `run:` grant; the task handle yields.
+    reg.add_method_mut("__start_run", |lua, ed, t: Table| {
+        use flash_core::procjob::{DEFAULT_OUTPUT, DEFAULT_TIMEOUT, MAX_ARGS, RunJob};
+        let cmd: Table = t
+            .get::<Option<Table>>("cmd")?
+            .ok_or_else(|| err("run: expected {cmd = {program, args...}}"))?;
+        if cmd.raw_len() > MAX_ARGS {
+            return Err(err(format!("run: at most {MAX_ARGS} arguments")));
+        }
+        let mut list = Vec::new();
+        for v in bulk(&cmd, "run: cmd")? {
+            match v {
+                Value::String(s) => list.push(s.to_str()?.to_owned()),
+                Value::Integer(n) => list.push(n.to_string()),
+                Value::Number(n) => list.push(n.to_string()),
+                _ => return Err(err("run: cmd holds strings")),
+            }
+        }
+        let cwd = t
+            .get::<Option<String>>("cwd")?
+            .map(|c| fs_path(&c))
+            .transpose()?;
+        let stdin = t.get::<Option<String>>("stdin")?;
+        let timeout = t
+            .get::<Option<f64>>("timeout_ms")?
+            .filter(|ms| ms.is_finite() && *ms >= 0.0)
+            .map_or(DEFAULT_TIMEOUT, |ms| {
+                std::time::Duration::from_secs_f64(ms / 1000.0)
+            });
+        let max_output = t
+            .get::<Option<usize>>("max_output")?
+            .unwrap_or(DEFAULT_OUTPUT);
+        let ticket = task_ticket(lua)?;
+        let job = RunJob {
+            cmd: list,
+            cwd,
+            stdin,
+            timeout,
+            max_output,
+        };
+        let fx = ed.ask_plugin_io(ed.acting(), ticket, flash_core::PluginIoOp::Run(job));
+        noted(lua, fx);
+        Ok(ticket)
+    });
     // ---- What the explorer and `:plugin-panel` read (Stage 13a-2 T7) ----
     // `ed:path(v)`: the file view `v` shows (its exact form), or nil.
     reg.add_method("path", |_, ed, v: AnyUserData| {
@@ -1285,7 +1330,17 @@ fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
     reg.add_function(
         "run",
         |lua,
-         (handle, name, arg, n): (AnyUserData, String, Option<mlua::LuaString>, Option<Value>)| {
+         (handle, name, arg, n): (AnyUserData, Value, Option<mlua::LuaString>, Option<Value>)| {
+            let name = match name {
+                Value::String(s) => s.to_str()?.to_owned(),
+                // `ed:run{cmd = ...}`: a program, which waits (Stage 13b).
+                Value::Table(_) => {
+                    return Err(err(
+                        "run{cmd = ...}: only in a task (ed:task(function(ed) ... end))",
+                    ));
+                }
+                _ => return Err(err("run: a command name, or {cmd = {...}} in a task")),
+            };
             let arg = arg.map(|a| short(&a, "run")).transpose()?;
             let n = count(n)?;
             let fx = handle.borrow_mut_scoped::<Editor, _>(|ed| {

@@ -230,6 +230,8 @@ enum Msg {
     Picker,
     /// A plugin's file operation finished (Stage 13a-2).
     Files(flash_app::files::Done),
+    /// A plugin's program finished (Stage 13b).
+    Procs(flash_app::procs::Done),
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -430,6 +432,14 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         flash_app::files::Files::spawn(move |done| send(Msg::Files(done)))
             .map_err(|e| format!("plugin files thread: {e}"))?
     };
+    // Plugin programs, each on a thread of its own (Stage 13b); until
+    // here (startup) they run at once.
+    {
+        let send = sender(&tx);
+        plugins.set_procs(flash_app::procs::Procs::new(move |done| {
+            send(Msg::Procs(done))
+        }));
+    }
     // Shell runs (Stage 11c-1). Its wake runs under the runner's lock:
     // the send never blocks and never calls back into the runner. Each
     // wake is counted as it is sent and as the main loop receives it.
@@ -1023,6 +1033,11 @@ fn run_loop(
                     done.owner,
                     done.ticket,
                     flash_core::IoAnswer::Fs(done.result),
+                ),
+                Msg::Procs(done) => workers.plugins.deliver(
+                    done.owner,
+                    done.ticket,
+                    flash_core::IoAnswer::Run(done.result),
                 ),
                 Msg::Search(done) => redraw |= editor.search_done(done).needs_redraw(),
                 Msg::Syntax(done) => redraw |= editor.syntax_done(done).needs_redraw(),

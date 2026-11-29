@@ -214,6 +214,8 @@ pub enum PluginIoOp {
         path: PathBuf,
         place: Place,
     },
+    /// Run a program through a `run:` grant (Stage 13b).
+    Run(crate::procjob::RunJob),
 }
 
 /// What [`Request::Plugin`] asks the plugin host for.
