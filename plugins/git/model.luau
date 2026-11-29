@@ -292,11 +292,39 @@ function M.next_hunk(hunks, line, dir)
     return starts[#starts]
 end
 
+-- `lines` (a text split on "\n") as its real lines: their count without
+-- the empty element a final newline leaves, and whether the text ends in
+-- one (an empty text counts as ending in one: it has no last line).
+local function real(lines)
+    local n = #lines
+    if n == 0 or lines[n] == "" then
+        return math.max(n - 1, 0), true
+    end
+    return n, false
+end
+
 -- A zero-context patch of hunk `h` of file `rel` (from the repository's
 -- top), for `git apply --cached --unidiff-zero`: `old` is the index's
--- lines, `new` the buffer's.
+-- lines, `new` the buffer's (both split on "\n"). At the file's end a
+-- last line without a newline is marked as git marks it, and a hunk that
+-- only changes the final newline replaces the last line (review of 13e).
 function M.patch(rel, old, new, h)
     local a0, an, b0, bn = h[1], h[2], h[3], h[4]
+    local na, a_nl = real(old)
+    local nb, b_nl = real(new)
+    -- Within the real lines (a hunk may name the empty element).
+    a0, b0 = math.min(a0, na), math.min(b0, nb)
+    an = math.max(0, math.min(a0 + an, na) - a0)
+    bn = math.max(0, math.min(b0 + bn, nb) - b0)
+    if (a0 + an >= na or b0 + bn >= nb) and a_nl ~= b_nl then
+        -- The final newline differs: both sides run to their last line,
+        -- which is replaced with or without its newline. The lines past
+        -- the hunk, and the one before it, are the same on both sides.
+        an, bn = na - a0, nb - b0
+        if (an == 0 and na > 0 or bn == 0 and nb > 0) and a0 > 0 and b0 > 0 then
+            a0, an, b0, bn = a0 - 1, an + 1, b0 - 1, bn + 1
+        end
+    end
     local out = {
         "diff --git a/" .. rel .. " b/" .. rel,
         "--- a/" .. rel,
@@ -305,13 +333,66 @@ function M.patch(rel, old, new, h)
         -- the old one does.
         string.format("@@ -%d,%d +%d,%d @@", an > 0 and a0 + 1 or a0, an, bn > 0 and a0 + 1 or a0, bn),
     }
+    local NO_NL = "\\ No newline at end of file"
     for i = a0 + 1, a0 + an do
         out[#out + 1] = "-" .. (old[i] or "")
+        if i == na and not a_nl then
+            out[#out + 1] = NO_NL
+        end
     end
     for i = b0 + 1, b0 + bn do
         out[#out + 1] = "+" .. (new[i] or "")
+        if i == nb and not b_nl then
+            out[#out + 1] = NO_NL
+        end
     end
     return table.concat(out, "\n") .. "\n"
+end
+
+-- The buffer's text with hunk `h` put back as the index has it: `new`'s
+-- lines with `h`'s replaced by `old`'s (both split on "\n"), joined.
+function M.reset_text(old, new, h)
+    local a0, an, b0, bn = h[1], h[2], h[3], h[4]
+    local out = {}
+    for i = 1, b0 do
+        out[#out + 1] = new[i]
+    end
+    for i = a0 + 1, a0 + an do
+        out[#out + 1] = old[i]
+    end
+    for i = b0 + bn + 1, #new do
+        out[#out + 1] = new[i]
+    end
+    return table.concat(out, "\n")
+end
+
+-- The one edit `{from, to, text}` turning `a` into `b`: their common
+-- bytes at both ends left alone, cut on UTF-8 character boundaries; nil
+-- when they are equal.
+function M.edit(a, b)
+    if a == b then
+        return nil
+    end
+    local p = 0
+    local n = math.min(#a, #b)
+    while p < n and string.byte(a, p + 1) == string.byte(b, p + 1) do
+        p += 1
+    end
+    -- Back to a character's first byte.
+    while p > 0 and bit32.band(string.byte(a, p + 1) or 0, 0xC0) == 0x80 do
+        p -= 1
+    end
+    local i, j = #a, #b
+    while i > p and j > p and string.byte(a, i) == string.byte(b, j) do
+        i -= 1
+        j -= 1
+    end
+    -- On past a character's continuation bytes.
+    while i < #a and bit32.band(string.byte(a, i + 1), 0xC0) == 0x80 do
+        i += 1
+        j += 1
+    end
+    return { p, i, string.sub(b, p + 1, j) }
 end
 
 -- Lines added, changed and removed by `hunks` (as gitsigns counts them).
