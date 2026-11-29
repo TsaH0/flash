@@ -410,6 +410,11 @@ fn pump(ed: &mut Editor, plugins: &mut Plugins) -> Vec<PathBuf> {
                     plugins.serve(ed, by, op);
                 }
                 flash_core::Request::Open { path, .. } => opened.push(path),
+                // The terminal host, as the main loop routes it (13d-2).
+                flash_core::Request::TerminalInput { doc, bytes } => {
+                    plugins.terminal_write(doc, bytes);
+                }
+                flash_core::Request::TerminalClose { doc } => plugins.terminal_close(doc),
                 // The picker worker, played here (Stage 13c D5).
                 flash_core::Request::PickerMatch(job) => {
                     any = true;
@@ -2080,4 +2085,185 @@ fn noctalia_reapplies_after_the_palette_changes() {
     ed.tick_at(later);
     pump(&mut ed, &mut plugins);
     assert_eq!(text_colors(&ed).1, Color::Rgb(0x10, 0x10, 0x10));
+}
+
+// ---- Stage 13d-2 T7: ed:terminal ----
+
+/// A session whose plugin `p` (granted `allow`, plus reads of its
+/// directory) runs `source`, with a real terminal host; and its channel.
+fn terminal_session(
+    source: &str,
+    allow: &str,
+) -> (
+    tempfile::TempDir,
+    Editor,
+    Plugins,
+    std::sync::mpsc::Receiver<crate::terminals::TermMsg>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(&plugin, source).unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [{allow}\"fs.read:{}\"]\n",
+            plugin.display(),
+            t.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_terminals(crate::terminals::Terminals::new(move |m| {
+        tx.send(m).is_ok()
+    }));
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    (dir, ed, plugins, rx)
+}
+
+/// Pumps plugin work and terminal messages until `done` holds (or 5 s).
+fn term_until(
+    ed: &mut Editor,
+    plugins: &mut Plugins,
+    rx: &std::sync::mpsc::Receiver<crate::terminals::TermMsg>,
+    done: impl Fn(&Editor) -> bool,
+) {
+    let start = std::time::Instant::now();
+    loop {
+        pump(ed, plugins);
+        plugins.refresh_terminals(ed);
+        if done(ed) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{}; focused terminal:\n{}",
+            ed.message(),
+            focused_terminal(ed)
+        );
+        if let Ok(crate::terminals::TermMsg::Exit(doc, code)) =
+            rx.recv_timeout(Duration::from_millis(20))
+        {
+            plugins.terminal_exit(ed, doc, code);
+        }
+    }
+}
+
+/// The text of the terminal shown in the focused pane.
+fn focused_terminal(ed: &Editor) -> String {
+    let Some(doc) = ed.focus().and_then(|v| ed.view(v)).map(|v| v.doc()) else {
+        return String::new();
+    };
+    ed.terminal_screen(doc).map_or_else(String::new, |s| {
+        (0..s.rows).map(|y| s.row_text(y) + "\n").collect()
+    })
+}
+
+const TERMINAL_PLUGIN: &str = r#"local ed = ...
+    ed:command("go", "", function(ed)
+        T = ed:terminal({
+            cmd = { "sh" },
+            env = { PS1 = "$ " },
+            on_exit = function(ed, code) ed:notify("exit " .. tostring(code)) end,
+        })
+        P = ed:panel({ kind = "dock", panes = { { buffer = T } } })
+        ed:terminal_enter(ed:panel_pane(P, 1))
+    end)
+    ed:command("send", "", function(ed) ed:terminal_send(T, "echo sent\r") end)
+    ed:command("kill", "", function(ed) ed:terminal_kill(T) end)
+    ed:command("steal", "", function(ed)
+        local b = ed:buffer({ name = "x" })
+        local ok, e = pcall(ed.terminal_send, ed, b, "x")
+        ed:notify(tostring(e):match("not a terminal of this plugin's") or tostring(e))
+    end)"#;
+
+#[test]
+fn terminal_needs_run_grant() {
+    let (_d, mut ed, mut plugins, rx) = terminal_session(TERMINAL_PLUGIN, "");
+    ed.run_named("go", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.message().starts_with("exit")
+    });
+    assert_eq!(ed.message(), "exit nil");
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    assert_eq!(ed.terminal_screen(doc).unwrap().exited, Some(None));
+}
+
+#[test]
+fn keys_and_sends_reach_the_program_and_exit_calls_on_exit() {
+    let (_d, mut ed, mut plugins, rx) = terminal_session(TERMINAL_PLUGIN, "\"run:sh\", ");
+    ed.run_named("go", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).starts_with('$')
+    });
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    // Typed keys go to the shell.
+    keys(&mut ed, &mut plugins, "e c h o space t y p e d ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).lines().any(|l| l == "typed")
+    });
+    ed.run_named("send", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).lines().any(|l| l == "sent")
+    });
+    ed.run_named("steal", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.message(), "not a terminal of this plugin's");
+    keys(&mut ed, &mut plugins, "e x i t space 5 ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.message().starts_with("exit")
+    });
+    assert_eq!(ed.message(), "exit 5");
+}
+
+#[test]
+fn terminal_kill_ends_the_program_and_keeps_the_buffer() {
+    let (_d, mut ed, mut plugins, rx) = terminal_session(TERMINAL_PLUGIN, "\"run:sh\", ");
+    ed.run_named("go", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).starts_with('$')
+    });
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    ed.run_named("kill", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.message().starts_with("exit")
+    });
+    assert!(ed.terminal_screen(doc).unwrap().exited.is_some());
+    assert!(ed.document(doc).is_some(), "the buffer stays");
+}
+
+#[test]
+fn unload_kills_terminal() {
+    let (_d, mut ed, mut plugins, rx) = terminal_session(TERMINAL_PLUGIN, "\"run:sh\", ");
+    ed.run_named("go", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).starts_with('$')
+    });
+    let owner = plugins.host().unwrap().owner("p").unwrap();
+    assert_eq!(plugins.terminals().unwrap().running(owner), 1);
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Unload { name: "p".into() },
+    );
+    // Its buffer closed with it, and its program goes.
+    let start = std::time::Instant::now();
+    while plugins.terminals().unwrap().running(owner) > 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "unload kills its terminal"
+        );
+        if let Ok(crate::terminals::TermMsg::Exit(doc, code)) =
+            rx.recv_timeout(Duration::from_millis(20))
+        {
+            plugins.terminal_exit(&mut ed, doc, code);
+        }
+    }
 }

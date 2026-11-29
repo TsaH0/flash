@@ -83,6 +83,22 @@ impl TermScreen {
     }
 }
 
+/// Environment variables a terminal's program gets beyond Flash's own,
+/// at most.
+pub const MAX_TERM_ENV: usize = 64;
+
+/// What `ed:terminal` asks the frontend to start (Stage 13d-2 D8): a
+/// program in a pseudo-terminal, shown in terminal buffer `doc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TermJob {
+    pub doc: crate::editor::DocumentId,
+    /// The program, its arguments and where it runs, checked as a
+    /// `run:` program is (its timeout and output caps unused).
+    pub run: crate::procjob::RunJob,
+    /// Set after `TERM=xterm-256color` and `COLORTERM=truecolor`.
+    pub env: Vec<(String, String)>,
+}
+
 /// The bytes `key` sends to a program, as xterm sends them; `app_cursor`:
 /// the program asked for application cursor keys. `None` for a key with
 /// no encoding.

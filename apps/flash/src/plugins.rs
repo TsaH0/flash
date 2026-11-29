@@ -87,6 +87,9 @@ pub struct Plugins {
     /// File watches (Stage 13d); none: `ed:watch` fails (a replay, a test
     /// without one).
     watcher: Option<crate::watch::Watcher>,
+    /// Plugin terminals (Stage 13d-2); none: `ed:terminal` fails (a
+    /// replay, a test without them).
+    terminals: Option<crate::terminals::Terminals>,
 }
 
 /// A bundled plugin, and what stands in for it until it loads.
@@ -260,6 +263,9 @@ impl Plugins {
             }
             if let Some(watcher) = &self.watcher {
                 watcher.remove_owner(old);
+            }
+            if let Some(terminals) = &mut self.terminals {
+                terminals.kill_owner(old);
             }
         }
         fx.or(self.settle(editor, &name))
@@ -543,6 +549,76 @@ impl Plugins {
         }
     }
 
+    /// Serves plugin terminals (`ed:terminal`) with `terminals` from now
+    /// on.
+    pub fn set_terminals(&mut self, terminals: crate::terminals::Terminals) {
+        self.terminals = Some(terminals);
+    }
+
+    /// The plugin terminals, if served.
+    pub fn terminals(&self) -> Option<&crate::terminals::Terminals> {
+        self.terminals.as_ref()
+    }
+
+    /// Bytes for terminal `doc`'s program ([`flash_core::Request::TerminalInput`]).
+    pub fn terminal_write(&self, doc: flash_core::DocumentId, bytes: Vec<u8>) {
+        if let Some(t) = &self.terminals {
+            t.write(doc, bytes);
+        }
+    }
+
+    /// Terminal `doc`'s program goes ([`flash_core::Request::TerminalClose`]).
+    pub fn terminal_close(&mut self, doc: flash_core::DocumentId) {
+        if let Some(t) = &mut self.terminals {
+            t.kill(doc);
+        }
+    }
+
+    /// Terminal `doc`'s program ended: its last screen, then its plugin's
+    /// `on_exit`.
+    pub fn terminal_exit(
+        &mut self,
+        editor: &mut Editor,
+        doc: flash_core::DocumentId,
+        code: Option<i32>,
+    ) -> Effects {
+        let Some((owner, id)) = self
+            .terminals
+            .as_mut()
+            .and_then(|t| t.exited(editor, doc, code))
+        else {
+            return Effects::default();
+        };
+        self.job_event(
+            owner,
+            id,
+            flash_core::procjob::JobEvent::Exit {
+                code,
+                signal: None,
+                error: None,
+            },
+        );
+        Effects {
+            markers: true,
+            ..Effects::default()
+        }
+    }
+
+    /// Once a frame, before drawing: the screens of the terminals that
+    /// drew.
+    pub fn refresh_terminals(&self, editor: &mut Editor) -> Effects {
+        self.terminals
+            .as_ref()
+            .map_or_else(Effects::default, |t| t.refresh(editor))
+    }
+
+    /// After a frame's layout: each terminal sized to its pane.
+    pub fn sync_terminal_sizes(&mut self, editor: &Editor) {
+        if let Some(t) = &mut self.terminals {
+            t.sync_sizes(&editor.terminal_sizes());
+        }
+    }
+
     /// Runs plugin programs on `procs`' threads from now on.
     pub fn set_procs(&mut self, procs: crate::procs::Procs) {
         self.procs = Some(procs);
@@ -676,6 +752,46 @@ impl Plugins {
                             }
                         }
                     }
+                }
+                Effects::default()
+            }
+            flash_core::PluginIoOp::Terminal(job) => {
+                let flash_core::term::TermJob { doc, run, env } = *job;
+                let fail = |error: String| flash_core::procjob::JobEvent::Exit {
+                    code: None,
+                    signal: None,
+                    error: Some(error),
+                };
+                // The size of the pane showing it, if one does yet.
+                let size = editor
+                    .terminal_sizes()
+                    .into_iter()
+                    .find(|(d, _, _)| *d == doc)
+                    .map_or((80, 24), |(_, c, r)| (c, r));
+                let checked = crate::procs::check(editor, by, run, &places, &mut self.which);
+                let started = match (checked, &mut self.terminals) {
+                    _ if !editor.is_terminal(doc) => Err("terminal: its buffer closed".into()),
+                    (Err(e), _) => Err(e),
+                    (Ok(run), Some(terminals)) => terminals.start(crate::terminals::Start {
+                        owner: by,
+                        id: ticket,
+                        doc,
+                        run,
+                        env,
+                        size,
+                    }),
+                    (Ok(_), None) => Err("terminal: not available here".into()),
+                };
+                if let Err(e) = started {
+                    let mut screen = editor
+                        .terminal_screen(doc)
+                        .cloned()
+                        .unwrap_or_else(|| flash_core::term::TermScreen::blank(80, 24));
+                    screen.exited = Some(None);
+                    screen.cursor = None;
+                    let fx = editor.set_terminal_screen(doc, screen);
+                    self.job_event(by, ticket, fail(e));
+                    return fx;
                 }
                 Effects::default()
             }

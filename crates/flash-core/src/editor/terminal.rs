@@ -12,8 +12,9 @@ use super::{DocumentId, Editor, EditorError, Effects, KeyEvent, Owner, Request, 
 use crate::term::{TermScreen, encode_key, encode_paste};
 use crate::text::Text;
 
-/// Terminals open at once, in all.
+/// Terminals open at once, in all, and per plugin.
 pub const MAX_TERMINALS: usize = 32;
+pub const MAX_TERMINALS_PER_OWNER: usize = 8;
 
 impl Editor {
     /// A new terminal buffer for `owner`, named `title`, with a blank
@@ -26,6 +27,14 @@ impl Editor {
     ) -> Result<DocumentId, EditorError> {
         if self.terminals.len() >= MAX_TERMINALS {
             return Err(EditorError::Plugin("at most 32 terminals"));
+        }
+        let theirs = self
+            .terminals
+            .keys()
+            .filter(|&d| self.scratch_owner(d) == Some(owner))
+            .count();
+        if theirs >= MAX_TERMINALS_PER_OWNER {
+            return Err(EditorError::Plugin("at most 8 terminals per plugin"));
         }
         let doc = self.open_scratch(
             owner,
@@ -94,6 +103,19 @@ impl Editor {
         } else {
             self.requests.push(Request::TerminalInput { doc, bytes });
         }
+        Effects {
+            requests: true,
+            ..Effects::default()
+        }
+    }
+
+    /// Ends terminal `doc`'s program; its buffer stays, showing the last
+    /// screen (`ed:terminal_kill`).
+    pub fn terminal_kill(&mut self, doc: DocumentId) -> Effects {
+        if !self.terminals.contains_key(doc) {
+            return Effects::default();
+        }
+        self.requests.push(Request::TerminalClose { doc });
         Effects {
             requests: true,
             ..Effects::default()

@@ -147,3 +147,25 @@ fn sizes_come_from_the_pane() {
     let (ed, _, doc, _) = terminal();
     assert_eq!(ed.terminal_sizes(), vec![(doc, 80, 23)]);
 }
+
+#[test]
+fn terminals_are_capped_per_plugin_and_kill_keeps_the_buffer() {
+    let (mut ed, _, doc, owner) = terminal();
+    for _ in 1..MAX_TERMINALS_PER_OWNER {
+        ed.open_terminal(owner, "more", (10, 2)).unwrap();
+    }
+    assert_eq!(
+        ed.open_terminal(owner, "ninth", (10, 2)),
+        Err(EditorError::Plugin("at most 8 terminals per plugin"))
+    );
+    // Another plugin still may.
+    let other = ed.new_owner("u").unwrap();
+    assert!(ed.open_terminal(other, "its", (10, 2)).is_ok());
+    ed.take_requests();
+    ed.terminal_kill(doc);
+    assert!(matches!(
+        &ed.take_requests()[..],
+        [Request::TerminalClose { doc: d }] if *d == doc
+    ));
+    assert!(ed.is_terminal(doc), "the buffer stays a terminal");
+}
