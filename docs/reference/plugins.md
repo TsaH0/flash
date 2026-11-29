@@ -280,6 +280,7 @@ grant as `(default)`.
 |---|---|---|
 | `buffer{name, text?, language?, read_only?, listed?}` | Buffer | A pathless document the plugin owns, named where a path shows. `read_only` refuses the user's edits; `listed` shows it in the buffer picker. Closed when the plugin unloads. |
 | `set_text(buf, text)` | | Replaces its text as one change, outside undo; the owner only. |
+| `buffer_close(buf)` | | Closes the plugin's own buffer and its views (a terminal's program goes too; Stage 13d-2). |
 | `buffer_of(v)` | Buffer | The buffer a view shows. |
 | `path(v)` | string or nil | The file a view shows (its exact form, below). |
 | `bind_local(buf_or_view, mode, {keys = command})` | | A key layer only in that buffer's views, or that pane. A pane's layer wins over its buffer's, which wins over the global ones; a local key hides the global sequences that start with it (a local `space` runs at once). |
@@ -329,7 +330,8 @@ plugin ends its tasks; a late answer resumes nothing. A bare
 
 `path.join(a, b, …)`, `path.parent(p)`, `path.name(p)`, `path.ext(p)`,
 `path.home()` and `path.start()` work on strings (exact forms included)
-and need no grant.
+and need no grant. `path.shell()` is the user's shell: `$SHELL`, else
+`sh` (Stage 13d-2).
 
 **Syntax nodes** (Stage 13c): `ed:syntax_node(v, offset)`, in a task,
 asks the syntax worker for the named node around `offset` and returns
@@ -480,6 +482,44 @@ The option `noctalia-palette` names the file
 (`~/.config/nvim/lua/noctalia/palette.lua` by default);
 `:noctalia-reload` reads it again.
 
+## Terminals (Stage 13d-2)
+
+`ed:terminal{cmd, cwd?, env?, title?, on_exit?}` returns a Buffer at once
+(not a task call) and starts `cmd` in a pseudo-terminal. The buffer shows
+the program's screen in any pane, as its emulator draws it.
+- **Grants:** `cmd` is checked as `ed:run`'s (a `run:` grant, `cwd` under
+  an `fs.read` grant). A refusal, or a program that cannot start, comes
+  to `on_exit` as its `error`.
+- **Environment:** Flash's own, then `TERM=xterm-256color` and
+  `COLORTERM=truecolor`, then `env` (at most 64 entries).
+- **Size:** the first pane showing it (tiles first, then panels); 80 × 24
+  until one does.
+- **Exit:** `on_exit(ed, code, signal, error)` after the program ended
+  and its last output was drawn. The buffer stays, with the last screen.
+- **Limits:** at most 8 terminals per plugin and 32 in all.
+
+| Method | Notes |
+|---|---|
+| `terminal_send(buf, text)` | Bytes for the program, as typed. |
+| `terminal_kill(buf)` | Hangs the program up (SIGHUP to its process group), SIGKILL 1 s later if it is still there. `on_exit` runs. |
+| `terminal_enter(v)` | Focuses pane `v` in the `terminal` mode. |
+| `buffer_close(buf)` | Closes the buffer; its program goes as with `terminal_kill`. |
+
+Closing the buffer, or unloading the plugin, ends its programs too.
+
+**The `terminal` mode** (status `TERMINAL`): a key it does not bind is
+sent to the focused terminal's program (xterm's encoding), and so is a
+paste (bracketed if the program asked). `esc esc` leaves it, to normal
+mode in the same pane: the screen stays, and normal keys act on the
+editor. A lone `esc` reaches the program once the sequence times out
+(`sequence-timeout-ms`; the terminal plugin sets 200 ms on its panes).
+Bind more under `[keys.terminal]`. A local `esc` binding (as lazygit's
+pane has) hides `esc esc` and sends at once.
+
+**Not yet** *(13d)*: scrollback, the mouse, selecting text in a
+terminal, the clipboard (OSC 52), colour queries, and a `:terminal`
+command without a plugin.
+
 ## Services and events between plugins (Stage 13c)
 
 - **`ed:provide(name, {fn = function(ed, ...) ... end, ...})`** publishes
@@ -581,6 +621,22 @@ to it. No grants; it loads on first use, so the highlights start then.
   [plugins.cp]
   allow = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
   ```
+
+**Terminal**: a shell and lazygit (Stage 13d-2).
+- **`C-/`** (in normal and terminal modes) shows or hides a bottom dock
+  (30%) with your shell (`$SHELL`) in Flash's start directory. Hiding it
+  keeps the shell running, and the same one comes back; when it exits,
+  the dock and its buffer go. A terminal without the kitty keyboard
+  protocol (tmux among them) sends `C-/` as `C-7` or `C-_`; both are
+  bound too.
+- In its pane, `esc esc` leaves the terminal mode; `i`, `a` or `ret` go
+  back in.
+- **`space G`** opens lazygit in a float. `esc` goes to lazygit at once
+  (its back key); `q` in lazygit quits it and the float closes. A
+  non-zero exit is reported.
+- **Default grants:** `run:sh`, `run:bash`, `run:zsh`, `run:fish`,
+  `run:lazygit` and `fs.read:.`. Another shell needs its name (or path)
+  added under `[plugins.terminal] allow`.
 
 **`:plugin-panel`**: one row per plugin (loaded or lazy, its cost, its
 grants with defaults marked), the VM's heap in the header; `r` reloads,
