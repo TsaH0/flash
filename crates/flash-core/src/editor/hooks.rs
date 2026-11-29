@@ -93,6 +93,11 @@ pub enum EditorEvent {
     Pending {
         active: bool,
     },
+    /// A plugin's event (`ed:emit`, Stage 13c): its name and data are
+    /// [`Editor::plugin_event`]'s, kept until the operation ends.
+    Plugin {
+        id: u64,
+    },
 }
 
 impl EditorEvent {
@@ -110,9 +115,13 @@ impl EditorEvent {
             EditorEvent::Resized { .. } => EventKinds::RESIZE,
             EditorEvent::Visible { .. } => EventKinds::VISIBLE,
             EditorEvent::Pending { .. } => EventKinds::PENDING,
+            EditorEvent::Plugin { .. } => EventKinds::PLUGIN,
         }
     }
 }
+
+/// Plugin events one operation may send, at most.
+pub const MAX_PLUGIN_EVENTS: usize = 1024;
 
 /// A set of event kinds a subscriber wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -137,6 +146,8 @@ impl EventKinds {
     /// A pending key sequence to show, or its end (Stage 13c). Not in
     /// [`ALL`](EventKinds::ALL): asked for by name.
     pub const PENDING: EventKinds = EventKinds(512);
+    /// Plugins' own events (Stage 13c). Not in [`ALL`](EventKinds::ALL).
+    pub const PLUGIN: EventKinds = EventKinds(1024);
     /// Every kind but [`VISIBLE`](EventKinds::VISIBLE).
     pub const ALL: EventKinds = EventKinds(255);
     pub const NONE: EventKinds = EventKinds(0);
@@ -177,6 +188,8 @@ pub struct HookFilter {
     pub mode: Option<super::ModeId>,
     /// The language of the event's document at delivery.
     pub language: Option<String>,
+    /// A plugin event's name (Stage 13c): only those events match.
+    pub name: Option<String>,
 }
 
 impl HookFilter {
@@ -213,6 +226,9 @@ pub(crate) struct Hooks {
     /// share one budget per dispatch (owner review of 12c).
     dispatches: u64,
     dispatching: bool,
+    /// Plugin events' names and data, by ID, until the operation ends.
+    payloads: Vec<(u64, Arc<str>, Arc<serde_json::Value>)>,
+    next_payload: u64,
     /// Delivery rounds so far: a round's subscribers see the same batch.
     rounds: u64,
     /// What each view showed when its last `Visible` was sent (Stage 13c).
@@ -361,7 +377,39 @@ impl Editor {
         }
         // Status-line segments whose view, revision or mode moved (13c).
         fx.message |= self.refresh_segments();
+        // Plugin events are delivered: their data goes.
+        if self.hooks.queue.is_empty() && !self.hooks.dispatching {
+            self.hooks.payloads.clear();
+        }
         fx
+    }
+
+    /// Sends plugin event `name` with `data` to the hooks that want it
+    /// (Stage 13c), delivered at the end of the operation; `false` past
+    /// [`MAX_PLUGIN_EVENTS`] in one operation (none is sent).
+    pub fn emit_plugin_event(&mut self, name: &str, data: serde_json::Value) -> bool {
+        if !self.hooks.wanted.intersects(EventKinds::PLUGIN) {
+            return true;
+        }
+        if self.hooks.payloads.len() >= MAX_PLUGIN_EVENTS {
+            return false;
+        }
+        self.hooks.next_payload += 1;
+        let id = self.hooks.next_payload;
+        self.hooks.payloads.push((id, name.into(), Arc::new(data)));
+        self.emit(EditorEvent::Plugin { id });
+        true
+    }
+
+    /// Plugin event `id`'s name and data, while its operation lasts.
+    pub fn plugin_event(&self, id: u64) -> Option<(&str, &serde_json::Value)> {
+        let i = self
+            .hooks
+            .payloads
+            .binary_search_by_key(&id, |(i, _, _)| *i)
+            .ok()?;
+        let (_, name, data) = &self.hooks.payloads[i];
+        Some((name, data))
     }
 
     /// Queues a `Visible` event for each view on screen whose lines or
@@ -433,6 +481,17 @@ impl Editor {
             | EditorEvent::Saved { doc } => Some(doc),
             _ => view.and_then(|v| self.views.get(v)).map(|v| v.doc),
         };
+        if let Some(name) = &filter.name {
+            let EditorEvent::Plugin { id } = *event else {
+                return false;
+            };
+            if self
+                .plugin_event(id)
+                .is_none_or(|(n, _)| n != name.as_str())
+            {
+                return false;
+            }
+        }
         if filter.view.is_some() && filter.view != view {
             return false;
         }

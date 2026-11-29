@@ -283,6 +283,14 @@ impl Tasks {
     }
 }
 
+impl Tasks {
+    /// Task `id`'s live editor handle, during its resume.
+    pub(crate) fn live_handle(&self, id: u64) -> Option<mlua::AnyUserData> {
+        let task = self.list.iter().find(|t| t.id == id)?;
+        task.slot.raw_get::<Option<mlua::AnyUserData>>("h").ok()?
+    }
+}
+
 /// An answer as the Luau values the waiting call returns: a value, or
 /// `nil` and why (`"binary"`, `"too large"`, an error's message).
 pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::MultiValue> {

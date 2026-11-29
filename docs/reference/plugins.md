@@ -111,10 +111,11 @@ events. Each event is a table:
 | `"resize"` | `width`, `height` (kind `resize`) |
 | `"visible"` | `view`, `first`, `last`: the lines a view shows, when they or its document's revision changed (Stage 13c; asked for by name, not part of `all`) |
 | `"pending"` | `active`: a key sequence has been pending for `which-key-ms` (default 500), or grew while shown (true), or ended (false); `ed:pending()` says what it is (Stage 13c; asked for by name, not part of `all`) |
+| `"plugin"` | `name` (`"<plugin>:<name>"`), `from`, `data`: a plugin's `ed:emit` (Stage 13c; asked for by name, filter `{name = ...}`) |
 
 `ed:on(kinds, filter, fn)` takes a filter table matched in Rust before
 the hook is called: `buffer` (a Buffer), `pane` (a View), `mode` (a mode's
-name), `language`. A hook is not called for a batch with nothing it
+name), `language`, `name` (a plugin event's). A hook is not called for a batch with nothing it
 matches, and gets only the events it matches. The event tables of one
 delivery round are frozen and shared by every hook given the same events.
 
@@ -375,6 +376,26 @@ long-lived program and returns a `Job` at once (it is not a task call).
 - at most 128 deep and 16 MiB.
 
 `hash.sha256(text)` is lowercase hex. Neither library needs a grant.
+
+## Services and events between plugins (Stage 13c)
+
+- **`ed:provide(name, {fn = function(ed, ...) ... end, ...})`** publishes
+  a frozen table under `name`; **`ed:service(name)`** returns it, or nil.
+  A name is its first provider's; providing it again replaces the table.
+- **A call runs as the provider,** with its grants, and is synchronous
+  (it cannot wait like a task). So that nothing of the caller's runs
+  with those grants, arguments and results are **copied**: strings,
+  numbers, booleans, tables (deep, without metatables), views, buffers
+  and panels. A function anywhere in them is refused, and no table is
+  shared.
+- **An unload withdraws** the plugin's services. A table kept from
+  before raises `service "x" was withdrawn`.
+- **`ed:emit(name, data)`** sends `{kind = "plugin", name =
+  "<plugin>:<name>", from, data}` to hooks on `ed:on("plugin", {name =
+  "git:changed"}, fn)`, at the end of the operation. The name is
+  prefixed with the emitter's, so no plugin speaks for another. `data`
+  goes through the JSON value model (as `json.encode`). At most 1,024
+  events per operation.
 
 ## Timers and the rest (Stage 13a)
 

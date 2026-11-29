@@ -19,6 +19,7 @@
 mod api;
 mod boundary;
 mod libs;
+mod services;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -340,6 +341,7 @@ impl Host {
         editor.remove_owner(plugin.owner);
         // Its tasks, tickets and timers: nothing resumes into it again.
         self.shared.tasks.borrow_mut().drop_owner(plugin.owner);
+        self.shared.services.borrow_mut().drop_owner(plugin.owner);
         self.shared
             .loaded
             .borrow_mut()
