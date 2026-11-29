@@ -3361,3 +3361,22 @@ fn an_edit_while_staging_does_not_shift_the_staged_lines() {
     assert!(cached.contains("-2\n+TWO\n"), "{cached}");
     assert!(!cached.contains("above"), "{cached}");
 }
+
+/// Review of 13e: two views of one buffer starting on the same line, one
+/// taller: the taller one's extra lines are marked too (they were skipped
+/// when a line start already done stood for the whole range).
+#[test]
+fn rainbow_marks_every_line_of_unequal_splits_of_one_buffer() {
+    let mut text: String = (0..40).map(|_| "x\n").collect();
+    text.replace_range(40..41, "(");
+    let (mut ed, mut plugins) = rainbow_session(&text, 30);
+    // A tall pane on the left, two short ones on the right, all at line 0.
+    ed.run_named("vsplit", &Context::default());
+    ed.run_named("split", &Context::default());
+    keys(&mut ed, &mut plugins, "k");
+    let heights: Vec<u16> = ed.tiles().iter().map(|(_, r)| r.height).collect();
+    assert!(heights.iter().max() > heights.iter().min(), "{heights:?}");
+    // The `(` on line 20 shows only in the tall pane.
+    let marked: Vec<usize> = rainbow(&ed).iter().map(|&(at, _)| at).collect();
+    assert_eq!(marked, [40], "{heights:?}");
+}
