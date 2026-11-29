@@ -388,3 +388,90 @@ fn a_package_directory_loads_with_its_modules() {
     plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: other });
     assert!(ed.message().contains("names \"x\""), "{}", ed.message());
 }
+
+// ---- Stage 13a-2 T6: files and opening files through grants ----
+
+/// Serves plugin work until none is left: resumes, file requests (here,
+/// at once), plugin requests; returns the opens queued.
+fn pump(ed: &mut Editor, plugins: &mut Plugins) -> Vec<PathBuf> {
+    let mut opened = Vec::new();
+    for _ in 0..16 {
+        plugins.resume_due(ed);
+        let mut any = false;
+        for r in ed.take_requests() {
+            match r {
+                flash_core::Request::PluginIo { by, ticket, op } => {
+                    any = true;
+                    plugins.serve_io(ed, by, ticket, op, None);
+                }
+                flash_core::Request::Plugin { by, op } => {
+                    any = true;
+                    plugins.serve(ed, by, op);
+                }
+                flash_core::Request::Open { path, .. } => opened.push(path),
+                _ => {}
+            }
+        }
+        if !any && !plugins.has_work(ed) {
+            break;
+        }
+    }
+    opened
+}
+
+#[test]
+fn open_needs_an_open_grant_and_files_need_fs_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(t.join("ok")).unwrap();
+    fs::create_dir_all(t.join("no")).unwrap();
+    fs::write(t.join("ok/f.txt"), "f").unwrap();
+    fs::write(t.join("no/g.txt"), "g").unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(
+        &plugin,
+        format!(
+            r#"local ed = ...
+            ed:command("go", "", function(ed)
+                ed:task(function(ed)
+                    local entries = ed:fs_list("{t}")
+                    local _, refused = ed:fs_write("{t}/x", "x")
+                    local ok = ed:open("{t}/ok/f.txt", {{ target = "vsplit" }})
+                    local _, no = ed:open("{t}/no/g.txt")
+                    ed:notify(#entries .. "|" .. tostring(ok) .. "|" .. refused .. "|" .. no)
+                end)
+            end)"#,
+            t = t.display()
+        ),
+    )
+    .unwrap();
+    let mut ed = editor();
+    crate::bundled::register(&mut ed);
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [\"fs.read:{t}\", \"open:{t}/ok\"]\n",
+            plugin.display(),
+            t = t.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    ed.run_named("go", &Context::default());
+    let opened = pump(&mut ed, &mut plugins);
+    let message = ed.message().to_owned();
+    let parts: Vec<&str> = message.split('|').collect();
+    assert_eq!(parts[0], "3", "ok, no and p.luau: {message}");
+    assert_eq!(parts[1], "true", "{message}");
+    assert!(
+        parts[2].starts_with(&format!("plugin p may not write {}/x", t.display())),
+        "{message}"
+    );
+    assert!(
+        parts[3].starts_with(&format!("plugin p may not open {}/no/g.txt", t.display()))
+            && parts[3].contains("add \"open:"),
+        "{message}"
+    );
+    assert_eq!(opened, [t.join("ok/f.txt")], "only the granted one opens");
+}

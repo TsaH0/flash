@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bundled;
+pub mod files;
 pub mod grep;
 pub mod io;
 pub mod latency;

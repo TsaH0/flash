@@ -33,7 +33,22 @@ pub const MAX_REQUESTS: usize = 32;
 
 /// The calls a task handle yields on, by method name (each has an editor
 /// method `__start_<name>`).
-pub(crate) const YIELDING: &[&str] = &["input", "confirm"];
+pub(crate) const YIELDING: &[&str] = &[
+    "input",
+    "confirm",
+    // Task 6: files and opening files.
+    "fs_list",
+    "fs_stat",
+    "fs_read",
+    "fs_write",
+    "fs_mkdir",
+    "fs_create",
+    "fs_rename",
+    "fs_copy",
+    "fs_trash",
+    "fs_remove",
+    "open",
+];
 
 /// The task handle's Luau: `slot.h` is the live editor handle during a
 /// resume, `nil` otherwise.
@@ -210,11 +225,56 @@ impl Tasks {
     }
 }
 
-/// An answer as the Luau values the waiting call returns.
-pub(crate) fn answer_value(lua: &Lua, answer: IoAnswer) -> mlua::Result<Value> {
-    Ok(match answer {
-        IoAnswer::Input(Some(text)) => Value::String(lua.create_string(&text)?),
-        IoAnswer::Input(None) => Value::Nil,
-        IoAnswer::Confirm(yes) => Value::Boolean(yes),
-    })
+/// An answer as the Luau values the waiting call returns: a value, or
+/// `nil` and why (`"binary"`, `"too large"`, an error's message).
+pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::MultiValue> {
+    use flash_core::fsjob::FsResult;
+    let fail = |why: &str| -> mlua::Result<mlua::MultiValue> {
+        Ok(mlua::MultiValue::from_vec(vec![
+            Value::Nil,
+            Value::String(lua.create_string(why)?),
+        ]))
+    };
+    let one = |v: Value| Ok(mlua::MultiValue::from_vec(vec![v]));
+    match answer {
+        IoAnswer::Input(Some(text)) => one(Value::String(lua.create_string(&text)?)),
+        IoAnswer::Input(None) => one(Value::Nil),
+        IoAnswer::Confirm(yes) => one(Value::Boolean(yes)),
+        IoAnswer::Open(Ok(())) => one(Value::Boolean(true)),
+        IoAnswer::Open(Err(e)) => fail(&e),
+        IoAnswer::Fs(result) => match result {
+            FsResult::Entries { entries, truncated } => {
+                let list = lua.create_table_with_capacity(entries.len(), 0)?;
+                for e in &entries {
+                    list.raw_push(entry_table(lua, e)?)?;
+                }
+                Ok(mlua::MultiValue::from_vec(vec![
+                    Value::Table(list),
+                    Value::Boolean(truncated),
+                ]))
+            }
+            FsResult::Stat(Some(e)) => one(Value::Table(entry_table(lua, &e)?)),
+            FsResult::Stat(None) => one(Value::Nil),
+            FsResult::Text(text) => one(Value::String(lua.create_string(&text)?)),
+            FsResult::Binary => fail("binary"),
+            FsResult::TooLarge => fail("too large"),
+            FsResult::Done => one(Value::Boolean(true)),
+            FsResult::Err(e) => fail(&e),
+        },
+    }
+}
+
+/// `{name, path, kind, size, mtime, link_target?}`: `path` exact (see
+/// `flash_core::fsjob`), `name` lossy.
+fn entry_table(lua: &Lua, e: &flash_core::fsjob::Entry) -> mlua::Result<Table> {
+    let t = lua.create_table_with_capacity(0, 6)?;
+    t.raw_set("name", e.name.as_str())?;
+    t.raw_set("path", flash_core::fsjob::encode_path(&e.path))?;
+    t.raw_set("kind", e.kind.name())?;
+    t.raw_set("size", e.size as f64)?;
+    t.raw_set("mtime", e.mtime as f64)?;
+    if let Some(target) = &e.link_target {
+        t.raw_set("link_target", target.as_str())?;
+    }
+    Ok(t)
 }

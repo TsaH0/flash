@@ -195,6 +195,25 @@ pub enum Request {
     /// while `by` was acting: the frontend's plugin host serves it and
     /// decides whether `by` may (DECISIONS 142).
     Plugin { by: super::Owner, op: PluginOp },
+    /// A plugin task's file operation or open (Stage 13a-2): the frontend
+    /// checks `by`'s grants, does it, and hands the result to the plugin
+    /// host for `ticket`.
+    PluginIo {
+        by: super::Owner,
+        ticket: u64,
+        op: PluginIoOp,
+    },
+}
+
+/// What [`Request::PluginIo`] asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginIoOp {
+    Fs(crate::fsjob::FsOpKind),
+    /// Open `path` into a buffer, at `place`, through an `open:` grant.
+    Open {
+        path: PathBuf,
+        place: Place,
+    },
 }
 
 /// What [`Request::Plugin`] asks the plugin host for.
