@@ -1502,121 +1502,368 @@ fn without_a_job_runner_spawn_says_why() {
     );
 }
 
-// ---- Stage 13b T5: CP ----
+// ---- Stage 13e: CP, the cptui port ----
 
-#[test]
-fn cp_judges_a_problem_ac_wa_tle_re() {
+const CP_ALLOW: &str = "allow = [\"fs.read:~/cp\", \"fs.write:~/cp\", \"open:~/cp\", \"save\", \"fs.read:~/.cache/cptui\", \"fs.write:~/.cache/cptui\", \"run:~/.cache/cptui/bin/\", \"run:g++\", \"run:python3\"]";
+
+/// A home with a cptui workspace (`~/cp`) holding problem `Sum` (Python,
+/// cptui's layout) with `tests`; the editor showing its source, the CP
+/// plugin granted (or `config` instead).
+fn cp_session(
+    source: &str,
+    tests: &[(&str, &str)],
+    config: Option<&str>,
+) -> (tempfile::TempDir, PathBuf, PathBuf, Editor, Plugins) {
     let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
-    let p = root.join("problems/sum");
+    let home = fs::canonicalize(dir.path()).unwrap();
+    let p = home.join("cp/Sum");
     fs::create_dir_all(p.join("tests")).unwrap();
-    // Sums two numbers, except: 7 7 sleeps (TLE), 0 0 crashes (RE),
-    // 1 1 prints 3 (WA).
+    fs::create_dir_all(p.join(".cptui")).unwrap();
     fs::write(
-        p.join("main.py"),
-        "import sys, time\na, b = map(int, sys.stdin.read().split())\nif a == 7: time.sleep(10)\nif a == 0: sys.exit(3)\nprint(3 if a == 1 else a + b)\n",
+        p.join(".cptui/problem.toml"),
+        "id = \"SUM\"\nname = \"Sum\"\ngroup = \"\"\nurl = \"https://example.com/sum\"\ninteractive = false\nmemory_limit_mb = 256\ntime_limit_ms = 1000\nstatus = \"Unopened\"\nsource = \"main.py\"\nbatch_id = \"\"\n",
     )
     .unwrap();
-    for (n, input, output) in [
-        ("1", "2 3\n", "5\n"),
-        ("2", "1 1\n", "2\n"),
-        ("3", "7 7\n", "14\n"),
-        ("10", "0 0\n", "0\n"),
-    ] {
-        fs::write(p.join(format!("tests/{n}.in")), input).unwrap();
-        fs::write(p.join(format!("tests/{n}.out")), output).unwrap();
+    fs::write(p.join("main.py"), source).unwrap();
+    for (n, (input, output)) in tests.iter().enumerate() {
+        fs::write(p.join(format!("tests/{}.in", n + 1)), input).unwrap();
+        fs::write(p.join(format!("tests/{}.out", n + 1)), output).unwrap();
     }
-    let mut ed = Editor::new(120, 40);
+    let mut ed = Editor::new(140, 44);
     crate::bundled::register(&mut ed);
-    ed.load_config(
-        "config.toml",
-        Some("[plugins.cp]\nallow = [\"run:python3\", \"run:./problems/\", \"fs.read:.\", \"fs.write:.\", \"open:.\"]\n"),
-    );
+    let config = config.map_or_else(|| format!("[plugins.cp]\n{CP_ALLOW}\n"), str::to_owned);
+    ed.load_config("config.toml", Some(&config));
     assert_eq!(ed.config_errors(), []);
-    let doc = ed.open(Text::from("x"), Some(p.join("main.py")));
-    ed.open_view(doc).unwrap();
+    // Loaded from disk, as Flash opens a file.
+    let loaded = flash_core::file::load(&p.join("main.py")).unwrap();
+    ed.open_document(flash_core::Document::from_loaded(loaded, p.join("main.py")));
     let mut plugins = Plugins::default();
     plugins.set_places(crate::files::Places {
-        home: root.clone(),
-        start: root.clone(),
-        trash: root.join(".trash"),
+        home: home.clone(),
+        start: home.clone(),
+        trash: home.join(".trash"),
     });
     plugins.load_init(&mut ed, None);
-    keys(&mut ed, &mut plugins, "space t");
-    assert_eq!(ed.message(), "cp: sum: 1/4 passed", "{}", ed.message());
-    let out = pane(&ed, 1);
-    let verdicts: Vec<&str> = out
+    (dir, home, p, ed, plugins)
+}
+
+/// The verdict column of the results view's test rows.
+fn cp_verdicts(ed: &Editor) -> Vec<String> {
+    pane(ed, 1)
         .lines()
-        .filter(|l| l.starts_with("test "))
-        .map(|l| l.split_whitespace().nth(2).unwrap())
-        .collect();
-    assert_eq!(verdicts, ["AC", "WA", "TLE", "RE"], "{out}");
-    assert!(out.contains("expected \"2\", got \"3\""), "{out}");
-    assert!(out.contains("(exit 3)"), "{out}");
+        // The title, a blank line, then the rows up to the next blank one.
+        .skip(2)
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| {
+            let rest = l.strip_prefix("> ").or_else(|| l.strip_prefix("  "))?;
+            let mut w = rest.split_whitespace();
+            w.next()?.parse::<usize>().ok()?;
+            w.next().map(str::to_owned)
+        })
+        .collect()
+}
+
+const SUM: &str = "import sys, time\na, b = map(int, sys.stdin.read().split())\nif a == 7: time.sleep(10)\nif a == 0: sys.exit(3)\nprint(3 if a == 1 else a + b)\n";
+
+#[test]
+fn cp_judges_a_problem_ac_wa_tle_re_and_q_closes_the_results() {
+    let (_d, _home, _p, mut ed, mut plugins) = cp_session(
+        SUM,
+        &[
+            ("2 3\n", "5\n"),
+            ("1 1\n", "2\n"),
+            ("7 7\n", "14\n"),
+            ("0 0\n", "0\n"),
+        ],
+        None,
+    );
+    keys(&mut ed, &mut plugins, "space t");
+    assert_eq!(
+        cp_verdicts(&ed),
+        ["AC", "WA", "TLE", "RE"],
+        "{}\n{}",
+        ed.message(),
+        pane(&ed, 1)
+    );
+    let shown = pane(&ed, 1);
+    assert!(shown.starts_with("Sum\n"), "{shown}");
+    assert!(shown.contains("INPUT #1\n2 3"), "{shown}");
+    // The results view has the focus: j selects the next test, q closes.
+    keys(&mut ed, &mut plugins, "j");
+    assert!(pane(&ed, 1).contains("INPUT #2\n1 1"));
+    keys(&mut ed, &mut plugins, "q");
+    assert_eq!(ed.panels().count(), 0);
+    // space m v shows it again; esc closes it too.
+    keys(&mut ed, &mut plugins, "space m v");
+    assert_eq!(ed.panels().count(), 1);
+    keys(&mut ed, &mut plugins, "esc");
+    assert_eq!(ed.panels().count(), 0);
 }
 
 #[test]
 fn cp_without_its_grants_says_what_to_allow() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
-    fs::create_dir_all(root.join("problems/a/tests")).unwrap();
-    fs::write(root.join("problems/a/main.py"), "print(1)\n").unwrap();
-    let mut ed = Editor::new(120, 40);
-    crate::bundled::register(&mut ed);
-    let doc = ed.open(Text::from("x"), Some(root.join("problems/a/main.py")));
-    ed.open_view(doc).unwrap();
-    let mut plugins = Plugins::default();
-    plugins.set_places(crate::files::Places {
-        home: root.clone(),
-        start: root.clone(),
-        trash: root.join(".trash"),
-    });
-    plugins.load_init(&mut ed, None);
+    let (_d, _home, _p, mut ed, mut plugins) = cp_session(SUM, &[("2 3\n", "5\n")], Some(""));
     keys(&mut ed, &mut plugins, "space t");
-    let out = pane(&ed, 1);
     assert!(
-        out.contains("may not read") && out.contains("[plugins.cp] allow"),
-        "{out}"
+        ed.message().contains("may not") && ed.message().contains("[plugins.cp] allow"),
+        "{}",
+        ed.message()
     );
 }
 
 #[test]
 fn cp_compiles_cpp_and_reports_a_compile_error() {
     if crate::procs::find_on_path("g++").is_none() {
-        eprintln!("no g++ on PATH: skipped");
+        eprintln!("skipped: no g++");
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
-    let p = root.join("problems/echo");
-    fs::create_dir_all(p.join("tests")).unwrap();
-    fs::write(p.join("main.cpp"), "int main() { return x; }\n").unwrap();
-    fs::write(p.join("tests/1.in"), "42\n").unwrap();
-    fs::write(p.join("tests/1.out"), "42\n").unwrap();
-    let mut ed = Editor::new(120, 40);
-    crate::bundled::register(&mut ed);
-    ed.load_config(
-        "config.toml",
-        Some("[plugins.cp]\nallow = [\"run:g++\", \"run:./problems/\", \"fs.read:.\", \"fs.write:.\", \"open:.\"]\n"),
-    );
-    let doc = ed.open(Text::from("x"), Some(p.join("main.cpp")));
-    ed.open_view(doc).unwrap();
-    let mut plugins = Plugins::default();
-    plugins.set_places(crate::files::Places {
-        home: root.clone(),
-        start: root.clone(),
-        trash: root.join(".trash"),
-    });
-    plugins.load_init(&mut ed, None);
-    keys(&mut ed, &mut plugins, "space t");
-    assert!(pane(&ed, 1).starts_with("CE"), "{}", pane(&ed, 1));
+    let (_d, _home, p, mut ed, mut plugins) = cp_session("x", &[("1\n", "1\n")], None);
+    // The problem's source is C++ now.
+    let meta = fs::read_to_string(p.join(".cptui/problem.toml"))
+        .unwrap()
+        .replace("main.py", "main.cpp");
+    fs::write(p.join(".cptui/problem.toml"), meta).unwrap();
     fs::write(
         p.join("main.cpp"),
-        "#include <iostream>\nint main() { long x; std::cin >> x; std::cout << x << \"\\n\"; }\n",
+        "#include <iostream>\nint main(){int n;std::cin>>n;std::cout<<n;}\n",
     )
     .unwrap();
     keys(&mut ed, &mut plugins, "space t");
-    assert_eq!(ed.message(), "cp: echo: 1/1 passed", "{}", pane(&ed, 1));
+    assert_eq!(
+        cp_verdicts(&ed),
+        ["AC"],
+        "{}\n{}",
+        ed.message(),
+        pane(&ed, 1)
+    );
+    fs::write(p.join("main.cpp"), "int main( {\n").unwrap();
+    keys(&mut ed, &mut plugins, "q space t");
+    assert_eq!(cp_verdicts(&ed), ["CE"]);
+    assert!(pane(&ed, 1).contains("COMPILE ERROR"), "{}", pane(&ed, 1));
+}
+
+#[test]
+fn cp_testcases_are_added_edited_duplicated_and_deleted_in_cptuis_files() {
+    let (_d, _home, p, mut ed, mut plugins) = cp_session(SUM, &[("2 3\n", "5\n")], None);
+    // A new testcase in the editor: input, C-tab, expected, C-q.
+    keys(&mut ed, &mut plugins, "space m a");
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    keys(&mut ed, &mut plugins, "4 space 4 C-tab 8 C-q");
+    assert_eq!(ed.panels().count(), 0, "{}", ed.message());
+    assert_eq!(fs::read_to_string(p.join("tests/2.in")).unwrap(), "4 4");
+    assert_eq!(fs::read_to_string(p.join("tests/2.out")).unwrap(), "8");
+    let index = fs::read_to_string(p.join("tests/tests.json")).unwrap();
+    assert!(index.contains("\"custom\""), "{index}");
+    // Run all; in the results view, y duplicates the selected one.
+    keys(&mut ed, &mut plugins, "space t");
+    assert_eq!(cp_verdicts(&ed), ["AC", "AC"], "{}", pane(&ed, 1));
+    keys(&mut ed, &mut plugins, "j y");
+    assert_eq!(cp_verdicts(&ed).len(), 3, "{}", pane(&ed, 1));
+    assert_eq!(fs::read_to_string(p.join("tests/3.in")).unwrap(), "4 4");
+    // d deletes the selected one, once confirmed.
+    keys(&mut ed, &mut plugins, "d y");
+    assert_eq!(
+        cp_verdicts(&ed).len(),
+        2,
+        "{} {}",
+        ed.message(),
+        pane(&ed, 1)
+    );
+    assert!(!p.join("tests/3.in").exists());
+}
+
+#[test]
+fn cp_new_makes_a_problem_in_the_workspace_as_cptui_does() {
+    let (_d, home, _p, mut ed, mut plugins) = cp_session(SUM, &[], None);
+    ed.run_named(
+        "cp-new",
+        &Context {
+            arg: Some("B. Two Words"),
+            ..Context::default()
+        },
+    );
+    let opened = pump(&mut ed, &mut plugins);
+    let dir = home.join("cp/B.-Two-Words");
+    assert_eq!(opened, [dir.join("main.cpp")], "{}", ed.message());
+    assert_eq!(
+        fs::read_to_string(dir.join(".cptui/problem.toml")).unwrap(),
+        "id = \"B\"\nname = \"B. Two Words\"\ngroup = \"\"\nurl = \"\"\ninteractive = false\nmemory_limit_mb = 0\ntime_limit_ms = 0\nstatus = \"Unopened\"\nsource = \"main.cpp\"\nbatch_id = \"\"\n"
+    );
+    assert!(
+        fs::read_to_string(dir.join("main.cpp"))
+            .unwrap()
+            .contains("void solve()")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("tests/tests.json")).unwrap(),
+        "{\"entries\":[]}"
+    );
+}
+
+#[test]
+fn cp_stop_cancels_a_run() {
+    let (_d, _home, _p, mut ed, mut plugins) =
+        cp_session(SUM, &[("7 7\n", "14\n"), ("2 3\n", "5\n")], None);
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_procs(crate::procs::Procs::new(move |d| tx.send(d).is_ok()));
+    keys(&mut ed, &mut plugins, "space t");
+    // The first test sleeps; stop it.
+    std::thread::sleep(Duration::from_millis(200));
+    ed.run_named("cp-stop", &Context::default());
+    pump(&mut ed, &mut plugins);
+    for _ in 0..5 {
+        let Ok(done) = rx.recv_timeout(Duration::from_secs(5)) else {
+            break;
+        };
+        plugins.deliver(done.owner, done.ticket, done.answer);
+        pump(&mut ed, &mut plugins);
+        if cp_verdicts(&ed).iter().all(|v| v != "RUNNING") {
+            break;
+        }
+    }
+    assert_eq!(
+        cp_verdicts(&ed),
+        ["CANCELLED", "CANCELLED"],
+        "{}",
+        pane(&ed, 1)
+    );
+}
+
+#[test]
+fn cp_receiver_imports_a_competitive_companion_task() {
+    use std::io::{Read, Write};
+    if crate::procs::find_on_path("python3").is_none() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let (_d, home, _p, mut ed, mut plugins) = cp_session(SUM, &[], None);
+    let (jtx, jrx) = std::sync::mpsc::channel();
+    plugins.set_jobs(crate::procs::Jobs::new(move |o, id, e| {
+        jtx.send((o, id, e)).is_ok()
+    }));
+    // A free port.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    keys(&mut ed, &mut plugins, "space m h q");
+    ed.set_option_text(Scope::Global, "cp-port", &port.to_string())
+        .unwrap();
+    ed.set_option_text(Scope::Global, "cp-open-on-receive", "false")
+        .unwrap();
+    keys(&mut ed, &mut plugins, "space m i");
+    let started = std::time::Instant::now();
+    while !ed.message().contains("receiving on") {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{}",
+            ed.message()
+        );
+        while let Ok((o, id, e)) = jrx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(&mut ed, &mut plugins);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Competitive Companion's POST, from another thread.
+    let body = r#"{"name":"A. Hello","group":"Codeforces - Round 1","url":"https://codeforces.com/contest/1/problem/A","timeLimit":1000,"memoryLimit":256,"tests":[{"input":"1\n","output":"1\n"}],"batch":{"id":"b1","size":1}}"#;
+    let client = std::thread::spawn(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s,
+            "POST / HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    });
+    while !client.is_finished() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{}",
+            ed.message()
+        );
+        while let Ok((o, id, e)) = jrx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(&mut ed, &mut plugins);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let answer = client.join().unwrap();
+    assert!(answer.starts_with("HTTP/1.0 200"), "{answer}");
+    let dir = home.join("cp/A.-Hello");
+    assert_eq!(fs::read_to_string(dir.join("tests/1.in")).unwrap(), "1\n");
+    let meta = fs::read_to_string(dir.join(".cptui/problem.toml")).unwrap();
+    assert!(
+        meta.contains("url = \"https://codeforces.com/contest/1/problem/A\""),
+        "{meta}"
+    );
+    assert!(
+        ed.message().contains("imported A. Hello"),
+        "{}",
+        ed.message()
+    );
+    // The browser extension's solutions: matched to the problem by its URL;
+    // an image-only one saved, its OCR's error beside it (no secret here).
+    let png = "iVBORw0KGgo="; // the PNG signature, 8 bytes
+    let body = format!(
+        r#"{{"problem":{{"platform":"Codeforces","contest_id":1,"index":"a","title":"Hello"}},"files":[{{"submission_id":42,"handle":"tourist","ext":"cpp","source":"int main(){{}}"}},{{"submission_id":43,"handle":"x","image_base64":"{png}","image_mime":"image/png"}}]}}"#
+    );
+    let client = std::thread::spawn(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s,
+            "POST /solutions HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nOrigin: chrome-extension://abc\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    });
+    let solutions = dir.join("solutions");
+    while !client.is_finished() || !solutions.join("x_43.ocr-error.txt").exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{}",
+            ed.message()
+        );
+        while let Ok((o, id, e)) = jrx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(&mut ed, &mut plugins);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(client.join().unwrap().starts_with("HTTP/1.0 202"));
+    assert_eq!(
+        fs::read_to_string(solutions.join("tourist_42.cpp")).unwrap(),
+        "int main(){}"
+    );
+    assert_eq!(
+        fs::read(solutions.join("x_43.png")).unwrap(),
+        b"\x89PNG\r\n\x1a\n"
+    );
+    // A browser page of another site is refused.
+    let refused = std::thread::spawn(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "POST /solutions HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nContent-Length: 2\r\n\r\n{{}}").unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    });
+    while !refused.is_finished() {
+        while let Ok((o, id, e)) = jrx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(&mut ed, &mut plugins);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(refused.join().unwrap().starts_with("HTTP/1.0 403"));
+    keys(&mut ed, &mut plugins, "space m x");
+    assert_eq!(ed.message(), "cp: receiver stopped");
 }
 
 // ---- Stage 13d-1 T1: secrets ----
@@ -3582,4 +3829,51 @@ fn trouble_drops_a_late_answer_for_a_list_no_longer_shown() {
     pump(&mut ed, &mut plugins);
     assert_eq!(pane(&ed, 1), "  TODO 1:  x");
     assert_eq!(ed.panels().next().unwrap().title, "trouble: todos");
+}
+
+/// The CP plugin's pure parts, as cptui has them: names, the judge,
+/// base64.
+#[test]
+fn cp_names_judging_and_base64_match_cptui() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = fs::canonicalize(dir.path()).unwrap().join("cpt");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"cpt\"\napi = 1\n").unwrap();
+    for m in ["config", "storage", "runner", "util"] {
+        let src = match m {
+            "config" => include_str!("../../../plugins/cp/config.luau"),
+            "storage" => include_str!("../../../plugins/cp/storage.luau"),
+            "runner" => include_str!("../../../plugins/cp/runner.luau"),
+            _ => include_str!("../../../plugins/cp/util.luau"),
+        };
+        fs::write(pkg.join(format!("{m}.luau")), src).unwrap();
+    }
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        local S, R, U = require("./storage"), require("./runner"), require("./util")
+        local function eq(a, b, what)
+            if a ~= b then error(what .. ": " .. tostring(a) .. " ~= " .. tostring(b)) end
+        end
+        eq(S.sanitize("B. Full Problem Name"), "B.-Full-Problem-Name", "sanitize")
+        eq(S.sanitize("Été!"), "t", "non-ASCII, then the ends stripped")
+        eq(S.problem_id("A. Foo"), "A", "id")
+        eq(S.problem_id("C1 - Bar"), "C1", "id with a digit")
+        eq(S.contest_name("Codeforces - Codeforces Round 999"), "Codeforces-Round-999", "contest")
+        eq(R.compare("1 2\n3\n", "1 2  \r\n3\n\n"), "AC", "whitespace")
+        eq(R.compare("1 2 3", "1\n2\n3"), "AC", "tokens")
+        eq(R.compare("1", "2"), "WA", "wrong")
+        eq(U.base64_decode("aGVsbG8="), "hello", "base64")
+        eq(U.base64_decode("aGk="), "hi", "base64 padding")
+        eq(U.base64_decode("a"), nil, "not base64")
+        local meta = S.decode_meta(S.encode_meta({ id = "A", name = "x \"q\"", source = "main.py", time_limit_ms = 1000 }))
+        eq(meta.name, "x \"q\"", "meta round trip")
+        eq(meta.time_limit_ms, 1000, "meta int")
+        ed:notify("ok")"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    let mut plugins = Plugins::default();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    assert_eq!(ed.message(), "ok");
 }
