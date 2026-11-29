@@ -243,6 +243,46 @@ fn run_beneath_without_arguments_passes_the_call_on_as_its_caller() {
     );
 }
 
+/// Review of 13e (security): the pass-through is the override's own
+/// plugin's. Another plugin running inside it (a service's provider, which
+/// overrides the command lower down) acts as itself: without `save`, its
+/// `run_beneath("save")` saves nothing.
+#[test]
+fn only_the_overrides_own_plugin_passes_its_call_on() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("x"), Some("a.txt".into()));
+    ed.open_view(doc).unwrap();
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "d",
+        r#"local ed = ...
+        ed:override("save", "", function(ed) ed:run_beneath("save") end)
+        ed:provide("d", { go = function(ed) ed:run_beneath("save") end })"#,
+    )
+    .unwrap();
+    h.load(
+        &mut ed,
+        "a",
+        r#"local ed = ...
+        ed:override("save", "", function(ed) ed:service("d").go(ed) end)"#,
+    )
+    .unwrap();
+    ed.take_requests();
+    ed.run_named("save", &Context::default());
+    let saves = ed
+        .take_requests()
+        .into_iter()
+        .filter(|r| matches!(r, Request::Save { .. }))
+        .count();
+    assert_eq!(saves, 0, "{}", ed.message());
+    assert!(
+        ed.message().contains("may not save files"),
+        "{}",
+        ed.message()
+    );
+}
+
 #[test]
 fn a_script_mode_with_flags() {
     let (mut ed, v) = editor("abc");

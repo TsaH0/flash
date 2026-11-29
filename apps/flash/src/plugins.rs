@@ -207,7 +207,7 @@ impl Plugins {
                 arg,
                 count,
                 view,
-            } => return self.activate(editor, &name, &command, arg, count, view),
+            } => return self.activate(editor, by, &name, &command, arg, count, view),
             PluginOp::List => return self.list(editor),
             _ => {}
         }
@@ -444,9 +444,13 @@ impl Plugins {
 
     /// A stub ran: loads its plugin (if it is not loaded yet), then runs
     /// the command it stood for with the stub's context.
+    /// The command runs as `by`, who ran the stub (review of 13e: a stub
+    /// of an override of a core command must not run it as the editor).
+    #[allow(clippy::too_many_arguments)]
     fn activate(
         &mut self,
         editor: &mut Editor,
+        by: Owner,
         name: &str,
         command: &str,
         arg: Option<String>,
@@ -475,7 +479,7 @@ impl Plugins {
                         .any(|(c, _)| c == command);
                     return match self.lazy[i].stub {
                         Some(stub) if overridden => {
-                            failed.or(editor.run_beneath(stub, command, &cx))
+                            failed.or(editor.acting_as(by, |ed| ed.run_beneath(stub, command, &cx)))
                         }
                         _ => failed,
                     };
@@ -486,7 +490,7 @@ impl Plugins {
         if command.is_empty() {
             return fx;
         }
-        fx.or(editor.run_named(command, &cx))
+        fx.or(editor.acting_as(by, |ed| ed.run_named(command, &cx)))
     }
 
     /// A plugin of bundled `name`'s name is about to load: the bundled

@@ -2088,6 +2088,16 @@ fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
             Ok(())
         },
     );
+    // `ed:caller()`: inside an override, the name of the plugin that made
+    // the call it handles, or nil for the user (Stage 13e review: an
+    // override must not do with its own grants what its caller may not).
+    reg.add_function("caller", |lua, handle: AnyUserData| {
+        let call = shared_of(lua)?.call.borrow().clone();
+        handle.borrow_scoped::<Editor, _>(|ed| {
+            call.filter(|c| c.caller != flash_core::Owner::BUILTIN)
+                .and_then(|c| ed.owner_name(c.caller).map(str::to_owned))
+        })
+    });
     // `ed:target()`: the view the running command acts on (its caller's,
     // else the focused one), or nil (Stage 13e: an override's view).
     reg.add_function("target", |lua, handle: AnyUserData| {
@@ -2113,9 +2123,12 @@ fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
             // it came, as its caller (Stage 13e: a save-as still asks
             // about an existing file, as the user would).
             let call = shared_of(lua)?.call.borrow().clone();
+            let acting = handle.borrow_scoped::<Editor, _>(Editor::acting)?;
+            // Only the override's own plugin passes its call on (another
+            // running inside it, a service's provider, acts as itself).
             if arg.is_none()
                 && n.is_none()
-                && let Some(call) = call.filter(|c| c.name == name)
+                && let Some(call) = call.filter(|c| c.name == name && c.owner == acting)
             {
                 let fx = handle.borrow_mut_scoped::<Editor, _>(|ed| {
                     let owner = ed.acting();

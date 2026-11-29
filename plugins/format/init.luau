@@ -193,8 +193,10 @@ end
 ed:override("save", "Format the file (format on save), then save it", function(ed, arg, count)
     local v = ed:target()
     -- Passed on as it came, as its caller: a save-as (`:w path`) is never
-    -- formatted, so it asks about an existing file as it always does.
-    if v == nil or arg ~= nil or ed:state(v, "pass") or not formats_on_save(ed, v) then
+    -- formatted, so it asks about an existing file as it always does. A
+    -- plugin's save is passed on too, as that plugin: format's own `save`
+    -- grant never saves for a plugin that has none (review of 13e).
+    if v == nil or arg ~= nil or ed:state(v, "pass") or ed:caller() ~= nil or not formats_on_save(ed, v) then
         ed:run_beneath("save")
         return
     end
