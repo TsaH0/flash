@@ -798,3 +798,33 @@ fn json_round_trips_and_refuses_what_has_no_json() {
         "[1,\"two\",true,null,{\"a\":1.5}] | {\"a\":\"é\\n\",\"b\":[3]} | [] | 3:true:é | refused | refused | refused | refused | refused | ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 }
+
+// ---- Stage 13c-1: decorations ----
+
+#[test]
+fn decorate_adds_signs_and_text_and_unmark_removes_them() {
+    let (mut ed, view) = editor("a\nb\nc\n");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("deco", "", function(ed)
+            local n = ed:decorate(ed:focus(), {
+                { line = 0, sign = "+", sign_scope = "ui.sign.added" },
+                { line = 2, text = "hint", line_scope = "ui.line.highlight" },
+            })
+            local ok, e = pcall(ed.decorate, ed, ed:focus(), { { line = 0, sign = "ab" } })
+            local ok2, e2 = pcall(ed.decorate, ed, ed:focus(), { { line = 99 } })
+            ed:notify(n .. " " .. (tostring(e):match("one character") or tostring(e))
+                .. " " .. (tostring(e2):match("no line 99") or tostring(e2)))
+        end)
+        ed:command("clear", "", function(ed) ed:notify(tostring(ed:unmark(ed:focus()))) end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "deco"), "2 one character no line 99");
+    let doc = ed.view(view).unwrap().doc();
+    assert_eq!(ed.document(doc).unwrap().markers().signs(), 1);
+    assert_eq!(run(&mut ed, "clear"), "2");
+    assert_eq!(ed.document(doc).unwrap().markers().signs(), 0);
+}

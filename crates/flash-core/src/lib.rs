@@ -53,9 +53,9 @@ pub use editor::{
     OpenTarget, OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Owner,
     OwnerError, PaneSpec, PanelId, PanelKind, PanelShown, PanelSpec, Place, PluginIoOp, PluginOp,
     Prompt, PromptKind, ProposeError, Rect, RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX,
-    SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob, Separator, ShellAction, Size, Step,
-    View, ViewId, ViewOptions, ViewStateError, bundled_source, file_lines, key_name, layout_docks,
-    layout_float, parse_key, parse_sequence,
+    SIGN_WIDTH, SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob, Separator, ShellAction,
+    SignColumn, Size, Step, View, ViewId, ViewOptions, ViewStateError, bundled_source, file_lines,
+    key_name, layout_docks, layout_float, parse_key, parse_sequence,
 };
 pub use layout::{Layout, LayoutConfig, Location, Row};
 pub use motion::{Columns, Motion, Movement, NoColumns};

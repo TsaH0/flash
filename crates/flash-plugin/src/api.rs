@@ -1331,6 +1331,82 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
             Ok(n)
         },
     );
+    // `ed:decorate(v, {{line, sign?, sign_scope?, line_scope?, text?,
+    // text_scope?}, ...})` (Stage 13c): line decorations as markers in
+    // the plugin's namespace (gone with `unmark`); a count.
+    reg.add_method_mut(
+        "decorate",
+        |lua, ed, (view, items): (AnyUserData, Table)| {
+            use flash_core::marker::{Decor, Sign};
+            let view = view_of(&view)?;
+            let doc = ed.view(view).ok_or_else(|| err("no such view"))?.doc();
+            let owner = ed.acting();
+            let ns = ed
+                .register_namespace(&namespace_name(ed)?, owner)
+                .map_err(ext)?;
+            let mut list = Vec::new();
+            for item in bulk(&items, "decorate")? {
+                let Value::Table(t) = item else {
+                    return Err(err("decorate: each item is a table {line, ...}"));
+                };
+                let line = whole(&t.get::<Value>("line")?)?;
+                let scope = |ed: &mut Editor,
+                             key: &str,
+                             default: &str|
+                 -> mlua::Result<flash_core::marker::ScopeId> {
+                    let name = t
+                        .get::<Option<String>>(key)?
+                        .unwrap_or_else(|| default.to_owned());
+                    ed.plugin_scope(&name).map_err(err)
+                };
+                let sign = match t.get::<Option<String>>("sign")? {
+                    Some(s) => {
+                        let mut chars = s.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(ch), None) if !ch.is_control() => Some(Sign {
+                                ch,
+                                scope: scope(ed, "sign_scope", "ui.sign.changed")?,
+                            }),
+                            _ => return Err(err("decorate: a sign is one character")),
+                        }
+                    }
+                    None => None,
+                };
+                let line_scope = match t.get::<Option<String>>("line_scope")? {
+                    Some(name) => Some(ed.plugin_scope(&name).map_err(err)?),
+                    None => None,
+                };
+                let text = match t.get::<Option<String>>("text")? {
+                    Some(s) if s.len() > 256 || s.contains(['\n', '\r']) => {
+                        return Err(err("decorate: text is one line of at most 256 bytes"));
+                    }
+                    Some(s) => Some((
+                        s.into_boxed_str(),
+                        scope(ed, "text_scope", "ui.virtual-text")?,
+                    )),
+                    None => None,
+                };
+                list.push((
+                    line,
+                    Decor {
+                        sign,
+                        line_scope,
+                        text,
+                    },
+                ));
+            }
+            let n = ed.decorate_lines(doc, ns, owner, list).map_err(ext)?.len();
+            noted(
+                lua,
+                Effects {
+                    markers: true,
+                    resize: true,
+                    ..Effects::default()
+                },
+            );
+            Ok(n)
+        },
+    );
     // Removes the plugin's markers from the view's document.
     reg.add_method_mut("unmark", |lua, ed, view: AnyUserData| {
         let view = view_of(&view)?;

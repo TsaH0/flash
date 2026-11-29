@@ -318,3 +318,59 @@ fn a_batch_not_after_every_marker_is_rebuilt() {
     assert_eq!(range(&m, inside[1]), Some((2, 3)));
     assert_eq!(in_range(&m, 54, 81), [(55, 56), (55, 56), (80, 80)]);
 }
+
+// ---- Stage 13c-1 T1: decorations beside markers ----
+
+fn decor_sign() -> Decor {
+    Decor {
+        sign: Some(Sign {
+            ch: '+',
+            scope: ScopeId(1),
+        }),
+        line_scope: Some(ScopeId(2)),
+        text: Some(("note".into(), ScopeId(3))),
+    }
+}
+
+#[test]
+fn decorations_go_with_their_marker_and_signs_are_counted() {
+    let text = Text::from("aa\nbb\ncc\n");
+    let mut m = Markers::default();
+    let a = m.add(&text, spec(0, 0)).unwrap();
+    let b = m.add(&text, spec(3, 3)).unwrap();
+    assert!(m.set_decor(a, decor_sign()));
+    assert!(m.set_decor(b, decor_sign()));
+    assert_eq!(m.signs(), 2);
+    assert_eq!(
+        m.decor(a).unwrap().text.as_ref().unwrap().0.as_ref(),
+        "note"
+    );
+    // Replacing a decoration without a sign takes it off the count.
+    m.set_decor(b, Decor::default());
+    assert_eq!(m.signs(), 1);
+    m.set_decor(b, decor_sign());
+    assert!(m.remove(a));
+    assert_eq!((m.signs(), m.decor(a).is_none()), (1, true));
+    assert_eq!(m.remove_where(|_| true), 1);
+    assert_eq!(m.signs(), 0);
+}
+
+#[test]
+fn an_invalidated_marker_drops_its_sign() {
+    let t = text("aa\nbb\ncc\n");
+    let mut m = Markers::default();
+    let id = m
+        .add(
+            &t,
+            MarkerSpec {
+                on_delete: OnDelete::Invalidate,
+                ..spec(3, 5)
+            },
+        )
+        .unwrap();
+    m.set_decor(id, decor_sign());
+    assert_eq!(m.signs(), 1);
+    // "bb\n" deleted: the marker's text goes, so does it and its sign.
+    m.map(&change(9, &[(3..6, "")]));
+    assert_eq!((m.signs(), m.decor(id).is_none()), (0, true));
+}

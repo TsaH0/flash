@@ -2838,3 +2838,95 @@ fn cursor_line_draws_the_cursor_row() {
     );
     assert!(!s.reversed[0].iter().any(|&r| r), "not the others");
 }
+
+// ---- Stage 13c-1 T1: signs, line backgrounds, end-of-line text ----
+
+fn decorate_lines(ed: &mut Editor, items: Vec<(usize, flash_core::marker::Decor)>) {
+    let ns = ed
+        .register_namespace("test-decor", flash_core::Owner::CONFIG)
+        .unwrap();
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    ed.decorate_lines(doc, ns, flash_core::Owner::CONFIG, items)
+        .unwrap();
+}
+
+fn sign(ed: &mut Editor, ch: char) -> flash_core::marker::Decor {
+    flash_core::marker::Decor {
+        sign: Some(flash_core::marker::Sign {
+            ch,
+            scope: ed.scope("ui.sign.added"),
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn signs_take_a_column_while_the_document_has_them() {
+    let mut ed = editor_with("one\ntwo\nthree\n", 30, 5);
+    assert_eq!(screen(&ed).row(0), "one", "no column without signs");
+    let mut d = sign(&mut ed, '+');
+    d.text = Some(("note".into(), ed.scope("ui.virtual-text")));
+    decorate_lines(&mut ed, vec![(1, d)]);
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "  one");
+    assert_eq!(s.row(1), "+ two note");
+    assert_eq!(s.row(2), "  three");
+    // The text width shrank by the column.
+    let v = ed.focus().unwrap();
+    assert_eq!(ed.geometry(v).unwrap().text_width, 28);
+    // Beside line numbers: the signs, then the numbers.
+    ed.set_option_text(flash_core::Scope::Global, "line-numbers", "absolute")
+        .unwrap();
+    assert_eq!(screen(&ed).row(1), "+ 2 two note");
+    ed.set_option_text(flash_core::Scope::Global, "line-numbers", "off")
+        .unwrap();
+    // `sign-column = no` hides it; `yes` shows it with no signs.
+    ed.set_option_text(flash_core::Scope::Global, "sign-column", "no")
+        .unwrap();
+    assert_eq!(screen(&ed).row(1), "two note");
+    let mut plain = editor_with("one\n", 30, 3);
+    plain
+        .set_option_text(flash_core::Scope::Global, "sign-column", "yes")
+        .unwrap();
+    assert_eq!(screen(&plain).row(0), "  one");
+}
+
+#[test]
+fn a_sign_follows_its_line_and_end_of_line_text_is_cut_at_the_edge() {
+    let mut ed = editor_with("ab\ncd\n", 12, 4);
+    let mut d = sign(&mut ed, '~');
+    d.text = Some(("a long note".into(), ed.scope("ui.virtual-text")));
+    decorate_lines(&mut ed, vec![(1, d)]);
+    assert_eq!(screen(&ed).row(1), "~ cd a long", "cut at the view's edge");
+    // A line inserted above: the sign moves down with its line.
+    let v = ed.focus().unwrap();
+    ed.set_selection(v, Selection::point(0)).unwrap();
+    for k in flash_core::parse_sequence("x ret").unwrap() {
+        ed.handle(&Event::Key(k));
+    }
+    let s = screen(&ed);
+    assert_eq!(s.row(2), "~ cd a long", "{:?}", s.row(2));
+}
+
+#[test]
+fn a_line_scope_draws_the_rows_background() {
+    let mut ed = editor_with("one\ntwo\n", 20, 4);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"ui.line.highlight\" = { bg = \"196\" }\n"),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let scope = ed.scope("ui.line.highlight");
+    decorate_lines(
+        &mut ed,
+        vec![(
+            1,
+            flash_core::marker::Decor {
+                line_scope: Some(scope),
+                ..Default::default()
+            },
+        )],
+    );
+    let out = String::from_utf8_lossy(&frame(&ed)).into_owned();
+    assert!(out.contains("48;5;196"), "the background is drawn");
+}

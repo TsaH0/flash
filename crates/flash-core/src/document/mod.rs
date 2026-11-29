@@ -574,6 +574,11 @@ impl Document {
         self.markers.add_all(&self.text, specs)
     }
 
+    /// Sets marker `id`'s decoration (Stage 13c); whether it is here.
+    pub fn set_marker_decor(&mut self, id: MarkerId, decor: crate::marker::Decor) -> bool {
+        self.markers.set_decor(id, decor)
+    }
+
     /// Removes a marker; whether it was there.
     pub fn remove_marker(&mut self, id: MarkerId) -> bool {
         self.markers.remove(id)

@@ -348,6 +348,105 @@ fn draw_bottom(
 
 /// Paints one row's line-number cell at `(x, y)`, `gutter` columns wide:
 /// the number right-aligned and a space after it, or blank (Stage 11a).
+/// What the decorations of one line draw (Stage 13c): its sign, its
+/// background, its end-of-line text.
+#[derive(Default)]
+struct LineDecor {
+    sign: Option<(char, Style)>,
+    background: Option<Style>,
+    text: Option<(String, Style)>,
+}
+
+/// The decorated lines among `lines` of `doc`, by line: only markers with
+/// a decoration, found through the byte range of those lines. Empty
+/// (no allocation) when the document has none.
+fn line_decor(
+    editor: &Editor,
+    doc: &Document,
+    lines: std::ops::Range<usize>,
+) -> std::collections::BTreeMap<usize, LineDecor> {
+    let mut out = std::collections::BTreeMap::new();
+    let markers = doc.markers();
+    if !markers.has_decor() || lines.is_empty() {
+        return out;
+    }
+    let text = doc.text();
+    let last = lines.end.min(text.line_count()).saturating_sub(1);
+    let (Ok(a), Ok(b)) = (text.line_range(lines.start), text.line_range(last)) else {
+        return out;
+    };
+    markers.for_each_in(a.start..=b.end, |m| {
+        let Some(d) = markers.decor(m.id) else {
+            return;
+        };
+        let Ok(line) = text.line_of_offset(m.start) else {
+            return;
+        };
+        let entry: &mut LineDecor = out.entry(line).or_default();
+        if let Some(s) = d.sign {
+            entry.sign = Some((s.ch, editor.scope_style(s.scope)));
+        }
+        if let Some(scope) = d.line_scope {
+            entry.background = Some(editor.scope_style(scope));
+        }
+        if let Some((t, scope)) = &d.text {
+            entry.text = Some((t.to_string(), editor.scope_style(*scope)));
+        }
+    });
+    out
+}
+
+/// The sign column's cells of row `y`: blank in the gutter's style, the
+/// sign if any.
+fn draw_sign(
+    grid: &mut Grid,
+    x: u16,
+    y: u16,
+    width: u16,
+    sign: Option<(char, Style)>,
+    ui: &UiStyles,
+) {
+    if width == 0 {
+        return;
+    }
+    grid.fill(x, y, x + width, ui.linenr);
+    if let Some((ch, style)) = sign {
+        let mut buf = [0u8; 4];
+        put_text(
+            grid,
+            x,
+            y,
+            1,
+            ch.encode_utf8(&mut buf),
+            0,
+            ui.linenr.patch(style),
+        );
+    }
+}
+
+/// End-of-line virtual text: one cell after the line's end (at visual
+/// column `end` of the row drawn at `x0`), clipped at `right`.
+fn draw_eol_text(
+    grid: &mut Grid,
+    x0: u16,
+    y: u16,
+    end: usize,
+    right: u16,
+    text: &str,
+    style: Style,
+) {
+    let x = usize::from(x0) + end + 1;
+    if x >= usize::from(right) {
+        return;
+    }
+    let x = x as u16;
+    let room = usize::from(right - x);
+    let cells = text_width(text).min(room);
+    if cells > 0 {
+        put_text(grid, x, y, cells as u16, text, 0, style);
+    }
+}
+
 fn draw_label(grid: &mut Grid, x: u16, y: u16, gutter: u16, label: Option<Label>, ui: &UiStyles) {
     let style = match label {
         Some(l) if l.current => ui.linenr_selected,
@@ -561,15 +660,19 @@ fn draw_view(
     // for the frame; rows are labelled from it.
     let labels = editor.gutter(id)?;
     let geometry = labels.geometry;
-    let gutter_x = rect.x;
-    let gutter = geometry.gutter;
+    // The sign column first (Stage 13c), then the line numbers.
+    let sign_x = rect.x;
+    let signs = labels.signs;
+    let gutter_x = rect.x + signs;
+    let gutter = geometry.gutter - signs;
     let rect = Rect {
-        x: rect.x + gutter,
+        x: rect.x + geometry.gutter,
         width: geometry.text_width,
         ..rect
     };
-    if gutter > 0 {
-        for y in 0..rect.height {
+    for y in 0..rect.height {
+        draw_sign(grid, sign_x, rect.y + y, signs, None, ui);
+        if gutter > 0 {
             draw_label(grid, gutter_x, rect.y + y, gutter, None, ui);
         }
     }
@@ -614,6 +717,9 @@ fn draw_view(
         tab,
         from,
     };
+    // Decorated lines on screen (Stage 13c): each line takes at least a
+    // row, so the screen's height in lines bounds them.
+    let decor = line_decor(editor, doc, view.top()..view.top() + height);
     let mut cell = None;
     if view.options().soft_wrap {
         let mut y = 0;
@@ -645,6 +751,9 @@ fn draw_view(
                         cell = Some((rect.x + x as u16, rect.y + y as u16));
                     }
                 }
+                let d = decor.get(&line);
+                let sign = d.and_then(|d| d.sign).filter(|_| r.index == 0);
+                draw_sign(grid, sign_x, rect.y + y as u16, signs, sign, ui);
                 if gutter > 0 {
                     let label = labels.label(line, r.index);
                     draw_label(grid, gutter_x, rect.y + y as u16, gutter, label, ui);
@@ -669,6 +778,17 @@ fn draw_view(
                     labels: &label_cells,
                 };
                 draw_span(grid, text, selection, &paint, &s, ui);
+                if let Some(d) = d {
+                    let row_y = rect.y + y as u16;
+                    if let Some(bg) = d.background {
+                        grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
+                    }
+                    if let Some((t, style)) = d.text.as_ref().filter(|_| r.last) {
+                        let end = Layout::locate_from_start(layout.config(), text, r.end)
+                            .map_or(0, |l| l.visual_column());
+                        draw_eol_text(grid, rect.x, row_y, end, rect.x + rect.width, t, *style);
+                    }
+                }
                 y += 1;
             }
             line += 1;
@@ -680,6 +800,15 @@ fn draw_view(
             let Ok(content) = text.line_range(line) else {
                 break;
             };
+            let d = decor.get(&line);
+            draw_sign(
+                grid,
+                sign_x,
+                rect.y + row as u16,
+                signs,
+                d.and_then(|d| d.sign),
+                ui,
+            );
             if gutter > 0 {
                 let label = labels.label(line, 0);
                 draw_label(grid, gutter_x, rect.y + row as u16, gutter, label, ui);
@@ -706,6 +835,7 @@ fn draw_view(
             decorated(editor, doc, visible, decorations);
             *collected += decorations.len();
             let syntax = doc.syntax_spans(from.0..content.end);
+            let line_end = content.end;
             let s = span(content, true, row, view.left(), from);
             let paint = Paint {
                 matches,
@@ -726,6 +856,19 @@ fn draw_view(
                 labels: &label_cells,
             };
             draw_span(grid, text, selection, &paint, &s, ui);
+            if let Some(d) = d {
+                let row_y = rect.y + row as u16;
+                if let Some(bg) = d.background {
+                    grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
+                }
+                // Only for a decorated line: O(its length) to find its end.
+                if let Some((t, style)) = &d.text
+                    && let Some(end) = Layout::locate_from_start(layout.config(), text, line_end)
+                    && let Some(x) = end.column.checked_sub(view.left())
+                {
+                    draw_eol_text(grid, rect.x, row_y, x, rect.x + rect.width, t, *style);
+                }
+            }
         }
         if let Some(c) = cursor_at {
             let x = c.column.checked_sub(view.left()).filter(|&x| x < cols);

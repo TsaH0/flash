@@ -16,7 +16,21 @@ pub enum LineNumbers {
     Relative,
 }
 
-/// A view's gutter and the columns left for text.
+/// The `sign-column` option (Stage 13c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SignColumn {
+    /// Shown while the document has a marker with a sign.
+    #[default]
+    Auto,
+    Yes,
+    No,
+}
+
+/// The sign column's width, when shown: a sign and a space.
+pub const SIGN_WIDTH: u16 = 2;
+
+/// A view's gutter (the sign column, then the line numbers) and the
+/// columns left for text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Geometry {
     pub gutter: u16,
@@ -58,6 +72,9 @@ fn digits(mut n: usize) -> u16 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gutter {
     pub geometry: Geometry,
+    /// The sign column's width at the gutter's left (0 or
+    /// [`SIGN_WIDTH`]); the line numbers take the rest.
+    pub signs: u16,
     numbers: LineNumbers,
     file_lines: usize,
     cursor_line: Option<usize>,
@@ -71,7 +88,7 @@ impl Gutter {
     /// number; with the cursor on the uncounted row, the others count from
     /// it. O(1).
     pub fn label(&self, line: usize, row: usize) -> Option<Label> {
-        if row > 0 || self.geometry.gutter == 0 || line >= self.file_lines {
+        if row > 0 || self.geometry.gutter == self.signs || line >= self.file_lines {
             return None;
         }
         let current = self.cursor_line == Some(line);
@@ -86,26 +103,40 @@ impl Gutter {
 impl View {
     /// The gutter and text width for this view showing `doc`.
     pub fn geometry(&self, doc: &Document) -> Geometry {
-        self.geometry_for(file_lines(doc.text()))
+        self.geometry_for(file_lines(doc.text()), doc.markers().signs() > 0)
+            .0
     }
 
-    /// The gutter and text width for a document of `lines` file lines.
-    fn geometry_for(&self, lines: usize) -> Geometry {
+    /// The gutter and text width for a document of `lines` file lines
+    /// (with signs or not), and the sign column's share of the gutter.
+    /// The gutter is hidden whole when it would leave fewer than
+    /// [`MIN_TEXT_WIDTH`] text columns.
+    fn geometry_for(&self, lines: usize, has_signs: bool) -> (Geometry, u16) {
         let none = Geometry {
             gutter: 0,
             text_width: self.width,
         };
-        if self.options.line_numbers == LineNumbers::Off {
-            return none;
-        }
-        let gutter = digits(lines) + 1;
-        if self.width >= gutter.saturating_add(MIN_TEXT_WIDTH) {
-            Geometry {
-                gutter,
-                text_width: self.width - gutter,
-            }
+        let signs = match self.options.sign_column {
+            SignColumn::Yes => SIGN_WIDTH,
+            SignColumn::Auto if has_signs => SIGN_WIDTH,
+            _ => 0,
+        };
+        let numbers = if self.options.line_numbers == LineNumbers::Off {
+            0
         } else {
-            none
+            digits(lines) + 1
+        };
+        let gutter = signs + numbers;
+        if gutter > 0 && self.width >= gutter.saturating_add(MIN_TEXT_WIDTH) {
+            (
+                Geometry {
+                    gutter,
+                    text_width: self.width - gutter,
+                },
+                signs,
+            )
+        } else {
+            (none, 0)
         }
     }
 }
@@ -122,8 +153,8 @@ impl Editor {
     pub fn gutter(&self, view: ViewId) -> Option<Gutter> {
         let (v, doc) = self.view_document(view)?;
         let lines = file_lines(doc.text());
-        let geometry = v.geometry_for(lines);
-        let cursor_line = if geometry.gutter == 0 {
+        let (geometry, signs) = v.geometry_for(lines, doc.markers().signs() > 0);
+        let cursor_line = if geometry.gutter == signs {
             None
         } else {
             self.cursor_position(view)
@@ -131,6 +162,7 @@ impl Editor {
         };
         Some(Gutter {
             geometry,
+            signs,
             numbers: v.options.line_numbers,
             file_lines: lines,
             cursor_line,
