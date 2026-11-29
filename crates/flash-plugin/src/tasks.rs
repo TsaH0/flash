@@ -52,8 +52,9 @@ pub(crate) const YIELDING: &[&str] = &[
     "syntax_node",
     "symbols",
     "lsp_request",
-    // Stage 13d: secrets.
+    // Stage 13d: secrets, HTTP.
     "secret",
+    "http",
 ];
 
 /// Calls a task handle yields on only when their first argument is a
@@ -317,6 +318,24 @@ pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::M
         // The innermost node, each with its `parent` (Stage 13c).
         IoAnswer::Secret(Ok(value)) => one(Value::String(lua.create_string(&value.0)?)),
         IoAnswer::Secret(Err(why)) => fail(&why),
+        IoAnswer::Http(Err(why)) => fail(&why),
+        IoAnswer::Http(Ok(r)) => {
+            let t = lua.create_table_with_capacity(0, 4)?;
+            t.raw_set("status", r.status)?;
+            // Repeated names joined with ", " (RFC 9110 §5.3).
+            let headers = lua.create_table_with_capacity(0, r.headers.len())?;
+            for (name, value) in &r.headers {
+                let joined = match headers.raw_get::<Option<String>>(name.as_str())? {
+                    Some(before) => format!("{before}, {value}"),
+                    None => value.clone(),
+                };
+                headers.raw_set(name.as_str(), joined)?;
+            }
+            t.raw_set("headers", headers)?;
+            t.raw_set("body", lua.create_string(&r.body)?)?;
+            t.raw_set("truncated", r.truncated)?;
+            one(Value::Table(t))
+        }
         IoAnswer::Lsp(Err(why)) => fail(&why),
         IoAnswer::Lsp(Ok(flash_core::PluginLsp::Json(value))) => {
             let null = crate::services::json_null(lua)?;

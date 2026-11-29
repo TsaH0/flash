@@ -611,6 +611,13 @@ impl Plugins {
                 self.deliver(by, ticket, flash_core::IoAnswer::Secret(answer));
                 Effects::default()
             }
+            flash_core::PluginIoOp::Http(job) => {
+                let answer = self.start_http(editor, by, ticket, *job, &places);
+                if let Some(now) = answer {
+                    self.deliver(by, ticket, flash_core::IoAnswer::Http(now));
+                }
+                Effects::default()
+            }
             flash_core::PluginIoOp::Open { path, place } => {
                 let grants = crate::files::open_grants(editor, by, &places);
                 let dirs: Vec<&Path> = grants.iter().map(PathBuf::as_path).collect();
@@ -631,6 +638,63 @@ impl Plugins {
                         self.deliver(by, ticket, flash_core::IoAnswer::Open(Err(e)));
                         Effects::default()
                     }
+                }
+            }
+        }
+    }
+
+    /// Starts `job` for `by` (Stage 13d D2): its `net:` grant checked,
+    /// then curl on the program threads (or here, at once, without them).
+    /// `Some` is the answer to give now (a refusal, or the run done here).
+    fn start_http(
+        &mut self,
+        editor: &Editor,
+        by: Owner,
+        ticket: u64,
+        job: flash_core::netjob::HttpJob,
+        places: &crate::files::Places,
+    ) -> Option<Result<flash_core::netjob::HttpResponse, String>> {
+        use flash_core::netjob::{UrlError, check_url};
+        let grants = editor.plugin_grants(by).caps;
+        match check_url(&job.url, &grants) {
+            Ok(_) => {}
+            Err(UrlError::Bad(why)) => return Some(Err(why)),
+            Err(UrlError::NotGranted(host)) => {
+                return Some(Err(editor.refusal(by, flash_core::Capability::Net { host })));
+            }
+        }
+        let curl = self
+            .which
+            .entry("curl".to_owned())
+            .or_insert_with(|| crate::procs::find_on_path("curl"))
+            .clone();
+        let Some(program) = curl else {
+            return Some(Err("http: needs curl on PATH".into()));
+        };
+        let stdin = match crate::http::config(&job) {
+            Ok(c) => c,
+            Err(e) => return Some(Err(e)),
+        };
+        let run = crate::procs::Checked {
+            program,
+            args: crate::http::args(job.timeout),
+            cwd: places.start.clone(),
+            stdin: Some(stdin),
+            // curl's own `--max-time` ends it first, with its message.
+            timeout: job.timeout + std::time::Duration::from_secs(5),
+            // The headers fit in the extra MiB; the body is cut after.
+            max_output: job.max_bytes.saturating_add(1 << 20),
+        };
+        match &self.procs {
+            Some(procs) => procs
+                .submit_http(by, ticket, run, job.max_bytes)
+                .err()
+                .map(Err),
+            None => {
+                let raw = crate::procs::run_raw(&run, |_| {});
+                match crate::procs::http_answer(raw, job.max_bytes) {
+                    flash_core::IoAnswer::Http(r) => Some(r),
+                    _ => None,
                 }
             }
         }

@@ -1044,11 +1044,9 @@ fn run_loop(
                     done.ticket,
                     flash_core::IoAnswer::Fs(done.result),
                 ),
-                Msg::Procs(done) => workers.plugins.deliver(
-                    done.owner,
-                    done.ticket,
-                    flash_core::IoAnswer::Run(done.result),
-                ),
+                Msg::Procs(done) => workers
+                    .plugins
+                    .deliver(done.owner, done.ticket, done.answer),
                 Msg::Job(owner, id, event) => workers.plugins.job_event(owner, id, event),
                 Msg::Search(done) => redraw |= editor.search_done(done).needs_redraw(),
                 Msg::Syntax(done) => redraw |= editor.syntax_done(done).needs_redraw(),

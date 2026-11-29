@@ -35,13 +35,31 @@ use flash_core::{Capability, Editor, Owner};
 pub const MAX_LIVE: usize = 32;
 pub const MAX_PER_PLUGIN: usize = 8;
 
-/// A finished run, for the plugin host.
+/// A finished run, for the plugin host: a program's
+/// [`IoAnswer::Run`](flash_core::IoAnswer::Run), or an HTTP request's
+/// [`IoAnswer::Http`](flash_core::IoAnswer::Http) (Stage 13d).
 #[derive(Debug)]
 pub struct Done {
     pub owner: Owner,
     pub ticket: u64,
-    pub result: RunResult,
+    pub answer: flash_core::IoAnswer,
 }
+
+/// A run's output as bytes (Stage 13d: an HTTP body need not be text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawOutput {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+    /// Whether stdout, or stderr, was cut at `max_output`.
+    pub truncated: (bool, bool),
+    pub ms: u64,
+}
+
+/// How a finished run becomes its answer.
+type Finish = Box<dyn FnOnce(Result<RawOutput, String>) -> flash_core::IoAnswer + Send>;
 
 /// What a checked run needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,16 +223,41 @@ impl Procs {
     /// Starts `run` for `owner`'s `ticket`; `Err` with the answer to give
     /// at once if the caps are reached.
     pub fn submit(&self, owner: Owner, ticket: u64, run: Checked) -> Result<(), RunResult> {
+        self.start(
+            owner,
+            ticket,
+            run,
+            Box::new(|raw| flash_core::IoAnswer::Run(raw.map(lossy))),
+        )
+        .map_err(Err)
+    }
+
+    /// Starts the HTTP request `run` (curl, its config on stdin; Stage
+    /// 13d D2), under the same caps; answered with the parsed response.
+    pub fn submit_http(
+        &self,
+        owner: Owner,
+        ticket: u64,
+        run: Checked,
+        max_bytes: usize,
+    ) -> Result<(), String> {
+        self.start(
+            owner,
+            ticket,
+            run,
+            Box::new(move |raw| http_answer(raw, max_bytes)),
+        )
+    }
+
+    fn start(&self, owner: Owner, ticket: u64, run: Checked, finish: Finish) -> Result<(), String> {
         let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
-            let mut live = self.live.lock().map_err(|_| Err("run: poisoned".into()))?;
+            let mut live = self.live.lock().map_err(|_| "run: poisoned".to_owned())?;
             if live.len() >= MAX_LIVE {
-                return Err(Err(format!("run: {MAX_LIVE} programs already running")));
+                return Err(format!("run: {MAX_LIVE} programs already running"));
             }
             if live.iter().filter(|e| e.owner == owner).count() >= MAX_PER_PLUGIN {
-                return Err(Err(format!(
-                    "run: at most {MAX_PER_PLUGIN} programs per plugin"
-                )));
+                return Err(format!("run: at most {MAX_PER_PLUGIN} programs per plugin"));
             }
             live.push(Entry {
                 owner,
@@ -227,7 +270,7 @@ impl Procs {
         let spawned = thread::Builder::new()
             .name("flash-proc".to_owned())
             .spawn(move || {
-                let result = run_now(&run, |pid| {
+                let raw = run_raw(&run, |pid| {
                     if let Ok(mut l) = live.lock()
                         && let Some(e) = l.iter_mut().find(|e| e.id == id)
                     {
@@ -241,11 +284,12 @@ impl Procs {
                 if let Ok(mut l) = live.lock() {
                     l.retain(|e| e.id != id);
                 }
+                let answer = finish(raw);
                 if let Ok(mut d) = deliver.lock() {
                     d(Done {
                         owner,
                         ticket,
-                        result,
+                        answer,
                     });
                 }
             });
@@ -253,7 +297,7 @@ impl Procs {
             if let Ok(mut l) = self.live.lock() {
                 l.retain(|e| e.id != id);
             }
-            return Err(Err(format!("run: {e}")));
+            return Err(format!("run: {e}"));
         }
         Ok(())
     }
@@ -309,6 +353,39 @@ fn drain(mut pipe: impl Read, max: usize) -> (Vec<u8>, bool) {
 /// Runs `run` here, to its end or its timeout; `started` gets the
 /// process group's ID.
 pub fn run_now(run: &Checked, started: impl FnOnce(u32)) -> RunResult {
+    run_raw(run, started).map(lossy)
+}
+
+/// A raw run as `ed:run` returns it: its output as text.
+fn lossy(raw: RawOutput) -> RunOutput {
+    RunOutput {
+        code: raw.code,
+        signal: raw.signal,
+        stdout: String::from_utf8_lossy(&raw.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&raw.stderr).into_owned(),
+        timed_out: raw.timed_out,
+        truncated: raw.truncated.0 || raw.truncated.1,
+        ms: raw.ms,
+    }
+}
+
+/// curl's run as an HTTP answer, its body cut at `max_bytes`.
+pub fn http_answer(raw: Result<RawOutput, String>, max_bytes: usize) -> flash_core::IoAnswer {
+    flash_core::IoAnswer::Http(raw.and_then(|r| {
+        if r.timed_out {
+            return Err("http: timed out".into());
+        }
+        let mut response = crate::http::parse(&r.stdout, &r.stderr, r.code, r.truncated.0)?;
+        if response.body.len() > max_bytes {
+            response.body.truncate(max_bytes);
+            response.truncated = true;
+        }
+        Ok(response)
+    }))
+}
+
+/// [`run_now`], its output as bytes.
+pub fn run_raw(run: &Checked, started: impl FnOnce(u32)) -> Result<RawOutput, String> {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let mut cmd = Command::new(&run.program);
     cmd.args(&run.args)
@@ -387,13 +464,13 @@ pub fn run_now(run: &Checked, started: impl FnOnce(u32)) -> RunResult {
         }
     }
     let [out, err] = outs.map(Option::unwrap_or_default);
-    Ok(RunOutput {
+    Ok(RawOutput {
         code: status.and_then(|s| s.code()),
         signal: status.and_then(|s| s.signal()),
-        stdout: String::from_utf8_lossy(&out.0).into_owned(),
-        stderr: String::from_utf8_lossy(&err.0).into_owned(),
+        stdout: out.0,
+        stderr: err.0,
         timed_out,
-        truncated: out.1 || err.1,
+        truncated: (out.1, err.1),
         ms: began.elapsed().as_millis() as u64,
     })
 }

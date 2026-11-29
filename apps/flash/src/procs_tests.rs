@@ -213,7 +213,10 @@ fn unloading_kills_the_runs_and_caps_hold() {
         let done = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("killed, so answered");
-        assert_eq!(done.result.unwrap().signal, Some(9));
+        let flash_core::IoAnswer::Run(result) = done.answer else {
+            panic!("{:?}", done.answer)
+        };
+        assert_eq!(result.unwrap().signal, Some(9));
     }
 }
 
