@@ -60,6 +60,9 @@ pub(crate) struct Shared {
     pub(crate) tasks: std::cell::RefCell<crate::tasks::Tasks>,
     /// The task being resumed, if one is.
     pub(crate) current_task: Cell<Option<u64>>,
+    /// The home directory and the one Flash started in, for `path.home()`
+    /// and `path.start()` (set by the frontend; the environment's until).
+    pub(crate) places: std::cell::RefCell<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 /// The strings an event table is made of.
@@ -185,6 +188,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     let math: Table = globals.raw_get("math")?;
     math.raw_set("random", Value::Nil)?;
     math.raw_set("randomseed", Value::Nil)?;
+    globals.raw_set("path", path_library(&lua)?)?;
     lua.sandbox(true)?;
     lua.set_memory_limit(limits.memory)?;
     let shared = Rc::new(Shared {
@@ -203,6 +207,12 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         ticks: Cell::new(0),
         tasks: std::cell::RefCell::new(crate::tasks::Tasks::default()),
         current_task: Cell::new(None),
+        places: std::cell::RefCell::new((
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map_or_else(|| "/".into(), std::path::PathBuf::from),
+            std::env::current_dir().unwrap_or_else(|_| "/".into()),
+        )),
     });
     let clock = Rc::clone(&shared);
     // The clock is read every `CLOCK_EVERY` safepoints, not at each:
@@ -250,6 +260,68 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     })?;
     crate::api::register_editor(&lua)?;
     Ok((lua, shared))
+}
+
+/// `path` (Stage 13a-2, design §10): string helpers, no I/O, no grant:
+/// `join(a, b, …)`, `parent(p)`, `name(p)`, `ext(p)`, `home()`, `start()`.
+/// Exact paths (a non-UTF-8 name's form) go in and come out as such.
+fn path_library(lua: &Lua) -> mlua::Result<Table> {
+    use flash_core::fsjob::{decode_path, encode_path};
+    use std::path::{Path, PathBuf};
+    fn decode(s: &str) -> mlua::Result<PathBuf> {
+        decode_path(s).ok_or_else(|| mlua::Error::runtime(format!("a malformed exact path: {s:?}")))
+    }
+    #[cfg(unix)]
+    fn encode(p: &Path) -> String {
+        use std::os::unix::ffi::OsStrExt;
+        encode_path(p.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    fn encode(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+    let t = lua.create_table()?;
+    t.raw_set(
+        "join",
+        lua.create_function(|_, parts: mlua::Variadic<String>| {
+            let mut out = PathBuf::new();
+            for part in parts.iter() {
+                out.push(decode(part)?);
+            }
+            Ok(encode(&out))
+        })?,
+    )?;
+    t.raw_set(
+        "parent",
+        lua.create_function(|_, p: String| {
+            let p = decode(&p)?;
+            Ok(encode(p.parent().unwrap_or(&p)))
+        })?,
+    )?;
+    t.raw_set(
+        "name",
+        lua.create_function(|_, p: String| {
+            let p = decode(&p)?;
+            Ok(p.file_name().map(|n| encode(Path::new(n))))
+        })?,
+    )?;
+    t.raw_set(
+        "ext",
+        lua.create_function(|_, p: String| {
+            let p = decode(&p)?;
+            Ok(p.extension().map(|e| e.to_string_lossy().into_owned()))
+        })?,
+    )?;
+    t.raw_set(
+        "home",
+        lua.create_function(|lua, ()| Ok(encode(&shared_of(lua)?.places.borrow().0)))?,
+    )?;
+    t.raw_set(
+        "start",
+        lua.create_function(|lua, ()| Ok(encode(&shared_of(lua)?.places.borrow().1)))?,
+    )?;
+    t.set_readonly(true);
+    Ok(t)
 }
 
 /// Compiles `source` without running it: whether it would load.

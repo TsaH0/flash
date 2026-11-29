@@ -228,6 +228,8 @@ enum Msg {
     /// The picker worker has a result (Stage 11c-2): at most one is
     /// queued at a time.
     Picker,
+    /// A plugin's file operation finished (Stage 13a-2).
+    Files(flash_app::files::Done),
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -422,6 +424,12 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         let send = sender(&tx);
         Io::spawn(move |done| send(Msg::Io(done))).map_err(|e| format!("I/O thread: {e}"))?
     };
+    // Plugins' file operations (Stage 13a-2).
+    let files_worker = {
+        let send = sender(&tx);
+        flash_app::files::Files::spawn(move |done| send(Msg::Files(done)))
+            .map_err(|e| format!("plugin files thread: {e}"))?
+    };
     // Shell runs (Stage 11c-1). Its wake runs under the runner's lock:
     // the send never blocks and never calls back into the runner. Each
     // wake is counted as it is sent and as the main loop receives it.
@@ -512,6 +520,7 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             pick_counts: &mut pick_counts,
             picker_wakes: &picker_wakes,
             plugins: &mut plugins,
+            files: &files_worker,
         },
         &mut stages,
         &mut recording,
@@ -688,6 +697,8 @@ struct Workers<'a> {
     /// The plugin VM (Stage 12c): serves plugin requests, and steps its
     /// collector after each frame.
     plugins: &'a mut Plugins,
+    /// Plugins' file operations (Stage 13a-2).
+    files: &'a flash_app::files::Files,
 }
 
 /// What handling the editor's requests did.
@@ -800,6 +811,13 @@ fn handle_requests(
         let request = match request {
             Request::Plugin { by, op } => {
                 handled.redraw |= workers.plugins.serve(editor, by, op).needs_redraw();
+                continue;
+            }
+            Request::PluginIo { by, ticket, op } => {
+                let fx = workers
+                    .plugins
+                    .serve_io(editor, by, ticket, op, Some(workers.files));
+                handled.redraw |= fx.needs_redraw();
                 continue;
             }
             other => other,
@@ -1000,6 +1018,12 @@ fn run_loop(
                 Msg::Signal(SIGWINCH) => {}
                 Msg::Signal(sig) => return Ok(Exit::Signal(sig)),
                 Msg::Io(done) => redraw |= workers.io.complete(editor, done).needs_redraw(),
+                // Resumed with the frame's other plugin work.
+                Msg::Files(done) => workers.plugins.deliver(
+                    done.owner,
+                    done.ticket,
+                    flash_core::IoAnswer::Fs(done.result),
+                ),
                 Msg::Search(done) => redraw |= editor.search_done(done).needs_redraw(),
                 Msg::Syntax(done) => redraw |= editor.syntax_done(done).needs_redraw(),
                 Msg::Lsp(event) => {

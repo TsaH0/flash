@@ -26,12 +26,15 @@ use crate::document::Timestamp;
 /// Timers one owner may have at once.
 pub const MAX_PLUGIN_TIMERS: usize = 256;
 
-/// The editor's answer to a plugin's ask.
+/// The answer to a plugin's ask: the editor's (input, confirm) or the
+/// frontend's (files, opens).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IoAnswer {
     /// The line typed, or `None` if it was cancelled.
     Input(Option<String>),
     Confirm(bool),
+    Fs(crate::fsjob::FsResult),
+    Open(Result<(), String>),
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +101,36 @@ impl Editor {
             _ => return,
         };
         self.plugin_io.answers.push(answer);
+    }
+
+    /// Asks the frontend for `op` for `owner`'s `ticket` (its grants are
+    /// checked there, where the I/O is done).
+    pub fn ask_plugin_io(&mut self, owner: Owner, ticket: u64, op: super::PluginIoOp) -> Effects {
+        self.requests.push(super::Request::PluginIo {
+            by: owner,
+            ticket,
+            op,
+        });
+        Effects {
+            requests: true,
+            ..Effects::default()
+        }
+    }
+
+    /// Opens `path` at `place` (the frontend, after a plugin's `open:`
+    /// grant was checked): as the open prompt does.
+    pub fn open_file(&mut self, path: std::path::PathBuf, place: super::Place) -> Effects {
+        self.requests.push(super::Request::Open {
+            path,
+            target: super::OpenTarget {
+                place,
+                ..super::OpenTarget::default()
+            },
+        });
+        Effects {
+            requests: true,
+            ..Effects::default()
+        }
     }
 
     /// The answers given since the last call, oldest first.

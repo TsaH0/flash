@@ -10,6 +10,7 @@ pub mod changeset;
 pub mod document;
 pub mod editor;
 pub mod file;
+pub mod fsjob;
 pub mod increment;
 pub mod layout;
 pub mod lsp;
@@ -49,8 +50,8 @@ pub use editor::{
     Label, LineCol, LineNumbers, LocalTarget, MAX_PANES, MAX_PLUGIN_TIMERS, MAX_VIEW_KEYS,
     MIN_TEXT_WIDTH, MarkerApiError, ModeError, ModeFlags, ModeId, ModeInfo, Modes, Modifiers,
     OpenTarget, OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Owner,
-    OwnerError, PaneSpec, PanelId, PanelKind, PanelShown, PanelSpec, Place, PluginOp, Prompt,
-    PromptKind, ProposeError, Rect, RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX,
+    OwnerError, PaneSpec, PanelId, PanelKind, PanelShown, PanelSpec, Place, PluginIoOp, PluginOp,
+    Prompt, PromptKind, ProposeError, Rect, RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX,
     SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob, Separator, ShellAction, Size, Step,
     View, ViewId, ViewOptions, ViewStateError, bundled_source, file_lines, key_name, layout_docks,
     layout_float, parse_key, parse_sequence,

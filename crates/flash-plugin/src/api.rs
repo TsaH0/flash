@@ -10,6 +10,7 @@ use std::any::Any;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use flash_core::fsjob::FsOpKind;
 use flash_core::marker::MarkerSpec;
 use flash_core::{
     ChangeSet, Context, CursorShape, Editor, Effects, ModeFlags, OptionKind, OptionValue,
@@ -64,6 +65,30 @@ fn task_ticket(lua: &Lua) -> mlua::Result<u64> {
         .get()
         .ok_or_else(|| err("only in a task (ed:task(function(ed) ... end))"))?;
     shared.tasks.borrow_mut().ticket(id)
+}
+
+/// A file call's path: a string, or the exact form of a non-UTF-8 one.
+fn fs_path(s: &str) -> mlua::Result<std::path::PathBuf> {
+    if s.len() > 4096 * 4 {
+        return Err(err("a path over 16 KiB"));
+    }
+    flash_core::fsjob::decode_path(s).ok_or_else(|| err(format!("a malformed exact path: {s:?}")))
+}
+
+/// An options table's boolean `key` (false if absent).
+fn flag(o: &Option<Table>, key: &str) -> mlua::Result<bool> {
+    match o {
+        Some(t) => Ok(t.get::<Option<bool>>(key)?.unwrap_or(false)),
+        None => Ok(false),
+    }
+}
+
+/// Asks for file operation `op` for the task being resumed; its ticket.
+fn start_fs(lua: &Lua, ed: &mut Editor, op: FsOpKind) -> mlua::Result<u64> {
+    let ticket = task_ticket(lua)?;
+    let fx = ed.ask_plugin_io(ed.acting(), ticket, flash_core::PluginIoOp::Fs(op));
+    noted(lua, fx);
+    Ok(ticket)
 }
 
 /// A panel spec table (`ed:panel`).
@@ -662,6 +687,148 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         noted(lua, fx);
         Ok(ticket)
     });
+    // ---- Files and opening files (Stage 13a-2 T6, design §10–11) ----
+    // Each `__start_fs_<op>(…)` asks the frontend and returns a ticket;
+    // the task handle yields on it. Paths are strings, the exact form of
+    // a non-UTF-8 name included.
+    reg.add_method_mut(
+        "__start_fs_list",
+        |lua, ed, (dir, o): (String, Option<Table>)| {
+            let hidden = flag(&o, "hidden")?;
+            start_fs(
+                lua,
+                ed,
+                FsOpKind::List {
+                    dir: fs_path(&dir)?,
+                    hidden,
+                },
+            )
+        },
+    );
+    reg.add_method_mut("__start_fs_stat", |lua, ed, path: String| {
+        start_fs(lua, ed, FsOpKind::Stat(fs_path(&path)?))
+    });
+    reg.add_method_mut(
+        "__start_fs_read",
+        |lua, ed, (path, o): (String, Option<Table>)| {
+            let max = match &o {
+                Some(t) => t.get::<Option<usize>>("max_bytes")?,
+                None => None,
+            }
+            .unwrap_or(flash_core::fsjob::MAX_READ)
+            .min(flash_core::fsjob::MAX_READ);
+            start_fs(
+                lua,
+                ed,
+                FsOpKind::Read {
+                    path: fs_path(&path)?,
+                    max,
+                },
+            )
+        },
+    );
+    reg.add_method_mut(
+        "__start_fs_write",
+        |lua, ed, (path, text): (String, String)| {
+            if text.len() > flash_core::fsjob::MAX_READ {
+                return Err(err(format!(
+                    "fs_write: over {} bytes",
+                    flash_core::fsjob::MAX_READ
+                )));
+            }
+            start_fs(
+                lua,
+                ed,
+                FsOpKind::Write {
+                    path: fs_path(&path)?,
+                    text,
+                },
+            )
+        },
+    );
+    reg.add_method_mut("__start_fs_mkdir", |lua, ed, path: String| {
+        start_fs(lua, ed, FsOpKind::Mkdir(fs_path(&path)?))
+    });
+    reg.add_method_mut("__start_fs_create", |lua, ed, path: String| {
+        start_fs(lua, ed, FsOpKind::Create(fs_path(&path)?))
+    });
+    reg.add_method_mut(
+        "__start_fs_rename",
+        |lua, ed, (from, to, o): (String, String, Option<Table>)| {
+            let overwrite = flag(&o, "overwrite")?;
+            start_fs(
+                lua,
+                ed,
+                FsOpKind::Rename {
+                    from: fs_path(&from)?,
+                    to: fs_path(&to)?,
+                    overwrite,
+                },
+            )
+        },
+    );
+    reg.add_method_mut(
+        "__start_fs_copy",
+        |lua, ed, (from, to, o): (String, String, Option<Table>)| {
+            let overwrite = flag(&o, "overwrite")?;
+            start_fs(
+                lua,
+                ed,
+                FsOpKind::Copy {
+                    from: fs_path(&from)?,
+                    to: fs_path(&to)?,
+                    overwrite,
+                },
+            )
+        },
+    );
+    reg.add_method_mut("__start_fs_trash", |lua, ed, path: String| {
+        start_fs(lua, ed, FsOpKind::Trash(fs_path(&path)?))
+    });
+    reg.add_method_mut(
+        "__start_fs_remove",
+        |lua, ed, (path, o): (String, Option<Table>)| {
+            let recursive = flag(&o, "recursive")?;
+            start_fs(
+                lua,
+                ed,
+                FsOpKind::Remove {
+                    path: fs_path(&path)?,
+                    recursive,
+                },
+            )
+        },
+    );
+    // `ed:open(path, {target = "here" | "split" | "vsplit"})`, through an
+    // `open:` grant (design §11).
+    reg.add_method_mut(
+        "__start_open",
+        |lua, ed, (path, o): (String, Option<Table>)| {
+            let target = match &o {
+                Some(t) => t.get::<Option<String>>("target")?,
+                None => None,
+            };
+            let place = match target.as_deref().unwrap_or("here") {
+                "here" => flash_core::Place::Focused,
+                "split" => flash_core::Place::Split { vertical: false },
+                "vsplit" => flash_core::Place::Split { vertical: true },
+                other => {
+                    return Err(err(format!(
+                        "open: target {other:?}: here, split or vsplit"
+                    )));
+                }
+            };
+            let path = fs_path(&path)?;
+            let ticket = task_ticket(lua)?;
+            let fx = ed.ask_plugin_io(
+                ed.acting(),
+                ticket,
+                flash_core::PluginIoOp::Open { path, place },
+            );
+            noted(lua, fx);
+            Ok(ticket)
+        },
+    );
     // `ed:after(ms, fn)` / `ed:every(ms, fn)` -> Timer (`timer:cancel()`).
     for (name, every) in [("after", false), ("every", true)] {
         reg.add_method_mut(name, move |lua, ed, (ms, f): (f64, Function)| {

@@ -28,6 +28,13 @@ pub fn serve(editor: &mut Editor, plugins: &mut Plugins) -> Effects {
                     more = true;
                     fx = fx.or(plugins.serve(editor, by, op));
                 }
+                // A plugin's files, served live and at once (design
+                // "Testing": a session that touched files replays only if
+                // they are the same).
+                Request::PluginIo { by, ticket, op } => {
+                    more = true;
+                    fx = fx.or(plugins.serve_io(editor, by, ticket, op, None));
+                }
                 Request::PickerMatch(job) => {
                     more = true;
                     if let Some(done) = crate::picker::run_match(&job) {

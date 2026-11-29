@@ -1,5 +1,6 @@
 //! Stage 13a: the plugin platform (`docs/superpowers/plans/2026-11-29-stage-13a-plugin-core-and-explorer.md`).
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use flash_core::{Context, Editor, Event, Range, Selection, Text, ViewId, parse_sequence};
@@ -559,5 +560,150 @@ fn new_event_kinds_reach_hooks() {
     assert_eq!(
         run(&mut ed, "seen"),
         "buffer-opened:b buffer-closed:b focus-lost focus-gained resize:70"
+    );
+}
+
+// ---- Task 6 ----
+
+/// Answers every plugin file request at once from `answer` (a fake file
+/// worker).
+fn answer_io(
+    h: &mut Host,
+    ed: &mut Editor,
+    answer: impl Fn(&flash_core::PluginIoOp) -> flash_core::IoAnswer,
+) -> usize {
+    let mut n = 0;
+    for r in ed.take_requests() {
+        if let flash_core::Request::PluginIo { by, ticket, op } = r {
+            h.deliver(by, ticket, answer(&op));
+            n += 1;
+        }
+    }
+    n
+}
+
+#[test]
+fn fs_calls_yield_and_need_a_task() {
+    use flash_core::fsjob::{Entry, EntryKind, FsOpKind, FsResult};
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("outside", "", function(ed)
+            local ok, e = pcall(ed.fs_list, ed, "/")
+            ed:notify(tostring(e):match("only in a task") or tostring(e))
+        end)
+        ed:command("ls", "", function(ed)
+            ed:task(function(ed)
+                local entries, truncated = ed:fs_list("/d", { hidden = true })
+                local e = entries[1]
+                local text, why = ed:fs_read("/d/bin")
+                local ok, err = ed:fs_trash("/d/x")
+                ed:notify(e.name .. " " .. e.kind .. " " .. e.path .. " " .. tostring(truncated)
+                    .. " " .. tostring(text) .. " " .. why .. " " .. tostring(ok) .. " " .. err)
+            end)
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "outside"), "only in a task");
+    run(&mut ed, "ls");
+    let entry = Entry {
+        name: "a\u{fffd}".into(),
+        raw: b"a\xff".to_vec(),
+        path: b"/d/a\xff".to_vec(),
+        kind: EntryKind::File,
+        size: 1,
+        mtime: 0,
+        link_target: None,
+    };
+    let answer = |op: &flash_core::PluginIoOp| match op {
+        flash_core::PluginIoOp::Fs(FsOpKind::List { dir, hidden: true })
+            if dir == Path::new("/d") =>
+        {
+            flash_core::IoAnswer::Fs(FsResult::Entries {
+                entries: vec![entry.clone()],
+                truncated: false,
+            })
+        }
+        flash_core::PluginIoOp::Fs(FsOpKind::Read { .. }) => {
+            flash_core::IoAnswer::Fs(FsResult::Binary)
+        }
+        flash_core::PluginIoOp::Fs(FsOpKind::Trash(_)) => {
+            flash_core::IoAnswer::Fs(FsResult::Err("refused".into()))
+        }
+        other => panic!("{other:?}"),
+    };
+    for _ in 0..4 {
+        h.resume_due(&mut ed, FRAME);
+        answer_io(&mut h, &mut ed, answer);
+    }
+    assert_eq!(
+        ed.message(),
+        "a\u{fffd} file \u{0}raw:2f642f61ff false nil binary nil refused"
+    );
+}
+
+#[test]
+fn an_exact_path_goes_back_exactly() {
+    use flash_core::fsjob::FsOpKind;
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("t", "", function(ed)
+            ed:task(function(ed) ed:fs_trash("\0raw:2f642f61ff") end)
+        end)"#,
+    )
+    .unwrap();
+    run(&mut ed, "t");
+    h.resume_due(&mut ed, FRAME);
+    let ops: Vec<_> = ed
+        .take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            flash_core::Request::PluginIo {
+                op: flash_core::PluginIoOp::Fs(FsOpKind::Trash(p)),
+                ..
+            } => Some(p),
+            _ => None,
+        })
+        .collect();
+    use std::os::unix::ffi::OsStrExt;
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].as_os_str().as_bytes(), b"/d/a\xff");
+}
+
+#[test]
+fn path_helpers() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.set_places(Path::new("/home/u"), Path::new("/work"));
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("t", "", function(ed)
+            local r = {
+                path.join("/a", "b", "c.rs"),
+                path.parent("/a/b"),
+                path.parent("/"),
+                path.name("/a/b.rs"),
+                path.ext("/a/b.rs"),
+                tostring(path.ext("/a/b")),
+                path.home(),
+                path.start(),
+                path.name("\0raw:2f61ff"),
+            }
+            ed:notify(table.concat(r, "|"))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut ed, "t"),
+        "/a/b/c.rs|/a|/|b.rs|rs|nil|/home/u|/work|\u{0}raw:61ff"
     );
 }

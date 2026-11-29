@@ -645,6 +645,12 @@ impl Host {
         !self.shared.tasks.borrow().ready.is_empty()
     }
 
+    /// The home directory and the directory Flash started in, for
+    /// `path.home()` and `path.start()`.
+    pub fn set_places(&self, home: &Path, start: &Path) {
+        *self.shared.places.borrow_mut() = (home.to_owned(), start.to_owned());
+    }
+
     /// Live tasks of `owner`.
     pub fn live_tasks(&self, owner: Owner) -> usize {
         self.shared.tasks.borrow().live(owner)
@@ -679,7 +685,7 @@ impl Host {
             let resumed = match answer {
                 None => thread.resume::<mlua::MultiValue>(handle),
                 Some(answer) => {
-                    thread.resume::<mlua::MultiValue>(tasks::answer_value(lua, answer)?)
+                    thread.resume::<mlua::MultiValue>(tasks::answer_values(lua, answer)?)
                 }
             };
             shared.current_task.set(None);

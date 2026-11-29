@@ -72,6 +72,9 @@ pub struct Plugins {
     lazy: Vec<Lazy>,
     /// Whether they were registered.
     registered: bool,
+    /// Home, start and trash directories for plugin files (Stage 13a-2),
+    /// read from the environment once.
+    places: Option<crate::files::Places>,
 }
 
 /// A bundled plugin, and what stands in for it until it loads.
@@ -447,6 +450,81 @@ impl Plugins {
         }
     }
 
+    /// Where plugin paths resolve (the environment's, unless set).
+    pub fn places(&mut self) -> &crate::files::Places {
+        self.places
+            .get_or_insert_with(crate::files::Places::from_env)
+    }
+
+    /// Sets where plugin paths resolve (tests; a frontend with its own).
+    pub fn set_places(&mut self, places: crate::files::Places) {
+        if let Some(host) = &self.host {
+            host.set_places(&places.home, &places.start);
+        }
+        self.places = Some(places);
+    }
+
+    /// Serves a plugin task's file operation or open (Stage 13a-2):
+    /// files on `worker` (or here, at once, without one: a replay, a
+    /// test), opens through the plugin's `open:` grants. The answer goes
+    /// to the host for `ticket`.
+    pub fn serve_io(
+        &mut self,
+        editor: &mut Editor,
+        by: Owner,
+        ticket: u64,
+        op: flash_core::PluginIoOp,
+        worker: Option<&crate::files::Files>,
+    ) -> Effects {
+        let places = self.places().clone();
+        match op {
+            flash_core::PluginIoOp::Fs(op) => {
+                let job = crate::files::job_for(editor, by, op, &places);
+                match worker {
+                    Some(files) => {
+                        if let Err(now) = files.submit(by, ticket, job) {
+                            self.deliver(by, ticket, flash_core::IoAnswer::Fs(now));
+                        }
+                    }
+                    None => {
+                        let result = crate::files::run(&job);
+                        self.deliver(by, ticket, flash_core::IoAnswer::Fs(result));
+                    }
+                }
+                Effects::default()
+            }
+            flash_core::PluginIoOp::Open { path, place } => {
+                let grants = crate::files::open_grants(editor, by, &places);
+                let dirs: Vec<&Path> = grants.iter().map(PathBuf::as_path).collect();
+                let name = editor.owner_name(by).unwrap_or("?").to_owned();
+                let checked = crate::files::check_in(&path, &dirs, true, |p| {
+                    format!(
+                        "plugin {name} may not open {}: add \"open:{}\" to [plugins.{name}] allow",
+                        p.display(),
+                        p.parent().unwrap_or(p).display()
+                    )
+                });
+                match checked {
+                    Ok(path) => {
+                        self.deliver(by, ticket, flash_core::IoAnswer::Open(Ok(())));
+                        editor.open_file(path, place)
+                    }
+                    Err(e) => {
+                        self.deliver(by, ticket, flash_core::IoAnswer::Open(Err(e)));
+                        Effects::default()
+                    }
+                }
+            }
+        }
+    }
+
+    /// The answer for `owner`'s `ticket`, for its task.
+    pub fn deliver(&mut self, owner: Owner, ticket: u64, answer: flash_core::IoAnswer) {
+        if let Some(host) = &mut self.host {
+            host.deliver(owner, ticket, answer);
+        }
+    }
+
     /// The lazy bundled plugins not loaded yet, by name.
     pub fn lazy_names(&self) -> impl Iterator<Item = &str> {
         self.lazy
@@ -544,6 +622,10 @@ impl Plugins {
             let limits = limits_from(editor);
             match Host::new(limits) {
                 Ok(host) => {
+                    let places = self
+                        .places
+                        .get_or_insert_with(crate::files::Places::from_env);
+                    host.set_places(&places.home, &places.start);
                     self.host = Some(host);
                     self.applied = Some(limits);
                 }
