@@ -195,3 +195,37 @@ fn a_save_is_an_event() {
     ed.flush_events();
     assert_eq!(*seen.lock().unwrap(), [EditorEvent::Saved { doc }]);
 }
+
+// ---- Stage 13c-1 T2: visible ----
+
+#[test]
+fn visible_is_sent_when_the_lines_on_screen_or_the_text_change() {
+    let mut ed = Editor::new(40, 6);
+    let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let doc = ed.open(Text::from(text.as_str()), None);
+    let view = ed.open_view(doc).unwrap();
+    ed.flush_events();
+    let seen = collect(&mut ed, EventKinds::VISIBLE);
+    let take = |seen: &Arc<Mutex<Vec<EditorEvent>>>| std::mem::take(&mut *seen.lock().unwrap());
+    // The first flush after subscribing says what is shown.
+    ed.flush_events();
+    assert_eq!(
+        take(&seen),
+        [EditorEvent::Visible {
+            view,
+            first: 0,
+            last: 4
+        }]
+    );
+    // A move inside the screen: nothing.
+    press(&mut ed, "j");
+    assert_eq!(take(&seen), []);
+    // A scroll: once.
+    press(&mut ed, "g e");
+    let got = take(&seen);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(matches!(got[0], EditorEvent::Visible { first, .. } if first > 90));
+    // An edit: once.
+    press(&mut ed, "i x esc");
+    assert_eq!(take(&seen).len(), 1);
+}

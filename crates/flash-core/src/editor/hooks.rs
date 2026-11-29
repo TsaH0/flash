@@ -80,6 +80,13 @@ pub enum EditorEvent {
         width: u16,
         height: u16,
     },
+    /// `view` shows lines `first..=last` (at most; the last may be cut)
+    /// of its document, newly scrolled, resized or edited (Stage 13c).
+    Visible {
+        view: ViewId,
+        first: usize,
+        last: usize,
+    },
 }
 
 impl EditorEvent {
@@ -95,13 +102,14 @@ impl EditorEvent {
             EditorEvent::Saved { .. } => EventKinds::SAVE,
             EditorEvent::FocusGained | EditorEvent::FocusLost => EventKinds::FOCUS,
             EditorEvent::Resized { .. } => EventKinds::RESIZE,
+            EditorEvent::Visible { .. } => EventKinds::VISIBLE,
         }
     }
 }
 
 /// A set of event kinds a subscriber wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct EventKinds(u8);
+pub struct EventKinds(u16);
 
 impl EventKinds {
     pub const DOCUMENT: EventKinds = EventKinds(1);
@@ -113,6 +121,13 @@ impl EventKinds {
     pub const SAVE: EventKinds = EventKinds(32);
     pub const FOCUS: EventKinds = EventKinds(64);
     pub const RESIZE: EventKinds = EventKinds(128);
+    /// A view's lines on screen or its document's revision changed
+    /// (Stage 13c): for decorating what is shown. Not in [`ALL`]: asked
+    /// for by name only, being frequent and only for decorating.
+    ///
+    /// [`ALL`]: EventKinds::ALL
+    pub const VISIBLE: EventKinds = EventKinds(256);
+    /// Every kind but [`VISIBLE`](EventKinds::VISIBLE).
     pub const ALL: EventKinds = EventKinds(255);
     pub const NONE: EventKinds = EventKinds(0);
 
@@ -190,6 +205,8 @@ pub(crate) struct Hooks {
     dispatching: bool,
     /// Delivery rounds so far: a round's subscribers see the same batch.
     rounds: u64,
+    /// What each view showed when its last `Visible` was sent (Stage 13c).
+    visible: std::collections::HashMap<ViewId, (usize, usize, crate::document::Revision)>,
 }
 
 impl fmt::Debug for Hooks {
@@ -319,7 +336,49 @@ impl Editor {
     pub fn flush_events(&mut self) -> Effects {
         let mut fx = self.deliver_queued();
         fx.scroll |= self.sync_visible();
+        // What is on screen, for hooks that decorate it (Stage 13c): one
+        // more round, only if some hook wants it and a view changed.
+        if self.hooks.wanted.intersects(EventKinds::VISIBLE) && self.note_visible() {
+            fx = fx.or(self.deliver_queued());
+            fx.scroll |= self.sync_visible();
+        }
         fx
+    }
+
+    /// Queues a `Visible` event for each view on screen whose lines or
+    /// document revision changed since its last; whether it queued any.
+    /// O(views on screen).
+    fn note_visible(&mut self) -> bool {
+        let shown: Vec<ViewId> = self
+            .tiles()
+            .iter()
+            .map(|&(v, _)| v)
+            .chain(self.panel_panes().iter().map(|&(v, _)| v))
+            .collect();
+        let mut any = false;
+        for view in shown {
+            let Some((v, doc)) = self.view_document(view) else {
+                continue;
+            };
+            let lines = doc.text().line_count();
+            let first = v.top().min(lines.saturating_sub(1));
+            let last = (v.top() + usize::from(v.size().1).max(1))
+                .min(lines)
+                .saturating_sub(1)
+                .max(first);
+            let now = (first, last, doc.revision());
+            if self.hooks.visible.get(&view) != Some(&now) {
+                self.hooks.visible.insert(view, now);
+                self.emit(EditorEvent::Visible { view, first, last });
+                any = true;
+            }
+        }
+        // Closed views' entries go once they pile up.
+        if self.hooks.visible.len() > 2 * self.views.len() + 16 {
+            let views = &self.views;
+            self.hooks.visible.retain(|v, _| views.contains_key(*v));
+        }
+        any
     }
 
     /// The bounded delivery rounds of [`flush_events`](Self::flush_events).
@@ -344,7 +403,8 @@ impl Editor {
             EditorEvent::SelectionChanged { view }
             | EditorEvent::ModeChanged { view, .. }
             | EditorEvent::ViewOpened { view }
-            | EditorEvent::ViewClosed { view } => Some(view),
+            | EditorEvent::ViewClosed { view }
+            | EditorEvent::Visible { view, .. } => Some(view),
             _ => None,
         };
         let doc = match *event {

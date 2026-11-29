@@ -96,6 +96,10 @@ pub(crate) struct Names {
     resize: LuaString,
     width: LuaString,
     height: LuaString,
+    // Stage 13c.
+    visible: LuaString,
+    first: LuaString,
+    last: LuaString,
 }
 
 impl Names {
@@ -118,6 +122,9 @@ impl Names {
             resize: lua.create_string("resize")?,
             width: lua.create_string("width")?,
             height: lua.create_string("height")?,
+            visible: lua.create_string("visible")?,
+            first: lua.create_string("first")?,
+            last: lua.create_string("last")?,
         })
     }
 }
@@ -856,6 +863,16 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
                 t.raw_set(&n.width, width)?;
                 t.raw_set(&n.height, height)?;
             }
+            EditorEvent::Visible {
+                view: v,
+                first,
+                last,
+            } => {
+                t.raw_set(&n.kind, &n.visible)?;
+                t.raw_set(&n.view, view(v)?)?;
+                t.raw_set(&n.first, first)?;
+                t.raw_set(&n.last, last)?;
+            }
             _ => continue,
         }
         // Shared by the round's hooks: frozen, so none sees another's
@@ -881,6 +898,7 @@ pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
                 "save" => EventKinds::SAVE,
                 "focus" => EventKinds::FOCUS,
                 "resize" => EventKinds::RESIZE,
+                "visible" => EventKinds::VISIBLE,
                 "all" => EventKinds::ALL,
                 other => {
                     return Err(mlua::Error::runtime(format!(
