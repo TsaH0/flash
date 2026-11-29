@@ -5215,3 +5215,26 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   - **todo** marks its words in the lines on screen from `visible`
     events and picks among the buffer's. Like git's signs, it starts
     when it loads *(call)*.
+
+## 160 — Stage 13c-3 as built: editor data, read-only marks; `invisible` later
+
+- **Date:** 2026-11-29 (plan `9038772`; report `docs/stages/stage-13c-3.md`).
+- **Decision:**
+  - **Diagnostics are read at once** from their markers, so they are
+    mapped through later edits. There is no `source`: the language-server
+    layer does not keep it.
+  - **The syntax node is a worker query** (`ObjectKind::Node`) awaited in
+    a task. The tree lives only on the syntax worker.
+  - **A plugin's language-server call is outside the editor's one call
+    at a time.** It is its own kind (`PluginSymbols`, `PluginRequest`),
+    it neither cancels nor is cancelled, and it is answered on every
+    outcome (busy included), so a waiting task always resumes. The client
+    fills in `textDocument` and, with `at`, `position`.
+  - **A read-only mark refuses any commit that changes text inside it,**
+    whole, edits and history moves alike. Typing at either end goes in,
+    and the owner's `set_text` still works. It costs one emptiness check
+    per commit while there are none.
+  - **`invisible` waits for the performance stage.** It needs the layout
+    to skip bytes on its hot path. The design (a per-line query of the
+    marker store, guarded by an O(1) count, used by motion too) is in
+    the report, with the benchmark it has to pass.
