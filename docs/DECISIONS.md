@@ -5259,3 +5259,34 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Why:** what cptui's OCR request, a token, and Noctalia's live colors
   need, at the least cost. Each piece reuses what was there: the program
   threads, the fs grants, the config's style parser.
+
+## 162 — Stage 13d-2 as built: terminal panes on alacritty_terminal
+
+- **Date:** 2026-11-29 (plan `f11bd35`; report `docs/stages/stage-13d-2.md`).
+- **Decision:**
+  - **The emulator and the PTY are `alacritty_terminal` 0.26.0** (owner:
+    "do whatever is faster"), in the app crate only: its `Term`, its
+    `tty::Pty` and its `EventLoop` thread per terminal. The core holds a
+    `TermScreen` snapshot per terminal buffer, copied once a frame for
+    the terminals that drew, and stays free of I/O.
+  - **A terminal is a plugin-owned, read-only scratch buffer**; its
+    program is a `run:`-granted program as `ed:run`'s, and its exit runs
+    `on_exit` through the job path (`JobEvent::Exit`).
+  - **The `terminal` mode sends what it does not bind** (keys, pastes,
+    the keys of an abandoned sequence); `esc esc` leaves it, as the
+    owner's Neovim `<Esc><Esc>` does.
+  - **A kill is SIGHUP to the process group, SIGKILL after 1 s**, from a
+    thread of its own; the reader thread drops the PTY and reaps the
+    program, never the main loop.
+  - **The bundled `terminal` plugin** has default grants for the common
+    shells, lazygit and the start directory *(call)*. `C-7` is bound
+    beside `C-/` and `C-_`: crossterm reads 0x1f as `C-7` from a terminal
+    without the kitty protocol (found in the manual run under tmux).
+- **Why:** the terminal and lazygit of the owner's Snacks setup, at the
+  least new code: alacritty's crate is the emulator Zed and Lapce use,
+  and every one of its dependencies was already in the cache.
+- **Changes from the plan:** `ed:terminal_send` and `ed:terminal_kill`
+  reuse the core's `Request::TerminalInput` and `TerminalClose` instead
+  of new `PluginIoOp`s. `path.shell()` and `ed:buffer_close` were added:
+  the plugin API had no way to know `$SHELL`, and an exited terminal's
+  buffer could not be closed (8 per plugin would have run out).
