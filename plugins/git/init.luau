@@ -276,8 +276,13 @@ local function redecorate(ed, v)
     end
 end
 
-local function split(path)
-    local dir, name = string.match(path, "^(.*)[/\\]([^/\\]+)$")
+local function split(p)
+    -- A file opened by a relative path (`flash a.rs`) is under the start
+    -- directory (Stage 13e: it had no signs and no blame).
+    if string.sub(p, 1, 1) ~= "/" then
+        p = path.join(path.start(), p)
+    end
+    local dir, name = string.match(p, "^(.*)[/\\]([^/\\]+)$")
     if dir == "" then
         dir = "/"
     end
