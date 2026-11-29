@@ -234,6 +234,8 @@ enum Msg {
     Procs(flash_app::procs::Done),
     /// A plugin job's output or exit (Stage 13b).
     Job(Owner, u64, flash_core::procjob::JobEvent),
+    /// A plugin watch's batch of events (Stage 13d).
+    Watch(Owner, u64, Vec<flash_core::fsjob::WatchEvent>),
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -445,6 +447,16 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         plugins.set_jobs(flash_app::procs::Jobs::new(move |owner, id, event| {
             send(Msg::Job(owner, id, event))
         }));
+        // File watches (Stage 13d): without inotify, `ed:watch` says so.
+        let send = sender(&tx);
+        match flash_app::watch::Watcher::spawn(move |owner, id, events| {
+            send(Msg::Watch(owner, id, events))
+        }) {
+            Ok(watcher) => plugins.set_watcher(watcher),
+            Err(e) => {
+                editor.notify(format_args!("file watching is off: {e}"));
+            }
+        }
     }
     // Shell runs (Stage 11c-1). Its wake runs under the runner's lock:
     // the send never blocks and never calls back into the runner. Each
@@ -1048,6 +1060,7 @@ fn run_loop(
                     .plugins
                     .deliver(done.owner, done.ticket, done.answer),
                 Msg::Job(owner, id, event) => workers.plugins.job_event(owner, id, event),
+                Msg::Watch(owner, id, events) => workers.plugins.watch_event(owner, id, events),
                 Msg::Search(done) => redraw |= editor.search_done(done).needs_redraw(),
                 Msg::Syntax(done) => redraw |= editor.syntax_done(done).needs_redraw(),
                 Msg::Lsp(event) => {

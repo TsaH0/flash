@@ -1158,6 +1158,29 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         noted(lua, fx);
         lua.create_any_userdata(crate::boundary::Job(owner, id))
     });
+    // `ed:watch(path, fn(ed, events))` -> Watch (Stage 13d D3): a file, or
+    // a directory's entries, through an `fs.read` grant the frontend
+    // checks; `fn` gets each batch of `{path, kind}`. Not a task call.
+    reg.add_method_mut("watch", |lua, ed, (path, f): (String, Function)| {
+        use flash_core::fsjob::MAX_WATCHES;
+        let path = fs_path(&path)?;
+        let owner = ed.acting();
+        let shared = shared_of(lua)?;
+        let id = {
+            let mut tasks = shared.tasks.borrow_mut();
+            if tasks.watches.values().filter(|w| w.owner == owner).count() >= MAX_WATCHES {
+                return Err(err(format!("watch: at most {MAX_WATCHES} per plugin")));
+            }
+            let f = lua.create_registry_value(f)?;
+            tasks.next_job += 1;
+            let id = tasks.next_job;
+            tasks.watches.insert(id, crate::tasks::WatchFn { owner, f });
+            id
+        };
+        let fx = ed.ask_plugin_io(owner, id, flash_core::PluginIoOp::Watch { path });
+        noted(lua, fx);
+        lua.create_any_userdata(crate::boundary::Watch(id))
+    });
     // ---- What the explorer and `:plugin-panel` read (Stage 13a-2 T7) ----
     // `ed:path(v)`: the file view `v` shows (its exact form), or nil.
     reg.add_method("path", |_, ed, v: AnyUserData| {
