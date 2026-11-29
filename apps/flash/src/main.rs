@@ -812,6 +812,10 @@ fn handle_requests(
                 continue;
             }
             flash_lsp::Handled::Busy { .. } => {
+                // A plugin's call is answered so its task resumes (13c).
+                if let Some(id) = call {
+                    editor.plugin_lsp_refused(id, "language server busy");
+                }
                 handled.redraw |= editor.notify("language server busy").needs_redraw();
                 continue;
             }

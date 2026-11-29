@@ -478,6 +478,8 @@ fn main() {
                 json!(open.join("\n"))
             }
             "flash/text" => json!(docs.get(params["uri"].as_str().unwrap_or_default())),
+            // A plugin's request (Stage 13c): its params back.
+            "flash/echo" => params.clone(),
             "textDocument/hover" => {
                 let p = &params["position"];
                 json!({ "contents": { "kind": "plaintext", "value": format!("hover {}:{} cancelled {cancelled}", p["line"], p["character"]) } })

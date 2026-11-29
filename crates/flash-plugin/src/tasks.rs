@@ -48,8 +48,10 @@ pub(crate) const YIELDING: &[&str] = &[
     "fs_trash",
     "fs_remove",
     "open",
-    // Stage 13c: the syntax node at an offset.
+    // Stage 13c: the syntax node at an offset; language-server calls.
     "syntax_node",
+    "symbols",
+    "lsp_request",
 ];
 
 /// Calls a task handle yields on only when their first argument is a
@@ -311,6 +313,33 @@ pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::M
         IoAnswer::Pick(Some(i)) => one(Value::Integer(i as i64 + 1)),
         IoAnswer::Pick(None) => one(Value::Nil),
         // The innermost node, each with its `parent` (Stage 13c).
+        IoAnswer::Lsp(Err(why)) => fail(&why),
+        IoAnswer::Lsp(Ok(flash_core::PluginLsp::Json(value))) => {
+            let null = crate::services::json_null(lua)?;
+            one(crate::libs::from_json(lua, &value, &null, 0)?)
+        }
+        IoAnswer::Lsp(Ok(flash_core::PluginLsp::Symbols(symbols))) => {
+            let list = lua.create_table_with_capacity(symbols.len(), 0)?;
+            for s in &symbols {
+                let t = lua.create_table_with_capacity(0, 7)?;
+                t.raw_set("name", s.name.as_str())?;
+                t.raw_set("kind", flash_core::lsp::symbol_kind_name(s.kind))?;
+                if let Some(c) = &s.container {
+                    t.raw_set("container", c.as_str())?;
+                }
+                let l = &s.location;
+                t.raw_set("line", l.line)?;
+                t.raw_set("character", l.character)?;
+                if let Some((_, _, at)) = l.open {
+                    t.raw_set("start", at)?;
+                }
+                if let Some(end) = l.end.and_then(|e| e.offset) {
+                    t.raw_set("end", end)?;
+                }
+                list.raw_push(t)?;
+            }
+            one(Value::Table(list))
+        }
         IoAnswer::Node(None) => one(Value::Nil),
         IoAnswer::Node(Some(nodes)) => {
             let mut parent = Value::Nil;

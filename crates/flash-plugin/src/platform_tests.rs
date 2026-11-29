@@ -1089,3 +1089,75 @@ fn diagnostics_read_as_they_stand_now() {
     press(&mut ed, "i x ret esc");
     assert_eq!(run(&mut ed, "diag"), "2:4-2:7 18 warning unused");
 }
+
+#[test]
+fn a_task_asks_the_language_server_for_symbols_and_its_own_request() {
+    use flash_core::lsp::{Location, Reply, ReplyBody, Symbol};
+    let (mut ed, doc, _) = attached("fn main() {}\n");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("ask", "", function(ed)
+            ed:task(function(ed)
+                local r = ed:lsp_request(ed:focus(), "custom/x", { a = 1 }, { at = 3 })
+                local s = ed:symbols(ed:focus())
+                local bad, why = ed:lsp_request(ed:focus(), "custom/y")
+                ed:notify(r.answer .. " " .. s[1].name .. " " .. s[1].kind .. " "
+                    .. s[1].start .. " " .. tostring(bad) .. " " .. why)
+            end)
+        end)"#,
+    )
+    .unwrap();
+    run(&mut ed, "ask");
+    let calls = |ed: &mut Editor| -> Vec<flash_core::lsp::Call> {
+        ed.take_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                flash_core::Request::LspCall(c) => Some(c),
+                _ => None,
+            })
+            .collect()
+    };
+    let answer = |ed: &mut Editor, call: &flash_core::lsp::Call, body| {
+        ed.lsp_reply(Reply {
+            id: call.id,
+            session: 7,
+            doc: call.doc,
+            revision: call.revision,
+            body,
+        });
+    };
+    h.resume_due(&mut ed, FRAME);
+    let c = calls(&mut ed);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(c[0].offset, 3);
+    answer(
+        &mut ed,
+        &c[0],
+        ReplyBody::Json(serde_json::json!({ "answer": "yes" })),
+    );
+    h.resume_due(&mut ed, FRAME);
+    let c = calls(&mut ed);
+    let revision = ed.document(doc).unwrap().revision();
+    let main = Symbol {
+        name: "main".into(),
+        kind: 12,
+        container: None,
+        location: Location {
+            path: "a.rs".into(),
+            open: Some((doc, revision, 3)),
+            line: 0,
+            character: 3,
+            utf16: false,
+            end: None,
+        },
+    };
+    answer(&mut ed, &c[0], ReplyBody::Symbols(vec![main]));
+    h.resume_due(&mut ed, FRAME);
+    let c = calls(&mut ed);
+    answer(&mut ed, &c[0], ReplyBody::Failed("method not found".into()));
+    h.resume_due(&mut ed, FRAME);
+    assert_eq!(ed.message(), "yes main function 3 nil method not found");
+}

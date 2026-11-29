@@ -492,6 +492,10 @@ impl Editor {
 
     /// [`Editor::lsp_reply`], also saying what became of the reply.
     pub fn lsp_reply_outcome(&mut self, reply: Reply) -> (Effects, ReplyOutcome) {
+        // A plugin's call is answered to its task (Stage 13c).
+        let Some(reply) = self.plugin_lsp_reply(reply) else {
+            return (Effects::default(), ReplyOutcome::Stale);
+        };
         // The answer acts with the authority of whoever asked: a plugin's
         // definition opens no file (owner review of 12c).
         let asker = self.plugins.lsp_call;
@@ -578,6 +582,8 @@ impl Editor {
                 let fx = self.show_popup(&call, PopupContent::Completion { items, selected: 0 });
                 (fx, Used)
             }
+            // Only a plugin's call is answered so, and those go first.
+            ReplyBody::Json(_) => stale,
         }
     }
 

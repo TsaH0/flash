@@ -73,6 +73,7 @@ mod pending_keys;
 mod picker;
 pub use pending_keys::{Continuation, PendingKeys};
 mod plugin_data;
+pub use plugin_data::PluginLsp;
 mod plugin_pick;
 mod plugin_state;
 mod prompt;
@@ -480,6 +481,8 @@ pub struct Editor {
     next_object_request: u64,
     /// Plugins' syntax node questions in flight (Stage 13c D8).
     node_asks: Vec<plugin_data::NodeAsk>,
+    /// Plugins' language-server calls in flight (Stage 13c D8).
+    lsp_asks: Vec<plugin_data::LspAsk>,
     /// Jump labels waiting for their letters (Stage 11b-2).
     labels: Option<labels::JumpLabels>,
     /// The completion `auto-completion` will ask for after a pause.
@@ -612,6 +615,7 @@ impl Editor {
             object_request: None,
             next_object_request: 1,
             node_asks: Vec::new(),
+            lsp_asks: Vec::new(),
             labels: None,
             auto_completion: None,
             yank_flash: None,

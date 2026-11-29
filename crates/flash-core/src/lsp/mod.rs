@@ -231,6 +231,30 @@ pub enum CallKind {
     WorkspaceSymbols {
         query: String,
     },
+    /// A plugin's `textDocument/documentSymbol` (Stage 13c): answered as
+    /// [`DocumentSymbols`](CallKind::DocumentSymbols), but it neither
+    /// cancels the editor's own call nor is cancelled by it.
+    PluginSymbols,
+    /// A plugin's request `method` with `params` (Stage 13c), answered with
+    /// the raw result ([`ReplyBody::Json`]). The client adds
+    /// `textDocument` to an object `params` without one, and `position`
+    /// (the call's offset, in the server's encoding) when `position` is
+    /// set. It cancels nothing and is not cancelled.
+    PluginRequest {
+        method: String,
+        params: serde_json::Value,
+        position: bool,
+    },
+}
+
+impl CallKind {
+    /// A plugin's call: outside the editor's one-at-a-time calls.
+    pub fn is_plugin(&self) -> bool {
+        matches!(
+            self,
+            CallKind::PluginSymbols | CallKind::PluginRequest { .. }
+        )
+    }
 }
 
 /// A request to a document's server about the byte `offset` of its text
@@ -346,6 +370,8 @@ pub enum ReplyBody {
     /// The items that match the word before the call's offset, in the
     /// order to show them ([`matching`]): the editor uses them as given.
     Completion(Vec<CompletionItem>),
+    /// A plugin request's result as the server gave it (Stage 13c).
+    Json(serde_json::Value),
     /// The server failed or restarted, or the call was stale or could
     /// not be sent.
     Failed(String),
