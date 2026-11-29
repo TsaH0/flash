@@ -56,6 +56,13 @@ local function git(ed, args, stdin, cwd)
     return r.stdout
 end
 
+-- The branch checked out, for the status line (the `git` service, Stage
+-- 13e). In a task.
+local function read_branch(ed)
+    local out = git(ed, { "rev-parse", "--abbrev-ref", "HEAD" })
+    S.branch = out and (string.gsub(out, "%s+$", "")) or nil
+end
+
 local function line_of(ed, v)
     local r = ed:ranges(v)
     return ed:lines(v, { r[2] })[1] + 1
@@ -242,6 +249,28 @@ local MAX_BYTES = 1024 * 1024
 S.base = {}
 S.drawn = {}
 S.timer = nil
+-- view -> {rev, list, none?}: the hunks the signs were drawn from (Stage
+-- 13e); view -> the sign items; view -> {line, text}: line blame shown.
+S.hunks = {}
+S.items = {}
+S.blame = {}
+
+-- View `v`'s git decorations: its signs and its line blame. The git
+-- plugin marks nothing else in files, so all its marks there are these.
+local function redecorate(ed, v)
+    ed:unmark(v)
+    local items = {}
+    for _, it in ipairs(S.items[v] or {}) do
+        items[#items + 1] = it
+    end
+    local b = S.blame[v]
+    if b ~= nil and b.line < ed:line_count(v) then
+        items[#items + 1] = { line = b.line, text = b.text, text_scope = "ui.virtual-text" }
+    end
+    if #items > 0 then
+        ed:decorate(v, items)
+    end
+end
 
 local function split(path)
     local dir, name = string.match(path, "^(.*)[/\\]([^/\\]+)$")
@@ -304,9 +333,7 @@ local function signs_for(ed, v, force)
         return
     end
     S.drawn[v] = rev
-    -- The git plugin marks nothing else in files, so all its marks there
-    -- are signs.
-    ed:unmark(v)
+    S.hunks[v] = { rev = rev, list = hunks or {}, none = hunks == nil }
     local n = ed:line_count(v)
     local items = {}
     for _, s in ipairs(hunks and model.signs(hunks) or {}) do
@@ -314,9 +341,8 @@ local function signs_for(ed, v, force)
             items[#items + 1] = { line = s.line, sign = s.sign, sign_scope = s.scope }
         end
     end
-    if #items > 0 then
-        ed:decorate(v, items)
-    end
+    S.items[v] = items
+    redecorate(ed, v)
 end
 
 -- `signs_for(v, force)` in a task of its own, unless one is waiting to
@@ -359,6 +385,7 @@ local function act(ed, args, done)
             ed:notify("git: " .. done)
         end
         refresh_signs(ed, nil, true)
+        read_branch(ed)
         if alive(ed) then
             load(ed, line_of(ed, ed:panel_pane(S.panel, 1)))
         end
@@ -637,6 +664,338 @@ for _, mode in ipairs({ "normal", "insert" }) do
     })
 end
 
+-- ---- Hunks, blame and browse (Stage 13e D4) ----
+
+local function live(ed, v)
+    return v ~= nil and (pcall(ed.revision, ed, v))
+end
+
+-- The line of the primary cursor (a forward range's head is past it).
+local function cursor_line(ed, v)
+    local r = ed:ranges(v)
+    local at = r[2] > r[1] and r[2] - 1 or r[2]
+    return ed:lines(v, { at })[1]
+end
+
+-- View `v`'s hunks for its text now, worked out again if it changed; nil
+-- outside a repository. In a task.
+local function hunks_now(ed, v)
+    local h = S.hunks[v]
+    if h == nil or h.rev ~= ed:revision(v) then
+        signs_for(ed, v, true)
+        h = S.hunks[v]
+    end
+    if h == nil or h.none or h.rev ~= ed:revision(v) then
+        return nil
+    end
+    return h.list, h.rev
+end
+
+-- The focused file view and its path, or nil.
+local function file_view(ed)
+    local v = ed:focus()
+    local file = v and ed:path(v)
+    if file == nil then
+        return nil
+    end
+    return v, file
+end
+
+local function hunk_jump(ed, dir)
+    local v = file_view(ed)
+    if v == nil then
+        return
+    end
+    ed:task(function(ed)
+        local list = hunks_now(ed, v)
+        local line = list and model.next_hunk(list, cursor_line(ed, v), dir)
+        if line == nil then
+            ed:notify("git: no hunks")
+            return
+        end
+        local start = ed:line_spans(v, { line })[1]
+        ed:set_ranges(v, { start, start })
+    end)
+end
+
+ed:command("git-hunk-next", "Go to the next changed hunk of the file (against the index)", function(ed)
+    hunk_jump(ed, 1)
+end)
+ed:command("git-hunk-prev", "Go to the previous changed hunk of the file", function(ed)
+    hunk_jump(ed, -1)
+end)
+
+-- The hunk under view `v`'s cursor and the revision it is of, or nil
+-- (said). In a task.
+local function hunk_here(ed, v)
+    local list, rev = hunks_now(ed, v)
+    local h = list and model.hunk_at(list, cursor_line(ed, v))
+    if h == nil then
+        ed:notify(list and "git: no hunk here" or "git: not in the index")
+    end
+    return h, rev
+end
+
+-- `file`'s directory, its path from the repository's top, and the top.
+-- In a task.
+local function where(ed, file)
+    local dir, name = split(file)
+    local prefix = git(ed, { "rev-parse", "--show-prefix" }, nil, dir)
+    local top = git(ed, { "rev-parse", "--show-toplevel" }, nil, dir)
+    if prefix == nil or top == nil then
+        return nil
+    end
+    return dir, (string.gsub(prefix, "%s+$", "")) .. name, (string.gsub(top, "%s+$", ""))
+end
+
+ed:command("git-hunk-stage", "Stage the hunk under the cursor (its lines as the buffer has them)", function(ed)
+    local v, file = file_view(ed)
+    if v == nil then
+        return
+    end
+    ed:task(function(ed)
+        local h = hunk_here(ed, v)
+        if h == nil then
+            return
+        end
+        local dir, rel, top = where(ed, file)
+        if dir == nil then
+            ed:notify("git: not in a repository")
+            return
+        end
+        local old = string.split(base_of(ed, file) or "", "\n")
+        local new = string.split(ed:text(v, 0, ed:len(v)), "\n")
+        local _, err = git(ed, { "-C", top, "apply", "--cached", "--unidiff-zero", "-" }, model.patch(rel, old, new, h), dir)
+        if err ~= nil then
+            ed:notify("git: " .. err)
+            return
+        end
+        ed:notify("git: staged the hunk")
+        refresh_signs(ed, nil, true)
+    end)
+end)
+
+ed:command("git-hunk-reset", "Put the index's lines back in place of the hunk under the cursor", function(ed)
+    local v, file = file_view(ed)
+    if v == nil then
+        return
+    end
+    ed:task(function(ed)
+        local h, rev = hunk_here(ed, v)
+        if h == nil then
+            return
+        end
+        local old = string.split(base_of(ed, file) or "", "\n")
+        local a0, an, b0, bn = h[1], h[2], h[3], h[4]
+        local n = ed:line_count(v)
+        local function start_of(line)
+            if line >= n then
+                return ed:len(v)
+            end
+            return ed:line_spans(v, { line })[1]
+        end
+        local text = {}
+        for i = a0 + 1, a0 + an do
+            text[#text + 1] = (old[i] or "") .. "\n"
+        end
+        if ed:propose(v, rev, { start_of(b0), start_of(b0 + bn), table.concat(text) }) == nil then
+            ed:notify("git: the buffer changed; try again")
+        end
+    end)
+end)
+
+S.preview = { buf = buf("hunk", true), panel = nil }
+
+local function close_preview(ed)
+    if S.preview.panel ~= nil and (pcall(ed.panel_pane, ed, S.preview.panel, 1)) then
+        ed:panel_close(S.preview.panel)
+    end
+    S.preview.panel = nil
+end
+actions.close_preview = close_preview
+
+ed:command("git-hunk-preview", "Show the hunk under the cursor: its removed and added lines", function(ed)
+    local v, file = file_view(ed)
+    if v == nil then
+        return
+    end
+    ed:task(function(ed)
+        local h = hunk_here(ed, v)
+        if h == nil then
+            return
+        end
+        local old = string.split(base_of(ed, file) or "", "\n")
+        local new = string.split(ed:text(v, 0, ed:len(v)), "\n")
+        local lines = string.split(model.patch("x", old, new, h), "\n")
+        -- Without the file headers; the last split is the empty tail.
+        local shown = table.concat(lines, "\n", 4, #lines - 1)
+        ed:set_text(S.preview.buf, shown)
+        close_preview(ed)
+        S.preview.panel = ed:panel({
+            kind = "dock",
+            side = "bottom",
+            size = math.min(#lines - 4, 20) + 2,
+            title = "hunk",
+            panes = { { buffer = S.preview.buf } },
+            focus = 1,
+        })
+    end)
+end)
+
+-- Line `line` (0-based) of view `v`'s buffer, blamed against its text now:
+-- "<author>, <date>: <summary>", or nil and why. In a task.
+local function blame_text(ed, v, line)
+    local dir, name = split(ed:path(v))
+    local args = { "blame", "-L", (line + 1) .. "," .. (line + 1), "--porcelain" }
+    local stdin = nil
+    local len = ed:len(v)
+    if len <= MAX_BYTES then
+        args[#args + 1] = "--contents"
+        args[#args + 1] = "-"
+        stdin = ed:text(v, 0, len)
+    end
+    args[#args + 1] = "--"
+    args[#args + 1] = name
+    local out, err = git(ed, args, stdin, dir)
+    if out == nil then
+        return nil, err
+    end
+    local b = model.blame(out)
+    if b == nil then
+        return nil, "no blame for that line"
+    end
+    if not b.committed then
+        return "not committed yet"
+    end
+    return b.author .. ", " .. model.date(b.time) .. ": " .. b.summary
+end
+
+ed:command("git-blame-line", "Who last changed the cursor's line, when and why (a toast)", function(ed)
+    local v = file_view(ed)
+    if v == nil then
+        return
+    end
+    local line = cursor_line(ed, v)
+    ed:task(function(ed)
+        local text, err = blame_text(ed, v, line)
+        if text == nil then
+            ed:notify("git: " .. err)
+            return
+        end
+        ed:toast(text, { ms = 6000 })
+    end)
+end)
+
+ed:command("git-browse", "The web page of the file at HEAD and the cursor's line (opened with a run:xdg-open grant)", function(ed)
+    local v, file = file_view(ed)
+    if v == nil then
+        return
+    end
+    local line = cursor_line(ed, v)
+    ed:task(function(ed)
+        local dir, rel = where(ed, file)
+        if dir == nil then
+            ed:notify("git: not in a repository")
+            return
+        end
+        local remote, err = git(ed, { "remote", "get-url", "origin" }, nil, dir)
+        if remote == nil then
+            ed:notify("git: " .. err)
+            return
+        end
+        local sha = git(ed, { "rev-parse", "HEAD" }, nil, dir) or ""
+        local url = model.web_url(remote, (string.gsub(sha, "%s+$", "")), rel, line + 1)
+        if url == nil then
+            ed:notify("git: no web page known for " .. (string.gsub(remote, "%s+$", "")))
+        elseif ed:granted("run:xdg-open") then
+            local r, why = ed:run({ cmd = { "xdg-open", url } })
+            ed:notify(r and ("git: opened " .. url) or ("git: " .. why))
+        else
+            ed:notify(url .. "  (allow run:xdg-open to open it)")
+        end
+    end)
+end)
+
+-- Line blame (`space u b`): the cursor line's blame at its end, 500 ms
+-- after the cursor rests. Its selection hook is made on first use, and
+-- does nothing while off.
+S.line_blame = false
+S.blame_timer = nil
+local blame_hooked = false
+
+local function blame_cursor(ed)
+    local v = file_view(ed)
+    if v == nil then
+        return
+    end
+    local line = cursor_line(ed, v)
+    ed:task(function(ed)
+        local text = blame_text(ed, v, line)
+        if text == nil or not S.line_blame or not live(ed, v) then
+            return
+        end
+        if ed:focus() ~= v or cursor_line(ed, v) ~= line then
+            return
+        end
+        S.blame[v] = { line = line, text = "    " .. text }
+        redecorate(ed, v)
+    end)
+end
+
+local function clear_blame(ed, keep)
+    for v, b in pairs(S.blame) do
+        local ok, l = pcall(cursor_line, ed, v)
+        if not ok or not keep or l ~= b.line then
+            S.blame[v] = nil
+            if ok then
+                redecorate(ed, v)
+            end
+        end
+    end
+end
+
+ed:command("git-blame-toggle", "Show who last changed the cursor's line, at its end, as it rests", function(ed)
+    S.line_blame = not S.line_blame
+    if not blame_hooked then
+        blame_hooked = true
+        ed:on("selection", function(ed)
+            if not S.line_blame then
+                return
+            end
+            clear_blame(ed, true)
+            if S.blame_timer then
+                S.blame_timer:cancel()
+            end
+            S.blame_timer = ed:after(500, function(ed)
+                S.blame_timer = nil
+                blame_cursor(ed)
+            end)
+        end)
+    end
+    if S.line_blame then
+        blame_cursor(ed)
+    else
+        clear_blame(ed, false)
+    end
+    ed:notify("git: line blame " .. (S.line_blame and "on" or "off"))
+end)
+
+-- What the status line shows of the file in view `v` (a service: it
+-- reads what the signs keep, and runs no git).
+ed:provide("git", {
+    counts = function(ed, v)
+        local h = S.hunks[v]
+        local added, changed, removed = 0, 0, 0
+        if h ~= nil and not h.none then
+            added, changed, removed = model.counts(h.list)
+        end
+        return { branch = S.branch, added = added, changed = changed, removed = removed }
+    end,
+})
+ed:task(read_branch)
+
+ed:bind_local(S.preview.buf, "normal", { q = "git-do close_preview", esc = "git-do close_preview" })
+
 -- Signs for files as they open, 300 ms after the last edit, and again
 -- from the index on focus (git may have run elsewhere). The hook on edits
 -- only moves a timer.
@@ -647,10 +1006,12 @@ ed:on("view, save, focus, document", function(ed, events)
             queue(ed, e.view, false)
         elseif e.kind == "view-closed" then
             S.drawn[e.view] = nil
+            S.hunks[e.view], S.items[e.view], S.blame[e.view] = nil, nil, nil
         elseif e.kind == "saved" then
             refresh_signs(ed, e.buffer)
         elseif e.kind == "focus-gained" then
             refresh_signs(ed, nil, true)
+            ed:task(read_branch)
         elseif e.kind == "document" then
             if S.timer then
                 S.timer:cancel()
