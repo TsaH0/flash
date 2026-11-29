@@ -223,6 +223,48 @@ local function close(ed)
     S.panel = nil
 end
 
+-- ---- Signs (Stage 13c): added, changed and removed lines of a file ----
+
+-- The signs of view `v`'s file, from `git diff -U0` against the index
+-- (the file as saved). Silent for a file outside a repository. In a task.
+local function signs_for(ed, v)
+    local file = ed:path(v)
+    if file == nil then
+        return
+    end
+    local out = git(ed, { "diff", "-U0", "--no-color", "--", file })
+    if out == nil then
+        return
+    end
+    -- The view may have closed while git ran.
+    local ok = pcall(ed.unmark, ed, v)
+    if not ok then
+        return
+    end
+    local signs = model.hunks(out)
+    local n = ed:line_count(v)
+    local items = {}
+    for _, s in ipairs(signs) do
+        if s.line < n then
+            items[#items + 1] = { line = s.line, sign = s.sign, sign_scope = s.scope }
+        end
+    end
+    if #items > 0 then
+        pcall(ed.decorate, ed, v, items)
+    end
+end
+
+-- Every open view of `buffer` (or every view), its signs again.
+local function refresh_signs(ed, buffer)
+    for _, v in ipairs(ed:views()) do
+        if buffer == nil or ed:buffer_of(v) == buffer then
+            ed:task(function(ed)
+                signs_for(ed, v)
+            end)
+        end
+    end
+end
+
 -- Runs `git args` and refreshes; says git's words if it failed.
 local function act(ed, args, done)
     ed:task(function(ed)
@@ -236,6 +278,7 @@ local function act(ed, args, done)
             load(ed, line_of(ed, ed:panel_pane(S.panel, 1)))
         end
     end)
+    refresh_signs(ed, nil)
 end
 
 -- The files a row stands for: its own, or its section's (on a header).
@@ -315,6 +358,7 @@ function actions.discard(ed)
         end
         local out, err = git(ed, args)
         ed:notify(out and ("git: discarded " .. what) or ("git: " .. err))
+        refresh_signs(ed, nil)
         if alive(ed) then
             load(ed, line_of(ed, ed:panel_pane(S.panel, 1)))
         end
@@ -508,6 +552,21 @@ for _, mode in ipairs({ "normal", "insert" }) do
         ["C-c C-k"] = "git-do abandon",
     })
 end
+
+-- Signs for files as they open and are saved, and for those open now.
+ed:on("view, save", function(ed, events)
+    for _, e in ipairs(events) do
+        if e.kind == "view-opened" then
+            local v = e.view
+            ed:task(function(ed)
+                signs_for(ed, v)
+            end)
+        elseif e.kind == "saved" then
+            refresh_signs(ed, e.buffer)
+        end
+    end
+end)
+refresh_signs(ed, nil)
 
 -- The right pane follows the cursor.
 ed:on("selection", { buffer = S.list }, function(ed)

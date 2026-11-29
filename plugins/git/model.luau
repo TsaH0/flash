@@ -106,4 +106,29 @@ function M.message(text)
     return table.concat(lines, "\n")
 end
 
+-- `git diff -U0` of one file: its signs, {line (0-based), sign, scope}.
+-- A hunk "@@ -a,b +c,d @@" adds d lines at c when b is 0, removes b lines
+-- after c when d is 0 (a sign on line c, or the first line), and
+-- changes d lines otherwise.
+function M.hunks(out)
+    local signs = {}
+    for b, c, d in string.gmatch(out, "\n?@@ %-%d+,?(%d*) %+(%d+),?(%d*) @@") do
+        local old = b == "" and 1 or tonumber(b)
+        local start = tonumber(c)
+        local new = d == "" and 1 or tonumber(d)
+        if new == 0 then
+            signs[#signs + 1] = { line = math.max(start - 1, 0), sign = "_", scope = "ui.sign.removed" }
+        else
+            local sign, scope = "~", "ui.sign.changed"
+            if old == 0 then
+                sign, scope = "+", "ui.sign.added"
+            end
+            for l = start, start + new - 1 do
+                signs[#signs + 1] = { line = l - 1, sign = sign, scope = scope }
+            end
+        end
+    end
+    return signs
+end
+
 return M
