@@ -767,116 +767,129 @@ fn handle_requests(
     syntax: Syntax,
 ) -> io::Result<Handled> {
     let mut handled = Handled::default();
-    let taking = timed.then(Instant::now);
-    let requests = match syntax {
-        Syntax::Build => editor.take_requests(),
-        Syntax::Later => editor.take_requests_except_syntax(),
-    };
-    handled.take_ns = taking.map_or(0, |t| nanos(t.elapsed()));
-    for request in requests {
-        let request = match request {
-            Request::Search(job) => {
-                workers.searcher.submit(job);
-                continue;
-            }
-            Request::Syntax(job) => {
-                workers.syntax.submit(job);
-                continue;
-            }
-            Request::SyntaxClose(doc) => {
-                workers.syntax.close(doc);
-                continue;
-            }
-            Request::Compile(job) => {
-                workers.runner.compile(job);
-                continue;
-            }
-            Request::Filter(job) => {
-                workers.runner.filter(job);
-                continue;
-            }
-            Request::StopRun(id) => {
-                workers.runner.stop(id);
-                continue;
-            }
-            Request::PickerMatch(job) => {
-                workers.picker.submit_match(job);
-                continue;
-            }
-            Request::PickerWalk(job) => {
-                workers.picker.submit_walk(job);
-                continue;
-            }
-            Request::PickerPreview(job) => {
-                workers.picker.submit_preview(job);
-                continue;
-            }
-            Request::PickerSearch(job) => {
-                workers.picker.submit_search(job);
-                continue;
-            }
-            Request::TerminalInput { doc, bytes } => {
-                workers.plugins.terminal_write(doc, bytes);
-                continue;
-            }
-            Request::TerminalClose { doc } => {
-                workers.plugins.terminal_close(doc);
-                continue;
-            }
-            other => other,
+    // A plugin request served can queue more (a lazy plugin loaded, then
+    // the command it stood for: a save): those in the same pass, so a key
+    // typed next sees them (Stage 13e; at most `ROUNDS`, as a replay).
+    for _ in 0..flash_app::replay::ROUNDS {
+        let taking = timed.then(Instant::now);
+        let requests = match syntax {
+            Syntax::Build => editor.take_requests(),
+            Syntax::Later => editor.take_requests_except_syntax(),
         };
-        // Language-server requests: queued, never waited for (syncs merge
-        // per document; only a call can be refused).
-        let call = match &request {
-            Request::LspCall(c) => Some(c.id),
-            _ => None,
-        };
-        let request = match workers.lsp.handle(request) {
-            flash_lsp::Handled::Queued => {
-                if let Some(id) = call {
-                    workers.lsp_times.sent(id, Instant::now());
+        handled.take_ns += taking.map_or(0, |t| nanos(t.elapsed()));
+        if requests.is_empty() {
+            break;
+        }
+        let mut served_plugin = false;
+        for request in requests {
+            let request = match request {
+                Request::Search(job) => {
+                    workers.searcher.submit(job);
+                    continue;
                 }
-                continue;
-            }
-            flash_lsp::Handled::Busy { .. } => {
-                // A plugin's call is answered so its task resumes (13c).
-                if let Some(id) = call {
-                    editor.plugin_lsp_refused(id, "language server busy");
+                Request::Syntax(job) => {
+                    workers.syntax.submit(job);
+                    continue;
                 }
-                handled.redraw |= editor.notify("language server busy").needs_redraw();
-                continue;
+                Request::SyntaxClose(doc) => {
+                    workers.syntax.close(doc);
+                    continue;
+                }
+                Request::Compile(job) => {
+                    workers.runner.compile(job);
+                    continue;
+                }
+                Request::Filter(job) => {
+                    workers.runner.filter(job);
+                    continue;
+                }
+                Request::StopRun(id) => {
+                    workers.runner.stop(id);
+                    continue;
+                }
+                Request::PickerMatch(job) => {
+                    workers.picker.submit_match(job);
+                    continue;
+                }
+                Request::PickerWalk(job) => {
+                    workers.picker.submit_walk(job);
+                    continue;
+                }
+                Request::PickerPreview(job) => {
+                    workers.picker.submit_preview(job);
+                    continue;
+                }
+                Request::PickerSearch(job) => {
+                    workers.picker.submit_search(job);
+                    continue;
+                }
+                Request::TerminalInput { doc, bytes } => {
+                    workers.plugins.terminal_write(doc, bytes);
+                    continue;
+                }
+                Request::TerminalClose { doc } => {
+                    workers.plugins.terminal_close(doc);
+                    continue;
+                }
+                other => other,
+            };
+            // Language-server requests: queued, never waited for (syncs merge
+            // per document; only a call can be refused).
+            let call = match &request {
+                Request::LspCall(c) => Some(c.id),
+                _ => None,
+            };
+            let request = match workers.lsp.handle(request) {
+                flash_lsp::Handled::Queued => {
+                    if let Some(id) = call {
+                        workers.lsp_times.sent(id, Instant::now());
+                    }
+                    continue;
+                }
+                flash_lsp::Handled::Busy { .. } => {
+                    // A plugin's call is answered so its task resumes (13c).
+                    if let Some(id) = call {
+                        editor.plugin_lsp_refused(id, "language server busy");
+                    }
+                    handled.redraw |= editor.notify("language server busy").needs_redraw();
+                    continue;
+                }
+                flash_lsp::Handled::NotLsp(request) => request,
+            };
+            let request = match workers.io.submit(editor, request) {
+                Ok(fx) => {
+                    handled.redraw |= fx.needs_redraw();
+                    continue;
+                }
+                Err(request) => request,
+            };
+            let request = match request {
+                Request::Plugin { by, op } => {
+                    served_plugin = true;
+                    handled.redraw |= workers.plugins.serve(editor, by, op).needs_redraw();
+                    continue;
+                }
+                Request::PluginIo { by, ticket, op } => {
+                    let fx = workers
+                        .plugins
+                        .serve_io(editor, by, ticket, op, Some(workers.files));
+                    handled.redraw |= fx.needs_redraw();
+                    continue;
+                }
+                other => other,
+            };
+            let outcome = requests::execute(editor, request, out, settings)?;
+            match outcome {
+                Outcome::Done(fx) => handled.redraw |= fx.needs_redraw(),
+                Outcome::Suspend => {
+                    out.flush()?;
+                    suspend()?;
+                    handled.suspended = true;
+                }
             }
-            flash_lsp::Handled::NotLsp(request) => request,
-        };
-        let request = match workers.io.submit(editor, request) {
-            Ok(fx) => {
-                handled.redraw |= fx.needs_redraw();
-                continue;
-            }
-            Err(request) => request,
-        };
-        let request = match request {
-            Request::Plugin { by, op } => {
-                handled.redraw |= workers.plugins.serve(editor, by, op).needs_redraw();
-                continue;
-            }
-            Request::PluginIo { by, ticket, op } => {
-                let fx = workers
-                    .plugins
-                    .serve_io(editor, by, ticket, op, Some(workers.files));
-                handled.redraw |= fx.needs_redraw();
-                continue;
-            }
-            other => other,
-        };
-        let outcome = requests::execute(editor, request, out, settings)?;
-        match outcome {
-            Outcome::Done(fx) => handled.redraw |= fx.needs_redraw(),
-            Outcome::Suspend => {
-                out.flush()?;
-                suspend()?;
-                handled.suspended = true;
-            }
+        }
+        if !served_plugin {
+            break;
         }
     }
     // A `:set` or a config reload of a limit option applies before the
