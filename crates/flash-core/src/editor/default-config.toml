@@ -746,6 +746,9 @@ esc = "prompt-no"
 "ui.cursor" = "reverse"
 "ui.search" = "underline"
 "ui.yank" = { modifiers = ["bold", "underline"] }
+# The cursor word's other occurrences (`cursor-word`): a gray (256-color
+# 238) background, which keeps the syntax colors.
+"ui.cursor-word" = { bg = "238" }
 "ui.mark" = "underline"
 # The compile output's error lines, and the current error: bold as well,
 # so it does not look like a selection (Stage 11c-1).

@@ -41,6 +41,7 @@ impl Editor {
         [
             self.auto_completion.map(|a| a.due),
             prefix,
+            self.occurrence_deadline(),
             self.picker_requery.map(|(_, due)| due),
             self.yank_flash.as_ref().map(|flash| flash.due),
         ]
@@ -67,6 +68,7 @@ impl Editor {
         let yank_flash = self.yank_flash.take_if(|f| f.due <= now).is_some();
         let mut fx = self.fire_prefix(now).or(self.fire_picker_requery(now));
         fx.yank_flash |= yank_flash;
+        fx.cursor_word |= self.fire_occurrence(now);
         let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
             return fx;
         };

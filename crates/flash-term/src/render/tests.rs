@@ -2360,6 +2360,46 @@ fn yank_flashes_the_copied_ranges_until_the_deadline() {
     );
 }
 
+/// `cursor-word` (owner request 2026-11-29): after the pause, the cursor
+/// word's other whole-word occurrences take `ui.cursor-word`; the one under
+/// the cursor and longer words containing it do not.
+#[test]
+fn the_cursor_words_other_occurrences_are_drawn_after_the_pause() {
+    use flash_core::Timestamp;
+    let mut ed = Editor::new(40, 4);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"ui.cursor-word\" = \"underline\"\n\"ui.search\" = {}\n"),
+    );
+    let doc = ed.open(Text::from("foo x\nfoobar foo\n"), None);
+    let view = ed.open_view(doc).unwrap();
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    let now = Timestamp::from_nanos(1_000_000_000);
+    // `l` then `h`: back on the first `foo`, and the pause starts.
+    ed.handle_at(&plain(KeyCode::Char('l')), now);
+    ed.handle_at(&plain(KeyCode::Char('h')), now);
+    let none = [false; 10];
+    assert_eq!(
+        &screen(&ed).underlined[1][..10],
+        &none,
+        "not before the pause"
+    );
+    let due = ed.deadline().unwrap();
+    assert!(ed.tick_at(due).needs_redraw());
+    let s = screen(&ed);
+    assert_eq!(&s.underlined[0][..5], &[false; 5], "not the cursor's own");
+    assert_eq!(
+        &s.underlined[1][..10],
+        &[
+            false, false, false, false, false, false, false, true, true, true
+        ],
+        "`foo` on line 2, not `foobar`"
+    );
+    // A move hides them in the same frame.
+    ed.handle_at(&plain(KeyCode::Char('j')), due);
+    assert_eq!(&screen(&ed).underlined[1][..10], &none);
+}
+
 /// Owner request 2026-11-29: an open document's preview is drawn in its
 /// syntax highlights, as its view is.
 #[test]

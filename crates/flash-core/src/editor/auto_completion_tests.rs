@@ -99,6 +99,14 @@ fn typing_again_moves_the_deadline() {
 #[test]
 fn an_overdue_pause_fires_before_the_next_event() {
     let (mut ed, _, _) = typing(true);
+    // Esc lands in normal mode on `=`: without this, `cursor-word`'s own
+    // pause would be the deadline left (its tests: `occurrence_tests`).
+    ed.set_option(
+        Scope::Global,
+        OptionId::CURSOR_WORD,
+        OptionValue::Bool(false),
+    )
+    .unwrap();
     key_at(&mut ed, "v e", ms(10));
     key_at(&mut ed, "esc", ms(1_000));
     assert_eq!(completions(&mut ed), [10]);

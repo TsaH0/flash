@@ -56,6 +56,9 @@ impl OptionId {
     /// The key that unloads every plugin, past their keys, modes and hooks
     /// (owner review of 12c).
     pub const PLUGIN_RECOVERY_KEY: OptionId = OptionId::at(19);
+    /// The cursor word's other occurrences show after a pause (owner
+    /// request 2026-11-29).
+    pub const CURSOR_WORD: OptionId = OptionId::at(20);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -207,7 +210,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 20] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 21] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -345,6 +348,12 @@ impl Options {
                 "The key that unloads every plugin, whatever their keys and modes.",
                 OptionKind::Str { max_len: 32 },
                 OptionValue::Str("C-A-p".into()),
+            ),
+            (
+                "cursor-word",
+                "In normal mode, once the cursor rests on a word for a moment, mark the word's other whole-word occurrences on screen (ui.cursor-word).",
+                OptionKind::Bool,
+                OptionValue::Bool(true),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
