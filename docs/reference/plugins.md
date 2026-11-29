@@ -324,6 +324,14 @@ plugin ends its tasks; a late answer resumes nothing. A bare
 `path.home()` and `path.start()` work on strings (exact forms included)
 and need no grant.
 
+**Picking** (Stage 13c): `ed:pick{title?, items = {{text, detail?,
+preview?, ...}, ...}}`, in a task, opens the editor's picker over the
+items (its matching and keys) and returns the chosen item's own table,
+other fields included, or nil if the picker closed without a choice
+(escape, another picker, an unload). `preview` is text shown in the
+preview pane. At most 100,000 items. A plugin's picker is not kept for
+`space '`.
+
 ## Programs (Stage 13b)
 
 `ed:run{cmd = {"git", "status"}, cwd?, stdin?, timeout_ms?, max_output?}`

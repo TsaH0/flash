@@ -1773,3 +1773,59 @@ fn a_preview_of_an_open_document_asks_for_its_lines_highlighted() {
     let asked = windows(&ed.take_requests());
     assert!(!asked.iter().any(|w| w.contains(&line_2000)), "{asked:?}");
 }
+
+// ---- Stage 13c-2 D5: a plugin's picker ----
+
+fn plugin_items() -> Vec<PickSpec> {
+    ["apple", "banana", "cherry"]
+        .iter()
+        .map(|t| PickSpec {
+            text: (*t).to_owned(),
+            detail: String::new(),
+            preview: Some(Text::from(format!("about {t}").as_str())),
+        })
+        .collect()
+}
+
+#[test]
+fn a_plugin_picker_answers_the_chosen_index_and_previews_its_text() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("x"), None);
+    ed.open_view(doc).unwrap();
+    let p = ed.new_owner("p").unwrap();
+    ed.ask_plugin_pick(p, 7, "Fruit", plugin_items());
+    settle(&mut ed);
+    assert_eq!(ed.picker_title(), "Fruit");
+    assert_eq!(labels(&ed), ["apple", "banana", "cherry"]);
+    assert_eq!(
+        ed.picker_preview_text().map(|t| t.to_string()).as_deref(),
+        Some("about apple")
+    );
+    typed(&mut ed, "che");
+    assert_eq!(current(&ed), "cherry");
+    key(&mut ed, "ret");
+    assert!(ed.picker().is_none());
+    assert_eq!(ed.take_plugin_answers(), [(p, 7, IoAnswer::Pick(Some(2)))]);
+    // Not kept for `space '`.
+    key(&mut ed, "space '");
+    assert!(ed.picker().is_none());
+}
+
+#[test]
+fn a_plugin_picker_closed_or_replaced_answers_none_once() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("x"), None);
+    ed.open_view(doc).unwrap();
+    let p = ed.new_owner("p").unwrap();
+    ed.ask_plugin_pick(p, 1, "A", plugin_items());
+    settle(&mut ed);
+    key(&mut ed, "esc");
+    assert_eq!(ed.take_plugin_answers(), [(p, 1, IoAnswer::Pick(None))]);
+    // Replaced by another picker.
+    ed.ask_plugin_pick(p, 2, "B", plugin_items());
+    settle(&mut ed);
+    ed.run_named("picker-buffers", &Context::default());
+    assert_eq!(ed.take_plugin_answers(), [(p, 2, IoAnswer::Pick(None))]);
+    key(&mut ed, "esc");
+    assert!(ed.take_plugin_answers().is_empty());
+}

@@ -116,6 +116,9 @@ pub enum PickerKind {
     GlobalSearch,
     Commands,
     References,
+    /// A plugin's list (`ed:pick`, Stage 13c D5); its title is the
+    /// editor's [`picker_title`](crate::Editor::picker_title).
+    Plugin,
 }
 
 impl PickerKind {
@@ -132,6 +135,7 @@ impl PickerKind {
             PickerKind::WorkspaceDiagnostics => "Workspace diagnostics",
             PickerKind::GlobalSearch => "Global search",
             PickerKind::Commands => "Commands",
+            PickerKind::Plugin => "Pick",
             PickerKind::References => "References",
         }
     }
@@ -187,6 +191,8 @@ pub enum PickTarget {
     /// A language server's place (a symbol's name, a reference): its
     /// range selected, the cursor at its start (Stage 11c-2).
     Lsp(crate::lsp::Location),
+    /// Item `n` of a plugin's list: accepting it answers the plugin.
+    Plugin(usize),
 }
 
 /// A picker's items: append-only chunks.

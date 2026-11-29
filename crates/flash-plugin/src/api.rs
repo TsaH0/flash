@@ -677,7 +677,10 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         shared.tasks.borrow_mut().spawn(lua, ed.acting(), f)
     });
     // Outside a task, the waiting calls raise (a task's handle yields).
-    for name in crate::tasks::YIELDING {
+    for name in crate::tasks::YIELDING
+        .iter()
+        .chain(crate::tasks::YIELDING_PICK)
+    {
         reg.add_method(
             *name,
             move |_, _, _: mlua::MultiValue| -> mlua::Result<()> {
@@ -696,6 +699,48 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             return Err(err(format!("input: over {MAX_TEXT_BYTES} bytes")));
         }
         let fx = ed.ask_plugin_input(ed.acting(), ticket, &prompt, &default);
+        noted(lua, fx);
+        Ok(ticket)
+    });
+    // `__start_pick{title?, items = {{text, detail?, preview?}, ...}}` ->
+    // ticket (Stage 13c D5): the editor's picker over the items; the
+    // handle turns the answered index into the chosen item.
+    reg.add_method_mut("__start_pick", |lua, ed, t: Table| {
+        let ticket = task_ticket(lua)?;
+        let title = t
+            .get::<Option<String>>("title")?
+            .unwrap_or_else(|| "Pick".to_owned());
+        let items: Table = t
+            .get::<Option<Table>>("items")?
+            .ok_or_else(|| err("pick: expected {items = {{text = ...}, ...}}"))?;
+        if items.raw_len() > flash_core::MAX_PICK_ITEMS {
+            return Err(err(format!(
+                "pick: at most {} items",
+                flash_core::MAX_PICK_ITEMS
+            )));
+        }
+        let mut bytes = title.len();
+        let mut specs = Vec::with_capacity(items.raw_len());
+        for item in bulk(&items, "pick: items")? {
+            let Value::Table(item) = item else {
+                return Err(err("pick: each item is a table {text, detail?, preview?}"));
+            };
+            let text: String = item
+                .get::<Option<String>>("text")?
+                .ok_or_else(|| err("pick: an item needs its text"))?;
+            let detail = item.get::<Option<String>>("detail")?.unwrap_or_default();
+            let preview = item.get::<Option<String>>("preview")?;
+            bytes += text.len() + detail.len() + preview.as_ref().map_or(0, String::len);
+            if bytes > 64 * MAX_TEXT_BYTES {
+                return Err(err(format!("pick: over {} bytes", 64 * MAX_TEXT_BYTES)));
+            }
+            specs.push(flash_core::PickSpec {
+                text,
+                detail,
+                preview: preview.map(|p| flash_core::Text::from(p.as_str())),
+            });
+        }
+        let fx = ed.ask_plugin_pick(ed.acting(), ticket, &title, specs);
         noted(lua, fx);
         Ok(ticket)
     });

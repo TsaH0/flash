@@ -36,6 +36,8 @@ pub enum IoAnswer {
     Fs(crate::fsjob::FsResult),
     Open(Result<(), String>),
     Run(crate::procjob::RunResult),
+    /// A plugin picker's chosen item, or `None` if it closed without one.
+    Pick(Option<usize>),
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +92,11 @@ impl Editor {
             PromptKind::PluginConfirm { by: owner, ticket },
             format!("{text} (y/n) "),
         )
+    }
+
+    /// Queues `answer` for `owner`'s `ticket`.
+    pub(crate) fn plugin_io_answer(&mut self, owner: Owner, ticket: u64, answer: IoAnswer) {
+        self.plugin_io.answers.push((owner, ticket, answer));
     }
 
     /// A plugin prompt closed: its answer, for the host.

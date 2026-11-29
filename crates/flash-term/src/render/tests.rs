@@ -2965,3 +2965,18 @@ fn segments_follow_the_position_and_give_way_to_the_message() {
     let bottom = screen(&ed).row(2).to_owned();
     assert!(bottom.ends_with("1:1  AAAA  xxxxxxxx"), "{bottom:?}");
 }
+
+// ---- Stage 13c-2 D5: a plugin's picker ----
+
+#[test]
+fn a_plugin_picker_shows_its_title() {
+    let mut ed = editor_with("one\n", 40, 10);
+    let p = ed.new_owner("p").unwrap();
+    let items = vec![flash_core::PickSpec {
+        text: "apple".into(),
+        ..Default::default()
+    }];
+    ed.ask_plugin_pick(p, 1, "Fruit", items);
+    let s = screen(&ed);
+    assert!(s.row(1).contains("Fruit"), "{:?}", s.row(1));
+}
