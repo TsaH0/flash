@@ -53,13 +53,19 @@ local function run_steps(ed, steps, text, file, opts)
     for _, step in ipairs(steps) do
         for _, make in ipairs(step) do
             local cmd = make(file, opts)
-            local r, why = ed:run({ cmd = cmd, stdin = text, cwd = opts.cwd, timeout_ms = TIMEOUT_MS })
+            -- A formatted text is about as long as its input: output past
+            -- four times that (or 1 MiB) is cut, and refused below.
+            local cap = math.max(4 * #text, 1024 * 1024)
+            local r, why = ed:run({ cmd = cmd, stdin = text, cwd = opts.cwd, timeout_ms = TIMEOUT_MS, max_output = cap })
             if r == nil then
                 if not string.find(why, "not found on PATH", 1, true) then
                     return nil, why
                 end
             elseif r.timed_out then
                 return nil, cmd[1] .. ": timed out after " .. TIMEOUT_MS .. " ms"
+            elseif r.truncated then
+                -- Never a prefix of the text in its place (review of 13e).
+                return nil, cmd[1] .. ": its output was cut at " .. cap .. " bytes"
             elseif r.code ~= 0 then
                 local err = string.match(r.stderr, "[^\n]+") or ("exit " .. tostring(r.code))
                 return nil, cmd[1] .. ": " .. err
