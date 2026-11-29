@@ -53,12 +53,12 @@ pub use editor::{
     MAX_TOASTS, MAX_VIEW_KEYS, MIN_TEXT_WIDTH, MarkerApiError, ModeError, ModeFlags, ModeId,
     ModeInfo, Modes, Modifiers, OpenTarget, OptionError, OptionId, OptionInfo, OptionKind,
     OptionValue, Options, Owner, OwnerError, PaneSpec, PanelId, PanelKind, PanelShown, PanelSpec,
-    PendingKeys, PickSpec, Place, PluginIoOp, PluginOp, Prompt, PromptKind, ProposeError, Rect,
-    RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX, SIGN_WIDTH, SaveSnapshot, Scope,
-    ScratchSpec, SearchDone, SearchJob, SegmentError, SegmentFn, Separator, ShellAction,
-    SignColumn, Size, Step, TOAST_DEFAULT, TOAST_MAX, Toast, ToastError, View, ViewId, ViewOptions,
-    ViewStateError, bundled_source, file_lines, key_name, layout_docks, layout_float, parse_key,
-    parse_sequence,
+    PendingKeys, PickSpec, Place, PluginIoOp, PluginLsp, PluginOp, Prompt, PromptKind,
+    ProposeError, Rect, RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX, SIGN_WIDTH,
+    SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob, SegmentError, SegmentFn, Separator,
+    ShellAction, SignColumn, Size, Step, TOAST_DEFAULT, TOAST_MAX, Toast, ToastError, View, ViewId,
+    ViewOptions, ViewStateError, bundled_source, file_lines, key_name, layout_docks, layout_float,
+    parse_key, parse_sequence,
 };
 pub use layout::{Layout, LayoutConfig, Location, Row};
 pub use motion::{Columns, Motion, Movement, NoColumns};
