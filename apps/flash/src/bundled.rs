@@ -135,6 +135,16 @@ const SHIPPED: &[Bundled] = &[
         // None: it only reads the pending keys and draws a dock.
         defaults: &[],
     },
+    Bundled {
+        name: "todo",
+        files: &[
+            (MANIFEST, include_str!("../../../plugins/todo/plugin.toml")),
+            ("init.luau", include_str!("../../../plugins/todo/init.luau")),
+            ("scan.luau", include_str!("../../../plugins/todo/scan.luau")),
+        ],
+        // None: it reads buffers and marks them.
+        defaults: &[],
+    },
 ];
 
 /// Test packages, in test builds only.
