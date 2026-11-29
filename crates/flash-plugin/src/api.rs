@@ -771,6 +771,90 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         noted(lua, fx);
         Ok(ticket)
     });
+    // `__start_http{url, method?, headers?, body?, timeout_ms?, max_bytes?}`
+    // -> ticket (Stage 13d D2): a request through a `net:` grant, run by
+    // the app through `curl`. Checked here so a bad request fails at once.
+    reg.add_method_mut("__start_http", |lua, ed, t: Table| {
+        use flash_core::netjob::{
+            DEFAULT_RESPONSE, DEFAULT_TIMEOUT, HttpJob, MAX_BODY, MAX_HEADERS, MAX_RESPONSE,
+            MAX_TIMEOUT, is_token,
+        };
+        let text = |v: mlua::LuaString, what: &str| -> mlua::Result<String> {
+            v.to_str()
+                .map(|s| s.to_owned())
+                .map_err(|_| err(format!("http: {what} is text (UTF-8)")))
+        };
+        let url = t
+            .get::<Option<mlua::LuaString>>("url")?
+            .ok_or_else(|| err("http: expected {url = ...}"))?;
+        let url = text(url, "the url")?;
+        let body = t
+            .get::<Option<mlua::LuaString>>("body")?
+            .map(|b| text(b, "the body"))
+            .transpose()?;
+        if let Some(b) = &body {
+            if b.len() > MAX_BODY {
+                return Err(err(format!("http: a body of at most {MAX_BODY} bytes")));
+            }
+            if b.contains('\0') {
+                return Err(err("http: the body holds a NUL byte"));
+            }
+        }
+        let method = match t.get::<Option<String>>("method")? {
+            Some(m) => m.to_ascii_uppercase(),
+            None if body.is_some() => "POST".into(),
+            None => "GET".into(),
+        };
+        if !is_token(&method) || method.len() > 32 {
+            return Err(err(format!("http: not a method: {method:?}")));
+        }
+        let mut headers = Vec::new();
+        if let Some(h) = t.get::<Option<Table>>("headers")? {
+            for pair in h.pairs::<String, mlua::LuaString>() {
+                let (name, value) = pair?;
+                let value = text(value, "a header")?;
+                if !is_token(&name) || name.len() > 256 {
+                    return Err(err(format!("http: not a header name: {name:?}")));
+                }
+                if value.len() > 16 << 10 || value.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+                    return Err(err(format!(
+                        "http: header {name}: one line of at most 16 KiB"
+                    )));
+                }
+                headers.push((name, value));
+                if headers.len() > MAX_HEADERS {
+                    return Err(err(format!("http: at most {MAX_HEADERS} headers")));
+                }
+            }
+            headers.sort();
+        }
+        let timeout = t
+            .get::<Option<f64>>("timeout_ms")?
+            .filter(|ms| ms.is_finite() && *ms > 0.0)
+            .map_or(DEFAULT_TIMEOUT, |ms| {
+                std::time::Duration::from_secs_f64(ms / 1000.0).min(MAX_TIMEOUT)
+            });
+        let max_bytes = t
+            .get::<Option<usize>>("max_bytes")?
+            .unwrap_or(DEFAULT_RESPONSE)
+            .min(MAX_RESPONSE);
+        let ticket = task_ticket(lua)?;
+        let job = HttpJob {
+            url,
+            method,
+            headers,
+            body,
+            timeout,
+            max_bytes,
+        };
+        let fx = ed.ask_plugin_io(
+            ed.acting(),
+            ticket,
+            flash_core::PluginIoOp::Http(Box::new(job)),
+        );
+        noted(lua, fx);
+        Ok(ticket)
+    });
     // `__start_symbols(v)` -> ticket (Stage 13c D8): the document's
     // symbols from its language server.
     reg.add_method_mut("__start_symbols", |lua, ed, v: AnyUserData| {

@@ -223,6 +223,8 @@ pub enum PluginIoOp {
     Secret {
         name: String,
     },
+    /// An HTTP request through a `net:` grant (Stage 13d D2).
+    Http(Box<crate::netjob::HttpJob>),
 }
 
 /// What [`Request::Plugin`] asks the plugin host for.

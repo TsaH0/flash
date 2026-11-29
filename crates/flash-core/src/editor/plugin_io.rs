@@ -46,6 +46,8 @@ pub enum IoAnswer {
     Lsp(Result<super::plugin_data::PluginLsp, String>),
     /// A secret's value, or why there is none (Stage 13d D1).
     Secret(Result<SecretValue, String>),
+    /// An HTTP response, or why there is none (Stage 13d D2).
+    Http(Result<crate::netjob::HttpResponse, String>),
 }
 
 /// A secret's value: its `Debug` never shows it (Stage 13d D1), so no

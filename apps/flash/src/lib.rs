@@ -8,6 +8,7 @@
 pub mod bundled;
 pub mod files;
 pub mod grep;
+pub mod http;
 pub mod io;
 pub mod latency;
 pub mod manifest;
