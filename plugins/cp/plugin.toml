@@ -1,0 +1,15 @@
+# Competitive programming (Stage 13b): bundled, loaded on first use, with
+# no default grants (the owner gave defaults to the explorer and git
+# only). To use it, add to config.toml:
+#   [plugins.cp]
+#   allow = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
+name = "cp"
+api = 1
+capabilities = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
+commands = [
+    ["cp-test", "Compile the focused problem and run its tests; verdicts in a dock"],
+    ["cp-new", "Make a problem: ./problems/<name>/ with main.cpp or main.py and tests/"],
+    ["cp-add-test", "Add a test to the focused problem and open its input and output"],
+    ["cp-close", "Close the verdicts dock"],
+]
+keys = [["normal", "space t", "cp-test"]]

@@ -135,6 +135,21 @@ untracked) beside the selected file's diff:
 
 It runs `git` itself (its default grant `run:git`), never a shell.
 
+#### Competitive programming
+
+A problem lives in `./problems/<name>/`: `main.cpp` or `main.py`, and
+`tests/<n>.in` / `<n>.out`.
+- `Space t` compiles the focused problem and runs its tests, with the
+  verdicts in a dock (AC, WA with the first difference, TLE, RE, CE).
+- `:cp-new` makes a problem, and `:cp-add-test` adds a test.
+
+It needs your grant first:
+
+```toml
+[plugins.cp]
+allow = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
+```
+
 Language servers are installed separately. For Rust, the defaults already
 configure `rust-analyzer`; put it on your `PATH` and open a Rust file in a
 Cargo project. The default configuration also shows how to add your own

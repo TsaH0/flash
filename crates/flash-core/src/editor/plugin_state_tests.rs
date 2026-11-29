@@ -350,3 +350,31 @@ fn a_user_file_shadowing_a_bundled_name_gets_no_defaults() {
     let q = ed.new_owner("explorer").unwrap();
     assert!(ed.plugin_grants(q).caps.is_empty());
 }
+
+#[test]
+fn a_run_grant_names_a_program_or_a_directory_of_them() {
+    for ok in [
+        "run:git",
+        "run:/usr/bin/git",
+        "run:./problems/",
+        "run:~/bin/",
+        "run:/opt/x/",
+    ] {
+        assert!(Capability::from_name(ok).is_some(), "{ok}");
+    }
+    for bad in [
+        "run:",
+        "run:./x",
+        "run:a b",
+        "run:../x/",
+        "run:./../x/",
+        "run:rel/",
+    ] {
+        assert!(Capability::from_name(bad).is_none(), "{bad}");
+    }
+    assert_eq!(
+        Capability::from_name("run:./problems/").unwrap().run_dir(),
+        Some(GrantDir::Start("problems".into()))
+    );
+    assert_eq!(Capability::from_name("run:git").unwrap().run_dir(), None);
+}

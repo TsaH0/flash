@@ -42,6 +42,8 @@ pub struct RunOutput {
     pub timed_out: bool,
     /// Output past `max_output` was dropped.
     pub truncated: bool,
+    /// How long it ran, in milliseconds (Stage 13b: CP verdicts).
+    pub ms: u64,
 }
 
 /// A run's result: its output, or why it did not run.

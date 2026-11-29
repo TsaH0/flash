@@ -217,14 +217,28 @@ impl Capability {
                 dir: GrantDir::parse(arg)?,
             }),
             "run" => {
-                let ok = !arg.is_empty()
-                    && !arg.chars().any(|c| c.is_whitespace() || c.is_control())
-                    && (!arg.contains('/')
-                        || GrantDir::parse(arg)
-                            .is_some_and(|d| matches!(d, GrantDir::Absolute(_))));
-                ok.then(|| Capability::Run {
+                let plain =
+                    !arg.is_empty() && !arg.chars().any(|c| c.is_whitespace() || c.is_control());
+                // A directory of programs (Stage 13b): `./problems/`, `~/bin/`.
+                let dir = arg.len() > 1
+                    && arg.ends_with('/')
+                    && GrantDir::parse(arg.trim_end_matches('/')).is_some();
+                let program = !arg.contains('/')
+                    || GrantDir::parse(arg).is_some_and(|d| matches!(d, GrantDir::Absolute(_)));
+                (plain && (dir || program)).then(|| Capability::Run {
                     program: arg.to_owned(),
                 })
+            }
+            _ => None,
+        }
+    }
+
+    /// A `run:<dir>/` grant's directory: the programs under it are
+    /// granted (Stage 13b; compiled solutions).
+    pub fn run_dir(&self) -> Option<GrantDir> {
+        match self {
+            Capability::Run { program } if program.len() > 1 && program.ends_with('/') => {
+                GrantDir::parse(program.trim_end_matches('/'))
             }
             _ => None,
         }

@@ -96,6 +96,16 @@ const SHIPPED: &[Bundled] = &[
         defaults: &["run:git", "fs.read:.", "open:."],
     },
     Bundled {
+        name: "cp",
+        files: &[
+            (MANIFEST, include_str!("../../../plugins/cp/plugin.toml")),
+            ("init.luau", include_str!("../../../plugins/cp/init.luau")),
+            ("judge.luau", include_str!("../../../plugins/cp/judge.luau")),
+        ],
+        // None: the owner gave defaults to the explorer and git only.
+        defaults: &[],
+    },
+    Bundled {
         name: "plugin-panel",
         files: &[
             (

@@ -395,7 +395,8 @@ fn a_package_directory_loads_with_its_modules() {
 /// at once), plugin requests; returns the opens queued.
 fn pump(ed: &mut Editor, plugins: &mut Plugins) -> Vec<PathBuf> {
     let mut opened = Vec::new();
-    for _ in 0..16 {
+    // Each round serves one wait of each task; it stops when none is left.
+    for _ in 0..1024 {
         plugins.resume_due(ed);
         let mut any = false;
         for r in ed.take_requests() {
@@ -1087,4 +1088,121 @@ fn without_a_job_runner_spawn_says_why() {
         "{}",
         ed.message()
     );
+}
+
+// ---- Stage 13b T5: CP ----
+
+#[test]
+fn cp_judges_a_problem_ac_wa_tle_re() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let p = root.join("problems/sum");
+    fs::create_dir_all(p.join("tests")).unwrap();
+    // Sums two numbers, except: 7 7 sleeps (TLE), 0 0 crashes (RE),
+    // 1 1 prints 3 (WA).
+    fs::write(
+        p.join("main.py"),
+        "import sys, time\na, b = map(int, sys.stdin.read().split())\nif a == 7: time.sleep(10)\nif a == 0: sys.exit(3)\nprint(3 if a == 1 else a + b)\n",
+    )
+    .unwrap();
+    for (n, input, output) in [
+        ("1", "2 3\n", "5\n"),
+        ("2", "1 1\n", "2\n"),
+        ("3", "7 7\n", "14\n"),
+        ("10", "0 0\n", "0\n"),
+    ] {
+        fs::write(p.join(format!("tests/{n}.in")), input).unwrap();
+        fs::write(p.join(format!("tests/{n}.out")), output).unwrap();
+    }
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config(
+        "config.toml",
+        Some("[plugins.cp]\nallow = [\"run:python3\", \"run:./problems/\", \"fs.read:.\", \"fs.write:.\", \"open:.\"]\n"),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from("x"), Some(p.join("main.py")));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: root.clone(),
+        start: root.clone(),
+        trash: root.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    keys(&mut ed, &mut plugins, "space t");
+    assert_eq!(ed.message(), "cp: sum: 1/4 passed", "{}", ed.message());
+    let out = pane(&ed, 1);
+    let verdicts: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with("test "))
+        .map(|l| l.split_whitespace().nth(2).unwrap())
+        .collect();
+    assert_eq!(verdicts, ["AC", "WA", "TLE", "RE"], "{out}");
+    assert!(out.contains("expected \"2\", got \"3\""), "{out}");
+    assert!(out.contains("(exit 3)"), "{out}");
+}
+
+#[test]
+fn cp_without_its_grants_says_what_to_allow() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(root.join("problems/a/tests")).unwrap();
+    fs::write(root.join("problems/a/main.py"), "print(1)\n").unwrap();
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    let doc = ed.open(Text::from("x"), Some(root.join("problems/a/main.py")));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: root.clone(),
+        start: root.clone(),
+        trash: root.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    keys(&mut ed, &mut plugins, "space t");
+    let out = pane(&ed, 1);
+    assert!(
+        out.contains("may not read") && out.contains("[plugins.cp] allow"),
+        "{out}"
+    );
+}
+
+#[test]
+fn cp_compiles_cpp_and_reports_a_compile_error() {
+    if crate::procs::find_on_path("g++").is_none() {
+        eprintln!("no g++ on PATH: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let p = root.join("problems/echo");
+    fs::create_dir_all(p.join("tests")).unwrap();
+    fs::write(p.join("main.cpp"), "int main() { return x; }\n").unwrap();
+    fs::write(p.join("tests/1.in"), "42\n").unwrap();
+    fs::write(p.join("tests/1.out"), "42\n").unwrap();
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config(
+        "config.toml",
+        Some("[plugins.cp]\nallow = [\"run:g++\", \"run:./problems/\", \"fs.read:.\", \"fs.write:.\", \"open:.\"]\n"),
+    );
+    let doc = ed.open(Text::from("x"), Some(p.join("main.cpp")));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: root.clone(),
+        start: root.clone(),
+        trash: root.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    keys(&mut ed, &mut plugins, "space t");
+    assert!(pane(&ed, 1).starts_with("CE"), "{}", pane(&ed, 1));
+    fs::write(
+        p.join("main.cpp"),
+        "#include <iostream>\nint main() { long x; std::cin >> x; std::cout << x << \"\\n\"; }\n",
+    )
+    .unwrap();
+    keys(&mut ed, &mut plugins, "space t");
+    assert_eq!(ed.message(), "cp: echo: 1/1 passed", "{}", pane(&ed, 1));
 }

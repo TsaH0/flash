@@ -298,6 +298,7 @@ pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::M
             t.raw_set("stderr", out.stderr)?;
             t.raw_set("timed_out", out.timed_out)?;
             t.raw_set("truncated", out.truncated)?;
+            t.raw_set("ms", out.ms as f64)?;
             one(Value::Table(t))
         }
         IoAnswer::Run(Err(e)) => fail(&e),
