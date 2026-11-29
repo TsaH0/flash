@@ -168,6 +168,43 @@ const SHIPPED: &[Bundled] = &[
             "fs.read:.",
         ],
     },
+    Bundled {
+        name: "format",
+        files: &[
+            (
+                MANIFEST,
+                include_str!("../../../plugins/format/plugin.toml"),
+            ),
+            (
+                "init.luau",
+                include_str!("../../../plugins/format/init.luau"),
+            ),
+            (
+                "formatters.luau",
+                include_str!("../../../plugins/format/formatters.luau"),
+            ),
+        ],
+        // The owner's conform formatters, on the files in the start
+        // directory (DECISIONS 163).
+        defaults: &[
+            "run:stylua",
+            "run:ruff",
+            "run:rustfmt",
+            "run:goimports",
+            "run:gofmt",
+            "run:clang-format",
+            "run:zig",
+            "run:shfmt",
+            "run:fish_indent",
+            "run:biome",
+            "run:prettierd",
+            "run:prettier",
+            "run:taplo",
+            "fs.read:.",
+            // Format on save runs the save itself.
+            "save",
+        ],
+    },
 ];
 
 /// Test packages, in test builds only.
@@ -208,8 +245,28 @@ const TEST: &[Bundled] = &[
 const TEST: &[Bundled] = &[];
 
 /// Every bundled package.
+#[cfg(not(test))]
 pub fn all() -> impl Iterator<Item = &'static Bundled> {
     SHIPPED.iter().chain(TEST)
+}
+
+/// Every bundled package, and the ones this test thread added.
+#[cfg(test)]
+pub fn all() -> impl Iterator<Item = &'static Bundled> {
+    let extra: Vec<&'static Bundled> = EXTRA.with(|e| e.borrow().clone());
+    SHIPPED.iter().chain(TEST).chain(extra)
+}
+
+#[cfg(test)]
+thread_local! {
+    static EXTRA: std::cell::RefCell<Vec<&'static Bundled>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Adds a package for this test thread only (one that would disturb
+/// other tests, such as one overriding `save`).
+#[cfg(test)]
+pub fn add_test_package(b: &'static Bundled) {
+    EXTRA.with(|e| e.borrow_mut().push(b));
 }
 
 /// The bundled package `name`.

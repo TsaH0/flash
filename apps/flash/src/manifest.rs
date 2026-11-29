@@ -12,7 +12,10 @@
 //! grants nothing (the config or a bundled default does). `commands` and
 //! `keys` make it lazy: Flash registers stubs and loads it on first use.
 //! So does `events = ["pending"]` (Stage 13c): it loads on the first event
-//! of that kind (which-key, which nothing else could load).
+//! of that kind (which-key, which nothing else could load). And
+//! `overrides = [["save", "what it does"]]` (Stage 13e): a stub overrides
+//! the command, loads the plugin on its first run, then runs it again (the
+//! plugin's own override by then).
 
 use flash_core::Capability;
 
@@ -28,6 +31,9 @@ pub struct Manifest {
     pub keys: Vec<(String, String, String)>,
     /// Event kinds whose first event loads it (only `pending`).
     pub events: Vec<String>,
+    /// Commands of others it overrides, `(name, doc)`: their first run
+    /// loads it.
+    pub overrides: Vec<(String, String)>,
 }
 
 /// Entries in one list, at most (a manifest is a small file).
@@ -39,7 +45,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     if let Some(key) = table.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "name" | "api" | "capabilities" | "commands" | "keys" | "events"
+            "name" | "api" | "capabilities" | "commands" | "keys" | "events" | "overrides"
         )
     }) {
         return Err(format!("plugin.toml: unknown key {key:?}"));
@@ -99,22 +105,27 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
             })?;
         capabilities.push(c.to_owned());
     }
-    let mut commands = Vec::new();
-    for v in list("commands")? {
-        let mut s = strings(
-            &v,
-            2,
-            "expected commands = [[\"name\", \"what it does\"], ...]",
-        )?;
-        let doc = s.pop().unwrap_or_default();
-        let name = s.pop().unwrap_or_default();
-        if name.is_empty() || name.chars().any(char::is_whitespace) {
-            return Err(format!(
-                "plugin.toml: command {name:?}: a name without blanks"
-            ));
+    let named = |key: &str| -> Result<Vec<(String, String)>, String> {
+        let mut out = Vec::new();
+        for v in list(key)? {
+            let mut s = strings(
+                &v,
+                2,
+                &format!("expected {key} = [[\"name\", \"what it does\"], ...]"),
+            )?;
+            let doc = s.pop().unwrap_or_default();
+            let name = s.pop().unwrap_or_default();
+            if name.is_empty() || name.chars().any(char::is_whitespace) {
+                return Err(format!(
+                    "plugin.toml: command {name:?}: a name without blanks"
+                ));
+            }
+            out.push((name, doc));
         }
-        commands.push((name, doc));
-    }
+        Ok(out)
+    };
+    let commands = named("commands")?;
+    let overrides = named("overrides")?;
     let mut keys = Vec::new();
     for v in list("keys")? {
         let s = strings(
@@ -149,6 +160,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         commands,
         keys,
         events,
+        overrides,
     })
 }
 
@@ -166,6 +178,9 @@ mod tests {
         assert!(m.events.is_empty());
         let w = parse("name = \"w\"\napi = 1\nevents = [\"pending\"]\n").unwrap();
         assert_eq!(w.events, ["pending"]);
+        let f =
+            parse("name = \"f\"\napi = 1\noverrides = [[\"save\", \"Format, save\"]]\n").unwrap();
+        assert_eq!(f.overrides, [("save".into(), "Format, save".into())]);
         assert_eq!(m.commands, [("explorer".into(), "Toggle".into())]);
         assert_eq!(
             m.keys,
@@ -186,6 +201,10 @@ mod tests {
                 "capability",
             ),
             ("name = \"a\"\napi = 1\ncommands = [[\"a\"]]\n", "commands"),
+            (
+                "name = \"a\"\napi = 1\noverrides = [\"save\"]\n",
+                "overrides",
+            ),
             (
                 "name = \"a\"\napi = 1\nevents = [\"visible\"]\n",
                 "only \"pending\"",

@@ -1341,6 +1341,14 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         noted(lua, fx);
         Ok(n)
     });
+    // `ed:language(v)`: the name of the language view `v`'s document is
+    // in, or nil (Stage 13e).
+    reg.add_method("language", |_, ed, v: AnyUserData| {
+        let (view, _) = ed
+            .view_document(view_of(&v)?)
+            .ok_or_else(|| err("no such view"))?;
+        Ok(ed.language_name(view.doc()).map(str::to_owned))
+    });
     // ---- What the explorer and `:plugin-panel` read (Stage 13a-2 T7) ----
     // `ed:path(v)`: the file view `v` shows (its exact form), or nil.
     reg.add_method("path", |_, ed, v: AnyUserData| {
@@ -1358,6 +1366,14 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
                 p.to_string_lossy().into_owned()
             }
         }))
+    });
+    // `ed:granted(scope)`: whether the calling plugin holds grant `scope`
+    // (`"save"`, `"run:git"`, …) as written (Stage 13e).
+    reg.add_method("granted", |_, ed, scope: String| {
+        let Some(want) = flash_core::Capability::from_name(&scope) else {
+            return Err(err(format!("granted: {scope:?} is not a grant")));
+        };
+        Ok(ed.plugin_grants(ed.acting()).caps.contains(&want))
     });
     // `ed:plugins()`: `{name, state = "loaded" | "lazy", cost_us, entries,
     // grants = {{scope, default}}, error?}` per plugin.
@@ -1989,7 +2005,13 @@ fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
     reg.add_function(
         "run",
         |lua,
-         (handle, name, arg, n): (AnyUserData, Value, Option<mlua::LuaString>, Option<Value>)| {
+         (handle, name, arg, n, view): (
+            AnyUserData,
+            Value,
+            Option<mlua::LuaString>,
+            Option<Value>,
+            Option<AnyUserData>,
+        )| {
             let name = match name {
                 Value::String(s) => s.to_str()?.to_owned(),
                 // `ed:run{cmd = ...}`: a program, which waits (Stage 13b).
@@ -2002,13 +2024,38 @@ fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
             };
             let arg = arg.map(|a| short(&a, "run")).transpose()?;
             let n = count(n)?;
+            // On view `view`, if given (Stage 13e), else the focused one.
+            let view = view.as_ref().map(view_of).transpose()?;
             let fx = handle.borrow_mut_scoped::<Editor, _>(|ed| {
-                ed.run_named(&name, &context(arg.as_deref(), n))
-            })?;
+                if let Some(v) = view
+                    && ed.view(v).is_none()
+                {
+                    return Err(err("run: no such view"));
+                }
+                let cx = Context {
+                    view,
+                    ..context(arg.as_deref(), n)
+                };
+                Ok(ed.run_named(&name, &cx))
+            })??;
             noted(lua, fx);
             Ok(())
         },
     );
+    // `ed:target()`: the view the running command acts on (its caller's,
+    // else the focused one), or nil (Stage 13e: an override's view).
+    reg.add_function("target", |lua, handle: AnyUserData| {
+        let target = shared_of(lua)?.target.get();
+        handle.borrow_scoped::<Editor, _>(|ed| {
+            match target
+                .filter(|&v| ed.view(v).is_some())
+                .or_else(|| ed.focus())
+            {
+                Some(v) => view_object(lua, ed, v).map(Value::UserData),
+                None => Ok(Value::Nil),
+            }
+        })?
+    });
     // What the caller's override of `name` hides (DECISIONS 138).
     reg.add_function(
         "run_beneath",

@@ -1,0 +1,185 @@
+-- Formatters by language, and the edits a format makes: pure functions,
+-- no editor calls (Stage 13e D2).
+
+local M = {}
+
+-- A file's language from its extension, where the editor knows none.
+local BY_EXT = {
+    lua = "lua", py = "python", pyi = "python", rs = "rust", go = "go",
+    c = "c", h = "c", cpp = "cpp", cc = "cpp", cxx = "cpp", hpp = "cpp", hh = "cpp",
+    zig = "zig", sh = "sh", bash = "bash", fish = "fish",
+    js = "javascript", mjs = "javascript", cjs = "javascript", jsx = "javascriptreact",
+    ts = "typescript", mts = "typescript", cts = "typescript", tsx = "typescriptreact",
+    json = "json", jsonc = "jsonc", css = "css", html = "html", htm = "html",
+    md = "markdown", markdown = "markdown", yaml = "yaml", yml = "yaml", toml = "toml",
+}
+
+-- The language to format `file` as: the editor's name for it, else by
+-- its extension.
+function M.language(name, ext)
+    if name ~= nil then
+        return name
+    end
+    return ext and BY_EXT[string.lower(ext)]
+end
+
+local function fixed(...)
+    local cmd = { ... }
+    return function()
+        return cmd
+    end
+end
+
+local function prettier(file)
+    return { "prettier", "--stdin-filepath", file }
+end
+local function prettierd(file)
+    return { "prettierd", file }
+end
+local function biome(file)
+    return { "biome", "format", "--stdin-file-path=" .. file }
+end
+local function clang(file)
+    -- A project's .clang-format wins; else the owner's two-space LLVM.
+    return {
+        "clang-format",
+        "--assume-filename=" .. file,
+        "--style=file",
+        "--fallback-style={BasedOnStyle: LLVM, IndentWidth: 2, TabWidth: 2, UseTab: Never}",
+    }
+end
+local function shfmt(file)
+    return { "shfmt", "-filename", file }
+end
+
+local WEB = { { biome, prettierd, prettier } }
+local PRETTIER = { { prettierd, prettier } }
+
+-- Each language's steps, run in order on the text; each step is a list
+-- of alternatives, the first found on PATH used. A step none of whose
+-- programs is found is skipped.
+M.BY_LANGUAGE = {
+    lua = { { fixed("stylua", "-") } },
+    python = {
+        { function(file)
+            return { "ruff", "check", "--fix", "--force-exit-zero", "--no-cache", "--select", "I", "--stdin-filename", file, "-" }
+        end },
+        { function(file)
+            return { "ruff", "format", "--force-exclude", "--stdin-filename", file, "-" }
+        end },
+    },
+    rust = { { function(_, opts)
+        return { "rustfmt", "--emit", "stdout", "--edition", opts.rust_edition }
+    end } },
+    go = { { fixed("goimports") }, { fixed("gofmt") } },
+    c = { { clang } },
+    cpp = { { clang } },
+    zig = { { fixed("zig", "fmt", "--stdin") } },
+    sh = { { shfmt } },
+    bash = { { shfmt } },
+    fish = { { fixed("fish_indent") } },
+    javascript = WEB,
+    typescript = WEB,
+    javascriptreact = WEB,
+    typescriptreact = WEB,
+    json = WEB,
+    jsonc = WEB,
+    css = PRETTIER,
+    html = PRETTIER,
+    markdown = PRETTIER,
+    yaml = PRETTIER,
+    toml = { { fixed("taplo", "fmt", "-") } },
+}
+
+-- Byte offsets of each line's start in `s` (1-based list, line 0 first).
+local function line_starts(s)
+    local starts = { 0 }
+    local at = 1
+    while true do
+        local nl = string.find(s, "\n", at, true)
+        if nl == nil then
+            return starts
+        end
+        starts[#starts + 1] = nl
+        at = nl + 1
+    end
+end
+
+-- The one edit `{from, to, text}` that turns `old` into `new`: their
+-- common whole lines at the start and at the end are left alone (so a
+-- cursor there stays); nil when they are equal.
+function M.minimal_edit(old, new)
+    if old == new then
+        return nil
+    end
+    local a, b = line_starts(old), line_starts(new)
+    -- Common terminated lines at the start.
+    local p = 0
+    while p + 1 < #a and p + 1 < #b do
+        if string.sub(old, a[p + 1] + 1, a[p + 2]) ~= string.sub(new, b[p + 1] + 1, b[p + 2]) then
+            break
+        end
+        p += 1
+    end
+    local from = a[p + 1]
+    -- The common bytes at the end, after `from` in both.
+    local i, j = #old, #new
+    while i > from and j > from and string.byte(old, i) == string.byte(new, j) do
+        i -= 1
+        j -= 1
+    end
+    -- Out to a line start: just after a newline, or the end.
+    while i < #old and string.sub(old, i, i) ~= "\n" and i > from do
+        i += 1
+        j += 1
+    end
+    return { from, i, string.sub(new, from + 1, j) }
+end
+
+-- UTF-16 code units `units` into `line` (a string): its byte offset.
+local function utf16_to_byte(line, units)
+    local seen = 0
+    for pos, cp in utf8.codes(line) do
+        if seen >= units then
+            return pos - 1
+        end
+        seen += cp >= 0x10000 and 2 or 1
+    end
+    return #line
+end
+
+-- `text` with a language server's TextEdits applied (positions in
+-- UTF-16, as servers send by default): the new text, or nil and why.
+function M.apply_lsp(text, edits)
+    local starts = line_starts(text)
+    local function offset(pos)
+        local l = pos.line + 1
+        if l > #starts then
+            return #text
+        end
+        local s = starts[l]
+        local e = starts[l + 1] or #text
+        local line = string.sub(text, s + 1, e)
+        return s + utf16_to_byte(line, pos.character)
+    end
+    local list = {}
+    for _, e in ipairs(edits) do
+        list[#list + 1] = { offset(e.range.start), offset(e.range["end"]), e.newText or "" }
+    end
+    table.sort(list, function(x, y)
+        return x[1] < y[1]
+    end)
+    local out, at = {}, 0
+    for _, e in ipairs(list) do
+        if e[1] < at then
+            return nil, "the language server's edits overlap"
+        end
+        out[#out + 1] = string.sub(text, at + 1, e[1])
+        out[#out + 1] = e[3]
+        at = e[2]
+    end
+    out[#out + 1] = string.sub(text, at + 1)
+    return table.concat(out)
+end
+
+return M

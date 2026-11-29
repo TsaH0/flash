@@ -292,7 +292,9 @@ impl Plugins {
                     continue;
                 }
             };
-            let eager = manifest.commands.is_empty() && manifest.events.is_empty();
+            let eager = manifest.commands.is_empty()
+                && manifest.events.is_empty()
+                && manifest.overrides.is_empty();
             self.lazy.push(Lazy {
                 bundle,
                 manifest,
@@ -346,6 +348,16 @@ impl Plugins {
             let body =
                 move |ed: &mut Editor, cx: &Context<'_>| ed.activate_plugin(&plugin, &cmd, cx);
             if let Err(e) = editor.register_command(command, owner, doc, body) {
+                fx = fx.or(editor.notify(format_args!("bundled {name}: {command}: {e}")));
+            }
+        }
+        // An override: its first run loads the plugin, whose own override
+        // then runs (Stage 13e).
+        for (command, doc) in &self.lazy[i].manifest.overrides {
+            let (plugin, cmd) = (name.to_owned(), command.clone());
+            let body =
+                move |ed: &mut Editor, cx: &Context<'_>| ed.activate_plugin(&plugin, &cmd, cx);
+            if let Err(e) = editor.override_command(command, owner, doc, body) {
                 fx = fx.or(editor.notify(format_args!("bundled {name}: {command}: {e}")));
             }
         }
@@ -445,17 +457,31 @@ impl Plugins {
             return editor.notify(format_args!("no lazy plugin {name:?}"));
         };
         let mut fx = Effects::default();
-        if self.lazy[i].stub.is_some() {
-            match self.load_bundled(editor, i) {
-                Ok(loaded) => fx = loaded,
-                Err(failed) => return failed,
-            }
-        }
         let cx = Context {
             view: view.filter(|&v| editor.view(v).is_some()),
             count: count.and_then(std::num::NonZeroUsize::new),
             arg: arg.as_deref(),
         };
+        if self.lazy[i].stub.is_some() {
+            match self.load_bundled(editor, i) {
+                Ok(loaded) => fx = loaded,
+                // An overridden command still runs, as if not overridden
+                // (a save is never lost to a plugin that failed).
+                Err(failed) => {
+                    let overridden = self.lazy[i]
+                        .manifest
+                        .overrides
+                        .iter()
+                        .any(|(c, _)| c == command);
+                    return match self.lazy[i].stub {
+                        Some(stub) if overridden => {
+                            failed.or(editor.run_beneath(stub, command, &cx))
+                        }
+                        _ => failed,
+                    };
+                }
+            }
+        }
         // An event trigger loads it and runs nothing.
         if command.is_empty() {
             return fx;
