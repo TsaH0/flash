@@ -74,7 +74,7 @@ refused with `offsets are whole numbers`.
 | `override(name, doc, fn)` | | Replaces another owner's command `name` everywhere it runs (its keys, the palette, `:name`) until this plugin unloads. |
 | `run(name, arg?, count?)` | | Runs any command. |
 | `run_beneath(name, arg?, count?)` | | From inside an override: runs the command it hides. |
-| `mode(name, {insert?, extend?, cursor?})` | | `insert = true` makes typed text insert. `cursor` is `"block"` (the default), `"bar"` or `"underline"`. |
+| `mode(name, {insert?, extend?, cursor?})` | | `insert = true` makes typed text insert. `cursor` is `"block"` (the default), `"bar"` or `"underline"`. If the mode leaves `esc` unbound, `esc` returns to normal mode. |
 | `mode_of(v)` / `set_mode(v, name)` | mode name | |
 | `bind(mode, {keys = command, ...})` | | Sets the plugin's key layer for `mode`, replacing the one it had. A command may carry an argument after a space (`"count 3"`). |
 | `option{name, doc, kind, default, ...}` | | `kind` is `"bool"`, `"int"` (`min`, `max`), `"choice"` (`choices`) or `"string"` (`max_len`). Settable with `:set`. |
@@ -125,8 +125,8 @@ end
 
 ## Limits
 
-Three global options set the limits. Change them in `config.toml`; they
-apply after `:config-reload`.
+Three global options set the limits. Change them in `config.toml` or
+with `:set`; a change applies before the next plugin call.
 
 | Option | Default | What |
 |---|---|---|

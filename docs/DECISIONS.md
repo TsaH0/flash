@@ -4993,3 +4993,55 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Also:** `bench/pty_burst.py` now fails when the editor's exit log
   does not list exactly the plugins it was given (12b and 12c-before
   binaries cannot list them; their results say `plugins_verified: null`).
+
+## 153 — The owner's audit of 2026-11-29: eleven reported bugs, six fixed
+
+- **Date:** 2026-11-29 (the owner: "look into the .html audit i placed
+  and fix the bugs"; `flash_codebase_audit_emacs_grade_plugin_platform_panel_ui_redesign.html`).
+  Each was checked against the code first; four of the six fixed were
+  12c deferred minors (`docs/stages/stage-12c.md`).
+- **Fixed:**
+  - `:set` of `plugin-memory-mib`, `plugin-command-ms` or
+    `plugin-hook-ms` applied only at the next `:config-reload`. The app
+    now compares the limits with those it last applied after every
+    event's requests, live and in replay (`Plugins::sync_limits`). Test:
+    pty `a_plugin_limit_set_with_set_applies_at_once`.
+  - A key bound to a name holds its override stack's bottom. When the
+    bottom (plugin A's command) went while plugin B's override of it
+    stayed, the key ran a removed command ("no command #N"). Removing a
+    bottom now repoints bindings to the command above it
+    (`Keymap::rebind_command`). Test:
+    `a_key_follows_its_name_when_the_bottom_of_the_stack_goes`.
+  - A refusal inside `Editor::request` during a plugin's entry set the
+    message without `Effects`, so it showed only at the next redraw.
+    The editor counts message changes (`Editor::message_serial`) and an
+    entry compares the count before and after. Test:
+    `a_refusal_inside_a_plugin_command_is_reported`.
+  - A plugin mode that leaves `esc` unbound now returns to normal mode
+    on `esc` (before, only the recovery key, which unloads every plugin,
+    got out). A mode that binds `esc` keeps its binding. Test:
+    `esc_leaves_a_plugin_mode_that_does_not_bind_it`.
+  - A plugin needs a name: `:plugin-load` of a path without a file stem
+    named it "". Test: `a_plugin_needs_a_name`.
+  - Any whitespace separates a binding's command from its argument, in
+    the config and in `ed:bind` (`"count\t3"` was an unknown command).
+    Test: `a_tab_separates_a_bindings_argument`.
+- **Not bugs as reported:**
+  - "The collector never steps without a redraw": Luau's own
+    allocation-driven collection is not stopped; the step after a frame
+    (DECISIONS 144) is extra idle-time work, not the only collection.
+  - "`Keymap::remove_owner` never prunes ranks": it does
+    (`ranks.remove`). The init script's owner kept in the host after it
+    unloads is never reused, so it cannot act again; nothing to fix.
+- **Left, with reasons:**
+  - A started document search runs to its end when the pattern is
+    refined (regex-cursor cannot be interrupted; the stale result is
+    dropped). Cancellation means chunked searching with care at chunk
+    edges: a performance change, listed with the audit's others.
+  - Unloading a plugin drops its language-server call without
+    `$/cancelRequest`; so does every other path, because the client
+    sends no cancellations at all. A feature for `flash-lsp`, not an
+    unload fix.
+  - `ui.statusline.normal/insert/select` are accepted but no longer
+    drawn: the owner chose the one-row status line without a badge
+    (`4cb5e1a`). Wiring them back, or refusing them, is the owner's call.
