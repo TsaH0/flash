@@ -2873,3 +2873,197 @@ fn trouble_symbols_come_from_the_language_server() {
     // The symbols list leaves the focus in the file.
     assert_eq!(ed.focus(), Some(va));
 }
+
+// ---- Stage 13e T3: git hunks, blame, browse, its service ----
+
+/// The focused view's cursor line.
+fn cursor_line(ed: &Editor) -> usize {
+    let v = ed.focus().unwrap();
+    let at = ed.selection(v).unwrap().primary().start();
+    let doc = ed.view_document(v).unwrap().1;
+    doc.text().line_of_offset(at).unwrap()
+}
+
+/// The end-of-line texts in the focused view's document: (line, text).
+fn line_texts(ed: &Editor) -> Vec<(usize, String)> {
+    let doc = ed.view_document(ed.focus().unwrap()).unwrap().1;
+    let mut list: Vec<(usize, String)> = doc
+        .markers()
+        .iter()
+        .filter_map(|m| {
+            let (text, _) = doc.markers().decor(m.id)?.text.as_ref()?;
+            Some((
+                doc.text().line_of_offset(m.start).unwrap(),
+                text.to_string(),
+            ))
+        })
+        .collect();
+    list.sort();
+    list
+}
+
+#[test]
+fn hunk_navigation_wraps() {
+    let (_d, _root, mut ed, mut plugins) =
+        signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n5\nnew\n");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        keys(&mut ed, &mut plugins, "] g");
+        seen.push(cursor_line(&ed));
+    }
+    assert_eq!(seen, [1, 2, 4, 1], "{}", ed.message());
+    keys(&mut ed, &mut plugins, "[ g");
+    assert_eq!(cursor_line(&ed), 4);
+}
+
+#[test]
+fn stage_hunk_with_unsaved_edits() {
+    let (_d, root, mut ed, mut plugins) =
+        signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n4\n5\nnew\n");
+    assert_eq!(signs(&ed), [(1, '~'), (5, '+')]);
+    // The buffer is not saved: the hunk's lines are the buffer's.
+    keys(&mut ed, &mut plugins, "j space h s");
+    assert_eq!(ed.message(), "git: staged the hunk");
+    let cached = git_in(&root, &["diff", "--cached", "-U0"]);
+    assert!(cached.contains("-2\n+TWO\n"), "{cached}");
+    assert!(!cached.contains("+new"), "{cached}");
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "1\n2\n3\n4\n5\n"
+    );
+    // Signs against the index now: only the other hunk.
+    assert_eq!(signs(&ed), [(5, '+')], "{}", ed.message());
+    // The added last line too.
+    keys(&mut ed, &mut plugins, "] g space h s");
+    assert!(git_in(&root, &["diff", "--cached", "-U0"]).contains("+new\n"));
+    assert_eq!(signs(&ed), []);
+}
+
+#[test]
+fn reset_hunk_restores_the_index_lines_and_preview_shows_them() {
+    let (_d, _root, mut ed, mut plugins) = signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n5\n");
+    keys(&mut ed, &mut plugins, "j space h p");
+    assert_eq!(pane(&ed, 1), "@@ -2,1 +2,1 @@\n-2\n+TWO");
+    keys(&mut ed, &mut plugins, "q");
+    assert_eq!(ed.panels().count(), 0);
+    keys(&mut ed, &mut plugins, "space h r");
+    assert_eq!(buffer_text(&ed), "1\n2\n3\n5\n", "{}", ed.message());
+    // The removed line, from the line above it.
+    keys(&mut ed, &mut plugins, "] g space h r");
+    assert_eq!(buffer_text(&ed), "1\n2\n3\n4\n5\n", "{}", ed.message());
+    keys(&mut ed, &mut plugins, "space h r");
+    assert_eq!(ed.message(), "git: no hunk here");
+}
+
+#[test]
+fn blame_line_toast_and_line_blame() {
+    let (_d, _root, mut ed, mut plugins) = signs_session(true, "1\n2\n", "1\n2\nnew\n");
+    keys(&mut ed, &mut plugins, "space h b");
+    let toast = toast_texts(&ed).pop().unwrap_or_default();
+    let (who, rest) = toast.split_once(", ").unwrap_or_default();
+    assert_eq!(who, "Test", "{toast} {}", ed.message());
+    assert_eq!(rest.len(), "YYYY-MM-DD: first".len(), "{toast}");
+    assert!(rest.ends_with(": first"), "{toast}");
+    // A line not committed yet.
+    keys(&mut ed, &mut plugins, "j j space h b");
+    assert_eq!(toast_texts(&ed).pop().unwrap(), "not committed yet");
+    // Line blame: at the end of the line the cursor rests on, the signs
+    // kept; gone when the cursor leaves it.
+    keys(&mut ed, &mut plugins, "space u b");
+    assert_eq!(ed.message(), "git: line blame on");
+    assert_eq!(line_texts(&ed), [(2, "    not committed yet".to_string())]);
+    assert_eq!(signs(&ed), [(2, '+')]);
+    keys(&mut ed, &mut plugins, "k");
+    assert_eq!(line_texts(&ed), []);
+    assert_eq!(signs(&ed), [(2, '+')]);
+    let later = ed.now().saturating_add(Duration::from_millis(600));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(line_texts(&ed).len(), 1);
+    assert!(line_texts(&ed)[0].1.ends_with(": first"));
+    keys(&mut ed, &mut plugins, "space u b");
+    assert_eq!(line_texts(&ed), []);
+}
+
+#[test]
+fn browse_without_grant_shows_url() {
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "1\n2\n", "1\n2\n");
+    git_in(
+        &root,
+        &["remote", "add", "origin", "git@github.com:u/r.git"],
+    );
+    let sha = git_in(&root, &["rev-parse", "HEAD"]);
+    keys(&mut ed, &mut plugins, "j space h B");
+    assert_eq!(
+        ed.message(),
+        format!(
+            "https://github.com/u/r/blob/{}/a.txt#L2  (allow run:xdg-open to open it)",
+            sha.trim()
+        )
+    );
+}
+
+#[test]
+fn git_service_counts() {
+    let (_d, root, mut ed, mut plugins) =
+        signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n5\nnew\nnewer\n");
+    let p = root.join("p.luau");
+    fs::write(
+        &p,
+        r#"local ed = ...
+        ed:command("counts", "", function(ed)
+            local c = ed:service("git").counts(ed, ed:focus())
+            ed:notify(c.branch .. " +" .. c.added .. " ~" .. c.changed .. " -" .. c.removed)
+        end)"#,
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: p });
+    ed.run_named("counts", &Context::default());
+    assert_eq!(ed.message(), "main +2 ~1 -1");
+}
+
+/// `model.luau`'s Stage 13e helpers, in a plugin that requires it.
+#[test]
+fn git_model_patches_counts_dates_and_web_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = fs::canonicalize(dir.path()).unwrap().join("gitm");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"gitm\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("model.luau"),
+        include_str!("../../../plugins/git/model.luau"),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        local M = require("./model")
+        local function eq(a, b, what)
+            if a ~= b then error(what .. ": " .. tostring(a) .. " ~= " .. tostring(b)) end
+        end
+        local sha = "abc"
+        eq(M.web_url("https://github.com/u/r.git\n", sha, "d/a.rs", 3), "https://github.com/u/r/blob/abc/d/a.rs#L3", "https")
+        eq(M.web_url("git@github.com:u/r.git", sha, "a", 1), "https://github.com/u/r/blob/abc/a#L1", "scp")
+        eq(M.web_url("ssh://git@gitlab.com:22/g/r.git", sha, "a", 1), "https://gitlab.com/g/r/-/blob/abc/a#L1", "ssh")
+        eq(M.web_url("https://me:tok@codeberg.org/u/r/", sha, "a", 1), "https://codeberg.org/u/r/blob/abc/a#L1", "user")
+        eq(M.web_url("/srv/git/r.git", sha, "a", 1), nil, "local")
+        eq(M.date(0), "1970-01-01", "epoch")
+        eq(M.date(1700000000), "2023-11-14", "date")
+        eq(M.date(951782400), "2000-02-29", "leap")
+        local a, c, r = M.counts({ { 1, 1, 1, 1 }, { 3, 1, 3, 0 }, { 5, 0, 4, 2 } })
+        eq(a .. c .. r, "211", "counts")
+        eq(M.patch("f", { "x", "y" }, { "x", "Y", "z" }, { 1, 1, 1, 2 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,2 @@\n-y\n+Y\n+z\n", "patch")
+        eq(M.patch("f", { "x" }, { "x", "n" }, { 1, 0, 1, 1 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,0 +2,1 @@\n+n\n", "added")
+        eq(M.next_hunk({ { 1, 1, 1, 1 }, { 3, 1, 3, 0 } }, 1, 1), 2, "removed starts above")
+        eq(M.next_hunk({ { 1, 1, 1, 1 }, { 3, 1, 3, 0 } }, 2, 1), 1, "wraps")
+        eq(M.blame("0000000000000000000000000000000000000000 3 3 1\nauthor Not Committed Yet\nsummary x\n").committed, false, "uncommitted")
+        ed:notify("ok")"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    let mut plugins = Plugins::default();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    assert_eq!(ed.message(), "ok");
+}

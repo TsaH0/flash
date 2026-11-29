@@ -244,4 +244,144 @@ function M.signs(hunks)
     return signs
 end
 
+-- ---- Hunk actions, blame and browse (Stage 13e) ----
+
+-- The line a hunk starts on in the new text (where its first sign is).
+function M.hunk_line(h)
+    if h[4] == 0 then
+        return math.max(h[3] - 1, 0)
+    end
+    return h[3]
+end
+
+-- The hunk of `hunks` that line `line` (0-based, new text) is in, or nil.
+function M.hunk_at(hunks, line)
+    for _, h in ipairs(hunks) do
+        local b0, bn = h[3], h[4]
+        if (bn > 0 and line >= b0 and line < b0 + bn) or (bn == 0 and line == M.hunk_line(h)) then
+            return h
+        end
+    end
+    return nil
+end
+
+-- The start line of the next hunk after `line` (`dir` 1), or before it
+-- (`dir` -1), wrapping around; nil without hunks.
+function M.next_hunk(hunks, line, dir)
+    if #hunks == 0 then
+        return nil
+    end
+    local starts = {}
+    for i, h in ipairs(hunks) do
+        starts[i] = M.hunk_line(h)
+    end
+    table.sort(starts)
+    if dir > 0 then
+        for _, l in ipairs(starts) do
+            if l > line then
+                return l
+            end
+        end
+        return starts[1]
+    end
+    for i = #starts, 1, -1 do
+        if starts[i] < line then
+            return starts[i]
+        end
+    end
+    return starts[#starts]
+end
+
+-- A zero-context patch of hunk `h` of file `rel` (from the repository's
+-- top), for `git apply --cached --unidiff-zero`: `old` is the index's
+-- lines, `new` the buffer's.
+function M.patch(rel, old, new, h)
+    local a0, an, b0, bn = h[1], h[2], h[3], h[4]
+    local out = {
+        "diff --git a/" .. rel .. " b/" .. rel,
+        "--- a/" .. rel,
+        "+++ b/" .. rel,
+        -- One hunk alone: in the index's terms, the new side starts where
+        -- the old one does.
+        string.format("@@ -%d,%d +%d,%d @@", an > 0 and a0 + 1 or a0, an, bn > 0 and a0 + 1 or a0, bn),
+    }
+    for i = a0 + 1, a0 + an do
+        out[#out + 1] = "-" .. (old[i] or "")
+    end
+    for i = b0 + 1, b0 + bn do
+        out[#out + 1] = "+" .. (new[i] or "")
+    end
+    return table.concat(out, "\n") .. "\n"
+end
+
+-- Lines added, changed and removed by `hunks` (as gitsigns counts them).
+function M.counts(hunks)
+    local added, changed, removed = 0, 0, 0
+    for _, h in ipairs(hunks) do
+        local an, bn = h[2], h[4]
+        local both = math.min(an, bn)
+        changed += both
+        added += bn - both
+        removed += an - both
+    end
+    return added, changed, removed
+end
+
+-- `git blame --porcelain` of one line: {author, time, summary,
+-- committed}, or nil.
+function M.blame(out)
+    local sha = string.match(out, "^(%x+) ")
+    if sha == nil then
+        return nil
+    end
+    return {
+        author = string.match(out, "\nauthor ([^\n]*)") or "?",
+        time = tonumber(string.match(out, "\nauthor%-time (%d+)") or "0"),
+        summary = string.match(out, "\nsummary ([^\n]*)") or "",
+        committed = string.match(sha, "^0+$") == nil,
+    }
+end
+
+-- `epoch` (seconds, UTC) as YYYY-MM-DD.
+function M.date(epoch)
+    -- Days to a civil date (Howard Hinnant's algorithm).
+    local z = epoch // 86400 + 719468
+    local era = (z >= 0 and z or z - 146096) // 146097
+    local doe = z - era * 146097
+    local yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    local y = yoe + era * 400
+    local doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    local mp = (5 * doy + 2) // 153
+    local d = doy - (153 * mp + 2) // 5 + 1
+    local m = mp < 10 and mp + 3 or mp - 9
+    if m <= 2 then
+        y += 1
+    end
+    return string.format("%04d-%02d-%02d", y, m, d)
+end
+
+-- The web page of `rel` at commit `sha`, line `line` (1-based), from the
+-- remote URL `remote` (https, ssh or scp-like); nil for one not known.
+function M.web_url(remote, sha, rel, line)
+    remote = string.gsub(remote, "%s+$", "")
+    local host, repo = string.match(remote, "^https?://([^/]+)/(.+)$")
+    if host ~= nil then
+        -- A user name (and token) before the host.
+        host = string.gsub(host, "^.*@", "")
+    end
+    if host == nil then
+        host, repo = string.match(remote, "^ssh://[^@/]+@([^/:]+)[:%d]*/(.+)$")
+    end
+    if host == nil then
+        host, repo = string.match(remote, "^[^@/]+@([^:/]+):(.+)$")
+    end
+    if host == nil then
+        return nil
+    end
+    repo = string.gsub(repo, "%.git$", "")
+    repo = string.gsub(repo, "/$", "")
+    local blob = string.find(host, "gitlab", 1, true) and "/-/blob/" or "/blob/"
+    return "https://" .. host .. "/" .. repo .. blob .. sha .. "/" .. rel .. "#L" .. line
+end
+
 return M
