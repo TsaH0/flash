@@ -168,7 +168,10 @@ local function formats_on_save(ed, v)
     if (lang == "json" or lang == "jsonc") and not ed:get("format-json-on-save", v) then
         return false
     end
-    return true
+    -- A language with no formatter saves at once (its language server's
+    -- formatting is `space l f`'s): a save is not made to wait for
+    -- nothing (Stage 13e).
+    return lang ~= nil and F.BY_LANGUAGE[lang] ~= nil
 end
 
 -- Without the `save` grant the plugin may not save at all, so it leaves
@@ -179,12 +182,14 @@ end
 
 -- Every save (`:w`, `:wq`, `space w`) comes here: formatted in a task,
 -- then saved by running `save` again on that view with `pass` set, which
--- runs the save beneath at once. A failed or stale format saves the text
+-- runs the save beneath at once (as this plugin, with its `save` grant). A failed or stale format saves the text
 -- as it is, and says why.
 ed:override("save", "Format the file (format on save), then save it", function(ed, arg, count)
     local v = ed:target()
-    if v == nil or ed:state(v, "pass") or not formats_on_save(ed, v) then
-        ed:run_beneath("save", arg, count)
+    -- Passed on as it came, as its caller: a save-as (`:w path`) is never
+    -- formatted, so it asks about an existing file as it always does.
+    if v == nil or arg ~= nil or ed:state(v, "pass") or not formats_on_save(ed, v) then
+        ed:run_beneath("save")
         return
     end
     ed:task(function(ed)
@@ -193,7 +198,7 @@ ed:override("save", "Format the file (format on save), then save it", function(e
             return
         end
         ed:state(v, "pass", true)
-        ed:run("save", arg, count, v)
+        ed:run("save", nil, count, v)
         ed:clear_state(v, "pass")
         if why then
             ed:toast(why, { ms = 5000 })

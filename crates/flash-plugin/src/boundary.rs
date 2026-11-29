@@ -43,6 +43,9 @@ pub(crate) struct Shared {
     /// The view the running command was asked to act on, if any: what an
     /// override's `run_beneath` passes on (owner review of 12c).
     pub(crate) target: Cell<Option<ViewId>>,
+    /// The override call running, if any: what `run_beneath` with no
+    /// arguments passes on unchanged, as its caller (Stage 13e).
+    pub(crate) call: std::cell::RefCell<Option<OverrideCall>>,
     /// The dispatch the last hook ran in, and when its hooks' shared
     /// budget runs out (owner review of 12c).
     dispatch: Cell<(u64, Option<Instant>)>,
@@ -253,6 +256,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         ticks: Cell::new(0),
         tasks: std::cell::RefCell::new(crate::tasks::Tasks::default()),
         current_task: Cell::new(None),
+        call: std::cell::RefCell::new(None),
         services: std::cell::RefCell::new(crate::services::Services::default()),
         loaded: std::cell::RefCell::new(Vec::new()),
         costs: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -714,10 +718,25 @@ pub(crate) fn shared_of(lua: &Lua) -> mlua::Result<Rc<Shared>> {
 }
 
 /// A core command whose body is the script function `key`.
+/// An override's call as it came (Stage 13e): `ed:run_beneath(name)`
+/// with no arguments, for this same command, runs what it hides with
+/// these, as the caller (it could have run that itself).
+#[derive(Debug, Clone)]
+pub(crate) struct OverrideCall {
+    pub(crate) name: String,
+    pub(crate) caller: Owner,
+    pub(crate) arg: Option<String>,
+    pub(crate) count: Option<usize>,
+    pub(crate) view: Option<ViewId>,
+}
+
+/// A command's body that runs script function `key` as `owner`; for an
+/// override of `overriding`, its call is kept for `run_beneath`.
 pub(crate) fn command_body(
     lua: &Lua,
     owner: Owner,
     key: RegistryKey,
+    overriding: Option<String>,
 ) -> mlua::Result<impl Fn(&mut Editor, &Context<'_>) -> Effects + 'static> {
     let weak = lua.weak();
     let shared = shared_of(lua)?;
@@ -730,6 +749,15 @@ pub(crate) fn command_body(
         let due = Instant::now() + shared.limits.get().command_budget;
         let before = seen(ed);
         let outer_target = shared.target.replace(cx.view);
+        let outer_call = shared
+            .call
+            .replace(overriding.as_ref().map(|name| OverrideCall {
+                name: name.clone(),
+                caller: ed.acting(),
+                arg: arg.clone(),
+                count,
+                view: cx.view,
+            }));
         let result = lua
             .registry_value::<Function>(&key)
             .map_err(classify)
@@ -739,6 +767,7 @@ pub(crate) fn command_body(
                 })
             });
         shared.target.set(outer_target);
+        *shared.call.borrow_mut() = outer_call;
         settle(ed, &shared, owner, before, result)
     })
 }

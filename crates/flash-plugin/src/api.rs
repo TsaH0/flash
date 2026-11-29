@@ -623,7 +623,7 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         "command",
         |lua, ed, (name, doc, f): (String, String, Function)| {
             let owner = ed.acting();
-            let body = command_body(lua, owner, lua.create_registry_value(f)?)?;
+            let body = command_body(lua, owner, lua.create_registry_value(f)?, None)?;
             ed.register_command(&name, owner, &doc, body)
                 .map(drop)
                 .map_err(ext)
@@ -633,7 +633,12 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         "override",
         |lua, ed, (name, doc, f): (String, String, Function)| {
             let owner = ed.acting();
-            let body = command_body(lua, owner, lua.create_registry_value(f)?)?;
+            let body = command_body(
+                lua,
+                owner,
+                lua.create_registry_value(f)?,
+                Some(name.clone()),
+            )?;
             ed.override_command(&name, owner, &doc, body)
                 .map(drop)
                 .map_err(ext)
@@ -2078,6 +2083,26 @@ fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
          (handle, name, arg, n): (AnyUserData, String, Option<mlua::LuaString>, Option<Value>)| {
             let arg = arg.map(|a| short(&a, "run_beneath")).transpose()?;
             let n = count(n)?;
+            // No arguments, for the command being overridden: the call as
+            // it came, as its caller (Stage 13e: a save-as still asks
+            // about an existing file, as the user would).
+            let call = shared_of(lua)?.call.borrow().clone();
+            if arg.is_none()
+                && n.is_none()
+                && let Some(call) = call.filter(|c| c.name == name)
+            {
+                let fx = handle.borrow_mut_scoped::<Editor, _>(|ed| {
+                    let owner = ed.acting();
+                    let cx = Context {
+                        view: call.view,
+                        arg: call.arg.as_deref(),
+                        count: call.count.and_then(NonZeroUsize::new),
+                    };
+                    ed.acting_as(call.caller, |ed| ed.run_beneath(owner, &name, &cx))
+                })?;
+                noted(lua, fx);
+                return Ok(());
+            }
             // On the view the override's caller targeted (owner review).
             let target = shared_of(lua)?.target.get();
             let fx = handle.borrow_mut_scoped::<Editor, _>(|ed| {

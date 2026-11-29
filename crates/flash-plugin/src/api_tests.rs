@@ -170,6 +170,79 @@ fn an_override_from_a_script_wraps_the_native_command() {
     assert_eq!(ed.message(), "w");
 }
 
+/// Stage 13e: `run_beneath(name)` with no arguments passes the call on as
+/// it came, as its caller; with arguments, or for another command, it
+/// acts as the plugin (which may not write other files, nor save).
+#[test]
+fn run_beneath_without_arguments_passes_the_call_on_as_its_caller() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("x"), Some("a.txt".into()));
+    ed.open_view(doc).unwrap();
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:override("save", "", function(ed, arg, count)
+            if arg == "explicit" then
+                ed:run_beneath("save", "b.txt")
+            else
+                ed:run_beneath("save")
+            end
+        end)
+        ed:override("split", "", function(ed) ed:run_beneath("save") end)
+        "#,
+    );
+    let saves = |ed: &mut Editor| -> Vec<std::path::PathBuf> {
+        ed.take_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Save { path, .. } => Some(path),
+                _ => None,
+            })
+            .collect()
+    };
+    saves(&mut ed);
+    // The user's `:w b.txt`, passed on: a save-as, as the user.
+    ed.run_named(
+        "save",
+        &Context {
+            arg: Some("b.txt"),
+            ..Context::default()
+        },
+    );
+    assert_eq!(
+        saves(&mut ed),
+        [std::path::PathBuf::from("b.txt")],
+        "{}",
+        ed.message()
+    );
+    // The user's `:w`: the document's own file.
+    ed.run_named("save", &Context::default());
+    assert_eq!(saves(&mut ed), [std::path::PathBuf::from("a.txt")]);
+    // With arguments of its own, the plugin acts as itself.
+    ed.run_named(
+        "save",
+        &Context {
+            arg: Some("explicit"),
+            ..Context::default()
+        },
+    );
+    assert!(saves(&mut ed).is_empty());
+    assert!(
+        ed.message().contains("may not write other files"),
+        "{}",
+        ed.message()
+    );
+    // Another command's call is not one to pass on: no `save` grant.
+    ed.run_named("split", &Context::default());
+    assert!(saves(&mut ed).is_empty());
+    assert!(
+        ed.message().contains("may not save files"),
+        "{}",
+        ed.message()
+    );
+}
+
 #[test]
 fn a_script_mode_with_flags() {
     let (mut ed, v) = editor("abc");
