@@ -208,6 +208,8 @@ pub struct UiStyles {
     pub search: Style,
     /// The brief highlight of copied text (`ui.yank`).
     pub yank: Style,
+    /// The cursor word's other occurrences (`ui.cursor-word`).
+    pub cursor_word: Style,
     /// The status line (`ui.statusline`).
     pub statusline: Style,
     /// The prompt line (`ui.prompt`).
@@ -242,13 +244,14 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 22] = [
+pub const UI_SCOPES: [&str; 23] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
     "ui.cursor",
     "ui.search",
     "ui.yank",
+    "ui.cursor-word",
     // The `mark` command's default decoration (Stage 8).
     "ui.mark",
     // The output's error lines, and the current error (Stage 11c-1).
@@ -305,6 +308,7 @@ impl Theme {
             cursor: get("ui.cursor"),
             search: get("ui.search"),
             yank: get("ui.yank"),
+            cursor_word: get("ui.cursor-word"),
             statusline: get("ui.statusline"),
             prompt: get("ui.prompt"),
             separator: get("ui.separator"),

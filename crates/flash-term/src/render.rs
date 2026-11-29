@@ -68,6 +68,7 @@ struct Scratch {
     rows: Vec<Row>,
     /// Search matches, kept between frames.
     highlights: Highlights,
+    occurrences: Highlights,
     /// Decorated marker ranges of the span being drawn.
     decorations: Vec<Decoration>,
     /// Decorations collected this frame, over all spans.
@@ -143,6 +144,7 @@ impl Renderer {
         let rows = (MAX_CELLS / usize::from(width)).clamp(1, usize::from(u16::MAX));
         let height = height.min(rows as u16);
         self.scratch.highlights.begin(editor.search_highlight());
+        self.scratch.occurrences.begin(editor.cursor_occurrences());
         self.scratch.decorated = 0;
         let cursor = compose(
             &mut self.next,
@@ -153,6 +155,7 @@ impl Renderer {
             self.use_layout,
         );
         self.scratch.highlights.end();
+        self.scratch.occurrences.end();
         let prev = self.shown_valid.then_some(&self.shown);
         self.stats = self
             .emitter
@@ -368,6 +371,7 @@ fn draw_view(
     let Scratch {
         rows,
         highlights,
+        occurrences,
         decorations,
         decorated: collected,
     } = scratch;
@@ -416,6 +420,9 @@ fn draw_view(
         None => Layout::locate_from_start(layout.config(), text, head),
     };
     let highlight = editor.search_highlight();
+    let occurrence = (editor.focus() == Some(id))
+        .then(|| editor.cursor_occurrences())
+        .flatten();
     let block = editor.block_cursor(id);
     // Don't paint a solid selection cell beneath the focused terminal
     // beam or underline, regardless of which mode requested it.
@@ -471,6 +478,14 @@ fn draw_view(
                 let s = span(r.start..r.end, r.last, y, r.column, (r.start, r.column));
                 let paint = Paint {
                     matches,
+                    occurrences: occurrences.matches(
+                        occurrence,
+                        text,
+                        view.doc(),
+                        doc.revision(),
+                        window,
+                    ),
+                    cursor_at: head,
                     decorations,
                     syntax,
                     editor,
@@ -520,6 +535,14 @@ fn draw_view(
             let s = span(content, true, row, view.left(), from);
             let paint = Paint {
                 matches,
+                occurrences: occurrences.matches(
+                    occurrence,
+                    text,
+                    view.doc(),
+                    doc.revision(),
+                    window,
+                ),
+                cursor_at: head,
                 decorations,
                 syntax,
                 editor,
@@ -610,6 +633,8 @@ fn is_line_break(b: u8) -> bool {
 /// matches, decorations, and syntax highlights (Stage 9), all sorted.
 struct Paint<'a> {
     matches: &'a [Span<usize>],
+    occurrences: &'a [Span<usize>],
+    cursor_at: usize,
     decorations: &'a [Decoration],
     syntax: &'a [SyntaxSpan],
     /// For the highlights' scope styles (a table read each).
@@ -737,6 +762,17 @@ fn draw_span(
             for (r, style) in decorations.iter().take_while(|(r, _)| r.start < end) {
                 if pos < r.end {
                     base = base.patch(*style);
+                }
+            }
+            // The cursor word's other occurrences, not the one under it.
+            if !paint.occurrences.is_empty() {
+                let i = paint.occurrences.partition_point(|r| r.end <= pos);
+                if paint
+                    .occurrences
+                    .get(i)
+                    .is_some_and(|r| r.contains(&pos) && !r.contains(&paint.cursor_at))
+                {
+                    base = base.patch(ui.cursor_word);
                 }
             }
             if matched {

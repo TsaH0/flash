@@ -56,6 +56,7 @@ mod lsp;
 mod macros;
 mod markers;
 pub(crate) mod mode;
+mod occurrence;
 mod options;
 mod owner;
 mod pending_input;
@@ -135,6 +136,8 @@ mod macros_tests;
 mod markers_tests;
 #[cfg(test)]
 mod objects_tests;
+#[cfg(test)]
+mod occurrence_tests;
 #[cfg(test)]
 mod override_tests;
 #[cfg(test)]
@@ -278,6 +281,8 @@ pub struct Effects {
     pub picker: bool,
     /// A temporary highlight of yanked text appeared or expired.
     pub yank_flash: bool,
+    /// The cursor word's occurrences appeared (`cursor-word`).
+    pub cursor_word: bool,
 }
 
 impl Effects {
@@ -299,6 +304,7 @@ impl Effects {
             popup: self.popup || other.popup,
             picker: self.picker || other.picker,
             yank_flash: self.yank_flash || other.yank_flash,
+            cursor_word: self.cursor_word || other.cursor_word,
         }
     }
 
@@ -317,6 +323,7 @@ impl Effects {
             || self.popup
             || self.picker
             || self.yank_flash
+            || self.cursor_word
     }
 }
 
@@ -433,6 +440,8 @@ pub struct Editor {
     /// The completion `auto-completion` will ask for after a pause.
     auto_completion: Option<auto_completion::AutoCompletion>,
     yank_flash: Option<commands::YankFlash>,
+    /// The cursor word's occurrences, pending or shown (`cursor-word`).
+    occurrence: Option<occurrence::Occurrence>,
     /// A completion was accepted during this event: it starts no pause.
     completion_accepted: bool,
     /// The last compile (Stage 11c-1), the directory a command runs in
@@ -541,6 +550,7 @@ impl Editor {
             labels: None,
             auto_completion: None,
             yank_flash: None,
+            occurrence: None,
             completion_accepted: false,
             compilation: None,
             working_dir: None,
@@ -1273,6 +1283,11 @@ impl Editor {
         // Typing in insert mode (re)starts auto-completion's pause; any
         // other key or a paste ends it.
         self.note_auto_completion(event, fx.text);
+        // A move, an edit or a mode change hides the cursor word's
+        // occurrences and starts their pause again.
+        if fx.selection || fx.mode || fx.text || fx.prompt || fx.picker {
+            self.schedule_occurrences();
+        }
         fx.requests = !self.requests.is_empty();
         fx
     }

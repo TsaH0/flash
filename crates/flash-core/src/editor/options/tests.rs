@@ -37,6 +37,7 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::PLUGIN_COMMAND_MS, "plugin-command-ms"),
             (OptionId::PLUGIN_HOOK_MS, "plugin-hook-ms"),
             (OptionId::PLUGIN_RECOVERY_KEY, "plugin-recovery-key"),
+            (OptionId::CURSOR_WORD, "cursor-word"),
         ]
     );
     assert!(

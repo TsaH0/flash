@@ -82,6 +82,11 @@ quotes, and backticks in Insert mode. Type the closing delimiter to move past
 it, or press Backspace between an empty pair to remove both characters.
 Auto-pairing is off by default and does not change pasted text.
 
+In Normal mode, when the cursor rests on a word for a moment, Flash gives the
+word's other whole-word occurrences on screen a gray background. Moving or
+editing clears them. Restyle them with `"ui.cursor-word"` under `[theme]`, or
+set `cursor-word = false` under `[options]` to turn this off.
+
 ### Plugins
 
 Flash runs Luau plugins. At startup it runs
