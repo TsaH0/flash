@@ -210,6 +210,28 @@ pub fn run_match(job: &MatchJob) -> Option<MatchDone> {
     })
 }
 
+/// `preview`'s highlights in `language`: none for no language, a
+/// placeholder, or text over [`PREVIEW_HIGHLIGHT_MAX_BYTES`] (Stage 13e).
+pub fn preview_syntax(
+    syntax: &mut flash_syntax::Syntax,
+    language: Option<&std::sync::Arc<str>>,
+    preview: &Preview,
+) -> Option<flash_core::picker::PreviewSyntax> {
+    let (language, Preview::Text(text)) = (language?, preview) else {
+        return None;
+    };
+    if text.byte_len() > flash_core::picker::PREVIEW_HIGHLIGHT_MAX_BYTES {
+        return None;
+    }
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let (spans, captures) = syntax.highlight_text(language, text, &never)?;
+    Some(flash_core::picker::PreviewSyntax {
+        language: std::sync::Arc::clone(language),
+        captures,
+        spans,
+    })
+}
+
 /// Reads `path` for a preview: at most [`PREVIEW_MAX_BYTES`] (one byte
 /// more tells a larger file); binary if its first KiB holds a NUL or it
 /// is not UTF-8.
@@ -404,6 +426,9 @@ impl PickerWorker {
 fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
     let (lock, ready) = &**shared;
     let mut walking: Option<Listing> = None;
+    // Previews are highlighted here (Stage 13e): a parser of its own, its
+    // queries compiled on first use.
+    let mut syntax = flash_syntax::Syntax::new();
     loop {
         let next = {
             let mut slots = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -437,11 +462,17 @@ fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
                 store(&mut |s| done.take().is_some_and(|d| s.finished(d)))
             }
             Work::Preview(job) => {
-                let preview = read_preview(&job.path);
+                let (preview, item) = match job.text {
+                    Some((item, text)) => (Preview::Text(text), Some(item)),
+                    None => (read_preview(&job.path), None),
+                };
+                let syntax = preview_syntax(&mut syntax, job.language.as_ref(), &preview);
                 let mut done = Some(PreviewDone {
                     picker: job.picker,
                     path: job.path,
                     preview,
+                    syntax,
+                    item,
                 });
                 store(&mut |s| done.take().is_some_and(|d| s.previewed(d)))
             }
@@ -572,6 +603,8 @@ mod tests {
         ));
         slots.submit(job("a", 1, &["a"]));
         slots.preview_job = Some(PreviewJob {
+            language: None,
+            text: None,
             picker: PickerId(1),
             path: "x".into(),
         });
@@ -800,11 +833,37 @@ mod tests {
         })
         .unwrap();
         worker.submit_preview(PreviewJob {
+            language: None,
+            text: None,
             picker: PickerId(3),
             path: path.clone(),
         });
         wait_until("the wake", || wakes.load(Ordering::SeqCst) == 1);
         let done = worker.take().preview.unwrap();
         assert_eq!((done.picker, done.path), (PickerId(3), path));
+    }
+
+    /// Stage 13e: a preview is highlighted in its language, here, with the
+    /// real grammars; none for no language, a placeholder or a large text.
+    #[test]
+    fn a_preview_is_highlighted_in_its_language() {
+        let mut syntax = flash_syntax::Syntax::new();
+        let rust: std::sync::Arc<str> = "rust".into();
+        let text = Preview::Text(Text::from("fn main() {\n    let x = 1;\n}\n"));
+        let done = preview_syntax(&mut syntax, Some(&rust), &text).expect("highlighted");
+        assert_eq!(&*done.language, "rust");
+        let first = done.spans.first().expect("spans");
+        assert_eq!((first.start, first.end), (0, 2), "{:?}", done.spans);
+        let name = &done.captures[first.capture as usize];
+        assert!(name.starts_with("keyword"), "{name}");
+        // Spans are sorted and disjoint, as the renderer reads them.
+        assert!(done.spans.windows(2).all(|w| w[0].end <= w[1].start));
+        assert!(preview_syntax(&mut syntax, None, &text).is_none());
+        assert!(preview_syntax(&mut syntax, Some(&rust), &Preview::Binary).is_none());
+        let big = "x".repeat(flash_core::picker::PREVIEW_HIGHLIGHT_MAX_BYTES + 1);
+        let big = Preview::Text(Text::from(big.as_str()));
+        assert!(preview_syntax(&mut syntax, Some(&rust), &big).is_none());
+        let unknown: std::sync::Arc<str> = "klingon".into();
+        assert!(preview_syntax(&mut syntax, Some(&unknown), &text).is_none());
     }
 }

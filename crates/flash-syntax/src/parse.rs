@@ -91,6 +91,31 @@ impl Syntax {
         parse(&mut self.parser, &lang, text, None, &AtomicBool::new(false))
     }
 
+    /// `text` in `language`, parsed afresh and highlighted whole: its
+    /// spans and the capture names they index. `None` for a language with
+    /// no highlights, or once `cancel` is set (a picker's preview of a
+    /// file not open, Stage 13e).
+    pub fn highlight_text(
+        &mut self,
+        language: &str,
+        text: &Text,
+        cancel: &AtomicBool,
+    ) -> Option<(Vec<flash_core::syntax::Span>, Arc<[String]>)> {
+        let compiled = compiled(&mut self.compiled, language).ok()?;
+        let tree = parse(&mut self.parser, &compiled.language, text, None, cancel)?;
+        let all = 0..text.byte_len();
+        let whole = std::slice::from_ref(&all);
+        let spans = highlight(
+            &mut self.cursor,
+            &compiled.query,
+            &tree,
+            text,
+            whole,
+            cancel,
+        )?;
+        Some((spans, Arc::clone(&compiled.captures)))
+    }
+
     /// Runs `job` against `state` (the document's last parse, replaced by
     /// this one): parses incrementally if the job's edits start at the
     /// state's revision in the same language, else from scratch; skips
