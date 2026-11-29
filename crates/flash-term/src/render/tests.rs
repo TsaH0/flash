@@ -2930,3 +2930,21 @@ fn a_line_scope_draws_the_rows_background() {
     let out = String::from_utf8_lossy(&frame(&ed)).into_owned();
     assert!(out.contains("48;5;196"), "the background is drawn");
 }
+
+// ---- Stage 13c-2 D3: toasts ----
+
+#[test]
+fn toasts_stack_bottom_right_above_the_status_line() {
+    let mut ed = editor_with("one\ntwo\nthree\nfour\n", 20, 6);
+    ed.toast(flash_core::Owner::CONFIG, "first", None, None, None)
+        .unwrap();
+    ed.toast(flash_core::Owner::CONFIG, "second", None, None, None)
+        .unwrap();
+    let s = screen(&ed);
+    assert_eq!(s.row(3), "four          first", "{:?}", s.row(3));
+    assert_eq!(s.row(4), "             second");
+    // One wider than the screen is cut to it.
+    ed.toast(flash_core::Owner::CONFIG, &"x".repeat(40), None, None, None)
+        .unwrap();
+    assert_eq!(screen(&ed).row(4), format!(" {}", "x".repeat(19)));
+}

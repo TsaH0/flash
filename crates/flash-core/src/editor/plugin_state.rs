@@ -444,6 +444,7 @@ impl Editor {
         if self.yank_flash.is_some() && self.plugins.yank_flash == owner {
             self.yank_flash = None;
         }
+        self.remove_toasts(owner);
         // An accept it queued on another's picker goes too (owner review
         // of 12c).
         if self

@@ -250,6 +250,8 @@ fn compose(
     if let Some(at) = cursor {
         draw_popup(grid, editor, at, (width, height.saturating_sub(1)), &ui);
     }
+    // Toasts above the status line, newest lowest (Stage 13c D3).
+    draw_toasts(grid, editor, (width, height.saturating_sub(1)));
     // The picker over the views (Stage 11c-2); the cursor on its query.
     let text_rows = height.saturating_sub(1);
     if let Some((x, y)) = picker::draw_picker(grid, editor, (width, text_rows), &ui) {
@@ -1309,6 +1311,24 @@ fn status_line(
         line + 1,
         column + 1,
     )
+}
+
+/// Draws [`Editor::toasts`] right-aligned on the rows above `rows` (the
+/// status line's), the newest on the lowest, each with a space either
+/// side, cut to the width.
+fn draw_toasts(grid: &mut Grid, editor: &Editor, (width, rows): (u16, u16)) {
+    for (i, t) in editor.toasts().iter().rev().enumerate() {
+        let Some(y) = rows.checked_sub(1 + i as u16) else {
+            break;
+        };
+        let line = format!(" {} ", t.text);
+        let cells = text_width(&line).min(usize::from(width)) as u16;
+        if cells == 0 {
+            continue;
+        }
+        let style = editor.scope_style(t.scope);
+        put_text(grid, width - cells, y, cells, &line, 0, style);
+    }
 }
 
 /// Bold, patched over a style.

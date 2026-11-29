@@ -84,6 +84,7 @@ refused with `offsets are whole numbers`.
 | `unmark(v)` | count | Removes the plugin's markers from the view's document. |
 | `on(kinds, fn)` | | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
 | `notify(text)` | | The status line message. |
+| `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
 | `load_plugin(path)` | | The init script only. |
 | `unload()` | | Removes the calling plugin. |
 

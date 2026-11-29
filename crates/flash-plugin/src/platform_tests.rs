@@ -870,3 +870,30 @@ fn a_visible_hook_decorates_the_lines_on_screen() {
         "the lines shown, decorated: {seen}"
     );
 }
+
+// ---- Stage 13c-2 D3: toasts ----
+
+#[test]
+fn a_toast_shows_updates_in_place_and_refuses_bad_options() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ID = ed:toast("indexing 1/2", { ms = 500 })
+            ed:toast("indexing 2/2", { id = ID, scope = "ui.sign.added" })
+            local ok, e = pcall(ed.toast, ed, "x", { ms = 120000 })
+            ed:notify(tostring(ok) .. " " .. tostring(e):match("toast: at most %d+ ms"))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "go"), "false toast: at most 60000 ms");
+    let shown: Vec<&str> = ed.toasts().iter().map(|t| &*t.text).collect();
+    assert_eq!(shown, ["indexing 2/2"]);
+    assert_eq!(ed.scope_name(ed.toasts()[0].scope), Some("ui.sign.added"));
+    // Gone with its plugin.
+    h.unload(&mut ed, "p");
+    assert!(ed.toasts().is_empty());
+}

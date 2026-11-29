@@ -1439,6 +1439,34 @@ fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
         noted(lua, ed.notify(text));
         Ok(())
     });
+    // `ed:toast(text, {ms?, scope?, id?})` -> id (Stage 13c D3): a short
+    // message bottom-right; with `id`, that toast is replaced (progress).
+    reg.add_method_mut("toast", |lua, ed, (text, opts): (String, Option<Table>)| {
+        let get = |k: &str| -> mlua::Result<Value> {
+            opts.as_ref().map_or(Ok(Value::Nil), |t| t.get::<Value>(k))
+        };
+        let ms = match get("ms")? {
+            Value::Nil => None,
+            v => {
+                let ms = whole(&v)?;
+                Some(std::time::Duration::from_millis(ms as u64))
+            }
+        };
+        let scope = match get("scope")? {
+            Value::Nil => None,
+            Value::String(s) => Some(s.to_str()?.to_owned()),
+            _ => return Err(err("toast: scope is a string")),
+        };
+        let id = match get("id")? {
+            Value::Nil => None,
+            v => Some(whole(&v)? as u64),
+        };
+        let (id, fx) = ed
+            .toast(ed.acting(), &text, ms, scope.as_deref(), id)
+            .map_err(ext)?;
+        noted(lua, fx);
+        Ok(id)
+    });
     // The init script's alone: queues a load, served after its chunk
     // (DECISIONS 141–142).
     reg.add_method_mut("load_plugin", |lua, ed, path: String| {
