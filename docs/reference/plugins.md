@@ -74,6 +74,8 @@ refused with `offsets are whole numbers`.
 | `override(name, doc, fn)` | | Replaces another owner's command `name` everywhere it runs (its keys, the palette, `:name`) until this plugin unloads. |
 | `run(name, arg?, count?, view?)` | | Runs any command; on `view` if given (Stage 13e), else the focused one. |
 | `run_beneath(name, arg?, count?)` | | From inside an override: runs the command it hides. With no `arg` and no `count`, inside an override of that same `name`, the call is passed on as it came: its argument, count and view, **as its caller** (Stage 13e), so a `:w path` the user typed still asks about an existing file. With arguments of its own it acts as the plugin. |
+| `caller()` | string or nil | Inside an override: the name of the plugin whose call it handles, or nil for the user (Stage 13e). An override must not do with its own grants what its caller may not: pass a plugin's call on with `run_beneath(name)`. |
+| `modified(v)` | bool | Whether the view's document has changes not saved (Stage 13e). |
 | `target()` | View or nil | The view the running command acts on: its caller's, else the focused one (Stage 13e; an override's view). |
 | `set_focus(v)` | | Focuses view `v` (Stage 13e). |
 | `language(v)` | string or nil | The name of the language the view's document is in (Stage 13e). |
@@ -246,7 +248,7 @@ keys = [["normal", "space e", "explorer"]]
   event of that kind, and **`overrides = [["save", "what it does"]]`**
   (Stage 13e) on the first run of a command it overrides. Its stub
   overrides the command, loads the plugin, then runs the command again,
-  which now reaches the plugin's own override. If the plugin fails to
+  as whoever ran the stub, which now reaches the plugin's own override. If the plugin fails to
   load, the command runs as if it were not overridden, so a save is
   never lost to a broken plugin.
 
