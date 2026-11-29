@@ -57,8 +57,47 @@ impl Bundled {
     }
 }
 
-/// The packages shipped (the explorer and `:plugin-panel` come in Task 7).
-const SHIPPED: &[Bundled] = &[];
+/// The packages shipped, from `plugins/<name>/`.
+const SHIPPED: &[Bundled] = &[
+    Bundled {
+        name: "explorer",
+        files: &[
+            (
+                MANIFEST,
+                include_str!("../../../plugins/explorer/plugin.toml"),
+            ),
+            (
+                "init.luau",
+                include_str!("../../../plugins/explorer/init.luau"),
+            ),
+            (
+                "list.luau",
+                include_str!("../../../plugins/explorer/list.luau"),
+            ),
+            (
+                "view.luau",
+                include_str!("../../../plugins/explorer/view.luau"),
+            ),
+        ],
+        // The owner's defaults (design §2).
+        defaults: &["fs.read:~", "fs.write:~", "fs.trash:~", "open:~"],
+    },
+    Bundled {
+        name: "plugin-panel",
+        files: &[
+            (
+                MANIFEST,
+                include_str!("../../../plugins/plugin-panel/plugin.toml"),
+            ),
+            (
+                "init.luau",
+                include_str!("../../../plugins/plugin-panel/init.luau"),
+            ),
+        ],
+        // Its keys reload and unload plugins (design §13).
+        defaults: &["plugins"],
+    },
+];
 
 /// Test packages, in test builds only.
 #[cfg(test)]

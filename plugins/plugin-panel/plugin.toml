@@ -1,0 +1,9 @@
+# :plugin-panel (Stage 13a-2, design §13): bundled, loaded on first use.
+name = "plugin-panel"
+api = 1
+# Its keys reload and unload plugins, as the user may: its default grant.
+capabilities = ["plugins"]
+commands = [
+    ["plugin-panel", "Show the plugins: state, cost per key, grants, the VM's heap"],
+    ["plugin-panel-do", "A plugin panel key's action (bound in the panel only)"],
+]

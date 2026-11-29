@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use flash_core::{Context, Editor, Event, Range, Selection, Text, ViewId, parse_sequence};
+use flash_core::{
+    Context, Editor, Event, PluginOp, Range, Selection, Text, ViewId, parse_sequence,
+};
 
 use super::*;
 
@@ -706,4 +708,57 @@ fn path_helpers() {
         run(&mut ed, "t"),
         "/a/b/c.rs|/a|/|b.rs|rs|nil|/home/u|/work|\u{0}raw:61ff"
     );
+}
+
+// ---- Task 7 ----
+
+#[test]
+fn plugins_lists_cost_grants_and_the_heap() {
+    let (mut ed, _) = editor("abc");
+    ed.set_bundled_defaults(
+        "explorer",
+        vec![flash_core::Capability::from_name("fs.read:~").unwrap()],
+    );
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("boom", "", function(ed) error("bad") end)
+        ed:command("list", "", function(ed)
+            local out = {}
+            for _, p in ipairs(ed:plugins()) do
+                local g = p.grants[1]
+                out[#out + 1] = p.name .. ":" .. p.state .. ":" .. tostring(p.entries > 0)
+                    .. ":" .. (g and (g.scope .. (g.default and "*" or "")) or "-")
+                    .. ":" .. tostring(p.error)
+            end
+            ed:notify(table.concat(out, " ") .. " " .. tostring(ed:vm_heap() > 0))
+        end)"#,
+    )
+    .unwrap();
+    run(&mut ed, "boom");
+    let said = run(&mut ed, "list");
+    assert!(said.starts_with("p:loaded:true:-:"), "{said}");
+    assert!(said.contains("bad"), "the last error: {said}");
+    assert!(
+        said.contains("explorer:lazy:false:fs.read:~*:nil"),
+        "{said}"
+    );
+    assert!(said.ends_with(" true"), "{said}");
+}
+
+#[test]
+fn the_plugins_grant_lets_a_plugin_reload_another() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(&mut ed, "q", "local ed = ...").unwrap();
+    h.load(&mut ed, "p", "local ed = ...").unwrap();
+    let p = h.owner("p").unwrap();
+    let refused = h.serve(&mut ed, p, PluginOp::Unload { name: "q".into() }, &|_| {
+        Err(std::io::Error::other("no files"))
+    });
+    let _ = refused;
+    assert_eq!(ed.message(), "plugin p may not unload plugins");
+    assert!(h.owner("q").is_some());
 }

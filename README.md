@@ -103,10 +103,25 @@ ed:load_plugin("lines.luau") -- relative to the init script's directory
 entirely as a plugin: copy it next to your init script, then press
 `Space l` to enter it and `J`/`K` to move lines. `:plugin-list`,
 `:plugin-reload <name>` and `:plugin-unload <name>` manage loaded plugins;
-`:plugin-load <file>` loads one by hand. Plugins cannot open files, write
-to other paths or use the system clipboard, even through Flash's commands.
-The API is documented in
+`:plugin-load <file>` loads one by hand. Plugins reach files, opens and
+the system clipboard only through grants in `config.toml`, never through
+Flash's own commands. The API is documented in
 [docs/reference/plugins.md](docs/reference/plugins.md).
+
+#### The explorer
+
+`Space e` opens a file explorer at the focused file's directory: the
+parent directory, the current one and a preview in one frame (only the
+current one in a narrow terminal). `j`/`k` move, `l`/`Enter` enter a
+directory or open a file (`C-s`/`C-v` in a split), `h`/`-` go up, `a`
+creates (`name/` makes a directory), `r` renames, `Space` marks, `y`/`x`/`p`
+copy, cut and paste, `d` trashes and `D` deletes (each asks first), `.`
+shows hidden files, `/` filters, `?` lists the keys, `q` closes. It is a
+bundled plugin, loaded on first use, with default grants to read, write,
+trash and open files under your home directory; replace them with
+`[plugins.explorer] allow = [...]` (`allow = []` revokes them), or turn it
+off with `[plugins] disabled = ["explorer"]`. `:plugin-panel` lists the
+plugins with their cost, their grants and the VM's heap.
 
 Language servers are installed separately. For Rust, the defaults already
 configure `rust-analyzer`; put it on your `PATH` and open a Rust file in a

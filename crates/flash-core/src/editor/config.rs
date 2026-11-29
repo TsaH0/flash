@@ -426,7 +426,7 @@ impl Editor {
                         if let Some(bad) = bad {
                             errors.push(error(
                                 entry,
-                                format!("allow entry {bad}: expected save, shell, clipboard, fs.read:<dir>, fs.write:<dir>, fs.trash:<dir>, open:<dir> or run:<program>, where <dir> is ~, ~/x, ., ./x or an absolute path without .."),
+                                format!("allow entry {bad}: expected save, shell, clipboard, plugins, fs.read:<dir>, fs.write:<dir>, fs.trash:<dir>, open:<dir> or run:<program>, where <dir> is ~, ~/x, ., ./x or an absolute path without .."),
                             ));
                             continue;
                         }
