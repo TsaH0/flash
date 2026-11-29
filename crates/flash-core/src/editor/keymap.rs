@@ -408,6 +408,29 @@ impl Keymap {
         self.compile(mode);
     }
 
+    /// Points every binding of command `old` at `new` (a stack's bottom
+    /// that moved up) and recompiles the modes that changed.
+    pub(crate) fn rebind_command(&mut self, old: CommandId, new: CommandId) {
+        let mut modes = Vec::new();
+        for layer in &mut self.layers {
+            let mut changed = false;
+            for (_, bind) in &mut layer.binds {
+                if let Bind::Command { id, .. } = bind
+                    && *id == old
+                {
+                    *id = new;
+                    changed = true;
+                }
+            }
+            if changed && !modes.contains(&layer.mode) {
+                modes.push(layer.mode);
+            }
+        }
+        for mode in modes {
+            self.compile(mode);
+        }
+    }
+
     /// Removes every layer of `owner` and recompiles the modes it bound.
     pub fn remove_owner(&mut self, owner: Owner) {
         let modes: Vec<ModeId> = self

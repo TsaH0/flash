@@ -228,3 +228,49 @@ fn keys_bound_during_an_override_outlive_it() {
     press(&mut ed, "W");
     assert_eq!(text(&ed, v), "cd", "so does the other plugin's");
 }
+
+/// Any whitespace separates a binding's command from its argument
+/// (owner audit 2026-11-29: `"count\t3"` was an unknown command).
+#[test]
+fn a_tab_separates_a_bindings_argument() {
+    let (mut ed, _) = editor("abcdef");
+    let p = ed.new_owner("p").unwrap();
+    ed.bind_keys(p, crate::ModeId::NORMAL, &[("Q", "count\t3")])
+        .unwrap();
+    let seq = parse_sequence("Q").unwrap();
+    let action = ed.keymap().lookup(crate::ModeId::NORMAL, &seq).unwrap();
+    assert_eq!(action.arg.as_deref(), Some("3"));
+    // And in the config.
+    ed.load_config("c.toml", Some("[keys.normal]\nW = \"count\\t2\"\n"));
+    assert!(ed.config_errors().is_empty(), "{:?}", ed.config_errors());
+    let seq = parse_sequence("W").unwrap();
+    let action = ed.keymap().lookup(crate::ModeId::NORMAL, &seq).unwrap();
+    assert_eq!(action.arg.as_deref(), Some("2"));
+}
+
+/// A key bound to a name holds its stack's bottom; when the bottom (a
+/// plugin's command) goes while another plugin's override of it stays,
+/// the key runs the override, not a removed command (owner audit
+/// 2026-11-29; a 12c deferred minor).
+#[test]
+fn a_key_follows_its_name_when_the_bottom_of_the_stack_goes() {
+    let (mut ed, _) = editor("abc");
+    let a = ed.new_owner("a").unwrap();
+    let b = ed.new_owner("b").unwrap();
+    ed.register_command("foo", a, "", says("a")).unwrap();
+    ed.override_command("foo", b, "", says("b")).unwrap();
+    ed.bind_keys(b, crate::ModeId::NORMAL, &[("Q", "foo")])
+        .unwrap();
+    press(&mut ed, "Q");
+    assert_eq!(ed.message(), "b");
+    ed.notify("");
+    ed.remove_owner(a);
+    press(&mut ed, "Q");
+    assert_eq!(ed.message(), "b", "the override is the name's command now");
+    assert_eq!(
+        ed.commands()
+            .id("foo")
+            .map(|id| ed.commands().info(id).unwrap().owner),
+        Some(b)
+    );
+}

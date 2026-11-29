@@ -411,7 +411,7 @@ impl Editor {
         match value {
             toml::Value::Boolean(false) => Ok(Bind::Unbound),
             toml::Value::String(s) => {
-                let (name, arg) = match s.trim().split_once(' ') {
+                let (name, arg) = match s.trim().split_once(char::is_whitespace) {
                     Some((name, arg)) => (name, Some(arg.trim())),
                     None => (s.trim(), None),
                 };
