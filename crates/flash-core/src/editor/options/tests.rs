@@ -110,7 +110,7 @@ fn registering_removing_and_owners() {
     o.remove_owner(plugin);
     assert_eq!((o.id("a"), o.id("b")), (None, None));
     assert!(o.info(b).is_none());
-    assert_eq!(o.iter().count(), 20, "built-ins stay");
+    assert_eq!(o.iter().count(), 21, "built-ins stay");
 }
 
 #[test]
