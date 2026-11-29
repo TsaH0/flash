@@ -5045,3 +5045,35 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   - `ui.statusline.normal/insert/select` are accepted but no longer
     drawn: the owner chose the one-row status line without a badge
     (`4cb5e1a`). Wiring them back, or refusing them, is the owner's call.
+
+## 154 — Stage 13a-1 as built: the plugin primitives
+
+- **Date:** 2026-11-29 (plan `715916e`, Tasks 1–3; report
+  `docs/stages/stage-13a-1.md`).
+- **Decision:** 13a-1 ships the primitives the explorer will need, each
+  owned and removed with its owner: a sampled interrupt (the clock every
+  256 safepoints); hook filters matched in Rust, with one frozen event
+  table per round; scratch buffers; key layers local to a buffer or a
+  pane (pane over buffer over global, merged tries cached per pane,
+  buffer and mode); and panels (floats in one frame, docks carved from
+  the tiles), laid out by pure functions in `flash-core` and drawn by
+  `flash-term`.
+  - **Panels and the tile tree:** a pane's view is never a tile.
+    `split`, `vsplit` and `only` do nothing in a pane. A document opened
+    from a pane goes to the tile its panel took the focus from (a split
+    beside it, a compile output below it). A panel records where the
+    focus came from in `focus_to`, however the focus moved, and gives it
+    back when it closes or its pane's view closes.
+  - **Bounds:** at most 16 panes per panel (`MAX_PANES`), counted before
+    a script's table is read; panel text is held to the 1 MiB rule.
+  - **Luau handles** (`Buffer`, `Panel`) hold only an ID, so their
+    operations are methods on `ed` (`ed:panel_pane(P, i)`,
+    `ed:buffer_of(view)`), not on the handle as the spec sketched.
+  - **The interrupt's 1.5× target is not met:** 2.22× a plain VM on a
+    tight loop, against 2.07× for an mlua interrupt that does nothing.
+    Lower needs `unsafe` (forbidden) or an mlua change. Kept at 256.
+- **Measured:** with no panels and no local layers the key pattern is
+  within noise of before (medium 80×24: 63.6 / 149.3 µs p50 / p99,
+  against 64.6 / 155.6). An open three-pane float at 120×40 doubles it
+  (206 / 298 µs, against 103 / 190), because the tile is composed under
+  the frame. Deferred.
