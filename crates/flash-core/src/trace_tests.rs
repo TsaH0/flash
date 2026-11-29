@@ -60,6 +60,11 @@ fn event_json_shape() {
             height: 4
         }
     );
+    // Stage 13a-2: focus, an additive change (older traces still read).
+    let focus = Event::Focus { gained: true };
+    let s = serde_json::to_string(&focus).unwrap();
+    assert_eq!(s, r#"{"kind":"focus","gained":true}"#);
+    assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), focus);
 }
 
 #[test]

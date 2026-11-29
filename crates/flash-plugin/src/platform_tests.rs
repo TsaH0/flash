@@ -303,3 +303,261 @@ fn a_package_without_init_is_refused() {
         .unwrap_err();
     assert!(e.to_string().contains("init.luau"), "{e}");
 }
+
+// ---- Task 5 ----
+
+const FRAME: Duration = Duration::from_millis(2);
+
+#[test]
+fn a_task_waits_for_input_and_resumes_with_a_live_handle() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("ask", "", function(ed)
+            ed:task(function(ed)
+                SAVED = ed
+                local s = ed:input{ prompt = "name: " }
+                ed:notify("got " .. tostring(s))
+            end)
+        end)
+        ed:command("stale", "", function(ed)
+            local ok, e = pcall(function() SAVED:notify("x") end)
+            ed:notify(tostring(e):match("task handle used outside its task") or tostring(e))
+        end)
+        ed:command("outside", "", function(ed)
+            local ok, e = pcall(ed.input, ed, { prompt = "x" })
+            ed:notify(tostring(e):match("only in a task") or tostring(e))
+        end)"#,
+    )
+    .unwrap();
+    run(&mut ed, "ask");
+    assert!(ed.prompt().is_none(), "it starts at the next resume");
+    assert!(h.has_ready());
+    h.resume_due(&mut ed, FRAME);
+    assert_eq!(ed.prompt().unwrap().label(), "name: ");
+    press(&mut ed, "x y ret");
+    h.resume_due(&mut ed, FRAME);
+    assert_eq!(ed.message(), "got xy");
+    assert_eq!(h.take_error(), None);
+    assert_eq!(run(&mut ed, "stale"), "task handle used outside its task");
+    assert_eq!(run(&mut ed, "outside"), "only in a task");
+    assert_eq!(h.live_tasks(h.owner("p").unwrap()), 0, "it finished");
+}
+
+#[test]
+fn confirm_answers_true_or_false() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("ask", "", function(ed)
+            ed:task(function(ed) ed:notify(tostring(ed:confirm("Trash a?"))) end)
+        end)"#,
+    )
+    .unwrap();
+    for (keys, said) in [("y", "true"), ("n", "false"), ("esc", "false")] {
+        run(&mut ed, "ask");
+        h.resume_due(&mut ed, FRAME);
+        assert!(ed.prompt().unwrap().label().starts_with("Trash a?"));
+        press(&mut ed, keys);
+        h.resume_due(&mut ed, FRAME);
+        assert_eq!(ed.message(), said, "{keys}");
+    }
+}
+
+/// Iterations of `for i = 1, n do end` that take about a millisecond.
+fn per_ms(h: &mut Host, ed: &mut Editor) -> f64 {
+    h.load(
+        ed,
+        "calibrate",
+        r#"local ed = ...
+        ed:command("spin", "", function(ed, arg) local n = tonumber(arg) for i = 1, n do end end)"#,
+    )
+    .unwrap();
+    let n = 2_000_000;
+    let t = Instant::now();
+    ed.run_named(
+        "spin",
+        &Context {
+            arg: Some(&n.to_string()),
+            ..Context::default()
+        },
+    );
+    n as f64 / (t.elapsed().as_secs_f64() * 1000.0)
+}
+
+#[test]
+fn resumes_in_one_frame_stop_at_the_budget() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    let half_ms = (per_ms(&mut h, &mut ed) / 2.0) as u64;
+    h.load(
+        &mut ed,
+        "p",
+        &format!(
+            r#"local ed = ...
+            DONE = 0
+            ed:command("go", "", function(ed)
+                for t = 1, 10 do
+                    ed:task(function(ed)
+                        ed:input{{ prompt = "x" }}
+                        for i = 1, {half_ms} do end
+                        DONE = DONE + 1
+                    end)
+                end
+            end)
+            ed:command("done", "", function(ed) ed:notify(tostring(DONE)) end)"#
+        ),
+    )
+    .unwrap();
+    run(&mut ed, "go");
+    // All ten start and ask: the first gets the prompt, the other nine
+    // are answered at once (a prompt is open).
+    h.resume_due(&mut ed, Duration::from_secs(10));
+    h.resume_due(&mut ed, FRAME);
+    let first: usize = run(&mut ed, "done").parse().unwrap();
+    assert!((1..=5).contains(&first), "resumed {first} in one frame");
+    h.resume_due(&mut ed, Duration::from_secs(10));
+    assert_eq!(run(&mut ed, "done"), "9", "the rest in the next frame");
+    press(&mut ed, "ret");
+    h.resume_due(&mut ed, FRAME);
+    assert_eq!(run(&mut ed, "done"), "10");
+}
+
+#[test]
+fn reload_drops_a_waiting_task() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    let source = r#"local ed = ...
+        ed:command("ask", "", function(ed)
+            ed:task(function(ed)
+                local s = ed:input{ prompt = "name: " }
+                ed:notify("resumed " .. tostring(s))
+            end)
+        end)"#;
+    h.load(&mut ed, "p", source).unwrap();
+    let old = h.owner("p").unwrap();
+    run(&mut ed, "ask");
+    h.resume_due(&mut ed, FRAME);
+    assert!(ed.prompt().is_some());
+    h.reload(&mut ed, "p", source).unwrap();
+    let new = h.owner("p").unwrap();
+    assert!(ed.prompt().is_none(), "its prompt closed with it");
+    ed.notify("");
+    press(&mut ed, "ret");
+    h.resume_due(&mut ed, FRAME);
+    assert_eq!(ed.message(), "", "nothing resumed");
+    assert_eq!((h.live_tasks(old), h.live_tasks(new)), (0, 0));
+    assert!(!h.has_ready());
+}
+
+#[test]
+fn caps_on_tasks_and_requests() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("many", "", function(ed)
+            for i = 1, 64 do ed:task(function(ed) ed:input{ prompt = "x" } end) end
+            local ok, e = pcall(ed.task, ed, function() end)
+            ed:notify(tostring(e):match("at most 64 tasks") or tostring(e))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "many"), "at most 64 tasks");
+    // 64 tasks ask; the 33rd outstanding request is refused (its task
+    // fails), the rest wait.
+    h.resume_due(&mut ed, Duration::from_secs(10));
+    let e = h.take_error().expect("a refusal");
+    assert!(e.to_string().contains("at most 32 requests"), "{e}");
+}
+
+#[test]
+fn a_bare_yield_ends_the_task_with_a_reason() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("go", "", function(ed) ed:task(function(ed) coroutine.yield() end) end)"#,
+    )
+    .unwrap();
+    run(&mut ed, "go");
+    h.resume_due(&mut ed, FRAME);
+    let e = h.take_error().unwrap();
+    assert!(e.to_string().contains("coroutine.yield"), "{e}");
+    assert_eq!(h.live_tasks(h.owner("p").unwrap()), 0);
+}
+
+#[test]
+fn timers_run_their_functions_and_cancel() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        N = 0
+        ed:command("go", "", function(ed)
+            ed:after(10, function(ed) ed:notify("after") end)
+            T = ed:every(5, function(ed) N = N + 1 end)
+        end)
+        ed:command("stop", "", function(ed) T:cancel() end)
+        ed:command("n", "", function(ed) ed:notify(tostring(N)) end)"#,
+    )
+    .unwrap();
+    run(&mut ed, "go");
+    let at = |ms: u64| flash_core::Timestamp::from_nanos(ms * 1_000_000);
+    ed.tick_at(at(5));
+    h.resume_due(&mut ed, FRAME);
+    ed.tick_at(at(10));
+    h.resume_due(&mut ed, FRAME);
+    assert_eq!(ed.message(), "after");
+    assert_eq!(run(&mut ed, "n"), "2");
+    run(&mut ed, "stop");
+    h.resume_due(&mut ed, FRAME);
+    ed.tick_at(at(100));
+    h.resume_due(&mut ed, FRAME);
+    assert_eq!(run(&mut ed, "n"), "2", "cancelled");
+    assert_eq!(ed.deadline(), None, "and gone from the editor");
+}
+
+#[test]
+fn new_event_kinds_reach_hooks() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        SEEN = {}
+        ed:on("buffer, save, focus, resize", function(ed, events)
+            for _, e in ipairs(events) do
+                SEEN[#SEEN + 1] = e.kind .. (e.width and (":" .. e.width) or "")
+                    .. (e.buffer and ":b" or "")
+            end
+        end)
+        ed:command("seen", "", function(ed) ed:notify(table.concat(SEEN, " ")) end)"#,
+    )
+    .unwrap();
+    let doc = ed.open(Text::from("x"), None);
+    ed.close_document(doc).unwrap();
+    ed.handle(&Event::Focus { gained: false });
+    ed.handle(&Event::Focus { gained: true });
+    ed.handle(&Event::Resize {
+        width: 70,
+        height: 20,
+    });
+    assert_eq!(
+        run(&mut ed, "seen"),
+        "buffer-opened:b buffer-closed:b focus-lost focus-gained resize:70"
+    );
+}

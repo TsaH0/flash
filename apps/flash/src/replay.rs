@@ -17,7 +17,10 @@ pub const ROUNDS: usize = 8;
 pub fn serve(editor: &mut Editor, plugins: &mut Plugins) -> Effects {
     let mut fx = Effects::default();
     for _ in 0..ROUNDS {
-        let mut more = false;
+        // Plugin tasks and timers, everything due: a replay does not
+        // spread resumes over frames (Stage 13a-2).
+        let mut more = plugins.has_work(editor);
+        fx = fx.or(plugins.resume_within(editor, std::time::Duration::MAX));
         for request in editor.take_requests() {
             match request {
                 Request::Search(job) => fx = fx.or(editor.search_done(job.run())),

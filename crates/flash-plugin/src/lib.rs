@@ -18,6 +18,7 @@
 
 mod api;
 mod boundary;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +34,7 @@ use mlua::{Lua, Table};
 
 pub use api::{MAX_BULK, MAX_TEXT_BYTES};
 pub use boundary::MAX_NESTING;
+pub use tasks::{MAX_REQUESTS, MAX_TASKS};
 
 /// What a plugin may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +333,8 @@ impl Host {
     pub fn unload(&mut self, editor: &mut Editor, name: &str) -> Option<Effects> {
         let plugin = self.plugins.remove(self.index(name)?);
         editor.remove_owner(plugin.owner);
+        // Its tasks, tickets and timers: nothing resumes into it again.
+        self.shared.tasks.borrow_mut().drop_owner(plugin.owner);
         // Its globals go before the collection, or it keeps them (owner
         // review of 12c).
         drop(plugin);
@@ -589,6 +593,149 @@ impl Host {
         // are released here too, not only at an unload (owner review).
         self.lua.expire_registry_values();
         let _ = self.lua.gc_step();
+    }
+
+    /// The editor's answers and fired timers since the last call, then
+    /// the tasks to resume, oldest first, until `budget` is spent (at
+    /// least one resume if any is due): once a frame, before drawing
+    /// (design §3). What they changed.
+    pub fn resume_due(&mut self, editor: &mut Editor, budget: Duration) -> Effects {
+        let start = std::time::Instant::now();
+        for (owner, ticket, answer) in editor.take_plugin_answers() {
+            self.deliver(owner, ticket, answer);
+        }
+        let mut fx = Effects::default();
+        for (owner, id) in editor.take_fired_timers() {
+            fx = fx.or(self.fire_timer(editor, owner, id));
+        }
+        let cancelled: Vec<u64> = self.shared.tasks.borrow_mut().cancelled.drain().collect();
+        for id in cancelled {
+            for p in &self.plugins {
+                editor.cancel_plugin_timer(p.owner, id);
+            }
+        }
+        let mut first = true;
+        loop {
+            if !first && start.elapsed() >= budget {
+                break;
+            }
+            let next = self.shared.tasks.borrow_mut().ready.pop_front();
+            let Some((id, answer)) = next else {
+                break;
+            };
+            first = false;
+            fx = fx.or(self.resume(editor, id, answer));
+        }
+        fx
+    }
+
+    /// Queues the answer for `owner`'s `ticket` (an answer the frontend
+    /// produced: files, opens); the task resumes at the next
+    /// [`resume_due`](Self::resume_due).
+    pub fn deliver(&mut self, owner: Owner, ticket: u64, answer: flash_core::IoAnswer) {
+        self.shared
+            .tasks
+            .borrow_mut()
+            .deliver(owner, ticket, answer);
+    }
+
+    /// Whether tasks are queued to resume: the frontend should not wait
+    /// for input before the next [`resume_due`](Self::resume_due).
+    pub fn has_ready(&self) -> bool {
+        !self.shared.tasks.borrow().ready.is_empty()
+    }
+
+    /// Live tasks of `owner`.
+    pub fn live_tasks(&self, owner: Owner) -> usize {
+        self.shared.tasks.borrow().live(owner)
+    }
+
+    /// Resumes task `id` (starts it with `None`): an entry with a fresh
+    /// command budget, its handle live for the resume only.
+    fn resume(
+        &mut self,
+        editor: &mut Editor,
+        id: u64,
+        answer: Option<flash_core::IoAnswer>,
+    ) -> Effects {
+        let found = self
+            .shared
+            .tasks
+            .borrow()
+            .list
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| (t.owner, t.thread.clone(), t.slot.clone(), t.handle.clone()));
+        let Some((owner, thread, slot, handle)) = found else {
+            return Effects::default();
+        };
+        let due = std::time::Instant::now() + self.shared.limits().command_budget;
+        let before = boundary::seen(editor);
+        let shared = Rc::clone(&self.shared);
+        let lua = &self.lua;
+        let result = boundary::enter(lua, &shared, owner, due, editor, |h| {
+            slot.raw_set("h", h)?;
+            shared.current_task.set(Some(id));
+            let resumed = match answer {
+                None => thread.resume::<mlua::MultiValue>(handle),
+                Some(answer) => {
+                    thread.resume::<mlua::MultiValue>(tasks::answer_value(lua, answer)?)
+                }
+            };
+            shared.current_task.set(None);
+            slot.raw_set("h", mlua::Value::Nil)?;
+            resumed.map(drop)
+        });
+        let waiting = self
+            .shared
+            .tasks
+            .borrow()
+            .list
+            .iter()
+            .any(|t| t.id == id && t.waiting.is_some());
+        let result = match (result, thread.status()) {
+            (Err(e), _) => Err(e),
+            (Ok(()), mlua::thread::ThreadStatus::Resumable) if !waiting => Err(PluginError::Runtime(
+                "a task waits only in ed calls (input, confirm, files); coroutine.yield ended it"
+                    .into(),
+            )),
+            (Ok(()), _) => Ok(()),
+        };
+        if result.is_err() || thread.status() != mlua::thread::ThreadStatus::Resumable {
+            self.shared.tasks.borrow_mut().end(id);
+        }
+        boundary::settle(editor, &self.shared, owner, before, result)
+    }
+
+    /// Runs timer `id`'s function, if it still has one; a one-shot
+    /// timer's goes after.
+    fn fire_timer(&mut self, editor: &mut Editor, owner: Owner, id: u64) -> Effects {
+        let run = {
+            let tasks = self.shared.tasks.borrow();
+            match tasks.timers.get(&id) {
+                Some(t) if t.owner == owner => {
+                    Some((self.lua.registry_value::<mlua::Function>(&t.run), t.every))
+                }
+                _ => None,
+            }
+        };
+        let Some((run, every)) = run else {
+            editor.cancel_plugin_timer(owner, id);
+            return Effects::default();
+        };
+        if !every {
+            self.shared.tasks.borrow_mut().timers.remove(&id);
+        }
+        let due = std::time::Instant::now() + self.shared.limits().command_budget;
+        let before = boundary::seen(editor);
+        let result = run
+            .map_err(|e| PluginError::Runtime(e.to_string()))
+            .and_then(|f| {
+                boundary::enter(&self.lua, &self.shared, owner, due, editor, |h| {
+                    f.call::<()>(h)
+                })
+            });
+        boundary::settle(editor, &self.shared, owner, before, result)
     }
 
     /// The VM, for benchmarks.

@@ -1157,6 +1157,37 @@ fn the_keyboard_flag_is_pushed_and_a_config_turns_it_off() {
     s.assert_restored();
 }
 
+/// Focus reporting (Stage 13a-2): on at start, off before exit (and
+/// around a suspend, through the same restore); a focus event from the
+/// terminal reaches a plugin's `focus` hook.
+#[test]
+fn focus_reporting_is_enabled_and_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let init = write_files(
+        dir.path(),
+        &[(
+            "init.luau",
+            r#"local ed = ...
+            ed:on("focus", function(ed, events) ed:notify("focus " .. events[1].kind) end)"#,
+        )],
+    );
+    let mut s = Session::start(&[Path::new("--init"), &init], &[]);
+    s.wait_ready();
+    let on = "\x1b[?1004h";
+    let off = "\x1b[?1004l";
+    assert!(s.text().contains(on), "focus reporting on");
+    // The terminal's "focus lost": CSI O.
+    s.send(b"\x1b[O");
+    s.wait_until("the hook's message", |s| {
+        s.text().contains("focus focus-lost")
+    });
+    s.send(b":q\r");
+    assert!(s.wait_exit().success());
+    let text = s.text();
+    assert!(text.rfind(off) > text.rfind(on), "off after on: {text:?}");
+    s.assert_restored();
+}
+
 /// Saving runs off the main loop (PLAN 2.8): keys typed right after
 /// Ctrl+S on a large file are drawn before the save reports back, and
 /// quitting waits for the save instead of asking.

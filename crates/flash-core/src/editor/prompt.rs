@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use super::{DocumentId, ViewId};
+use super::{DocumentId, Owner, ViewId};
 
 /// What the prompt is asking for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +39,11 @@ pub enum PromptKind {
     /// A picker's query line (Stage 11c-2): kept by the picker, never the
     /// editor's prompt.
     Picker,
+    /// A line a plugin's task asked for (Stage 13a-2): answered to `by`'s
+    /// `ticket`.
+    Plugin { by: Owner, ticket: u64 },
+    /// Yes/no, a plugin's task asked.
+    PluginConfirm { by: Owner, ticket: u64 },
 }
 
 /// What a shell command typed in the prompt is for (Stage 11c-1): the
@@ -68,6 +73,7 @@ impl PromptKind {
                 | PromptKind::Quit
                 | PromptKind::CloseView(_)
                 | PromptKind::StopRun { .. }
+                | PromptKind::PluginConfirm { .. }
         )
     }
 }

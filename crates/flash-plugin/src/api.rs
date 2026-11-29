@@ -55,6 +55,17 @@ fn size_of(v: Value) -> mlua::Result<Option<flash_core::Size>> {
     }
 }
 
+/// A ticket for the task being resumed, which is about to wait (the
+/// task handle's `__start_*` calls): "only in a task" outside one.
+fn task_ticket(lua: &Lua) -> mlua::Result<u64> {
+    let shared = shared_of(lua)?;
+    let id = shared
+        .current_task
+        .get()
+        .ok_or_else(|| err("only in a task (ed:task(function(ed) ... end))"))?;
+    shared.tasks.borrow_mut().ticket(id)
+}
+
 /// A panel spec table (`ed:panel`).
 fn panel_spec(t: &Table) -> mlua::Result<flash_core::PanelSpec> {
     let kind: String = t
@@ -611,6 +622,72 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .map(drop)
             .map_err(ext)
     });
+    // ---- Tasks, asking the user, timers (Stage 13a-2 T5) ----
+    // `ed:task(fn)`: `fn(ed)` as a coroutine, started at the next resume.
+    reg.add_method_mut("task", |lua, ed, f: Function| {
+        let shared = shared_of(lua)?;
+        // Always a plugin's: only plugin code reaches this method.
+        shared.tasks.borrow_mut().spawn(lua, ed.acting(), f)
+    });
+    // Outside a task, the waiting calls raise (a task's handle yields).
+    for name in crate::tasks::YIELDING {
+        reg.add_method(
+            *name,
+            move |_, _, _: mlua::MultiValue| -> mlua::Result<()> {
+                Err(err(format!(
+                    "{name}: only in a task (ed:task(function(ed) ... end))"
+                )))
+            },
+        );
+    }
+    // `__start_input{prompt, default?}` -> ticket (the task handle's).
+    reg.add_method_mut("__start_input", |lua, ed, t: Table| {
+        let ticket = task_ticket(lua)?;
+        let prompt: String = t.get::<Option<String>>("prompt")?.unwrap_or_default();
+        let default: String = t.get::<Option<String>>("default")?.unwrap_or_default();
+        if prompt.len() + default.len() > MAX_TEXT_BYTES {
+            return Err(err(format!("input: over {MAX_TEXT_BYTES} bytes")));
+        }
+        let fx = ed.ask_plugin_input(ed.acting(), ticket, &prompt, &default);
+        noted(lua, fx);
+        Ok(ticket)
+    });
+    // `__start_confirm(text)` -> ticket.
+    reg.add_method_mut("__start_confirm", |lua, ed, text: String| {
+        let ticket = task_ticket(lua)?;
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(err(format!("confirm: over {MAX_TEXT_BYTES} bytes")));
+        }
+        let fx = ed.ask_plugin_confirm(ed.acting(), ticket, &text);
+        noted(lua, fx);
+        Ok(ticket)
+    });
+    // `ed:after(ms, fn)` / `ed:every(ms, fn)` -> Timer (`timer:cancel()`).
+    for (name, every) in [("after", false), ("every", true)] {
+        reg.add_method_mut(name, move |lua, ed, (ms, f): (f64, Function)| {
+            if !(0.0..=86_400_000.0).contains(&ms) {
+                return Err(err(format!("{name}: 0 to 86400000 ms")));
+            }
+            let owner = ed.acting();
+            let id = ed
+                .add_plugin_timer(
+                    owner,
+                    std::time::Duration::from_secs_f64(ms / 1000.0),
+                    every,
+                )
+                .map_err(ext)?;
+            let shared = shared_of(lua)?;
+            shared.tasks.borrow_mut().timers.insert(
+                id,
+                crate::tasks::TimerFn {
+                    owner,
+                    run: lua.create_registry_value(f)?,
+                    every,
+                },
+            );
+            lua.create_any_userdata(crate::boundary::Timer(id))
+        });
+    }
     // `ed:mode(name, {insert = bool, extend = bool, cursor = "bar"})`.
     reg.add_method_mut("mode", |_, ed, (name, spec): (String, Option<Table>)| {
         let get = |k: &str| -> mlua::Result<bool> {

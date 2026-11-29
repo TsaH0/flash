@@ -51,6 +51,9 @@ pub fn convert(event: &ct::Event) -> Option<Event> {
             width: *width,
             height: *height,
         }),
+        // Focus reporting (`CSI ?1004h`, Stage 13a-2).
+        ct::Event::FocusGained => Some(Event::Focus { gained: true }),
+        ct::Event::FocusLost => Some(Event::Focus { gained: false }),
         _ => None,
     }
 }
@@ -109,7 +112,7 @@ mod tests {
         });
         assert_eq!(convert(&release), None);
         assert_eq!(convert(&ct_key(CtKey::CapsLock, KeyModifiers::NONE)), None);
-        assert_eq!(convert(&ct::Event::FocusGained), None);
+        // Focus events convert since Stage 13a-2: `focus_events_convert`.
         assert_eq!(
             convert(&ct::Event::Paste("p\nq".to_owned())),
             Some(Event::Paste {
@@ -140,5 +143,17 @@ mod tests {
             );
             assert_eq!(convert(&ct_key(CtKey::Enter, m)), None, "{m:?}");
         }
+    }
+
+    #[test]
+    fn focus_events_convert() {
+        assert_eq!(
+            convert(&ct::Event::FocusGained),
+            Some(Event::Focus { gained: true })
+        );
+        assert_eq!(
+            convert(&ct::Event::FocusLost),
+            Some(Event::Focus { gained: false })
+        );
     }
 }
