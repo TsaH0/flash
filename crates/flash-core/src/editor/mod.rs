@@ -70,10 +70,12 @@ mod options;
 mod owner;
 mod pending_input;
 mod picker;
+mod plugin_pick;
 mod plugin_state;
 mod prompt;
 mod propose;
 mod registers;
+pub use plugin_pick::{MAX_PICK_ITEMS, PickSpec};
 mod segments;
 mod select;
 pub(crate) mod slots;
@@ -478,6 +480,8 @@ pub struct Editor {
     toasts: toasts::Toasts,
     /// Status-line segments (Stage 13c D4).
     segments: segments::Segments,
+    /// The plugin picker open now (Stage 13c D5).
+    plugin_pick: Option<plugin_pick::PluginPick>,
     /// The cursor word's occurrences, pending or shown (`cursor-word`).
     occurrence: Option<occurrence::Occurrence>,
     /// Plugin answers and timers (Stage 13a-2).
@@ -601,6 +605,7 @@ impl Editor {
             yank_flash: None,
             toasts: toasts::Toasts::default(),
             segments: segments::Segments::default(),
+            plugin_pick: None,
             occurrence: None,
             plugin_io: plugin_io::PluginIo::default(),
             scratch: slotmap::SecondaryMap::new(),

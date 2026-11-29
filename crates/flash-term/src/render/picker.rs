@@ -47,7 +47,7 @@ pub(super) fn draw_picker(
             frame.x + 1,
             frame.right - 1,
             frame.y,
-            picker.kind().title(),
+            editor.picker_title(),
             title,
             ui,
         );
@@ -449,6 +449,15 @@ fn preview_of<'a>(
             doc: Some(document),
             line,
             tab,
+        });
+    }
+    // A plugin's item: its own text (Stage 13c D5).
+    if let Some(text) = editor.picker_preview_text() {
+        return Some(Shown::Lines {
+            text,
+            doc: None,
+            line: 0,
+            tab: editor.tab_width(),
         });
     }
     let in_file = |path: &std::path::Path, line: usize| match picker.preview_of(path)? {

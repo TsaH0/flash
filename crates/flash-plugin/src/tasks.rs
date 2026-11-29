@@ -55,6 +55,10 @@ pub(crate) const YIELDING: &[&str] = &[
 /// a command, at once.
 pub(crate) const YIELDING_WITH_TABLE: &[&str] = &["run"];
 
+/// Calls whose answer the handle turns into one of their arguments' own
+/// values: `ed:pick{items}` returns the chosen item (Stage 13c D5).
+pub(crate) const YIELDING_PICK: &[&str] = &["pick"];
+
 /// The task handle's Luau: `slot.h` is the live editor handle during a
 /// resume, `nil` otherwise.
 const HANDLE: &str = r#"local slot, yielding = ...
@@ -78,6 +82,13 @@ return setmetatable({}, {
             f = function(_, ...)
                 local h = live()
                 return coroutine.yield(h[start](h, ...))
+            end
+        elseif how == "pick" then
+            -- The answer is the chosen item's index: its own table back.
+            f = function(_, spec, ...)
+                local h = live()
+                local i = coroutine.yield(h.__start_pick(h, spec, ...))
+                return i and spec.items[i] or nil
             end
         elseif how == "table" then
             local start = "__start_" .. k
@@ -193,6 +204,9 @@ impl Tasks {
         for name in YIELDING_WITH_TABLE {
             yielding.raw_set(*name, "table")?;
         }
+        for name in YIELDING_PICK {
+            yielding.raw_set(*name, "pick")?;
+        }
         let handle: Table = lua
             .load(HANDLE)
             .set_name("=task")
@@ -284,6 +298,8 @@ pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::M
         IoAnswer::Input(Some(text)) => one(Value::String(lua.create_string(&text)?)),
         IoAnswer::Input(None) => one(Value::Nil),
         IoAnswer::Confirm(yes) => one(Value::Boolean(yes)),
+        IoAnswer::Pick(Some(i)) => one(Value::Integer(i as i64 + 1)),
+        IoAnswer::Pick(None) => one(Value::Nil),
         IoAnswer::Open(Ok(())) => one(Value::Boolean(true)),
         IoAnswer::Open(Err(e)) => fail(&e),
         IoAnswer::Run(Ok(out)) => {

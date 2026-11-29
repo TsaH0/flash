@@ -365,7 +365,13 @@ impl Editor {
         match self.picker.take() {
             Some(mut p) => {
                 p.stop();
-                self.last_picker = Some(p);
+                // A plugin's picker answers none, and is not kept: its
+                // answer is given (Stage 13c D5).
+                if p.kind() == PickerKind::Plugin {
+                    self.end_plugin_pick(p.id(), None);
+                } else {
+                    self.last_picker = Some(p);
+                }
                 shown()
             }
             None => Effects::default(),
@@ -466,6 +472,12 @@ impl Editor {
             Accept::Split { vertical } => Place::Split { vertical },
             Accept::Close | Accept::Stay => Place::Focused,
         };
+        // A plugin's item answers the plugin, and the picker closes.
+        if let PickTarget::Plugin(i) = target {
+            let id = p.id();
+            self.end_plugin_pick(id, Some(i));
+            return self.close_picker();
+        }
         // A command runs with the picker closed, as if typed.
         if let PickTarget::Command(name) = &target {
             let fx = self.close_picker();
@@ -570,7 +582,7 @@ impl Editor {
                 Ok(self.select_in(view, selection))
             }
             PickTarget::Path(_) => unreachable!("file opens are asynchronous"),
-            PickTarget::Command(_) => Ok(Effects::default()),
+            PickTarget::Command(_) | PickTarget::Plugin(_) => Ok(Effects::default()),
         }
     }
 
