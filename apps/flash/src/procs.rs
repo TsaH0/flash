@@ -90,6 +90,12 @@ pub fn check(
     let refuse = || {
         format!("plugin {name} may not run {first}: add \"run:{first}\" to [plugins.{name}] allow")
     };
+    // `run:<dir>/` grants every program under `<dir>` (Stage 13b).
+    let run_dirs: Vec<PathBuf> = grants
+        .iter()
+        .filter_map(Capability::run_dir)
+        .map(|d| places.resolve(&d))
+        .collect();
     let program = if first.starts_with('/') {
         let p = PathBuf::from(&first);
         let by_name = granted
@@ -97,7 +103,9 @@ pub fn check(
             .filter(|g| !g.starts_with('/'))
             .filter_map(|g| lookup(g))
             .any(|resolved| same_file(&resolved, &p));
-        if !granted.contains(&first.as_str()) && !by_name {
+        let dirs: Vec<&Path> = run_dirs.iter().map(PathBuf::as_path).collect();
+        let in_dir = crate::files::check_in(&p, &dirs, true, |_| String::new()).is_ok();
+        if !granted.contains(&first.as_str()) && !by_name && !in_dir {
             return Err(refuse());
         }
         p
@@ -318,7 +326,8 @@ pub fn run_now(run: &Checked, started: impl FnOnce(u32)) -> RunResult {
         .map_err(|e| format!("run: {}: {e}", run.program.display()))?;
     let pid = child.id();
     started(pid);
-    let deadline = Instant::now() + run.timeout;
+    let began = Instant::now();
+    let deadline = began + run.timeout;
     if let (Some(text), Some(mut stdin)) = (run.stdin.clone(), child.stdin.take()) {
         thread::spawn(move || {
             let _ = stdin.write_all(text.as_bytes());
@@ -385,6 +394,7 @@ pub fn run_now(run: &Checked, started: impl FnOnce(u32)) -> RunResult {
         stderr: String::from_utf8_lossy(&err.0).into_owned(),
         timed_out,
         truncated: out.1 || err.1,
+        ms: began.elapsed().as_millis() as u64,
     })
 }
 

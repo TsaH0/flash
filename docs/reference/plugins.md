@@ -246,7 +246,8 @@ allow = ["fs.read:.", "open:.", "clipboard"]
 | `fs.write:<dir>` | creating, writing, renaming, copying into and removing under `<dir>` |
 | `fs.trash:<dir>` | moving files under `<dir>` to the trash |
 | `open:<dir>` | opening files under `<dir>` into buffers (`ed:open`) |
-| `run:<program>` | running `<program>` with `ed:run{cmd}`: a name found on `PATH`, or an absolute path |
+| `run:<program>` | running `<program>` with `ed:run{cmd}` or `ed:spawn{cmd}`: a name found on `PATH`, or an absolute path |
+| `run:<dir>/` | running any program under `<dir>` (a trailing `/`; compiled solutions) |
 
 `<dir>` is `~` or `~/x` (the home directory), `.` or `./x` (where Flash
 started), or an absolute path, never with `..`. Every path is checked on
@@ -323,7 +324,8 @@ and need no grant.
 
 `ed:run{cmd = {"git", "status"}, cwd?, stdin?, timeout_ms?, max_output?}`
 in a task runs a program and waits for it. It returns
-`{code, signal?, stdout, stderr, timed_out, truncated}`, or `nil` and why.
+`{code, signal?, stdout, stderr, timed_out, truncated, ms}`, or `nil` and
+why.
 
 - **No shell runs.** `cmd[1]` is the program: a name granted by
   `run:<name>` and found on `PATH`, or an absolute path granted by
@@ -339,6 +341,17 @@ in a task runs a program and waits for it. It returns
 - **Unloading** a plugin kills its programs.
 - `ed:run(name, arg?, count?)` with a string still runs an editor
   command, at once.
+
+`ed:spawn{cmd, cwd?, on_stdout?, on_stderr?, on_exit?}` starts a
+long-lived program and returns a `Job` at once (it is not a task call).
+- **Output:** `on_stdout(ed, text)` and `on_stderr(ed, text)` get its
+  output in chunks, in order per stream.
+- **Exit:** `on_exit(ed, code, signal, error)` comes after both streams
+  end; `error` says why a job never started.
+- **The `Job`:** `job:write(text)` (written on the job's own thread),
+  `job:close_stdin()`, `job:kill()` and `job:running()`.
+- **Limits:** at most 8 jobs per plugin; a job past 64 MiB of output is
+  killed, and unloading kills them all. A replay starts none.
 
 `json.encode(v)` / `json.decode(text)`:
 - a table keyed exactly `1..n` (or empty) is an array, any other an
@@ -391,6 +404,24 @@ Untracked) beside the selected file's diff. Its default grants are
 | `b` | branches: `ret` checks out (asks if there are changes), `n` creates one |
 | `l` | the log; the right pane shows the commit's files and diff |
 | `ret` | open the file; `R` refresh; `esc` back to the status, or close; `q` close |
+
+**CP** (`space t`): competitive programming.
+- **Layout:** a problem is `./problems/<name>/` with `main.cpp` or
+  `main.py` and `tests/<n>.in` / `<n>.out`.
+- **`space t`** (`cp-test`) compiles the focused problem (`g++ -O2
+  -std=c++17`) and runs each test under 2 s. The verdicts go in a bottom
+  dock:
+  - AC and WA (with the expected and actual output and the first
+    difference);
+  - TLE, RE and CE.
+- **Commands:** `cp-new` makes a problem from a template; `cp-add-test`
+  adds a test and opens its two files; `cp-close` closes the dock.
+- **It has no default grants.** Allow it in `config.toml`:
+
+  ```toml
+  [plugins.cp]
+  allow = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
+  ```
 
 **`:plugin-panel`**: one row per plugin (loaded or lazy, its cost, its
 grants with defaults marked), the VM's heap in the header; `r` reloads,

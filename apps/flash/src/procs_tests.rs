@@ -228,3 +228,24 @@ fn chunks_are_cut_on_utf8_boundaries() {
     let mut bad = vec![b'x', 0xff, b'y'];
     assert_eq!(take_utf8(&mut bad), "x\u{fffd}y");
 }
+
+#[test]
+fn a_run_directory_grant_covers_the_programs_under_it() {
+    let (_d, t) = tmp();
+    std::fs::create_dir_all(t.join("problems/a")).unwrap();
+    let bin = t.join("problems/a/main");
+    std::fs::write(&bin, "#!/bin/sh\necho ran\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let other = t.join("other");
+    std::fs::copy(&bin, &other).unwrap();
+    let read = format!("fs.read:{}", t.display());
+    let (ed, p) = granted(&["run:./problems/", &read]);
+    let pl = places(&t);
+    let mut which = HashMap::new();
+    let run = check(&ed, p, job(&[bin.to_str().unwrap()]), &pl, &mut which).unwrap();
+    let out = run_now(&run, |_| {}).unwrap();
+    assert_eq!(out.stdout, "ran\n");
+    assert!(out.ms < 10_000);
+    assert!(check(&ed, p, job(&[other.to_str().unwrap()]), &pl, &mut which).is_err());
+}
