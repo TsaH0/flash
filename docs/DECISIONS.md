@@ -5238,3 +5238,24 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     to skip bytes on its hot path. The design (a per-line query of the
     marker store, guarded by an O(1) count, used by motion too) is in
     the report, with the benchmark it has to pass.
+
+## 161 — Stage 13d-1 as built: secrets, HTTP through curl, watching, plugin themes
+
+- **Date:** 2026-11-29 (plan `f11bd35`; report `docs/stages/stage-13d-1.md`).
+- **Decision:**
+  - **HTTP is the system `curl`** (owner: "do whatever is faster"), with
+    fixed arguments and the request in a config on stdin. No TLS stack
+    is in the binary and no secret is ever an argument. Redirects are
+    never followed; `net:<host>` is checked on the URL Flash parsed.
+  - **`[secrets]` names where a value is** (an environment variable, or
+    a file's first line), never the value. The value is read when asked
+    and redacted in `Debug`.
+  - **Watching is inotify through `rustix`** (no new dependency): one
+    thread, one batch per read, a file watched through its directory.
+  - **Plugin theme layers sit under the user's `[theme]`**, the later
+    plugin over the earlier one.
+  - **Noctalia is a package, not bundled:** it is the owner's own setup,
+    loaded from `init.luau`.
+- **Why:** what cptui's OCR request, a token, and Noctalia's live colors
+  need, at the least cost. Each piece reuses what was there: the program
+  threads, the fs grants, the config's style parser.
