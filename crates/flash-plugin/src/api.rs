@@ -760,6 +760,51 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             Ok(ticket)
         },
     );
+    // `__start_symbols(v)` -> ticket (Stage 13c D8): the document's
+    // symbols from its language server.
+    reg.add_method_mut("__start_symbols", |lua, ed, v: AnyUserData| {
+        let ticket = task_ticket(lua)?;
+        let view = view_of(&v)?;
+        let fx = ed.ask_plugin_lsp(
+            ed.acting(),
+            ticket,
+            view,
+            0,
+            flash_core::lsp::CallKind::PluginSymbols,
+        );
+        noted(lua, fx);
+        Ok(ticket)
+    });
+    // `__start_lsp_request(v, method, params?, {at?})` -> ticket (Stage
+    // 13c D8): a request of the document's server, its result as JSON
+    // values. `at` (a byte offset) fills `params.position`.
+    reg.add_method_mut(
+        "__start_lsp_request",
+        |lua, ed, (v, method, params, opts): (AnyUserData, String, Value, Option<Table>)| {
+            let ticket = task_ticket(lua)?;
+            let view = view_of(&v)?;
+            if method.is_empty() || method.len() > 256 {
+                return Err(err("lsp_request: a method of 1 to 256 bytes"));
+            }
+            let null = crate::services::json_null(lua)?;
+            let params = match params {
+                Value::Nil => serde_json::Value::Object(serde_json::Map::new()),
+                v => crate::libs::to_json(&v, &null, 0)?,
+            };
+            let at = match opts.as_ref().map(|t| t.get::<Value>("at")).transpose()? {
+                None | Some(Value::Nil) => None,
+                Some(v) => Some(whole(&v)?),
+            };
+            let kind = flash_core::lsp::CallKind::PluginRequest {
+                method,
+                params,
+                position: at.is_some(),
+            };
+            let fx = ed.ask_plugin_lsp(ed.acting(), ticket, view, at.unwrap_or(0), kind);
+            noted(lua, fx);
+            Ok(ticket)
+        },
+    );
     // `__start_confirm(text)` -> ticket.
     reg.add_method_mut("__start_confirm", |lua, ed, text: String| {
         let ticket = task_ticket(lua)?;

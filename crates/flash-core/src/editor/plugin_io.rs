@@ -41,6 +41,9 @@ pub enum IoAnswer {
     /// The named syntax nodes around an offset, innermost first, or
     /// `None` without a tree (Stage 13c).
     Node(Option<Vec<crate::syntax::SyntaxNode>>),
+    /// A plugin's language-server call: its answer, or why there is none
+    /// (Stage 13c).
+    Lsp(Result<super::plugin_data::PluginLsp, String>),
 }
 
 #[derive(Debug, Clone)]

@@ -335,6 +335,22 @@ asks the syntax worker for the named node around `offset` and returns
 root (at most 64 deep), or nil if the document has no syntax tree. The
 node is for the text as it was when asked.
 
+**Language-server calls** (Stage 13c), in a task, on the document's
+running server:
+- `ed:symbols(v)` returns `{{name, kind, container?, line, character,
+  start?, end?}, ...}`: `kind` a word (`"function"`, `"struct"`, …),
+  `line` and `character` as the server counts them (from 0), `start` and
+  `end` byte offsets in the text as it was when asked.
+- `ed:lsp_request(v, method, params?, {at?})` sends `method` with
+  `params` (a table, through the JSON value model) and returns the result
+  as JSON values. `textDocument` is added to `params` if it has none, and
+  `position` from the byte offset `at` (in the server's encoding) when
+  `at` is given.
+- Either returns nil and why on any failure: no server, a timeout, the
+  server's error, a full queue. A plugin's call neither replaces the
+  editor's own (hover, completion) nor is replaced by it. At most 32
+  are in flight at once, from every plugin together.
+
 **Picking** (Stage 13c): `ed:pick{title?, items = {{text, detail?,
 preview?, ...}, ...}}`, in a task, opens the editor's picker over the
 items (its matching and keys) and returns the chosen item's own table,
