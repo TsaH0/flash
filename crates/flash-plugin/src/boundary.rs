@@ -727,6 +727,8 @@ pub(crate) fn shared_of(lua: &Lua) -> mlua::Result<Rc<Shared>> {
 #[derive(Debug, Clone)]
 pub(crate) struct OverrideCall {
     pub(crate) name: String,
+    /// The override's own plugin: only it may pass the call on.
+    pub(crate) owner: Owner,
     pub(crate) caller: Owner,
     pub(crate) arg: Option<String>,
     pub(crate) count: Option<usize>,
@@ -756,6 +758,7 @@ pub(crate) fn command_body(
             .call
             .replace(overriding.as_ref().map(|name| OverrideCall {
                 name: name.clone(),
+                owner,
                 caller: ed.acting(),
                 arg: arg.clone(),
                 count,

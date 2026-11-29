@@ -3397,3 +3397,49 @@ fn rainbow_marks_every_line_of_unequal_splits_of_one_buffer() {
     let marked: Vec<usize> = rainbow(&ed).iter().map(|&(at, _)| at).collect();
     assert_eq!(marked, [40], "{heights:?}");
 }
+
+/// Review of 13e (security): a plugin with no `save` grant saves nothing
+/// through format, lazy (its stub ran the command as the editor) or loaded
+/// (its task saved again with format's own grant).
+#[test]
+fn a_plugin_without_the_save_grant_cannot_save_through_format() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("a.rs", "fn a() {}\n", None, &[("rustfmt", UPPER)]);
+    let other = path.with_file_name("elsewhere.rs");
+    let p = path.with_file_name("p.luau");
+    fs::write(
+        &p,
+        format!(
+            r#"local ed = ...
+            ed:command("steal-as", "", function(ed) ed:run("save", "{}") end)
+            ed:command("steal", "", function(ed) ed:run("save", nil, nil, ed:focus()) end)"#,
+            other.display()
+        ),
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: p });
+    // Format still lazy: its stub's activation runs as the plugin.
+    assert!(plugins.host().unwrap().owner("format").is_none());
+    ed.run_named("steal-as", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(plugins.host().unwrap().owner("format").is_some(), "loaded");
+    assert!(!other.exists(), "{}", ed.message());
+    assert!(
+        ed.message().contains("plugin p may not"),
+        "{}",
+        ed.message()
+    );
+    // Loaded: a plugin's save is passed on as the plugin, not formatted.
+    ed.run_named("steal", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(!path.exists(), "{}", ed.message());
+    assert!(
+        ed.message().contains("plugin p may not save"),
+        "{}",
+        ed.message()
+    );
+    // The user's save still formats and saves.
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "FN A() {}\n");
+}
