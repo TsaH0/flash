@@ -372,12 +372,18 @@ running server:
   are in flight at once, from every plugin together.
 
 **Picking** (Stage 13c): `ed:pick{title?, items = {{text, detail?,
-preview?, ...}, ...}}`, in a task, opens the editor's picker over the
+preview?, language?, ...}, ...}}`, in a task, opens the editor's picker over the
 items (its matching and keys) and returns the chosen item's own table,
 other fields included, or nil if the picker closed without a choice
 (escape, another picker, an unload). `preview` is text shown in the
-preview pane. At most 100,000 items. A plugin's picker is not kept for
-`space '`.
+preview pane, highlighted in `language` when an item names one Flash
+knows (`"rust"`, …; at most 512 KiB; Stage 13e). At most 100,000 items.
+A plugin's picker is not kept for `space '`.
+
+Every picker's preview is highlighted (Stage 13e). An open document's
+comes from its own highlights. A file not open is highlighted in the
+language its path names (up to 512 KiB, parsed on the picker worker).
+With `syntax` off, nothing is.
 
 ## Programs (Stage 13b)
 
