@@ -147,6 +147,10 @@ pub struct MarkerSpec {
     pub data: u64,
     /// Drawn in this scope's style, if any.
     pub decoration: Option<ScopeId>,
+    /// A commit that changes text inside its range is refused (Stage 13c:
+    /// a commit buffer's header, a REPL's prompt). Text inserted at
+    /// either end is allowed.
+    pub read_only: bool,
 }
 
 impl MarkerSpec {
@@ -164,6 +168,7 @@ impl MarkerSpec {
             owner,
             data: 0,
             decoration: None,
+            read_only: false,
         }
     }
 }
@@ -322,6 +327,8 @@ pub struct Markers {
     /// Decorations beside markers, and how many have a sign (Stage 13c).
     decor: std::collections::HashMap<Key, Decor>,
     signs: usize,
+    /// The read-only markers (Stage 13c).
+    read_only: std::collections::HashSet<Key>,
 }
 
 impl Clone for Markers {
@@ -341,6 +348,7 @@ impl Clone for Markers {
             touched: Vec::new(),
             decor: self.decor.clone(),
             signs: self.signs,
+            read_only: self.read_only.clone(),
         }
     }
 }
@@ -503,6 +511,7 @@ impl Markers {
             return false;
         };
         drop_decor(&mut self.decor, &mut self.signs, key);
+        self.read_only.remove(&key);
         let chunk = &mut self.chunks[entry.chunk];
         chunk.slots.remove(entry.index);
         if chunk.slots.is_empty() {
@@ -523,12 +532,13 @@ impl Markers {
             let chunk = &mut self.chunks[c];
             let delta = chunk.delta;
             let entries = &mut self.entries;
-            let (decor, signs) = (&mut self.decor, &mut self.signs);
+            let (decor, signs, read_only) = (&mut self.decor, &mut self.signs, &mut self.read_only);
             chunk.slots.retain(|slot| {
                 let m = marker(tag, delta, slot, &entries[slot.id]);
                 if remove(&m) {
                     entries.remove(slot.id);
                     drop_decor(decor, signs, slot.id);
+                    read_only.remove(&slot.id);
                     removed += 1;
                     false
                 } else {
@@ -624,12 +634,13 @@ impl Markers {
             let mut sorted = true;
             let mut prev: Option<(usize, usize, Key)> = None;
             let entries = &mut self.entries;
-            let (decor, signs) = (&mut self.decor, &mut self.signs);
+            let (decor, signs, read_only) = (&mut self.decor, &mut self.signs, &mut self.read_only);
             chunk.slots.retain_mut(|slot| {
                 let whole = deleted_whole(&groups, slot.start, slot.end);
                 if whole && slot.flags & INVALIDATE != 0 {
                     entries.remove(slot.id);
                     drop_decor(decor, signs, slot.id);
+                    read_only.remove(&slot.id);
                     return false;
                 }
                 let start = map_through(&groups, slot.start, slot.assoc(START_AFTER));
@@ -747,14 +758,62 @@ impl Markers {
         if self.tag == 0 {
             self.tag = NEXT_STORE.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(self.entries.insert(Entry {
+        let key = self.entries.insert(Entry {
             chunk: ChunkKey::default(),
             index: usize::MAX,
             namespace: spec.namespace,
             owner: spec.owner,
             data: spec.data,
             decoration: spec.decoration,
-        }))
+        });
+        if spec.read_only {
+            self.read_only.insert(key);
+        }
+        Ok(key)
+    }
+
+    /// Whether `changes` (against this store's text) changes text inside a
+    /// read-only marker: deletes bytes of its range, or inserts strictly
+    /// inside it. O(1) with none; else O(ops × markers met).
+    pub fn blocks(&self, changes: &crate::ChangeSet) -> bool {
+        use crate::changeset::Op;
+        if self.read_only.is_empty() {
+            return false;
+        }
+        let mut at = 0;
+        for op in changes.ops() {
+            let (from, to, inserting) = match op {
+                Op::Retain(n) => {
+                    at += n;
+                    continue;
+                }
+                Op::Delete(n) => (at, at + n, false),
+                Op::Insert(_) => (at, at, true),
+            };
+            let mut hit = false;
+            self.for_each_in(from.saturating_sub(1)..=to + 1, |m| {
+                if hit || m.start == m.end || !self.read_only.contains(&m.id.key) {
+                    return;
+                }
+                hit = if inserting {
+                    m.start < from && from < m.end
+                } else {
+                    from < m.end && to > m.start
+                };
+            });
+            if hit {
+                return true;
+            }
+            if let Op::Delete(n) = op {
+                at += n;
+            }
+        }
+        false
+    }
+
+    /// Whether marker `id` is read-only.
+    pub fn is_read_only(&self, id: MarkerId) -> bool {
+        self.own(id).is_some_and(|k| self.read_only.contains(&k))
     }
 
     /// Records chunk `c` and each slot's index in its entry, from `from`.

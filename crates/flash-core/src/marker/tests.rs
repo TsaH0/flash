@@ -374,3 +374,35 @@ fn an_invalidated_marker_drops_its_sign() {
     m.map(&change(9, &[(3..6, "")]));
     assert_eq!((m.signs(), m.decor(id).is_none()), (0, true));
 }
+
+// ---- Stage 13c-3 D9: read-only markers ----
+
+#[test]
+fn a_read_only_marker_blocks_changes_inside_it_but_not_at_its_ends() {
+    use crate::{ChangeSet, Owner};
+    let text = Text::from("> prompt| rest");
+    let mut m = Markers::default();
+    let ns = Namespace::at(1);
+    let id = m
+        .add(
+            &text,
+            MarkerSpec {
+                read_only: true,
+                ..MarkerSpec::new(0, 8, ns, Owner::BUILTIN)
+            },
+        )
+        .unwrap();
+    assert!(m.is_read_only(id));
+    let edit = |from: usize, to: usize, s: &str| {
+        ChangeSet::from_edits(text.byte_len(), [(from..to, s)]).unwrap()
+    };
+    assert!(m.blocks(&edit(3, 3, "x")), "an insert inside");
+    assert!(m.blocks(&edit(7, 9, "")), "a delete across its end");
+    assert!(m.blocks(&edit(0, 14, "all")), "a replace of everything");
+    assert!(!m.blocks(&edit(8, 8, "typed")), "an insert at its end");
+    assert!(!m.blocks(&edit(0, 0, "x")), "an insert at its start");
+    assert!(!m.blocks(&edit(9, 14, "")), "a delete after it");
+    // Gone with its marker.
+    m.remove(id);
+    assert!(!m.blocks(&edit(3, 3, "x")));
+}
