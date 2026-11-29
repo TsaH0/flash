@@ -1428,10 +1428,17 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
         },
     );
     // One marker per `start, end` pair in the view's document, in the
-    // plugin's own namespace, drawn in theme scope `scope`.
+    // plugin's own namespace, drawn in theme scope `scope`;
+    // `{read_only = true}` refuses edits inside them (Stage 13c D9).
     reg.add_method_mut(
         "mark",
-        |lua, ed, (view, flat, scope): (AnyUserData, Table, String)| {
+        |lua, ed, (view, flat, scope, opts): (AnyUserData, Table, String, Option<Table>)| {
+            let read_only = opts
+                .as_ref()
+                .map(|t| t.get::<Option<bool>>("read_only"))
+                .transpose()?
+                .flatten()
+                .unwrap_or(false);
             let view = view_of(&view)?;
             let doc = ed.view(view).ok_or_else(|| err("no such view"))?.doc();
             let ends = wholes(&flat, "mark")?;
@@ -1449,6 +1456,7 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
                 .iter()
                 .map(|&[start, end]| MarkerSpec {
                     decoration: Some(scope),
+                    read_only,
                     ..MarkerSpec::new(start, end, ns, owner)
                 });
             let n = ed.add_markers(doc, specs).map_err(ext)?.len();
