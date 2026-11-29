@@ -3241,3 +3241,41 @@ fn rainbow_survives_unbalanced() {
         ed.message()
     );
 }
+
+/// Stage 13e manual run: a file opened by a relative path (`flash a.txt`
+/// in its directory) has signs and a blame, as one opened by its full path.
+#[test]
+fn git_signs_and_blame_for_a_relative_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::write(root.join("a.txt"), "1\n2\n").unwrap();
+    git_in(&root, &["init", "-q", "-b", "main"]);
+    git_in(&root, &["config", "user.name", "Test"]);
+    git_in(&root, &["config", "user.email", "test@example.invalid"]);
+    git_in(&root, &["config", "commit.gpgsign", "false"]);
+    git_in(&root, &["add", "a.txt"]);
+    git_in(&root, &["commit", "-q", "-m", "first"]);
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let doc = ed.open(Text::from("1\nTWO\n"), Some("a.txt".into()));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: root.clone(),
+        start: root.clone(),
+        trash: root.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    keys(&mut ed, &mut plugins, "space g q");
+    assert_eq!(signs(&ed), [(1, '~')], "{}", ed.message());
+    keys(&mut ed, &mut plugins, "space h b");
+    assert!(
+        toast_texts(&ed)
+            .pop()
+            .unwrap_or_default()
+            .ends_with(": first"),
+        "{}",
+        ed.message()
+    );
+}
