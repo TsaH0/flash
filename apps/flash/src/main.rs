@@ -236,6 +236,8 @@ enum Msg {
     Job(Owner, u64, flash_core::procjob::JobEvent),
     /// A plugin watch's batch of events (Stage 13d).
     Watch(Owner, u64, Vec<flash_core::fsjob::WatchEvent>),
+    /// A plugin terminal drew or its program ended (Stage 13d-2).
+    Term(flash_app::terminals::TermMsg),
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -457,6 +459,11 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
                 editor.notify(format_args!("file watching is off: {e}"));
             }
         }
+        // Plugin terminals (Stage 13d-2).
+        let send = sender(&tx);
+        plugins.set_terminals(flash_app::terminals::Terminals::new(move |msg| {
+            send(Msg::Term(msg))
+        }));
     }
     // Shell runs (Stage 11c-1). Its wake runs under the runner's lock:
     // the send never blocks and never calls back into the runner. Each
@@ -808,6 +815,14 @@ fn handle_requests(
                 workers.picker.submit_search(job);
                 continue;
             }
+            Request::TerminalInput { doc, bytes } => {
+                workers.plugins.terminal_write(doc, bytes);
+                continue;
+            }
+            Request::TerminalClose { doc } => {
+                workers.plugins.terminal_close(doc);
+                continue;
+            }
             other => other,
         };
         // Language-server requests: queued, never waited for (syncs merge
@@ -1061,6 +1076,14 @@ fn run_loop(
                     .deliver(done.owner, done.ticket, done.answer),
                 Msg::Job(owner, id, event) => workers.plugins.job_event(owner, id, event),
                 Msg::Watch(owner, id, events) => workers.plugins.watch_event(owner, id, events),
+                // Drawn at the frame's refresh.
+                Msg::Term(flash_app::terminals::TermMsg::Wakeup(_)) => {}
+                Msg::Term(flash_app::terminals::TermMsg::Exit(doc, code)) => {
+                    redraw |= workers
+                        .plugins
+                        .terminal_exit(editor, doc, code)
+                        .needs_redraw();
+                }
                 Msg::Search(done) => redraw |= editor.search_done(done).needs_redraw(),
                 Msg::Syntax(done) => redraw |= editor.syntax_done(done).needs_redraw(),
                 Msg::Lsp(event) => {
@@ -1118,6 +1141,8 @@ fn run_loop(
         // run, within their frame budget (Stage 13a-2); what they ask for
         // is served below.
         redraw |= workers.plugins.resume_due(editor).needs_redraw();
+        // Terminals that drew since the last frame (Stage 13d-2).
+        redraw |= workers.plugins.refresh_terminals(editor).needs_redraw();
         // The syntax jobs for what the drained messages changed (and
         // anything they queued since).
         let requests_at = timed.then(Instant::now);
@@ -1185,6 +1210,8 @@ fn run_loop(
         if redraw || full_redraw {
             // After the frame is out: no key waits on this step.
             workers.plugins.gc_step();
+            // Each terminal's program sized to the pane laid out.
+            workers.plugins.sync_terminal_sizes(editor);
         }
         if redraw || full_redraw {
             // Every frame written, once, with or without input events.

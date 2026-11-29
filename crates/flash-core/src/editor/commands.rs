@@ -110,7 +110,8 @@ pub enum Request {
     /// Bytes for terminal `doc`'s program (Stage 13d-2): keys typed in
     /// its pane, a paste, a plugin's `terminal_send`.
     TerminalInput { doc: DocumentId, bytes: Vec<u8> },
-    /// Terminal `doc`'s buffer closed: its program goes (Stage 13d-2).
+    /// Terminal `doc`'s buffer closed, or a plugin killed its program:
+    /// the program goes (Stage 13d-2).
     TerminalClose { doc: DocumentId },
     /// Save `doc` to `path` (`file::save` with the document's text, BOM,
     /// and disk state), then call [`Editor::saved`]. `force` skips the
@@ -236,6 +237,10 @@ pub enum PluginIoOp {
     Watch {
         path: PathBuf,
     },
+    /// Start a program in a pseudo-terminal for a terminal buffer, through
+    /// a `run:` grant; the request's ticket is its exit's job ID (Stage
+    /// 13d-2 D8).
+    Terminal(Box<crate::term::TermJob>),
 }
 
 /// What [`Request::Plugin`] asks the plugin host for.

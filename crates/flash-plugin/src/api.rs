@@ -199,6 +199,15 @@ fn whole(v: &Value) -> mlua::Result<usize> {
 }
 
 /// The entries of `t` (a sequence), at most [`MAX_BULK`] of them.
+/// `b`, a terminal buffer of the acting plugin's (Stage 13d-2).
+fn own_terminal(ed: &Editor, b: &AnyUserData, what: &str) -> mlua::Result<flash_core::DocumentId> {
+    let doc = buffer_of(b)?;
+    if !ed.is_terminal(doc) || ed.scratch_owner(doc) != Some(ed.acting()) {
+        return Err(err(format!("{what}: not a terminal of this plugin's")));
+    }
+    Ok(doc)
+}
+
 fn bulk(t: &Table, what: &str) -> mlua::Result<Vec<Value>> {
     let n = t.raw_len();
     if n > MAX_BULK {
@@ -1180,6 +1189,114 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         let fx = ed.ask_plugin_io(owner, id, flash_core::PluginIoOp::Watch { path });
         noted(lua, fx);
         lua.create_any_userdata(crate::boundary::Watch(id))
+    });
+    // `ed:terminal{cmd, cwd?, env?, title?, on_exit?}` -> Buffer (Stage
+    // 13d-2 D8): `cmd` in a pseudo-terminal, through a `run:` grant the
+    // frontend checks; the buffer shows its screen. `on_exit(ed, code)`
+    // after it ends. Not a task call.
+    reg.add_method_mut("terminal", |lua, ed, t: Table| {
+        use flash_core::procjob::{DEFAULT_OUTPUT, MAX_ARGS, MAX_TIMEOUT, RunJob};
+        use flash_core::term::{MAX_TERM_ENV, TermJob};
+        let cmd: Table = t
+            .get::<Option<Table>>("cmd")?
+            .ok_or_else(|| err("terminal: expected {cmd = {program, args...}}"))?;
+        if cmd.raw_len() > MAX_ARGS {
+            return Err(err(format!("terminal: at most {MAX_ARGS} arguments")));
+        }
+        let mut list = Vec::new();
+        for v in bulk(&cmd, "terminal: cmd")? {
+            match v {
+                Value::String(s) => list.push(s.to_str()?.to_owned()),
+                Value::Integer(n) => list.push(n.to_string()),
+                Value::Number(n) => list.push(n.to_string()),
+                _ => return Err(err("terminal: cmd holds strings")),
+            }
+        }
+        let Some(first) = list.first().cloned() else {
+            return Err(err("terminal: cmd is empty"));
+        };
+        let cwd = t
+            .get::<Option<String>>("cwd")?
+            .map(|c| fs_path(&c))
+            .transpose()?;
+        let mut env = Vec::new();
+        if let Some(e) = t.get::<Option<Table>>("env")? {
+            for pair in e.pairs::<String, String>() {
+                let (k, v) = pair?;
+                if k.is_empty() || k.contains(['=', '\0']) || v.contains('\0') {
+                    return Err(err(format!("terminal: bad env entry {k:?}")));
+                }
+                env.push((k, v));
+                if env.len() > MAX_TERM_ENV {
+                    return Err(err(format!("terminal: at most {MAX_TERM_ENV} env entries")));
+                }
+            }
+        }
+        env.sort();
+        let title = t.get::<Option<String>>("title")?.unwrap_or(first);
+        let owner = ed.acting();
+        let doc = ed.open_terminal(owner, &title, (80, 24)).map_err(ext)?;
+        let shared = shared_of(lua)?;
+        let id = {
+            let mut tasks = shared.tasks.borrow_mut();
+            let on_exit = t
+                .get::<Option<Function>>("on_exit")?
+                .map(|f| lua.create_registry_value(f))
+                .transpose()?;
+            tasks.next_job += 1;
+            let id = tasks.next_job;
+            tasks.jobs.insert(
+                id,
+                crate::tasks::JobFns {
+                    owner,
+                    on_stdout: None,
+                    on_stderr: None,
+                    on_exit,
+                },
+            );
+            id
+        };
+        let job = TermJob {
+            doc,
+            run: RunJob {
+                cmd: list,
+                cwd,
+                stdin: None,
+                timeout: MAX_TIMEOUT,
+                max_output: DEFAULT_OUTPUT,
+            },
+            env,
+        };
+        let fx = ed.ask_plugin_io(owner, id, flash_core::PluginIoOp::Terminal(Box::new(job)));
+        noted(lua, fx);
+        lua.create_any_userdata(Buffer(doc))
+    });
+    // `ed:terminal_send(buffer, text)`: bytes for the plugin's own
+    // terminal's program.
+    reg.add_method_mut(
+        "terminal_send",
+        |lua, ed, (b, text): (AnyUserData, mlua::LuaString)| {
+            let doc = own_terminal(ed, &b, "terminal_send")?;
+            let fx = ed.terminal_send(doc, text.as_bytes().to_vec());
+            noted(lua, fx);
+            Ok(())
+        },
+    );
+    // `ed:terminal_kill(buffer)`: ends the plugin's own terminal's program
+    // (its `on_exit` runs); the buffer stays.
+    reg.add_method_mut("terminal_kill", |lua, ed, b: AnyUserData| {
+        let doc = own_terminal(ed, &b, "terminal_kill")?;
+        let fx = ed.terminal_kill(doc);
+        noted(lua, fx);
+        Ok(())
+    });
+    // `ed:terminal_enter(view)`: focuses a terminal pane, its keys going
+    // to the program.
+    reg.add_method_mut("terminal_enter", |lua, ed, v: AnyUserData| {
+        let view = view_of(&v)?;
+        let fx = ed.terminal_enter(view);
+        noted(lua, fx);
+        Ok(())
     });
     // `ed:theme(styles)` -> count (Stage 13d D4): the plugin's theme
     // layer, under the user's `[theme]`; each value `"bold italic"` or
