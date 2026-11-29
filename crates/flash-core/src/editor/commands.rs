@@ -215,7 +215,10 @@ pub enum PluginIoOp {
         place: Place,
     },
     /// Run a program through a `run:` grant (Stage 13b).
-    Run(crate::procjob::RunJob),
+    Run(Box<crate::procjob::RunJob>),
+    /// Start a long-lived program (a job; the request's ticket is its
+    /// ID): its output and exit come back as job events (Stage 13b).
+    Spawn(Box<crate::procjob::RunJob>),
 }
 
 /// What [`Request::Plugin`] asks the plugin host for.

@@ -870,9 +870,70 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             timeout,
             max_output,
         };
-        let fx = ed.ask_plugin_io(ed.acting(), ticket, flash_core::PluginIoOp::Run(job));
+        let fx = ed.ask_plugin_io(
+            ed.acting(),
+            ticket,
+            flash_core::PluginIoOp::Run(Box::new(job)),
+        );
         noted(lua, fx);
         Ok(ticket)
+    });
+    // `ed:spawn{cmd, cwd?, on_stdout?, on_stderr?, on_exit?}` -> Job (Stage
+    // 13b): a long-lived program; not a task call, it does not wait.
+    reg.add_method_mut("spawn", |lua, ed, t: Table| {
+        use flash_core::procjob::{DEFAULT_OUTPUT, MAX_ARGS, MAX_JOBS, RunJob};
+        let cmd: Table = t
+            .get::<Option<Table>>("cmd")?
+            .ok_or_else(|| err("spawn: expected {cmd = {program, args...}}"))?;
+        if cmd.raw_len() > MAX_ARGS {
+            return Err(err(format!("spawn: at most {MAX_ARGS} arguments")));
+        }
+        let mut list = Vec::new();
+        for v in bulk(&cmd, "spawn: cmd")? {
+            match v {
+                Value::String(s) => list.push(s.to_str()?.to_owned()),
+                Value::Integer(n) => list.push(n.to_string()),
+                Value::Number(n) => list.push(n.to_string()),
+                _ => return Err(err("spawn: cmd holds strings")),
+            }
+        }
+        let cwd = t
+            .get::<Option<String>>("cwd")?
+            .map(|c| fs_path(&c))
+            .transpose()?;
+        let owner = ed.acting();
+        let shared = shared_of(lua)?;
+        let id = {
+            let mut tasks = shared.tasks.borrow_mut();
+            if tasks.jobs.values().filter(|j| j.owner == owner).count() >= MAX_JOBS {
+                return Err(err(format!("spawn: at most {MAX_JOBS} jobs per plugin")));
+            }
+            let key = |k: &str| -> mlua::Result<Option<mlua::RegistryKey>> {
+                t.get::<Option<Function>>(k)?
+                    .map(|f| lua.create_registry_value(f))
+                    .transpose()
+            };
+            let fns = crate::tasks::JobFns {
+                owner,
+                on_stdout: key("on_stdout")?,
+                on_stderr: key("on_stderr")?,
+                on_exit: key("on_exit")?,
+            };
+            tasks.next_job += 1;
+            let id = tasks.next_job;
+            tasks.jobs.insert(id, fns);
+            id
+        };
+        let job = RunJob {
+            cmd: list,
+            cwd,
+            stdin: None,
+            timeout: flash_core::procjob::MAX_TIMEOUT,
+            max_output: DEFAULT_OUTPUT,
+        };
+        let fx = ed.ask_plugin_io(owner, id, flash_core::PluginIoOp::Spawn(Box::new(job)));
+        noted(lua, fx);
+        lua.create_any_userdata(crate::boundary::Job(owner, id))
     });
     // ---- What the explorer and `:plugin-panel` read (Stage 13a-2 T7) ----
     // `ed:path(v)`: the file view `v` shows (its exact form), or nil.

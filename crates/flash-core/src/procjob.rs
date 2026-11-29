@@ -46,3 +46,24 @@ pub struct RunOutput {
 
 /// A run's result: its output, or why it did not run.
 pub type RunResult = Result<RunOutput, String>;
+
+/// Live jobs per plugin, at most.
+pub const MAX_JOBS: usize = 8;
+/// A job's output, all chunks together, at most: past it the job is
+/// killed.
+pub const MAX_JOB_OUTPUT: usize = 64 << 20;
+
+/// What a job sends back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobEvent {
+    /// A chunk of its stdout or stderr, lossy, in order.
+    Stdout(String),
+    Stderr(String),
+    /// It ended: its code, or the signal that ended it; or why it never
+    /// started (the grant, the program).
+    Exit {
+        code: Option<i32>,
+        signal: Option<i32>,
+        error: Option<String>,
+    },
+}

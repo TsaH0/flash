@@ -35,7 +35,7 @@ use mlua::{Lua, Table};
 
 pub use api::{MAX_BULK, MAX_TEXT_BYTES};
 pub use boundary::MAX_NESTING;
-pub use tasks::{MAX_REQUESTS, MAX_TASKS};
+pub use tasks::{JobOp, MAX_REQUESTS, MAX_TASKS};
 
 /// What a plugin may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -628,6 +628,18 @@ impl Host {
             }
         }
         let mut first = true;
+        // Jobs' output and exits (Stage 13b), oldest first, in the budget.
+        loop {
+            if !first && start.elapsed() >= budget {
+                break;
+            }
+            let next = self.shared.tasks.borrow_mut().job_events.pop_front();
+            let Some((owner, id, event)) = next else {
+                break;
+            };
+            first = false;
+            fx = fx.or(self.job_callback(editor, owner, id, event));
+        }
         loop {
             if !first && start.elapsed() >= budget {
                 break;
@@ -652,10 +664,86 @@ impl Host {
             .deliver(owner, ticket, answer);
     }
 
-    /// Whether tasks are queued to resume: the frontend should not wait
-    /// for input before the next [`resume_due`](Self::resume_due).
+    /// Whether tasks are queued to resume or job events wait: the
+    /// frontend should not wait for input before the next
+    /// [`resume_due`](Self::resume_due).
     pub fn has_ready(&self) -> bool {
-        !self.shared.tasks.borrow().ready.is_empty()
+        let tasks = self.shared.tasks.borrow();
+        !tasks.ready.is_empty() || !tasks.job_events.is_empty()
+    }
+
+    /// A job's output or exit, for its callbacks at the next
+    /// [`resume_due`](Self::resume_due); dropped if the job is gone.
+    pub fn job_event(&mut self, owner: Owner, id: u64, event: flash_core::procjob::JobEvent) {
+        let mut tasks = self.shared.tasks.borrow_mut();
+        if tasks.jobs.get(&id).is_some_and(|j| j.owner == owner) {
+            tasks.job_events.push_back((owner, id, event));
+        }
+    }
+
+    /// What scripts asked of their jobs since the last call.
+    pub fn take_job_ops(&mut self) -> Vec<(Owner, u64, JobOp)> {
+        std::mem::take(&mut self.shared.tasks.borrow_mut().job_ops)
+    }
+
+    /// Puts back ops for jobs not started yet, ahead of newer ones.
+    pub fn keep_job_ops(&mut self, mut ops: Vec<(Owner, u64, JobOp)>) {
+        let mut tasks = self.shared.tasks.borrow_mut();
+        ops.append(&mut tasks.job_ops);
+        tasks.job_ops = ops;
+    }
+
+    /// Whether job `id` is live for its plugin (spawned, not exited).
+    pub fn job_alive(&self, id: u64) -> bool {
+        self.shared.tasks.borrow().jobs.contains_key(&id)
+    }
+
+    /// Runs job `id`'s function for `event` (an exit ends the job).
+    fn job_callback(
+        &mut self,
+        editor: &mut Editor,
+        owner: Owner,
+        id: u64,
+        event: flash_core::procjob::JobEvent,
+    ) -> Effects {
+        use flash_core::procjob::JobEvent;
+        let f = {
+            let mut tasks = self.shared.tasks.borrow_mut();
+            let exit = matches!(event, JobEvent::Exit { .. });
+            let fns = match tasks.jobs.get(&id) {
+                Some(j) if j.owner == owner => j,
+                _ => return Effects::default(),
+            };
+            let key = match &event {
+                JobEvent::Stdout(_) => fns.on_stdout.as_ref(),
+                JobEvent::Stderr(_) => fns.on_stderr.as_ref(),
+                JobEvent::Exit { .. } => fns.on_exit.as_ref(),
+            };
+            let f = key.map(|k| self.lua.registry_value::<mlua::Function>(k));
+            if exit {
+                tasks.jobs.remove(&id);
+            }
+            f
+        };
+        let Some(f) = f else {
+            return Effects::default();
+        };
+        let due = std::time::Instant::now() + self.shared.limits().hook_budget;
+        let before = boundary::seen(editor);
+        let lua = &self.lua;
+        let result = f
+            .map_err(|e| PluginError::Runtime(e.to_string()))
+            .and_then(|f| {
+                boundary::enter(lua, &self.shared, owner, due, editor, |h| match event {
+                    JobEvent::Stdout(s) | JobEvent::Stderr(s) => f.call::<()>((h, s)),
+                    JobEvent::Exit {
+                        code,
+                        signal,
+                        error,
+                    } => f.call::<()>((h, code, signal, error)),
+                })
+            });
+        boundary::settle(editor, &self.shared, owner, before, result)
     }
 
     /// The home directory and the directory Flash started in, for
