@@ -208,6 +208,16 @@ pub enum PluginOp {
     Reload { name: String },
     /// Say which plugins are loaded.
     List,
+    /// Load lazy plugin `name` (a stub of its command `command` ran), then
+    /// run `command` with the stub's context (Stage 13a-2, design §1).
+    /// Anyone may ask: it does what running the command would.
+    Activate {
+        name: String,
+        command: String,
+        arg: Option<String>,
+        count: Option<usize>,
+        view: Option<ViewId>,
+    },
 }
 
 /// What a save off the main thread writes: taken by
@@ -668,14 +678,15 @@ impl Editor {
     /// Why `plugin` may not have `request` done, if it may not: this is
     /// where the external effects are dispatched, so the check is here
     /// (owner review of 12c). Saving to the document's own path and shell
-    /// commands need the user's grant; opening files, writing other paths
-    /// and the system clipboard are never a plugin's.
+    /// commands and the system clipboard need a grant; opening files
+    /// through the editor's commands and writing other paths are never a
+    /// plugin's (it opens through `ed:open` and its `open:` grant).
     fn refused_to_plugin(&self, plugin: super::Owner, request: &Request) -> Option<String> {
         use super::Capability;
         let name = self.owner_name(plugin).unwrap_or("?");
         let never = |what: &str| Some(format!("plugin {name} may not {what}"));
-        let unless = |capability| {
-            (!self.plugin_may(plugin, capability)).then(|| self.refusal(plugin, capability))
+        let unless = |capability: Capability| {
+            (!self.plugin_may(plugin, capability.clone())).then(|| self.refusal(plugin, capability))
         };
         match request {
             Request::Save { doc, path, .. }
@@ -685,7 +696,8 @@ impl Editor {
             }
             Request::Save { .. } => unless(Capability::Save),
             Request::Open { .. } => never("open files"),
-            Request::Clipboard { .. } => never("use the system clipboard"),
+            // A `clipboard` grant (Stage 13a-2; the explorer's `Y`).
+            Request::Clipboard { .. } => unless(Capability::Clipboard),
             Request::Compile(_) | Request::Filter(_) => unless(Capability::Shell),
             _ => None,
         }

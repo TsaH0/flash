@@ -1,8 +1,16 @@
 //! The plugin host in the app (Stage 12c, DECISIONS 141–144): the init
-//! script, the plugin requests, the limits, the collector.
+//! script, the plugin requests, the limits, the collector; and (Stage
+//! 13a-2) the bundled plugins, lazy until first used, and packages read
+//! from directories.
 //!
-//! The VM is made only when something is loaded: with no init script
-//! and no `plugin-load`, Flash runs without one.
+//! The VM is made only when something is loaded: with no init script,
+//! no `plugin-load` and no bundled plugin used, Flash runs without one.
+//!
+//! A lazy bundled plugin has two owners while it waits: `<name>-stub`
+//! holds a command per manifest entry, each asking for the plugin to load
+//! and then running the real command; `<name>-keys` holds the manifest's
+//! keys, bound again by name whenever the plugin loads, unloads or
+//! reloads (a binding holds a command, which those replace).
 
 use std::env;
 use std::ffi::OsString;
@@ -11,8 +19,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use flash_core::{Editor, Effects, OptionId, OptionValue, Owner, PluginOp, Text, trace};
-use flash_plugin::{Host, Limits};
+use flash_core::{
+    Context, Editor, Effects, OptionId, OptionValue, Owner, PluginOp, Text, ViewId, trace,
+};
+use flash_plugin::{Host, Limits, Loaded, PackageFiles, PackageSource};
+
+use crate::bundled::{self, Bundled, MANIFEST};
+use crate::manifest::Manifest;
 
 /// The init script: `cli` (`--init`), else
 /// `$XDG_CONFIG_HOME/flash/init.luau`, else `$HOME/.config/flash/init.luau`.
@@ -55,6 +68,76 @@ pub struct Plugins {
     loaded: Vec<(String, u64)>,
     /// The limits the host last had set.
     applied: Option<Limits>,
+    /// The bundled plugins not disabled (Stage 13a-2).
+    lazy: Vec<Lazy>,
+    /// Whether they were registered.
+    registered: bool,
+}
+
+/// A bundled plugin, and what stands in for it until it loads.
+struct Lazy {
+    bundle: &'static Bundled,
+    manifest: Manifest,
+    /// Its stub commands' owner, while it is not loaded.
+    stub: Option<Owner>,
+    /// The owner of its manifest's keys.
+    keys: Option<Owner>,
+    /// A user plugin of its name replaced it.
+    shadowed: bool,
+}
+
+/// Files in a package directory, at most, and the bytes of each.
+const MAX_PACKAGE_FILES: usize = 256;
+const MAX_MODULE_BYTES: u64 = 1 << 20;
+/// Directories deep inside a package, at most.
+const MAX_PACKAGE_DEPTH: usize = 8;
+
+/// Reads the package at `dir` (canonical): its manifest, whose name must
+/// be the directory's, and its `.luau` modules (symlinks are not
+/// followed). Errors are `InvalidData` with the reason.
+pub fn read_package(dir: &Path) -> io::Result<(Manifest, PackageFiles)> {
+    let bad = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
+    let text = fs::read_to_string(dir.join(MANIFEST))?;
+    let manifest = crate::manifest::parse(&text).map_err(bad)?;
+    let stem = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+    if stem.as_deref() != Some(manifest.name.as_str()) {
+        return Err(bad(format!(
+            "{MANIFEST} names {:?}, its directory {:?}",
+            manifest.name,
+            stem.unwrap_or_default()
+        )));
+    }
+    let mut files = PackageFiles::new();
+    let mut todo = vec![(dir.to_owned(), String::new(), 0usize)];
+    while let Some((at, prefix, depth)) = todo.pop() {
+        for entry in fs::read_dir(&at)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = format!("{prefix}{name}");
+            if kind.is_dir() && depth < MAX_PACKAGE_DEPTH {
+                todo.push((entry.path(), format!("{rel}/"), depth + 1));
+            } else if kind.is_file() && name.ends_with(".luau") {
+                if files.len() >= MAX_PACKAGE_FILES {
+                    return Err(bad(format!("over {MAX_PACKAGE_FILES} modules")));
+                }
+                if entry.metadata()?.len() > MAX_MODULE_BYTES {
+                    return Err(bad(format!("{rel}: over {MAX_MODULE_BYTES} bytes")));
+                }
+                files.insert(rel, fs::read_to_string(entry.path())?);
+            }
+        }
+    }
+    Ok((manifest, files))
+}
+
+/// A hash of a package's files, for a trace's fingerprint.
+fn package_hash(files: &PackageFiles) -> u64 {
+    let joined: String = files
+        .iter()
+        .map(|(path, source)| format!("{path}\0{source}\0"))
+        .collect();
+    trace::content_hash(&Text::from(joined.as_str()))
 }
 
 impl Plugins {
@@ -67,8 +150,11 @@ impl Plugins {
     /// failure is the editor's message; the editor goes on (§2.11). The
     /// plugins it asks for are queued as requests, served next.
     pub fn load_init(&mut self, editor: &mut Editor, path: Option<&Path>) -> Effects {
+        // The bundled plugins' stubs first: the init script may run them,
+        // or load a plugin of the same name in their place.
+        let bundled = self.register_bundled(editor);
         let Some(path) = path else {
-            return Effects::default();
+            return bundled;
         };
         let source = match fs::read_to_string(path) {
             Ok(source) => source,
@@ -89,32 +175,284 @@ impl Plugins {
         }
     }
 
-    /// Serves a plugin request (`Host::serve`, reading files from disk). With
-    /// no VM yet, only a load makes one.
+    /// Serves a plugin request (`Host::serve`, reading files and package
+    /// directories from disk), and the requests only the app can serve: a
+    /// lazy plugin's activation, a load that replaces a bundled plugin,
+    /// the list with the lazy ones. With no VM yet, only a load makes one.
     pub fn serve(&mut self, editor: &mut Editor, by: Owner, op: PluginOp) -> Effects {
+        match op {
+            PluginOp::Activate {
+                name,
+                command,
+                arg,
+                count,
+                view,
+            } => return self.activate(editor, &name, &command, arg, count, view),
+            PluginOp::List => return self.list(editor),
+            _ => {}
+        }
         if self.host.is_none() {
             match &op {
-                PluginOp::List => return editor.notify("no plugins loaded"),
                 PluginOp::Unload { name } | PluginOp::Reload { name } => {
                     return editor.notify(format_args!("no plugin {name:?}"));
                 }
-                PluginOp::Load { .. } => {}
+                _ => {}
             }
         }
+        // A plugin loaded under a bundled one's name replaces it (design
+        // §1): the stub, or the bundled plugin itself, goes first.
+        let name = match &op {
+            PluginOp::Load { path } => {
+                let name = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.shadow(editor, &name);
+                name
+            }
+            PluginOp::Unload { name } | PluginOp::Reload { name } => name.clone(),
+            _ => String::new(),
+        };
         let read = std::cell::RefCell::new(Vec::new());
         let fx = match self.ensure(editor) {
             // The canonical path: what a grant in config.toml names.
             Some(host) => host.serve(editor, by, op, &|p| {
                 let path = fs::canonicalize(p)?;
+                if path.is_dir() {
+                    let (_, files) = read_package(&path)?;
+                    read.borrow_mut()
+                        .push((path.display().to_string(), package_hash(&files)));
+                    return Ok(Loaded::Package { dir: path, files });
+                }
                 let text = fs::read_to_string(&path)?;
                 let hash = trace::content_hash(&Text::from(text.as_str()));
                 read.borrow_mut().push((path.display().to_string(), hash));
-                Ok((path, text))
+                Ok(Loaded::File { path, source: text })
             }),
             None => Effects::default(),
         };
         self.loaded.extend(read.into_inner());
+        fx.or(self.settle(editor, &name))
+    }
+
+    /// Registers the bundled plugins the config leaves on: a stub and its
+    /// keys for each lazy one, a load for one with no commands (once).
+    fn register_bundled(&mut self, editor: &mut Editor) -> Effects {
+        if self.registered {
+            return Effects::default();
+        }
+        self.registered = true;
+        let mut fx = Effects::default();
+        for bundle in bundled::all() {
+            if editor.plugin_disabled(bundle.name) {
+                continue;
+            }
+            let manifest = match bundle.manifest() {
+                Ok(m) => m,
+                Err(e) => {
+                    fx = fx.or(editor.notify(e));
+                    continue;
+                }
+            };
+            let eager = manifest.commands.is_empty();
+            self.lazy.push(Lazy {
+                bundle,
+                manifest,
+                stub: None,
+                keys: None,
+                shadowed: false,
+            });
+            let i = self.lazy.len() - 1;
+            fx = fx.or(if eager {
+                self.load_bundled(editor, i).unwrap_or_else(|fx| fx)
+            } else {
+                self.settle(editor, bundle.name)
+            });
+        }
         fx
+    }
+
+    /// The live lazy entry for `name`, not replaced.
+    fn lazy_index(&self, name: &str) -> Option<usize> {
+        self.lazy
+            .iter()
+            .position(|l| l.bundle.name == name && !l.shadowed)
+    }
+
+    /// After a load, unload or reload of `name`: if it is a bundled plugin
+    /// not loaded now, its stub is back; its manifest keys are bound again
+    /// by name, to whichever command holds the name now.
+    fn settle(&mut self, editor: &mut Editor, name: &str) -> Effects {
+        let Some(i) = self.lazy_index(name) else {
+            return Effects::default();
+        };
+        let loaded = self.host.as_ref().is_some_and(|h| h.owner(name).is_some());
+        let mut fx = Effects::default();
+        if !loaded && self.lazy[i].stub.is_none() {
+            fx = fx.or(self.add_stub(editor, i));
+        }
+        fx.or(self.bind_manifest_keys(editor, i))
+    }
+
+    /// `<name>-stub` with a command per manifest entry, each activating
+    /// the plugin.
+    fn add_stub(&mut self, editor: &mut Editor, i: usize) -> Effects {
+        let name = self.lazy[i].bundle.name;
+        let owner = match editor.new_owner(&format!("{name}-stub")) {
+            Ok(o) => o,
+            Err(e) => return editor.notify(format_args!("bundled {name}: {e}")),
+        };
+        let mut fx = Effects::default();
+        for (command, doc) in &self.lazy[i].manifest.commands {
+            let (plugin, cmd) = (name.to_owned(), command.clone());
+            let body =
+                move |ed: &mut Editor, cx: &Context<'_>| ed.activate_plugin(&plugin, &cmd, cx);
+            if let Err(e) = editor.register_command(command, owner, doc, body) {
+                fx = fx.or(editor.notify(format_args!("bundled {name}: {command}: {e}")));
+            }
+        }
+        self.lazy[i].stub = Some(owner);
+        fx
+    }
+
+    /// Binds the manifest's keys under `<name>-keys`, by mode.
+    fn bind_manifest_keys(&mut self, editor: &mut Editor, i: usize) -> Effects {
+        let name = self.lazy[i].bundle.name;
+        let owner = match self.lazy[i].keys {
+            Some(o) => o,
+            None => match editor.new_owner(&format!("{name}-keys")) {
+                Ok(o) => {
+                    self.lazy[i].keys = Some(o);
+                    o
+                }
+                Err(e) => return editor.notify(format_args!("bundled {name}: {e}")),
+            },
+        };
+        let mut modes: Vec<&str> = self.lazy[i]
+            .manifest
+            .keys
+            .iter()
+            .map(|(m, _, _)| m.as_str())
+            .collect();
+        modes.dedup();
+        let mut fx = Effects::default();
+        for mode in modes {
+            let Some(id) = editor.modes().id(mode) else {
+                fx = fx.or(editor.notify(format_args!("bundled {name}: no mode {mode:?}")));
+                continue;
+            };
+            let binds: Vec<(&str, &str)> = self.lazy[i]
+                .manifest
+                .keys
+                .iter()
+                .filter(|(m, _, _)| m == mode)
+                .map(|(_, k, c)| (k.as_str(), c.as_str()))
+                .collect();
+            if let Err(e) = editor.bind_keys(owner, id, &binds) {
+                fx = fx.or(editor.notify(format_args!("bundled {name}: {e}")));
+            }
+        }
+        fx
+    }
+
+    /// Loads bundled plugin `i` in place of its stub. On failure the stub
+    /// is back and the message says why (`Err`).
+    fn load_bundled(&mut self, editor: &mut Editor, i: usize) -> Result<Effects, Effects> {
+        let bundle = self.lazy[i].bundle;
+        if let Some(stub) = self.lazy[i].stub.take() {
+            editor.remove_owner(stub);
+        }
+        let files = bundle.package();
+        let loaded = match self.ensure(editor) {
+            Some(host) => host.load_package(editor, bundle.name, &files, PackageSource::Bundled),
+            None => return Err(self.settle(editor, bundle.name)),
+        };
+        match loaded {
+            Ok(fx) => {
+                self.loaded.push((
+                    flash_core::bundled_source(bundle.name),
+                    package_hash(&files),
+                ));
+                Ok(fx.or(self.settle(editor, bundle.name)))
+            }
+            Err(e) => {
+                let fx = editor.notify(format_args!("{}: {e}", bundle.name));
+                Err(fx.or(self.settle(editor, bundle.name)))
+            }
+        }
+    }
+
+    /// A stub ran: loads its plugin (if it is not loaded yet), then runs
+    /// the command it stood for with the stub's context.
+    fn activate(
+        &mut self,
+        editor: &mut Editor,
+        name: &str,
+        command: &str,
+        arg: Option<String>,
+        count: Option<usize>,
+        view: Option<ViewId>,
+    ) -> Effects {
+        let Some(i) = self.lazy_index(name) else {
+            return editor.notify(format_args!("no lazy plugin {name:?}"));
+        };
+        let mut fx = Effects::default();
+        if self.lazy[i].stub.is_some() {
+            match self.load_bundled(editor, i) {
+                Ok(loaded) => fx = loaded,
+                Err(failed) => return failed,
+            }
+        }
+        let cx = Context {
+            view: view.filter(|&v| editor.view(v).is_some()),
+            count: count.and_then(std::num::NonZeroUsize::new),
+            arg: arg.as_deref(),
+        };
+        fx.or(editor.run_named(command, &cx))
+    }
+
+    /// A plugin of bundled `name`'s name is about to load: the bundled
+    /// one's stub and keys go, and the bundled plugin if it is loaded.
+    fn shadow(&mut self, editor: &mut Editor, name: &str) {
+        let Some(i) = self.lazy_index(name) else {
+            return;
+        };
+        let bundled_loaded = self.host.as_ref().and_then(|h| h.owner(name)).is_some();
+        if bundled_loaded && let Some(host) = &mut self.host {
+            host.unload(editor, name);
+        }
+        let lazy = &mut self.lazy[i];
+        lazy.shadowed = true;
+        for owner in [lazy.stub.take(), lazy.keys.take()].into_iter().flatten() {
+            editor.remove_owner(owner);
+        }
+    }
+
+    /// `:plugin-list`: the loaded plugins, then the lazy ones.
+    fn list(&mut self, editor: &mut Editor) -> Effects {
+        let mut names: Vec<String> = self
+            .host
+            .as_ref()
+            .map(|h| h.names().map(str::to_owned).collect())
+            .unwrap_or_default();
+        for l in &self.lazy {
+            if !l.shadowed && l.stub.is_some() {
+                names.push(format!("{} (lazy)", l.bundle.name));
+            }
+        }
+        if names.is_empty() {
+            editor.notify("no plugins loaded")
+        } else {
+            editor.notify(format_args!("plugins: {}", names.join(", ")))
+        }
+    }
+
+    /// The lazy bundled plugins not loaded yet, by name.
+    pub fn lazy_names(&self) -> impl Iterator<Item = &str> {
+        self.lazy
+            .iter()
+            .filter(|l| !l.shadowed && l.stub.is_some())
+            .map(|l| l.bundle.name)
     }
 
     /// Serves the plugin requests queued (the init script's loads, and the

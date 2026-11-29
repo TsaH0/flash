@@ -309,6 +309,9 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             .register_language(info, Owner::BUILTIN)
             .expect("the built-in owner is never retired");
     }
+    // The bundled plugins, before the config: an entry for one needs no
+    // path (Stage 13a-2).
+    flash_app::bundled::register(&mut editor);
     let (_, config_hash) = requests::load_config(&mut editor, settings);
     let document = match initial {
         Initial::Loaded(document) => *document,
@@ -1287,6 +1290,7 @@ fn replay(trace_path: &Path, config: Option<PathBuf>, init: Option<&Path>) -> Re
         tab_width: None,
         init: None,
     };
+    flash_app::bundled::register(&mut editor);
     let (_, hash) = requests::load_config(&mut editor, &settings);
     if !editor.config_errors().is_empty() || hash != reader.header().config {
         let recorded = reader

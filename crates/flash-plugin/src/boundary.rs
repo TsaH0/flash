@@ -231,8 +231,12 @@ pub(crate) fn run_chunk(
     owner: Owner,
     name: &str,
     source: &str,
+    package: Option<&Rc<crate::PackageFiles>>,
 ) -> Result<(Table, Effects), PluginError> {
     let env = plugin_env(lua).map_err(classify)?;
+    if let Some(files) = package {
+        install_require(lua, &env, name, Rc::clone(files)).map_err(classify)?;
+    }
     let chunk = lua
         .load(source)
         .set_name(format!("={name}"))
@@ -247,6 +251,89 @@ pub(crate) fn run_chunk(
     // Taken either way: a failed load's effects are not the next entry's.
     let fx = changed(editor, before).or(shared.fx.take());
     result.map(|()| (env, fx))
+}
+
+/// The module a `require` names: `"./x"`, `"x"` or `"./lib/x"` (an
+/// extension `.luau` or `.lua` may be given) is `x.luau` or `lib/x.luau`
+/// of the package; `None` for an absolute name, `..`, `.` or an empty
+/// part (Stage 13a-2, design §1).
+pub(crate) fn module_path(name: &str) -> Option<String> {
+    if name.starts_with('/') {
+        return None;
+    }
+    let rest = name.strip_prefix("./").unwrap_or(name);
+    let rest = rest
+        .strip_suffix(".luau")
+        .or_else(|| rest.strip_suffix(".lua"))
+        .unwrap_or(rest);
+    let fine = !rest.is_empty()
+        && rest
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+    fine.then(|| format!("{rest}.luau"))
+}
+
+/// The Luau side of `require`: caches each module by its resolved path,
+/// so `require("./a")` and `require("a")` are one module, loaded once;
+/// refuses a module that requires itself while it loads. Its upvalues
+/// (the package's globals) form a cycle only Lua holds, so an unload
+/// frees it.
+const REQUIRE: &str = r#"local resolve, load_module, env = ...
+local cache, loading = {}, {}
+return function(name)
+    if type(name) ~= "string" then
+        error("require: expected a module name", 2)
+    end
+    local path = resolve(name)
+    local hit = cache[path]
+    if hit ~= nil then
+        return hit
+    end
+    if loading[path] then
+        error("require: \"" .. name .. "\" requires itself", 2)
+    end
+    loading[path] = true
+    local ok, value = pcall(load_module, path, env)
+    loading[path] = nil
+    if not ok then
+        error(value, 0)
+    end
+    if value == nil then
+        value = true
+    end
+    cache[path] = value
+    return value
+end"#;
+
+/// `require` in package `name`'s globals, reading modules from `files`.
+fn install_require(
+    lua: &Lua,
+    env: &Table,
+    name: &str,
+    files: Rc<crate::PackageFiles>,
+) -> mlua::Result<()> {
+    let resolve = lua.create_function(|_, req: String| {
+        module_path(&req)
+            .ok_or_else(|| mlua::Error::runtime(format!("require: {req:?} is outside the plugin")))
+    })?;
+    let package = name.to_owned();
+    let load_module = lua.create_function(move |lua, (path, env): (String, Table)| {
+        let source = files.get(&path).ok_or_else(|| {
+            mlua::Error::runtime(format!(
+                "require: no module {:?} in plugin {package}",
+                path.trim_end_matches(".luau")
+            ))
+        })?;
+        lua.load(source.as_str())
+            .set_name(format!("={package}/{path}"))
+            .set_environment(env)
+            .call::<Value>(())
+    })?;
+    let require: Function =
+        lua.load(REQUIRE)
+            .set_name("=require")
+            .call((resolve, load_module, env.clone()))?;
+    env.raw_set("require", require)
 }
 
 /// A plugin's globals: its own writes, the shared library underneath.

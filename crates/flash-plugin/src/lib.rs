@@ -21,6 +21,7 @@ mod boundary;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -90,14 +91,77 @@ impl fmt::Display for PluginError {
 
 impl std::error::Error for PluginError {}
 
+/// The plugin API version this Flash serves: a manifest's `api` may not
+/// be newer (Stage 13a-2).
+pub const API_VERSION: u32 = 1;
+
 /// The plugin the init script is loaded as (DECISIONS 141).
 pub const INIT: &str = "init";
+
+/// A package's files (Stage 13a-2, design §1): each module's path inside
+/// it (`init.luau`, `lib/x.luau`) and its source.
+pub type PackageFiles = BTreeMap<String, String>;
+
+/// Where a package comes from: compiled into Flash, or a directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackageSource {
+    Bundled,
+    Dir(PathBuf),
+}
+
+/// What a plugin request's reader found at a path: a plugin file, or a
+/// package directory (`plugin.toml` and `init.luau`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loaded {
+    File { path: PathBuf, source: String },
+    Package { dir: PathBuf, files: PackageFiles },
+}
+
+/// Where a loaded plugin came from, for reload and for its grants.
+#[derive(Clone)]
+enum Origin {
+    /// Given as text ([`Host::load`]): nothing to reload, no grants.
+    Inline,
+    File(PathBuf),
+    Package {
+        source: PackageSource,
+        files: Rc<PackageFiles>,
+    },
+}
+
+impl Origin {
+    /// What a grant must name (`Editor::set_plugin_source`).
+    fn grant_source(&self, name: &str) -> Option<String> {
+        match self {
+            Origin::Inline => None,
+            Origin::File(path) => Some(path.to_string_lossy().into_owned()),
+            Origin::Package {
+                source: PackageSource::Bundled,
+                ..
+            } => Some(flash_core::bundled_source(name)),
+            Origin::Package {
+                source: PackageSource::Dir(dir),
+                ..
+            } => Some(dir.to_string_lossy().into_owned()),
+        }
+    }
+
+    fn files(&self) -> Option<&Rc<PackageFiles>> {
+        match self {
+            Origin::Package { files, .. } => Some(files),
+            _ => None,
+        }
+    }
+}
+
+/// A package's entry module.
+const ENTRY: &str = "init.luau";
 
 struct Plugin {
     name: String,
     owner: Owner,
-    /// The file it was loaded from, for reload.
-    path: Option<PathBuf>,
+    /// Where it was loaded from, for reload.
+    origin: Origin,
     /// Loaded by [`Host::load_init`]: may load plugins (DECISIONS 142).
     init: bool,
     /// The plugin's globals (reads fall through to the shared, read-only
@@ -148,7 +212,29 @@ impl Host {
         name: &str,
         source: &str,
     ) -> Result<Effects, PluginError> {
-        self.load_as(editor, name, source, None, false, None)
+        self.load_as(editor, name, source, Origin::Inline, false, None)
+    }
+
+    /// Loads package `name` (design §1): its `init.luau` runs as a plugin
+    /// would, with `require` loading its other modules. A bundled one's
+    /// grants are its name's (`bundled:<name>`); a directory's are its
+    /// path's.
+    pub fn load_package(
+        &mut self,
+        editor: &mut Editor,
+        name: &str,
+        files: &PackageFiles,
+        source: PackageSource,
+    ) -> Result<Effects, PluginError> {
+        let entry = files
+            .get(ENTRY)
+            .cloned()
+            .ok_or_else(|| PluginError::Load(format!("package {name} has no {ENTRY}")))?;
+        let origin = Origin::Package {
+            source,
+            files: Rc::new(files.clone()),
+        };
+        self.load_as(editor, name, &entry, origin, false, None)
     }
 
     /// Loads the init script at `path` as plugin [`INIT`]: the one plugin
@@ -159,7 +245,14 @@ impl Host {
         path: &Path,
         source: &str,
     ) -> Result<Effects, PluginError> {
-        self.load_as(editor, INIT, source, Some(path.to_owned()), true, None)
+        self.load_as(
+            editor,
+            INIT,
+            source,
+            Origin::File(path.to_owned()),
+            true,
+            None,
+        )
     }
 
     fn load_as(
@@ -167,7 +260,7 @@ impl Host {
         editor: &mut Editor,
         name: &str,
         source: &str,
-        path: Option<PathBuf>,
+        origin: Origin,
         init: bool,
         owner: Option<Owner>,
     ) -> Result<Effects, PluginError> {
@@ -186,13 +279,21 @@ impl Host {
         };
         // A grant in the user's config applies to the file it names
         // (owner review of 12c).
-        if let Some(path) = &path {
-            editor.set_plugin_source(owner, &path.to_string_lossy());
+        if let Some(source) = origin.grant_source(name) {
+            editor.set_plugin_source(owner, &source);
         }
         if init {
             self.shared.init.set(Some(owner));
         }
-        let loaded = boundary::run_chunk(&self.lua, &self.shared, editor, owner, name, source);
+        let loaded = boundary::run_chunk(
+            &self.lua,
+            &self.shared,
+            editor,
+            owner,
+            name,
+            source,
+            origin.files(),
+        );
         match loaded {
             Ok((env, fx)) => {
                 // Its hooks see the events of its load only once it has
@@ -203,7 +304,7 @@ impl Host {
                 self.plugins.push(Plugin {
                     name: name.to_owned(),
                     owner,
-                    path,
+                    origin,
                     init,
                     _env: env,
                 });
@@ -241,7 +342,7 @@ impl Host {
     /// Loads `source` in place of plugin `name`, compiled first: if it
     /// does not compile, the loaded version stays (DECISIONS 140). If it
     /// compiles but fails while running, it is undone and `name` is left
-    /// unloaded.
+    /// unloaded. A package keeps its other modules.
     pub fn reload(
         &mut self,
         editor: &mut Editor,
@@ -251,15 +352,54 @@ impl Host {
         let i = self
             .index(name)
             .ok_or_else(|| PluginError::Load(format!("no plugin {name:?}")))?;
+        let origin = self.plugins[i].origin.clone();
+        self.reload_as(editor, name, source, origin)
+    }
+
+    /// Reloads package `name` from `files` (its directory, read again).
+    pub fn reload_package(
+        &mut self,
+        editor: &mut Editor,
+        name: &str,
+        files: &PackageFiles,
+    ) -> Result<Effects, PluginError> {
+        let i = self
+            .index(name)
+            .ok_or_else(|| PluginError::Load(format!("no plugin {name:?}")))?;
+        let source = match &self.plugins[i].origin {
+            Origin::Package { source, .. } => source.clone(),
+            _ => return Err(PluginError::Load(format!("{name} is not a package"))),
+        };
+        let entry = files
+            .get(ENTRY)
+            .cloned()
+            .ok_or_else(|| PluginError::Load(format!("package {name} has no {ENTRY}")))?;
+        let origin = Origin::Package {
+            source,
+            files: Rc::new(files.clone()),
+        };
+        self.reload_as(editor, name, &entry, origin)
+    }
+
+    fn reload_as(
+        &mut self,
+        editor: &mut Editor,
+        name: &str,
+        source: &str,
+        origin: Origin,
+    ) -> Result<Effects, PluginError> {
+        let i = self
+            .index(name)
+            .ok_or_else(|| PluginError::Load(format!("no plugin {name:?}")))?;
         boundary::compile(&self.lua, name, source)?;
-        let (path, init) = (self.plugins[i].path.clone(), self.plugins[i].init);
+        let init = self.plugins[i].init;
         // The new version's keys rank where the old one's did (owner
         // review of 12c): its owner is made before the old one goes.
         let owner = editor
             .new_owner_succeeding(name, self.plugins[i].owner)
             .map_err(|e| PluginError::Load(e.to_string()))?;
         let fx = self.unload(editor, name).unwrap_or_default();
-        self.load_as(editor, name, source, path, init, Some(owner))
+        self.load_as(editor, name, source, origin, init, Some(owner))
             .map(|loaded| fx.or(loaded))
     }
 
@@ -286,7 +426,7 @@ impl Host {
         editor: &mut Editor,
         by: Owner,
         op: PluginOp,
-        read: &dyn Fn(&Path) -> io::Result<(PathBuf, String)>,
+        read: &dyn Fn(&Path) -> io::Result<Loaded>,
     ) -> Effects {
         let by_init = self
             .plugins
@@ -295,14 +435,14 @@ impl Host {
             .is_some_and(|p| p.init);
         let allowed = by == Owner::BUILTIN
             || by_init
-            || matches!(&op, PluginOp::List)
+            || matches!(&op, PluginOp::List | PluginOp::Activate { .. })
             || matches!(&op, PluginOp::Unload { name } if self.owner(name) == Some(by));
         if !allowed {
             let who = editor.owner_name(by).unwrap_or("?").to_owned();
             let verb = match op {
                 PluginOp::Load { .. } => "load",
                 PluginOp::Unload { .. } => "unload",
-                PluginOp::Reload { .. } | PluginOp::List => "reload",
+                PluginOp::Reload { .. } | PluginOp::List | PluginOp::Activate { .. } => "reload",
             };
             return editor.notify(format_args!("plugin {who} may not {verb} plugins"));
         }
@@ -318,8 +458,14 @@ impl Host {
                     .unwrap_or_default();
                 match read(&path) {
                     Err(e) => editor.notify(format_args!("plugin-load {}: {e}", path.display())),
-                    Ok((path, source)) => {
-                        let loaded = self.load_as(editor, &name, &source, Some(path), false, None);
+                    Ok(Loaded::File { path, source }) => {
+                        let loaded =
+                            self.load_as(editor, &name, &source, Origin::File(path), false, None);
+                        self.report(editor, &name, loaded, "loaded")
+                    }
+                    Ok(Loaded::Package { dir, files }) => {
+                        let loaded =
+                            self.load_package(editor, &name, &files, PackageSource::Dir(dir));
                         self.report(editor, &name, loaded, "loaded")
                     }
                 }
@@ -332,16 +478,37 @@ impl Host {
                 let Some(i) = self.index(&name) else {
                     return editor.notify(format_args!("no plugin {name:?}"));
                 };
-                let Some(path) = self.plugins[i].path.clone() else {
-                    return editor.notify(format_args!("{name} has no file to reload"));
-                };
-                match read(&path) {
-                    Err(e) => editor.notify(format_args!("plugin-reload {}: {e}", path.display())),
-                    Ok((_, source)) => {
-                        let reloaded = self.reload(editor, &name, &source);
-                        self.report(editor, &name, reloaded, "reloaded")
+                let path = match self.plugins[i].origin.clone() {
+                    Origin::Inline => {
+                        return editor.notify(format_args!("{name} has no file to reload"));
                     }
-                }
+                    // Compiled in: its files are the same; it runs again.
+                    Origin::Package {
+                        source: PackageSource::Bundled,
+                        files,
+                    } => {
+                        let reloaded = self.reload_package(editor, &name, &files);
+                        return self.report(editor, &name, reloaded, "reloaded");
+                    }
+                    Origin::File(path)
+                    | Origin::Package {
+                        source: PackageSource::Dir(path),
+                        ..
+                    } => path,
+                };
+                let reloaded = match read(&path) {
+                    Err(e) => {
+                        return editor
+                            .notify(format_args!("plugin-reload {}: {e}", path.display()));
+                    }
+                    Ok(Loaded::File { source, .. }) => self.reload(editor, &name, &source),
+                    Ok(Loaded::Package { files, .. }) => self.reload_package(editor, &name, &files),
+                };
+                self.report(editor, &name, reloaded, "reloaded")
+            }
+            PluginOp::Activate { name, .. } => {
+                // The app serves lazy plugins; a host alone has none.
+                editor.notify(format_args!("no lazy plugin {name:?}"))
             }
             PluginOp::List => {
                 let names: Vec<&str> = self.names().collect();
@@ -380,7 +547,10 @@ impl Host {
         self.plugins
             .iter()
             .find(|p| p.init)
-            .and_then(|p| p.path.as_deref())
+            .and_then(|p| match &p.origin {
+                Origin::File(path) => Some(path.as_path()),
+                _ => None,
+            })
             .and_then(Path::parent)
     }
 

@@ -75,6 +75,8 @@ struct Checked {
     /// `[plugins.<name>] allow = [...]`, if the file has a `[plugins]`
     /// section (owner review of 12c).
     grants: Option<std::collections::HashMap<String, super::plugin_state::Grant>>,
+    /// `[plugins] disabled = [...]` (Stage 13a-2).
+    disabled: Option<Vec<String>>,
 }
 
 impl Editor {
@@ -162,7 +164,8 @@ impl Editor {
         // grants as a whole.
         if owner == Owner::CONFIG {
             self.plugins.grants = checked.grants.unwrap_or_default();
-        } else if checked.grants.is_some() {
+            self.plugins.disabled = checked.disabled.unwrap_or_default();
+        } else if checked.grants.is_some() || checked.disabled.is_some() {
             errors.push(ConfigError {
                 source: source.to_owned(),
                 entry: "plugins".into(),
@@ -192,6 +195,7 @@ impl Editor {
             languages: BTreeMap::new(),
             comment_tokens: BTreeMap::new(),
             grants: None,
+            disabled: None,
         };
         let error = |entry: String, reason: String| ConfigError {
             source: source.to_owned(),
@@ -362,35 +366,74 @@ impl Editor {
                     let grants = checked.grants.get_or_insert_default();
                     for (name, value) in plugins {
                         let entry = format!("plugins.{name}");
-                        let table = value.as_table();
-                        let path = table
-                            .and_then(|t| t.get("path"))
-                            .and_then(toml::Value::as_str)
-                            .filter(|p| p.starts_with('/'));
-                        let allow = table
-                            .and_then(|t| t.get("allow"))
-                            .and_then(toml::Value::as_array)
-                            .and_then(|a| {
+                        // `[plugins] disabled = [...]` (Stage 13a-2).
+                        if name == "disabled" && !value.is_table() {
+                            match value.as_array().and_then(|a| {
                                 a.iter()
-                                    .map(|v| v.as_str().and_then(super::Capability::from_name))
+                                    .map(|v| v.as_str().map(str::to_owned))
                                     .collect::<Option<Vec<_>>>()
-                            });
-                        let known = table.is_some_and(|t| t.keys().all(|k| k == "path" || k == "allow"));
-                        match (path, allow, known) {
-                            (Some(path), Some(allow), true) => {
-                                grants.insert(
-                                    name.clone(),
-                                    super::plugin_state::Grant {
-                                        path: path.to_owned(),
-                                        allow,
-                                    },
-                                );
+                            }) {
+                                Some(list) => checked.disabled = Some(list),
+                                None => errors.push(error(
+                                    entry,
+                                    "expected disabled = [\"name\", ...] (bundled plugins to leave off)".into(),
+                                )),
                             }
-                            _ => errors.push(error(
-                                entry,
-                                "expected path = \"/absolute/path/to/plugin.luau\" and allow = [\"save\", \"shell\"] (a list of save, shell)".into(),
-                            )),
+                            continue;
                         }
+                        let Some(table) = value.as_table() else {
+                            errors.push(error(entry, "expected a table: [plugins.<name>] allow = [...]".into()));
+                            continue;
+                        };
+                        if let Some(key) = table.keys().find(|k| *k != "path" && *k != "allow") {
+                            errors.push(error(entry, format!("unknown key {key:?} (expected path and allow)")));
+                            continue;
+                        }
+                        let path = match table.get("path") {
+                            None => None,
+                            Some(p) => match p.as_str().filter(|p| p.starts_with('/')) {
+                                Some(p) => Some(p.to_owned()),
+                                None => {
+                                    errors.push(error(entry, "expected path = \"/absolute/path/to/plugin\"".into()));
+                                    continue;
+                                }
+                            },
+                        };
+                        // A bundled plugin's grant names no file (Stage
+                        // 13a-2); any other names the file it is for.
+                        if path.is_none() && !self.is_bundled(name) {
+                            errors.push(error(
+                                entry,
+                                "expected path = \"/absolute/path/to/plugin.luau\" and allow = [\"save\", \"shell\"]: only a bundled plugin's grant may leave out path".into(),
+                            ));
+                            continue;
+                        }
+                        let Some(list) = table.get("allow").and_then(toml::Value::as_array) else {
+                            errors.push(error(entry, "expected allow = [\"save\", \"shell\", ...]".into()));
+                            continue;
+                        };
+                        let mut allow = Vec::with_capacity(list.len());
+                        let mut bad = None;
+                        for v in list {
+                            match v.as_str().and_then(super::Capability::from_name) {
+                                Some(c) => allow.push(c),
+                                None => {
+                                    bad = Some(v.as_str().map_or_else(|| format!("{:?}", v.type_str()), |s| format!("{s:?}")));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(bad) = bad {
+                            errors.push(error(
+                                entry,
+                                format!("allow entry {bad}: expected save, shell, clipboard, fs.read:<dir>, fs.write:<dir>, fs.trash:<dir>, open:<dir> or run:<program>, where <dir> is ~, ~/x, ., ./x or an absolute path without .."),
+                            ));
+                            continue;
+                        }
+                        grants.insert(
+                            name.clone(),
+                            super::plugin_state::Grant { path, allow },
+                        );
                     }
                 }
                 (name, _) => errors.push(error(
