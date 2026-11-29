@@ -74,11 +74,38 @@ def drain(master, until, quiet_ns=None):
 
 def init_args(tmp, plugins=(), init=None):
     """`--init` for `init`, or for a script in `tmp` loading `plugins`."""
+    if init and plugins:
+        raise ValueError("--init and --plugin are mutually exclusive")
+    if init and not Path(init).is_file():
+        raise ValueError(f"missing init script: {init}")
     if plugins:
+        for path in plugins:
+            if not Path(path).is_file():
+                raise ValueError(f"missing benchmark plugin: {path}")
         init = Path(tmp) / "bench-init.luau"
         init.write_text("local ed = ...\n" + "".join(
             f"ed:load_plugin({json.dumps(p)})\n" for p in plugins))
     return ["--init", str(init)] if init else []
+
+
+def check_plugins(lines, plugins):
+    """Whether the editor's exit log lists exactly the init script and
+    `plugins` as loaded; fails if it lists others, so a plugin that failed
+    to load (a typo, a load error) is not reported as measured (owner
+    review of 12c). `None` from a binary too old to list them (before
+    2026-11-29): the result says it is unverified."""
+    if not plugins:
+        return True
+    run_line = next((l for l in lines if l.get("source") == "run"), {})
+    if "plugins" not in run_line:
+        print("warning: this binary does not report its plugins; unverified",
+              file=sys.stderr)
+        return None
+    want = ["init", *(Path(p).stem for p in plugins)]
+    got = run_line["plugins"]
+    if got != want:
+        raise RuntimeError(f"plugins loaded {got!r}, expected {want!r}")
+    return True
 
 
 def run(binary, mode, plugins=(), keys=None, extra_env=None, seq=None, init=None):
@@ -153,6 +180,7 @@ def run(binary, mode, plugins=(), keys=None, extra_env=None, seq=None, init=None
             os.close(slave)
         lines = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         inter = next((l for l in lines if l.get("source") == "interactive"), None)
+        verified = check_plugins(lines, plugins)
         spans.sort()
         pick = lambda p: spans[min(len(spans) - 1, int(len(spans) * p))] if spans else None
         # Percentiles of the observed responses only: a write that timed
@@ -160,7 +188,8 @@ def run(binary, mode, plugins=(), keys=None, extra_env=None, seq=None, init=None
         return {"mode": mode, "writes": {"attempted": attempted, "observed": len(spans),
                 "timeouts": timeouts, "late": late},
                 "observed_write_to_last_output_ns": {"p50": pick(0.5), "p99": pick(0.99),
-                "max": spans[-1] if spans else None}, "interactive": inter}
+                "max": spans[-1] if spans else None}, "interactive": inter,
+                "plugins_verified": verified}
 
 
 class Screen:
