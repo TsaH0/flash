@@ -2676,6 +2676,26 @@ fn format_edits_are_minimal_and_lsp_edits_count_utf16() {
             { range = { start = { line = 0, character = 3 }, ["end"] = { line = 0, character = 4 } }, newText = "Y" },
         })
         if out ~= "é😀Y\n" then error("utf16: " .. tostring(out)) end
+        -- Review of 13e: a column past the line's end is its end, not the
+        -- next line's start (the newline stays).
+        local r = function(l, c) return { line = l, character = c } end
+        out = F.apply_lsp("ab\ncd\n", {
+            { range = { start = r(0, 1), ["end"] = r(0, 2147483647) }, newText = "X" },
+        })
+        if out ~= "aX\ncd\n" then error("clamp: " .. tostring(out)) end
+        -- Edits at one start apply in the order given: two inserts, then
+        -- an insert and a replace (not an overlap).
+        out = F.apply_lsp("ab", {
+            { range = { start = r(0, 1), ["end"] = r(0, 1) }, newText = "1" },
+            { range = { start = r(0, 1), ["end"] = r(0, 1) }, newText = "2" },
+            { range = { start = r(0, 1), ["end"] = r(0, 1) }, newText = "3" },
+        })
+        if out ~= "a123b" then error("order: " .. tostring(out)) end
+        out = F.apply_lsp("ab", {
+            { range = { start = r(0, 1), ["end"] = r(0, 1) }, newText = "I" },
+            { range = { start = r(0, 1), ["end"] = r(0, 2) }, newText = "R" },
+        })
+        if out ~= "aIR" then error("insert then replace: " .. tostring(out)) end
         if F.language(nil, "RS") ~= "rust" or F.language("python", "rs") ~= "python" then
             error("language")
         end
