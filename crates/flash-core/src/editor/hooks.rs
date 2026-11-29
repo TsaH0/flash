@@ -342,6 +342,8 @@ impl Editor {
             fx = fx.or(self.deliver_queued());
             fx.scroll |= self.sync_visible();
         }
+        // Status-line segments whose view, revision or mode moved (13c).
+        fx.message |= self.refresh_segments();
         fx
     }
 

@@ -85,6 +85,7 @@ refused with `offsets are whole numbers`.
 | `on(kinds, fn)` | | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
 | `notify(text)` | | The status line message. |
 | `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
+| `segment(name, fn)` | true | A status-line segment (Stage 13c): `fn(ed, view)` returns its text (cut to 64 cells) or nil, drawn after the position and before the message, in the order added. It runs again only when the focused view, its document's revision or its mode changed, under the hook budget; it should only read. When the message needs the room, segments are dropped from the right. `segment(name, nil)` removes it; a name belongs to the plugin that added it. |
 | `load_plugin(path)` | | The init script only. |
 | `unload()` | | Removes the calling plugin. |
 
