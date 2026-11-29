@@ -278,13 +278,9 @@ impl Editor {
                         let entry = format!("theme.{scope:?}");
                         // `ui.*` names are a fixed set (a typo would do
                         // nothing); other names are for syntax (Stage 9).
-                        let mode_badge = scope
-                            .strip_prefix("ui.statusline.")
-                            .is_some_and(|m| !m.is_empty() && !m.contains('.'));
-                        if scope.starts_with("ui.")
-                            && !mode_badge
-                            && !UI_SCOPES.contains(&scope.as_str())
-                        {
+                        // The mode badge's `ui.statusline.<mode>` went with
+                        // the badge (owner, 2026-11-29).
+                        if scope.starts_with("ui.") && !UI_SCOPES.contains(&scope.as_str()) {
                             errors.push(error(entry, "unknown ui scope".into()));
                             continue;
                         }
