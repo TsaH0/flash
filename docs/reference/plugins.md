@@ -257,6 +257,8 @@ allow = ["fs.read:.", "open:.", "clipboard"]
 | `open:<dir>` | opening files under `<dir>` into buffers (`ed:open`) |
 | `run:<program>` | running `<program>` with `ed:run{cmd}` or `ed:spawn{cmd}`: a name found on `PATH`, or an absolute path |
 | `run:<dir>/` | running any program under `<dir>` (a trailing `/`; compiled solutions) |
+| `net:<host>` | HTTP requests to `<host>` with `ed:http` (Stage 13d); `net:*.example.com` covers its subdomains, not `example.com` itself |
+| `secret:<name>` | reading the secret `<name>` that `[secrets]` configures, with `ed:secret` (Stage 13d) |
 
 `<dir>` is `~` or `~/x` (the home directory), `.` or `./x` (where Flash
 started), or an absolute path, never with `..`. Every path is checked on
@@ -399,6 +401,84 @@ long-lived program and returns a `Job` at once (it is not a task call).
 - at most 128 deep and 16 MiB.
 
 `hash.sha256(text)` is lowercase hex. Neither library needs a grant.
+
+## Network, secrets, watching, themes (Stage 13d)
+
+**HTTP.** `ed:http{url, method?, headers?, body?, timeout_ms?,
+max_bytes?}`, in a task, sends one request and returns `{status, headers,
+body, truncated}`, or `nil` and why.
+- **Grant:** `net:<host>` for the URL's host. The scheme is `https`;
+  `http` only for `localhost`, `127.0.0.1` and `[::1]`. A URL with a user
+  name or password is refused.
+- **Redirects are not followed:** a 3xx comes back as it is, its
+  `headers.location` there for a request of your own (which its host's
+  grant must allow).
+- **Defaults and caps:** `method` is `GET`, or `POST` with a `body`;
+  `timeout_ms` 30 s, at most 10 min; `body` text of at most 8 MiB;
+  `max_bytes` of the response 8 MiB (at most 64), the rest dropped
+  (`truncated`); at most 64 headers, each one line.
+- **Headers** come back with lowercased names; a repeated one is joined
+  with `", "`.
+- Flash runs the system `curl` (it must be on `PATH`), with the request
+  on its standard input, so no header (a token, a key) is ever in a
+  process's arguments. It counts towards the 8 programs per plugin.
+
+**Secrets.** `ed:secret(name)`, in a task, returns the value or `nil` and
+why. The config says where each one is, never the value:
+
+```toml
+[secrets]
+mistral = { env = "MISTRAL_API_KEY" }      # an environment variable
+github = { file = "~/.config/flash/gh" }   # the first line of a file
+
+[plugins.cp]
+allow = ["net:api.mistral.ai", "secret:mistral"]
+```
+
+Names are `[a-z0-9-]+`. The value is read when asked, goes only to the
+task, and is never in a message, an error or a trace.
+
+**Watching.** `ed:watch(path, fn(ed, events))` returns a Watch at once
+(not a task call); `w:cancel()` stops it, `w:active()` says whether it
+runs.
+- `path` is a file or a directory under an `fs.read` grant. A directory's
+  entries are watched, not deeper. A file is watched through its
+  directory, so a save that renames a new file over it is seen.
+- `fn` gets each batch: what one read of the kernel's events held, as
+  `{path, kind}` with `kind` one of `"change"`, `"create"`, `"remove"`
+  (a rename is a remove and a create), `"overflow"` (events were lost:
+  look again), or `"error"` with `error` (it could not start, or its
+  directory went; the watch is over).
+- An editor's atomic save is one batch; debounce with `ed:after`.
+- At most 64 per plugin; unloading stops them. A replay watches nothing.
+
+**Themes.** `ed:theme(styles)` sets the plugin's own theme layer and
+returns how many scopes it set. `styles` maps scope names to what
+`[theme]` takes: `"bold italic"`, or `{fg?, bg?, modifiers?}`. The
+user's `[theme]` still wins over every plugin, a later plugin over an
+earlier one, and both over the defaults. `ed:theme(nil)` (or `{}`)
+clears the layer, and unloading does too. An unknown `ui.*` scope is
+refused, with nothing set.
+
+**Noctalia** (`plugins/noctalia`, not bundled): the generated palette
+applied as a theme layer, again 150 ms after the file changes and when
+the terminal regains the focus. A palette caught mid-write keeps the last
+good colors. Load it from `init.luau` and grant it the palette's
+directory:
+
+```lua
+ed:load_plugin("/path/to/flash/plugins/noctalia")
+```
+
+```toml
+[plugins.noctalia]
+path = "/path/to/flash/plugins/noctalia"
+allow = ["fs.read:~/.config/nvim/lua/noctalia"]
+```
+
+The option `noctalia-palette` names the file
+(`~/.config/nvim/lua/noctalia/palette.lua` by default);
+`:noctalia-reload` reads it again.
 
 ## Services and events between plugins (Stage 13c)
 
