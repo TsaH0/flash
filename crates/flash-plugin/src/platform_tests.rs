@@ -762,3 +762,39 @@ fn the_plugins_grant_lets_a_plugin_reload_another() {
     assert_eq!(ed.message(), "plugin p may not unload plugins");
     assert!(h.owner("q").is_some());
 }
+
+// ---- Stage 13b T2: json and hash ----
+
+#[test]
+fn json_round_trips_and_refuses_what_has_no_json() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("t", "", function(ed)
+            local r = {}
+            r[#r + 1] = json.encode({ 1, "two", true, json.null, { a = 1.5 } })
+            r[#r + 1] = json.encode({ b = { 3 }, a = "é\n" })
+            r[#r + 1] = json.encode({})
+            local v = json.decode('{"x":[1,2,{"y":null}],"s":"\\u00e9"}')
+            r[#r + 1] = tostring(#v.x) .. ":" .. tostring(v.x[3].y == json.null) .. ":" .. v.s
+            local cyc = {}
+            cyc.self = cyc
+            for _, bad in ipairs({ cyc, { [true] = 1 }, { f = function() end }, 0 / 0 }) do
+                local ok, e = pcall(json.encode, bad)
+                r[#r + 1] = ok and "encoded?!" or "refused"
+            end
+            local ok = pcall(json.decode, "{")
+            r[#r + 1] = ok and "decoded?!" or "refused"
+            r[#r + 1] = hash.sha256("abc")
+            ed:notify(table.concat(r, " | "))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut ed, "t"),
+        "[1,\"two\",true,null,{\"a\":1.5}] | {\"a\":\"é\\n\",\"b\":[3]} | [] | 3:true:é | refused | refused | refused | refused | refused | ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}

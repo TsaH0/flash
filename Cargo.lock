@@ -485,6 +485,7 @@ dependencies = [
  "flash-core",
  "mlua",
  "proptest",
+ "serde_json",
  "slotmap",
 ]
 
