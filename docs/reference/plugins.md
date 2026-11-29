@@ -118,6 +118,7 @@ events. Each event is a table:
 | `"visible"` | `view`, `first`, `last`: the lines a view shows, when they or its document's revision changed (Stage 13c; asked for by name, not part of `all`) |
 | `"pending"` | `active`: a key sequence has been pending for `which-key-ms` (default 500), or grew while shown (true), or ended (false); `ed:pending()` says what it is (Stage 13c; asked for by name, not part of `all`) |
 | `"plugin"` | `name` (`"<plugin>:<name>"`), `from`, `data`: a plugin's `ed:emit` (Stage 13c; asked for by name, filter `{name = ...}`) |
+| `"diagnostics"` | `buffer`: its diagnostics changed (a server's new batch, or cleared); delivered at once, with no key (Stage 13e; asked for by name, not part of `all`) |
 
 `ed:on(kinds, filter, fn)` takes a filter table matched in Rust before
 the hook is called: `buffer` (a Buffer), `pane` (a View), `mode` (a mode's
@@ -689,9 +690,8 @@ pane shows (`space q q`), of the focused buffer (`space q b`), its symbols
 from the language server (`space q s`, which leaves the focus in the
 file) or its TODOs (`space q t`). In the dock, `ret` goes to an item, `p`
 shows it and stays, `r` reads the list again, and `q`/`esc` close it; the
-key that opened a list closes it. It follows edits 200 ms after the last,
-and looks at the diagnostics every second while a diagnostics list
-shows. No grants.
+key that opened a list closes it. It follows edits and new diagnostics
+200 ms after the last; idle, it does nothing. No grants.
 
 **Git hunks** (Stage 13e), once git is loaded:
 
