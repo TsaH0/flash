@@ -5136,3 +5136,19 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     the workspace) does JSON.
   - **Git is a bundled plugin** on these, with defaults `run:git`,
     `fs.read:.` and `open:.`.
+
+## 157 — Stage 13b-2 as built: jobs and CP
+
+- **Date:** 2026-11-29 (report `docs/stages/stage-13b-2.md`).
+- **Decision:**
+  - **`ed:spawn` returns a `Job` without waiting.** Its events (chunks
+    cut on UTF-8 boundaries, then the exit) run their callbacks in the
+    frame's plugin budget. Its ops (`write`, `close_stdin`, `kill`) are
+    queued in the host and applied by the app each frame. An op made
+    before the spawn is served is kept until the job starts.
+  - **Stdin is written on a thread per job,** so the editor never blocks
+    on a full pipe.
+  - **`run:<dir>/`** grants the programs under a directory (resolved as
+    other grant directories).
+  - **CP is bundled with no default grants,** following the owner's
+    rule that defaults are for the explorer and git only.
