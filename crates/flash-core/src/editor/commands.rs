@@ -1031,17 +1031,35 @@ impl Editor {
             Effects::default()
         };
         fx = fx.or(if change && linewise {
-            // Whole lines become one empty line each, the cursor on it
-            // (Helix opens a line above the deleted ones).
+            // Whole lines become one line each, with the first one's
+            // indent (with `auto-indent`), the cursor after it (Helix opens
+            // a line above the deleted ones; owner request 2026-11-30).
+            let indents: Vec<String> = match self.view_document(view) {
+                Some((_, doc)) => doc.selection(view).map_or_else(Vec::new, |s| {
+                    s.ranges()
+                        .iter()
+                        .map(|r| self.changed_line_indent(view, doc.text(), r.start()))
+                        .collect()
+                }),
+                None => Vec::new(),
+            };
             self.edit(view, true, |t, sel, ending| {
                 let e = ending.as_str();
+                let lines: Vec<String> = (0..sel.ranges().len())
+                    .map(|i| format!("{}{e}", indents.get(i).map_or("", String::as_str)))
+                    .collect();
                 let mut cursors = Vec::with_capacity(sel.ranges().len());
                 let mut shift = 0isize;
-                for r in sel.ranges() {
-                    cursors.push(Range::point((r.start() as isize + shift) as usize));
-                    shift += e.len() as isize - (r.end() - r.start()) as isize;
+                for (r, line) in sel.ranges().iter().zip(&lines) {
+                    let indent = line.len() - e.len();
+                    cursors.push(Range::point((r.start() as isize + shift) as usize + indent));
+                    shift += line.len() as isize - (r.end() - r.start()) as isize;
                 }
-                let edits = sel.ranges().iter().map(|r| (r.start()..r.end(), e));
+                let edits = sel
+                    .ranges()
+                    .iter()
+                    .zip(&lines)
+                    .map(|(r, line)| (r.start()..r.end(), line.as_str()));
                 let changes = ChangeSet::from_edits(t.byte_len(), edits)
                     .map_err(crate::transaction::TransactionError::from)?;
                 let cursors = Selection::new(cursors, sel.primary_index()).ok();

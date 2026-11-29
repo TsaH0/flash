@@ -166,20 +166,14 @@ const MOTIONS: [&str; 20] = [
 static COMMANDS: &[(&str, &str, Body)] = &[
     (
         "insert-newline",
-        "Insert the document's line ending at each cursor.",
-        |ed, cx| {
-            on_view(ed, cx, |ed, v| {
-                ed.edit(v, true, |t, sel, ending| {
-                    Transaction::insert(t, sel, ending.as_str())
-                })
-            })
-        },
+        "Insert the document's line ending at each cursor (with auto-indent, the new line indented).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.insert_newline(v, true)),
     ),
-    ("insert-tab", "Insert a tab at each cursor.", |ed, cx| {
-        on_view(ed, cx, |ed, v| {
-            ed.edit(v, true, |t, sel, _| Transaction::insert(t, sel, "\t"))
-        })
-    }),
+    (
+        "insert-tab",
+        "Insert a tab at each cursor (with auto-indent, the file's indent: spaces to the next stop).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.insert_tab(v)),
+    ),
     (
         "insert-text",
         "Insert the argument at each cursor.",
@@ -195,6 +189,9 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         "Delete the grapheme before each head; selections keep the rest of their text.",
         |ed, cx| {
             on_view(ed, cx, |ed, v| {
+                if let Some(fx) = ed.indent_backspace(v) {
+                    return fx;
+                }
                 let pairs = ed.auto_pairs_enabled(v);
                 ed.edit(v, true, |t, sel, _| {
                     Transaction::delete_before_heads(t, sel, pairs)
@@ -550,9 +547,7 @@ static MODAL: &[(&str, &str, Body)] = &[
                 let fx = ed.collapse_to_cursors(v);
                 let fx = fx.or(ed.motion(v, Motion::LineEnd, Movement::Move));
                 let fx = fx.or(ed.set_mode(v, ModeId::INSERT));
-                fx.or(ed.edit(v, true, |t, sel, ending| {
-                    Transaction::insert(t, sel, ending.as_str())
-                }))
+                fx.or(ed.insert_newline(v, false))
             })
         },
     ),
@@ -564,21 +559,9 @@ static MODAL: &[(&str, &str, Body)] = &[
                 let fx = ed.collapse_to_cursors(v);
                 let fx = fx.or(ed.motion(v, Motion::LineStart, Movement::Move));
                 let fx = fx.or(ed.set_mode(v, ModeId::INSERT));
-                // One edit (so `O` and what is typed next undo together): the
-                // line breaks go in, each cursor stays before its own.
-                fx.or(ed.edit(v, true, |t, sel, ending| {
-                    let txn = Transaction::insert(t, sel, ending.as_str())?;
-                    let len = ending.as_str().len();
-                    let before = sel
-                        .ranges()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, r)| Range::point(r.head() + i * len));
-                    Ok(match Selection::new(before, sel.primary_index()) {
-                        Ok(after) => Transaction::new(txn.changes().clone(), Some(after)),
-                        Err(_) => txn,
-                    })
-                }))
+                // One edit (so `O` and what is typed next undo together):
+                // an indented line above each cursor, the cursor on it.
+                fx.or(ed.open_line_above(v))
             })
         },
     ),

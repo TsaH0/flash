@@ -49,6 +49,7 @@ mod filter;
 mod find;
 mod hooks;
 mod ids;
+mod indent;
 mod jumps;
 mod keymap;
 mod labels;
@@ -149,6 +150,8 @@ mod geometry_tests;
 #[cfg(test)]
 mod goto_tests;
 mod gutter;
+#[cfg(test)]
+mod indent_tests;
 #[cfg(test)]
 mod jumps_tests;
 #[cfg(test)]
@@ -1603,8 +1606,15 @@ impl Editor {
                         }
                     }
                     (None, Some(view)) => {
+                        let pairs = self.auto_pairs_enabled(view);
+                        if matches!(c, ')' | ']' | '}')
+                            && self.view(view).is_some_and(|v| v.mode() == ModeId::INSERT)
+                            && let Some(fx) = self.type_closer(view, c, pairs)
+                        {
+                            return fx;
+                        }
                         if matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '\'' | '"' | '`')
-                            && self.auto_pairs_enabled(view)
+                            && pairs
                         {
                             return self.edit(view, true, |t, sel, _| {
                                 Transaction::type_delimiter(t, sel, c)
