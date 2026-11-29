@@ -115,6 +115,10 @@ impl std::error::Error for Interrupt {}
 #[derive(Clone, Copy)]
 pub(crate) struct View(pub(crate) ViewId);
 
+/// A scratch buffer (or any document), as scripts hold it (Stage 13a-1).
+#[derive(Clone, Copy)]
+pub(crate) struct Buffer(pub(crate) flash_core::DocumentId);
+
 /// A Lua value a script keeps in view state.
 pub(crate) struct Kept(pub(crate) RegistryKey);
 
@@ -193,6 +197,11 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     lua.register_userdata_type::<View>(|reg| {
         reg.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
             Ok(other.borrow::<View>().is_ok_and(|o| o.0 == this.0))
+        });
+    })?;
+    lua.register_userdata_type::<Buffer>(|reg| {
+        reg.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
+            Ok(other.borrow::<Buffer>().is_ok_and(|o| o.0 == this.0))
         });
     })?;
     crate::api::register_editor(&lua)?;
@@ -598,6 +607,10 @@ pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
 
 pub(crate) fn view_of(handle: &AnyUserData) -> mlua::Result<ViewId> {
     Ok(handle.borrow::<View>()?.0)
+}
+
+pub(crate) fn buffer_of(handle: &AnyUserData) -> mlua::Result<flash_core::DocumentId> {
+    Ok(handle.borrow::<Buffer>()?.0)
 }
 
 pub(crate) fn document(ed: &Editor, view: ViewId) -> mlua::Result<&flash_core::Document> {

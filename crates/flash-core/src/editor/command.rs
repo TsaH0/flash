@@ -434,6 +434,7 @@ impl Editor {
         self.remove_markers_of(owner);
         self.remove_languages_of(owner);
         self.remove_plugin_work(owner);
+        self.close_scratch_of(owner);
         self.refresh_options();
     }
 }
@@ -450,6 +451,8 @@ pub enum BindError {
     /// Two entries bind one key sequence (two spellings of one key: `F1`
     /// and `F01`): which wins would depend on their order.
     Duplicate(String),
+    /// A local layer's buffer or pane is not open.
+    NoTarget,
 }
 
 impl fmt::Display for BindError {
@@ -459,6 +462,7 @@ impl fmt::Display for BindError {
             BindError::Keys { keys, reason } => write!(f, "keys {keys:?}: {reason}"),
             BindError::UnknownCommand(n) => write!(f, "unknown command {n:?}"),
             BindError::Duplicate(k) => write!(f, "keys {k:?} are bound twice"),
+            BindError::NoTarget => write!(f, "no such buffer or pane"),
         }
     }
 }
@@ -479,6 +483,43 @@ impl Editor {
         mode: super::ModeId,
         binds: &[(&str, &str)],
     ) -> Result<(), BindError> {
+        let layer = self.parse_layer(owner, binds)?;
+        self.keymap.set_layer(owner, mode, layer);
+        Ok(())
+    }
+
+    /// Sets `owner`'s key layer for `mode` local to `target`, a buffer or
+    /// a pane (Stage 13a-1): parsed as [`bind_keys`](Self::bind_keys);
+    /// an empty list removes it. Keyed by (owner, target, mode), so
+    /// several owners each keep their own on one target. A pane's layers
+    /// win over its buffer's, which win over the global ones. The layer
+    /// goes when its target closes or its owner is removed.
+    pub fn bind_local(
+        &mut self,
+        owner: Owner,
+        target: super::LocalTarget,
+        mode: super::ModeId,
+        binds: &[(&str, &str)],
+    ) -> Result<(), BindError> {
+        let live = match target {
+            super::LocalTarget::Doc(d) => self.documents.contains_key(d),
+            super::LocalTarget::View(v) => self.views.contains_key(v),
+        };
+        if !live {
+            return Err(BindError::NoTarget);
+        }
+        let layer = self.parse_layer(owner, binds)?;
+        self.keymap.set_local(owner, target, mode, layer);
+        Ok(())
+    }
+
+    /// `binds` as a layer for `owner`: each `(keys, "command [argument]")`
+    /// parsed, the command held by the bottom of its name's stack.
+    fn parse_layer(
+        &self,
+        owner: Owner,
+        binds: &[(&str, &str)],
+    ) -> Result<Vec<(super::KeySeq, super::Bind)>, BindError> {
         self.owners
             .check(owner)
             .map_err(|_| BindError::Retired(owner))?;
@@ -510,7 +551,6 @@ impl Editor {
                 return Err(BindError::Duplicate(keys.join(" ")));
             }
         }
-        self.keymap.set_layer(owner, mode, layer);
-        Ok(())
+        Ok(layer)
     }
 }

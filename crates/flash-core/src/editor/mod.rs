@@ -57,6 +57,8 @@ mod macros;
 mod markers;
 pub(crate) mod mode;
 mod occurrence;
+mod scratch;
+pub use scratch::ScratchSpec;
 mod options;
 mod owner;
 mod pending_input;
@@ -79,8 +81,8 @@ pub use gutter::{Geometry, Gutter, Label, LineNumbers, MIN_TEXT_WIDTH, file_line
 pub use hooks::{EditorEvent, EventKinds, HookFilter, HookFn, HookId, MAX_ROUNDS};
 pub use ids::{DocumentId, ViewId};
 pub use keymap::{
-    Action, Bind, KeyError, KeySeq, Keymap, Resolved, Step, key_name, normalize, parse_key,
-    parse_sequence,
+    Action, Bind, KeyError, KeySeq, Keymap, LocalTarget, Resolved, Step, key_name, normalize,
+    parse_key, parse_sequence,
 };
 pub use labels::{JUMP_LABEL_ALPHABET, JumpLabels};
 pub use lsp::LSP_NAMESPACE;
@@ -127,6 +129,8 @@ mod labels_tests;
 #[cfg(test)]
 mod line_keys_tests;
 #[cfg(test)]
+mod local_keys_tests;
+#[cfg(test)]
 mod lsp_calls_tests;
 #[cfg(test)]
 mod lsp_tests;
@@ -160,6 +164,8 @@ mod registers_tests;
 mod review_tests;
 #[cfg(test)]
 mod sandbox_tests;
+#[cfg(test)]
+mod scratch_tests;
 #[cfg(test)]
 mod selections_tests;
 #[cfg(test)]
@@ -445,6 +451,8 @@ pub struct Editor {
     yank_flash: Option<commands::YankFlash>,
     /// The cursor word's occurrences, pending or shown (`cursor-word`).
     occurrence: Option<occurrence::Occurrence>,
+    /// Scratch buffers' owners (Stage 13a-1).
+    scratch: slotmap::SecondaryMap<DocumentId, scratch::ScratchEntry>,
     /// A completion was accepted during this event: it starts no pause.
     completion_accepted: bool,
     /// The last compile (Stage 11c-1), the directory a command runs in
@@ -555,6 +563,7 @@ impl Editor {
             auto_completion: None,
             yank_flash: None,
             occurrence: None,
+            scratch: slotmap::SecondaryMap::new(),
             completion_accepted: false,
             compilation: None,
             working_dir: None,
@@ -730,6 +739,7 @@ impl Editor {
         }
         self.options.forget_view(view);
         self.forget_view_state(view);
+        self.keymap.drop_local_target(LocalTarget::View(view));
         self.emit(EditorEvent::ViewClosed { view });
         self.refocus();
         Ok(())
@@ -761,7 +771,10 @@ impl Editor {
             self.quit_after = None;
         }
         self.saves_owed.remove(doc);
+        self.scratch.remove(doc);
+        self.keymap.drop_local_target(LocalTarget::Doc(doc));
         for view in removed.views() {
+            self.keymap.drop_local_target(LocalTarget::View(view));
             self.views.remove(view);
             self.tiling.remove(view);
             self.drop_jumps(view);
@@ -1373,7 +1386,11 @@ impl Editor {
         // Read after the completion layer, whose prefix may change it.
         let mut mode = self.input_mode();
         let focus = self.focus;
-        let mut resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
+        // The focused pane's and its buffer's local layers (Stage 13a-1).
+        let local = self
+            .focus
+            .and_then(|v| self.views.get(v).map(|view| (v, view.doc)));
+        let mut resolved = self.keymap.feed_in(mode, local, key, self.now, timeout_ns);
         if let Some(action) = resolved.first.take() {
             fx = fx.or(self.run_action(&action));
             // The prefix's action waits for an argument (`f` beside an

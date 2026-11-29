@@ -124,3 +124,46 @@ fn a_hook_filter_is_matched_before_the_vm() {
     .unwrap();
     assert_eq!(run(&mut ed, "err"), "false unknown filter key \"colour\"");
 }
+
+// ---- Task 2 ----
+
+#[test]
+fn a_plugin_buffer_with_local_keys() {
+    let (mut ed, main) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("make", "", function(ed)
+            local b = ed:buffer{ name = "t", text = "a\nb\n", read_only = true }
+            ed:bind_local(b, "normal", { F9 = "move-line-down" })
+            B = b
+        end)
+        ed:command("global", "", function(ed) ed:notify("global") end)
+        ed:bind("normal", { F9 = "global" })
+        ed:command("refill", "", function(ed) ed:set_text(B, "x\ny\nz\n") end)
+        ed:command("same", "", function(ed)
+            ed:notify(tostring(ed:buffer_of(ed:focus()) == B))
+        end)"#,
+    )
+    .unwrap();
+    ed.run_named("make", &Context::default());
+    assert_eq!(h.take_error(), None);
+    let doc = ed
+        .documents()
+        .find(|(_, d)| d.name() == Some("t"))
+        .map(|(id, _)| id)
+        .expect("the scratch buffer");
+    let v = ed.open_view(doc).unwrap();
+    press(&mut ed, "F9");
+    assert_eq!(ed.cursor_position(v), Some(2), "moved a line down");
+    assert_eq!(run(&mut ed, "same"), "true");
+    ed.run_named("refill", &Context::default());
+    assert_eq!(ed.document(doc).unwrap().text().to_string(), "x\ny\nz\n");
+    ed.set_focus(main).unwrap();
+    press(&mut ed, "F9");
+    assert_eq!(ed.message(), "global");
+    h.unload(&mut ed, "p").unwrap();
+    assert!(ed.document(doc).is_none(), "its buffer went with it");
+}

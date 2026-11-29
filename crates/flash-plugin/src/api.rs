@@ -18,7 +18,8 @@ use flash_core::{
 use mlua::{AnyUserData, Function, Lua, Table, UserDataMethods, Value};
 
 use crate::boundary::{
-    Kept, command_body, document, hook_body, kinds_of, noted, shared_of, view_object, view_of,
+    Buffer, Kept, buffer_of, command_body, document, hook_body, kinds_of, noted, shared_of,
+    view_object, view_of,
 };
 
 /// The most text one `ed:text` call returns.
@@ -40,6 +41,7 @@ fn hook_filter(ed: &Editor, t: &Table) -> mlua::Result<flash_core::HookFilter> {
         let (key, value) = pair?;
         match (key.as_str(), value) {
             ("pane", Value::UserData(v)) => filter.view = Some(view_of(&v)?),
+            ("buffer", Value::UserData(b)) => filter.doc = Some(buffer_of(&b)?),
             ("mode", Value::String(m)) => {
                 let name = m.to_str()?;
                 filter.mode = Some(
@@ -49,7 +51,7 @@ fn hook_filter(ed: &Editor, t: &Table) -> mlua::Result<flash_core::HookFilter> {
                 );
             }
             ("language", Value::String(l)) => filter.language = Some(l.to_str()?.to_owned()),
-            ("pane" | "mode" | "language", _) => {
+            ("pane" | "buffer" | "mode" | "language", _) => {
                 return Err(err(format!("filter key {key:?} has the wrong type")));
             }
             _ => return Err(err(format!("unknown filter key {key:?}"))),
@@ -575,6 +577,62 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .map(|(k, c)| (k.as_str(), c.as_str()))
             .collect();
         ed.bind_keys(ed.acting(), mode, &pairs).map_err(ext)
+    });
+    // `ed:bind_local(buffer_or_view, mode, {keys = command})` (Stage 13a-1).
+    reg.add_method_mut(
+        "bind_local",
+        |_, ed, (target, mode, binds): (AnyUserData, String, Table)| {
+            let target = match target.borrow::<Buffer>() {
+                Ok(b) => flash_core::LocalTarget::Doc(b.0),
+                Err(_) => flash_core::LocalTarget::View(view_of(&target)?),
+            };
+            let mode = mode_id(ed, &mode)?;
+            let pairs: Vec<(String, String)> = binds
+                .pairs::<String, String>()
+                .collect::<mlua::Result<_>>()?;
+            let pairs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(k, c)| (k.as_str(), c.as_str()))
+                .collect();
+            ed.bind_local(ed.acting(), target, mode, &pairs)
+                .map_err(ext)
+        },
+    );
+    // `ed:buffer{name, text?, language?, read_only?, listed?}` (Stage 13a-1).
+    reg.add_method_mut("buffer", |lua, ed, spec: Table| {
+        let name: String = spec.get("name")?;
+        let text: String = spec.get::<Option<String>>("text")?.unwrap_or_default();
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(err(format!("buffer: text over {MAX_TEXT_BYTES} bytes")));
+        }
+        let spec = flash_core::ScratchSpec {
+            name,
+            text: flash_core::Text::from(text.as_str()),
+            language: spec.get("language")?,
+            read_only: spec.get::<Option<bool>>("read_only")?.unwrap_or(false),
+            listed: spec.get::<Option<bool>>("listed")?.unwrap_or(false),
+        };
+        let doc = ed.open_scratch(ed.acting(), spec).map_err(ext)?;
+        lua.create_any_userdata(Buffer(doc))
+    });
+    // `ed:set_text(buffer, text)`: the plugin's own buffer, whole.
+    reg.add_method_mut("set_text", |lua, ed, (b, text): (AnyUserData, String)| {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(err(format!("set_text: text over {MAX_TEXT_BYTES} bytes")));
+        }
+        let doc = buffer_of(&b)?;
+        let fx = ed
+            .replace_scratch_text(ed.acting(), doc, &text)
+            .map_err(|_| err("set_text: not a buffer of this plugin"))?;
+        noted(lua, fx);
+        Ok(())
+    });
+    // `ed:buffer_of(view)`: the buffer a view shows.
+    reg.add_method("buffer_of", |lua, ed, v: AnyUserData| {
+        let (view, _) = ed
+            .view_document(view_of(&v)?)
+            .ok_or_else(|| err("no such view"))?;
+        lua.create_any_userdata(Buffer(view.doc()))
     });
 }
 
