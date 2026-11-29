@@ -984,7 +984,9 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
     );
     reg.add_method_mut(
         "__start_fs_write",
-        |lua, ed, (path, text): (String, String)| {
+        |lua, ed, (path, text): (String, mlua::LuaString)| {
+            // Any bytes: a Luau string is not always UTF-8 (Stage 13e).
+            let text = text.as_bytes().to_vec();
             if text.len() > flash_core::fsjob::MAX_READ {
                 return Err(err(format!(
                     "fs_write: over {} bytes",
@@ -1132,6 +1134,15 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         );
         noted(lua, fx);
         Ok(ticket)
+    });
+    // `ed:stop_runs()`: ends the plugin's running `ed:run` programs (their
+    // whole process groups); each one's task gets its answer, killed. Jobs
+    // and terminals are left (Stage 13e).
+    reg.add_method_mut("stop_runs", |lua, ed, ()| {
+        // No answer comes: no task waits on it (ticket 0 is never one's).
+        let fx = ed.ask_plugin_io(ed.acting(), 0, flash_core::PluginIoOp::StopRuns);
+        noted(lua, fx);
+        Ok(())
     });
     // `ed:spawn{cmd, cwd?, on_stdout?, on_stderr?, on_exit?}` -> Job (Stage
     // 13b): a long-lived program; not a task call, it does not wait.
