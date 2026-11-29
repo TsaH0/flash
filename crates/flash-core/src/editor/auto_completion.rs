@@ -46,6 +46,7 @@ impl Editor {
             self.yank_flash.as_ref().map(|flash| flash.due),
             self.timer_deadline(),
             self.toast_deadline(),
+            self.pending_keys_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -72,6 +73,7 @@ impl Editor {
         let mut fx = self.fire_prefix(now).or(self.fire_picker_requery(now));
         fx.yank_flash |= yank_flash;
         fx.message |= self.fire_toasts(now);
+        self.fire_pending_keys(now);
         fx.cursor_word |= self.fire_occurrence(now);
         let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
             return fx;

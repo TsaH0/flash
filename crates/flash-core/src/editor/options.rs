@@ -65,6 +65,9 @@ impl OptionId {
     /// The sign column: auto (while the document has signs), yes, no
     /// (Stage 13c).
     pub const SIGN_COLUMN: OptionId = OptionId::at(22);
+    /// How long a key sequence is pending before hooks are told to show
+    /// it (Stage 13c, which-key).
+    pub const WHICH_KEY_MS: OptionId = OptionId::at(23);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -220,7 +223,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 23] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 24] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -376,6 +379,15 @@ impl Options {
                 "The two-cell sign column left of the line numbers: auto (while the document has signs, from plugins such as git), yes, or no.",
                 OptionKind::choice(&["auto", "yes", "no"]),
                 OptionValue::Choice(0),
+            ),
+            (
+                "which-key-ms",
+                "How long a key sequence is pending before plugins (which-key) are told to show what may follow it.",
+                OptionKind::Int {
+                    min: 0,
+                    max: 60_000,
+                },
+                OptionValue::Int(500),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {

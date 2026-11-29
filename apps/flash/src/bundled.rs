@@ -120,6 +120,21 @@ const SHIPPED: &[Bundled] = &[
         // Its keys reload and unload plugins (design §13).
         defaults: &["plugins"],
     },
+    Bundled {
+        name: "which-key",
+        files: &[
+            (
+                MANIFEST,
+                include_str!("../../../plugins/which-key/plugin.toml"),
+            ),
+            (
+                "init.luau",
+                include_str!("../../../plugins/which-key/init.luau"),
+            ),
+        ],
+        // None: it only reads the pending keys and draws a dock.
+        defaults: &[],
+    },
 ];
 
 /// Test packages, in test builds only.

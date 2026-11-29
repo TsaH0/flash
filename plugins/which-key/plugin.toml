@@ -1,0 +1,6 @@
+# which-key (Stage 13c): what may follow a pending key sequence, in a
+# dock at the bottom, after `which-key-ms` (default 500 ms). Bundled with
+# no grants; it loads on the first pending sequence.
+name = "which-key"
+api = 1
+events = ["pending"]

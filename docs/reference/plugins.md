@@ -86,6 +86,8 @@ refused with `offsets are whole numbers`.
 | `notify(text)` | | The status line message. |
 | `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
 | `segment(name, fn)` | true | A status-line segment (Stage 13c): `fn(ed, view)` returns its text (cut to 64 cells) or nil, drawn after the position and before the message, in the order added. It runs again only when the focused view, its document's revision or its mode changed, under the hook budget; it should only read. When the message needs the room, segments are dropped from the right. `segment(name, nil)` removes it; a name belongs to the plugin that added it. |
+| `pending()` | table or nil | The unfinished key sequence (Stage 13c): `{keys = {"space", ...}, next = {{key, command?, doc?, prefix}, ...}}`, each key that may follow it in key order with the command it runs (none for a prefix only) and whether more keys may follow. |
+| `screen()` | width, height | The screen in cells. |
 | `load_plugin(path)` | | The init script only. |
 | `unload()` | | Removes the calling plugin. |
 
@@ -108,6 +110,7 @@ events. Each event is a table:
 | `"focus-gained"`, `"focus-lost"` | none (kind `focus`; the terminal's focus) |
 | `"resize"` | `width`, `height` (kind `resize`) |
 | `"visible"` | `view`, `first`, `last`: the lines a view shows, when they or its document's revision changed (Stage 13c; asked for by name, not part of `all`) |
+| `"pending"` | `active`: a key sequence has been pending for `which-key-ms` (default 500), or grew while shown (true), or ended (false); `ed:pending()` says what it is (Stage 13c; asked for by name, not part of `all`) |
 
 `ed:on(kinds, filter, fn)` takes a filter table matched in Rust before
 the hook is called: `buffer` (a Buffer), `pane` (a View), `mode` (a mode's
@@ -278,7 +281,7 @@ grant as `(default)`.
 | `bind_local(buf_or_view, mode, {keys = command})` | | A key layer only in that buffer's views, or that pane. A pane's layer wins over its buffer's, which wins over the global ones; a local key hides the global sequences that start with it (a local `space` runs at once). |
 | `panel{kind = "float" \| "dock", side?, size?, collapse_below?, title?, header?, footer?, panes = {{buffer, width?, primary?}, …}, focus?}` | Panel | Laid out by Flash: a float is one frame over the tiles (its panes side by side, widths `n` cells or `"n%"`), only the primary pane under `collapse_below` columns (default 85); a dock takes rows (`bottom`) or columns (`left`, `right`) from the tiles. At most 16 panes. |
 | `panel_pane(P, i)` | View | Pane `i` (1-based). |
-| `panel_set(P, {title?, header?, footer?})` | | |
+| `panel_set(P, {title?, header?, footer?, size?})` | | `size` resizes a dock in place (Stage 13c). |
 | `panel_focus(P, i)`, `panel_close(P)` | | Closing gives the focus back to where it was. |
 
 A view option `cursor-line` draws the cursor's row in `ui.cursor-line`
@@ -423,6 +426,14 @@ removed lines. They follow unsaved edits, worked out again 300 ms after
 the last one, and read the index again after a panel action and on focus.
 A file outside a repository, or not in the index, has none. Git loads on
 first use (`space g`), so the signs start then.
+
+**which-key**: when a key sequence has been pending for `which-key-ms`
+(default 500 ms), a dock at the bottom lists the keys that may follow it,
+each with its command or `+prefix`, in columns. It follows the sequence
+as it grows and closes when it ends, and never takes the focus. It has no
+grants and loads on the first pending sequence (its manifest's
+`events = ["pending"]`). Turn it off with `[plugins] disabled =
+["which-key"]`.
 
 **CP** (`space t`): competitive programming.
 - **Layout:** a problem is `./problems/<name>/` with `main.cpp` or
