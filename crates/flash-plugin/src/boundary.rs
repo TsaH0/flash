@@ -76,6 +76,9 @@ pub(crate) struct Shared {
     /// The home directory and the one Flash started in, for `path.home()`
     /// and `path.start()` (set by the frontend; the environment's until).
     pub(crate) places: std::cell::RefCell<(std::path::PathBuf, std::path::PathBuf)>,
+    /// The user's shell, for `path.shell()` (Stage 13d-2): `$SHELL`, else
+    /// `sh`.
+    pub(crate) shell: std::cell::RefCell<String>,
 }
 
 /// The strings an event table is made of.
@@ -260,6 +263,12 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
                 .map_or_else(|| "/".into(), std::path::PathBuf::from),
             std::env::current_dir().unwrap_or_else(|_| "/".into()),
         )),
+        shell: std::cell::RefCell::new(
+            std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "sh".into()),
+        ),
     });
     let clock = Rc::clone(&shared);
     // The clock is read every `CLOCK_EVERY` safepoints, not at each:
@@ -409,6 +418,11 @@ fn path_library(lua: &Lua) -> mlua::Result<Table> {
     t.raw_set(
         "start",
         lua.create_function(|lua, ()| Ok(encode(&shared_of(lua)?.places.borrow().1)))?,
+    )?;
+    // The user's shell: a program for `ed:terminal` (Stage 13d-2).
+    t.raw_set(
+        "shell",
+        lua.create_function(|lua, ()| Ok(shared_of(lua)?.shell.borrow().clone()))?,
     )?;
     t.set_readonly(true);
     Ok(t)

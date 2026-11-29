@@ -90,6 +90,8 @@ pub struct Plugins {
     /// Plugin terminals (Stage 13d-2); none: `ed:terminal` fails (a
     /// replay, a test without them).
     terminals: Option<crate::terminals::Terminals>,
+    /// `path.shell()`, if not `$SHELL` (tests).
+    shell: Option<String>,
 }
 
 /// A bundled plugin, and what stands in for it until it loads.
@@ -549,6 +551,14 @@ impl Plugins {
         }
     }
 
+    /// Sets `path.shell()` (tests; `$SHELL` otherwise).
+    pub fn set_shell(&mut self, shell: &str) {
+        if let Some(host) = &self.host {
+            host.set_shell(shell);
+        }
+        self.shell = Some(shell.to_owned());
+    }
+
     /// Serves plugin terminals (`ed:terminal`) with `terminals` from now
     /// on.
     pub fn set_terminals(&mut self, terminals: crate::terminals::Terminals) {
@@ -994,6 +1004,9 @@ impl Plugins {
                         .places
                         .get_or_insert_with(crate::files::Places::from_env);
                     host.set_places(&places.home, &places.start);
+                    if let Some(shell) = &self.shell {
+                        host.set_shell(shell);
+                    }
                     self.host = Some(host);
                     self.applied = Some(limits);
                 }
