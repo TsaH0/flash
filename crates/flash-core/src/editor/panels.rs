@@ -527,6 +527,28 @@ impl Editor {
         Ok(())
     }
 
+    /// Resizes `owner`'s dock `id` to `size` and lays it out again (Stage
+    /// 13c: which-key grows and shrinks without closing its pane, which
+    /// would drop the key sequence it shows). A float has no size.
+    pub fn set_panel_size(
+        &mut self,
+        owner: Owner,
+        id: PanelId,
+        size: super::Size,
+    ) -> Result<(), EditorError> {
+        let entry = self
+            .panels
+            .get_mut(id.0)
+            .filter(|e| e.owner == owner)
+            .ok_or(EditorError::Panel("no such panel of this owner"))?;
+        match &mut entry.spec.kind {
+            PanelKind::Dock { size: s, .. } => *s = size,
+            PanelKind::Float { .. } => return Err(EditorError::Panel("a float has no size")),
+        }
+        self.relayout();
+        Ok(())
+    }
+
     /// The views of panel `id`'s panes, in order (empty if it is gone).
     pub fn panel_views(&self, id: PanelId) -> &[ViewId] {
         self.panels.get(id.0).map_or(&[], |e| &e.views)

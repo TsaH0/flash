@@ -278,7 +278,7 @@ impl Plugins {
                     continue;
                 }
             };
-            let eager = manifest.commands.is_empty();
+            let eager = manifest.commands.is_empty() && manifest.events.is_empty();
             self.lazy.push(Lazy {
                 bundle,
                 manifest,
@@ -333,6 +333,16 @@ impl Plugins {
                 move |ed: &mut Editor, cx: &Context<'_>| ed.activate_plugin(&plugin, &cmd, cx);
             if let Err(e) = editor.register_command(command, owner, doc, body) {
                 fx = fx.or(editor.notify(format_args!("bundled {name}: {command}: {e}")));
+            }
+        }
+        // An event trigger: the first such event loads it (Stage 13c).
+        if !self.lazy[i].manifest.events.is_empty() {
+            let plugin = name.to_owned();
+            let body = move |ed: &mut Editor, _: &[flash_core::EditorEvent]| {
+                ed.activate_plugin(&plugin, "", &Context::default())
+            };
+            if let Err(e) = editor.subscribe(flash_core::EventKinds::PENDING, owner, body) {
+                fx = fx.or(editor.notify(format_args!("bundled {name}: {e}")));
             }
         }
         self.lazy[i].stub = Some(owner);
@@ -432,6 +442,10 @@ impl Plugins {
             count: count.and_then(std::num::NonZeroUsize::new),
             arg: arg.as_deref(),
         };
+        // An event trigger loads it and runs nothing.
+        if command.is_empty() {
+            return fx;
+        }
         fx.or(editor.run_named(command, &cx))
     }
 

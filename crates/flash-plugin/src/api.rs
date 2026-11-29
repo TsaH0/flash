@@ -1263,6 +1263,9 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             get("footer")?,
         )
         .map_err(ext)?;
+        if let Some(size) = size_of(t.get("size")?)? {
+            ed.set_panel_size(ed.acting(), id, size).map_err(ext)?;
+        }
         noted(
             lua,
             flash_core::Effects {
@@ -1505,6 +1508,35 @@ fn control(reg: &mut mlua::UserDataRegistry<Editor>) {
         let text = short(&text, "notify")?;
         noted(lua, ed.notify(text));
         Ok(())
+    });
+    // `ed:screen()` -> width, height in cells (Stage 13c).
+    reg.add_method("screen", |_, ed, ()| Ok(ed.screen()));
+    // `ed:pending()` -> `{keys = {name, ...}, next = {{key, command?,
+    // doc?, prefix}, ...}}` or nil (Stage 13c D6): the unfinished key
+    // sequence and what may follow it.
+    reg.add_method("pending", |lua, ed, ()| {
+        let Some(p) = ed.pending_keys() else {
+            return Ok(Value::Nil);
+        };
+        let keys = lua.create_table_with_capacity(p.keys.len(), 0)?;
+        for k in &p.keys {
+            keys.raw_push(flash_core::key_name(*k))?;
+        }
+        let next = lua.create_table_with_capacity(p.next.len(), 0)?;
+        for c in &p.next {
+            let row = lua.create_table_with_capacity(0, 4)?;
+            row.raw_set("key", flash_core::key_name(c.key))?;
+            if let Some((name, doc)) = &c.command {
+                row.raw_set("command", name.as_str())?;
+                row.raw_set("doc", doc.as_str())?;
+            }
+            row.raw_set("prefix", c.prefix)?;
+            next.raw_push(row)?;
+        }
+        let t = lua.create_table_with_capacity(0, 2)?;
+        t.raw_set("keys", keys)?;
+        t.raw_set("next", next)?;
+        Ok(Value::Table(t))
     });
     // `ed:toast(text, {ms?, scope?, id?})` -> id (Stage 13c D3): a short
     // message bottom-right; with `id`, that toast is replaced (progress).

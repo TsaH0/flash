@@ -11,6 +11,8 @@
 //! `capabilities` is what the package asks for, shown to the user; it
 //! grants nothing (the config or a bundled default does). `commands` and
 //! `keys` make it lazy: Flash registers stubs and loads it on first use.
+//! So does `events = ["pending"]` (Stage 13c): it loads on the first event
+//! of that kind (which-key, which nothing else could load).
 
 use flash_core::Capability;
 
@@ -24,6 +26,8 @@ pub struct Manifest {
     pub commands: Vec<(String, String)>,
     /// `(mode, keys, command)`.
     pub keys: Vec<(String, String, String)>,
+    /// Event kinds whose first event loads it (only `pending`).
+    pub events: Vec<String>,
 }
 
 /// Entries in one list, at most (a manifest is a small file).
@@ -35,7 +39,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     if let Some(key) = table.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "name" | "api" | "capabilities" | "commands" | "keys"
+            "name" | "api" | "capabilities" | "commands" | "keys" | "events"
         )
     }) {
         return Err(format!("plugin.toml: unknown key {key:?}"));
@@ -127,12 +131,24 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         }
         keys.push((mode, seq, command));
     }
+    let mut events = Vec::new();
+    for v in list("events")? {
+        match v.as_str() {
+            Some("pending") => events.push("pending".to_owned()),
+            _ => {
+                return Err(format!(
+                    "plugin.toml: event {v:?}: only \"pending\" loads a plugin"
+                ));
+            }
+        }
+    }
     Ok(Manifest {
         name,
         api,
         capabilities,
         commands,
         keys,
+        events,
     })
 }
 
@@ -147,6 +163,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.name, "explorer");
+        assert!(m.events.is_empty());
+        let w = parse("name = \"w\"\napi = 1\nevents = [\"pending\"]\n").unwrap();
+        assert_eq!(w.events, ["pending"]);
         assert_eq!(m.commands, [("explorer".into(), "Toggle".into())]);
         assert_eq!(
             m.keys,
@@ -167,6 +186,10 @@ mod tests {
                 "capability",
             ),
             ("name = \"a\"\napi = 1\ncommands = [[\"a\"]]\n", "commands"),
+            (
+                "name = \"a\"\napi = 1\nevents = [\"visible\"]\n",
+                "only \"pending\"",
+            ),
             (
                 "name = \"a\"\napi = 1\nkeys = [[\"normal\", \"Q\", \"b\"]]\n",
                 "does not list",

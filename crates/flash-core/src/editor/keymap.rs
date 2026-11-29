@@ -228,6 +228,40 @@ fn sort_key(key: KeyEvent) -> u64 {
     (code << 3) | u64::from(m.shift) | (u64::from(m.ctrl) << 1) | (u64::from(m.alt) << 2)
 }
 
+/// The key sort key `k` stands for: [`sort_key`]'s inverse (Stage 13c,
+/// to list a prefix's continuations).
+fn key_of_sort(k: u64) -> Option<KeyEvent> {
+    const SPECIALS: [KeyCode; 13] = [
+        KeyCode::Enter,
+        KeyCode::Tab,
+        KeyCode::Backspace,
+        KeyCode::Delete,
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Up,
+        KeyCode::Down,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+        KeyCode::Esc,
+    ];
+    let modifiers = Modifiers {
+        shift: k & 1 != 0,
+        ctrl: k & 2 != 0,
+        alt: k & 4 != 0,
+    };
+    let code = k >> 3;
+    let value = code & 0xffff_ffff;
+    let code = match code >> 32 {
+        0 => KeyCode::Char(char::from_u32(u32::try_from(value).ok()?)?),
+        1 => *SPECIALS.get(usize::try_from(value).ok()?)?,
+        2 => KeyCode::F(u8::try_from(value).ok()?),
+        _ => return None,
+    };
+    Some(KeyEvent::new(code, modifiers))
+}
+
 #[derive(Debug, Clone, Default)]
 struct Node {
     /// Sorted by key.
@@ -796,6 +830,35 @@ impl Keymap {
     /// The keys of the pending sequence, if any.
     pub fn pending(&self) -> &[KeyEvent] {
         self.pending.as_ref().map_or(&[], |p| &p.keys)
+    }
+
+    /// What may follow the pending sequence, in key order: each key, the
+    /// action it runs (if any), and whether it is itself a prefix. Empty
+    /// with none pending.
+    pub fn continuations(&self) -> Vec<(KeyEvent, Option<Action>, bool)> {
+        let Some(p) = self.pending.as_ref() else {
+            return Vec::new();
+        };
+        let Some(trie) = pick(&self.tries, &self.local_tries, p.local, p.mode) else {
+            return Vec::new();
+        };
+        trie.node(p.node)
+            .children
+            .iter()
+            .filter_map(|&(k, n)| {
+                let node = trie.node(n);
+                Some((
+                    key_of_sort(k)?,
+                    node.action.clone(),
+                    !node.children.is_empty(),
+                ))
+            })
+            .collect()
+    }
+
+    /// When the pending sequence's last key came, if one is pending.
+    pub(crate) fn pending_since(&self) -> Option<Timestamp> {
+        self.pending.as_ref().map(|p| p.at)
     }
 
     /// The mode the pending sequence is being resolved in, if any.

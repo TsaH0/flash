@@ -87,6 +87,12 @@ pub enum EditorEvent {
         first: usize,
         last: usize,
     },
+    /// A key sequence has been pending for `which-key-ms` (`active`), was
+    /// extended while shown (`active`), or ended (not `active`; Stage
+    /// 13c). `Editor::pending_keys` says what it is.
+    Pending {
+        active: bool,
+    },
 }
 
 impl EditorEvent {
@@ -103,6 +109,7 @@ impl EditorEvent {
             EditorEvent::FocusGained | EditorEvent::FocusLost => EventKinds::FOCUS,
             EditorEvent::Resized { .. } => EventKinds::RESIZE,
             EditorEvent::Visible { .. } => EventKinds::VISIBLE,
+            EditorEvent::Pending { .. } => EventKinds::PENDING,
         }
     }
 }
@@ -127,6 +134,9 @@ impl EventKinds {
     ///
     /// [`ALL`]: EventKinds::ALL
     pub const VISIBLE: EventKinds = EventKinds(256);
+    /// A pending key sequence to show, or its end (Stage 13c). Not in
+    /// [`ALL`](EventKinds::ALL): asked for by name.
+    pub const PENDING: EventKinds = EventKinds(512);
     /// Every kind but [`VISIBLE`](EventKinds::VISIBLE).
     pub const ALL: EventKinds = EventKinds(255);
     pub const NONE: EventKinds = EventKinds(0);
@@ -135,7 +145,7 @@ impl EventKinds {
         self.0 & other.0 == other.0
     }
 
-    fn intersects(self, other: EventKinds) -> bool {
+    pub(crate) fn intersects(self, other: EventKinds) -> bool {
         self.0 & other.0 != 0
     }
 }
@@ -252,6 +262,11 @@ impl Hooks {
 }
 
 impl Editor {
+    /// Whether some hook wants events of `kinds`.
+    pub(crate) fn hooks_want(&self, kinds: EventKinds) -> bool {
+        self.hooks.wanted.intersects(kinds)
+    }
+
     /// Subscribes `run` to batches holding any of `kinds`, after every
     /// live subscriber. A removed owner subscribes nothing.
     pub fn subscribe(
@@ -334,6 +349,8 @@ impl Editor {
     /// every operation, after anything a subscriber edited (Stage 7c
     /// follow-up review F1). Returns what subscribers changed.
     pub fn flush_events(&mut self) -> Effects {
+        // A shown key sequence extended or ended (Stage 13c).
+        self.note_pending_keys();
         let mut fx = self.deliver_queued();
         fx.scroll |= self.sync_visible();
         // What is on screen, for hooks that decorate it (Stage 13c): one
