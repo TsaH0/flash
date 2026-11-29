@@ -78,6 +78,10 @@ mod select;
 pub(crate) mod slots;
 mod syntax;
 mod tiles;
+mod toasts;
+pub use toasts::{
+    MAX_TOAST_BYTES, MAX_TOASTS, TOAST_DEFAULT, TOAST_MAX, TOAST_SCOPE, Toast, ToastError,
+};
 
 pub use command::{BindError, CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
 pub use commands::{LineCol, OpenTarget, Place, PluginIoOp, PluginOp, Request, SaveSnapshot};
@@ -193,6 +197,8 @@ mod syntax_tests;
 mod test_keys;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod toasts_tests;
 #[cfg(test)]
 mod windows_tests;
 #[cfg(test)]
@@ -464,6 +470,8 @@ pub struct Editor {
     /// The completion `auto-completion` will ask for after a pause.
     auto_completion: Option<auto_completion::AutoCompletion>,
     yank_flash: Option<commands::YankFlash>,
+    /// Toasts (Stage 13c D3).
+    toasts: toasts::Toasts,
     /// The cursor word's occurrences, pending or shown (`cursor-word`).
     occurrence: Option<occurrence::Occurrence>,
     /// Plugin answers and timers (Stage 13a-2).
@@ -585,6 +593,7 @@ impl Editor {
             labels: None,
             auto_completion: None,
             yank_flash: None,
+            toasts: toasts::Toasts::default(),
             occurrence: None,
             plugin_io: plugin_io::PluginIo::default(),
             scratch: slotmap::SecondaryMap::new(),
