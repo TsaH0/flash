@@ -3279,3 +3279,27 @@ fn git_signs_and_blame_for_a_relative_path() {
         ed.message()
     );
 }
+
+/// Review of 13e: a formatter that exits 0 with its output cut must not
+/// replace the buffer with a prefix of the text: it saves the text as it
+/// is and says why.
+#[test]
+fn format_truncated_output_still_saves_the_text_as_it_is() {
+    // Past the cap: 1 MiB and more of output for a short file.
+    let (_d, path, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\n",
+        None,
+        &[(
+            "rustfmt",
+            "cat >/dev/null; head -c 1100000 /dev/zero | tr '\\\\0' x",
+        )],
+    );
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "fn a() {}\n");
+    assert_eq!(
+        toast_texts(&ed),
+        ["format: rustfmt: its output was cut at 1048576 bytes"]
+    );
+}
