@@ -429,7 +429,29 @@ impl Editor {
                 }
             }
         }
+        self.preview_window(doc).hash(&mut h);
         h.finish()
+    }
+
+    /// The bytes of `doc` the open picker's preview may show: the lines
+    /// within a screen height of the line it centers on, at most
+    /// [`WINDOW_BEFORE`] before and [`WINDOW_AFTER`] after that line's
+    /// start (owner request 2026-11-29: previews are highlighted as the
+    /// document is). `None` if no preview of `doc` shows.
+    fn preview_window(&self, doc: DocumentId) -> Option<Range<usize>> {
+        let shown = self.picker.as_ref().is_some_and(|p| p.preview_shown())
+            && self.picker_frame().is_some_and(|f| f.has_preview_room());
+        let (d, at, _) = self.picker_preview_place().filter(|_| shown)?;
+        let text = self.documents.get(d).filter(|_| d == doc)?.text();
+        let h = usize::from(self.screen.1).max(1);
+        let line = text.line_of_offset(at).ok()?;
+        let lo = text.line_start(line.saturating_sub(h)).ok()?;
+        let last = line.saturating_add(h).min(text.line_count() - 1);
+        let hi = text.line_range_with_terminator(last).ok()?.end;
+        let start = text.line_start(line).ok()?;
+        let lo = lo.max(start.saturating_sub(WINDOW_BEFORE));
+        let hi = hi.min(start.saturating_add(WINDOW_AFTER));
+        Some(text.floor_char_boundary(lo)..text.floor_char_boundary(hi))
     }
 
     /// The byte ranges `doc`'s views on screen need highlighted, sorted
@@ -535,6 +557,7 @@ impl Editor {
                 }
             }
         }
+        windows.extend(self.preview_window(doc).filter(|w| !w.is_empty()));
         windows.sort_by_key(|w| w.start);
         let mut merged: Vec<Range<usize>> = Vec::with_capacity(windows.len());
         for w in windows {

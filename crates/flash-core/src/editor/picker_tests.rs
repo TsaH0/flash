@@ -1634,3 +1634,142 @@ fn unloading_a_plugin_cancels_the_accept_it_queued() {
     assert_eq!(ed.message(), "", "nothing ran for the removed plugin");
     assert!(ed.picker().is_some(), "the user's picker stays open");
 }
+
+// ---- Owner review of 12c: what previews keep and show ----
+
+#[test]
+fn kept_previews_hold_a_bounded_number_of_bytes() {
+    use crate::picker::{PREVIEW_MAX_BYTES, PREVIEWS_KEPT_BYTES, Preview, PreviewDone};
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    let items = (0..6).map(|i| file(&format!("/w/f{i}"))).collect();
+    ed.picker_items(walk.picker, walk.source, items);
+    settle(&mut ed);
+    // Six files of the largest size previewed.
+    let big = "x".repeat(PREVIEW_MAX_BYTES as usize);
+    for i in 0..6 {
+        ed.picker_preview(PreviewDone {
+            picker: walk.picker,
+            path: PathBuf::from(format!("/w/f{i}")),
+            preview: Preview::Text(Text::from(big.as_str())),
+        });
+    }
+    let p = ed.picker().unwrap();
+    let kept: Vec<usize> = (0..6)
+        .filter(|i| p.preview_of(Path::new(&format!("/w/f{i}"))).is_some())
+        .collect();
+    assert_eq!(kept, [4, 5], "the newest that fit");
+    assert!(kept.len() * PREVIEW_MAX_BYTES as usize <= PREVIEWS_KEPT_BYTES);
+}
+
+#[test]
+fn a_reopened_picker_reads_its_previews_again() {
+    use crate::picker::{Preview, PreviewDone};
+    let (mut ed, _, _) = three();
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/f")]);
+    settle(&mut ed);
+    ed.picker_preview(PreviewDone {
+        picker: walk.picker,
+        path: PathBuf::from("/w/f"),
+        preview: Preview::Text(Text::from("old\n")),
+    });
+    key(&mut ed, "esc");
+    // The file may have changed while the picker was closed.
+    let reqs = key(&mut ed, "space '");
+    assert!(
+        reqs.iter()
+            .any(|r| matches!(r, Request::PickerPreview(job) if job.path == Path::new("/w/f"))),
+        "{reqs:?}"
+    );
+    assert!(ed.picker().unwrap().preview_of(Path::new("/w/f")).is_none());
+}
+
+/// A place in an open document, at its revision now.
+fn open_place(ed: &Editor, doc: DocumentId, line: usize) -> PickerItem {
+    let d = ed.document(doc).unwrap();
+    PickerItem {
+        label: format!("line {line}"),
+        detail: String::new(),
+        target: PickTarget::Place {
+            path: d.path().unwrap().to_owned(),
+            open: Some((doc, d.revision())),
+            range: d.text().line_range_with_terminator(line).unwrap(),
+            line_col: None,
+        },
+    }
+}
+
+#[test]
+fn the_preview_of_an_open_place_follows_edits_as_accepting_does() {
+    let (mut ed, docs, views) = three();
+    let doc = docs[0];
+    let text = "zero\none\ntwo\n";
+    let len = ed.document(doc).unwrap().text().byte_len();
+    let c = ChangeSet::from_edits(len, [(0..len, text)]).unwrap();
+    ed.commit(views[0], Transaction::new(c, None)).unwrap();
+    let item = open_place(&ed, doc, 2);
+    ed.open_picker(crate::picker::PickerKind::References, vec![item]);
+    settle(&mut ed);
+    // Two lines inserted above the result after it was found.
+    let c = ChangeSet::from_edits(text.len(), [(0..0, "new\nnew\n")]).unwrap();
+    ed.commit(views[0], Transaction::new(c, None)).unwrap();
+    let (d, at, view) = ed.picker_preview_place().unwrap();
+    assert_eq!((d, view), (doc, Some(views[0])));
+    let t = ed.document(doc).unwrap().text();
+    assert_eq!(t.line_of_offset(at).unwrap(), 4, "still `two`");
+    // Accepting lands on the same line.
+    key(&mut ed, "ret");
+    let at = ed.cursor_position(views[0]).unwrap();
+    assert_eq!(
+        ed.document(doc).unwrap().text().line_of_offset(at).unwrap(),
+        4
+    );
+}
+
+#[test]
+fn a_preview_of_an_open_document_asks_for_its_lines_highlighted() {
+    use crate::syntax::LanguageInfo;
+    let mut ed = Editor::new(100, 30);
+    ed.register_language(
+        LanguageInfo {
+            name: "rust".into(),
+            extensions: vec!["rs".into()],
+            first_lines: vec![],
+        },
+        Owner::BUILTIN,
+    )
+    .unwrap();
+    let text: String = (0..3000).map(|i| format!("let x{i} = {i};\n")).collect();
+    let doc = ed.open(Text::from(text.as_str()), Some(PathBuf::from("/w/a.rs")));
+    ed.open_view(doc).unwrap();
+    ed.take_requests();
+    let line_2000 = ed.document(doc).unwrap().text().line_start(2000).unwrap();
+    let windows = |reqs: &[Request]| -> Vec<std::ops::Range<usize>> {
+        reqs.iter()
+            .filter_map(|r| match r {
+                Request::Syntax(job) if job.doc == doc => Some(job.windows.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let item = open_place(&ed, doc, 2000);
+    ed.open_picker(crate::picker::PickerKind::References, vec![item]);
+    let asked = windows(&settle(&mut ed));
+    assert!(
+        asked.iter().any(|w| w.contains(&line_2000)),
+        "the preview's lines: {asked:?}"
+    );
+    assert!(
+        asked.iter().all(|w| w.len() <= 96 << 10),
+        "bounded: {asked:?}"
+    );
+    // Hidden (C-t), the preview asks for nothing more.
+    key(&mut ed, "C-t");
+    let c = ChangeSet::from_edits(text.len(), [(0..0, "// x\n")]).unwrap();
+    let view = ed.focus().unwrap();
+    ed.commit(view, Transaction::new(c, None)).unwrap();
+    let asked = windows(&ed.take_requests());
+    assert!(!asked.iter().any(|w| w.contains(&line_2000)), "{asked:?}");
+}

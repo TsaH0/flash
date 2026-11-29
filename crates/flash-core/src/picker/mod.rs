@@ -36,6 +36,10 @@ pub const PICKER_TAKE_ITEMS: usize = 8_192;
 pub const PREVIEW_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// File previews a picker keeps.
 pub const PREVIEWS_KEPT: usize = 16;
+/// The text bytes a picker's kept previews may hold together (owner
+/// review of 12c: sixteen 10 MiB files were 160 MiB per picker, kept
+/// while it is closed). The newest is always kept.
+pub const PREVIEWS_KEPT_BYTES: usize = 2 * PREVIEW_MAX_BYTES as usize;
 /// The narrowest picker box with a preview (Helix's
 /// `MIN_AREA_WIDTH_FOR_PREVIEW`).
 pub const PREVIEW_MIN_WIDTH: u16 = 72;
@@ -570,15 +574,25 @@ impl Picker {
         })
     }
 
-    /// Keeps a read preview (at most [`PREVIEWS_KEPT`], the oldest
-    /// dropped); whether the current row shows it.
+    /// Keeps a read preview (at most [`PREVIEWS_KEPT`] of them holding at
+    /// most [`PREVIEWS_KEPT_BYTES`] of text, the oldest dropped); whether
+    /// the current row shows it.
     pub(crate) fn preview_done(&mut self, done: PreviewDone) -> bool {
         if self.preview_asked.as_ref() == Some(&done.path) {
             self.preview_asked = None;
         }
         self.previews.retain(|(p, _)| *p != done.path);
-        if self.previews.len() == PREVIEWS_KEPT {
-            self.previews.pop_front();
+        let bytes = |p: &Preview| match p {
+            Preview::Text(text) => text.byte_len(),
+            _ => 0,
+        };
+        let mut total =
+            bytes(&done.preview) + self.previews.iter().map(|(_, p)| bytes(p)).sum::<usize>();
+        while total > PREVIEWS_KEPT_BYTES || self.previews.len() >= PREVIEWS_KEPT {
+            let Some((_, old)) = self.previews.pop_front() else {
+                break;
+            };
+            total -= bytes(&old);
         }
         let current = self.preview_path() == Some(done.path.as_path());
         self.previews.push_back((done.path, done.preview));
@@ -819,6 +833,9 @@ impl Picker {
         // lists what it had.
         self.listing = false;
         self.preview_asked = None;
+        // Not kept while closed: a reopened picker reads its files again,
+        // so it shows what they hold now (owner review of 12c).
+        self.previews.clear();
     }
 
     /// Reopened (`space '`): its last result shows, and a match is owed

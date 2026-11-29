@@ -429,7 +429,7 @@ impl Editor {
     }
 
     /// The picker's box on this screen (above the status line), as drawn.
-    fn picker_frame(&self) -> Option<crate::picker::PickerFrame> {
+    pub(super) fn picker_frame(&self) -> Option<crate::picker::PickerFrame> {
         crate::picker::PickerFrame::of(self.screen.0, self.screen.1.saturating_sub(1))
     }
 
@@ -1114,6 +1114,59 @@ impl Editor {
             })
             .collect();
         self.open_picker(PickerKind::Commands, items)
+    }
+
+    /// Where the open picker's current row previews an open document: the
+    /// document, the byte its preview centers on, and the view whose
+    /// options it is drawn with (the focused view if it shows the
+    /// document, else any). A place found at an earlier revision is mapped
+    /// to the current text, as accepting it is (owner review of 12c: the
+    /// preview showed the old offset's line). `None` for a file preview,
+    /// a command, or no picker.
+    pub fn picker_preview_place(&self) -> Option<(DocumentId, usize, Option<ViewId>)> {
+        let picker = self.picker.as_ref()?;
+        let item = picker.item(picker.cursor())?;
+        let view_of = |doc| {
+            self.focus
+                .filter(|&v| self.views.get(v).is_some_and(|v| v.doc == doc))
+                .or_else(|| {
+                    self.views
+                        .iter()
+                        .find(|(_, v)| v.doc == doc)
+                        .map(|(id, _)| id)
+                })
+        };
+        let mapped = |doc: DocumentId, revision, at: usize| {
+            let mut at = [at];
+            self.documents
+                .get(doc)?
+                .map_from(revision, &mut at, crate::Assoc::After)
+                .ok()?;
+            Some(at[0])
+        };
+        let (doc, at) = match item.target {
+            PickTarget::Document(doc) => {
+                // Where the focused view (else any view) has its cursor.
+                let at = view_of(doc).and_then(|v| self.cursor_position(v));
+                (doc, at.unwrap_or(0))
+            }
+            PickTarget::Jump { doc, marker, view } => {
+                (doc, self.picker_jump_cursor(view, doc, marker)?)
+            }
+            PickTarget::Place {
+                open: Some((doc, revision)),
+                ref range,
+                ..
+            } => (doc, mapped(doc, revision, range.start)?),
+            // As accepting it finds it: in an open document, mapped.
+            PickTarget::Lsp(ref l) => {
+                let (doc, range) = self.lsp_range_now(l)?;
+                (doc, range.start)
+            }
+            _ => return None,
+        };
+        let text = self.documents.get(doc)?.text();
+        Some((doc, at.min(text.byte_len()), view_of(doc)))
     }
 }
 

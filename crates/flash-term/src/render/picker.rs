@@ -354,8 +354,13 @@ fn draw_preview(
     if height == 0 || right <= left {
         return;
     }
-    let (text, line, tab) = match preview_of(editor, picker, &item.target) {
-        Some(Shown::Lines { text, line, tab }) => (text, line, usize::from(tab.get())),
+    let (text, line, tab, doc) = match preview_of(editor, picker, &item.target) {
+        Some(Shown::Lines {
+            text,
+            line,
+            tab,
+            doc,
+        }) => (text, line, usize::from(tab.get()), doc),
         Some(Shown::Placeholder(alt)) => {
             let cells = text_width(alt).min(usize::from(right - left)) as u16;
             let x = left + (right - left - cells) / 2;
@@ -372,9 +377,6 @@ fn draw_preview(
     );
     let cells = usize::from(right - left);
     for (i, n) in (first..text.line_count()).take(height).enumerate() {
-        let Some(shown) = visible_line(text, n, cells, tab) else {
-            break;
-        };
         let y = top + i as u16;
         let style = if highlight && n == line {
             let style = ui.popup.patch(ui.selection);
@@ -383,7 +385,28 @@ fn draw_preview(
         } else {
             ui.popup
         };
-        put_text(grid, left, y, right - left, &shown, 0, style);
+        if let Ok(range) = text.line_range(n) {
+            let spans = doc.map_or(&[][..], |d| d.syntax_spans(range));
+            let mut i = 0;
+            visit_line(text, n, cells, tab, |at, col, g, width| {
+                while i < spans.len() && spans[i].end <= at {
+                    i += 1;
+                }
+                let mut ink = spans
+                    .get(i)
+                    .filter(|s| s.start <= at)
+                    .map_or(style, |s| style.patch(editor.scope_style(s.scope)));
+                if highlight && n == line {
+                    ink.bg = style.bg;
+                }
+                let x = left + col as u16;
+                if g == "\t" {
+                    grid.fill(x, y, x.saturating_add(width as u16).min(right), ink);
+                } else if width <= cells - col && width > 0 {
+                    put_grapheme(grid, x, y, right, g, width, ink);
+                }
+            });
+        }
     }
 }
 
@@ -392,33 +415,25 @@ enum Shown<'a> {
     /// Text, and the line to center.
     Lines {
         text: &'a Text,
+        doc: Option<&'a flash_core::Document>,
         line: usize,
         tab: std::num::NonZeroU8,
     },
     Placeholder(&'static str),
 }
 
-/// What `target` previews: an open document at its place, or the read
-/// file (at its line, for a place in a file not open).
+/// What `target` (the current row's) previews: an open document at its
+/// place ([`Editor::picker_preview_place`], as accepting finds it), or the
+/// read file (at its line, for a place in a file not open).
 fn preview_of<'a>(
     editor: &'a Editor,
     picker: &'a Picker,
     target: &PickTarget,
 ) -> Option<Shown<'a>> {
-    let view_of = |doc| {
-        editor
-            .focus()
-            .filter(|&v| editor.view(v).is_some_and(|v| v.doc() == doc))
-            .or_else(|| {
-                editor
-                    .views()
-                    .find(|(_, v)| v.doc() == doc)
-                    .map(|(id, _)| id)
-            })
-    };
-    let in_doc = |doc, at: usize, view| {
-        let text = editor.document(doc)?.text();
-        let line = text.line_of_offset(at.min(text.byte_len())).unwrap_or(0);
+    if let Some((doc, at, view)) = editor.picker_preview_place() {
+        let document = editor.document(doc)?;
+        let text = document.text();
+        let line = text.line_of_offset(at).unwrap_or(0);
         let tab = match editor
             .options()
             .get(flash_core::OptionId::TAB_WIDTH, view, Some(doc))
@@ -429,33 +444,23 @@ fn preview_of<'a>(
             _ => None,
         }
         .unwrap_or_else(|| editor.tab_width());
-        Some(Shown::Lines { text, line, tab })
-    };
+        return Some(Shown::Lines {
+            text,
+            doc: Some(document),
+            line,
+            tab,
+        });
+    }
     let in_file = |path: &std::path::Path, line: usize| match picker.preview_of(path)? {
         Preview::Text(text) => Some(Shown::Lines {
             text,
+            doc: None,
             line,
             tab: editor.tab_width(),
         }),
         other => other.placeholder().map(Shown::Placeholder),
     };
     match target {
-        PickTarget::Document(doc) => {
-            // Where the focused view (else any view) has its cursor.
-            let view = view_of(*doc);
-            let at = view.and_then(|v| editor.cursor_position(v)).unwrap_or(0);
-            in_doc(*doc, at, view)
-        }
-        PickTarget::Jump { doc, marker, view } => in_doc(
-            *doc,
-            editor.picker_jump_cursor(*view, *doc, *marker)?,
-            view_of(*doc),
-        ),
-        PickTarget::Place {
-            open: Some((doc, _)),
-            range,
-            ..
-        } => in_doc(*doc, range.start, view_of(*doc)),
         PickTarget::Place {
             path,
             open: None,
@@ -466,11 +471,8 @@ fn preview_of<'a>(
             line_col.map_or(0, |lc| lc.line.saturating_sub(1) as usize),
         ),
         PickTarget::Path(path) => in_file(path, 0),
-        PickTarget::Lsp(l) => match l.open {
-            Some((doc, _, at)) if editor.document(doc).is_some() => in_doc(doc, at, view_of(doc)),
-            _ => in_file(&l.path, l.line as usize),
-        },
-        PickTarget::Command(_) => None,
+        PickTarget::Lsp(l) => in_file(&l.path, l.line as usize),
+        _ => None,
     }
 }
 
@@ -478,26 +480,43 @@ fn preview_of<'a>(
 /// next multiple of `tab`: read grapheme by grapheme from the line's
 /// start, stopping once the columns are filled, so a megabyte line costs
 /// what is shown. `None` past the last line.
-fn visible_line(text: &Text, n: usize, cells: usize, tab: usize) -> Option<String> {
+fn visit_line(
+    text: &Text,
+    n: usize,
+    cells: usize,
+    tab: usize,
+    mut draw: impl FnMut(usize, usize, &str, usize),
+) -> Option<()> {
     let range = text.line_range(n).ok()?;
     let tab = tab.clamp(1, 255);
-    let mut out = String::new();
     let (mut at, mut column) = (range.start, 0);
     let graphemes = text.graphemes(range.start, Direction::Forward).ok()?;
     for g in graphemes {
         if at >= range.end || column >= cells {
             break;
         }
-        at += g.len();
-        if g == "\t" {
-            let n = tab - column % tab;
-            out.extend(std::iter::repeat_n(' ', n));
-            column += n;
+        let width = if g == "\t" {
+            tab - column % tab
         } else {
-            out.push_str(&g);
-            column += text_cells(&g);
-        }
+            text_cells(&g)
+        };
+        draw(at, column, &g, width);
+        column += width;
+        at += g.len();
     }
+    Some(())
+}
+
+#[cfg(test)]
+fn visible_line(text: &Text, n: usize, cells: usize, tab: usize) -> Option<String> {
+    let mut out = String::new();
+    visit_line(text, n, cells, tab, |_, _, g, width| {
+        if g == "\t" {
+            out.extend(std::iter::repeat_n(' ', width));
+        } else {
+            out.push_str(g);
+        }
+    })?;
     Some(out)
 }
 
