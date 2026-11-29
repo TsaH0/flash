@@ -834,6 +834,11 @@ impl Host {
         boundary::settle(editor, &self.shared, owner, before, result)
     }
 
+    /// The user's shell, for `path.shell()` (`$SHELL` until set).
+    pub fn set_shell(&self, shell: &str) {
+        *self.shared.shell.borrow_mut() = shell.to_owned();
+    }
+
     /// The home directory and the directory Flash started in, for
     /// `path.home()` and `path.start()`.
     pub fn set_places(&self, home: &Path, start: &Path) {

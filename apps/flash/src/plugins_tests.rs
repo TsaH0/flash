@@ -2267,3 +2267,115 @@ fn unload_kills_terminal() {
         }
     }
 }
+
+// ---- Stage 13d-2 T8: the bundled terminal plugin ----
+
+/// The bundled plugins started in a temporary start directory, with real
+/// terminals, `sh` as the shell, and `lazygit` a stub script there: it
+/// says so, echoes `esc` as `got-esc`, and exits on `q`.
+fn terminal_plugin_session() -> (
+    tempfile::TempDir,
+    Editor,
+    Plugins,
+    std::sync::mpsc::Receiver<crate::terminals::TermMsg>,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let stub = t.join("lazygit");
+    fs::write(
+        &stub,
+        "#!/bin/sh\nstty -icanon -echo min 1\necho lazygit-stub\nesc=$(printf '\\033')\n\
+         while :; do c=$(dd bs=1 count=1 2>/dev/null)\n\
+         case \"$c\" in q) exit 0;; \"$esc\") echo got-esc;; esac; done\n",
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut ed = Editor::new(100, 30);
+    let doc = ed.open(Text::from("abc"), None);
+    ed.open_view(doc).unwrap();
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    plugins.set_shell("sh");
+    plugins.which.insert("lazygit".into(), Some(stub));
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_terminals(crate::terminals::Terminals::new(move |m| {
+        tx.send(m).is_ok()
+    }));
+    plugins.load_init(&mut ed, None);
+    plugins.serve_startup(&mut ed);
+    (dir, ed, plugins, rx)
+}
+
+/// The panels open, by title.
+fn panel_titles(ed: &Editor) -> Vec<String> {
+    ed.panels().map(|p| p.title.to_string()).collect()
+}
+
+#[test]
+fn ctrl_slash_toggles_shell_dock_and_the_same_shell_comes_back() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    keys(&mut ed, &mut plugins, "C-/");
+    assert_eq!(panel_titles(&ed), ["terminal"], "{}", ed.message());
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    keys(&mut ed, &mut plugins, "x = 4 2 ret e c h o space $ x ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).lines().any(|l| l == "42")
+    });
+    let shell = ed.view(ed.focus().unwrap()).unwrap().doc();
+    // C-_ (what many terminals send for C-/) hides it, from terminal mode.
+    keys(&mut ed, &mut plugins, "C-_");
+    assert!(panel_titles(&ed).is_empty());
+    assert_ne!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    // The same shell, its variable still set.
+    keys(&mut ed, &mut plugins, "C-/");
+    assert_eq!(ed.view(ed.focus().unwrap()).unwrap().doc(), shell);
+    keys(&mut ed, &mut plugins, "e c h o space $ x $ x ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).lines().any(|l| l == "4242")
+    });
+    // `esc esc` leaves terminal mode; `i` goes back in.
+    keys(&mut ed, &mut plugins, "esc esc");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    keys(&mut ed, &mut plugins, "i");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+}
+
+#[test]
+fn shell_exit_closes_dock() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    keys(&mut ed, &mut plugins, "C-/");
+    let shell = ed.view(ed.focus().unwrap()).unwrap().doc();
+    keys(&mut ed, &mut plugins, "e x i t ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| panel_titles(ed).is_empty());
+    assert!(ed.document(shell).is_none(), "its buffer goes");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    // A new shell next time.
+    keys(&mut ed, &mut plugins, "C-/");
+    assert_eq!(panel_titles(&ed), ["terminal"]);
+    assert_ne!(ed.view(ed.focus().unwrap()).unwrap().doc(), shell);
+}
+
+#[test]
+fn space_g_opens_lazygit_float_whose_esc_goes_at_once_and_q_closes_it() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    keys(&mut ed, &mut plugins, "space G");
+    assert_eq!(panel_titles(&ed), ["lazygit"], "{}", ed.message());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).contains("lazygit-stub")
+    });
+    // No timeout passes: `esc` is sent as it is pressed.
+    keys(&mut ed, &mut plugins, "esc");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).contains("got-esc")
+    });
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    keys(&mut ed, &mut plugins, "q");
+    term_until(&mut ed, &mut plugins, &rx, |ed| panel_titles(ed).is_empty());
+}

@@ -145,6 +145,29 @@ const SHIPPED: &[Bundled] = &[
         // None: it reads buffers and marks them.
         defaults: &[],
     },
+    Bundled {
+        name: "terminal",
+        files: &[
+            (
+                MANIFEST,
+                include_str!("../../../plugins/terminal/plugin.toml"),
+            ),
+            (
+                "init.luau",
+                include_str!("../../../plugins/terminal/init.luau"),
+            ),
+        ],
+        // The shells it may start as `$SHELL`, and lazygit, in the start
+        // directory (DECISIONS 162).
+        defaults: &[
+            "run:sh",
+            "run:bash",
+            "run:zsh",
+            "run:fish",
+            "run:lazygit",
+            "fs.read:.",
+        ],
+    },
 ];
 
 /// Test packages, in test builds only.

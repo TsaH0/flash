@@ -1549,6 +1549,22 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         let doc = ed.open_scratch(ed.acting(), spec).map_err(ext)?;
         lua.create_any_userdata(Buffer(doc))
     });
+    // `ed:buffer_close(buffer)`: the plugin's own buffer and its views go
+    // (a terminal's program too; Stage 13d-2).
+    reg.add_method_mut("buffer_close", |lua, ed, b: AnyUserData| {
+        let doc = buffer_of(&b)?;
+        ed.close_scratch(ed.acting(), doc).map_err(ext)?;
+        noted(
+            lua,
+            flash_core::Effects {
+                resize: true,
+                selection: true,
+                requests: true,
+                ..flash_core::Effects::default()
+            },
+        );
+        Ok(())
+    });
     // `ed:set_text(buffer, text)`: the plugin's own buffer, whole.
     reg.add_method_mut("set_text", |lua, ed, (b, text): (AnyUserData, String)| {
         if text.len() > MAX_TEXT_BYTES {

@@ -88,6 +88,15 @@ impl Editor {
         self.scratch.get(doc).map(|e| e.owner)
     }
 
+    /// Closes scratch buffer `doc` of `owner`'s (a terminal's program
+    /// goes with it; Stage 13d-2).
+    pub fn close_scratch(&mut self, owner: Owner, doc: DocumentId) -> Result<(), EditorError> {
+        if self.scratch_owner(doc) != Some(owner) {
+            return Err(EditorError::Plugin("not a buffer of this plugin"));
+        }
+        self.close_document(doc)
+    }
+
     /// Part of `remove_owner`: `owner`'s scratch buffers close.
     pub(super) fn close_scratch_of(&mut self, owner: Owner) {
         let theirs: Vec<DocumentId> = self

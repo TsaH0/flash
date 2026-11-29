@@ -169,3 +169,22 @@ fn terminals_are_capped_per_plugin_and_kill_keeps_the_buffer() {
     ));
     assert!(ed.is_terminal(doc), "the buffer stays a terminal");
 }
+
+#[test]
+fn a_plugin_closes_only_its_own_buffers() {
+    let (mut ed, _, doc, owner) = terminal();
+    let other = ed.new_owner("u").unwrap();
+    assert_eq!(
+        ed.close_scratch(other, doc),
+        Err(EditorError::Plugin("not a buffer of this plugin"))
+    );
+    ed.take_requests();
+    ed.close_scratch(owner, doc).unwrap();
+    assert!(ed.document(doc).is_none());
+    // Its program goes with it.
+    assert!(
+        ed.take_requests()
+            .iter()
+            .any(|r| matches!(r, Request::TerminalClose { doc: d } if *d == doc))
+    );
+}

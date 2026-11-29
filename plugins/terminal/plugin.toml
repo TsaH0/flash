@@ -1,0 +1,24 @@
+# Terminal (Stage 13d-2): bundled, loaded on first use. A shell in a
+# bottom dock on C-/ (a terminal without the kitty keyboard protocol, tmux
+# among them, sends it as 0x1f: read as C-7, and C-_ by some), and lazygit
+# in a float on space G.
+name = "terminal"
+api = 1
+# Its defaults grant these (DECISIONS 162); [plugins.terminal] allow =
+# [...] in config.toml replaces them. $SHELL is run by its path, granted
+# by the name it resolves from.
+capabilities = ["run:sh", "run:bash", "run:zsh", "run:fish", "run:lazygit", "fs.read:."]
+commands = [
+    ["terminal-toggle", "Show or hide the shell dock (the same shell while it runs)"],
+    ["lazygit", "lazygit in a float; q in lazygit closes it"],
+    ["terminal-esc", "Send esc to the focused terminal at once (bound in lazygit's pane)"],
+]
+keys = [
+    ["normal", "C-/", "terminal-toggle"],
+    ["normal", "C-_", "terminal-toggle"],
+    ["normal", "C-7", "terminal-toggle"],
+    ["terminal", "C-/", "terminal-toggle"],
+    ["terminal", "C-_", "terminal-toggle"],
+    ["terminal", "C-7", "terminal-toggle"],
+    ["normal", "space G", "lazygit"],
+]
