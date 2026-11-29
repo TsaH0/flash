@@ -1161,3 +1161,35 @@ fn a_task_asks_the_language_server_for_symbols_and_its_own_request() {
     h.resume_due(&mut ed, FRAME);
     assert_eq!(ed.message(), "yes main function 3 nil method not found");
 }
+
+// ---- Stage 13c-3 D9: read-only marks ----
+
+#[test]
+fn a_read_only_mark_refuses_edits_inside_it() {
+    let (mut ed, view) = editor("> abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("guard", "", function(ed)
+            ed:notify("marked " .. ed:mark(ed:focus(), { 0, 2 }, "ui.mark", { read_only = true }))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "guard"), "marked 1");
+    let text = |ed: &Editor| ed.view_document(view).unwrap().1.text().to_string();
+    ed.set_selection(view, Selection::point(1)).unwrap();
+    press(&mut ed, "i x esc");
+    assert_eq!(text(&ed), "> abc");
+    assert!(ed.message().contains("read-only"), "{}", ed.message());
+    // At its end, typing goes in.
+    ed.set_selection(view, Selection::point(2)).unwrap();
+    press(&mut ed, "i y esc");
+    assert_eq!(text(&ed), "> yabc");
+    // Deleting the prompt is refused too.
+    ed.set_selection(view, Selection::single(Range::new(0, 3)))
+        .unwrap();
+    press(&mut ed, "d");
+    assert_eq!(text(&ed), "> yabc");
+}
