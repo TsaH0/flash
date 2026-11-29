@@ -158,16 +158,24 @@ function M.apply_lsp(text, edits)
             return #text
         end
         local s = starts[l]
-        local e = starts[l + 1] or #text
+        -- The line without its terminator: a column past its end is its
+        -- end (as the protocol says), never the next line's start.
+        local e = starts[l + 1] and starts[l + 1] - 1 or #text
         local line = string.sub(text, s + 1, e)
+        line = string.gsub(line, "\r$", "")
         return s + utf16_to_byte(line, pos.character)
     end
     local list = {}
-    for _, e in ipairs(edits) do
-        list[#list + 1] = { offset(e.range.start), offset(e.range["end"]), e.newText or "" }
+    for i, e in ipairs(edits) do
+        list[#list + 1] = { offset(e.range.start), offset(e.range["end"]), e.newText or "", i }
     end
+    -- By start, and edits at one start in the order the server gave them
+    -- (`table.sort` is not stable).
     table.sort(list, function(x, y)
-        return x[1] < y[1]
+        if x[1] ~= y[1] then
+            return x[1] < y[1]
+        end
+        return x[4] < y[4]
     end)
     local out, at = {}, 0
     for _, e in ipairs(list) do
