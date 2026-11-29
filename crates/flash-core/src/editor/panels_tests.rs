@@ -339,3 +339,19 @@ fn focus_comes_back_however_the_panel_took_it() {
     assert_eq!(ed.panels().count(), 0, "the panel went with its pane");
     assert_eq!(ed.focus(), Some(b), "back to the tile it came from");
 }
+
+#[test]
+fn a_panel_has_at_most_max_panes() {
+    let (mut ed, _, _) = editor();
+    let p = ed.new_owner("p").unwrap();
+    let a = pane_doc(&mut ed, p, "a");
+    let views = ed.views().count();
+    let mut s = spec(float(0), &[None; super::panels::MAX_PANES + 1], 0);
+    for pane in &mut s.panes {
+        pane.doc = a;
+    }
+    assert!(ed.open_panel(p, s.clone(), None).is_err());
+    assert_eq!(ed.views().count(), views, "no view made");
+    s.panes.truncate(super::panels::MAX_PANES);
+    assert!(ed.open_panel(p, s, None).is_ok());
+}

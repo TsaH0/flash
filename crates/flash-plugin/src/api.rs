@@ -80,9 +80,18 @@ fn panel_spec(t: &Table) -> mlua::Result<flash_core::PanelSpec> {
         other => return Err(err(format!("panel: kind {other:?}: float or dock"))),
     };
     let panes: Table = t.get("panes")?;
+    // Counted before it is read (the editor refuses more too).
+    if panes.raw_len() > flash_core::MAX_PANES {
+        return Err(err(format!(
+            "panel: at most {} panes",
+            flash_core::MAX_PANES
+        )));
+    }
     let mut list = Vec::new();
-    for pane in panes.sequence_values::<Table>() {
-        let pane = pane?;
+    for pane in bulk(&panes, "panel: panes")? {
+        let Value::Table(pane) = pane else {
+            return Err(err("panel: each pane is a table {buffer = b, ...}"));
+        };
         let b: AnyUserData = pane.get("buffer")?;
         list.push(flash_core::PaneSpec {
             doc: buffer_of(&b)?,
@@ -90,8 +99,13 @@ fn panel_spec(t: &Table) -> mlua::Result<flash_core::PanelSpec> {
             primary: pane.get::<Option<bool>>("primary")?.unwrap_or(false),
         });
     }
-    let text =
-        |k: &str| -> mlua::Result<String> { Ok(t.get::<Option<String>>(k)?.unwrap_or_default()) };
+    let text = |k: &str| -> mlua::Result<String> {
+        let s = t.get::<Option<String>>(k)?.unwrap_or_default();
+        if s.len() > MAX_TEXT_BYTES {
+            return Err(err(format!("panel: {k} over {MAX_TEXT_BYTES} bytes")));
+        }
+        Ok(s)
+    };
     Ok(flash_core::PanelSpec {
         kind,
         title: text("title")?,
