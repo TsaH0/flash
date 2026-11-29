@@ -2720,18 +2720,32 @@ fn the_status_line_is_one_plain_row_with_the_position_before_the_message() {
     assert!(!s.contains(" NORMAL "), "no badge: {s:?}");
 }
 
+/// The one-row status line draws no mode badge (`4cb5e1a`), so a mode's
+/// `ui.statusline.<mode>` is refused, not silently ignored (owner,
+/// 2026-11-29, after the audit).
 #[test]
-fn mode_badge_scopes_are_accepted_by_name_only() {
+fn mode_badge_scopes_are_refused() {
     let mut ed = Editor::new(30, 3);
     ed.load_config(
         "test",
-        Some("[theme]\n\"ui.statusline.mymode\" = \"bold\"\n\"ui.statusline.a.b\" = \"bold\"\n"),
+        Some(
+            "[theme]\n\"ui.statusline.normal\" = \"bold\"\n\"ui.statusline.insert\" = \"bold\"\n\"ui.statusline.select\" = \"bold\"\n\"ui.statusline.mymode\" = \"bold\"\n\"ui.statusline\" = \"bold\"\n",
+        ),
     );
-    let errors = ed.config_errors();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        format!("{errors:?}").contains("ui.statusline.a.b"),
-        "{errors:?}"
+    let errors: Vec<&str> = ed
+        .config_errors()
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            "theme.\"ui.statusline.insert\"",
+            "theme.\"ui.statusline.mymode\"",
+            "theme.\"ui.statusline.normal\"",
+            "theme.\"ui.statusline.select\"",
+        ],
+        "only the status line's own scope is kept"
     );
 }
 
