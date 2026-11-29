@@ -98,6 +98,11 @@ pub enum EditorEvent {
     Plugin {
         id: u64,
     },
+    /// `doc`'s diagnostics changed: a server's batch replaced them, or
+    /// they were cleared (Stage 13e review).
+    DiagnosticsChanged {
+        doc: DocumentId,
+    },
 }
 
 impl EditorEvent {
@@ -116,6 +121,7 @@ impl EditorEvent {
             EditorEvent::Visible { .. } => EventKinds::VISIBLE,
             EditorEvent::Pending { .. } => EventKinds::PENDING,
             EditorEvent::Plugin { .. } => EventKinds::PLUGIN,
+            EditorEvent::DiagnosticsChanged { .. } => EventKinds::DIAGNOSTICS,
         }
     }
 }
@@ -148,6 +154,9 @@ impl EventKinds {
     pub const PENDING: EventKinds = EventKinds(512);
     /// Plugins' own events (Stage 13c). Not in [`ALL`](EventKinds::ALL).
     pub const PLUGIN: EventKinds = EventKinds(1024);
+    /// A document's diagnostics changed (Stage 13e review). Not in
+    /// [`ALL`](EventKinds::ALL): asked for by name.
+    pub const DIAGNOSTICS: EventKinds = EventKinds(2048);
     /// Every kind but [`VISIBLE`](EventKinds::VISIBLE).
     pub const ALL: EventKinds = EventKinds(255);
     pub const NONE: EventKinds = EventKinds(0);
@@ -478,7 +487,8 @@ impl Editor {
             EditorEvent::DocumentChanged { doc, .. }
             | EditorEvent::BufferOpened { doc }
             | EditorEvent::BufferClosed { doc }
-            | EditorEvent::Saved { doc } => Some(doc),
+            | EditorEvent::Saved { doc }
+            | EditorEvent::DiagnosticsChanged { doc } => Some(doc),
             _ => view.and_then(|v| self.views.get(v)).map(|v| v.doc),
         };
         if let Some(name) = &filter.name {

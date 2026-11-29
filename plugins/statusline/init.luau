@@ -1,6 +1,8 @@
 -- The status line (Stage 13e D6): segments after the position, as the
 -- owner's lualine has them: `main +3 ~1 -2` (git's service: what its
 -- signs keep), `E2 W1` (the buffer's diagnostics), `rust` (its language).
+-- They are made again only when the view, its revision or mode, git's
+-- counts or the diagnostics change.
 -- The mode, the file name and the position are the status line's own.
 
 local ed = ...
@@ -54,10 +56,11 @@ ed:segment("language", function(ed, v)
 end)
 
 -- What the segments show also changes without an edit: git's counts and
--- branch (its event), and diagnostics (no event: looked at each second).
+-- branch, and a buffer's diagnostics. Both come as events; nothing is
+-- looked at while the editor is idle.
 ed:on("plugin", { name = "git:changed" }, function(ed)
     ed:segments_stale()
 end)
-ed:every(1000, function(ed)
+ed:on("diagnostics", function(ed)
     ed:segments_stale()
 end)
