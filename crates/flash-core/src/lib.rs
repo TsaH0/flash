@@ -12,6 +12,7 @@ pub mod editor;
 pub mod file;
 pub mod fsjob;
 pub mod increment;
+pub mod indent;
 pub mod layout;
 pub mod lsp;
 pub mod marker;

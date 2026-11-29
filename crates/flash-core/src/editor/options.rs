@@ -68,6 +68,10 @@ impl OptionId {
     /// How long a key sequence is pending before hooks are told to show
     /// it (Stage 13c, which-key).
     pub const WHICH_KEY_MS: OptionId = OptionId::at(23);
+    /// New lines keep the indent, brackets add and remove a level, Tab
+    /// and Backspace go by indent stops (owner request 2026-11-30,
+    /// DECISIONS 165).
+    pub const AUTO_INDENT: OptionId = OptionId::at(24);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -223,7 +227,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 24] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 25] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -388,6 +392,12 @@ impl Options {
                     max: 60_000,
                 },
                 OptionValue::Int(500),
+            ),
+            (
+                "auto-indent",
+                "In insert mode, a new line keeps its line's indent (one level more after an opening bracket), a typed closing bracket takes its opener's indent, and Tab and Backspace go by indent levels. The level is the file's (detected), else tab-width spaces.",
+                OptionKind::Bool,
+                OptionValue::Bool(true),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
