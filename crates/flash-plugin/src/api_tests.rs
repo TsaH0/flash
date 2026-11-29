@@ -485,3 +485,27 @@ fn a_mode_change_from_a_script_is_reported() {
     assert!(fx.mode);
     assert_eq!(ed.view(v).unwrap().mode(), ModeId::INSERT);
 }
+
+#[test]
+fn indent_is_the_editors_level() {
+    // DECISIONS 165: what the editor indents with, for formatters.
+    for (src, want) in [
+        ("x\n", "4 false"),
+        ("a {\n  b\n}\n", "2 false"),
+        ("a {\n\tb\n}\n", "4 true"),
+    ] {
+        let (mut ed, _) = editor(src);
+        let h = plugin(
+            &mut ed,
+            r#"
+            local ed = ...
+            ed:command("t", "", function(ed)
+                local width, tabs = ed:indent(ed:focus())
+                ed:notify(width .. " " .. tostring(tabs))
+            end)
+            "#,
+        );
+        assert_eq!(t(&mut ed), want, "{src:?}");
+        assert_eq!(h.take_error(), None);
+    }
+}

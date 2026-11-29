@@ -82,6 +82,17 @@ quotes, and backticks in Insert mode. Type the closing delimiter to move past
 it, or press Backspace between an empty pair to remove both characters.
 Auto-pairing is off by default and does not change pasted text.
 
+Insert mode indents as you type. Enter keeps the line's indent and adds one
+level after `{`, `(` or `[` (or after `:` in Python). Between a bracket and its
+closer, the closer moves to its own line. A closing bracket typed on a blank
+line takes its opener's indent. `o` and `O` open indented lines, and `x c`
+keeps the indent of the line it changes. Tab and Backspace move between indent
+stops. Each file's indent is detected from its text (tabs, or a number of
+spaces), else it is `tab-width` spaces. `>`, `<` and the format plugin use the
+same indent: when a project has no `.clang-format`, clang-format and the
+language server's formatting are told it. Set `auto-indent = false` under
+`[options]` to type plain line breaks and tabs.
+
 In Normal mode, when the cursor rests on a word for a moment, Flash gives the
 word's other whole-word occurrences on screen a gray background. Moving or
 editing clears them. Restyle them with `"ui.cursor-word"` under `[theme]`, or

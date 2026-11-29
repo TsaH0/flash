@@ -1406,6 +1406,19 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .ok_or_else(|| err("no such view"))?;
         Ok(ed.language_name(view.doc()).map(str::to_owned))
     });
+    // `ed:indent(v)`: the indent level view `v`'s document uses, as the
+    // editor indents (its detected style, else `tab-width` spaces): the
+    // width in columns and whether it is a tab (DECISIONS 165).
+    reg.add_method("indent", |_, ed, v: AnyUserData| {
+        let view = view_of(&v)?;
+        let (vw, _) = ed.view_document(view).ok_or_else(|| err("no such view"))?;
+        let tab = vw.options().tab_width;
+        let style = ed.indent_style(view).ok_or_else(|| err("no such view"))?;
+        Ok((
+            style.width(tab),
+            style == flash_core::indent::IndentStyle::Tabs,
+        ))
+    });
     // ---- What the explorer and `:plugin-panel` read (Stage 13a-2 T7) ----
     // `ed:path(v)`: the file view `v` shows (its exact form), or nil.
     reg.add_method("path", |_, ed, v: AnyUserData| {
