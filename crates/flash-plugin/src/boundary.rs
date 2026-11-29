@@ -50,6 +50,12 @@ pub(crate) struct Shared {
     /// The event tables' field names and kinds, made once (owner review
     /// of 12c, hook option 2).
     names: std::cell::OnceCell<Names>,
+    /// The frozen event table of the last delivery round, and the events
+    /// it was made from: every hook of a round given the same events gets
+    /// the same table (Stage 13a-1).
+    events: std::cell::RefCell<Option<(u64, Vec<EditorEvent>, Table)>>,
+    /// Safepoints left before the interrupt reads the clock again.
+    ticks: Cell<u16>,
 }
 
 /// The strings an event table is made of.
@@ -158,11 +164,25 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         cached_views: Cell::new(0),
         views: std::cell::OnceCell::new(),
         names: std::cell::OnceCell::new(),
+        events: std::cell::RefCell::new(None),
+        ticks: Cell::new(0),
     });
     let clock = Rc::clone(&shared);
-    lua.set_interrupt(move |_| match clock.deadline.get() {
-        Some(due) if Instant::now() >= due => Err(mlua::Error::external(Interrupt)),
-        _ => Ok(VmState::Continue),
+    // The clock is read every `CLOCK_EVERY` safepoints, not at each:
+    // reading it at each made a tight loop 5.3× slower (12b M3; Stage
+    // 13a-1). `enter` zeroes the count, so an entry's first safepoint
+    // checks.
+    lua.set_interrupt(move |_| {
+        let left = clock.ticks.get();
+        if left > 0 {
+            clock.ticks.set(left - 1);
+            return Ok(VmState::Continue);
+        }
+        clock.ticks.set(CLOCK_EVERY);
+        match clock.deadline.get() {
+            Some(due) if Instant::now() >= due => Err(mlua::Error::external(Interrupt)),
+            _ => Ok(VmState::Continue),
+        }
     });
     let views = lua.create_table()?;
     lua.set_named_registry_value(VIEWS, &views)?;
@@ -242,6 +262,7 @@ fn enter(
         )));
     }
     shared.depth.set(depth + 1);
+    shared.ticks.set(0);
     let outer = shared.deadline.get();
     shared
         .deadline
@@ -418,7 +439,7 @@ pub(crate) fn hook_body(
         if now >= due {
             return settle(ed, &shared, owner, before, Err(PluginError::Interrupted));
         }
-        let result = event_tables(&lua, ed, events)
+        let result = round_tables(&lua, &shared, ed, events)
             .and_then(|batch| Ok((lua.registry_value::<Function>(&key)?, batch)))
             .map_err(classify)
             .and_then(|(f, batch)| {
@@ -483,6 +504,29 @@ fn view_key(v: ViewId) -> LightUserData {
     LightUserData(std::ptr::without_provenance_mut(v.data().as_ffi() as usize))
 }
 
+/// Safepoints between two reads of the clock by the interrupt.
+const CLOCK_EVERY: u16 = 256;
+
+/// The frozen event tables for `events` in this delivery round: made by
+/// the round's first hook given these events, reused by the rest.
+fn round_tables(
+    lua: &Lua,
+    shared: &Shared,
+    ed: &Editor,
+    events: &[EditorEvent],
+) -> mlua::Result<Table> {
+    let round = ed.delivery_round();
+    if let Some((r, seen, table)) = &*shared.events.borrow()
+        && *r == round
+        && seen.as_slice() == events
+    {
+        return Ok(table.clone());
+    }
+    let table = event_tables(lua, ed, events)?;
+    *shared.events.borrow_mut() = Some((round, events.to_vec(), table.clone()));
+    Ok(table)
+}
+
 /// `{kind = "document", revision = n}`, `{kind = "selection", view = v}`,
 /// `{kind = "mode", view = v, mode = name}`, `{kind = "view-opened" |
 /// "view-closed", view = v}`, in order.
@@ -523,8 +567,12 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
             }
             _ => continue,
         }
+        // Shared by the round's hooks: frozen, so none sees another's
+        // change (Stage 13a-1).
+        t.set_readonly(true);
         batch.raw_push(t)?;
     }
+    batch.set_readonly(true);
     Ok(batch)
 }
 

@@ -438,4 +438,6 @@ mod lines_tests;
 #[cfg(test)]
 mod operator_tests;
 #[cfg(test)]
+mod platform_tests;
+#[cfg(test)]
 mod review_tests;

@@ -32,6 +32,32 @@ pub const MAX_ARG_BYTES: usize = 64 << 10;
 /// Luau numbers hold integers exactly up to here.
 const EXACT: i64 = 1 << 53;
 
+/// A hook filter table: `pane` (a View), `mode` (a mode's name),
+/// `language` (a language's name); any other key is refused.
+fn hook_filter(ed: &Editor, t: &Table) -> mlua::Result<flash_core::HookFilter> {
+    let mut filter = flash_core::HookFilter::default();
+    for pair in t.pairs::<String, Value>() {
+        let (key, value) = pair?;
+        match (key.as_str(), value) {
+            ("pane", Value::UserData(v)) => filter.view = Some(view_of(&v)?),
+            ("mode", Value::String(m)) => {
+                let name = m.to_str()?;
+                filter.mode = Some(
+                    ed.modes()
+                        .id(&name)
+                        .ok_or_else(|| err(format!("no mode {:?}", &*name)))?,
+                );
+            }
+            ("language", Value::String(l)) => filter.language = Some(l.to_str()?.to_owned()),
+            ("pane" | "mode" | "language", _) => {
+                return Err(err(format!("filter key {key:?} has the wrong type")));
+            }
+            _ => return Err(err(format!("unknown filter key {key:?}"))),
+        }
+    }
+    Ok(filter)
+}
+
 fn err(message: impl Into<String>) -> mlua::Error {
     mlua::Error::runtime(message.into())
 }
@@ -482,11 +508,24 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
                 .map_err(ext)
         },
     );
-    reg.add_method_mut("on", |lua, ed, (kinds, f): (String, Function)| {
+    // `ed:on(kinds, fn)` or `ed:on(kinds, {pane?, mode?, language?}, fn)`:
+    // the filter is matched in Rust, before the VM (Stage 13a-1).
+    reg.add_method_mut("on", |lua, ed, args: mlua::MultiValue| {
+        let mut args = args.into_iter();
+        let kinds = match args.next() {
+            Some(Value::String(s)) => kinds_of(&s.to_str()?)?,
+            _ => return Err(err("on: kinds are a string")),
+        };
+        let (filter, f) = match (args.next(), args.next()) {
+            (Some(Value::Function(f)), None) => (flash_core::HookFilter::default(), f),
+            (Some(Value::Table(t)), Some(Value::Function(f))) => (hook_filter(ed, &t)?, f),
+            _ => return Err(err("on: expected (kinds, fn) or (kinds, filter, fn)")),
+        };
         let owner = ed.acting();
-        let kinds = kinds_of(&kinds)?;
         let body = hook_body(lua, owner, lua.create_registry_value(f)?)?;
-        ed.subscribe(kinds, owner, body).map(drop).map_err(ext)
+        ed.subscribe_filtered(kinds, filter, owner, body)
+            .map(drop)
+            .map_err(ext)
     });
     // `ed:mode(name, {insert = bool, extend = bool, cursor = "bar"})`.
     reg.add_method_mut("mode", |_, ed, (name, spec): (String, Option<Table>)| {

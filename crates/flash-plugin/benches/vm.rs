@@ -90,6 +90,51 @@ fn main() {
     let mut rows = Vec::new();
     let mut notes = Vec::new();
 
+    // ---- Stage 13a-1: the interrupt on a tight loop ----
+    const LOOP: &str = "local x = 0 for i = 1, 100000 do x = x + i end return x";
+    let plain = mlua::Lua::new();
+    let chunk = plain.load(LOOP).into_function().unwrap();
+    let bare = summary(
+        "tight loop, 100k steps, no interrupt (plain Luau)",
+        time(200, || {
+            black_box(chunk.call::<i64>(()).unwrap());
+        }),
+    );
+    let empty = mlua::Lua::new();
+    empty.set_interrupt(|_| Ok(mlua::VmState::Continue));
+    let echunk = empty.load(LOOP).into_function().unwrap();
+    let floor = summary(
+        "tight loop, 100k steps, an empty interrupt (plain Luau): mlua's floor",
+        time(200, || {
+            black_box(echunk.call::<i64>(()).unwrap());
+        }),
+    );
+    let (mut led, _) = editor("abc\n");
+    let mut lhost = Host::new(Limits::default()).unwrap();
+    lhost
+        .load(
+            &mut led,
+            "loop",
+            &format!("local ed = ... ed:command('loop', '', function() {LOOP} end)"),
+        )
+        .unwrap();
+    let with = summary(
+        "tight loop, 100k steps, interrupt set (a plugin command)",
+        time(200, || run(&mut led, "loop")),
+    );
+    assert_eq!(lhost.take_error(), None);
+    notes.push(format!(
+        "interrupt overhead on a tight loop: {:.2}x at p50 (Stage 13a-1 target <= 1.5x)",
+        with.p50 as f64 / bare.p50 as f64
+    ));
+    notes.push(format!(
+        "of which mlua's callback alone: {:.2}x at p50",
+        floor.p50 as f64 / bare.p50 as f64
+    ));
+    rows.push(bare);
+    rows.push(floor);
+    rows.push(with);
+
     // ---- M2: entries and calls ----
     let (mut ed, v) = editor("abc\n");
     let mut host = Host::new(Limits::default()).unwrap();
