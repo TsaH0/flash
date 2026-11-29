@@ -114,6 +114,8 @@ pub(crate) struct Names {
     name: LuaString,
     from: LuaString,
     data: LuaString,
+    // Stage 13e review.
+    diagnostics: LuaString,
 }
 
 impl Names {
@@ -145,6 +147,7 @@ impl Names {
             name: lua.create_string("name")?,
             from: lua.create_string("from")?,
             data: lua.create_string("data")?,
+            diagnostics: lua.create_string("diagnostics")?,
         })
     }
 }
@@ -958,10 +961,12 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
             }
             EditorEvent::BufferOpened { doc }
             | EditorEvent::BufferClosed { doc }
-            | EditorEvent::Saved { doc } => {
+            | EditorEvent::Saved { doc }
+            | EditorEvent::DiagnosticsChanged { doc } => {
                 let kind = match *e {
                     EditorEvent::BufferOpened { .. } => &n.buffer_opened,
                     EditorEvent::BufferClosed { .. } => &n.buffer_closed,
+                    EditorEvent::DiagnosticsChanged { .. } => &n.diagnostics,
                     _ => &n.saved,
                 };
                 t.raw_set(&n.kind, kind)?;
@@ -1026,6 +1031,7 @@ pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
                 "visible" => EventKinds::VISIBLE,
                 "pending" => EventKinds::PENDING,
                 "plugin" => EventKinds::PLUGIN,
+                "diagnostics" => EventKinds::DIAGNOSTICS,
                 "all" => EventKinds::ALL,
                 other => {
                     return Err(mlua::Error::runtime(format!(

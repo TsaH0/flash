@@ -2786,9 +2786,15 @@ fn trouble_follows_new_diagnostics_and_edits() {
     diagnose(&mut ed, a, &[(0, 3, "error", "bad")]);
     keys(&mut ed, &mut plugins, "space q b");
     assert_eq!(pane(&ed, 1), "a.rs  (1)\n  E 1:1  bad");
-    // New diagnostics come without an event: read within a second.
+    // Open and idle: once the opening's own refresh has run, nothing is
+    // timed (review of 13e: no polling; an unchanged list arms nothing).
+    let later = ed.now().saturating_add(Duration::from_millis(250));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.deadline(), None);
+    // New diagnostics are an event: the list follows 200 ms after.
     diagnose(&mut ed, a, &[(0, 3, "error", "bad"), (11, 14, "hint", "h")]);
-    let later = ed.now().saturating_add(Duration::from_millis(1100));
+    let later = ed.now().saturating_add(Duration::from_millis(250));
     ed.tick_at(later);
     pump(&mut ed, &mut plugins);
     assert_eq!(pane(&ed, 1), "a.rs  (2)\n  E 1:1  bad\n  H 2:5  h");
@@ -2801,6 +2807,12 @@ fn trouble_follows_new_diagnostics_and_edits() {
     ed.tick_at(later);
     pump(&mut ed, &mut plugins);
     assert_eq!(pane(&ed, 1), "a.rs  (2)\n  E 2:1  bad\n  H 3:5  h");
+    // The last diagnostics cleared: the list says so.
+    diagnose(&mut ed, a, &[]);
+    let later = ed.now().saturating_add(Duration::from_millis(250));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(pane(&ed, 1), "  nothing");
     // `q` closes it, from the dock.
     ed.set_focus(dock).unwrap();
     keys(&mut ed, &mut plugins, "q");
@@ -3136,7 +3148,10 @@ fn segments(ed: &Editor) -> Vec<String> {
 fn statusline_segments_show_branch_diff_diagnostics_language() {
     let (_d, mut ed, mut plugins) = statusline_session(true, "1\nTWO\n3\nnew\n");
     assert_eq!(segments(&ed), ["main +1 ~1", "rust"], "{}", ed.message());
+    // Idle: nothing is timed (review of 13e: no polling).
+    assert_eq!(ed.deadline(), None);
     let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    // New diagnostics are an event: shown at once, with no key or tick.
     diagnose(
         &mut ed,
         doc,
@@ -3146,11 +3161,13 @@ fn statusline_segments_show_branch_diff_diagnostics_language() {
             (6, 7, "error", "e2"),
         ],
     );
-    // No event for diagnostics: shown within a second.
-    let later = ed.now().saturating_add(Duration::from_millis(1100));
-    ed.tick_at(later);
     pump(&mut ed, &mut plugins);
     assert_eq!(segments(&ed), ["main +1 ~1", "E2 W1", "rust"]);
+    // The last ones cleared: gone at once.
+    diagnose(&mut ed, doc, &[]);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(segments(&ed), ["main +1 ~1", "rust"]);
+    assert_eq!(ed.deadline(), None);
 }
 
 #[test]

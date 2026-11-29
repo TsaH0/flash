@@ -1,8 +1,8 @@
 -- Trouble (Stage 13e D3): a bottom dock listing diagnostics (of every
 -- file a pane shows, or of the focused buffer), the focused buffer's
 -- symbols, or its TODOs. `ret` goes to an item, `p` shows it and stays,
--- `r` reads the list again, `q`/`esc` closes. The list follows edits and
--- panes opening or closing, 200 ms after the last.
+-- `r` reads the list again, `q`/`esc` closes. The list follows edits,
+-- panes opening or closing and new diagnostics, 200 ms after the last.
 
 local ed = ...
 local scan = require("./scan")
@@ -19,9 +19,6 @@ local S = {
     -- The dock's text as last set.
     text = nil,
     timer = nil,
-    -- Diagnostics come without an event: read again every second while a
-    -- diagnostics list shows.
-    poll = nil,
 }
 
 local TITLES = {
@@ -225,10 +222,7 @@ local function close(ed)
     if alive(ed) then
         ed:panel_close(S.panel)
     end
-    if S.poll then
-        S.poll:cancel()
-    end
-    S.panel, S.mode, S.poll = nil, nil, nil
+    S.panel, S.mode = nil, nil
 end
 
 -- Shows `mode`'s list, or closes the dock if it shows that list already.
@@ -256,17 +250,6 @@ local function toggle(ed, mode)
             focus = mode ~= "symbols" and 1 or nil,
         })
         ed:set("cursor-line", true, ed:panel_pane(S.panel, 1))
-    end
-    if S.poll then
-        S.poll:cancel()
-        S.poll = nil
-    end
-    if mode == "diagnostics" or mode == "buffer" then
-        S.poll = ed:every(1000, function(ed)
-            if alive(ed) then
-                refresh(ed)
-            end
-        end)
     end
     S.text = nil
     refresh(ed)
@@ -323,9 +306,10 @@ ed:command("trouble-close", "Close the trouble dock", function(ed)
     close(ed)
 end)
 
--- Edits and panes opening or closing: the list again, 200 ms after the
--- last (the dock's own buffer does not count).
-ed:on("document,view", function(ed, events)
+-- Edits, panes opening or closing, and new diagnostics: the list again,
+-- 200 ms after the last (the dock's own buffer does not count: an
+-- unchanged list is not set again).
+ed:on("document,view,diagnostics", function(ed, events)
     if not alive(ed) then
         return
     end

@@ -293,10 +293,20 @@ impl Editor {
         if let Some(lsp) = document.lsp_state_mut() {
             lsp.messages = messages;
         }
-        Effects {
+        let fx = Effects {
             markers: removed > 0 || added,
             ..Effects::default()
+        };
+        // Delivered now when the frontend hands a batch over between
+        // operations (no key need follow); inside one, at its end.
+        if removed > 0 || added {
+            let doc = batch.doc;
+            return fx.or(self.delivering(|ed| {
+                ed.emit(super::EditorEvent::DiagnosticsChanged { doc });
+                Effects::default()
+            }));
         }
+        fx
     }
 
     /// Removes `doc`'s diagnostic markers.
@@ -311,10 +321,17 @@ impl Editor {
         if let Some(lsp) = document.lsp_state_mut() {
             lsp.messages.clear();
         }
-        Effects {
+        let fx = Effects {
             markers: removed > 0,
             ..Effects::default()
+        };
+        if removed > 0 {
+            return fx.or(self.delivering(|ed| {
+                ed.emit(super::EditorEvent::DiagnosticsChanged { doc });
+                Effects::default()
+            }));
         }
+        fx
     }
 
     /// `doc`'s diagnostics as they stand now (their markers mapped through
