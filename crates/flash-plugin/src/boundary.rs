@@ -296,6 +296,9 @@ struct Seen {
     focus: Option<ViewId>,
     revision: Option<Revision>,
     selection: Option<u64>,
+    /// The editor's message serial: a message set where no `Effects`
+    /// came back (a refusal inside `Editor::request`) is still reported.
+    message: u64,
 }
 
 fn seen(ed: &Editor) -> Seen {
@@ -307,6 +310,7 @@ fn seen(ed: &Editor) -> Seen {
         selection: focus
             .zip(doc)
             .and_then(|(v, (_, d))| d.selection_version(v)),
+        message: ed.message_serial(),
     }
 }
 
@@ -340,6 +344,7 @@ fn changed(ed: &Editor, before: Seen) -> Effects {
         text,
         selection,
         scroll: selection,
+        message: after.message != before.message,
         ..Effects::default()
     }
 }
