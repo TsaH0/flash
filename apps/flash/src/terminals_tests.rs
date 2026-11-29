@@ -33,6 +33,8 @@ impl Session {
     /// Starts `sh -c script` at `cols × rows`.
     fn start(&mut self, script: &str, size: (u16, u16)) -> DocumentId {
         let doc = self.ed.open_terminal(self.owner, "sh", size).unwrap();
+        // Shown in a pane: only those are copied.
+        self.ed.open_view(doc).unwrap();
         self.terminals
             .start(Start {
                 owner: self.owner,
@@ -200,4 +202,34 @@ fn kill_hangs_up_then_kills_what_ignores_it() {
     s.until(doc, |sc| sc.exited.is_some());
     assert!(at.elapsed() < KILL_GRACE);
     assert_eq!(s.terminals.running(s.owner), 0);
+}
+
+/// Review of 13e: a terminal no pane shows is not copied when it draws;
+/// it is once a pane shows it again.
+#[test]
+fn a_hidden_terminal_is_copied_only_once_shown() {
+    let mut s = session();
+    let doc = s.start("printf one; read x; printf two; sleep 30", (20, 2));
+    s.until(doc, |sc| sc.row_text(0) == "one");
+    // Hidden: another buffer in its pane.
+    let other = s.ed.open(flash_core::Text::from("x"), None);
+    s.ed.open_view(other).unwrap();
+    s.terminals.write(doc, b"\r".to_vec());
+    // It drew (the emulator has "two") but no pane shows it: not copied.
+    let start = Instant::now();
+    while !s
+        .terminals
+        .snapshot(doc)
+        .is_some_and(|sc| (0..sc.rows).any(|y| sc.row_text(y) == "two"))
+    {
+        assert!(start.elapsed() < Duration::from_secs(5), "no output");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.terminals.refresh(&mut s.ed);
+    assert_eq!(rows(s.ed.terminal_screen(doc).unwrap()), "one\n\n");
+    // Shown again: copied, with no new output needed.
+    s.ed.open_view(doc).unwrap();
+    s.terminals.refresh(&mut s.ed);
+    assert_eq!(rows(s.ed.terminal_screen(doc).unwrap()), "one\ntwo\n");
+    s.terminals.kill(doc);
 }
