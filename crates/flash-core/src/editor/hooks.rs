@@ -109,10 +109,32 @@ pub struct HookId(pub(crate) SlotKey);
 /// A subscriber's body: the batch, and what it changed.
 pub type HookFn = dyn Fn(&mut Editor, &[EditorEvent]) -> Effects;
 
+/// Which events a subscriber gets, matched in Rust before it is called
+/// (Stage 13a-1): every field set must match; none set matches all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookFilter {
+    /// The event's document: its own, or its view's.
+    pub doc: Option<DocumentId>,
+    /// The event's view (a document change has none, and never matches).
+    pub view: Option<ViewId>,
+    /// The mode of the event's view (else of the focused view) at
+    /// delivery.
+    pub mode: Option<super::ModeId>,
+    /// The language of the event's document at delivery.
+    pub language: Option<String>,
+}
+
+impl HookFilter {
+    fn is_all(&self) -> bool {
+        *self == HookFilter::default()
+    }
+}
+
 #[derive(Clone)]
 struct Sub {
     owner: Owner,
     kinds: EventKinds,
+    filter: HookFilter,
     run: Arc<HookFn>,
 }
 
@@ -136,6 +158,8 @@ pub(crate) struct Hooks {
     /// share one budget per dispatch (owner review of 12c).
     dispatches: u64,
     dispatching: bool,
+    /// Delivery rounds so far: a round's subscribers see the same batch.
+    rounds: u64,
 }
 
 impl fmt::Debug for Hooks {
@@ -189,6 +213,19 @@ impl Editor {
         owner: Owner,
         run: impl Fn(&mut Editor, &[EditorEvent]) -> Effects + 'static,
     ) -> Result<HookId, OwnerError> {
+        self.subscribe_filtered(kinds, HookFilter::default(), owner, run)
+    }
+
+    /// [`subscribe`](Self::subscribe) to the events `filter` matches: a
+    /// batch with none is not delivered, and one with some is delivered
+    /// with only those (Stage 13a-1).
+    pub fn subscribe_filtered(
+        &mut self,
+        kinds: EventKinds,
+        filter: HookFilter,
+        owner: Owner,
+        run: impl Fn(&mut Editor, &[EditorEvent]) -> Effects + 'static,
+    ) -> Result<HookId, OwnerError> {
         self.owners.check(owner)?;
         let id = HookId(
             self.hooks
@@ -196,6 +233,7 @@ impl Editor {
                 .insert(Sub {
                     owner,
                     kinds,
+                    filter,
                     run: Arc::new(run),
                 })
                 .ok_or(OwnerError::Exhausted)?,
@@ -270,6 +308,46 @@ impl Editor {
         fx
     }
 
+    /// Whether `event` is one `filter` matches, now.
+    fn event_matches(&self, event: &EditorEvent, filter: &HookFilter) -> bool {
+        let view = match *event {
+            EditorEvent::DocumentChanged { .. } => None,
+            EditorEvent::SelectionChanged { view }
+            | EditorEvent::ModeChanged { view, .. }
+            | EditorEvent::ViewOpened { view }
+            | EditorEvent::ViewClosed { view } => Some(view),
+        };
+        let doc = match *event {
+            EditorEvent::DocumentChanged { doc, .. } => Some(doc),
+            _ => view.and_then(|v| self.views.get(v)).map(|v| v.doc),
+        };
+        if filter.view.is_some() && filter.view != view {
+            return false;
+        }
+        if filter.doc.is_some() && filter.doc != doc {
+            return false;
+        }
+        if let Some(mode) = filter.mode {
+            let shown = view.or(self.focus).and_then(|v| self.views.get(v));
+            if shown.is_none_or(|v| v.mode != mode) {
+                return false;
+            }
+        }
+        if let Some(language) = &filter.language
+            && doc.and_then(|d| self.language_name(d)) != Some(language.as_str())
+        {
+            return false;
+        }
+        true
+    }
+
+    /// The delivery round under way, or the last one: hooks of one round
+    /// are given the same events (filtered per hook), so a frontend may
+    /// build what it hands them once per round (Stage 13a-1).
+    pub fn delivery_round(&self) -> u64 {
+        self.hooks.rounds
+    }
+
     /// The dispatch under way, or the last one: which delivery a hook is
     /// called for, so hooks on one event share one budget.
     pub fn dispatch_id(&self) -> u64 {
@@ -283,6 +361,7 @@ impl Editor {
                 return fx;
             }
             let batch = std::mem::take(&mut self.hooks.queue);
+            self.hooks.rounds += 1;
             let kinds = batch.iter().fold(EventKinds::NONE, |k, e| k | e.kind());
             // The subscribers live now, in order; a nested delivery (a
             // subscriber calling `flush_events`) gets its own list.
@@ -292,14 +371,32 @@ impl Editor {
             self.hooks.scanned = subscribers.len();
             for &id in &subscribers {
                 // Unsubscribed by an earlier subscriber: its key is stale.
-                let body = match self.hooks.subs.get(id.0) {
-                    Some(s) if s.kinds.intersects(kinds) => Arc::clone(&s.run),
+                let (body, filter) = match self.hooks.subs.get(id.0) {
+                    Some(s) if s.kinds.intersects(kinds) => {
+                        let filter = (!s.filter.is_all()).then(|| s.filter.clone());
+                        (Arc::clone(&s.run), filter)
+                    }
                     _ => continue,
+                };
+                let matched: Vec<EditorEvent>;
+                let events: &[EditorEvent] = match &filter {
+                    None => &batch,
+                    Some(f) => {
+                        matched = batch
+                            .iter()
+                            .filter(|e| self.event_matches(e, f))
+                            .copied()
+                            .collect();
+                        if matched.is_empty() {
+                            continue;
+                        }
+                        &matched
+                    }
                 };
                 // Nested `handle`/`run` calls from a subscriber queue
                 // their events for the next round instead of delivering.
                 self.hooks.depth += 1;
-                fx = fx.or(body(self, &batch));
+                fx = fx.or(body(self, events));
                 self.hooks.depth -= 1;
             }
             self.hooks.scratch = subscribers;
