@@ -12,6 +12,9 @@ flash-core.workspace = true
 mlua.workspace = true
 # View IDs cross the boundary as integers (slotmap's FFI form).
 slotmap.workspace = true
+# `json.encode` / `json.decode` for plugins (Stage 13b; already
+# flash-core's, for traces).
+serde_json.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

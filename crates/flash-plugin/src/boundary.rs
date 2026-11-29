@@ -200,6 +200,9 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     math.raw_set("random", Value::Nil)?;
     math.raw_set("randomseed", Value::Nil)?;
     globals.raw_set("path", path_library(&lua)?)?;
+    // Stage 13b: no grant, no I/O.
+    globals.raw_set("json", crate::libs::json_library(&lua)?)?;
+    globals.raw_set("hash", crate::libs::hash_library(&lua)?)?;
     lua.sandbox(true)?;
     lua.set_memory_limit(limits.memory)?;
     let shared = Rc::new(Shared {
