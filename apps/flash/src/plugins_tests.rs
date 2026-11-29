@@ -3084,10 +3084,30 @@ fn git_model_patches_counts_dates_and_web_urls() {
         eq(M.date(951782400), "2000-02-29", "leap")
         local a, c, r = M.counts({ { 1, 1, 1, 1 }, { 3, 1, 3, 0 }, { 5, 0, 4, 2 } })
         eq(a .. c .. r, "211", "counts")
-        eq(M.patch("f", { "x", "y" }, { "x", "Y", "z" }, { 1, 1, 1, 2 }),
+        eq(M.patch("f", { "x", "y", "" }, { "x", "Y", "z", "" }, { 1, 1, 1, 2 }),
             "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,2 @@\n-y\n+Y\n+z\n", "patch")
-        eq(M.patch("f", { "x" }, { "x", "n" }, { 1, 0, 1, 1 }),
+        eq(M.patch("f", { "x", "" }, { "x", "n", "" }, { 1, 0, 1, 1 }),
             "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,0 +2,1 @@\n+n\n", "added")
+        -- Review of 13e: the file's end. The buffer dropped the final
+        -- newline: the last line is replaced, marked.
+        local sp = function(t) return string.split(t, "\n") end
+        eq(M.patch("f", sp("a\nb\n"), sp("a\nb"), { 2, 1, 2, 0 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-b\n+b\n\\ No newline at end of file\n", "newline dropped")
+        -- Neither has one: both last lines marked.
+        eq(M.patch("f", sp("a\nb"), sp("a\nc"), { 1, 1, 1, 1 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n", "no newlines")
+        -- One added: the last line replaced, the old one marked.
+        eq(M.patch("f", sp("a\nb"), sp("a\nb\n"), { 2, 0, 2, 1 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-b\n\\ No newline at end of file\n+b\n", "newline added")
+        -- Mid-file, nothing changes.
+        eq(M.patch("f", sp("a\nb\nc\n"), sp("a\nB\nc\n"), { 1, 1, 1, 1 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-b\n+B\n", "middle")
+        eq(M.reset_text(sp("a\nb"), sp("a\nc\n"), { 1, 1, 1, 2 }), "a\nb", "reset to no newline")
+        local e = M.edit("aé b", "aé c")
+        eq(e[1] .. ":" .. e[2] .. ":" .. e[3], "4:5:c", "edit")
+        e = M.edit("é", "è")
+        eq(e[1] .. ":" .. e[2] .. ":" .. e[3], "0:2:è", "edit on a character")
+        eq(M.edit("x", "x"), nil, "equal")
         eq(M.next_hunk({ { 1, 1, 1, 1 }, { 3, 1, 3, 0 } }, 1, 1), 2, "removed starts above")
         eq(M.next_hunk({ { 1, 1, 1, 1 }, { 3, 1, 3, 0 } }, 2, 1), 1, "wraps")
         eq(M.blame("0000000000000000000000000000000000000000 3 3 1\nauthor Not Committed Yet\nsummary x\n").committed, false, "uncommitted")
@@ -3462,4 +3482,24 @@ fn a_plugin_without_the_save_grant_cannot_save_through_format() {
     ed.run_named("save", &Context::default());
     pump(&mut ed, &mut plugins);
     assert_eq!(fs::read_to_string(&path).unwrap(), "FN A() {}\n");
+}
+
+/// Review of 13e: staging and resetting at the end of a file whose final
+/// newline differs, or that has none, through real git.
+#[test]
+fn hunks_at_the_end_of_a_file_without_a_final_newline() {
+    // Committed without one; the last line changed in the buffer.
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "a\nb", "a\nc");
+    keys(&mut ed, &mut plugins, "j space h s");
+    assert_eq!(ed.message(), "git: staged the hunk");
+    assert_eq!(git_in(&root, &["show", ":a.txt"]), "a\nc");
+    // Committed with one; the buffer dropped it.
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "a\nb\n", "a\nb");
+    keys(&mut ed, &mut plugins, "j space h s");
+    assert_eq!(ed.message(), "git: staged the hunk");
+    assert_eq!(git_in(&root, &["show", ":a.txt"]), "a\nb");
+    // Reset puts the index's text back, final newline as it is there.
+    let (_d, _root, mut ed, mut plugins) = signs_session(true, "a\nb", "a\nc\n");
+    keys(&mut ed, &mut plugins, "j space h r");
+    assert_eq!(buffer_text(&ed), "a\nb", "{}", ed.message());
 }

@@ -806,19 +806,11 @@ ed:command("git-hunk-reset", "Put the index's lines back in place of the hunk un
             return
         end
         local old = string.split(base_of(ed, file) or "", "\n")
-        local a0, an, b0, bn = h[1], h[2], h[3], h[4]
-        local n = ed:line_count(v)
-        local function start_of(line)
-            if line >= n then
-                return ed:len(v)
-            end
-            return ed:line_spans(v, { line })[1]
-        end
-        local text = {}
-        for i = a0 + 1, a0 + an do
-            text[#text + 1] = (old[i] or "") .. "\n"
-        end
-        if ed:propose(v, rev, { start_of(b0), start_of(b0 + bn), table.concat(text) }) == nil then
+        local now = ed:text(v, 0, ed:len(v))
+        -- The whole text with the hunk put back, as one minimal edit: a
+        -- final newline (or none) comes back as the index has it.
+        local edit = model.edit(now, model.reset_text(old, string.split(now, "\n"), h))
+        if edit ~= nil and ed:propose(v, rev, edit) == nil then
             ed:notify("git: the buffer changed; try again")
         end
     end)
