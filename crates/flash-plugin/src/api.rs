@@ -760,6 +760,17 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             Ok(ticket)
         },
     );
+    // `__start_secret(name)` -> ticket (Stage 13d D1): the value of a
+    // `[secrets]` entry, through a `secret:<name>` grant the app checks.
+    reg.add_method_mut("__start_secret", |lua, ed, name: String| {
+        if !flash_core::valid_secret_name(&name) {
+            return Err(err("secret: a name of [a-z0-9-]+"));
+        }
+        let ticket = task_ticket(lua)?;
+        let fx = ed.ask_plugin_io(ed.acting(), ticket, flash_core::PluginIoOp::Secret { name });
+        noted(lua, fx);
+        Ok(ticket)
+    });
     // `__start_symbols(v)` -> ticket (Stage 13c D8): the document's
     // symbols from its language server.
     reg.add_method_mut("__start_symbols", |lua, ed, v: AnyUserData| {

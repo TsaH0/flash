@@ -77,6 +77,8 @@ struct Checked {
     grants: Option<std::collections::HashMap<String, super::plugin_state::Grant>>,
     /// `[plugins] disabled = [...]` (Stage 13a-2).
     disabled: Option<Vec<String>>,
+    /// `[secrets]` (Stage 13d), if the file has one.
+    secrets: Option<std::collections::HashMap<String, super::SecretSource>>,
 }
 
 impl Editor {
@@ -165,6 +167,13 @@ impl Editor {
         if owner == Owner::CONFIG {
             self.plugins.grants = checked.grants.unwrap_or_default();
             self.plugins.disabled = checked.disabled.unwrap_or_default();
+            self.plugins.secrets = checked.secrets.unwrap_or_default();
+        } else if checked.secrets.is_some() {
+            errors.push(ConfigError {
+                source: source.to_owned(),
+                entry: "secrets".into(),
+                reason: "secrets belong in the user's config".into(),
+            });
         } else if checked.grants.is_some() || checked.disabled.is_some() {
             errors.push(ConfigError {
                 source: source.to_owned(),
@@ -196,6 +205,7 @@ impl Editor {
             comment_tokens: BTreeMap::new(),
             grants: None,
             disabled: None,
+            secrets: None,
         };
         let error = |entry: String, reason: String| ConfigError {
             source: source.to_owned(),
@@ -275,6 +285,46 @@ impl Editor {
                             }
                         }
                         checked.keys.push((mode, layer));
+                    }
+                }
+                // `[secrets] name = { env = "VAR" }` or `{ file = "~/path" }`
+                // (Stage 13d D1): where a value is, never the value.
+                ("secrets", toml::Value::Table(secrets)) => {
+                    let out = checked.secrets.get_or_insert_default();
+                    for (name, value) in secrets {
+                        let entry = format!("secrets.{name}");
+                        if !super::valid_secret_name(name) {
+                            errors.push(error(entry, "a secret's name is [a-z0-9-]+".into()));
+                            continue;
+                        }
+                        let source = match value {
+                            toml::Value::Table(t) if t.len() == 1 => {
+                                match t.iter().next() {
+                                    Some((k, toml::Value::String(v)))
+                                        if k == "env" && !v.is_empty() =>
+                                    {
+                                        Some(super::SecretSource::Env(v.clone()))
+                                    }
+                                    Some((k, toml::Value::String(v)))
+                                        if k == "file"
+                                            && (v.starts_with("~/") || v.starts_with('/')) =>
+                                    {
+                                        Some(super::SecretSource::File(v.clone()))
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        match source {
+                            Some(s) => {
+                                out.insert(name.clone(), s);
+                            }
+                            None => errors.push(error(
+                                entry,
+                                "expected { env = \"VAR\" } or { file = \"~/path\" } (never the value itself)".into(),
+                            )),
+                        }
                     }
                 }
                 ("theme", toml::Value::Table(styles)) => {

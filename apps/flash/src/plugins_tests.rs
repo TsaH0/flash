@@ -1602,3 +1602,71 @@ fn cp_compiles_cpp_and_reports_a_compile_error() {
     keys(&mut ed, &mut plugins, "space t");
     assert_eq!(ed.message(), "cp: echo: 1/1 passed", "{}", pane(&ed, 1));
 }
+
+// ---- Stage 13d-1 T1: secrets ----
+
+#[test]
+fn secrets_need_their_grant_and_come_from_env_or_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    fs::write(t.join("token"), "s3cr3t-file\nsecond line\n").unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(
+        &plugin,
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ed:task(function(ed)
+                local out = {}
+                for _, name in { "f", "h", "unset", "none", "nogrant" } do
+                    local v, why = ed:secret(name)
+                    table.insert(out, name .. "=" .. tostring(v and #v or why))
+                end
+                FILE = ed:secret("f")
+                ed:notify(table.concat(out, ";"))
+            end)
+        end)
+        ed:command("file", "", function(ed) ed:notify(FILE) end)"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[secrets]\nf = {{ file = \"~/token\" }}\nh = {{ env = \"HOME\" }}\n\
+             unset = {{ env = \"FLASH_TEST_SURELY_UNSET_VAR\" }}\nnogrant = {{ env = \"HOME\" }}\n\
+             [plugins.p]\npath = \"{}\"\nallow = [\"secret:f\", \"secret:h\", \"secret:unset\", \"secret:none\"]\n",
+            plugin.display(),
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    let home_len = std::env::var("HOME").unwrap().len();
+    let message = ed.message().to_owned();
+    assert!(message.starts_with(&format!("f=11;h={home_len};unset=secret unset: the environment variable FLASH_TEST_SURELY_UNSET_VAR is unset;none=secret none: not configured")), "{message}");
+    assert!(
+        message.contains("nogrant=plugin p may not read the secret nogrant"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("s3cr3t"),
+        "no value in a refusal: {message}"
+    );
+    ed.run_named("file", &Context::default());
+    assert_eq!(ed.message(), "s3cr3t-file", "the first line, trimmed");
+}
+
+#[test]
+fn a_secret_value_is_redacted_in_debug_output() {
+    let v = flash_core::SecretValue("hunter2".into());
+    let shown = format!("{:?}", flash_core::IoAnswer::Secret(Ok(v)));
+    assert!(!shown.contains("hunter2"), "{shown}");
+    assert!(shown.contains("7 bytes"), "{shown}");
+}

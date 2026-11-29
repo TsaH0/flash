@@ -65,7 +65,7 @@ pub use panels::{
     DockLayout, DockSide, FloatLayout, MAX_PANES, PaneSpec, PanelId, PanelKind, PanelShown,
     PanelSpec, Size, layout_docks, layout_float,
 };
-pub use plugin_io::{IoAnswer, MAX_PLUGIN_TIMERS};
+pub use plugin_io::{IoAnswer, MAX_PLUGIN_TIMERS, SecretValue};
 mod options;
 mod owner;
 mod pending_input;
@@ -116,7 +116,8 @@ pub use options::{
 };
 pub use owner::{Owner, OwnerError, RegistrySlots};
 pub use plugin_state::{
-    Capability, FsOp, GrantDir, GrantSet, MAX_VIEW_KEYS, ViewStateError, bundled_source,
+    Capability, FsOp, GrantDir, GrantSet, MAX_VIEW_KEYS, SecretSource, ViewStateError,
+    bundled_source, valid_secret_name,
 };
 pub use prompt::{Prompt, PromptKind, ShellAction};
 pub use propose::ProposeError;

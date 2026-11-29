@@ -86,6 +86,11 @@ pub enum Capability {
     Open { dir: GrantDir },
     /// Run `program` (a name looked up on `PATH`, or an absolute path).
     Run { program: String },
+    /// HTTP requests to `host` (Stage 13d): exact and lowercased, or
+    /// `*.example.com` for its subdomains (not the domain itself).
+    Net { host: String },
+    /// Read the secret `name` that `[secrets]` configures (Stage 13d).
+    Secret { name: String },
 }
 
 /// What an `fs` grant allows.
@@ -190,11 +195,14 @@ impl Capability {
             Capability::Fs { op, dir } => format!("fs.{}:{}", op.name(), dir.spelled()),
             Capability::Open { dir } => format!("open:{}", dir.spelled()),
             Capability::Run { program } => format!("run:{program}"),
+            Capability::Net { host } => format!("net:{host}"),
+            Capability::Secret { name } => format!("secret:{name}"),
         }
     }
 
     /// `save`, `shell`, `clipboard`, `fs.read:<dir>`, `fs.write:<dir>`,
-    /// `fs.trash:<dir>`, `open:<dir>` or `run:<program>`.
+    /// `fs.trash:<dir>`, `open:<dir>`, `run:<program>`, `net:<host>` or
+    /// `secret:<name>`.
     pub fn from_name(name: &str) -> Option<Capability> {
         match name {
             "save" => return Some(Capability::Save),
@@ -229,6 +237,15 @@ impl Capability {
                     program: arg.to_owned(),
                 })
             }
+            "net" => {
+                let host = arg.strip_prefix("*.").unwrap_or(arg);
+                crate::netjob::valid_host(host).then(|| Capability::Net {
+                    host: arg.to_ascii_lowercase(),
+                })
+            }
+            "secret" => valid_secret_name(arg).then(|| Capability::Secret {
+                name: arg.to_owned(),
+            }),
             _ => None,
         }
     }
@@ -254,8 +271,29 @@ impl Capability {
             Capability::Fs { op, dir } => format!("{} files under {}", op.name(), dir.spelled()),
             Capability::Open { dir } => format!("open files under {}", dir.spelled()),
             Capability::Run { program } => format!("run {program}"),
+            Capability::Net { host } => format!("make requests to {host}"),
+            Capability::Secret { name } => format!("read the secret {name}"),
         }
     }
+}
+
+/// A secret's name: `[a-z0-9-]+`, at most 64 bytes (Stage 13d).
+pub fn valid_secret_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Where `[secrets]` says a secret's value is (Stage 13d D1): never the
+/// value itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretSource {
+    /// An environment variable.
+    Env(String),
+    /// The first line of a file (`~/…` or absolute), trimmed.
+    File(String),
 }
 
 /// The plugin bookkeeping of one [`Editor`].
@@ -271,6 +309,8 @@ pub(crate) struct PluginState {
     bundled: HashMap<String, Vec<Capability>>,
     /// `[plugins] disabled = [...]`: bundled plugins not registered.
     pub(crate) disabled: Vec<String>,
+    /// `[secrets]`: where each secret is (Stage 13d).
+    pub(crate) secrets: HashMap<String, SecretSource>,
     /// The file each plugin was loaded from, as its host reports it: a
     /// grant applies only to the file it names.
     sources: HashMap<Owner, String>,
@@ -294,6 +334,7 @@ impl Default for PluginState {
             grants: HashMap::new(),
             bundled: HashMap::new(),
             disabled: Vec::new(),
+            secrets: HashMap::new(),
             sources: HashMap::new(),
             views: SecondaryMap::new(),
             runs: Vec::new(),
@@ -535,6 +576,11 @@ impl Editor {
         }
     }
 
+    /// Where `[secrets]` says secret `name` is (Stage 13d).
+    pub fn secret_source(&self, name: &str) -> Option<&SecretSource> {
+        self.plugins.secrets.get(name)
+    }
+
     /// Whether plugin `owner` has `capability` exactly (see
     /// [`plugin_grants`](Self::plugin_grants)).
     pub fn plugin_may(&self, owner: Owner, capability: Capability) -> bool {
@@ -553,7 +599,7 @@ impl Editor {
 
     /// Why `plugin` may not use `capability`, and the config that would
     /// let it (valid TOML for any plugin name).
-    pub(crate) fn refusal(&self, plugin: Owner, capability: Capability) -> String {
+    pub fn refusal(&self, plugin: Owner, capability: Capability) -> String {
         let name = self.owner_name(plugin).unwrap_or("?");
         let what = capability.refused();
         match self.plugins.sources.get(&plugin) {

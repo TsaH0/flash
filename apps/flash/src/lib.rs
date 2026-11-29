@@ -19,5 +19,6 @@ pub mod requests;
 pub mod runner;
 pub mod schedule;
 pub mod searcher;
+pub mod secrets;
 pub mod source;
 pub mod walk;
