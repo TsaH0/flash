@@ -456,6 +456,11 @@ grants and loads on the first pending sequence (its manifest's
 `events = ["pending"]`). Turn it off with `[plugins] disabled =
 ["which-key"]`.
 
+**todo** (`space T`): TODO, FIXME and NOTE (as whole words, with a `:`
+after them) are drawn in `ui.todo`, `ui.todo.fixme` and `ui.todo.note`
+in the lines on screen, and `space T` picks one of the buffer's and goes
+to it. No grants; it loads on first use, so the highlights start then.
+
 **CP** (`space t`): competitive programming.
 - **Layout:** a problem is `./problems/<name>/` with `main.cpp` or
   `main.py` and `tests/<n>.in` / `<n>.out`.

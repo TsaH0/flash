@@ -1,0 +1,7 @@
+# todo (Stage 13c): TODO, FIXME and NOTE highlighted in the lines on
+# screen, and `space T` to pick one in the buffer. Bundled with no grants;
+# loaded on first use.
+name = "todo"
+api = 1
+commands = [["todo", "Pick a TODO, FIXME or NOTE of the buffer and go to it"]]
+keys = [["normal", "space T", "todo"]]
