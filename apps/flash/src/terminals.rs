@@ -359,12 +359,23 @@ impl Terminals {
         Some(screen_of(&term, title))
     }
 
-    /// Copies the screens of the terminals that drew since the last call
-    /// into the editor.
+    /// Copies the screens of the terminals that drew since the last call,
+    /// and that a pane shows, into the editor. A hidden one stays dirty
+    /// (and sends no more wakes) until a pane shows it again: its grid is
+    /// not copied for nothing (review of 13e).
     pub fn refresh(&self, editor: &mut Editor) -> Effects {
+        if self.live.is_empty() {
+            return Effects::default();
+        }
+        let shown: Vec<DocumentId> = editor
+            .terminal_sizes()
+            .into_iter()
+            .map(|(d, _, _)| d)
+            .collect();
         let mut fx = Effects::default();
         for (&doc, e) in &self.live {
-            if e.shared.dirty.swap(false, Ordering::AcqRel)
+            if shown.contains(&doc)
+                && e.shared.dirty.swap(false, Ordering::AcqRel)
                 && let Some(screen) = self.snapshot(doc)
             {
                 fx = fx.or(editor.set_terminal_screen(doc, screen));
