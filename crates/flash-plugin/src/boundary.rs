@@ -100,6 +100,8 @@ pub(crate) struct Names {
     visible: LuaString,
     first: LuaString,
     last: LuaString,
+    pending: LuaString,
+    active: LuaString,
 }
 
 impl Names {
@@ -125,6 +127,8 @@ impl Names {
             visible: lua.create_string("visible")?,
             first: lua.create_string("first")?,
             last: lua.create_string("last")?,
+            pending: lua.create_string("pending")?,
+            active: lua.create_string("active")?,
         })
     }
 }
@@ -906,6 +910,10 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
                 t.raw_set(&n.first, first)?;
                 t.raw_set(&n.last, last)?;
             }
+            EditorEvent::Pending { active } => {
+                t.raw_set(&n.kind, &n.pending)?;
+                t.raw_set(&n.active, active)?;
+            }
             _ => continue,
         }
         // Shared by the round's hooks: frozen, so none sees another's
@@ -932,6 +940,7 @@ pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
                 "focus" => EventKinds::FOCUS,
                 "resize" => EventKinds::RESIZE,
                 "visible" => EventKinds::VISIBLE,
+                "pending" => EventKinds::PENDING,
                 "all" => EventKinds::ALL,
                 other => {
                     return Err(mlua::Error::runtime(format!(

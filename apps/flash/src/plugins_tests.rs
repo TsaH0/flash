@@ -1155,6 +1155,46 @@ fn a_task_picks_an_item_and_gets_its_own_table_back() {
     assert_eq!(ed.message(), "only in a task");
 }
 
+// ---- Stage 13c-2 D6: which-key ----
+
+#[test]
+fn which_key_loads_on_the_first_pending_sequence_and_follows_it() {
+    let mut ed = Editor::new(100, 30);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let doc = ed.open(Text::from("abc\n"), None);
+    let view = ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut ed, None);
+    assert!(
+        plugins
+            .host()
+            .is_none_or(|h| h.owner("which-key").is_none()),
+        "lazy"
+    );
+    keys(&mut ed, &mut plugins, "space");
+    assert_eq!(ed.panels().count(), 0, "not before the wait");
+    let later = ed
+        .now()
+        .saturating_add(std::time::Duration::from_millis(600));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    let shown = pane(&ed, 1);
+    assert!(
+        shown.contains("f    picker-files") && shown.contains("w    +prefix"),
+        "{shown}"
+    );
+    assert_eq!(ed.focus(), Some(view), "the focus stays");
+    // The next key goes on with the sequence; the dock follows it.
+    keys(&mut ed, &mut plugins, "w");
+    assert_eq!(ed.pending_keys().map(|p| p.keys.len()), Some(2));
+    assert!(pane(&ed, 1).contains("vsplit"), "{}", pane(&ed, 1));
+    keys(&mut ed, &mut plugins, "esc");
+    assert_eq!(ed.panels().count(), 0);
+    assert_eq!(ed.focus(), Some(view));
+}
+
 // ---- Stage 13b T4: ed:spawn jobs ----
 
 /// A session whose plugin `p` (granted `run:sh` and reads of its

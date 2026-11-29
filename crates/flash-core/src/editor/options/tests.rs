@@ -40,6 +40,7 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::CURSOR_WORD, "cursor-word"),
             (OptionId::CURSOR_LINE, "cursor-line"),
             (OptionId::SIGN_COLUMN, "sign-column"),
+            (OptionId::WHICH_KEY_MS, "which-key-ms"),
         ]
     );
     assert!(
@@ -112,7 +113,7 @@ fn registering_removing_and_owners() {
     o.remove_owner(plugin);
     assert_eq!((o.id("a"), o.id("b")), (None, None));
     assert!(o.info(b).is_none());
-    assert_eq!(o.iter().count(), 23, "built-ins stay");
+    assert_eq!(o.iter().count(), 24, "built-ins stay");
 }
 
 #[test]

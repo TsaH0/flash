@@ -69,7 +69,9 @@ pub use plugin_io::{IoAnswer, MAX_PLUGIN_TIMERS};
 mod options;
 mod owner;
 mod pending_input;
+mod pending_keys;
 mod picker;
+pub use pending_keys::{Continuation, PendingKeys};
 mod plugin_pick;
 mod plugin_state;
 mod prompt;
@@ -171,6 +173,8 @@ mod panels_tests;
 mod parity_tests;
 #[cfg(test)]
 mod pending_input_tests;
+#[cfg(test)]
+mod pending_keys_tests;
 #[cfg(test)]
 mod picker_tests;
 #[cfg(test)]
@@ -482,6 +486,8 @@ pub struct Editor {
     segments: segments::Segments,
     /// The plugin picker open now (Stage 13c D5).
     plugin_pick: Option<plugin_pick::PluginPick>,
+    /// The pending sequence last sent to hooks (Stage 13c D6).
+    which_key: pending_keys::WhichKey,
     /// The cursor word's occurrences, pending or shown (`cursor-word`).
     occurrence: Option<occurrence::Occurrence>,
     /// Plugin answers and timers (Stage 13a-2).
@@ -606,6 +612,7 @@ impl Editor {
             toasts: toasts::Toasts::default(),
             segments: segments::Segments::default(),
             plugin_pick: None,
+            which_key: pending_keys::WhichKey::default(),
             occurrence: None,
             plugin_io: plugin_io::PluginIo::default(),
             scratch: slotmap::SecondaryMap::new(),
