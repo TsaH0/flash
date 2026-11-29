@@ -195,6 +195,29 @@ impl Editor {
         errors
     }
 
+    /// Sets plugin `owner`'s theme layer (Stage 13d D4, `ed:theme`):
+    /// `styles` by scope name, as the config's `[theme]` (an unknown
+    /// `ui.*` name is refused, with nothing set). Empty clears it.
+    pub fn set_plugin_theme(
+        &mut self,
+        owner: Owner,
+        styles: BTreeMap<String, Style>,
+    ) -> super::Effects {
+        self.theme.set_plugin_layer(owner, styles);
+        self.refresh_scope_styles();
+        super::Effects {
+            markers: true,
+            syntax: true,
+            ..super::Effects::default()
+        }
+    }
+
+    /// `scope` may be themed: a `ui.*` name the editor draws, or any
+    /// other (a syntax scope).
+    pub fn themable_scope(scope: &str) -> bool {
+        !scope.starts_with("ui.") || UI_SCOPES.contains(&scope)
+    }
+
     fn check_config(&self, source: &str, text: &str, errors: &mut Vec<ConfigError>) -> Checked {
         let mut checked = Checked {
             options: Vec::new(),
