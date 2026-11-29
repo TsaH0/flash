@@ -473,6 +473,13 @@ fn draw_pane(
     use_layout: bool,
     ui: &UiStyles,
 ) -> Option<(u16, u16)> {
+    // A terminal pane draws its program's screen (Stage 13d-2 D6).
+    if let Some(screen) = editor
+        .view(id)
+        .and_then(|v| editor.terminal_screen(v.doc()))
+    {
+        return draw_terminal(grid, screen, rect, ui);
+    }
     let at = draw_view(grid, scratch, editor, id, rect, use_layout, ui);
     if let Some((_, y)) = at
         && editor.view(id).is_some_and(|v| v.options().cursor_line)
@@ -480,6 +487,52 @@ fn draw_pane(
         grid.patch(rect.x, y, rect.x + rect.width, ui.cursor_line);
     }
     at
+}
+
+/// A terminal's screen in `rect`: top-left aligned, clipped, the rest
+/// blank, each cell's colors over `ui.text` (its default colors are the
+/// text's). Returns where its cursor is, if shown and inside `rect`.
+fn draw_terminal(
+    grid: &mut Grid,
+    screen: &flash_core::term::TermScreen,
+    rect: Rect,
+    ui: &UiStyles,
+) -> Option<(u16, u16)> {
+    let right = rect.x + rect.width;
+    for y in 0..rect.height {
+        let row = rect.y + y;
+        grid.fill(rect.x, row, right, ui.text);
+        if y >= screen.rows {
+            continue;
+        }
+        let mut x = 0;
+        while x < screen.cols.min(rect.width) {
+            let Some(cell) = screen.cell(x, y) else {
+                break;
+            };
+            let cells = if cell.wide { 2 } else { 1 };
+            let style = ui.text.patch(cell.style);
+            if cell.symbol.is_empty() || cell.symbol == " " {
+                grid.fill(rect.x + x, row, (rect.x + x + cells).min(right), style);
+            } else if x + cells <= rect.width {
+                put_grapheme(
+                    grid,
+                    rect.x + x,
+                    row,
+                    right,
+                    &cell.symbol,
+                    usize::from(cells),
+                    style,
+                );
+            } else {
+                // A wide cell cut by the pane's edge.
+                grid.fill(rect.x + x, row, right, style);
+            }
+            x += cells;
+        }
+    }
+    let (cx, cy) = screen.cursor?;
+    (cx < rect.width && cy < rect.height).then_some((rect.x + cx, rect.y + cy))
 }
 
 /// The panels: each dock's title row, border and hairlines around its

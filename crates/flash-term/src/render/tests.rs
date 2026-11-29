@@ -2980,3 +2980,59 @@ fn a_plugin_picker_shows_its_title() {
     let s = screen(&ed);
     assert!(s.row(1).contains("Fruit"), "{:?}", s.row(1));
 }
+
+// ---- Stage 13d-2: terminal panes ----
+
+fn terminal_editor(width: u16, height: u16) -> (Editor, flash_core::DocumentId) {
+    let mut ed = Editor::new(width, height);
+    let owner = ed.new_owner("t").unwrap();
+    let doc = ed
+        .open_terminal(owner, "term", (width, height - 1))
+        .unwrap();
+    let view = ed.open_view(doc).unwrap();
+    ed.terminal_enter(view);
+    (ed, doc)
+}
+
+fn term_screen(rows: &[&str], cols: u16) -> flash_core::term::TermScreen {
+    let mut s = flash_core::term::TermScreen::blank(cols, rows.len() as u16);
+    for (y, row) in rows.iter().enumerate() {
+        for (x, c) in row.chars().enumerate() {
+            s.cells[y * usize::from(cols) + x].symbol = c.to_string().into();
+        }
+    }
+    s
+}
+
+#[test]
+fn render_terminal_cells_and_cursor() {
+    let (mut ed, doc) = terminal_editor(20, 4);
+    let mut t = term_screen(&["$ ls", "a.txt  b.txt", "$"], 20);
+    t.cells[0].style.attributes = flash_core::theme::Attributes::REVERSE;
+    t.cursor = Some((2, 2));
+    ed.set_terminal_screen(doc, t);
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "$ ls");
+    assert_eq!(s.row(1), "a.txt  b.txt");
+    assert_eq!(s.row(2), "$");
+    assert!(s.reversed[0][0], "the cell's own style");
+    assert!(!s.reversed[0][1]);
+    assert_eq!(s.cursor, Some((2, 2)), "the program's cursor");
+}
+
+#[test]
+fn render_terminal_clips_to_the_pane() {
+    let (mut ed, doc) = terminal_editor(6, 3);
+    // A screen bigger than the pane (before the program is resized).
+    let mut t = term_screen(&["abcdefghij", "klmnopqrst", "uvwxyz"], 10);
+    t.cursor = Some((8, 0));
+    ed.set_terminal_screen(doc, t);
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "abcdef");
+    assert_eq!(s.row(1), "klmnop");
+    assert_ne!(
+        s.cursor,
+        Some((8, 0)),
+        "a cursor outside the pane is not drawn there"
+    );
+}

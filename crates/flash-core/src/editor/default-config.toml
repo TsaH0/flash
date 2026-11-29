@@ -718,6 +718,13 @@ right = "picker-right"
 
 # The one-line prompt (file names, the command line): unbound printable
 # keys are typed into it.
+# A terminal pane taking keys (Stage 13d-2): every key it does not bind
+# goes to the program. `esc esc` gives the keys back to the editor, as
+# the owner's Neovim `<Esc><Esc>`; a lone `esc` reaches the program when
+# the sequence times out (the terminal plugin sets 200 ms).
+[keys.terminal]
+"esc esc" = "terminal-leave"
+
 [keys.prompt]
 ret = "prompt-accept"
 esc = "prompt-cancel"

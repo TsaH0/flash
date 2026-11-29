@@ -107,6 +107,11 @@ pub enum Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Request {
+    /// Bytes for terminal `doc`'s program (Stage 13d-2): keys typed in
+    /// its pane, a paste, a plugin's `terminal_send`.
+    TerminalInput { doc: DocumentId, bytes: Vec<u8> },
+    /// Terminal `doc`'s buffer closed: its program goes (Stage 13d-2).
+    TerminalClose { doc: DocumentId },
     /// Save `doc` to `path` (`file::save` with the document's text, BOM,
     /// and disk state), then call [`Editor::saved`]. `force` skips the
     /// conflict check (the user said to overwrite). Saves of one document

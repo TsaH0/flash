@@ -85,6 +85,7 @@ mod select;
 pub(crate) mod slots;
 mod syntax;
 pub use segments::{MAX_SEGMENT_CELLS, MAX_SEGMENTS, SegmentError, SegmentFn};
+mod terminal;
 mod tiles;
 mod toasts;
 pub use toasts::{
@@ -508,6 +509,8 @@ pub struct Editor {
     panels: slots::Slots<panels::PanelEntry>,
     panel_order: Vec<PanelId>,
     panel_panes: Vec<(ViewId, Rect)>,
+    /// Terminal buffers' screens (Stage 13d-2).
+    terminals: slotmap::SecondaryMap<DocumentId, crate::term::TermScreen>,
     panel_shown: std::collections::HashMap<PanelId, Vec<(ViewId, Option<Rect>)>>,
     /// A completion was accepted during this event: it starts no pause.
     completion_accepted: bool,
@@ -630,6 +633,7 @@ impl Editor {
             panels: slots::Slots::default(),
             panel_order: Vec::new(),
             panel_panes: Vec::new(),
+            terminals: slotmap::SecondaryMap::new(),
             panel_shown: std::collections::HashMap::new(),
             completion_accepted: false,
             compilation: None,
@@ -650,6 +654,7 @@ impl Editor {
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
+        editor.keymap.set_expiring(ModeId::TERMINAL);
         // `mark`'s namespace is the built-ins' from the start, so no other
         // owner can take the name (Stage 8 review F4).
         let mark = editor.register_namespace(MARK_NAMESPACE, Owner::BUILTIN);
@@ -840,6 +845,7 @@ impl Editor {
         }
         self.saves_owed.remove(doc);
         self.scratch.remove(doc);
+        self.forget_terminal(doc);
         self.keymap.drop_local_target(LocalTarget::Doc(doc));
         for view in removed.views() {
             self.keymap.drop_local_target(LocalTarget::View(view));
@@ -1345,6 +1351,12 @@ impl Editor {
             // A paste is one transaction and its own undo step (PLAN 2.9);
             // into the prompt, its text (not into a yes/no question).
             Event::Paste { text } if self.input_mode() == ModeId::PICKER => self.picker_type(text),
+            // Into a terminal taking keys, its program's (Stage 13d-2).
+            Event::Paste { text }
+                if self.prompt.is_none() && self.input_mode() == ModeId::TERMINAL =>
+            {
+                self.terminal_paste(text).unwrap_or_default()
+            }
             Event::Paste { text } => match self.prompt.as_mut() {
                 Some(p) if !p.kind().is_question() => match prompt_paste(p.kind(), text) {
                     Ok(text) => {
@@ -1483,6 +1495,13 @@ impl Editor {
             .focus
             .and_then(|v| self.views.get(v).map(|view| (v, view.doc)));
         let mut resolved = self.keymap.feed_in(mode, local, key, self.now, timeout_ns);
+        // A sequence abandoned unbound in a terminal pane: its keys go to
+        // the program first, in order (Stage 13d-2 D7: `esc` then `x`
+        // beside an `esc esc` binding).
+        let dropped = self.keymap.take_dropped();
+        if self.modes.flags(mode).terminal_unbound && !dropped.is_empty() {
+            fx = fx.or(self.terminal_keys(&dropped));
+        }
         if let Some(action) = resolved.first.take() {
             fx = fx.or(self.run_action(&action));
             // The prefix's action waits for an argument (`f` beside an
@@ -1547,6 +1566,10 @@ impl Editor {
     fn unbound(&mut self, mode: ModeId, key: KeyEvent) -> Effects {
         self.count = None;
         self.selected_register = None;
+        // A terminal pane's program takes every unbound key (Stage 13d-2).
+        if self.modes.flags(mode).terminal_unbound {
+            return self.terminal_keys(&[key]);
+        }
         // A plugin's mode that leaves `esc` unbound still has a way out
         // (owner audit 2026-11-29; a 12c deferred minor): back to normal.
         if key == KeyEvent::plain(KeyCode::Esc)

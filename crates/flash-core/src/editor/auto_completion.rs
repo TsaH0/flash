@@ -113,7 +113,16 @@ impl Editor {
             return Effects::default();
         }
         let timeout = self.sequence_timeout_ns();
-        let Some(action) = self.keymap.expire(mode, now, timeout) else {
+        let expired = self.keymap.expire(mode, now, timeout);
+        // A terminal pane's sequence that timed out unbound: its keys go
+        // to the program (Stage 13d-2 D7: `esc` alone, after the pause).
+        let dropped = self.keymap.take_dropped();
+        if self.modes.flags(mode).terminal_unbound && !dropped.is_empty() {
+            let mut fx = self.terminal_keys(&dropped);
+            fx.pending = true;
+            return fx;
+        }
+        let Some(action) = expired else {
             return Effects::default();
         };
         let mut fx = self.run_action(&action);
