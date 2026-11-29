@@ -232,6 +232,8 @@ enum Msg {
     Files(flash_app::files::Done),
     /// A plugin's program finished (Stage 13b).
     Procs(flash_app::procs::Done),
+    /// A plugin job's output or exit (Stage 13b).
+    Job(Owner, u64, flash_core::procjob::JobEvent),
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -438,6 +440,10 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         let send = sender(&tx);
         plugins.set_procs(flash_app::procs::Procs::new(move |done| {
             send(Msg::Procs(done))
+        }));
+        let send = sender(&tx);
+        plugins.set_jobs(flash_app::procs::Jobs::new(move |owner, id, event| {
+            send(Msg::Job(owner, id, event))
         }));
     }
     // Shell runs (Stage 11c-1). Its wake runs under the runner's lock:
@@ -1039,6 +1045,7 @@ fn run_loop(
                     done.ticket,
                     flash_core::IoAnswer::Run(done.result),
                 ),
+                Msg::Job(owner, id, event) => workers.plugins.job_event(owner, id, event),
                 Msg::Search(done) => redraw |= editor.search_done(done).needs_redraw(),
                 Msg::Syntax(done) => redraw |= editor.syntax_done(done).needs_redraw(),
                 Msg::Lsp(event) => {

@@ -216,3 +216,15 @@ fn unloading_kills_the_runs_and_caps_hold() {
         assert_eq!(done.result.unwrap().signal, Some(9));
     }
 }
+
+#[test]
+fn chunks_are_cut_on_utf8_boundaries() {
+    let mut pending = "aé".as_bytes()[..2].to_vec();
+    assert_eq!(take_utf8(&mut pending), "a");
+    assert_eq!(pending, [0xc3]);
+    pending.push(0xa9);
+    assert_eq!(take_utf8(&mut pending), "é");
+    assert!(pending.is_empty());
+    let mut bad = vec![b'x', 0xff, b'y'];
+    assert_eq!(take_utf8(&mut bad), "x\u{fffd}y");
+}

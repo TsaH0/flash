@@ -122,9 +122,32 @@ pub(crate) struct TimerFn {
     pub(crate) every: bool,
 }
 
+/// What a plugin asks of one of its jobs (`job:write`, …), applied by the
+/// frontend once a frame (Stage 13b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobOp {
+    Write(String),
+    CloseStdin,
+    Kill,
+}
+
+/// A job's functions.
+pub(crate) struct JobFns {
+    pub(crate) owner: Owner,
+    pub(crate) on_stdout: Option<RegistryKey>,
+    pub(crate) on_stderr: Option<RegistryKey>,
+    pub(crate) on_exit: Option<RegistryKey>,
+}
+
 /// Every plugin's tasks and timer functions.
 #[derive(Default)]
 pub(crate) struct Tasks {
+    /// Jobs (Stage 13b): their functions by ID, what scripts asked of
+    /// them, and their events waiting to run.
+    pub(crate) jobs: HashMap<u64, JobFns>,
+    pub(crate) job_ops: Vec<(Owner, u64, JobOp)>,
+    pub(crate) job_events: VecDeque<(Owner, u64, flash_core::procjob::JobEvent)>,
+    pub(crate) next_job: u64,
     pub(crate) list: Vec<Task>,
     /// Tasks to resume, oldest first: `None` starts one.
     pub(crate) ready: VecDeque<(u64, Option<IoAnswer>)>,
@@ -240,6 +263,9 @@ impl Tasks {
             self.end(id);
         }
         self.timers.retain(|_, t| t.owner != owner);
+        self.jobs.retain(|_, j| j.owner != owner);
+        self.job_ops.retain(|&(o, _, _)| o != owner);
+        self.job_events.retain(|&(o, _, _)| o != owner);
     }
 }
 

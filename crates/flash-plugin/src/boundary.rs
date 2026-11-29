@@ -156,6 +156,10 @@ pub(crate) struct View(pub(crate) ViewId);
 #[derive(Clone, Copy)]
 pub(crate) struct Buffer(pub(crate) flash_core::DocumentId);
 
+/// A job, as scripts hold it (Stage 13b): its owner and ID.
+#[derive(Clone, Copy)]
+pub(crate) struct Job(pub(crate) Owner, pub(crate) u64);
+
 /// A plugin timer, as scripts hold it (Stage 13a-2).
 #[derive(Clone, Copy)]
 pub(crate) struct Timer(pub(crate) u64);
@@ -257,6 +261,33 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     lua.register_userdata_type::<View>(|reg| {
         reg.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
             Ok(other.borrow::<View>().is_ok_and(|o| o.0 == this.0))
+        });
+    })?;
+    // A job, as `ed:spawn` returns it (Stage 13b): its methods are queued
+    // for the frontend, applied once a frame.
+    lua.register_userdata_type::<Job>(|reg| {
+        let queue = |lua: &Lua, job: &Job, op: crate::tasks::JobOp| -> mlua::Result<()> {
+            let shared = shared_of(lua)?;
+            let mut tasks = shared.tasks.borrow_mut();
+            if tasks.jobs.contains_key(&job.1) {
+                tasks.job_ops.push((job.0, job.1, op));
+            }
+            Ok(())
+        };
+        reg.add_method("write", move |lua, this, text: String| {
+            if text.len() > flash_core::procjob::MAX_STDIN {
+                return Err(mlua::Error::runtime("job:write: over 16 MiB"));
+            }
+            queue(lua, this, crate::tasks::JobOp::Write(text))
+        });
+        reg.add_method("close_stdin", move |lua, this, ()| {
+            queue(lua, this, crate::tasks::JobOp::CloseStdin)
+        });
+        reg.add_method("kill", move |lua, this, ()| {
+            queue(lua, this, crate::tasks::JobOp::Kill)
+        });
+        reg.add_method("running", |lua, this, ()| {
+            Ok(shared_of(lua)?.tasks.borrow().jobs.contains_key(&this.1))
         });
     })?;
     // A timer, as `ed:after` and `ed:every` return it (Stage 13a-2).

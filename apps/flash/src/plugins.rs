@@ -81,6 +81,9 @@ pub struct Plugins {
     procs: Option<crate::procs::Procs>,
     /// Programs found on `PATH`, by name (looked up once).
     which: HashMap<String, Option<PathBuf>>,
+    /// Long-lived plugin programs (Stage 13b); none: `ed:spawn` is
+    /// refused (a replay, a test without one).
+    jobs: Option<crate::procs::Jobs>,
 }
 
 /// A bundled plugin, and what stands in for it until it loads.
@@ -243,10 +246,15 @@ impl Plugins {
             None => Effects::default(),
         };
         self.loaded.extend(read.into_inner());
-        if let (Some(old), Some(procs)) = (before, &self.procs)
+        if let Some(old) = before
             && self.host.as_ref().and_then(|h| h.owner(&name)) != Some(old)
         {
-            procs.kill_owner(old);
+            if let Some(procs) = &self.procs {
+                procs.kill_owner(old);
+            }
+            if let Some(jobs) = &self.jobs {
+                jobs.kill_owner(old);
+            }
         }
         fx.or(self.settle(editor, &name))
     }
@@ -469,6 +477,35 @@ impl Plugins {
             .get_or_insert_with(crate::files::Places::from_env)
     }
 
+    /// Runs plugin jobs (`ed:spawn`) on `jobs` from now on.
+    pub fn set_jobs(&mut self, jobs: crate::procs::Jobs) {
+        self.jobs = Some(jobs);
+    }
+
+    /// Applies the scripts' job ops: to jobs started; kept for jobs whose
+    /// spawn is not served yet; dropped for jobs gone.
+    fn apply_job_ops(&mut self) {
+        let (Some(host), Some(jobs)) = (&mut self.host, &self.jobs) else {
+            return;
+        };
+        let mut kept = Vec::new();
+        for (owner, id, op) in host.take_job_ops() {
+            if jobs.knows(id) {
+                jobs.apply(owner, id, op);
+            } else if host.job_alive(id) {
+                kept.push((owner, id, op));
+            }
+        }
+        host.keep_job_ops(kept);
+    }
+
+    /// A job's output or exit, for its plugin's callbacks.
+    pub fn job_event(&mut self, owner: Owner, id: u64, event: flash_core::procjob::JobEvent) {
+        if let Some(host) = &mut self.host {
+            host.job_event(owner, id, event);
+        }
+    }
+
     /// Runs plugin programs on `procs`' threads from now on.
     pub fn set_procs(&mut self, procs: crate::procs::Procs) {
         self.procs = Some(procs);
@@ -512,7 +549,7 @@ impl Plugins {
                 Effects::default()
             }
             flash_core::PluginIoOp::Run(job) => {
-                let checked = crate::procs::check(editor, by, job, &places, &mut self.which);
+                let checked = crate::procs::check(editor, by, *job, &places, &mut self.which);
                 match (checked, &self.procs) {
                     (Err(e), _) => self.deliver(by, ticket, flash_core::IoAnswer::Run(Err(e))),
                     (Ok(run), Some(procs)) => {
@@ -524,6 +561,28 @@ impl Plugins {
                         let result = crate::procs::run_now(&run, |_| {});
                         self.deliver(by, ticket, flash_core::IoAnswer::Run(result));
                     }
+                }
+                Effects::default()
+            }
+            flash_core::PluginIoOp::Spawn(job) => {
+                let fail = |error: String| flash_core::procjob::JobEvent::Exit {
+                    code: None,
+                    signal: None,
+                    error: Some(error),
+                };
+                let checked = crate::procs::check(editor, by, *job, &places, &mut self.which);
+                let started = match (checked, &self.jobs) {
+                    (Err(e), _) => Err(e),
+                    (Ok(run), Some(jobs)) => jobs.start(by, ticket, run),
+                    // A replay starts no long-lived program.
+                    (Ok(_), None) => {
+                        Err("spawn: not available here (a replay runs no jobs)".into())
+                    }
+                };
+                match started {
+                    Err(e) => self.job_event(by, ticket, fail(e)),
+                    // Writes made right after `spawn`, at once.
+                    Ok(()) => self.apply_job_ops(),
                 }
                 Effects::default()
             }
@@ -626,6 +685,9 @@ impl Plugins {
     /// [`resume_due`](Self::resume_due) with another budget (a replay
     /// resumes everything due, to be exact).
     pub fn resume_within(&mut self, editor: &mut Editor, budget: Duration) -> Effects {
+        // What scripts asked of their jobs, before their next callbacks;
+        // a job's spawn not served yet keeps them for when it starts.
+        self.apply_job_ops();
         match &mut self.host {
             Some(host) => host.resume_due(editor, budget),
             None => {

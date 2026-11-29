@@ -26,7 +26,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flash_core::procjob::{
-    MAX_ARGS, MAX_OUTPUT, MAX_STDIN, MAX_TIMEOUT, RunJob, RunOutput, RunResult,
+    JobEvent, MAX_ARGS, MAX_JOB_OUTPUT, MAX_OUTPUT, MAX_STDIN, MAX_TIMEOUT, RunJob, RunOutput,
+    RunResult,
 };
 use flash_core::{Capability, Editor, Owner};
 
@@ -385,6 +386,226 @@ pub fn run_now(run: &Checked, started: impl FnOnce(u32)) -> RunResult {
         timed_out,
         truncated: out.1 || err.1,
     })
+}
+
+/// Where a job's events go: (owner, job ID, event).
+type JobDeliver = Arc<Mutex<Box<dyn FnMut(Owner, u64, JobEvent) -> bool + Send>>>;
+
+/// A live job: its owner, its process group, and its stdin's writer.
+struct JobHandle {
+    owner: Owner,
+    pid: u32,
+    stdin: Option<mpsc::Sender<String>>,
+}
+
+/// Long-lived plugin programs (`ed:spawn`, Stage 13b T4): output in
+/// chunks, cut on UTF-8 boundaries, in order per stream; the exit after
+/// both streams ended. Stdin is written on a thread of the job's own, so
+/// a program that stops reading never blocks the editor. A job whose
+/// output passes [`MAX_JOB_OUTPUT`] is killed.
+pub struct Jobs {
+    deliver: JobDeliver,
+    live: Arc<Mutex<HashMap<u64, JobHandle>>>,
+}
+
+impl Jobs {
+    pub fn new(deliver: impl FnMut(Owner, u64, JobEvent) -> bool + Send + 'static) -> Jobs {
+        Jobs {
+            deliver: Arc::new(Mutex::new(Box::new(deliver))),
+            live: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Starts job `id` of `owner`; why not, if it cannot start.
+    pub fn start(&self, owner: Owner, id: u64, run: Checked) -> Result<(), String> {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut child = Command::new(&run.program)
+            .args(&run.args)
+            .current_dir(&run.cwd)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("spawn: {}: {e}", run.program.display()))?;
+        let pid = child.id();
+        let (tx, rx) = mpsc::channel::<String>();
+        if let Some(mut stdin) = child.stdin.take() {
+            thread::spawn(move || {
+                for text in rx {
+                    if stdin.write_all(text.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        if let Ok(mut live) = self.live.lock() {
+            live.insert(
+                id,
+                JobHandle {
+                    owner,
+                    pid,
+                    stdin: Some(tx),
+                },
+            );
+        }
+        let total = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut readers = Vec::new();
+        for (err, pipe) in [
+            (
+                false,
+                child
+                    .stdout
+                    .take()
+                    .map(|p| Box::new(p) as Box<dyn Read + Send>),
+            ),
+            (
+                true,
+                child
+                    .stderr
+                    .take()
+                    .map(|p| Box::new(p) as Box<dyn Read + Send>),
+            ),
+        ] {
+            let Some(mut pipe) = pipe else { continue };
+            let deliver = Arc::clone(&self.deliver);
+            let total = Arc::clone(&total);
+            readers.push(thread::spawn(move || {
+                let mut buf = [0u8; 64 * 1024];
+                let mut pending: Vec<u8> = Vec::new();
+                loop {
+                    let n = match pipe.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let seen = total.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+                    if seen > MAX_JOB_OUTPUT {
+                        kill_group(pid);
+                        break;
+                    }
+                    pending.extend_from_slice(&buf[..n]);
+                    let text = take_utf8(&mut pending);
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let event = if err {
+                        JobEvent::Stderr(text)
+                    } else {
+                        JobEvent::Stdout(text)
+                    };
+                    if let Ok(mut d) = deliver.lock()
+                        && !d(owner, id, event)
+                    {
+                        break;
+                    }
+                }
+                if !pending.is_empty() {
+                    let text = String::from_utf8_lossy(&pending).into_owned();
+                    let event = if err {
+                        JobEvent::Stderr(text)
+                    } else {
+                        JobEvent::Stdout(text)
+                    };
+                    if let Ok(mut d) = deliver.lock() {
+                        d(owner, id, event);
+                    }
+                }
+            }));
+        }
+        let (deliver, live) = (Arc::clone(&self.deliver), Arc::clone(&self.live));
+        thread::spawn(move || {
+            for r in readers {
+                let _ = r.join();
+            }
+            let status = child.wait().ok();
+            if let Ok(mut l) = live.lock() {
+                l.remove(&id);
+            }
+            if let Ok(mut d) = deliver.lock() {
+                d(
+                    owner,
+                    id,
+                    JobEvent::Exit {
+                        code: status.and_then(|s| s.code()),
+                        signal: status.and_then(|s| s.signal()),
+                        error: None,
+                    },
+                );
+            }
+        });
+        Ok(())
+    }
+
+    /// Applies what a script asked of job `id` (only its owner's).
+    pub fn apply(&self, owner: Owner, id: u64, op: flash_plugin::JobOp) {
+        let Ok(mut live) = self.live.lock() else {
+            return;
+        };
+        let Some(job) = live.get_mut(&id).filter(|j| j.owner == owner) else {
+            return;
+        };
+        match op {
+            flash_plugin::JobOp::Write(text) => {
+                if let Some(tx) = &job.stdin {
+                    let _ = tx.send(text);
+                }
+            }
+            // The writer thread ends, which closes the program's stdin.
+            flash_plugin::JobOp::CloseStdin => job.stdin = None,
+            flash_plugin::JobOp::Kill => kill_group(job.pid),
+        }
+    }
+
+    /// Whether job `id` started (and has not been reaped).
+    pub fn knows(&self, id: u64) -> bool {
+        self.live.lock().is_ok_and(|l| l.contains_key(&id))
+    }
+
+    /// Kills every job of `owner` (it unloaded).
+    pub fn kill_owner(&self, owner: Owner) {
+        if let Ok(live) = self.live.lock() {
+            for job in live.values().filter(|j| j.owner == owner) {
+                kill_group(job.pid);
+            }
+        }
+    }
+
+    /// Live jobs of `owner`.
+    pub fn running(&self, owner: Owner) -> usize {
+        self.live
+            .lock()
+            .map_or(0, |l| l.values().filter(|j| j.owner == owner).count())
+    }
+}
+
+/// The longest valid UTF-8 prefix of `pending` (bytes that are not UTF-8
+/// as U+FFFD), leaving an incomplete last character for the next chunk.
+fn take_utf8(pending: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(s) => {
+                out.push_str(s);
+                pending.clear();
+                return out;
+            }
+            Err(e) => {
+                let good = e.valid_up_to();
+                out.push_str(std::str::from_utf8(&pending[..good]).unwrap_or_default());
+                match e.error_len() {
+                    // Cut mid-character: the rest waits for more bytes.
+                    None => {
+                        pending.drain(..good);
+                        return out;
+                    }
+                    Some(bad) => {
+                        out.push('\u{fffd}');
+                        pending.drain(..good + bad);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
