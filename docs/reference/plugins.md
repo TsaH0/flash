@@ -246,7 +246,7 @@ allow = ["fs.read:.", "open:.", "clipboard"]
 | `fs.write:<dir>` | creating, writing, renaming, copying into and removing under `<dir>` |
 | `fs.trash:<dir>` | moving files under `<dir>` to the trash |
 | `open:<dir>` | opening files under `<dir>` into buffers (`ed:open`) |
-| `run:<program>` | reserved for Stage 13b |
+| `run:<program>` | running `<program>` with `ed:run{cmd}`: a name found on `PATH`, or an absolute path |
 
 `<dir>` is `~` or `~/x` (the home directory), `.` or `./x` (where Flash
 started), or an absolute path, never with `..`. Every path is checked on
@@ -319,6 +319,35 @@ plugin ends its tasks; a late answer resumes nothing. A bare
 `path.home()` and `path.start()` work on strings (exact forms included)
 and need no grant.
 
+## Programs (Stage 13b)
+
+`ed:run{cmd = {"git", "status"}, cwd?, stdin?, timeout_ms?, max_output?}`
+in a task runs a program and waits for it. It returns
+`{code, signal?, stdout, stderr, timed_out, truncated}`, or `nil` and why.
+
+- **No shell runs.** `cmd[1]` is the program: a name granted by
+  `run:<name>` and found on `PATH`, or an absolute path granted by
+  `run:<path>` (or naming a granted name's program).
+- **`cwd`** must be a directory under an `fs.read` grant; it defaults to
+  where Flash started.
+- **Caps:**
+  - stdout and stderr are kept up to `max_output` bytes each (16 MiB by
+    default, at most 64), the rest dropped (`truncated`);
+  - `timeout_ms` defaults to 30 s, at most 10 min, and kills the whole
+    process group (`timed_out`);
+  - at most 8 programs per plugin and 32 in all.
+- **Unloading** a plugin kills its programs.
+- `ed:run(name, arg?, count?)` with a string still runs an editor
+  command, at once.
+
+`json.encode(v)` / `json.decode(text)`:
+- a table keyed exactly `1..n` (or empty) is an array, any other an
+  object with string keys;
+- `json.null` stands for null;
+- at most 128 deep and 16 MiB.
+
+`hash.sha256(text)` is lowercase hex. Neither library needs a grant.
+
 ## Timers and the rest (Stage 13a)
 
 | Method | Returns | Notes |
@@ -349,6 +378,19 @@ opens at the focused file's directory with that file selected.
 | `~` | home directory |
 | `q` `esc` | close (`space e` toggles it from outside) |
 | `?` | these keys, in the preview |
+
+**Git** (`space g`): a float with the status (Staged, Unstaged,
+Untracked) beside the selected file's diff. Its default grants are
+`run:git`, `fs.read:.` and `open:.`.
+
+| Keys | Action |
+|---|---|
+| `s` / `u` | stage / unstage the file (or its section, on a header) |
+| `X` | discard a file's unstaged changes (asks first) |
+| `c` | write a commit message in a dock; there `C-c C-c` commits, `C-c C-k` abandons |
+| `b` | branches: `ret` checks out (asks if there are changes), `n` creates one |
+| `l` | the log; the right pane shows the commit's files and diff |
+| `ret` | open the file; `R` refresh; `esc` back to the status, or close; `q` close |
 
 **`:plugin-panel`**: one row per plugin (loaded or lazy, its cost, its
 grants with defaults marked), the VM's heap in the header; `r` reloads,

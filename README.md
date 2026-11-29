@@ -123,6 +123,18 @@ trash and open files under your home directory; replace them with
 off with `[plugins] disabled = ["explorer"]`. `:plugin-panel` lists the
 plugins with their cost, their grants and the VM's heap.
 
+#### Git
+
+`Space g` shows the repository's status in sections (staged, unstaged,
+untracked) beside the selected file's diff:
+- `s` and `u` stage and unstage;
+- `X` discards a file's changes, after asking;
+- `c` writes a commit message (`C-c C-c` commits);
+- `b` lists branches (`ret` checks one out, `n` creates one);
+- `l` shows the log with each commit's diff.
+
+It runs `git` itself (its default grant `run:git`), never a shell.
+
 Language servers are installed separately. For Rust, the defaults already
 configure `rust-analyzer`; put it on your `PATH` and open a Rust file in a
 Cargo project. The default configuration also shows how to add your own

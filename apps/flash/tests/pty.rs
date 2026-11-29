@@ -1223,6 +1223,45 @@ fn space_e_opens_the_explorer_at_the_buffers_directory() {
     s.assert_restored();
 }
 
+/// Git on `space g` in the real binary (Stage 13b): `git status` run on a
+/// process thread through the default `run:git` grant, the status drawn
+/// in its frame, a file staged with `s`.
+#[test]
+fn space_g_shows_the_status_and_stages() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fs::canonicalize(dir.path()).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("new.txt"), "n\n").unwrap();
+    let mut s = Session::start_in(&repo, &[Path::new("new.txt")], &[]);
+    s.wait_ready();
+    s.send(b" g");
+    s.wait_until("the status", |s| {
+        let t = s.text();
+        t.contains("Git") && t.contains("Untracked (1)") && t.contains("?? new.txt")
+    });
+    s.send(b"js");
+    s.wait_until("staged", |s| s.text().contains("Staged (1)"));
+    let staged = std::process::Command::new("git")
+        .args(["diff", "--cached", "--name-only"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&staged.stdout), "new.txt\n");
+    s.send(b"q:q!\r");
+    assert!(s.wait_exit().success());
+    s.assert_restored();
+}
+
 /// The explorer's first frame on a directory of 1,000 entries (design
 /// "Performance": the number measured becomes the bound): from `space e`
 /// to the frame showing `1/1000`, the package's lazy load and the VM's
