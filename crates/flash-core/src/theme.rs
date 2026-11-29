@@ -275,7 +275,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 35] = [
+pub const UI_SCOPES: [&str; 41] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -317,6 +317,13 @@ pub const UI_SCOPES: [&str; 35] = [
     "ui.todo",
     "ui.todo.fixme",
     "ui.todo.note",
+    // The rainbow plugin's brackets, by depth (Stage 13e).
+    "ui.rainbow.1",
+    "ui.rainbow.2",
+    "ui.rainbow.3",
+    "ui.rainbow.4",
+    "ui.rainbow.5",
+    "ui.rainbow.6",
 ];
 
 impl Theme {

@@ -222,6 +222,21 @@ const SHIPPED: &[Bundled] = &[
         // None: it reads diagnostics, symbols and buffers.
         defaults: &[],
     },
+    Bundled {
+        name: "rainbow",
+        files: &[
+            (
+                MANIFEST,
+                include_str!("../../../plugins/rainbow/plugin.toml"),
+            ),
+            (
+                "init.luau",
+                include_str!("../../../plugins/rainbow/init.luau"),
+            ),
+        ],
+        // None: it reads the lines on screen and marks them.
+        defaults: &[],
+    },
 ];
 
 /// Test packages, in test builds only.
