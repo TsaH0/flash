@@ -574,7 +574,15 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             warn!("flash: could not write latency log: {e}");
         }
         run_counts.most_wakes_queued = wakes.most();
-        let line = run_counts.to_json(r#""source":"run""#);
+        // The plugins loaded at exit, so a benchmark can tell it measured
+        // the ones it asked for (owner review of 12c: a missing plugin was
+        // reported as measured).
+        let names: Vec<String> = plugins
+            .host()
+            .map(|h| h.names().map(flash_app::latency::json_string).collect())
+            .unwrap_or_default();
+        let fields = format!(r#""source":"run","plugins":[{}]"#, names.join(","));
+        let line = run_counts.to_json(&fields);
         if let Err(e) = append_line(Path::new(&log), &line) {
             warn!("flash: could not write latency log: {e}");
         }

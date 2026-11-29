@@ -13,6 +13,23 @@ pub fn event_time(session: Instant, read_at: Instant) -> u64 {
     u64::try_from(read_at.saturating_duration_since(session).as_nanos()).unwrap_or(u64::MAX)
 }
 
+/// `s` as a JSON string literal: quotes, backslashes and control
+/// characters escaped.
+pub fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Percentiles of a set of samples. Percentile `p` is the sorted sample at
 /// index `floor(len · p)`, clamped, matching `flash-core`'s latency harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,6 +464,12 @@ impl LspTimes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_strings_are_escaped() {
+        assert_eq!(json_string("init"), r#""init""#);
+        assert_eq!(json_string("a\"b\\c\n"), r#""a\"b\\c\u000a""#);
+    }
 
     /// Stage 11c-1: the runner's counts, after the given fields.
     #[test]
