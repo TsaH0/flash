@@ -100,7 +100,28 @@ const SHIPPED: &[Bundled] = &[
         files: &[
             (MANIFEST, include_str!("../../../plugins/cp/plugin.toml")),
             ("init.luau", include_str!("../../../plugins/cp/init.luau")),
-            ("judge.luau", include_str!("../../../plugins/cp/judge.luau")),
+            (
+                "config.luau",
+                include_str!("../../../plugins/cp/config.luau"),
+            ),
+            (
+                "storage.luau",
+                include_str!("../../../plugins/cp/storage.luau"),
+            ),
+            (
+                "runner.luau",
+                include_str!("../../../plugins/cp/runner.luau"),
+            ),
+            (
+                "receiver.luau",
+                include_str!("../../../plugins/cp/receiver.luau"),
+            ),
+            (
+                "bridge.luau",
+                include_str!("../../../plugins/cp/bridge.luau"),
+            ),
+            ("ui.luau", include_str!("../../../plugins/cp/ui.luau")),
+            ("util.luau", include_str!("../../../plugins/cp/util.luau")),
         ],
         // None: the owner gave defaults to the explorer and git only.
         defaults: &[],

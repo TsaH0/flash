@@ -5321,3 +5321,31 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   addition is one a plugin could not do without. The two save fixes come
   from the PTY tests and keep the saves users already rely on as they
   were.
+
+## 164 — The CP plugin is the owner's cptui Greed plugin, ported
+
+- **Date:** 2026-11-30 (owner: "port" the full cptui plugin).
+- **Decision:**
+  - **`plugins/cp` is the Greed plugin's six modules on Flash's API.** It
+    keeps cptui's `~/cp` workspace, metadata, test files, naming,
+    collision rules, judge, receiver protocol and OCR, so cptui, its
+    Neovim plugin and Flash share problems. Stage 13b's `./problems/`
+    layout is gone; the names `cp-test`, `cp-close` and `cp-add-test` stay.
+  - **The receiver is cptui's Python bridge, embedded** and run as
+    `python3 -u -c`, as a bundled plugin has no folder on disk. It speaks
+    JSON-RPC over the job's stdin and stdout. Each HTTP request is handled
+    in a task, since file calls wait.
+  - **Keys are under `space m`** *(call)*. The owner's `space c p` cannot be
+    used while `space c` is toggle-comments in the Helix keymap; Stage 14's
+    Neovim preset can bind it. `space t` still runs the tests.
+  - **The platform gains two calls:** `fs_write` takes any bytes (fetched
+    solution images), and `ed:stop_runs()` kills the plugin's runs (cptui's
+    stop).
+  - **Differences from Greed:** `cp-timeout-percent` (int, 150) replaces
+    `cp-timeout-multiplier` (1.5), since options are bool, int, choice or
+    string. `cp-import-language` is `auto`/`cpp`/`py`. Settings are made
+    with `:set`, not `setup()`. `contest.toml` has no `started_at` (it is
+    optional in cptui; plugins read no clock). The test editor saves with
+    `C-s`, not `:w`, since its buffers have no file.
+  - **Still no default grants** (the owner's rule: defaults only for the
+    explorer and git). The README and `space m h` give the `allow` line.

@@ -1,15 +1,80 @@
-# Competitive programming (Stage 13b): bundled, loaded on first use, with
-# no default grants (the owner gave defaults to the explorer and git
-# only). To use it, add to config.toml:
+# Competitive programming (Stage 13e: the owner's cptui Greed plugin,
+# ported): bundled, loaded on first use, with no default grants (the owner
+# gave defaults to the explorer and git only). It shares cptui's ~/cp
+# workspace. To use it, add to config.toml:
 #   [plugins.cp]
-#   allow = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
+#   allow = ["fs.read:~/cp", "fs.write:~/cp", "open:~/cp", "save",
+#            "fs.read:~/.cache/cptui", "fs.write:~/.cache/cptui",
+#            "run:~/.cache/cptui/bin/", "run:g++", "run:python3",
+#            "net:api.mistral.ai", "secret:mistral"]
+# (run:gcc, run:rustc, run:javac, run:java for those languages, run:xdg-open
+# to open a problem's page; [secrets] mistral = { env = "MISTRAL_API_KEY" }.)
 name = "cp"
 api = 1
-capabilities = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
-commands = [
-    ["cp-test", "Compile the focused problem and run its tests; verdicts in a dock"],
-    ["cp-new", "Make a problem: ./problems/<name>/ with main.cpp or main.py and tests/"],
-    ["cp-add-test", "Add a test to the focused problem and open its input and output"],
-    ["cp-close", "Close the verdicts dock"],
+capabilities = [
+    "fs.read:~/cp", "fs.write:~/cp", "open:~/cp", "save",
+    "fs.read:~/.cache/cptui", "fs.write:~/.cache/cptui", "run:~/.cache/cptui/bin/",
+    "run:g++", "run:gcc", "run:rustc", "run:python3", "run:javac", "run:java",
+    "run:xdg-open", "net:api.mistral.ai", "secret:mistral",
 ]
-keys = [["normal", "space t", "cp-test"]]
+commands = [
+    ["cp", "Competitive programming: cp <action> [argument]"],
+    ["cp-receive", "Start/stop the localhost Competitive Companion and browser-extension receiver"],
+    ["cp-run", "Save the source, compile and run all tests, or one numbered testcase"],
+    ["cp-show", "Show the testcase results"],
+    ["cp-add", "Add a custom testcase"],
+    ["cp-edit", "Edit a testcase"],
+    ["cp-delete", "Delete a testcase (asks first)"],
+    ["cp-duplicate", "Duplicate a testcase"],
+    ["cp-stop", "Stop the current compile/run"],
+    ["cp-open", "Pick an imported problem"],
+    ["cp-new", "Make a problem in the workspace by name (no receiver needed)"],
+    ["cp-next", "Next problem of the contest"],
+    ["cp-prev", "Previous problem of the contest"],
+    ["cp-language", "Choose C++ or Python 3 for the problem, or for new imports"],
+    ["cp-url", "Open the problem's page"],
+    ["cp-solutions", "Pick a fetched solution"],
+    ["cp-help", "CP plugin help"],
+    ["cp-run-selected", "Run the testcase the results view selects"],
+    ["cp-result-next", "Select the next testcase in the results view"],
+    ["cp-result-prev", "Select the previous testcase in the results view"],
+    ["cp-close-results", "Close the CP results view"],
+    ["cp-help-close", "Close the CP help"],
+    ["cp-test-save", "Save the testcase being edited"],
+    ["cp-test-close", "Save the testcase being edited and close the editor"],
+    ["cp-test-switch", "Switch between the testcase editor's input and expected output"],
+    ["cp-cancel", "Close the testcase editor without saving"],
+    ["cp-accept-output", "Take the selected testcase's output as its expected output"],
+    ["cp-prompt-run", "Ask for a testcase number to run"],
+    ["cp-prompt-edit", "Ask for a testcase number to edit"],
+    ["cp-prompt-delete", "Ask for a testcase number to delete"],
+    ["cp-prompt-duplicate", "Ask for a testcase number to duplicate"],
+    ["cp-receiver-stop", "Stop the Competitive Companion receiver"],
+    ["cp-receiver-status", "Check the Competitive Companion receiver"],
+    ["cp-test", "Save, compile and run all tests (as cp-run)"],
+    ["cp-close", "Close the CP results view (as cp-close-results)"],
+    ["cp-add-test", "Add a custom testcase (as cp-add)"],
+]
+# The owner's space c p keys, under space m (space c is toggle-comments in
+# Flash's Helix keymap; the Neovim preset is Stage 14). space t as before.
+keys = [
+    ["normal", "space t", "cp-run"],
+    ["normal", "space m r", "cp-run"],
+    ["normal", "space m t", "cp-prompt-run"],
+    ["normal", "space m v", "cp-show"],
+    ["normal", "space m k", "cp-stop"],
+    ["normal", "space m a", "cp-add"],
+    ["normal", "space m e", "cp-prompt-edit"],
+    ["normal", "space m d", "cp-prompt-delete"],
+    ["normal", "space m y", "cp-prompt-duplicate"],
+    ["normal", "space m o", "cp-open"],
+    ["normal", "space m l", "cp-language"],
+    ["normal", "space m s", "cp-solutions"],
+    ["normal", "space m u", "cp-url"],
+    ["normal", "space m n", "cp-next"],
+    ["normal", "space m p", "cp-prev"],
+    ["normal", "space m i", "cp-receive"],
+    ["normal", "space m x", "cp-receiver-stop"],
+    ["normal", "space m ?", "cp-receiver-status"],
+    ["normal", "space m h", "cp-help"],
+]

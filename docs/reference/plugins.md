@@ -326,7 +326,7 @@ the editor; outside a task they raise `only in a task`:
 | `fs_list(dir, {hidden?})` | entries `{name, path, kind, size, mtime, link_target?}` (directories first, then by name), and whether it was cut at 100,000 |
 | `fs_stat(path)` | an entry, or nil |
 | `fs_read(path, {max_bytes?})` | the text, or nil and `"binary"` / `"too large"` (at most 10 MiB) |
-| `fs_write(path, text)` | true (written atomically) |
+| `fs_write(path, text)` | true (written atomically; any bytes, Stage 13e) |
 | `fs_mkdir(path)` | true (parents too) |
 | `fs_create(path)` | true; fails if it exists |
 | `fs_rename(from, to, {overwrite?})` | true |
@@ -406,7 +406,9 @@ why.
   - `timeout_ms` defaults to 30 s, at most 10 min, and kills the whole
     process group (`timed_out`);
   - at most 8 programs per plugin and 32 in all.
-- **Unloading** a plugin kills its programs.
+- **Unloading** a plugin kills its programs; `ed:stop_runs()` (Stage
+  13e) kills them at once, each run answering killed (its jobs and
+  terminals stay).
 - `ed:run(name, arg?, count?)` with a string still runs an editor
   command, at once.
 
@@ -629,23 +631,61 @@ after them) are drawn in `ui.todo`, `ui.todo.fixme` and `ui.todo.note`
 in the lines on screen, and `space T` picks one of the buffer's and goes
 to it. No grants; it loads on first use, so the highlights start then.
 
-**CP** (`space t`): competitive programming.
-- **Layout:** a problem is `./problems/<name>/` with `main.cpp` or
-  `main.py` and `tests/<n>.in` / `<n>.out`.
-- **`space t`** (`cp-test`) compiles the focused problem (`g++ -O2
-  -std=c++17`) and runs each test under 2 s. The verdicts go in a bottom
-  dock:
-  - AC and WA (with the expected and actual output and the first
-    difference);
-  - TLE, RE and CE.
-- **Commands:** `cp-new` makes a problem from a template; `cp-add-test`
-  adds a test and opens its two files; `cp-close` closes the dock.
+**CP** (competitive programming; Stage 13e: the owner's cptui Greed
+plugin, ported). It shares cptui's workspace (`~/cp`, option
+`cp-workspace`): `[<contest>/]<full title>/` with the source,
+`tests/{N.in,N.out,tests.json}` and `.cptui/problem.toml`, so cptui, its
+Neovim plugin and Flash read each other's problems.
+- **Receiver:** `space m i` starts the Competitive Companion and
+  browser-extension receiver on `127.0.0.1:27121` (`cp-port`); `space m x`
+  stops it, `space m ?` says its state. It is cptui's Python bridge
+  (`python3`, standard library), never started by itself. Only one
+  receiver can hold a port: stop cptui's or Neovim's first.
+- **Running:** `space m r` (or `space t`) saves the source, compiles it
+  (C++ `g++ -std=c++23 -O2 -Wall -Wextra -Wshadow -DLOCAL`, binaries in
+  `~/.cache/cptui/bin`; also C, Rust, Python 3, Java) and runs every test;
+  `space m t` asks for one. The time limit is the problem's, times
+  `cp-timeout-percent` (150). `space m k` stops the run.
+- **Results** (`space m v`): a float listing each test's verdict (AC, WA,
+  TLE, RE, CE, DONE with no expected output, CANCELLED), and the selected
+  test's input, expected output, output and stderr.
+
+  | Keys | Action |
+  |---|---|
+  | `j` / `k` | select a test |
+  | `r` / `R` | run the selected test / all |
+  | `a` / `e` / `d` / `y` | add / edit / delete (asks) / duplicate |
+  | `o` | take the output as the expected output |
+  | `q` or `esc` | close the results |
+
+- **Testcase editor** (`a`, `e`, or `space m a` / `space m e`): a float
+  with the input and expected output side by side. `C-s` saves, `C-q` (or
+  `q` in normal mode) saves and closes, `C-tab` (`tab` in normal mode)
+  switches fields, `:cp-cancel` closes without saving. A save is refused
+  if the tests changed on disk meanwhile.
+- **Problems:** `space m o` picks one, `space m n` / `space m p` go to the
+  next or previous problem of the contest, `space m l` picks C++ or
+  Python 3, `space m u` the problem's page (with `run:xdg-open`), and
+  `cp-new <name>` makes one without the receiver.
+- **Solutions:** the browser extension's "Fetch top solutions" saves them
+  into the problem's `solutions/`. `space m s` picks one, its preview
+  highlighted. An image-only source (VJudge) is read with Mistral OCR when
+  the `mistral` secret is set.
 - **It has no default grants.** Allow it in `config.toml`:
 
   ```toml
   [plugins.cp]
-  allow = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
+  allow = ["fs.read:~/cp", "fs.write:~/cp", "open:~/cp", "save",
+           "fs.read:~/.cache/cptui", "fs.write:~/.cache/cptui",
+           "run:~/.cache/cptui/bin/", "run:g++", "run:python3",
+           "net:api.mistral.ai", "secret:mistral"]
+
+  [secrets]
+  mistral = { env = "MISTRAL_API_KEY" }
   ```
+
+  Add `run:gcc`, `run:rustc`, `run:javac` and `run:java` for those
+  languages. The runner is **not a sandbox**: run only code you trust.
 
 **Terminal**: a shell and lazygit (Stage 13d-2).
 - **`C-/`** (in normal and terminal modes) shows or hides a bottom dock
