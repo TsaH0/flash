@@ -410,6 +410,17 @@ fn pump(ed: &mut Editor, plugins: &mut Plugins) -> Vec<PathBuf> {
                     plugins.serve(ed, by, op);
                 }
                 flash_core::Request::Open { path, .. } => opened.push(path),
+                // Saves written here, as the I/O worker would (Stage 13e).
+                r @ flash_core::Request::Save { .. } => {
+                    any = true;
+                    crate::requests::execute(
+                        ed,
+                        r,
+                        &mut Vec::new(),
+                        &crate::requests::Settings::default(),
+                    )
+                    .unwrap();
+                }
                 // The terminal host, as the main loop routes it (13d-2).
                 flash_core::Request::TerminalInput { doc, bytes } => {
                     plugins.terminal_write(doc, bytes);
@@ -1187,7 +1198,7 @@ fn which_key_loads_on_the_first_pending_sequence_and_follows_it() {
     assert_eq!(ed.panels().count(), 1, "{}", ed.message());
     let shown = pane(&ed, 1);
     assert!(
-        shown.contains("f    picker-files") && shown.contains("w    +prefix"),
+        shown.contains("f    picker-files") && shown.contains("l    +prefix"),
         "{shown}"
     );
     assert_eq!(ed.focus(), Some(view), "the focus stays");
@@ -2378,4 +2389,301 @@ fn space_g_opens_lazygit_float_whose_esc_goes_at_once_and_q_closes_it() {
     assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
     keys(&mut ed, &mut plugins, "q");
     term_until(&mut ed, &mut plugins, &rx, |ed| panel_titles(ed).is_empty());
+}
+
+// ---- Stage 13e T1: ed:language and the format plugin ----
+
+/// Writes an executable `sh` script `name` into `dir`.
+fn stub(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join(name);
+    fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// The bundled plugins started in a temporary directory showing
+/// `<dir>/<file>` (holding `text`), with the languages known and
+/// `config` applied; `stubs` are formatter programs, by name.
+fn format_session(
+    file: &str,
+    text: &str,
+    config: Option<&str>,
+    stubs: &[(&str, &str)],
+) -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    // Not on disk yet: the first save makes it (a file there already
+    // would be a conflict for a buffer not loaded from it).
+    let path = t.join(file);
+    let mut ed = Editor::new(100, 30);
+    for info in flash_syntax::languages() {
+        ed.register_language(info, Owner::BUILTIN).unwrap();
+    }
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", config);
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from(text), Some(path.clone()));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    fs::create_dir(t.join("bin")).unwrap();
+    for (name, body) in stubs {
+        let p = stub(&t.join("bin"), name, body);
+        plugins.which.insert((*name).into(), Some(p));
+    }
+    plugins.load_init(&mut ed, None);
+    plugins.serve_startup(&mut ed);
+    (dir, path, ed, plugins)
+}
+
+/// The focused buffer's text.
+fn buffer_text(ed: &Editor) -> String {
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    ed.document(doc).unwrap().text().to_string()
+}
+
+fn toast_texts(ed: &Editor) -> Vec<String> {
+    ed.toasts().iter().map(|t| t.text.to_string()).collect()
+}
+
+const UPPER: &str = "tr a-z A-Z";
+
+#[test]
+fn language_of_a_view() {
+    let (_d, path, mut ed, mut plugins) = format_session("a.rs", "fn a() {}\n", None, &[]);
+    let p = path.with_file_name("p.luau");
+    fs::write(
+        &p,
+        r#"local ed = ...
+        ed:command("lang", "", function(ed) ed:notify(tostring(ed:language(ed:focus()))) end)"#,
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: p });
+    ed.run_named("lang", &Context::default());
+    assert_eq!(ed.message(), "rust");
+}
+
+#[test]
+fn format_replaces_text_as_one_undo_step() {
+    let (_d, _p, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\nfn b() {}\n",
+        None,
+        &[("rustfmt", UPPER)],
+    );
+    keys(&mut ed, &mut plugins, "j l l");
+    let v = ed.focus().unwrap();
+    let before = *ed.selection(v).unwrap().primary();
+    ed.run_named("format", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        buffer_text(&ed),
+        "FN A() {}\nFN B() {}\n",
+        "{}",
+        ed.message()
+    );
+    // The cursor kept its line and column.
+    assert_eq!(*ed.selection(v).unwrap().primary(), before);
+    ed.run_named("undo", &Context::default());
+    assert_eq!(buffer_text(&ed), "fn a() {}\nfn b() {}\n");
+}
+
+#[test]
+fn format_on_save_formats_then_saves() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("a.rs", "fn a() {}\n", None, &[("rustfmt", UPPER)]);
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "FN A() {}\n",
+        "{}",
+        ed.message()
+    );
+    assert!(
+        !ed.document(ed.view(ed.focus().unwrap()).unwrap().doc())
+            .unwrap()
+            .is_modified()
+    );
+}
+
+#[test]
+fn format_failure_still_saves() {
+    let (_d, path, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\n",
+        None,
+        &[("rustfmt", "echo 'error: boom' >&2; exit 1")],
+    );
+    keys(&mut ed, &mut plugins, "i x esc");
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xfn a() {}\n");
+    assert_eq!(toast_texts(&ed), ["format: rustfmt: error: boom"]);
+}
+
+#[test]
+fn format_stale_saves_current_text() {
+    let (_d, path, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\n",
+        None,
+        &[("rustfmt", "sleep 0.3; tr a-z A-Z")],
+    );
+    // Programs on their threads, so the edit lands while it runs.
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_procs(crate::procs::Procs::new(move |d| tx.send(d).is_ok()));
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    keys(&mut ed, &mut plugins, "i x esc");
+    let done = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    plugins.deliver(done.owner, done.ticket, done.answer);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xfn a() {}\n");
+    assert_eq!(
+        toast_texts(&ed),
+        ["format: the buffer changed while formatting; not formatted"]
+    );
+}
+
+#[test]
+fn format_then_wq_quits() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("a.rs", "fn a() {}\n", None, &[("rustfmt", UPPER)]);
+    keys(&mut ed, &mut plugins, ": w q ret");
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "FN A() {}\n");
+    assert!(ed.should_quit(), "{}", ed.message());
+}
+
+#[test]
+fn format_toggle_and_json_skip() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("a.json", "{\"a\": 1}\n", None, &[("biome", UPPER)]);
+    // JSON is saved as it is by default.
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{\"a\": 1}\n");
+    // `space l f` still formats it.
+    keys(&mut ed, &mut plugins, "space l f");
+    assert_eq!(buffer_text(&ed), "{\"A\": 1}\n", "{}", ed.message());
+    keys(&mut ed, &mut plugins, "u");
+    ed.set_option_text(Scope::Global, "format-json-on-save", "true")
+        .unwrap();
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{\"A\": 1}\n");
+    // Off: saved as it is.
+    keys(&mut ed, &mut plugins, "space u f");
+    assert_eq!(ed.message(), "format on save off");
+    keys(&mut ed, &mut plugins, "i x esc");
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "x{\"A\": 1}\n");
+}
+
+#[test]
+fn format_without_grant_says_so() {
+    let (_d, _p, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\n",
+        Some("[plugins.format]\nallow = []\n"),
+        &[("rustfmt", UPPER)],
+    );
+    keys(&mut ed, &mut plugins, "space l f");
+    assert!(
+        ed.message().contains("may not run rustfmt"),
+        "{}",
+        ed.message()
+    );
+    assert_eq!(buffer_text(&ed), "fn a() {}\n");
+    // Without `save`, saving is left alone: it still saves.
+    keys(&mut ed, &mut plugins, "i x esc");
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        fs::read_to_string(&_p).unwrap(),
+        "xfn a() {}\n",
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn a_save_override_that_fails_to_load_still_saves() {
+    // Overrides `save` and fails to load; on this thread only.
+    crate::bundled::add_test_package(Box::leak(Box::new(crate::bundled::Bundled {
+        name: "broken-saver",
+        files: &[
+            (
+                crate::bundled::MANIFEST,
+                "name = \"broken-saver\"\napi = 1\noverrides = [[\"save\", \"Fails\"]]\n",
+            ),
+            ("init.luau", "error(\"it broke\")\n"),
+        ],
+        defaults: &["save"],
+    })));
+    let (_d, path, mut ed, mut plugins) = format_session(
+        "a.txt",
+        "x\n",
+        Some("[plugins]\ndisabled = [\"format\"]\n"),
+        &[],
+    );
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    // Saved: the plugin's load error was reported, then the save's own.
+    assert_eq!(fs::read_to_string(&path).unwrap(), "x\n");
+    // And again, with its stub back.
+    keys(&mut ed, &mut plugins, "i y esc");
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "yx\n");
+}
+
+#[test]
+fn format_edits_are_minimal_and_lsp_edits_count_utf16() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = fs::canonicalize(dir.path()).unwrap().join("fmtt");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"fmtt\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("formatters.luau"),
+        include_str!("../../../plugins/format/formatters.luau"),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        local F = require("./formatters")
+        local function same(a, b, what)
+            local x, y = table.concat(a or {"nil"}, "|"), table.concat(b or {"nil"}, "|")
+            if x ~= y then error(what .. ": " .. x .. " ~= " .. y) end
+        end
+        same(F.minimal_edit("a\nb\nc\n", "a\nB\nc\n"), {2, 4, "B\n"}, "middle")
+        same(F.minimal_edit("a\nb", "a\nb\n"), {2, 3, "b\n"}, "last line")
+        same(F.minimal_edit("x", "y"), {0, 1, "y"}, "one line")
+        same(F.minimal_edit("a\n", "a\nb\n"), {2, 2, "b\n"}, "added")
+        same(F.minimal_edit("a\nb\n", "a\n"), {2, 4, ""}, "removed")
+        if F.minimal_edit("same", "same") ~= nil then error("equal") end
+        -- "é" is one UTF-16 unit and two bytes; "😀" two units, four bytes.
+        local t = "é😀x\n"
+        local out = F.apply_lsp(t, {
+            { range = { start = { line = 0, character = 3 }, ["end"] = { line = 0, character = 4 } }, newText = "Y" },
+        })
+        if out ~= "é😀Y\n" then error("utf16: " .. tostring(out)) end
+        if F.language(nil, "RS") ~= "rust" or F.language("python", "rs") ~= "python" then
+            error("language")
+        end
+        ed:notify("ok")"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    let mut plugins = Plugins::default();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    assert_eq!(ed.message(), "ok");
 }
