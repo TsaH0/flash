@@ -18,7 +18,7 @@ use flash_core::{
 use mlua::{AnyUserData, Function, Lua, Table, UserDataMethods, Value};
 
 use crate::boundary::{
-    Kept, View, command_body, document, hook_body, kinds_of, noted, shared_of, view_of,
+    Kept, command_body, document, hook_body, kinds_of, noted, shared_of, view_object, view_of,
 };
 
 /// The most text one `ed:text` call returns.
@@ -249,15 +249,13 @@ pub(crate) fn register_editor(lua: &Lua) -> mlua::Result<()> {
 /// Views, revisions, text and lines.
 fn reads(reg: &mut mlua::UserDataRegistry<Editor>) {
     reg.add_method("focus", |lua, ed, ()| {
-        ed.focus()
-            .map(|v| lua.create_any_userdata(View(v)))
-            .transpose()
+        ed.focus().map(|v| view_object(lua, ed, v)).transpose()
     });
     // Every open view.
     reg.add_method("views", |lua, ed, ()| {
         let views = ed
             .views()
-            .map(|(v, _)| lua.create_any_userdata(View(v)))
+            .map(|(v, _)| view_object(lua, ed, v))
             .collect::<mlua::Result<Vec<_>>>()?;
         lua.create_sequence_from(views)
     });

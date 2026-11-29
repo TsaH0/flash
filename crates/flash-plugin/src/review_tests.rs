@@ -528,3 +528,36 @@ fn the_documented_matcher_reads_every_api_error() {
     .unwrap();
     assert_eq!(t(&mut ed), "true,true,true");
 }
+
+// ---- W1: one object per view, for its life ----
+
+#[test]
+fn a_view_is_one_object_and_the_cache_stays_bounded() {
+    let (mut ed, _) = editor("abc");
+    let mut h = host();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        local from_event
+        ed:on("selection", function(ed, events) from_event = events[1].view end)
+        ed:command("t", "", function(ed)
+            ed:notify(tostring(rawequal(ed:focus(), ed:focus())) .. " "
+                .. tostring(rawequal(from_event, ed:focus())))
+        end)"#,
+    )
+    .unwrap();
+    press(&mut ed, "l");
+    assert_eq!(t(&mut ed), "true true");
+    // A thousand views opened and closed leave the cache small.
+    let doc = ed.view_document(ed.focus().unwrap()).unwrap().0.doc();
+    for _ in 0..1000 {
+        let v = ed.open_view(doc).unwrap();
+        ed.set_focus(v).unwrap();
+        ed.run_named("t", &Context::default());
+        ed.close_view(v).unwrap();
+    }
+    let cache: mlua::Table = h.lua().named_registry_value("flash.views").unwrap();
+    let entries = cache.pairs::<mlua::Value, mlua::Value>().count();
+    assert!(entries < 64, "{entries} cached views for 1 open");
+}
