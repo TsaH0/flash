@@ -5113,3 +5113,26 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   about 4 ms.
 - **Not verified:** the standing pty benchmark with the bundled plugins
   lazy.
+
+## 156 — Stage 13b-1 as built: programs, json and hash, git
+
+- **Date:** 2026-11-29 (plan `c27e9b6`; report `docs/stages/stage-13b-1.md`).
+- **Decision:**
+  - **Programs run without a shell, granted by name or by path.**
+    - A bare name is granted by `run:<name>` and resolved on `PATH`
+      once.
+    - An absolute path is granted by `run:<path>`, or by naming what a
+      granted name resolves to.
+    - The working directory must lie under an `fs.read` grant.
+  - **Each run is a thread and a process group of its own,** killed whole
+    at its timeout, or when its plugin unloads. A child left holding the
+    pipes after the program exits is killed at the run's deadline.
+  - **The per-plugin cap (8) counts a run from submit,** not from when
+    its process starts: an earlier version raced past the cap.
+  - **`ed:run` is overloaded:** a table runs a program and waits, a
+    string runs a command at once.
+  - **`json` and `hash` are VM globals without grants.** SHA-256 is
+    written out rather than taken from a crate; `serde_json` (already in
+    the workspace) does JSON.
+  - **Git is a bundled plugin** on these, with defaults `run:git`,
+    `fs.read:.` and `open:.`.
