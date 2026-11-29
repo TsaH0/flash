@@ -23,6 +23,9 @@ use mlua::{
 
 use crate::{Limits, PluginError};
 
+/// Entries a plugin's cost is the mean of (`:plugin-panel`).
+pub const COST_WINDOW: usize = 1000;
+
 /// Entries into scripts in progress at once, at most.
 pub const MAX_NESTING: u32 = 64;
 
@@ -60,6 +63,14 @@ pub(crate) struct Shared {
     pub(crate) tasks: std::cell::RefCell<crate::tasks::Tasks>,
     /// The task being resumed, if one is.
     pub(crate) current_task: Cell<Option<u64>>,
+    /// The loaded plugins, by name, in load order (the host's list, for
+    /// `ed:plugins()`).
+    pub(crate) loaded: std::cell::RefCell<Vec<(String, Owner)>>,
+    /// Each plugin's last [`COST_WINDOW`] entries' times, in ns, and its
+    /// last error (`:plugin-panel`, design §13).
+    pub(crate) costs:
+        std::cell::RefCell<std::collections::HashMap<Owner, std::collections::VecDeque<u32>>>,
+    pub(crate) errors: std::cell::RefCell<std::collections::HashMap<Owner, String>>,
     /// The home directory and the one Flash started in, for `path.home()`
     /// and `path.start()` (set by the frontend; the environment's until).
     pub(crate) places: std::cell::RefCell<(std::path::PathBuf, std::path::PathBuf)>,
@@ -207,6 +218,9 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         ticks: Cell::new(0),
         tasks: std::cell::RefCell::new(crate::tasks::Tasks::default()),
         current_task: Cell::new(None),
+        loaded: std::cell::RefCell::new(Vec::new()),
+        costs: std::cell::RefCell::new(std::collections::HashMap::new()),
+        errors: std::cell::RefCell::new(std::collections::HashMap::new()),
         places: std::cell::RefCell::new((
             std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
@@ -479,12 +493,24 @@ pub(crate) fn enter(
     shared
         .deadline
         .set(Some(outer.map_or(due, |outer| outer.min(due))));
+    let started = Instant::now();
     let result = editor.acting_as(owner, |ed| {
         lua.scope(|scope| {
             let handle = scope.create_any_userdata_ref_mut(ed)?;
             call(handle)
         })
     });
+    // The entry's time for `:plugin-panel`; an outer entry's includes
+    // its nested ones (Stage 13a-2).
+    if depth == 0 {
+        let ns = u32::try_from(started.elapsed().as_nanos()).unwrap_or(u32::MAX);
+        let mut costs = shared.costs.borrow_mut();
+        let ring = costs.entry(owner).or_default();
+        if ring.len() >= COST_WINDOW {
+            ring.pop_front();
+        }
+        ring.push_back(ns);
+    }
     shared.deadline.set(outer);
     shared.depth.set(depth);
     result.map_err(classify)
@@ -562,6 +588,7 @@ pub(crate) fn settle(
     if let Err(e) = result {
         let name = ed.owner_name(owner).unwrap_or("plugin").to_owned();
         fx = fx.or(ed.notify(format_args!("{name}: {e}")));
+        shared.errors.borrow_mut().insert(owner, e.to_string());
         shared.error.set(Some(e));
     }
     fx

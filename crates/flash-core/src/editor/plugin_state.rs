@@ -76,6 +76,9 @@ pub enum Capability {
     Shell,
     /// The system clipboard.
     Clipboard,
+    /// Load, unload and reload plugins, as the user may (`:plugin-panel`'s
+    /// keys; Stage 13a-2).
+    Plugins,
     /// Files under `dir`: read (list, stat, read), write (create, write,
     /// rename, copy into, remove) or trash.
     Fs { op: FsOp, dir: GrantDir },
@@ -183,6 +186,7 @@ impl Capability {
             Capability::Save => "save".into(),
             Capability::Shell => "shell".into(),
             Capability::Clipboard => "clipboard".into(),
+            Capability::Plugins => "plugins".into(),
             Capability::Fs { op, dir } => format!("fs.{}:{}", op.name(), dir.spelled()),
             Capability::Open { dir } => format!("open:{}", dir.spelled()),
             Capability::Run { program } => format!("run:{program}"),
@@ -196,6 +200,7 @@ impl Capability {
             "save" => return Some(Capability::Save),
             "shell" => return Some(Capability::Shell),
             "clipboard" => return Some(Capability::Clipboard),
+            "plugins" => return Some(Capability::Plugins),
             _ => {}
         }
         let (scope, arg) = name.split_once(':')?;
@@ -231,6 +236,7 @@ impl Capability {
             Capability::Save => "save files".into(),
             Capability::Shell => "run shell commands".into(),
             Capability::Clipboard => "use the system clipboard".into(),
+            Capability::Plugins => "load, unload or reload plugins".into(),
             Capability::Fs { op, dir } => format!("{} files under {}", op.name(), dir.spelled()),
             Capability::Open { dir } => format!("open files under {}", dir.spelled()),
             Capability::Run { program } => format!("run {program}"),
@@ -470,6 +476,20 @@ impl Editor {
         else {
             return GrantSet::default();
         };
+        self.grants_of(name, source)
+    }
+
+    /// The compiled-in bundled plugins' names, sorted.
+    pub fn bundled_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.plugins.bundled.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// What plugin `name` loaded from `source` may do (see
+    /// [`plugin_grants`](Self::plugin_grants)): also for a bundled plugin
+    /// not loaded yet (`source` its [`bundled_source`]).
+    pub fn grants_of(&self, name: &str, source: &str) -> GrantSet {
         let bundled = *source == bundled_source(name);
         let applies = |g: &&Grant| match &g.path {
             Some(path) => path == source,

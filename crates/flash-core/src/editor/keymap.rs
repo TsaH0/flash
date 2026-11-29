@@ -393,11 +393,25 @@ struct LocalLayer {
     binds: Vec<(KeySeq, Bind)>,
 }
 
+/// A layer of a merged trie, lowest first: its owner, its bindings, and
+/// whether it is local (Stage 13a-2: a local layer's key hides the lower
+/// layers' longer sequences that start with it, so a pane's `space` runs
+/// at once instead of waiting as the leader's prefix).
+type Ordered<'a> = (Owner, &'a [(KeySeq, Bind)], bool);
+
 /// Each sequence's binding from the highest layer of `ordered` (lowest
 /// first) that binds it; `Unbound` and sticky hide lower ones.
-fn merged_bindings(ordered: &[(Owner, &[(KeySeq, Bind)])]) -> Vec<(KeySeq, Action)> {
+fn merged_bindings(ordered: &[Ordered<'_>]) -> Vec<(KeySeq, Action)> {
     let mut map: BTreeMap<Vec<u64>, (KeySeq, Action)> = BTreeMap::new();
-    for &(owner, binds) in ordered {
+    for &(owner, binds, local) in ordered {
+        if local {
+            for (keys, bind) in binds {
+                if matches!(bind, Bind::Command { .. }) {
+                    let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
+                    map.retain(|seq, _| seq.len() <= k.len() || !seq.starts_with(&k));
+                }
+            }
+        }
         for (keys, bind) in binds {
             let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
             match bind {
@@ -426,9 +440,19 @@ fn merged_bindings(ordered: &[(Owner, &[(KeySeq, Bind)])]) -> Vec<(KeySeq, Actio
 }
 
 /// The sticky prefixes of `ordered` (each sequence's highest layer).
-fn merged_sticky(ordered: &[(Owner, &[(KeySeq, Bind)])]) -> Vec<Vec<u64>> {
+fn merged_sticky(ordered: &[Ordered<'_>]) -> Vec<Vec<u64>> {
     let mut set: std::collections::BTreeSet<Vec<u64>> = std::collections::BTreeSet::new();
-    for &(_, binds) in ordered {
+    for &(_, binds, local) in ordered {
+        if local {
+            // A local key is no longer a prefix of a lower layer's: not
+            // sticky either.
+            for (keys, bind) in binds {
+                if matches!(bind, Bind::Command { .. }) {
+                    let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
+                    set.retain(|seq| !seq.starts_with(&k));
+                }
+            }
+        }
         for (keys, bind) in binds {
             let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
             if matches!(bind, Bind::Sticky) {
@@ -605,27 +629,23 @@ impl Keymap {
     /// The layers that make up `mode`'s trie, lowest first: the global
     /// ones by rank, then (for `local`) the buffer's by rank, then the
     /// pane's by rank.
-    fn ordered(
-        &self,
-        mode: ModeId,
-        local: Option<(ViewId, DocumentId)>,
-    ) -> Vec<(Owner, &[(KeySeq, Bind)])> {
-        let mut layers: Vec<(Owner, &[(KeySeq, Bind)])> = self
+    fn ordered(&self, mode: ModeId, local: Option<(ViewId, DocumentId)>) -> Vec<Ordered<'_>> {
+        let mut layers: Vec<Ordered<'_>> = self
             .layers
             .iter()
             .filter(|l| l.mode == mode)
-            .map(|l| (l.owner, &l.binds[..]))
+            .map(|l| (l.owner, &l.binds[..], false))
             .collect();
-        layers.sort_by_key(|&(o, _)| self.rank_of(o));
+        layers.sort_by_key(|&(o, _, _)| self.rank_of(o));
         if let Some((v, d)) = local {
             for target in [LocalTarget::Doc(d), LocalTarget::View(v)] {
-                let mut level: Vec<(Owner, &[(KeySeq, Bind)])> = self
+                let mut level: Vec<Ordered<'_>> = self
                     .local
                     .iter()
                     .filter(|l| l.mode == mode && l.target == target)
-                    .map(|l| (l.owner, &l.binds[..]))
+                    .map(|l| (l.owner, &l.binds[..], true))
                     .collect();
-                level.sort_by_key(|&(o, _)| self.rank_of(o));
+                level.sort_by_key(|&(o, _, _)| self.rank_of(o));
                 layers.extend(level);
             }
         }

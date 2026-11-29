@@ -829,6 +829,100 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             Ok(ticket)
         },
     );
+    // ---- What the explorer and `:plugin-panel` read (Stage 13a-2 T7) ----
+    // `ed:path(v)`: the file view `v` shows (its exact form), or nil.
+    reg.add_method("path", |_, ed, v: AnyUserData| {
+        let (_, doc) = ed
+            .view_document(view_of(&v)?)
+            .ok_or_else(|| err("no such view"))?;
+        Ok(doc.path().map(|p| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                flash_core::fsjob::encode_path(p.as_os_str().as_bytes())
+            }
+            #[cfg(not(unix))]
+            {
+                p.to_string_lossy().into_owned()
+            }
+        }))
+    });
+    // `ed:plugins()`: `{name, state = "loaded" | "lazy", cost_us, entries,
+    // grants = {{scope, default}}, error?}` per plugin.
+    reg.add_method("plugins", |lua, ed, ()| {
+        let shared = shared_of(lua)?;
+        let list = lua.create_table()?;
+        let grants_table = |g: flash_core::GrantSet| -> mlua::Result<Table> {
+            let t = lua.create_table()?;
+            for c in &g.caps {
+                let row = lua.create_table()?;
+                row.raw_set("scope", c.name())?;
+                row.raw_set("default", g.default)?;
+                t.raw_push(row)?;
+            }
+            Ok(t)
+        };
+        let loaded = shared.loaded.borrow().clone();
+        for (name, owner) in &loaded {
+            let row = lua.create_table()?;
+            row.raw_set("name", name.as_str())?;
+            row.raw_set("state", "loaded")?;
+            let (sum, n) = shared
+                .costs
+                .borrow()
+                .get(owner)
+                .map_or((0u64, 0usize), |r| {
+                    (r.iter().map(|&ns| u64::from(ns)).sum(), r.len())
+                });
+            row.raw_set(
+                "cost_us",
+                if n == 0 {
+                    0.0
+                } else {
+                    sum as f64 / n as f64 / 1000.0
+                },
+            )?;
+            row.raw_set("entries", n)?;
+            row.raw_set("grants", grants_table(ed.plugin_grants(*owner))?)?;
+            if let Some(e) = shared.errors.borrow().get(owner) {
+                row.raw_set("error", e.as_str())?;
+            }
+            list.raw_push(row)?;
+        }
+        for name in ed.bundled_names() {
+            if loaded.iter().any(|(n, _)| n == name) || ed.plugin_disabled(name) {
+                continue;
+            }
+            let row = lua.create_table()?;
+            row.raw_set("name", name)?;
+            row.raw_set("state", "lazy")?;
+            row.raw_set("cost_us", 0.0)?;
+            row.raw_set("entries", 0)?;
+            row.raw_set(
+                "grants",
+                grants_table(ed.grants_of(name, &flash_core::bundled_source(name)))?,
+            )?;
+            list.raw_push(row)?;
+        }
+        Ok(list)
+    });
+    // `ed:vm_heap()`: the one shared VM's heap, in bytes.
+    reg.add_method("vm_heap", |lua, _, ()| Ok(lua.used_memory()));
+    // `ed:clipboard(text)`: the system clipboard, with a `clipboard` grant.
+    reg.add_method_mut("clipboard", |lua, ed, text: String| {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(err(format!("clipboard: over {MAX_TEXT_BYTES} bytes")));
+        }
+        ed.set_clipboard(&text).map_err(err)?;
+        noted(
+            lua,
+            flash_core::Effects {
+                requests: true,
+                ..flash_core::Effects::default()
+            },
+        );
+        Ok(())
+    });
     // `ed:after(ms, fn)` / `ed:every(ms, fn)` -> Timer (`timer:cancel()`).
     for (name, every) in [("after", false), ("every", true)] {
         reg.add_method_mut(name, move |lua, ed, (ms, f): (f64, Function)| {

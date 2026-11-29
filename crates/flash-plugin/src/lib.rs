@@ -303,6 +303,10 @@ impl Host {
                 editor.flush_events();
                 // The user's config may name what it registered.
                 let fx = fx.or(editor.reapply_config());
+                self.shared
+                    .loaded
+                    .borrow_mut()
+                    .push((name.to_owned(), owner));
                 self.plugins.push(Plugin {
                     name: name.to_owned(),
                     owner,
@@ -335,6 +339,12 @@ impl Host {
         editor.remove_owner(plugin.owner);
         // Its tasks, tickets and timers: nothing resumes into it again.
         self.shared.tasks.borrow_mut().drop_owner(plugin.owner);
+        self.shared
+            .loaded
+            .borrow_mut()
+            .retain(|(_, o)| *o != plugin.owner);
+        self.shared.costs.borrow_mut().remove(&plugin.owner);
+        self.shared.errors.borrow_mut().remove(&plugin.owner);
         // Its globals go before the collection, or it keeps them (owner
         // review of 12c).
         drop(plugin);
@@ -439,6 +449,8 @@ impl Host {
             .is_some_and(|p| p.init);
         let allowed = by == Owner::BUILTIN
             || by_init
+            // `:plugin-panel`'s keys (Stage 13a-2).
+            || editor.plugin_may(by, flash_core::Capability::Plugins)
             || matches!(&op, PluginOp::List | PluginOp::Activate { .. })
             || matches!(&op, PluginOp::Unload { name } if self.owner(name) == Some(by));
         if !allowed {

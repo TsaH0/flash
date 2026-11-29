@@ -1188,6 +1188,96 @@ fn focus_reporting_is_enabled_and_restored() {
     s.assert_restored();
 }
 
+/// The bundled explorer in the real binary (Stage 13a-2): loaded on its
+/// first `space e`, its listing off the main thread, drawn in one frame
+/// (only the current pane at 80 columns), a file created through its
+/// default grant on the file worker, closed with `q`.
+#[test]
+fn space_e_opens_the_explorer_at_the_buffers_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(home.join("d/sub")).unwrap();
+    fs::write(home.join("d/f.rs"), "fn main() {}\n").unwrap();
+    let file = home.join("d/f.rs");
+    let home_s = home.display().to_string();
+    let data = home.join("data").display().to_string();
+    let mut s = Session::start(
+        &[file.as_path()],
+        &[("HOME", &home_s), ("XDG_DATA_HOME", &data)],
+    );
+    s.wait_ready();
+    s.send(b" e");
+    s.wait_until("the explorer's frame", |s| {
+        let t = s.text();
+        t.contains("Explorer") && t.contains("~/d") && t.contains("sub/") && t.contains("2/2")
+    });
+    assert!(s.text().contains("\u{256d}"), "a rounded frame");
+    s.send(b"a");
+    s.wait_until("the create prompt", |s| s.text().contains("Create"));
+    s.send(b"new.txt\r");
+    s.wait_until("the new file", |_| home.join("d/new.txt").is_file());
+    s.wait_until("it listed", |s| s.text().contains("new.txt"));
+    s.send(b"q");
+    s.send(b":q\r");
+    assert!(s.wait_exit().success());
+    s.assert_restored();
+}
+
+/// The explorer's first frame on a directory of 1,000 entries (design
+/// "Performance": the number measured becomes the bound): from `space e`
+/// to the frame showing `1/1000`, the package's lazy load and the VM's
+/// start included. Ten fresh sessions. Run on the release build:
+/// `cargo test --release -p flash --test pty -- --ignored explorer_first_frame`.
+#[test]
+#[ignore = "a measurement; run on the release build"]
+fn explorer_first_frame_latency() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(home.join("big")).unwrap();
+    for i in 0..1000 {
+        fs::write(home.join(format!("big/file-{i:04}.txt")), "x").unwrap();
+    }
+    let home_s = home.display().to_string();
+    let (mut times, mut warm) = (Vec::new(), Vec::new());
+    for _ in 0..10 {
+        let mut s = Session::start_in(&home.join("big"), &[], &[("HOME", &home_s)]);
+        s.wait_ready();
+        let sent = Instant::now();
+        s.send(b" e");
+        // Polled every 100 µs (`wait_until` sleeps 10 ms between looks).
+        while !s.text().contains("/1000") {
+            assert!(sent.elapsed() < TIMEOUT, "timed out: {:?}", s.text());
+            thread::sleep(Duration::from_micros(100));
+        }
+        times.push(sent.elapsed().as_micros() as u64);
+        // Again in the same session: the VM and the package loaded.
+        s.send(b"q");
+        thread::sleep(Duration::from_millis(50));
+        let before = s.text().matches("/1000").count();
+        let sent = Instant::now();
+        s.send(b" e");
+        while s.text().matches("/1000").count() == before {
+            assert!(sent.elapsed() < TIMEOUT, "timed out reopening");
+            thread::sleep(Duration::from_micros(100));
+        }
+        warm.push(sent.elapsed().as_micros() as u64);
+        s.send(b"q:q!\r");
+        s.wait_exit();
+    }
+    for (what, mut times) in [
+        ("first frame (lazy load included)", times),
+        ("reopened", warm),
+    ] {
+        times.sort_unstable();
+        println!(
+            "explorer {what}, 1,000 entries, 10 runs: p50 {} us, p99 {} us, max {} us",
+            times[times.len() / 2],
+            times[(times.len() * 99 / 100).min(times.len() - 1)],
+            times[times.len() - 1]
+        );
+    }
+}
+
 /// Saving runs off the main loop (PLAN 2.8): keys typed right after
 /// Ctrl+S on a large file are drawn before the save reports back, and
 /// quitting waits for the save instead of asking.

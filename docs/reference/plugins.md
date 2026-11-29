@@ -101,6 +101,15 @@ events. Each event is a table:
 | `"selection"` | `view` |
 | `"mode"` | `view`, `mode`: the new mode's name |
 | `"view-opened"`, `"view-closed"` | `view` |
+| `"buffer-opened"`, `"buffer-closed"`, `"saved"` | `buffer` (kinds `buffer`, `save`) |
+| `"focus-gained"`, `"focus-lost"` | none (kind `focus`; the terminal's focus) |
+| `"resize"` | `width`, `height` (kind `resize`) |
+
+`ed:on(kinds, filter, fn)` takes a filter table matched in Rust before
+the hook is called: `buffer` (a Buffer), `pane` (a View), `mode` (a mode's
+name), `language`. A hook is not called for a batch with nothing it
+matches, and gets only the events it matches. The event tables of one
+delivery round are frozen and shared by every hook given the same events.
 
 Hooks run on the keystroke path, so keep them light. A hook that returns
 at once costs about 2 µs per key with the caches warm, and 10–25 µs in
@@ -147,22 +156,25 @@ larger one is refused with `<method>: at most 1048576 entries`).
 ## The sandbox
 
 Plugins see Luau's safe libraries: `table`, `string`, `utf8`, `bit32`,
-`math`, `buffer` and `coroutine`. They do not get:
+`math`, `buffer` and `coroutine`, and `path` (below). They do not get:
 - `os`, `io` or `debug`;
-- `require`, `load`, `loadstring` or `dofile`;
+- `load`, `loadstring` or `dofile`; `require` only inside a package, for
+  its own modules;
 - `print`, `getfenv` or `setfenv`;
 - `math.random` or `math.randomseed` (a recorded session must replay the
   same).
 
 The standard library is read-only, and each plugin has its own globals.
 
-Plugins have no file or network access of their own. The same holds
-through Flash's commands: while a plugin's code runs, Flash refuses to
+Plugins have no file or network access of their own: files and opens go
+through [grants](#grants) only. The same holds through Flash's commands:
+while a plugin's code runs, Flash refuses to
 - save a document anywhere but its own path ("plugin p may not write
   other files");
-- open a file, from `open`, a picker or a language server's answer
-  ("plugin p may not open files");
-- write the system clipboard (`+`, `*`).
+- open a file through `open`, a picker or a language server's answer
+  ("plugin p may not open files"; `ed:open` with an `open:` grant is the
+  way);
+- write the system clipboard (`+`, `*`) without a `clipboard` grant.
 
 A plugin's key binding that carries an argument (`Q = "open x"`) runs with
 the plugin's rights, not the user's, even when the user presses it. A
@@ -186,3 +198,159 @@ A view left in the plugin's mode returns to normal mode.
 A session recorded with `FLASH_TRACE` stores a hash of the init script.
 `flash --replay <trace> --init <file>` replays it with that script's
 plugins, and warns if the script differs from the recorded one.
+
+## Packages, bundled plugins and lazy loading (Stage 13a)
+
+A plugin is a file, or a **package**: a directory with `plugin.toml` and
+`init.luau`. `:plugin-load <dir>` and `ed:load_plugin(dir)` load one.
+
+```toml
+name = "explorer"            # the directory's name
+api = 1                      # the plugin API it was written for
+capabilities = ["fs.read:~"] # what it asks for (grants nothing)
+commands = [["explorer", "Toggle the file explorer"]]
+keys = [["normal", "space e", "explorer"]]
+```
+
+- `require("./ui")` (or `require("ui")`, `require("./lib/ui")`) loads
+  `ui.luau` of the same package once and returns what it returned. A
+  name with `..` or starting with `/` is refused ("is outside the
+  plugin").
+- **Bundled plugins** are packages compiled into Flash (`plugins/` in the
+  repository): `explorer` (`space e`) and `plugin-panel`. They load on
+  their first command or key: until then Flash keeps only a stub command
+  per manifest entry and the manifest's keys, and no VM is made.
+  `:plugin-list` shows them as `(lazy)`. `[plugins] disabled = ["explorer"]`
+  in `config.toml` leaves one off. A plugin you load under a bundled
+  name replaces it, without its default grants.
+
+## Grants
+
+The manifest asks; your config grants:
+
+```toml
+[plugins.explorer]              # a bundled plugin needs no path
+allow = ["fs.read:~", "fs.write:~", "fs.trash:~", "open:~"]
+
+[plugins.mine]
+path = "/home/me/.config/flash/plugins/mine"
+allow = ["fs.read:.", "open:.", "clipboard"]
+```
+
+| Scope | Allows |
+|---|---|
+| `save`, `shell` | saving a document to its own path; compiles and filters |
+| `clipboard` | the system clipboard (`ed:clipboard(text)`, the `+` register) |
+| `plugins` | loading, unloading and reloading plugins (`:plugin-panel`'s keys) |
+| `fs.read:<dir>` | listing, stat and reading files under `<dir>` |
+| `fs.write:<dir>` | creating, writing, renaming, copying into and removing under `<dir>` |
+| `fs.trash:<dir>` | moving files under `<dir>` to the trash |
+| `open:<dir>` | opening files under `<dir>` into buffers (`ed:open`) |
+| `run:<program>` | reserved for Stage 13b |
+
+`<dir>` is `~` or `~/x` (the home directory), `.` or `./x` (where Flash
+started), or an absolute path, never with `..`. Every path is checked on
+every call: made absolute, its existing parts resolved through links,
+then compared with the grants of that kind, so `..` and links cannot
+leave a scope. A refused call returns `nil` and a message such as
+`plugin explorer may not write /etc/x: add "fs.write:/etc" to
+[plugins.explorer] allow`.
+
+**Defaults.** Only the compiled-in bundled plugins have defaults: the
+explorer `fs.read:~`, `fs.write:~`, `fs.trash:~` and `open:~`;
+`plugin-panel` `plugins`. A `[plugins.<name>] allow = [...]` replaces a
+default, so `allow = []` revokes it. `:plugin-panel` marks a default
+grant as `(default)`.
+
+## Buffers, panels and local keys (Stage 13a)
+
+| Method | Returns | Notes |
+|---|---|---|
+| `buffer{name, text?, language?, read_only?, listed?}` | Buffer | A pathless document the plugin owns, named where a path shows. `read_only` refuses the user's edits; `listed` shows it in the buffer picker. Closed when the plugin unloads. |
+| `set_text(buf, text)` | | Replaces its text as one change, outside undo; the owner only. |
+| `buffer_of(v)` | Buffer | The buffer a view shows. |
+| `path(v)` | string or nil | The file a view shows (its exact form, below). |
+| `bind_local(buf_or_view, mode, {keys = command})` | | A key layer only in that buffer's views, or that pane. A pane's layer wins over its buffer's, which wins over the global ones; a local key hides the global sequences that start with it (a local `space` runs at once). |
+| `panel{kind = "float" \| "dock", side?, size?, collapse_below?, title?, header?, footer?, panes = {{buffer, width?, primary?}, …}, focus?}` | Panel | Laid out by Flash: a float is one frame over the tiles (its panes side by side, widths `n` cells or `"n%"`), only the primary pane under `collapse_below` columns (default 85); a dock takes rows (`bottom`) or columns (`left`, `right`) from the tiles. At most 16 panes. |
+| `panel_pane(P, i)` | View | Pane `i` (1-based). |
+| `panel_set(P, {title?, header?, footer?})` | | |
+| `panel_focus(P, i)`, `panel_close(P)` | | Closing gives the focus back to where it was. |
+
+A view option `cursor-line` draws the cursor's row in `ui.cursor-line`
+(list panes turn it on with `ed:set("cursor-line", true, v)`). The theme
+scopes `ui.panel.border`, `ui.panel.title` and `ui.panel.footer` style
+panels.
+
+## Tasks: waiting without blocking (Stage 13a)
+
+`ed:task(fn)` runs `fn(ed)` as a coroutine, started before the next
+frame. Inside it, these calls wait for their answer without blocking
+the editor; outside a task they raise `only in a task`:
+
+| Call | Returns |
+|---|---|
+| `input{prompt, default?}` | the line, or nil if cancelled (also if a prompt was already open) |
+| `confirm(text)` | true for `y`, false for `n` or `esc` |
+| `fs_list(dir, {hidden?})` | entries `{name, path, kind, size, mtime, link_target?}` (directories first, then by name), and whether it was cut at 100,000 |
+| `fs_stat(path)` | an entry, or nil |
+| `fs_read(path, {max_bytes?})` | the text, or nil and `"binary"` / `"too large"` (at most 10 MiB) |
+| `fs_write(path, text)` | true (written atomically) |
+| `fs_mkdir(path)` | true (parents too) |
+| `fs_create(path)` | true; fails if it exists |
+| `fs_rename(from, to, {overwrite?})` | true |
+| `fs_copy(from, to, {overwrite?})` | true; directories recursively, at most 100,000 entries and 1 GiB, never into itself |
+| `fs_trash(path)` | true (the freedesktop trash; refused across filesystems) |
+| `fs_remove(path, {recursive?})` | true (permanent) |
+| `open(path, {target = "here" \| "split" \| "vsplit"})` | true |
+
+A failed call returns `nil` and why. A name that is not UTF-8 is shown
+with U+FFFD in `name`, and its `path` is an exact form (`"\0raw:…"`) that
+every call accepts: pass `path` back, never a name you rebuilt.
+
+The `ed` a task gets stays valid across waits (a plain handle does not);
+used outside its task it raises `task handle used outside its task`.
+Each resume has a fresh command budget; the resumes of one frame take
+at most 2 ms together, the rest wait for the next frame. A plugin has at
+most 64 live tasks and 32 outstanding requests. Unloading or reloading a
+plugin ends its tasks; a late answer resumes nothing. A bare
+`coroutine.yield` ends the task.
+
+`path.join(a, b, …)`, `path.parent(p)`, `path.name(p)`, `path.ext(p)`,
+`path.home()` and `path.start()` work on strings (exact forms included)
+and need no grant.
+
+## Timers and the rest (Stage 13a)
+
+| Method | Returns | Notes |
+|---|---|---|
+| `after(ms, fn)`, `every(ms, fn)` | Timer | `fn(ed)` once after `ms`, or every `ms`; on the editor's clock, so a replay fires them at the same times. `timer:cancel()`. At most 256 per plugin. |
+| `clipboard(text)` | | The system clipboard; needs a `clipboard` grant. |
+| `plugins()` | rows | `{name, state = "loaded" \| "lazy", cost_us, entries, grants = {{scope, default}}, error?}`: `cost_us` is the mean time of the plugin's last 1,000 entries. |
+| `vm_heap()` | bytes | The one shared VM's heap. |
+
+## The bundled plugins
+
+**The explorer** (`space e`): one float with the parent directory, the
+current one and a preview; only the current one under 85 columns. It
+opens at the focused file's directory with that file selected.
+
+| Keys | Action |
+|---|---|
+| `j` `k`, `gg` `G`, `C-d` `C-u` | move, first/last, page |
+| `l` `right` `ret`; `h` `left` `-` | enter a directory or open a file; parent |
+| `C-s` / `C-v` | open in a split / vsplit |
+| `.` / `/` / `R` | hidden files / filter names / refresh |
+| `a` | create: a name ending in `/` makes a directory, parents included |
+| `r` | rename or move |
+| `space` | mark entries (several at once) |
+| `y` / `x` / `p` | yank (copy) / cut / paste into this directory |
+| `d` / `D` | to the trash / delete permanently (each asks first) |
+| `Y` | copy the path to the clipboard (a `clipboard` grant, not a default) |
+| `~` | home directory |
+| `q` `esc` | close (`space e` toggles it from outside) |
+| `?` | these keys, in the preview |
+
+**`:plugin-panel`**: one row per plugin (loaded or lazy, its cost, its
+grants with defaults marked), the VM's heap in the header; `r` reloads,
+`u` unloads, `e` shows a plugin's last error, `R` refreshes, `q` closes.
+

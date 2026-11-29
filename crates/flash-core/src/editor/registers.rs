@@ -131,6 +131,14 @@ impl Editor {
         }
     }
 
+    /// Puts `text` on the system clipboard as `"+y` would, for the acting
+    /// plugin if it has a `clipboard` grant (Stage 13a-2, the explorer's
+    /// `Y`); the refusal's message otherwise.
+    pub fn set_clipboard(&mut self, text: &str) -> Result<(), String> {
+        self.write_register('+', vec![text.to_owned()])
+            .map_err(|e| e.to_string())
+    }
+
     /// Writes `values` (one per selection) to register `name`.
     pub(crate) fn write_register(
         &mut self,

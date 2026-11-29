@@ -92,3 +92,32 @@ fn a_pending_sequence_does_not_cross_panes() {
     press(&mut ed, "Z");
     assert_ne!(ed.message(), "c", "the sequence started in another pane");
 }
+
+/// Stage 13a-2: a local key that is a prefix in a lower layer (`space`,
+/// the leader) runs at once in its target; the lower layer's longer
+/// sequences under it are hidden there, and stay everywhere else.
+#[test]
+fn a_local_key_shadows_the_sequences_it_starts() {
+    let (mut ed, doc, v1, _, v3) = editor();
+    let p = ed.new_owner("p").unwrap();
+    ed.bind_keys(p, ModeId::NORMAL, &[("Q a", "a"), ("Q b", "b")])
+        .unwrap();
+    ed.bind_local(
+        p,
+        LocalTarget::Doc(doc),
+        ModeId::NORMAL,
+        &[("Q", "c"), ("W x", "x")],
+    )
+    .unwrap();
+    assert_eq!(pressed(&mut ed, v1, "Q"), "c", "at once, no prefix pending");
+    assert_eq!(pressed(&mut ed, v1, "W x"), "x");
+    assert_eq!(
+        pressed(&mut ed, v3, "Q a"),
+        "a",
+        "elsewhere the global ones"
+    );
+    // The built-in space leader too.
+    ed.bind_local(p, LocalTarget::Doc(doc), ModeId::NORMAL, &[("space", "y")])
+        .unwrap();
+    assert_eq!(pressed(&mut ed, v1, "space"), "y");
+}
