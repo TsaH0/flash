@@ -760,3 +760,152 @@ fn a_task_runs_a_granted_program_and_a_command_still_runs() {
         "ed:run(name) is still a command, at once"
     );
 }
+
+// ---- Stage 13b T3: git on space g ----
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A repository with `a.txt` committed, then changed, and `b.txt` new;
+/// an editor started in it.
+fn git_session(config: Option<&str>) -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fs::canonicalize(dir.path()).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    git_in(&repo, &["config", "user.name", "Test"]);
+    git_in(&repo, &["config", "user.email", "test@example.invalid"]);
+    git_in(&repo, &["config", "commit.gpgsign", "false"]);
+    fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git_in(&repo, &["add", "a.txt"]);
+    git_in(&repo, &["commit", "-q", "-m", "first"]);
+    fs::write(repo.join("a.txt"), "one\nchanged\n").unwrap();
+    fs::write(repo.join("b.txt"), "bee\n").unwrap();
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", config);
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from("x"), Some(repo.join("a.txt")));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: repo.clone(),
+        start: repo.clone(),
+        trash: repo.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    (dir, repo, ed, plugins)
+}
+
+#[test]
+fn git_shows_the_status_stages_commits_and_branches() {
+    let (_d, repo, mut ed, mut plugins) = git_session(None);
+    keys(&mut ed, &mut plugins, "space g");
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    assert_eq!(
+        pane(&ed, 1),
+        "Unstaged (1)\n  M a.txt\nUntracked (1)\n  ?? b.txt",
+        "{}",
+        ed.message()
+    );
+    assert!(header(&ed).starts_with("main"), "{}", header(&ed));
+    keys(&mut ed, &mut plugins, "j");
+    assert!(
+        pane(&ed, 2).contains("+changed"),
+        "the diff: {}",
+        pane(&ed, 2)
+    );
+    // Stage a.txt.
+    keys(&mut ed, &mut plugins, "s");
+    assert!(
+        pane(&ed, 1).starts_with("Staged (1)\n  M a.txt"),
+        "{}",
+        pane(&ed, 1)
+    );
+    assert_eq!(
+        git_in(&repo, &["diff", "--cached", "--name-only"]),
+        "a.txt\n"
+    );
+    // Unstage it, stage it again.
+    keys(&mut ed, &mut plugins, "g g j u");
+    assert!(pane(&ed, 1).starts_with("Unstaged (1)"), "{}", pane(&ed, 1));
+    keys(&mut ed, &mut plugins, "g g j s");
+    // Commit with a message written in its dock.
+    keys(&mut ed, &mut plugins, "c");
+    assert_eq!(ed.panels().count(), 1, "the dock alone");
+    keys(&mut ed, &mut plugins, "i s e c o n d esc C-c C-c");
+    assert_eq!(
+        git_in(&repo, &["log", "--format=%s", "-n", "1"]),
+        "second\n",
+        "{}",
+        ed.message()
+    );
+    assert!(
+        pane(&ed, 1).starts_with("Untracked (1)"),
+        "{}",
+        pane(&ed, 1)
+    );
+    // The log lists it.
+    keys(&mut ed, &mut plugins, "l");
+    assert!(
+        pane(&ed, 1).contains("second") && pane(&ed, 1).contains("first"),
+        "{}",
+        pane(&ed, 1)
+    );
+    assert!(
+        pane(&ed, 2).contains("a.txt"),
+        "the commit's files: {}",
+        pane(&ed, 2)
+    );
+    // A new branch from the branch list.
+    keys(&mut ed, &mut plugins, "esc b");
+    assert!(pane(&ed, 1).contains("* main"), "{}", pane(&ed, 1));
+    keys(&mut ed, &mut plugins, "n f e a t ret");
+    assert_eq!(
+        git_in(&repo, &["branch", "--show-current"]),
+        "feat\n",
+        "{}",
+        ed.message()
+    );
+    keys(&mut ed, &mut plugins, "q");
+    assert_eq!(ed.panels().count(), 0);
+}
+
+#[test]
+fn git_discards_only_after_asking() {
+    let (_d, repo, mut ed, mut plugins) = git_session(None);
+    keys(&mut ed, &mut plugins, "space g j X n");
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "one\nchanged\n"
+    );
+    keys(&mut ed, &mut plugins, "X y");
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "one\n",
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn git_without_its_run_grant_says_so() {
+    let (_d, _repo, mut ed, mut plugins) = git_session(Some("[plugins.git]\nallow = []\n"));
+    keys(&mut ed, &mut plugins, "space g");
+    assert!(
+        ed.message().contains("may not run git") && ed.message().contains("run:git"),
+        "{}",
+        ed.message()
+    );
+}

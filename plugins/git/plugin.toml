@@ -1,0 +1,11 @@
+# Git (Stage 13b): bundled, loaded on first use.
+name = "git"
+api = 1
+# Its defaults grant these (design §2); [plugins.git] allow = [...] in
+# config.toml replaces them.
+capabilities = ["run:git", "fs.read:.", "open:."]
+commands = [
+    ["git", "Toggle the git panel: status, diffs, branches, log, commit"],
+    ["git-do", "A git panel key's action (bound in the panel only)"],
+]
+keys = [["normal", "space g", "git"]]
