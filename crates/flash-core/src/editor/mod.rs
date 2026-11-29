@@ -335,6 +335,9 @@ pub struct Editor {
     focus: Option<ViewId>,
     screen: (u16, u16),
     message: String,
+    /// Bumped whenever `message` changes, so a caller can tell a change
+    /// it was not told of (owner audit 2026-11-29).
+    message_serial: u64,
     quit: bool,
     /// The time of the event being handled (the last one given).
     now: Timestamp,
@@ -495,6 +498,7 @@ impl Editor {
             focus: None,
             screen: (width, height),
             message: String::new(),
+            message_serial: 0,
             quit: false,
             now: Timestamp::ZERO,
             prompt: None,
@@ -1434,6 +1438,18 @@ impl Editor {
     fn unbound(&mut self, mode: ModeId, key: KeyEvent) -> Effects {
         self.count = None;
         self.selected_register = None;
+        // A plugin's mode that leaves `esc` unbound still has a way out
+        // (owner audit 2026-11-29; a 12c deferred minor): back to normal.
+        if key == KeyEvent::plain(KeyCode::Esc)
+            && self
+                .modes
+                .info(mode)
+                .is_some_and(|m| owner::is_plugin(m.owner))
+            && let Some(view) = self.focus
+            && self.view(view).is_some_and(|v| v.mode() == mode)
+        {
+            return self.set_mode(view, ModeId::NORMAL);
+        }
         let printable = match key.code {
             KeyCode::Char(c) if !key.modifiers.ctrl && !key.modifiers.alt => Some(c),
             _ => None,
@@ -1683,7 +1699,14 @@ impl Editor {
         }
         let changed = next != self.message;
         self.message = next;
+        self.message_serial += u64::from(changed);
         changed
+    }
+
+    /// A count of status-message changes: equal before and after a call
+    /// if the call left the message as it was.
+    pub fn message_serial(&self) -> u64 {
+        self.message_serial
     }
 
     // ---- internals ----

@@ -171,6 +171,10 @@ impl Host {
         init: bool,
         owner: Option<Owner>,
     ) -> Result<Effects, PluginError> {
+        // A path without a file stem gave "" (owner audit 2026-11-29).
+        if name.trim().is_empty() {
+            return Err(PluginError::Load("a plugin needs a name".into()));
+        }
         if self.index(name).is_some() {
             return Err(PluginError::AlreadyLoaded(name.to_owned()));
         }
@@ -425,6 +429,8 @@ impl Host {
 }
 #[cfg(test)]
 mod api_tests;
+#[cfg(test)]
+mod audit_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
