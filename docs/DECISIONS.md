@@ -5077,3 +5077,39 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   against 64.6 / 155.6). An open three-pane float at 120×40 doubles it
   (206 / 298 µs, against 103 / 190), because the tile is composed under
   the frame. Deferred.
+
+## 155 — Stage 13a-2 as built: packages, grants, tasks, files, the explorer
+
+- **Date:** 2026-11-29 (plan `715916e`, Tasks 4–7; report
+  `docs/stages/stage-13a-2.md`). The owner approved 13a-1 ("continue")
+  and asked for the work to go on through 13b and later stages without
+  stopping at each gate.
+- **Decision:**
+  - **Bundled plugins are lazy through two owners per package:**
+    `<name>-stub` holds the manifest's commands and queues
+    `PluginOp::Activate`; `<name>-keys` holds its keys. Keys are rebound
+    by name after each load, unload or reload, because a binding holds a
+    command ID and the package's commands replace the stubs'.
+  - **Grants are scoped and checked where the I/O is done** (the app's
+    file worker), against the plugin's `GrantSet`: the config's grant
+    for its name and source, else the compiled-in default, else none.
+    A bundled plugin's source is `bundled:<name>`.
+  - **Tasks are coroutines whose handle is a Luau table forwarding to
+    the live editor handle,** repointed for each resume. Waiting calls
+    yield in Luau on a ticket from `__start_<call>`, because Rust cannot
+    yield through mlua's safe API.
+  - **Input and confirm are editor prompts tagged with the owner and the
+    ticket.** Files and opens go through `Request::PluginIo` to the
+    frontend.
+  - **Exact paths:** a non-UTF-8 path travels as `"\0raw:<hex>"`.
+  - **A local key layer's key hides the lower layers' longer sequences
+    that start with it,** so a pane's `space` is not the leader. As a
+    result the explorer has no `space e` inside its pane.
+  - **A `plugins` capability** lets `:plugin-panel`'s keys load, unload
+    and reload, as the user may. It is the panel's default grant only.
+- **Measured:** the explorer's first frame on 1,000 entries, through a
+  pty on the release build, 15.1 / 15.9 ms p50 / p99 (14.2 / 14.8 ms
+  reopened). The spec's bound becomes 16 ms at p50. In-process it takes
+  about 4 ms.
+- **Not verified:** the standing pty benchmark with the bundled plugins
+  lazy.
