@@ -198,9 +198,12 @@ end
 
 -- Reads the list again and shows it, keeping the cursor's row.
 local function refresh(ed)
+    local mode, source = S.mode, S.source
     ed:task(function(ed)
         local rows = collect(ed)
-        if S.mode == nil then
+        -- The list asked for changed while the server answered (symbols
+        -- wait for it): this answer is the old list's (review of 13e).
+        if S.mode == nil or S.mode ~= mode or S.source ~= source then
             return
         end
         local row = 1
