@@ -3303,3 +3303,61 @@ fn format_truncated_output_still_saves_the_text_as_it_is() {
         ["format: rustfmt: its output was cut at 1048576 bytes"]
     );
 }
+
+/// Review of 13e: past the signs' limits the hunks are the saved file's.
+/// With an unsaved line above one, staging or resetting it would act on
+/// the wrong lines of the buffer: both are refused until it is saved.
+#[test]
+fn hunks_of_the_saved_file_are_refused_while_the_buffer_is_unsaved() {
+    // Over the 20,000 lines the Luau diff takes: `git diff` it is.
+    let committed: String = (0..20_005).map(|i| format!("l{i}\n")).collect();
+    let saved = committed.replace("l10000\n", "CHANGED\n");
+    let (_d, root, mut ed, mut plugins) = signs_session(true, &committed, &saved);
+    fs::write(root.join("a.txt"), &saved).unwrap();
+    keys(&mut ed, &mut plugins, "space g q");
+    // Clean: the saved file's hunk is the buffer's.
+    after_the_pause(&mut ed, &mut plugins);
+    let v = ed.focus().unwrap();
+    let line_start = |ed: &Editor, n: usize| {
+        let doc = ed.view_document(v).unwrap().1;
+        doc.text().line_start(n).unwrap()
+    };
+    // An unsaved line above it.
+    keys(&mut ed, &mut plugins, "g g O n e w esc");
+    let at = line_start(&ed, 10_000);
+    ed.set_selection(v, flash_core::Selection::point(at))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "space h s");
+    assert!(ed.message().contains("save it first"), "{}", ed.message());
+    assert_eq!(git_in(&root, &["diff", "--cached"]), "");
+    let before = buffer_text(&ed);
+    keys(&mut ed, &mut plugins, "space h r");
+    assert!(ed.message().contains("save it first"), "{}", ed.message());
+    assert_eq!(buffer_text(&ed), before);
+}
+
+/// Review of 13e: an edit while staging waits on git does not shift the
+/// lines it stages: they are the buffer's at the hunk's revision.
+#[test]
+fn an_edit_while_staging_does_not_shift_the_staged_lines() {
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "1\n2\n3\n", "1\nTWO\n3\n");
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_procs(crate::procs::Procs::new(move |d| tx.send(d).is_ok()));
+    keys(&mut ed, &mut plugins, "j space h s");
+    // git runs on its threads: an edit lands before it answers.
+    keys(&mut ed, &mut plugins, "g g O a b o v e esc");
+    for _ in 0..10 {
+        if ed.message() == "git: staged the hunk" {
+            break;
+        }
+        let Ok(done) = rx.recv_timeout(Duration::from_secs(5)) else {
+            break;
+        };
+        plugins.deliver(done.owner, done.ticket, done.answer);
+        pump(&mut ed, &mut plugins);
+    }
+    assert_eq!(ed.message(), "git: staged the hunk");
+    let cached = git_in(&root, &["diff", "--cached", "-U0"]);
+    assert!(cached.contains("-2\n+TWO\n"), "{cached}");
+    assert!(!cached.contains("above"), "{cached}");
+}

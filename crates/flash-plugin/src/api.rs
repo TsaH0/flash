@@ -1379,6 +1379,14 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         );
         Ok(())
     });
+    // `ed:modified(v)`: whether view `v`'s document has changes not saved
+    // (Stage 13e review).
+    reg.add_method("modified", |_, ed, v: AnyUserData| {
+        let (_, doc) = ed
+            .view_document(view_of(&v)?)
+            .ok_or_else(|| err("no such view"))?;
+        Ok(doc.is_modified())
+    });
     // `ed:language(v)`: the name of the language view `v`'s document is
     // in, or nil (Stage 13e).
     reg.add_method("language", |_, ed, v: AnyUserData| {

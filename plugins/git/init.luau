@@ -302,7 +302,8 @@ local function base_of(ed, path)
 end
 
 -- The hunks of view `v`'s buffer against the index: the Luau diff, or
--- `git diff` of the file on disk past LIMIT. Nil for none. In a task.
+-- `git diff` of the file on disk past LIMIT (then `true` second: their
+-- lines are the saved file's, not the buffer's). Nil for none. In a task.
 local function hunks_of(ed, v, path)
     local base = base_of(ed, path)
     if base == false then
@@ -312,12 +313,12 @@ local function hunks_of(ed, v, path)
     if len <= MAX_BYTES and #base <= MAX_BYTES and ed:line_count(v) <= MAX_LINES then
         local hunks = model.diff(string.split(base, "\n"), string.split(ed:text(v, 0, len), "\n"), LIMIT)
         if hunks then
-            return hunks
+            return hunks, false
         end
     end
     local dir, name = split(path)
     local out = git(ed, { "diff", "-U0", "--no-color", "--", name }, nil, dir)
-    return out and model.hunks(out)
+    return out and model.hunks(out), true
 end
 
 -- The signs of view `v`'s file, again unless its revision is the one
@@ -331,7 +332,7 @@ local function signs_for(ed, v, force)
     if not force and S.drawn[v] == rev then
         return
     end
-    local hunks = hunks_of(ed, v, path)
+    local hunks, from_disk = hunks_of(ed, v, path)
     -- The view may have closed, or its text changed, while git ran.
     local live, now = pcall(ed.revision, ed, v)
     if not live then
@@ -342,7 +343,7 @@ local function signs_for(ed, v, force)
         return
     end
     S.drawn[v] = rev
-    S.hunks[v] = { rev = rev, list = hunks or {}, none = hunks == nil }
+    S.hunks[v] = { rev = rev, list = hunks or {}, none = hunks == nil, disk = from_disk == true }
     local n = ed:line_count(v)
     local items = {}
     for _, s in ipairs(hunks and model.signs(hunks) or {}) do
@@ -699,7 +700,7 @@ local function hunks_now(ed, v)
     if h == nil or h.none or h.rev ~= ed:revision(v) then
         return nil
     end
-    return h.list, h.rev
+    return h.list, h.rev, h.disk
 end
 
 -- The focused file view and its path, or nil.
@@ -737,9 +738,15 @@ ed:command("git-hunk-prev", "Go to the previous changed hunk of the file", funct
 end)
 
 -- The hunk under view `v`'s cursor and the revision it is of, or nil
--- (said). In a task.
+-- (said). In a task. Hunks of the saved file (past the signs' limits)
+-- are refused while the buffer has unsaved changes: their lines would
+-- be the wrong ones of the buffer (review of 13e).
 local function hunk_here(ed, v)
-    local list, rev = hunks_now(ed, v)
+    local list, rev, disk = hunks_now(ed, v)
+    if list ~= nil and disk and ed:modified(v) then
+        ed:notify("git: this file's hunks are the saved file's (it is past the signs' limits): save it first")
+        return nil
+    end
     local h = list and model.hunk_at(list, cursor_line(ed, v))
     if h == nil then
         ed:notify(list and "git: no hunk here" or "git: not in the index")
@@ -769,13 +776,15 @@ ed:command("git-hunk-stage", "Stage the hunk under the cursor (its lines as the 
         if h == nil then
             return
         end
+        -- The buffer's lines at the revision the hunk is of, read before
+        -- git runs again (an edit meanwhile does not shift them).
+        local new = string.split(ed:text(v, 0, ed:len(v)), "\n")
         local dir, rel, top = where(ed, file)
         if dir == nil then
             ed:notify("git: not in a repository")
             return
         end
         local old = string.split(base_of(ed, file) or "", "\n")
-        local new = string.split(ed:text(v, 0, ed:len(v)), "\n")
         local _, err = git(ed, { "-C", top, "apply", "--cached", "--unidiff-zero", "-" }, model.patch(rel, old, new, h), dir)
         if err ~= nil then
             ed:notify("git: " .. err)
