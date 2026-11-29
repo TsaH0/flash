@@ -694,6 +694,39 @@ pub(crate) fn command_body(
     })
 }
 
+/// A status-line segment whose body is the script function `key`, called
+/// as `fn(ed, view)` under the hook budget (Stage 13c D4): its string, or
+/// none for nil, any other value or an error (reported as a hook's is).
+pub(crate) fn segment_body(
+    lua: &Lua,
+    owner: Owner,
+    key: RegistryKey,
+) -> mlua::Result<impl Fn(&mut Editor, ViewId) -> Option<String> + 'static> {
+    let weak = lua.weak();
+    let shared = shared_of(lua)?;
+    Ok(move |ed: &mut Editor, view: ViewId| {
+        let lua = weak.try_upgrade()?;
+        let due = Instant::now() + shared.limits.get().hook_budget;
+        let before = seen(ed);
+        let out = std::cell::RefCell::new(None);
+        let result = lua
+            .registry_value::<Function>(&key)
+            .and_then(|f| Ok((f, view_object(&lua, ed, view)?)))
+            .map_err(classify)
+            .and_then(|(f, v)| {
+                enter(&lua, &shared, owner, due, ed, |h| {
+                    if let Value::String(s) = f.call::<Value>((h, v))? {
+                        *out.borrow_mut() = Some(s.to_string_lossy());
+                    }
+                    Ok(())
+                })
+            });
+        // Its effects come with the operation the refresh ends.
+        let _ = settle(ed, &shared, owner, before, result);
+        out.into_inner()
+    })
+}
+
 /// A hook whose body is the script function `key`; it gets the batch as
 /// one table per event (DECISIONS 145).
 pub(crate) fn hook_body(

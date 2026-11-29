@@ -335,9 +335,9 @@ fn draw_bottom(
         focus,
         doc,
         selection,
-        line,
-        column,
+        (line, column),
         show_latency.then_some(latency_ns),
+        usize::from(width),
     );
     grid.fill(0, bottom, width, ui.statusline);
     put_text(grid, 0, bottom, width, &status, 0, ui.statusline);
@@ -1261,9 +1261,9 @@ fn status_line(
     view: ViewId,
     doc: &Document,
     selection: &Selection,
-    line: usize,
-    column: usize,
+    (line, column): (usize, usize),
     latency_ns: Option<u64>,
+    width: usize,
 ) -> String {
     let n = selection.ranges().len();
     let cursors = if n == 1 {
@@ -1305,12 +1305,32 @@ fn status_line(
             }),
         message => message.to_owned(),
     };
-    format!(
-        "{mode}{pending}  {}{cursors}  {}:{}{latency}  {message}",
+    let mut status = format!(
+        "{mode}{pending}  {}{cursors}  {}:{}{latency}",
         document_name(editor, doc),
         line + 1,
         column + 1,
-    )
+    );
+    // Plugins' segments (Stage 13c D4), in order while they fit beside
+    // the message, which keeps its room: the rest are dropped.
+    let reserved = if message.is_empty() {
+        0
+    } else {
+        2 + text_width(&message)
+    };
+    let mut used = text_width(&status);
+    for segment in editor.segment_texts() {
+        let w = 2 + text_width(segment);
+        if used + w + reserved > width {
+            break;
+        }
+        status.push_str("  ");
+        status.push_str(segment);
+        used += w;
+    }
+    status.push_str("  ");
+    status.push_str(&message);
+    status
 }
 
 /// Draws [`Editor::toasts`] right-aligned on the rows above `rows` (the

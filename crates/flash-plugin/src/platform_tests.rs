@@ -897,3 +897,35 @@ fn a_toast_shows_updates_in_place_and_refuses_bad_options() {
     h.unload(&mut ed, "p");
     assert!(ed.toasts().is_empty());
 }
+
+// ---- Stage 13c-2 D4: status-line segments ----
+
+#[test]
+fn a_segment_runs_when_its_view_changes_and_an_error_is_reported() {
+    let (mut ed, _) = editor("abc def");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        N = 0
+        ed:segment("lines", function(ed, v)
+            N = N + 1
+            return ed:line_count(v) .. " lines"
+        end)
+        ed:segment("bad", function(ed, v) error("boom") end)
+        ed:command("n", "", function(ed) ed:notify(tostring(N)) end)
+        ed:command("off", "", function(ed) ed:segment("bad", nil) end)"#,
+    )
+    .unwrap();
+    ed.flush_events();
+    assert!(ed.message().contains("boom"), "{}", ed.message());
+    assert_eq!(ed.segment_texts().collect::<Vec<_>>(), ["1 lines"]);
+    press(&mut ed, "l l w");
+    assert_eq!(run(&mut ed, "n"), "1", "cursor moves made none");
+    run(&mut ed, "off");
+    press(&mut ed, "i x");
+    assert_eq!(run(&mut ed, "n"), "3", "the mode, then the edit");
+    h.unload(&mut ed, "p");
+    assert_eq!(ed.segment_texts().count(), 0);
+}

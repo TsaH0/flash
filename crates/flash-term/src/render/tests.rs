@@ -2948,3 +2948,20 @@ fn toasts_stack_bottom_right_above_the_status_line() {
         .unwrap();
     assert_eq!(screen(&ed).row(4), format!(" {}", "x".repeat(19)));
 }
+
+// ---- Stage 13c-2 D4: status-line segments ----
+
+#[test]
+fn segments_follow_the_position_and_give_way_to_the_message() {
+    let mut ed = editor_with("one\n", 40, 3);
+    let p = ed.new_owner("p").unwrap();
+    ed.add_segment("a", p, |_, _| Some("AAAA".into())).unwrap();
+    ed.add_segment("b", p, |_, _| Some("BBBB".into())).unwrap();
+    ed.flush_events();
+    let bottom = screen(&ed).row(2).to_owned();
+    assert!(bottom.ends_with("1:1  AAAA  BBBB"), "{bottom:?}");
+    // A message that needs the room: the segments go from the right.
+    ed.notify("x".repeat(8));
+    let bottom = screen(&ed).row(2).to_owned();
+    assert!(bottom.ends_with("1:1  AAAA  xxxxxxxx"), "{bottom:?}");
+}
