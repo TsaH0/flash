@@ -225,3 +225,81 @@ fn a_panel_with_too_many_panes_is_refused_before_it_is_read() {
     assert_eq!(run(&mut ed, "many"), "at most 16 panes");
     assert_eq!(ed.panels().count(), 0);
 }
+
+// ---- Task 4 ----
+
+fn files(list: &[(&str, &str)]) -> PackageFiles {
+    list.iter()
+        .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
+
+#[test]
+fn require_loads_a_module_once_and_stays_inside() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    let pkg = files(&[
+        (
+            "init.luau",
+            r#"local ed = ...
+            local a = require("./a")
+            local b = require("a")
+            local c = require("./lib/c")
+            ed:command("same", "", function(ed)
+                ed:notify(tostring(rawequal(a, b)) .. " " .. a.n .. " " .. c.name)
+            end)
+            ed:command("out", "", function(ed)
+                local m = {}
+                for _, name in ipairs({ "../x", "/etc/x", "lib/../a", "" }) do
+                    local ok, e = pcall(require, name)
+                    m[#m + 1] = tostring(e):match("is outside the plugin") and "out" or tostring(e)
+                end
+                local ok, e = pcall(require, "./missing")
+                m[#m + 1] = tostring(e):match("no module") and "missing" or tostring(e)
+                ed:notify(table.concat(m, " "))
+            end)"#,
+        ),
+        ("a.luau", "LOADS = (LOADS or 0) + 1; return { n = LOADS }"),
+        ("lib/c.luau", "return { name = 'c' }"),
+    ]);
+    h.load_package(&mut ed, "pkg", &pkg, PackageSource::Bundled)
+        .unwrap();
+    assert_eq!(run(&mut ed, "same"), "true 1 c");
+    assert_eq!(run(&mut ed, "out"), "out out out out missing");
+    // Its grants' source is the bundled one.
+    let owner = h.owner("pkg").unwrap();
+    ed.set_bundled_defaults("pkg", vec![flash_core::Capability::Save]);
+    assert!(ed.plugin_grants(owner).default);
+    // Unloading frees what the modules held.
+    h.unload(&mut ed, "pkg").unwrap();
+    assert!(h.names().next().is_none());
+}
+
+#[test]
+fn a_plain_plugin_has_no_require() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("r", "", function(ed) ed:notify(tostring(require)) end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "r"), "nil");
+}
+
+#[test]
+fn a_package_without_init_is_refused() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    let e = h
+        .load_package(
+            &mut ed,
+            "pkg",
+            &files(&[("a.luau", "return 1")]),
+            PackageSource::Bundled,
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("init.luau"), "{e}");
+}

@@ -97,7 +97,9 @@ pub use options::{
     OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Scope, ViewOptions,
 };
 pub use owner::{Owner, OwnerError, RegistrySlots};
-pub use plugin_state::{Capability, MAX_VIEW_KEYS, ViewStateError};
+pub use plugin_state::{
+    Capability, FsOp, GrantDir, GrantSet, MAX_VIEW_KEYS, ViewStateError, bundled_source,
+};
 pub use prompt::{Prompt, PromptKind, ShellAction};
 pub use propose::ProposeError;
 pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};

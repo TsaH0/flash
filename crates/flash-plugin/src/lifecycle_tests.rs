@@ -53,11 +53,14 @@ impl Files {
         }
     }
 
-    fn read(&self, path: &Path) -> io::Result<(PathBuf, String)> {
+    fn read(&self, path: &Path) -> io::Result<Loaded> {
         self.reads.set(self.reads.get() + 1);
         self.files
             .get(path)
-            .map(|s| (path.to_owned(), s.clone()))
+            .map(|s| Loaded::File {
+                path: path.to_owned(),
+                source: s.clone(),
+            })
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
     }
 }

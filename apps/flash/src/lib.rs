@@ -5,9 +5,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bundled;
 pub mod grep;
 pub mod io;
 pub mod latency;
+pub mod manifest;
 pub mod picker;
 pub mod plugins;
 pub mod replay;

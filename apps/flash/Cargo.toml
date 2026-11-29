@@ -24,6 +24,8 @@ flash-pick.workspace = true
 flash-plugin.workspace = true
 # The file pickers' walk (Stage 11c-2).
 ignore.workspace = true
+# Plugin manifests, `plugin.toml` (Stage 13a-2; already flash-core's).
+toml.workspace = true
 crossterm.workspace = true
 # SIGTSTP/SIGCONT/SIGTERM/SIGHUP/SIGINT handling (already in the tree
 # through crossterm).

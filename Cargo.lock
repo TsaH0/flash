@@ -436,6 +436,7 @@ dependencies = [
  "rustix",
  "signal-hook",
  "tempfile",
+ "toml",
 ]
 
 [[package]]

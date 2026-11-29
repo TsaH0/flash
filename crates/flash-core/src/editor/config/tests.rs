@@ -414,3 +414,89 @@ fn reloading_keeps_set_values_the_config_does_not_set() {
     ed.load_config("a.toml", Some(""));
     assert_eq!(ed.option(timeout, None), Some(OptionValue::Int(100)));
 }
+
+// ---- Stage 13a-2 T4: scoped grants, bundled names, disabled ----
+
+#[test]
+fn scoped_grants_parse_and_bad_ones_are_named() {
+    use crate::editor::{Capability, FsOp, GrantDir};
+    use std::path::PathBuf;
+    let (mut ed, _) = editor("");
+    ed.set_bundled_defaults("explorer", Vec::new());
+    ed.load_config(
+        "test",
+        Some(
+            "[plugins.explorer]\nallow = [\"fs.read:~\", \"fs.write:~/x\", \"open:.\", \"run:git\", \"fs.trash:/tmp/t\", \"clipboard\"]\n",
+        ),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let p = ed.new_owner("explorer").unwrap();
+    ed.set_plugin_source(p, "bundled:explorer");
+    assert_eq!(
+        ed.plugin_grants(p).caps,
+        [
+            Capability::Fs {
+                op: FsOp::Read,
+                dir: GrantDir::Home(PathBuf::new())
+            },
+            Capability::Fs {
+                op: FsOp::Write,
+                dir: GrantDir::Home("x".into())
+            },
+            Capability::Open {
+                dir: GrantDir::Start(PathBuf::new())
+            },
+            Capability::Run {
+                program: "git".into()
+            },
+            Capability::Fs {
+                op: FsOp::Trash,
+                dir: GrantDir::Absolute("/tmp/t".into())
+            },
+            Capability::Clipboard,
+        ]
+    );
+    for bad in [
+        "fs.read:",
+        "fs.read:relative",
+        "run:",
+        "fs.write:~/../etc",
+        "net:x",
+    ] {
+        ed.load_config(
+            "test",
+            Some(&format!("[plugins.explorer]\nallow = [\"{bad}\"]\n")),
+        );
+        let errors = ed.config_errors();
+        assert_eq!(errors.len(), 1, "{bad}: {errors:?}");
+        assert!(
+            errors[0].to_string().contains(&format!("{bad:?}")),
+            "{bad}: {}",
+            errors[0]
+        );
+    }
+    // Without a path: only for a bundled name.
+    ed.load_config("test", Some("[plugins.other]\nallow = [\"save\"]\n"));
+    assert_eq!(ed.config_errors().len(), 1);
+    assert!(
+        ed.config_errors()[0].to_string().contains("path"),
+        "{}",
+        ed.config_errors()[0]
+    );
+}
+
+#[test]
+fn disabled_plugins_are_listed() {
+    let (mut ed, _) = editor("");
+    ed.load_config("test", Some("[plugins]\ndisabled = [\"explorer\"]\n"));
+    assert_eq!(ed.config_errors(), []);
+    assert!(ed.plugin_disabled("explorer"));
+    assert!(!ed.plugin_disabled("git"));
+    ed.load_config("test", Some("[plugins]\ndisabled = [1]\n"));
+    assert_eq!(ed.config_errors().len(), 1);
+    ed.load_config("test", None);
+    assert!(
+        !ed.plugin_disabled("explorer"),
+        "a reload replaces the list"
+    );
+}

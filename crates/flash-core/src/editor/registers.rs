@@ -41,7 +41,7 @@ pub enum RegisterError {
     Empty(char),
     /// `/` was given text that is not a valid pattern.
     BadPattern(String),
-    /// `+`, `*` written while plugin `.0` acts: plugins may not use the
+    /// `+`, `*` written while plugin `.0` acts without a `clipboard` grant: plugins may not use the
     /// system clipboard (Stage 12c final review).
     PluginClipboard(String),
 }
@@ -150,7 +150,10 @@ impl Editor {
                 Ok(())
             }
             '+' | '*' => {
-                if let Some(plugin) = self.plugin_acting() {
+                // Unless the plugin has a `clipboard` grant (Stage 13a-2).
+                if let Some(plugin) = self.plugin_acting()
+                    && !self.plugin_may(plugin, super::Capability::Clipboard)
+                {
                     let name = self.owner_name(plugin).unwrap_or("?").to_owned();
                     return Err(RegisterError::PluginClipboard(name));
                 }

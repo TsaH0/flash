@@ -1,6 +1,6 @@
 # Stage 13a-1 — The plugin primitives: interrupt, filtered hooks, scratch buffers, local keys, panels
 
-Status: **done, awaiting the owner's approval** (2026-11-29). 13a-2 (I/O
+Status: **approved by the owner 2026-11-29 ("continue").** 13a-2 (I/O
 and the explorer, Tasks 4–7, branch `stage-13a-2`) starts only after it.
 Branch `stage-13a-1`, local commits, nothing pushed.
 
