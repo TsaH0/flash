@@ -600,6 +600,17 @@ impl Plugins {
                 }
                 Effects::default()
             }
+            flash_core::PluginIoOp::Secret { name } => {
+                let answer = crate::secrets::read(
+                    editor,
+                    by,
+                    &name,
+                    |var| std::env::var(var).ok(),
+                    &places.home,
+                );
+                self.deliver(by, ticket, flash_core::IoAnswer::Secret(answer));
+                Effects::default()
+            }
             flash_core::PluginIoOp::Open { path, place } => {
                 let grants = crate::files::open_grants(editor, by, &places);
                 let dirs: Vec<&Path> = grants.iter().map(PathBuf::as_path).collect();

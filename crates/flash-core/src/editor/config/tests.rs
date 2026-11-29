@@ -500,3 +500,72 @@ fn disabled_plugins_are_listed() {
         "a reload replaces the list"
     );
 }
+
+#[test]
+fn config_secrets_parse() {
+    use crate::SecretSource;
+    let (mut ed, _) = editor("");
+    ed.load_config(
+        "c.toml",
+        Some(
+            r#"
+[secrets]
+mistral = { env = "MISTRAL_API_KEY" }
+github = { file = "~/.config/flash/gh.token" }
+inline = { value = "hunter2" }
+"Bad_Name" = { env = "X" }
+"#,
+        ),
+    );
+    assert_eq!(
+        ed.secret_source("mistral"),
+        Some(&SecretSource::Env("MISTRAL_API_KEY".into()))
+    );
+    assert_eq!(
+        ed.secret_source("github"),
+        Some(&SecretSource::File("~/.config/flash/gh.token".into()))
+    );
+    assert_eq!(ed.secret_source("inline"), None);
+    let errors: Vec<String> = ed.config_errors().iter().map(|e| e.to_string()).collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("secrets.inline") && e.contains("never the value"))
+    );
+    assert!(errors.iter().any(|e| e.contains("secrets.Bad_Name")));
+    // No error repeats the value given inline.
+    assert!(errors.iter().all(|e| !e.contains("hunter2")));
+    // A reload without the table forgets them.
+    ed.load_config("c.toml", Some(""));
+    assert_eq!(ed.secret_source("mistral"), None);
+}
+
+#[test]
+fn net_and_secret_grants_parse() {
+    use crate::Capability;
+    assert_eq!(
+        Capability::from_name("net:API.Mistral.ai"),
+        Some(Capability::Net {
+            host: "api.mistral.ai".into()
+        })
+    );
+    assert_eq!(
+        Capability::from_name("net:*.example.com"),
+        Some(Capability::Net {
+            host: "*.example.com".into()
+        })
+    );
+    assert_eq!(Capability::from_name("net:"), None);
+    assert_eq!(Capability::from_name("net:a/b"), None);
+    assert_eq!(
+        Capability::from_name("secret:mistral"),
+        Some(Capability::Secret {
+            name: "mistral".into()
+        })
+    );
+    assert_eq!(Capability::from_name("secret:A"), None);
+    for name in ["net:api.mistral.ai", "secret:mistral"] {
+        assert_eq!(Capability::from_name(name).unwrap().name(), name);
+    }
+}

@@ -52,6 +52,8 @@ pub(crate) const YIELDING: &[&str] = &[
     "syntax_node",
     "symbols",
     "lsp_request",
+    // Stage 13d: secrets.
+    "secret",
 ];
 
 /// Calls a task handle yields on only when their first argument is a
@@ -313,6 +315,8 @@ pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::M
         IoAnswer::Pick(Some(i)) => one(Value::Integer(i as i64 + 1)),
         IoAnswer::Pick(None) => one(Value::Nil),
         // The innermost node, each with its `parent` (Stage 13c).
+        IoAnswer::Secret(Ok(value)) => one(Value::String(lua.create_string(&value.0)?)),
+        IoAnswer::Secret(Err(why)) => fail(&why),
         IoAnswer::Lsp(Err(why)) => fail(&why),
         IoAnswer::Lsp(Ok(flash_core::PluginLsp::Json(value))) => {
             let null = crate::services::json_null(lua)?;

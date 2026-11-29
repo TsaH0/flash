@@ -219,6 +219,10 @@ pub enum PluginIoOp {
     /// Start a long-lived program (a job; the request's ticket is its
     /// ID): its output and exit come back as job events (Stage 13b).
     Spawn(Box<crate::procjob::RunJob>),
+    /// Read secret `name` through a `secret:` grant (Stage 13d D1).
+    Secret {
+        name: String,
+    },
 }
 
 /// What [`Request::Plugin`] asks the plugin host for.

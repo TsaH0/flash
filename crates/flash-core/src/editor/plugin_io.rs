@@ -44,6 +44,19 @@ pub enum IoAnswer {
     /// A plugin's language-server call: its answer, or why there is none
     /// (Stage 13c).
     Lsp(Result<super::plugin_data::PluginLsp, String>),
+    /// A secret's value, or why there is none (Stage 13d D1).
+    Secret(Result<SecretValue, String>),
+}
+
+/// A secret's value: its `Debug` never shows it (Stage 13d D1), so no
+/// log or assertion message that prints an answer leaks one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(pub String);
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SecretValue(<{} bytes>)", self.0.len())
+    }
 }
 
 #[derive(Debug, Clone)]
