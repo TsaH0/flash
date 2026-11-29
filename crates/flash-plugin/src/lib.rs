@@ -630,6 +630,18 @@ impl Host {
             }
         }
         let mut first = true;
+        // Watches' batches (Stage 13d), oldest first, in the budget.
+        loop {
+            if !first && start.elapsed() >= budget {
+                break;
+            }
+            let next = self.shared.tasks.borrow_mut().watch_events.pop_front();
+            let Some((owner, id, events)) = next else {
+                break;
+            };
+            first = false;
+            fx = fx.or(self.watch_callback(editor, owner, id, events));
+        }
         // Jobs' output and exits (Stage 13b), oldest first, in the budget.
         loop {
             if !first && start.elapsed() >= budget {
@@ -671,7 +683,81 @@ impl Host {
     /// [`resume_due`](Self::resume_due).
     pub fn has_ready(&self) -> bool {
         let tasks = self.shared.tasks.borrow();
-        !tasks.ready.is_empty() || !tasks.job_events.is_empty()
+        !tasks.ready.is_empty() || !tasks.job_events.is_empty() || !tasks.watch_events.is_empty()
+    }
+
+    /// A watch's batch of events, for its function at the next
+    /// [`resume_due`](Self::resume_due); dropped if the watch is gone. An
+    /// error ends the watch.
+    pub fn watch_event(
+        &mut self,
+        owner: Owner,
+        id: u64,
+        events: Vec<flash_core::fsjob::WatchEvent>,
+    ) {
+        let mut tasks = self.shared.tasks.borrow_mut();
+        if tasks.watches.get(&id).is_some_and(|w| w.owner == owner) && !events.is_empty() {
+            tasks.watch_events.push_back((owner, id, events));
+        }
+    }
+
+    /// Watches cancelled from Luau since the last call: to stop.
+    pub fn take_unwatched(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.shared.tasks.borrow_mut().unwatched)
+    }
+
+    /// Runs watch `id`'s function with `events` as `{path, kind}` tables
+    /// (an error's with `error`, which ends the watch).
+    fn watch_callback(
+        &mut self,
+        editor: &mut Editor,
+        owner: Owner,
+        id: u64,
+        events: Vec<flash_core::fsjob::WatchEvent>,
+    ) -> Effects {
+        use flash_core::fsjob::WatchKind;
+        let f = {
+            let mut tasks = self.shared.tasks.borrow_mut();
+            let f = match tasks.watches.get(&id) {
+                Some(w) if w.owner == owner => self.lua.registry_value::<mlua::Function>(&w.f),
+                _ => return Effects::default(),
+            };
+            if events.iter().any(|e| matches!(e.kind, WatchKind::Error(_))) {
+                tasks.watches.remove(&id);
+            }
+            f
+        };
+        let due = std::time::Instant::now() + self.shared.limits().hook_budget;
+        let before = boundary::seen(editor);
+        let lua = &self.lua;
+        let result = f
+            .and_then(|f| {
+                let list = lua.create_table_with_capacity(events.len(), 0)?;
+                for e in &events {
+                    let t = lua.create_table_with_capacity(0, 3)?;
+                    t.raw_set("path", e.path.as_str())?;
+                    let kind = match &e.kind {
+                        WatchKind::Change => "change",
+                        WatchKind::Create => "create",
+                        WatchKind::Remove => "remove",
+                        WatchKind::Overflow => "overflow",
+                        WatchKind::Error(why) => {
+                            t.raw_set("error", why.as_str())?;
+                            "error"
+                        }
+                    };
+                    t.raw_set("kind", kind)?;
+                    list.raw_push(t)?;
+                }
+                Ok((f, list))
+            })
+            .map_err(|e| PluginError::Runtime(e.to_string()))
+            .and_then(|(f, list)| {
+                boundary::enter(lua, &self.shared, owner, due, editor, |h| {
+                    f.call::<()>((h, list))
+                })
+            });
+        boundary::settle(editor, &self.shared, owner, before, result)
     }
 
     /// A job's output or exit, for its callbacks at the next

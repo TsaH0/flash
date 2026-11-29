@@ -225,6 +225,12 @@ pub enum PluginIoOp {
     },
     /// An HTTP request through a `net:` grant (Stage 13d D2).
     Http(Box<crate::netjob::HttpJob>),
+    /// Watch `path` (a file, or a directory's entries) through an
+    /// `fs.read` grant; the request's ticket is the watch's ID, its events
+    /// come back as watch events (Stage 13d D3).
+    Watch {
+        path: PathBuf,
+    },
 }
 
 /// What [`Request::Plugin`] asks the plugin host for.

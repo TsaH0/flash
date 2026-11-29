@@ -84,6 +84,9 @@ pub struct Plugins {
     /// Long-lived plugin programs (Stage 13b); none: `ed:spawn` is
     /// refused (a replay, a test without one).
     jobs: Option<crate::procs::Jobs>,
+    /// File watches (Stage 13d); none: `ed:watch` fails (a replay, a test
+    /// without one).
+    watcher: Option<crate::watch::Watcher>,
 }
 
 /// A bundled plugin, and what stands in for it until it loads.
@@ -254,6 +257,9 @@ impl Plugins {
             }
             if let Some(jobs) = &self.jobs {
                 jobs.kill_owner(old);
+            }
+            if let Some(watcher) = &self.watcher {
+                watcher.remove_owner(old);
             }
         }
         fx.or(self.settle(editor, &name))
@@ -520,6 +526,23 @@ impl Plugins {
         }
     }
 
+    /// Serves plugin watches (`ed:watch`) with `watcher` from now on.
+    pub fn set_watcher(&mut self, watcher: crate::watch::Watcher) {
+        self.watcher = Some(watcher);
+    }
+
+    /// A watch's batch of events, for its plugin's function.
+    pub fn watch_event(
+        &mut self,
+        owner: Owner,
+        id: u64,
+        events: Vec<flash_core::fsjob::WatchEvent>,
+    ) {
+        if let Some(host) = &mut self.host {
+            host.watch_event(owner, id, events);
+        }
+    }
+
     /// Runs plugin programs on `procs`' threads from now on.
     pub fn set_procs(&mut self, procs: crate::procs::Procs) {
         self.procs = Some(procs);
@@ -615,6 +638,44 @@ impl Plugins {
                 let answer = self.start_http(editor, by, ticket, *job, &places);
                 if let Some(now) = answer {
                     self.deliver(by, ticket, flash_core::IoAnswer::Http(now));
+                }
+                Effects::default()
+            }
+            flash_core::PluginIoOp::Watch { path } => {
+                use flash_core::fsjob::{WatchEvent, WatchKind, encode_path};
+                use std::os::unix::ffi::OsStrExt;
+                let fail = |why: String| {
+                    vec![WatchEvent {
+                        path: encode_path(path.as_os_str().as_bytes()),
+                        kind: WatchKind::Error(why),
+                    }]
+                };
+                let job = crate::files::job_for(
+                    editor,
+                    by,
+                    flash_core::fsjob::FsOpKind::Stat(path.clone()),
+                    &places,
+                );
+                let checked = crate::files::check(&job, flash_core::FsOp::Read, &path, true);
+                match (checked, &self.watcher) {
+                    (Err(e), _) => self.watch_event(by, ticket, fail(e)),
+                    (Ok(_), None) => self.watch_event(
+                        by,
+                        ticket,
+                        fail("watch: not available here (no watcher)".into()),
+                    ),
+                    (Ok(real), Some(watcher)) => {
+                        if real.is_dir() {
+                            watcher.add(by, ticket, real, None);
+                        } else {
+                            match (real.parent(), real.file_name()) {
+                                (Some(dir), Some(name)) => {
+                                    watcher.add(by, ticket, dir.to_owned(), Some(name.to_owned()))
+                                }
+                                _ => self.watch_event(by, ticket, fail("watch: not a file".into())),
+                            }
+                        }
+                    }
                 }
                 Effects::default()
             }
@@ -777,6 +838,12 @@ impl Plugins {
         // What scripts asked of their jobs, before their next callbacks;
         // a job's spawn not served yet keeps them for when it starts.
         self.apply_job_ops();
+        // Watches cancelled from Luau stop (Stage 13d).
+        if let (Some(host), Some(watcher)) = (&mut self.host, &self.watcher) {
+            for id in host.take_unwatched() {
+                watcher.remove(id);
+            }
+        }
         match &mut self.host {
             Some(host) => host.resume_due(editor, budget),
             None => {

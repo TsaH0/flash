@@ -157,9 +157,21 @@ pub(crate) struct JobFns {
     pub(crate) on_exit: Option<RegistryKey>,
 }
 
+/// A watch's function (Stage 13d D3).
+pub(crate) struct WatchFn {
+    pub(crate) owner: Owner,
+    pub(crate) f: RegistryKey,
+}
+
 /// Every plugin's tasks and timer functions.
 #[derive(Default)]
 pub(crate) struct Tasks {
+    /// Watches (Stage 13d): their functions by ID, their batches waiting
+    /// to run, and those cancelled from Luau, still to stop in the
+    /// frontend.
+    pub(crate) watches: HashMap<u64, WatchFn>,
+    pub(crate) watch_events: VecDeque<(Owner, u64, Vec<flash_core::fsjob::WatchEvent>)>,
+    pub(crate) unwatched: Vec<u64>,
     /// Jobs (Stage 13b): their functions by ID, what scripts asked of
     /// them, and their events waiting to run.
     pub(crate) jobs: HashMap<u64, JobFns>,
@@ -287,6 +299,8 @@ impl Tasks {
         self.jobs.retain(|_, j| j.owner != owner);
         self.job_ops.retain(|&(o, _, _)| o != owner);
         self.job_events.retain(|&(o, _, _)| o != owner);
+        self.watches.retain(|_, w| w.owner != owner);
+        self.watch_events.retain(|(o, _, _)| *o != owner);
     }
 }
 

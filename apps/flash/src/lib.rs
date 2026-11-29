@@ -23,3 +23,4 @@ pub mod searcher;
 pub mod secrets;
 pub mod source;
 pub mod walk;
+pub mod watch;

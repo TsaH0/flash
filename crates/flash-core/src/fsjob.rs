@@ -210,3 +210,27 @@ mod tests {
         assert_eq!(decode_path(&tricky).unwrap(), PathBuf::from("\0raw:41"));
     }
 }
+
+/// What happened to a watched path (Stage 13d D3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchKind {
+    Change,
+    Create,
+    Remove,
+    /// Events were lost (the kernel's queue overflowed): look again.
+    Overflow,
+    /// The watch could not start, or stopped (its directory went): why.
+    /// The watch is over.
+    Error(String),
+}
+
+/// One event of a watch: the path (an exact form, as `fs_list` gives)
+/// and what happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchEvent {
+    pub path: String,
+    pub kind: WatchKind,
+}
+
+/// Watches per plugin, at most.
+pub const MAX_WATCHES: usize = 64;

@@ -181,6 +181,10 @@ pub(crate) struct Buffer(pub(crate) flash_core::DocumentId);
 #[derive(Clone, Copy)]
 pub(crate) struct Job(pub(crate) Owner, pub(crate) u64);
 
+/// A watch, as scripts hold it (Stage 13d): its ID.
+#[derive(Clone, Copy)]
+pub(crate) struct Watch(pub(crate) u64);
+
 /// A plugin timer, as scripts hold it (Stage 13a-2).
 #[derive(Clone, Copy)]
 pub(crate) struct Timer(pub(crate) u64);
@@ -310,6 +314,22 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         });
         reg.add_method("running", |lua, this, ()| {
             Ok(shared_of(lua)?.tasks.borrow().jobs.contains_key(&this.1))
+        });
+    })?;
+    // A watch, as `ed:watch` returns it (Stage 13d): `cancel` stops its
+    // calls at once and the frontend's watch at the next frame.
+    lua.register_userdata_type::<Watch>(|reg| {
+        reg.add_method("cancel", |lua, this, ()| {
+            let shared = shared_of(lua)?;
+            let mut tasks = shared.tasks.borrow_mut();
+            if tasks.watches.remove(&this.0).is_some() {
+                tasks.unwatched.push(this.0);
+                tasks.watch_events.retain(|(_, id, _)| *id != this.0);
+            }
+            Ok(())
+        });
+        reg.add_method("active", |lua, this, ()| {
+            Ok(shared_of(lua)?.tasks.borrow().watches.contains_key(&this.0))
         });
     })?;
     // A timer, as `ed:after` and `ed:every` return it (Stage 13a-2).
