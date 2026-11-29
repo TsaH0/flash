@@ -569,3 +569,49 @@ fn net_and_secret_grants_parse() {
         assert_eq!(Capability::from_name(name).unwrap().name(), name);
     }
 }
+
+#[test]
+fn plugin_theme_layers_rank_between_the_defaults_and_the_user() {
+    use crate::theme::{Color, Style};
+    let (mut ed, _) = editor("");
+    let style = |fg: &str| Style::from_parts(Some(fg), None, &[]).unwrap();
+    let default_text = ed.theme().get("ui.text");
+    let a = ed.new_owner("a").unwrap();
+    let b = ed.new_owner("b").unwrap();
+    ed.set_plugin_theme(a, [("ui.text".to_owned(), style("#111111"))].into());
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x11, 0x11, 0x11),
+        "plugin over default"
+    );
+    ed.set_plugin_theme(b, [("ui.text".to_owned(), style("#222222"))].into());
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x22, 0x22, 0x22),
+        "later plugin wins"
+    );
+    // Set again, `a` keeps its place under `b`.
+    ed.set_plugin_theme(a, [("ui.text".to_owned(), style("#333333"))].into());
+    assert_eq!(ed.theme().ui().text.fg, Color::Rgb(0x22, 0x22, 0x22));
+    ed.load_config(
+        "c.toml",
+        Some("[theme]\n\"ui.text\" = { fg = \"#444444\" }\n"),
+    );
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x44, 0x44, 0x44),
+        "the user's last word"
+    );
+    ed.load_config("c.toml", Some(""));
+    ed.remove_owner(b);
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x33, 0x33, 0x33),
+        "unload clears b"
+    );
+    ed.set_plugin_theme(a, Default::default());
+    assert_eq!(ed.theme().get("ui.text"), default_text, "empty clears a");
+    assert!(Editor::themable_scope("keyword.control"));
+    assert!(Editor::themable_scope("ui.text"));
+    assert!(!Editor::themable_scope("ui.nope"));
+}

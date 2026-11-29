@@ -1193,3 +1193,80 @@ fn a_read_only_mark_refuses_edits_inside_it() {
     press(&mut ed, "d");
     assert_eq!(text(&ed), "> yabc");
 }
+
+// ---- Stage 13d-1 T4: the plugin theme layer ----
+
+#[test]
+fn theme_from_luau() {
+    use flash_core::theme::{Attributes, Color};
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "t",
+        r##"local ed = ...
+        ed:command("set", "", function(ed)
+            local n = ed:theme{
+                ["ui.text"] = { fg = "#112233", bg = "black", modifiers = { "bold" } },
+                ["keyword"] = "italic",
+            }
+            ed:notify(tostring(n))
+        end)
+        ed:command("bad", "", function(ed)
+            local out = {}
+            for _, t in { { ["ui.nope"] = "bold" }, { ["ui.text"] = { fg = "nocolor" } }, { ["ui.text"] = 3 } } do
+                local ok, e = pcall(ed.theme, ed, t)
+                table.insert(out, tostring(e):match("theme: [^\n]*") or tostring(e))
+            end
+            ed:notify(table.concat(out, ";"))
+        end)
+        ed:command("clear", "", function(ed) ed:notify(tostring(ed:theme(nil))) end)"##,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "set"), "2");
+    let text = ed.theme().ui().text;
+    assert_eq!(
+        (text.fg, text.bg),
+        (Color::Rgb(0x11, 0x22, 0x33), Color::Ansi(0))
+    );
+    assert!(text.attributes.contains(Attributes::BOLD));
+    assert!(
+        ed.theme()
+            .get("keyword")
+            .unwrap()
+            .attributes
+            .contains(Attributes::ITALIC)
+    );
+    let bad = run(&mut ed, "bad");
+    assert!(
+        bad.starts_with("theme: unknown ui scope \"ui.nope\";theme: ui.text: "),
+        "{bad}"
+    );
+    assert!(
+        bad.ends_with(";theme: ui.text: a style is a string or {fg?, bg?, modifiers?}"),
+        "{bad}"
+    );
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x11, 0x22, 0x33),
+        "a refused call sets nothing"
+    );
+    assert_eq!(run(&mut ed, "clear"), "0");
+    assert_ne!(ed.theme().ui().text.fg, Color::Rgb(0x11, 0x22, 0x33));
+    // An unload clears it too.
+    run(&mut ed, "set");
+    ed.run_named(
+        "plugin-unload",
+        &Context {
+            arg: Some("t"),
+            ..Context::default()
+        },
+    );
+    for (by, op) in ed.take_plugin_requests() {
+        if let PluginOp::Unload { name } = op {
+            h.unload(&mut ed, &name);
+        }
+        let _ = by;
+    }
+    assert_ne!(ed.theme().ui().text.fg, Color::Rgb(0x11, 0x22, 0x33));
+}

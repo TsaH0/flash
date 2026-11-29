@@ -1181,6 +1181,49 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         noted(lua, fx);
         lua.create_any_userdata(crate::boundary::Watch(id))
     });
+    // `ed:theme(styles)` -> count (Stage 13d D4): the plugin's theme
+    // layer, under the user's `[theme]`; each value `"bold italic"` or
+    // `{fg?, bg?, modifiers?}`. nil or `{}` clears it; an unload too.
+    reg.add_method_mut("theme", |lua, ed, styles: Option<Table>| {
+        use flash_core::theme::Style;
+        let mut out = std::collections::BTreeMap::new();
+        if let Some(styles) = styles {
+            for pair in styles.pairs::<String, Value>() {
+                let (scope, value) = pair?;
+                if scope.is_empty() || scope.len() > 128 {
+                    return Err(err("theme: a scope name of 1 to 128 bytes"));
+                }
+                if !Editor::themable_scope(&scope) {
+                    return Err(err(format!("theme: unknown ui scope {scope:?}")));
+                }
+                let style = match value {
+                    Value::String(s) => {
+                        let words: Vec<String> =
+                            s.to_str()?.split_whitespace().map(str::to_owned).collect();
+                        Style::from_parts(None, None, &words)
+                    }
+                    Value::Table(t) => {
+                        let fg = t.get::<Option<String>>("fg")?;
+                        let bg = t.get::<Option<String>>("bg")?;
+                        let modifiers = t
+                            .get::<Option<Vec<String>>>("modifiers")?
+                            .unwrap_or_default();
+                        Style::from_parts(fg.as_deref(), bg.as_deref(), &modifiers)
+                    }
+                    _ => Err("a style is a string or {fg?, bg?, modifiers?}".into()),
+                }
+                .map_err(|why| err(format!("theme: {scope}: {why}")))?;
+                out.insert(scope, style);
+                if out.len() > 4096 {
+                    return Err(err("theme: at most 4096 scopes"));
+                }
+            }
+        }
+        let n = out.len();
+        let fx = ed.set_plugin_theme(ed.acting(), out);
+        noted(lua, fx);
+        Ok(n)
+    });
     // ---- What the explorer and `:plugin-panel` read (Stage 13a-2 T7) ----
     // `ed:path(v)`: the file view `v` shows (its exact form), or nil.
     reg.add_method("path", |_, ed, v: AnyUserData| {
