@@ -8,11 +8,11 @@ Branch `stage-13c`. How it was built: DECISIONS 159.
 
 | Part | Commit | What |
 |---|---|---|
-| D3 | `f288c66` | Toasts, and progress as a toast replaced in place |
-| D4 | `598623a` | Status-line segments |
-| D5 | `37c3222` | `ed:pick`: the editor's picker over a plugin's items |
-| D6 | `7e0ab28` | The pending-key state, the `pending` event, which-key |
-| D7 | `678714a` | Services and events between plugins |
+| D3 | `f8b67df` | Toasts, and progress as a toast replaced in place |
+| D4 | `6ea6e85` | Status-line segments |
+| D5 | `f3d6ac2` | `ed:pick`: the editor's picker over a plugin's items |
+| D6 | `6444483` | The pending-key state, the `pending` event, which-key |
+| D7 | `384faf1` | Services and events between plugins |
 | D10 | the commit carrying this report | The `todo` plugin |
 
 ## What was built

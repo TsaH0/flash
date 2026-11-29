@@ -9,9 +9,9 @@ was built: DECISIONS 160. This closes Stage 13c.
 
 | Part | Commit | What |
 |---|---|---|
-| D8 | `3344c46` | `ed:diagnostics`, `ed:syntax_node` |
-| D8 | `bf09506` | `ed:symbols`, `ed:lsp_request` |
-| D9 | `804de36` | Read-only marks |
+| D8 | `c1b779e` | `ed:diagnostics`, `ed:syntax_node` |
+| D8 | `6220dd2` | `ed:symbols`, `ed:lsp_request` |
+| D9 | `a731ca3` | Read-only marks |
 
 ## What was built
 
