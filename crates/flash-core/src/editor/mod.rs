@@ -374,6 +374,9 @@ pub struct Editor {
     namespaces: slots::Slots<markers::NamespaceEntry>,
     /// Interned theme scopes for decorations, by [`ScopeId`].
     scopes: Vec<String>,
+    /// Scopes first interned for a plugin ([`Editor::plugin_scope`]):
+    /// never removed, so capped (owner review of 12c).
+    plugin_scope_count: usize,
     /// Registered languages (a removed one's slot is reused).
     languages: slots::Slots<syntax::LanguageEntry>,
     /// Live languages in registration order: detection's precedence.
@@ -510,6 +513,7 @@ impl Editor {
             last_commit_ns: 0,
             namespaces: slots::Slots::default(),
             scopes: Vec::new(),
+            plugin_scope_count: 0,
             languages: slots::Slots::default(),
             language_order: Vec::new(),
             chosen_language: slotmap::SecondaryMap::new(),
