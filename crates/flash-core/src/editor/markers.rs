@@ -116,6 +116,25 @@ impl Editor {
         }
     }
 
+    /// [`scope`](Self::scope) for a name a plugin gave: interned names are
+    /// never removed, so a plugin making new ones on every reload grew the
+    /// editor without bound (owner review of 12c). At most 256 bytes, and
+    /// at most 1024 names interned this way, over every plugin and reload;
+    /// a name already interned (a built-in's, or one used before) is free.
+    pub fn plugin_scope(&mut self, name: &str) -> Result<ScopeId, &'static str> {
+        if name.len() > 256 {
+            return Err("marker scope exceeds 256 bytes");
+        }
+        if let Some(i) = self.scopes.iter().position(|s| s == name) {
+            return Ok(ScopeId(i as u32));
+        }
+        if self.plugin_scope_count >= 1024 {
+            return Err("plugin marker scope limit reached");
+        }
+        self.plugin_scope_count += 1;
+        Ok(self.scope(name))
+    }
+
     /// The name of scope `id`.
     pub fn scope_name(&self, id: ScopeId) -> Option<&str> {
         self.scopes.get(id.0 as usize).map(String::as_str)
@@ -258,7 +277,15 @@ impl Editor {
             Ok(ns) => ns,
             Err(e) => return self.notify(e),
         };
-        let decoration = Some(self.scope(scope.unwrap_or(MARK_SCOPE)));
+        let name = scope.unwrap_or(MARK_SCOPE);
+        let decoration = Some(if self.plugin_acting().is_some() {
+            match self.plugin_scope(name) {
+                Ok(scope) => scope,
+                Err(e) => return self.notify(e),
+            }
+        } else {
+            self.scope(name)
+        });
         let ranges: Vec<Range> = match self.selection(view) {
             Some(s) => s.ranges().to_vec(),
             None => return Effects::default(),

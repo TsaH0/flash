@@ -609,7 +609,7 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
             let ns = ed
                 .register_namespace(&namespace_name(ed)?, owner)
                 .map_err(ext)?;
-            let scope = ed.scope(&scope);
+            let scope = ed.plugin_scope(&scope).map_err(err)?;
             let specs = ends
                 .as_chunks::<2>()
                 .0

@@ -3,6 +3,19 @@
 use super::*;
 use crate::marker::{MarkerSpec, Namespace};
 
+#[test]
+fn plugin_scopes_are_bounded_across_owners() {
+    let (mut ed, _, _) = editor("x");
+    let first = ed.plugin_scope("plugin.0").unwrap();
+    for i in 1..1024 {
+        ed.plugin_scope(&format!("plugin.{i}")).unwrap();
+    }
+    assert!(ed.plugin_scope("one-too-many").is_err());
+    assert!(ed.plugin_scope(&"x".repeat(257)).is_err());
+    assert_eq!(ed.plugin_scope("plugin.0").unwrap(), first);
+    assert_ne!(ed.scope("syntax.new"), first);
+}
+
 fn key(c: char) -> Event {
     Event::Key(KeyEvent::plain(KeyCode::Char(c)))
 }
