@@ -327,6 +327,13 @@ impl Editor {
         );
         self.hooks.order.push(id);
         self.hooks.wanted = self.hooks.wanted | kinds;
+        // A new `visible` subscriber is told what every view shows at the
+        // next delivery, not only views that move after it subscribed
+        // (review of 13e: a plugin loaded after another one wanting the
+        // kind saw nothing until a scroll).
+        if kinds.contains(EventKinds::VISIBLE) {
+            self.hooks.visible.clear();
+        }
         Ok(id)
     }
 

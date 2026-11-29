@@ -3503,3 +3503,22 @@ fn hunks_at_the_end_of_a_file_without_a_final_newline() {
     keys(&mut ed, &mut plugins, "j space h r");
     assert_eq!(buffer_text(&ed), "a\nb", "{}", ed.message());
 }
+
+/// Review of 13e: rainbow turned on after another plugin wanting what is
+/// on screen (todo) loaded colours the screen at once, with no scroll.
+#[test]
+fn rainbow_after_todo_colours_at_once() {
+    let mut ed = Editor::new(80, 10);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let doc = ed.open(Text::from("f(x)\n// TODO\n"), None);
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut ed, None);
+    // todo loads, and wants `visible`.
+    keys(&mut ed, &mut plugins, "] n");
+    assert!(plugins.host().unwrap().owner("todo").is_some());
+    keys(&mut ed, &mut plugins, "space u r");
+    assert_eq!(ed.message(), "rainbow on");
+    assert_eq!(rainbow(&ed), [(1, 1), (3, 1)]);
+}
