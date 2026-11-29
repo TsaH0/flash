@@ -63,6 +63,8 @@ pub(crate) struct Shared {
     pub(crate) tasks: std::cell::RefCell<crate::tasks::Tasks>,
     /// The task being resumed, if one is.
     pub(crate) current_task: Cell<Option<u64>>,
+    /// Services plugins provide (Stage 13c).
+    pub(crate) services: std::cell::RefCell<crate::services::Services>,
     /// The loaded plugins, by name, in load order (the host's list, for
     /// `ed:plugins()`).
     pub(crate) loaded: std::cell::RefCell<Vec<(String, Owner)>>,
@@ -102,6 +104,10 @@ pub(crate) struct Names {
     last: LuaString,
     pending: LuaString,
     active: LuaString,
+    plugin: LuaString,
+    name: LuaString,
+    from: LuaString,
+    data: LuaString,
 }
 
 impl Names {
@@ -129,6 +135,10 @@ impl Names {
             last: lua.create_string("last")?,
             pending: lua.create_string("pending")?,
             active: lua.create_string("active")?,
+            plugin: lua.create_string("plugin")?,
+            name: lua.create_string("name")?,
+            from: lua.create_string("from")?,
+            data: lua.create_string("data")?,
         })
     }
 }
@@ -236,6 +246,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         ticks: Cell::new(0),
         tasks: std::cell::RefCell::new(crate::tasks::Tasks::default()),
         current_task: Cell::new(None),
+        services: std::cell::RefCell::new(crate::services::Services::default()),
         loaded: std::cell::RefCell::new(Vec::new()),
         costs: std::cell::RefCell::new(std::collections::HashMap::new()),
         errors: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -914,6 +925,16 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
                 t.raw_set(&n.kind, &n.pending)?;
                 t.raw_set(&n.active, active)?;
             }
+            EditorEvent::Plugin { id } => {
+                let Some((name, data)) = ed.plugin_event(id) else {
+                    continue;
+                };
+                t.raw_set(&n.kind, &n.plugin)?;
+                t.raw_set(&n.name, name)?;
+                t.raw_set(&n.from, name.split(':').next().unwrap_or(""))?;
+                let null = crate::services::json_null(lua)?;
+                t.raw_set(&n.data, crate::libs::from_json(lua, data, &null, 0)?)?;
+            }
             _ => continue,
         }
         // Shared by the round's hooks: frozen, so none sees another's
@@ -941,6 +962,7 @@ pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
                 "resize" => EventKinds::RESIZE,
                 "visible" => EventKinds::VISIBLE,
                 "pending" => EventKinds::PENDING,
+                "plugin" => EventKinds::PLUGIN,
                 "all" => EventKinds::ALL,
                 other => {
                     return Err(mlua::Error::runtime(format!(

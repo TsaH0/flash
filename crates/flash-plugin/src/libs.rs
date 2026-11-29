@@ -55,7 +55,7 @@ pub(crate) fn json_library(lua: &Lua) -> mlua::Result<Table> {
     Ok(t)
 }
 
-fn to_json(v: &Value, null: &Table, depth: usize) -> mlua::Result<serde_json::Value> {
+pub(crate) fn to_json(v: &Value, null: &Table, depth: usize) -> mlua::Result<serde_json::Value> {
     use serde_json::Value as J;
     if depth > MAX_DEPTH {
         return Err(err(format!(
@@ -103,7 +103,12 @@ fn to_json(v: &Value, null: &Table, depth: usize) -> mlua::Result<serde_json::Va
     })
 }
 
-fn from_json(lua: &Lua, j: &serde_json::Value, null: &Table, depth: usize) -> mlua::Result<Value> {
+pub(crate) fn from_json(
+    lua: &Lua,
+    j: &serde_json::Value,
+    null: &Table,
+    depth: usize,
+) -> mlua::Result<Value> {
     use serde_json::Value as J;
     if depth > MAX_DEPTH {
         return Err(err(format!("json.decode: deeper than {MAX_DEPTH}")));
