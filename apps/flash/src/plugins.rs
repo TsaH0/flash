@@ -12,6 +12,7 @@
 //! keys, bound again by name whenever the plugin loads, unloads or
 //! reloads (a binding holds a command, which those replace).
 
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -75,6 +76,11 @@ pub struct Plugins {
     /// Home, start and trash directories for plugin files (Stage 13a-2),
     /// read from the environment once.
     places: Option<crate::files::Places>,
+    /// Plugin programs on their threads (Stage 13b); none: run at once,
+    /// here (a replay, a test).
+    procs: Option<crate::procs::Procs>,
+    /// Programs found on `PATH`, by name (looked up once).
+    which: HashMap<String, Option<PathBuf>>,
 }
 
 /// A bundled plugin, and what stands in for it until it loads.
@@ -216,6 +222,8 @@ impl Plugins {
             PluginOp::Unload { name } | PluginOp::Reload { name } => name.clone(),
             _ => String::new(),
         };
+        // Its programs go with it (Stage 13b): killed once it is gone.
+        let before = self.host.as_ref().and_then(|h| h.owner(&name));
         let read = std::cell::RefCell::new(Vec::new());
         let fx = match self.ensure(editor) {
             // The canonical path: what a grant in config.toml names.
@@ -235,6 +243,11 @@ impl Plugins {
             None => Effects::default(),
         };
         self.loaded.extend(read.into_inner());
+        if let (Some(old), Some(procs)) = (before, &self.procs)
+            && self.host.as_ref().and_then(|h| h.owner(&name)) != Some(old)
+        {
+            procs.kill_owner(old);
+        }
         fx.or(self.settle(editor, &name))
     }
 
@@ -456,6 +469,11 @@ impl Plugins {
             .get_or_insert_with(crate::files::Places::from_env)
     }
 
+    /// Runs plugin programs on `procs`' threads from now on.
+    pub fn set_procs(&mut self, procs: crate::procs::Procs) {
+        self.procs = Some(procs);
+    }
+
     /// Sets where plugin paths resolve (tests; a frontend with its own).
     pub fn set_places(&mut self, places: crate::files::Places) {
         if let Some(host) = &self.host {
@@ -489,6 +507,22 @@ impl Plugins {
                     None => {
                         let result = crate::files::run(&job);
                         self.deliver(by, ticket, flash_core::IoAnswer::Fs(result));
+                    }
+                }
+                Effects::default()
+            }
+            flash_core::PluginIoOp::Run(job) => {
+                let checked = crate::procs::check(editor, by, job, &places, &mut self.which);
+                match (checked, &self.procs) {
+                    (Err(e), _) => self.deliver(by, ticket, flash_core::IoAnswer::Run(Err(e))),
+                    (Ok(run), Some(procs)) => {
+                        if let Err(now) = procs.submit(by, ticket, run) {
+                            self.deliver(by, ticket, flash_core::IoAnswer::Run(now));
+                        }
+                    }
+                    (Ok(run), None) => {
+                        let result = crate::procs::run_now(&run, |_| {});
+                        self.deliver(by, ticket, flash_core::IoAnswer::Run(result));
                     }
                 }
                 Effects::default()

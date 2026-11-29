@@ -17,6 +17,7 @@ pub mod lsp;
 pub mod marker;
 pub mod motion;
 pub mod picker;
+pub mod procjob;
 pub mod run;
 pub mod search;
 pub mod selection;

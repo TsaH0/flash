@@ -50,6 +50,11 @@ pub(crate) const YIELDING: &[&str] = &[
     "open",
 ];
 
+/// Calls a task handle yields on only when their first argument is a
+/// table: `ed:run{cmd = ...}` runs a program (Stage 13b), `ed:run(name)`
+/// a command, at once.
+pub(crate) const YIELDING_WITH_TABLE: &[&str] = &["run"];
+
 /// The task handle's Luau: `slot.h` is the live editor handle during a
 /// resume, `nil` otherwise.
 const HANDLE: &str = r#"local slot, yielding = ...
@@ -67,11 +72,21 @@ return setmetatable({}, {
         if f ~= nil then
             return f
         end
-        if yielding[k] then
+        local how = yielding[k]
+        if how == true then
             local start = "__start_" .. k
             f = function(_, ...)
                 local h = live()
                 return coroutine.yield(h[start](h, ...))
+            end
+        elseif how == "table" then
+            local start = "__start_" .. k
+            f = function(_, first, ...)
+                local h = live()
+                if type(first) == "table" then
+                    return coroutine.yield(h[start](h, first, ...))
+                end
+                return h[k](h, first, ...)
             end
         else
             f = function(_, ...)
@@ -151,6 +166,9 @@ impl Tasks {
         let yielding = lua.create_table()?;
         for name in YIELDING {
             yielding.raw_set(*name, true)?;
+        }
+        for name in YIELDING_WITH_TABLE {
+            yielding.raw_set(*name, "table")?;
         }
         let handle: Table = lua
             .load(HANDLE)
@@ -242,6 +260,21 @@ pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::M
         IoAnswer::Confirm(yes) => one(Value::Boolean(yes)),
         IoAnswer::Open(Ok(())) => one(Value::Boolean(true)),
         IoAnswer::Open(Err(e)) => fail(&e),
+        IoAnswer::Run(Ok(out)) => {
+            let t = lua.create_table_with_capacity(0, 6)?;
+            if let Some(code) = out.code {
+                t.raw_set("code", code)?;
+            }
+            if let Some(signal) = out.signal {
+                t.raw_set("signal", signal)?;
+            }
+            t.raw_set("stdout", out.stdout)?;
+            t.raw_set("stderr", out.stderr)?;
+            t.raw_set("timed_out", out.timed_out)?;
+            t.raw_set("truncated", out.truncated)?;
+            one(Value::Table(t))
+        }
+        IoAnswer::Run(Err(e)) => fail(&e),
         IoAnswer::Fs(result) => match result {
             FsResult::Entries { entries, truncated } => {
                 let list = lua.create_table_with_capacity(entries.len(), 0)?;

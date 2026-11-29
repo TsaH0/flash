@@ -35,6 +35,7 @@ pub enum IoAnswer {
     Confirm(bool),
     Fs(crate::fsjob::FsResult),
     Open(Result<(), String>),
+    Run(crate::procjob::RunResult),
 }
 
 #[derive(Debug, Clone)]

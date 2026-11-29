@@ -711,3 +711,52 @@ fn plugin_panel_lists_plugins_the_heap_and_reloads() {
     keys(&mut ed, &mut plugins, "r");
     assert_eq!(ed.message(), "reloaded plugin-panel");
 }
+
+// ---- Stage 13b T1: ed:run{cmd} ----
+
+#[test]
+fn a_task_runs_a_granted_program_and_a_command_still_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(
+        &plugin,
+        r#"local ed = ...
+        ed:command("hello", "", function(ed) HELLO = "cmd" end)
+        ed:command("go", "", function(ed)
+            local ok, e = pcall(ed.run, ed, { cmd = { "sh" } })
+            OUTSIDE = tostring(e):match("only in a task") or tostring(e)
+            ed:task(function(ed)
+                local r = ed:run({ cmd = { "sh", "-c", "cat; echo $0", "x" }, stdin = "in:" })
+                local _, no = ed:run({ cmd = { "ls" } })
+                ed:run("hello")
+                ed:notify(OUTSIDE .. "|" .. r.code .. "|" .. r.stdout .. "|" .. no .. "|" .. tostring(HELLO))
+            end)
+        end)"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [\"run:sh\", \"fs.read:{}\"]\n",
+            plugin.display(),
+            t.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        ed.message(),
+        "only in a task|0|in:x\n|plugin p may not run ls: add \"run:ls\" to [plugins.p] allow|cmd",
+        "ed:run(name) is still a command, at once"
+    );
+}
