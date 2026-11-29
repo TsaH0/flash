@@ -577,6 +577,51 @@ fn plugin_reload_picks_up_an_edited_file() {
     assert_eq!(fs::read_to_string(doc).unwrap(), "Wabc\n");
 }
 
+/// `:set` of a limit applies at once, not at the next `:config-reload`
+/// (owner audit 2026-11-29; a 12c deferred minor).
+#[test]
+fn a_plugin_limit_set_with_set_applies_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let config = write_files(
+        dir.path(),
+        &[
+            ("config.toml", "[options]\nplugin-command-ms = 5000\n"),
+            (
+                "init.luau",
+                r#"local ed = ...
+ed:command("grow", "", function(ed)
+    local t = {}
+    for i = 1, 200000 do t[i] = i end
+    ed:notify("grown " .. #t)
+end)"#,
+            ),
+        ],
+    );
+    let init = dir.path().join("init.luau");
+    let mut s = Session::start(
+        &[
+            Path::new("--config"),
+            &config,
+            Path::new("--init"),
+            &init,
+            &doc,
+        ],
+        &[],
+    );
+    s.wait_ready();
+    s.send(b":grow\r");
+    s.wait_until("16 MiB holds it", |s| s.text().contains("grown 200000"));
+    let before = s.text().len();
+    s.send(b":set plugin-memory-mib 1\r:grow\r");
+    s.wait_until("1 MiB does not", |s| {
+        s.text()[before..].contains("out of memory")
+    });
+    s.send(b":q\r");
+    assert!(s.wait_exit().success());
+}
+
 #[test]
 fn plugin_limits_follow_the_options_and_a_config_reload() {
     let dir = tempfile::tempdir().unwrap();

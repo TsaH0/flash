@@ -53,6 +53,8 @@ pub struct Plugins {
     /// file's (its canonical path), with its content hash: a trace's
     /// fingerprint (owner review of 12c).
     loaded: Vec<(String, u64)>,
+    /// The limits the host last had set.
+    applied: Option<Limits>,
 }
 
 impl Plugins {
@@ -147,10 +149,18 @@ impl Plugins {
         Some(trace::content_hash(&Text::from(joined.as_str())))
     }
 
-    /// Applies the limit options again (after a config reload).
-    pub fn reload_limits(&mut self, editor: &Editor) {
+    /// Applies the limit options if they changed since they were last
+    /// applied: called after every event's requests, so a `:set` applies
+    /// at once, as a config reload does (owner audit 2026-11-29; before,
+    /// only `:config-reload` applied them). Three option reads when
+    /// nothing changed.
+    pub fn sync_limits(&mut self, editor: &Editor) {
         if let Some(host) = &mut self.host {
-            host.set_limits(limits_from(editor));
+            let limits = limits_from(editor);
+            if self.applied != Some(limits) {
+                host.set_limits(limits);
+                self.applied = Some(limits);
+            }
         }
     }
 
@@ -164,8 +174,12 @@ impl Plugins {
 
     fn ensure(&mut self, editor: &mut Editor) -> Option<&mut Host> {
         if self.host.is_none() {
-            match Host::new(limits_from(editor)) {
-                Ok(host) => self.host = Some(host),
+            let limits = limits_from(editor);
+            match Host::new(limits) {
+                Ok(host) => {
+                    self.host = Some(host);
+                    self.applied = Some(limits);
+                }
                 Err(e) => {
                     editor.notify(format_args!("plugin: {e}"));
                     return None;

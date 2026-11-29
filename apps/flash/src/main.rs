@@ -801,11 +801,7 @@ fn handle_requests(
             }
             other => other,
         };
-        let config = matches!(request, Request::LoadConfig);
         let outcome = requests::execute(editor, request, out, settings)?;
-        if config {
-            workers.plugins.reload_limits(editor);
-        }
         match outcome {
             Outcome::Done(fx) => handled.redraw |= fx.needs_redraw(),
             Outcome::Suspend => {
@@ -815,6 +811,9 @@ fn handle_requests(
             }
         }
     }
+    // A `:set` or a config reload of a limit option applies before the
+    // next plugin entry.
+    workers.plugins.sync_limits(editor);
     Ok(handled)
 }
 
