@@ -60,7 +60,11 @@ end
 -- 13e). In a task.
 local function read_branch(ed)
     local out = git(ed, { "rev-parse", "--abbrev-ref", "HEAD" })
-    S.branch = out and (string.gsub(out, "%s+$", "")) or nil
+    local branch = out and (string.gsub(out, "%s+$", "")) or nil
+    if branch ~= S.branch then
+        S.branch = branch
+        ed:emit("changed", {})
+    end
 end
 
 local function line_of(ed, v)
@@ -343,6 +347,8 @@ local function signs_for(ed, v, force)
     end
     S.items[v] = items
     redecorate(ed, v)
+    -- For the status line: the counts may have moved (Stage 13e).
+    ed:emit("changed", {})
 end
 
 -- `signs_for(v, force)` in a task of its own, unless one is waiting to
@@ -993,6 +999,12 @@ ed:provide("git", {
     end,
 })
 ed:task(read_branch)
+
+-- Loading is all it does: what the status line runs so that the signs
+-- and the branch are there from the start (Stage 13e).
+ed:command("git-start", "Start git's signs and branch (the status line runs it at startup)", function(ed)
+    refresh_signs(ed, nil)
+end)
 
 ed:bind_local(S.preview.buf, "normal", { q = "git-do close_preview", esc = "git-do close_preview" })
 
