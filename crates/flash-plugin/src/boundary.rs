@@ -17,8 +17,8 @@ use std::time::Instant;
 
 use flash_core::{Context, Editor, EditorEvent, Effects, EventKinds, Owner, Revision, ViewId};
 use mlua::{
-    AnyUserData, Function, Lua, LuaOptions, MetaMethod, RegistryKey, StdLib, Table,
-    UserDataMethods, Value, VmState,
+    AnyUserData, Function, LightUserData, Lua, LuaOptions, LuaString, MetaMethod, RegistryKey,
+    StdLib, Table, UserDataMethods, Value, VmState,
 };
 
 use crate::{Limits, PluginError};
@@ -43,6 +43,40 @@ pub(crate) struct Shared {
     /// The dispatch the last hook ran in, and when its hooks' shared
     /// budget runs out (owner review of 12c).
     dispatch: Cell<(u64, Option<Instant>)>,
+    /// Views in the view cache, live or not (pruned as it grows).
+    cached_views: Cell<usize>,
+    /// The view cache: view ID → its object (set once the VM is made).
+    views: std::cell::OnceCell<Table>,
+    /// The event tables' field names and kinds, made once (owner review
+    /// of 12c, hook option 2).
+    names: std::cell::OnceCell<Names>,
+}
+
+/// The strings an event table is made of.
+pub(crate) struct Names {
+    kind: LuaString,
+    view: LuaString,
+    revision: LuaString,
+    mode: LuaString,
+    document: LuaString,
+    selection: LuaString,
+    view_opened: LuaString,
+    view_closed: LuaString,
+}
+
+impl Names {
+    fn new(lua: &Lua) -> mlua::Result<Names> {
+        Ok(Names {
+            kind: lua.create_string("kind")?,
+            view: lua.create_string("view")?,
+            revision: lua.create_string("revision")?,
+            mode: lua.create_string("mode")?,
+            document: lua.create_string("document")?,
+            selection: lua.create_string("selection")?,
+            view_opened: lua.create_string("view-opened")?,
+            view_closed: lua.create_string("view-closed")?,
+        })
+    }
 }
 
 impl Shared {
@@ -121,12 +155,19 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         init: Cell::new(None),
         target: Cell::new(None),
         dispatch: Cell::new((0, None)),
+        cached_views: Cell::new(0),
+        views: std::cell::OnceCell::new(),
+        names: std::cell::OnceCell::new(),
     });
     let clock = Rc::clone(&shared);
     lua.set_interrupt(move |_| match clock.deadline.get() {
         Some(due) if Instant::now() >= due => Err(mlua::Error::external(Interrupt)),
         _ => Ok(VmState::Continue),
     });
+    let views = lua.create_table()?;
+    lua.set_named_registry_value(VIEWS, &views)?;
+    let _ = shared.views.set(views);
+    let _ = shared.names.set(Names::new(&lua)?);
     lua.set_app_data(Rc::clone(&shared));
     // Views compare by ID: `e.view == ed:focus()` (DECISIONS 145).
     lua.register_userdata_type::<View>(|reg| {
@@ -382,36 +423,98 @@ pub(crate) fn hook_body(
     })
 }
 
+/// The view cache's name in the Lua registry.
+const VIEWS: &str = "flash.views";
+
+/// View `v`'s object, made once and kept for the view's life (owner
+/// review of 12c, hook option 2): hooks and `ed:focus()` hand scripts the
+/// same object for a view, and make none per event. Keyed by the view
+/// ID's 64 bits as a light userdata, which a Luau number could not hold
+/// exactly; closed views are dropped when the cache outgrows the views
+/// open.
+pub(crate) fn view_object(lua: &Lua, ed: &Editor, v: ViewId) -> mlua::Result<AnyUserData> {
+    let shared = lua
+        .app_data_ref::<Rc<Shared>>()
+        .ok_or_else(|| mlua::Error::runtime("no plugin host"))?;
+    let cache = shared
+        .views
+        .get()
+        .ok_or_else(|| mlua::Error::runtime("no view cache"))?;
+    let key = view_key(v);
+    // Checked, not trusted: where a pointer is narrower than an ID, two
+    // generations of a slot share a key, and the newer replaces the older.
+    if let Some(object) = cache.raw_get::<Option<AnyUserData>>(key)?
+        && object.borrow::<View>().is_ok_and(|w| w.0 == v)
+    {
+        return Ok(object);
+    }
+    let open = ed.views().count();
+    if shared.cached_views.get() >= 2 * open + 16 {
+        let closed: Vec<LightUserData> = cache
+            .pairs::<LightUserData, AnyUserData>()
+            .filter_map(Result::ok)
+            .filter(|(_, object)| {
+                object
+                    .borrow::<View>()
+                    .is_ok_and(|w| ed.view(w.0).is_none())
+            })
+            .map(|(k, _)| k)
+            .collect();
+        for k in closed {
+            cache.raw_set(k, Value::Nil)?;
+        }
+        shared
+            .cached_views
+            .set(cache.pairs::<Value, Value>().count());
+    }
+    let object = lua.create_any_userdata(View(v))?;
+    cache.raw_set(key, &object)?;
+    shared.cached_views.set(shared.cached_views.get() + 1);
+    Ok(object)
+}
+
+fn view_key(v: ViewId) -> LightUserData {
+    use slotmap::Key;
+    LightUserData(std::ptr::without_provenance_mut(v.data().as_ffi() as usize))
+}
+
 /// `{kind = "document", revision = n}`, `{kind = "selection", view = v}`,
 /// `{kind = "mode", view = v, mode = name}`, `{kind = "view-opened" |
 /// "view-closed", view = v}`, in order.
 fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<Table> {
+    let shared = lua
+        .app_data_ref::<Rc<Shared>>()
+        .ok_or_else(|| mlua::Error::runtime("no plugin host"))?;
+    let n = shared
+        .names
+        .get()
+        .ok_or_else(|| mlua::Error::runtime("no event names"))?;
     let batch = lua.create_table_with_capacity(events.len(), 0)?;
     for e in events {
         let t = lua.create_table_with_capacity(0, 3)?;
-        let view = |v: ViewId| lua.create_any_userdata(View(v));
+        let view = |v: ViewId| view_object(lua, ed, v);
         match *e {
             EditorEvent::DocumentChanged { to, .. } => {
-                t.raw_set("kind", "document")?;
-                t.raw_set("revision", to.get())?;
+                t.raw_set(&n.kind, &n.document)?;
+                t.raw_set(&n.revision, to.get())?;
             }
             EditorEvent::SelectionChanged { view: v } => {
-                t.raw_set("kind", "selection")?;
-                t.raw_set("view", view(v)?)?;
+                t.raw_set(&n.kind, &n.selection)?;
+                t.raw_set(&n.view, view(v)?)?;
             }
             EditorEvent::ModeChanged { view: v, to, .. } => {
-                t.raw_set("kind", "mode")?;
-                t.raw_set("view", view(v)?)?;
+                t.raw_set(&n.kind, &n.mode)?;
+                t.raw_set(&n.view, view(v)?)?;
                 // Named even if the mode was removed since (owner review).
-                t.raw_set("mode", ed.modes().name_of(to))?;
+                t.raw_set(&n.mode, ed.modes().name_of(to))?;
             }
             EditorEvent::ViewOpened { view: v } => {
-                t.raw_set("kind", "view-opened")?;
-                t.raw_set("view", view(v)?)?;
+                t.raw_set(&n.kind, &n.view_opened)?;
+                t.raw_set(&n.view, view(v)?)?;
             }
             EditorEvent::ViewClosed { view: v } => {
-                t.raw_set("kind", "view-closed")?;
-                t.raw_set("view", view(v)?)?;
+                t.raw_set(&n.kind, &n.view_closed)?;
+                t.raw_set(&n.view, view(v)?)?;
             }
             _ => continue,
         }
