@@ -291,24 +291,32 @@ impl Editor {
         if let Some(job) = p.job() {
             self.requests.push(Request::PickerMatch(job));
         }
-        if let Some(job) = p.preview_job(shown) {
+        if let Some(mut job) = p.preview_job(shown) {
+            // Highlighted as the file would be if it were open (Stage 13e).
+            job.language = self.preview_language(Some(&job.path), None);
+            self.requests.push(Request::PickerPreview(job));
+        }
+        // A plugin item's preview, highlighted in the language it names.
+        if shown && let Some(job) = self.plugin_preview_job() {
             self.requests.push(Request::PickerPreview(job));
         }
     }
 
     /// A file preview read for picker `done.picker` (dropped if that
     /// picker is no longer open).
-    pub fn picker_preview(&mut self, done: crate::picker::PreviewDone) -> Effects {
-        match self.picker.as_mut() {
-            Some(p) if p.id() == done.picker => {
-                if p.preview_done(done) {
-                    shown()
-                } else {
-                    Effects::default()
-                }
-            }
-            _ => Effects::default(),
+    pub fn picker_preview(&mut self, mut done: crate::picker::PreviewDone) -> Effects {
+        if self.picker.as_ref().is_none_or(|p| p.id() != done.picker) {
+            return Effects::default();
         }
+        let spans = self.preview_spans(done.syntax.take());
+        if let Some(item) = done.item {
+            return self.plugin_preview_done(done.picker, item, spans);
+        }
+        let current = self
+            .picker
+            .as_mut()
+            .is_some_and(|p| p.preview_done(done, spans));
+        if current { shown() } else { Effects::default() }
     }
 
     /// `space f` / `space F`: a files picker fed by a walk from the

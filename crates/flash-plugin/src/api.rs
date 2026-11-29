@@ -752,13 +752,17 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         let mut specs = Vec::with_capacity(items.raw_len());
         for item in bulk(&items, "pick: items")? {
             let Value::Table(item) = item else {
-                return Err(err("pick: each item is a table {text, detail?, preview?}"));
+                return Err(err(
+                    "pick: each item is a table {text, detail?, preview?, language?}",
+                ));
             };
             let text: String = item
                 .get::<Option<String>>("text")?
                 .ok_or_else(|| err("pick: an item needs its text"))?;
             let detail = item.get::<Option<String>>("detail")?.unwrap_or_default();
             let preview = item.get::<Option<String>>("preview")?;
+            // The language its preview is highlighted in (Stage 13e).
+            let language = item.get::<Option<String>>("language")?;
             bytes += text.len() + detail.len() + preview.as_ref().map_or(0, String::len);
             if bytes > 64 * MAX_TEXT_BYTES {
                 return Err(err(format!("pick: over {} bytes", 64 * MAX_TEXT_BYTES)));
@@ -767,6 +771,7 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
                 text,
                 detail,
                 preview: preview.map(|p| flash_core::Text::from(p.as_str())),
+                language,
             });
         }
         let fx = ed.ask_plugin_pick(ed.acting(), ticket, &title, specs);

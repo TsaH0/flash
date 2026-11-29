@@ -2506,6 +2506,8 @@ fn take_walk(ed: &mut Editor) -> flash_core::picker::WalkJob {
 fn previewed(ed: &mut Editor, path: &str, preview: flash_core::picker::Preview) {
     let picker = ed.picker().unwrap().id();
     ed.picker_preview(flash_core::picker::PreviewDone {
+        syntax: None,
+        item: None,
         picker,
         path: PathBuf::from(path),
         preview,
@@ -2522,6 +2524,48 @@ fn file_preview_uses_global_tab_stops() {
         flash_core::picker::Preview::Text(Text::from("\tx")),
     );
     assert_eq!(screen(&ed).cells[4][41 + 8], 'x');
+}
+
+/// Stage 13e: a file not open is previewed in its highlights (as the
+/// picker worker made them), drawn in the theme's syntax scopes.
+#[test]
+fn file_preview_is_drawn_in_its_highlights() {
+    use flash_core::picker::{Preview, PreviewDone, PreviewSyntax};
+    use flash_core::syntax::Span;
+    let mut ed = files_picker();
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"syntax.keyword\" = \"underline\"\n"),
+    );
+    let picker = ed.picker().unwrap().id();
+    ed.picker_preview(PreviewDone {
+        picker,
+        path: PathBuf::from("/w/a.txt"),
+        preview: Preview::Text(Text::from("fn a fn")),
+        syntax: Some(PreviewSyntax {
+            language: "rust".into(),
+            captures: std::sync::Arc::from(vec!["keyword".to_owned()]),
+            spans: vec![
+                Span {
+                    start: 0,
+                    end: 2,
+                    capture: 0,
+                },
+                Span {
+                    start: 5,
+                    end: 7,
+                    capture: 0,
+                },
+            ],
+        }),
+        item: None,
+    });
+    let s = screen(&ed);
+    assert_eq!(s.cells[4][41..48], ['f', 'n', ' ', 'a', ' ', 'f', 'n']);
+    assert_eq!(
+        s.underlined[4][41..48],
+        [true, true, false, false, false, true, true]
+    );
 }
 
 #[test]
@@ -2973,6 +3017,7 @@ fn a_plugin_picker_shows_its_title() {
     let mut ed = editor_with("one\n", 40, 10);
     let p = ed.new_owner("p").unwrap();
     let items = vec![flash_core::PickSpec {
+        language: None,
         text: "apple".into(),
         ..Default::default()
     }];

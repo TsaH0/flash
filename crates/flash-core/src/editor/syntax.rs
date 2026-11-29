@@ -717,6 +717,49 @@ impl Editor {
         }
     }
 
+    /// The language a picker preview is highlighted in: the one `path` (or
+    /// `named`, a plugin item's) is in, unless `syntax` is off (Stage 13e).
+    pub(crate) fn preview_language(
+        &self,
+        path: Option<&Path>,
+        named: Option<&str>,
+    ) -> Option<Arc<str>> {
+        if self.options.get(OptionId::SYNTAX, None, None) == Some(OptionValue::Bool(false)) {
+            return None;
+        }
+        let id = match named {
+            Some(name) => self
+                .language_order
+                .iter()
+                .copied()
+                .find(|&id| self.language_info(id).is_some_and(|i| *i.name == *name))?,
+            None => self.detect_language(path, &Text::default())?,
+        };
+        self.language_info(id).map(|i| Arc::from(&*i.name))
+    }
+
+    /// A preview's highlights in theme scopes (Stage 13e).
+    pub(crate) fn preview_spans(
+        &mut self,
+        syntax: Option<crate::picker::PreviewSyntax>,
+    ) -> Vec<SyntaxSpan> {
+        let Some(syntax) = syntax else {
+            return Vec::new();
+        };
+        let scopes = self.capture_scopes(&syntax.language, &syntax.captures);
+        syntax
+            .spans
+            .iter()
+            .filter_map(|s| {
+                Some(SyntaxSpan {
+                    start: s.start,
+                    end: s.end,
+                    scope: *scopes.get(s.capture as usize)?,
+                })
+            })
+            .collect()
+    }
+
     /// The scopes of `language`'s captures (`syntax.<capture>`), interned
     /// once per capture list.
     fn capture_scopes(&mut self, language: &str, captures: &Arc<[String]>) -> Vec<ScopeId> {
