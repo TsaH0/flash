@@ -61,8 +61,8 @@ mod scratch;
 pub use scratch::ScratchSpec;
 mod panels;
 pub use panels::{
-    DockLayout, DockSide, FloatLayout, PaneSpec, PanelId, PanelKind, PanelShown, PanelSpec, Size,
-    layout_docks, layout_float,
+    DockLayout, DockSide, FloatLayout, MAX_PANES, PaneSpec, PanelId, PanelKind, PanelShown,
+    PanelSpec, Size, layout_docks, layout_float,
 };
 mod options;
 mod owner;

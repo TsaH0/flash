@@ -204,3 +204,24 @@ fn a_plugin_opens_a_float_panel_and_closes_it() {
     assert_eq!(ed.focus(), Some(main));
     assert_eq!(run(&mut ed, "bad"), "kind \"nope\"");
 }
+
+#[test]
+fn a_panel_with_too_many_panes_is_refused_before_it_is_read() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("many", "", function(ed)
+            local b = ed:buffer{ name = "b" }
+            local panes = {}
+            for i = 1, 17 do panes[i] = { buffer = b } end
+            local ok, e = pcall(ed.panel, ed, { panes = panes })
+            ed:notify(tostring(e):match("at most 16 panes") or tostring(e))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "many"), "at most 16 panes");
+    assert_eq!(ed.panels().count(), 0);
+}

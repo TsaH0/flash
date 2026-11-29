@@ -17,6 +17,10 @@ use super::slots::SlotKey;
 use super::tiles::Rect;
 use super::{DocumentId, Editor, EditorError, EditorEvent, ViewId};
 
+/// Panes in one panel, at most: each needs a column and a hairline, and
+/// a plugin's call is bounded (12c rule).
+pub const MAX_PANES: usize = 16;
+
 /// A width or height: cells, or a percentage of what there is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Size {
@@ -358,6 +362,9 @@ impl Editor {
             .map_err(|_| EditorError::Panel("its owner was removed"))?;
         if spec.panes.is_empty() {
             return Err(EditorError::Panel("a panel needs a pane"));
+        }
+        if spec.panes.len() > MAX_PANES {
+            return Err(EditorError::Panel("a panel has at most 16 panes"));
         }
         if focus.is_some_and(|i| i >= spec.panes.len()) {
             return Err(EditorError::Panel("no such pane to focus"));
