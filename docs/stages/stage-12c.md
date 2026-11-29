@@ -152,6 +152,37 @@ options:
 The report recommends option 2 as a small follow-up. It keeps Q9's API
 and costs no new surface.
 
+### Follow-up: option 2 built (DECISIONS 152)
+
+Built on 2026-11-29 in `d781875`: each view's object is made once and kept,
+and the event field names are made once per VM. Release builds, this
+machine; raw output in the ledger (`followup-vm.txt`, `followup-pty.jsonl`).
+
+| In process, ns (p50 / p99) | 12b | 12c before | 12c after |
+|---|---|---|---|
+| Selection change + flush, a no-op script hook | 1167 / 2821 | 1907 / 4904 | **1565–1662 / 4610–4709** |
+| The same, a hook that reads `e.kind` and `e.view` | — | 2178 / 5106 | **1788–1897 / 4117–4337** |
+| A typed key, 25,000-line document, `standing.luau` | 3093 / 10420 | 4499 / 7404 | **3840–3865 / 6472–6532** |
+
+Memory after 1,000 reloads is unchanged (368,728 bytes).
+
+Through the pty, three interleaved rounds of the three binaries, `command`
+p99 in µs:
+
+| | 12b (`0529ef4`) | 12c before (`9a8ff4a`) | 12c after |
+|---|---|---|---|
+| spaced, no plugin | 45.7–59.7 | 42.3–63.2 | 42.0–55.5 |
+| spaced, `standing.luau` | 74.2–81.9 | 86.6–152.7 | **75.5–94.1** |
+| burst, no plugin | 38.8–39.9 | 38.3–39.8 | 36.4–42.6 |
+| burst, `standing.luau` | 59.8–69.5 | 71.3–78.4 | **53.5–69.1** |
+
+No run had a timeout. Against the plan's acceptance (within 10 µs of
+12b): burst holds; spaced holds in two rounds of three, and the third is
+12 µs over 12b's worst. What remains in process is the event table
+itself, which Q9's API needs. The after runs are verified to have loaded
+`standing.luau` (`plugins_verified`: the benchmark now checks); the older
+binaries cannot report it.
+
 ## Review
 
 A self-review of the whole branch, against the reviewer checklist, as the
