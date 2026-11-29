@@ -1341,6 +1341,21 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         noted(lua, fx);
         Ok(n)
     });
+    // `ed:set_focus(v)`: focuses view `v` (shown in the focused tile if it
+    // is not on screen) (Stage 13e).
+    reg.add_method_mut("set_focus", |lua, ed, v: AnyUserData| {
+        ed.set_focus(view_of(&v)?).map_err(ext)?;
+        noted(
+            lua,
+            flash_core::Effects {
+                selection: true,
+                scroll: true,
+                resize: true,
+                ..flash_core::Effects::default()
+            },
+        );
+        Ok(())
+    });
     // `ed:language(v)`: the name of the language view `v`'s document is
     // in, or nil (Stage 13e).
     reg.add_method("language", |_, ed, v: AnyUserData| {

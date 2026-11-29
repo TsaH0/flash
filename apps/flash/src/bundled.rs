@@ -205,6 +205,23 @@ const SHIPPED: &[Bundled] = &[
             "save",
         ],
     },
+    Bundled {
+        name: "trouble",
+        files: &[
+            (
+                MANIFEST,
+                include_str!("../../../plugins/trouble/plugin.toml"),
+            ),
+            (
+                "init.luau",
+                include_str!("../../../plugins/trouble/init.luau"),
+            ),
+            // todo's own scanner, shared.
+            ("scan.luau", include_str!("../../../plugins/todo/scan.luau")),
+        ],
+        // None: it reads diagnostics, symbols and buffers.
+        defaults: &[],
+    },
 ];
 
 /// Test packages, in test builds only.
