@@ -582,10 +582,13 @@ fn plugin_limits_follow_the_options_and_a_config_reload() {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("doc.txt");
     fs::write(&doc, "abc\n").unwrap();
+    // The time budget is raised so only memory can stop `grow`: in a debug
+    // build its loop takes 30-50 ms, near the 50 ms default, and ran past
+    // it when the suite loaded the machine.
     let config = write_files(
         dir.path(),
         &[
-            ("config.toml", ""),
+            ("config.toml", "[options]\nplugin-command-ms = 5000\n"),
             (
                 "init.luau",
                 r#"local ed = ...
@@ -611,7 +614,11 @@ end)"#,
     s.wait_ready();
     s.send(b":grow\r");
     s.wait_until("16 MiB holds it", |s| s.text().contains("grown 200000"));
-    fs::write(&config, "[options]\nplugin-memory-mib = 1\n").unwrap();
+    fs::write(
+        &config,
+        "[options]\nplugin-command-ms = 5000\nplugin-memory-mib = 1\n",
+    )
+    .unwrap();
     let before = s.text().len();
     s.send(b":config-reload\r:grow\r");
     s.wait_until("1 MiB does not", |s| {
