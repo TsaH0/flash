@@ -3522,3 +3522,64 @@ fn rainbow_after_todo_colours_at_once() {
     assert_eq!(ed.message(), "rainbow on");
     assert_eq!(rainbow(&ed), [(1, 1), (3, 1)]);
 }
+
+/// Review of 13e: the symbols list answered after the dock was switched to
+/// the TODOs is dropped, not shown under the TODOs' title.
+#[test]
+fn trouble_drops_a_late_answer_for_a_list_no_longer_shown() {
+    use flash_core::lsp::{Location, Reply, ReplyBody, Symbol};
+    let (_d, mut ed, mut plugins, [a, _], [va, _]) = trouble_session();
+    ed.set_focus(va).unwrap();
+    keys(
+        &mut ed,
+        &mut plugins,
+        "i / / space T O D O : space x ret esc",
+    );
+    ed.run_named("trouble-symbols", &Context::default());
+    // Its request, held back.
+    let mut call = None;
+    for _ in 0..20 {
+        plugins.resume_due(&mut ed);
+        for r in ed.take_requests() {
+            match r {
+                flash_core::Request::Plugin { by, op } => {
+                    plugins.serve(&mut ed, by, op);
+                }
+                flash_core::Request::LspCall(c) => call = Some(c),
+                _ => {}
+            }
+        }
+        if call.is_some() {
+            break;
+        }
+    }
+    let call = call.expect("a symbols request");
+    // The dock switched to the TODOs meanwhile.
+    ed.run_named("trouble-todos", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(pane(&ed, 1), "  TODO 1:  x");
+    // The late answer.
+    let revision = ed.document(a).unwrap().revision();
+    ed.lsp_reply(Reply {
+        id: call.id,
+        session: 7,
+        doc: call.doc,
+        revision: call.revision,
+        body: ReplyBody::Symbols(vec![Symbol {
+            name: "late".into(),
+            kind: 12,
+            container: None,
+            location: Location {
+                path: "a.rs".into(),
+                open: Some((a, revision, 0)),
+                line: 0,
+                character: 0,
+                utf16: false,
+                end: None,
+            },
+        }]),
+    });
+    pump(&mut ed, &mut plugins);
+    assert_eq!(pane(&ed, 1), "  TODO 1:  x");
+    assert_eq!(ed.panels().next().unwrap().title, "trouble: todos");
+}
