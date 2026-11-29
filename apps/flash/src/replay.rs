@@ -34,6 +34,7 @@ pub fn serve(editor: &mut Editor, plugins: &mut Plugins) -> Effects {
                 _ => {}
             }
         }
+        plugins.sync_limits(editor);
         if !more {
             break;
         }
