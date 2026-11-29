@@ -461,7 +461,9 @@ fn scoped_grants_parse_and_bad_ones_are_named() {
         "fs.read:relative",
         "run:",
         "fs.write:~/../etc",
-        "net:x",
+        // `net:` is a grant since Stage 13d; a bad host is still refused.
+        "net:a/b",
+        "nope:x",
     ] {
         ed.load_config(
             "test",
