@@ -5152,3 +5152,34 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     other grant directories).
   - **CP is bundled with no default grants,** following the owner's
     rule that defaults are for the explorer and git only.
+
+## 158 — Stage 13c-1 as built: decorations, visible events, git signs
+
+- **Date:** 2026-11-29 (plan `9038772`; report `docs/stages/stage-13c-1.md`).
+- **Decision:**
+  - **Decorations are markers** with a sign, a line scope and
+    end-of-line text (`ed:decorate`), in the plugin's namespace. The
+    sign column is two cells. `sign-column = "auto"` shows it while the
+    document has a sign, from a count kept by the marker store.
+  - **`visible` is an event kind,** not a provider callback. It is sent
+    when a view's lines on screen or its document's revision changed. It
+    is computed only while a hook wants it, and is not part of `all`.
+  - **Git signs diff the buffer against the index in Luau,** not the
+    file on disk with `git diff`. The plan's `git diff -U0 -- <file>`
+    after a pause could not see unsaved edits, so the refresh it asked
+    for would have changed nothing.
+    - The index's copy is read with `git show :./<name>`, run in the
+      file's directory, and kept per path. It is read again after a panel
+      action and on focus gained, since git may have run elsewhere.
+    - The diff (`model.diff`) cuts the common start and end, then runs
+      Myers.
+    - Past 400 lines added or removed, or a buffer over 20,000 lines or
+      1 MiB, the signs fall back to `git diff -U0` of the file as saved.
+      This keeps one resume within the 50 ms command budget: 200 changed
+      lines in 20,000 take 22 ms on the release build. The walk-back
+      trace is one flat array, so it fits the shared 16 MiB heap.
+  - **The refresh comes 300 ms after the last edit.** The `document`
+    hook only cancels and re-arms a timer. A view already drawn at its
+    revision is skipped. At most one task waits per view.
+  - **Signs start when git loads** (it stays lazy). An eager-load key
+    for bundled plugins is left to the owner *(call)*.

@@ -39,13 +39,13 @@ local function alive(ed)
     return S.panel ~= nil and (pcall(ed.panel_pane, ed, S.panel, 1))
 end
 
--- `git args...` in a task: the result, or nil and git's own words.
-local function git(ed, args, stdin)
+-- `git args...` in a task (in `cwd`, or the editor's): the result, or nil and git's own words.
+local function git(ed, args, stdin, cwd)
     local cmd = { "git" }
     for _, a in ipairs(args) do
         cmd[#cmd + 1] = a
     end
-    local r, err = ed:run({ cmd = cmd, stdin = stdin, max_output = 4 * 1024 * 1024 })
+    local r, err = ed:run({ cmd = cmd, stdin = stdin, cwd = cwd, max_output = 4 * 1024 * 1024 })
     if r == nil then
         return nil, err
     end
@@ -224,43 +224,127 @@ local function close(ed)
 end
 
 -- ---- Signs (Stage 13c): added, changed and removed lines of a file ----
+--
+-- The buffer's text against the file in the index, so the signs follow
+-- unsaved edits. The index's copy is read once per file (`git show`) and
+-- read again after a git action or on focus; the diff itself is Luau.
+-- A file outside a repository or not in the index has none.
 
--- The signs of view `v`'s file, from `git diff -U0` against the index
--- (the file as saved). Silent for a file outside a repository. In a task.
-local function signs_for(ed, v)
-    local file = ed:path(v)
-    if file == nil then
+-- Lines added or removed past which a buffer falls back to `git diff`
+-- of the file as saved (the Luau diff's cost grows with them).
+local LIMIT = 400
+-- Lines and bytes of buffer past which the same: 400 edits in 20,000
+-- lines take about 22 ms of the 50 ms budget (release build).
+local MAX_LINES = 20000
+local MAX_BYTES = 1024 * 1024
+
+-- path -> the index's text, or false (none); view -> the revision drawn.
+S.base = {}
+S.drawn = {}
+S.timer = nil
+
+local function split(path)
+    local dir, name = string.match(path, "^(.*)[/\\]([^/\\]+)$")
+    if dir == "" then
+        dir = "/"
+    end
+    return dir, name
+end
+
+-- The index's text of `path`, or false. In a task.
+local function base_of(ed, path)
+    local b = S.base[path]
+    if b == nil then
+        local dir, name = split(path)
+        local out = name and git(ed, { "show", ":./" .. name }, nil, dir)
+        b = out or false
+        S.base[path] = b
+    end
+    return b
+end
+
+-- The hunks of view `v`'s buffer against the index: the Luau diff, or
+-- `git diff` of the file on disk past LIMIT. Nil for none. In a task.
+local function hunks_of(ed, v, path)
+    local base = base_of(ed, path)
+    if base == false then
+        return nil
+    end
+    local len = ed:len(v)
+    if len <= MAX_BYTES and #base <= MAX_BYTES and ed:line_count(v) <= MAX_LINES then
+        local hunks = model.diff(string.split(base, "\n"), string.split(ed:text(v, 0, len), "\n"), LIMIT)
+        if hunks then
+            return hunks
+        end
+    end
+    local dir, name = split(path)
+    local out = git(ed, { "diff", "-U0", "--no-color", "--", name }, nil, dir)
+    return out and model.hunks(out)
+end
+
+-- The signs of view `v`'s file, again unless its revision is the one
+-- drawn (or `force`). In a task.
+local function signs_for(ed, v, force)
+    local ok, path = pcall(ed.path, ed, v)
+    if not ok or path == nil then
         return
     end
-    local out = git(ed, { "diff", "-U0", "--no-color", "--", file })
-    if out == nil then
+    local rev = ed:revision(v)
+    if not force and S.drawn[v] == rev then
         return
     end
-    -- The view may have closed while git ran.
-    local ok = pcall(ed.unmark, ed, v)
-    if not ok then
+    local hunks = hunks_of(ed, v, path)
+    -- The view may have closed, or its text changed, while git ran.
+    local live, now = pcall(ed.revision, ed, v)
+    if not live then
+        S.drawn[v] = nil
         return
     end
-    local signs = model.hunks(out)
+    if now ~= rev then
+        return
+    end
+    S.drawn[v] = rev
+    -- The git plugin marks nothing else in files, so all its marks there
+    -- are signs.
+    ed:unmark(v)
     local n = ed:line_count(v)
     local items = {}
-    for _, s in ipairs(signs) do
+    for _, s in ipairs(hunks and model.signs(hunks) or {}) do
         if s.line < n then
             items[#items + 1] = { line = s.line, sign = s.sign, sign_scope = s.scope }
         end
     end
     if #items > 0 then
-        pcall(ed.decorate, ed, v, items)
+        ed:decorate(v, items)
     end
 end
 
--- Every open view of `buffer` (or every view), its signs again.
-local function refresh_signs(ed, buffer)
+-- `signs_for(v, force)` in a task of its own, unless one is waiting to
+-- start (it then takes `force` too): a view has at most one waiting.
+S.queued = {}
+local function queue(ed, v, force)
+    local q = S.queued[v]
+    if q ~= nil then
+        S.queued[v] = q or force or false
+        return
+    end
+    S.queued[v] = force or false
+    ed:task(function(ed)
+        local f = S.queued[v]
+        S.queued[v] = nil
+        signs_for(ed, v, f)
+    end)
+end
+
+-- Every open view of `buffer` (or every view), its signs again; `fresh`
+-- reads the index again first.
+local function refresh_signs(ed, buffer, fresh)
+    if fresh then
+        S.base = {}
+    end
     for _, v in ipairs(ed:views()) do
         if buffer == nil or ed:buffer_of(v) == buffer then
-            ed:task(function(ed)
-                signs_for(ed, v)
-            end)
+            queue(ed, v, fresh)
         end
     end
 end
@@ -274,11 +358,11 @@ local function act(ed, args, done)
         elseif done then
             ed:notify("git: " .. done)
         end
+        refresh_signs(ed, nil, true)
         if alive(ed) then
             load(ed, line_of(ed, ed:panel_pane(S.panel, 1)))
         end
     end)
-    refresh_signs(ed, nil)
 end
 
 -- The files a row stands for: its own, or its section's (on a header).
@@ -358,7 +442,7 @@ function actions.discard(ed)
         end
         local out, err = git(ed, args)
         ed:notify(out and ("git: discarded " .. what) or ("git: " .. err))
-        refresh_signs(ed, nil)
+        refresh_signs(ed, nil, true)
         if alive(ed) then
             load(ed, line_of(ed, ed:panel_pane(S.panel, 1)))
         end
@@ -553,16 +637,28 @@ for _, mode in ipairs({ "normal", "insert" }) do
     })
 end
 
--- Signs for files as they open and are saved, and for those open now.
-ed:on("view, save", function(ed, events)
+-- Signs for files as they open, 300 ms after the last edit, and again
+-- from the index on focus (git may have run elsewhere). The hook on edits
+-- only moves a timer.
+local PAUSE_MS = 300
+ed:on("view, save, focus, document", function(ed, events)
     for _, e in ipairs(events) do
         if e.kind == "view-opened" then
-            local v = e.view
-            ed:task(function(ed)
-                signs_for(ed, v)
-            end)
+            queue(ed, e.view, false)
+        elseif e.kind == "view-closed" then
+            S.drawn[e.view] = nil
         elseif e.kind == "saved" then
             refresh_signs(ed, e.buffer)
+        elseif e.kind == "focus-gained" then
+            refresh_signs(ed, nil, true)
+        elseif e.kind == "document" then
+            if S.timer then
+                S.timer:cancel()
+            end
+            S.timer = ed:after(PAUSE_MS, function(ed)
+                S.timer = nil
+                refresh_signs(ed, nil)
+            end)
         end
     end
 end)

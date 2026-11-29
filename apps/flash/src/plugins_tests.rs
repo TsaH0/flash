@@ -911,6 +911,196 @@ fn git_without_its_run_grant_says_so() {
     );
 }
 
+// ---- Stage 13c-1 T3: git signs ----
+
+/// A repository at `dir` (made if `repo`) with `a.txt` committed as
+/// `committed`; an editor started there with `a.txt` open holding
+/// `buffer`, and git loaded (its panel opened and closed).
+fn signs_session(
+    repo: bool,
+    committed: &str,
+    buffer: &str,
+) -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::write(root.join("a.txt"), committed).unwrap();
+    if repo {
+        git_in(&root, &["init", "-q", "-b", "main"]);
+        git_in(&root, &["config", "user.name", "Test"]);
+        git_in(&root, &["config", "user.email", "test@example.invalid"]);
+        git_in(&root, &["config", "commit.gpgsign", "false"]);
+        git_in(&root, &["add", "a.txt"]);
+        git_in(&root, &["commit", "-q", "-m", "first"]);
+    }
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from(buffer), Some(root.join("a.txt")));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: root.clone(),
+        start: root.clone(),
+        trash: root.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    keys(&mut ed, &mut plugins, "space g q");
+    assert_eq!(ed.panels().count(), 0);
+    (dir, root, ed, plugins)
+}
+
+/// The signs in the focused view's document: (line, sign), by line.
+fn signs(ed: &Editor) -> Vec<(usize, char)> {
+    let doc = ed.view_document(ed.focus().unwrap()).unwrap().1;
+    let mut list: Vec<(usize, char)> = doc
+        .markers()
+        .iter()
+        .filter_map(|m| {
+            let sign = doc.markers().decor(m.id)?.sign?;
+            Some((doc.text().line_of_offset(m.start).unwrap(), sign.ch))
+        })
+        .collect();
+    list.sort_unstable();
+    list
+}
+
+/// Past the signs' pause after an edit.
+fn after_the_pause(ed: &mut Editor, plugins: &mut Plugins) {
+    let later = ed
+        .now()
+        .saturating_add(std::time::Duration::from_millis(400));
+    ed.tick_at(later);
+    pump(ed, plugins);
+}
+
+#[test]
+fn git_signs_mark_added_changed_and_removed_lines_and_follow_edits() {
+    let (_d, _root, mut ed, mut plugins) =
+        signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n5\nnew\n");
+    // TWO changed; 4 removed below 3; new added.
+    assert_eq!(
+        signs(&ed),
+        [(1, '~'), (2, '_'), (4, '+')],
+        "{}",
+        ed.message()
+    );
+    // A line opened above: the signs move with their lines at once, and
+    // are worked out again after the pause.
+    keys(&mut ed, &mut plugins, "g g i N esc");
+    assert_eq!(signs(&ed), [(1, '~'), (2, '_'), (4, '+')]);
+    after_the_pause(&mut ed, &mut plugins);
+    assert_eq!(signs(&ed), [(0, '~'), (1, '~'), (2, '_'), (4, '+')]);
+}
+
+#[test]
+fn git_signs_see_the_index_after_staging() {
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "1\n2\n", "1\n2\n");
+    assert_eq!(signs(&ed), []);
+    // Saved and staged from the panel: the signs are against the index.
+    keys(&mut ed, &mut plugins, "g g i X esc");
+    after_the_pause(&mut ed, &mut plugins);
+    assert_eq!(signs(&ed), [(0, '~')]);
+    fs::write(root.join("a.txt"), "X1\n2\n").unwrap();
+    keys(&mut ed, &mut plugins, "space g j s q");
+    assert_eq!(
+        git_in(&root, &["diff", "--cached", "--name-only"]),
+        "a.txt\n",
+        "{}",
+        ed.message()
+    );
+    assert_eq!(signs(&ed), [], "{}", ed.message());
+}
+
+#[test]
+fn git_signs_outside_a_repository_are_none_and_say_nothing() {
+    let (_d, _root, mut ed, mut plugins) = signs_session(false, "1\n", "1\nnew\n");
+    assert_eq!(signs(&ed), []);
+    keys(&mut ed, &mut plugins, "g g i N esc");
+    after_the_pause(&mut ed, &mut plugins);
+    assert_eq!(signs(&ed), []);
+    assert_eq!(ed.message(), "", "no error from the signs");
+}
+
+/// `model.luau`'s diff, hunks and signs, in a plugin that requires it.
+#[test]
+fn git_model_diffs_lines_and_reads_hunk_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("m");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"m\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("model.luau"),
+        include_str!("../../../plugins/git/model.luau"),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        local model = require("./model")
+        local function show(hunks)
+            if hunks == nil then
+                return "nil"
+            end
+            local out = {}
+            for _, h in ipairs(hunks) do
+                out[#out + 1] = table.concat(h, ",")
+            end
+            return table.concat(out, " ")
+        end
+        local function signs(hunks)
+            local out = {}
+            for _, s in ipairs(model.signs(hunks)) do
+                out[#out + 1] = s.line .. s.sign
+            end
+            return table.concat(out, " ")
+        end
+        local function lines(s)
+            return string.split(s, "\n")
+        end
+        ed:command("go", "", function(ed)
+            local r = {
+                show(model.diff(lines("a\nb\nc"), lines("a\nb\nc"), 10)),
+                show(model.diff(lines("a\nb\nc\nd\ne"), lines("a\nB\nc\ne\nf"), 10)),
+                show(model.diff(lines("a\nb"), lines("x\na\nb"), 10)),
+                show(model.diff(lines("a\nb"), lines("b"), 10)),
+                show(model.diff(lines("a\nb\nc\nd"), lines("A\nb\nC\nd"), 1)),
+                signs(model.diff(lines("a\nb"), lines("b"), 10)),
+                signs(model.diff(lines("a\nb\nc\nd\ne"), lines("a\nB\nc\ne\nf"), 10)),
+                show(model.hunks("@@ -2 +2 @@ a\n-b\n+B\n@@ -4 +3,0 @@\n-d\n@@ -5,0 +5,2 @@ e\n+f\n+g\n@@ -1 +0,0 @@\n-x\n")),
+            }
+            ed:notify(table.concat(r, "|"))
+        end)"#,
+    )
+    .unwrap();
+    let (mut ed, mut plugins) = started(None);
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        ed.message(),
+        [
+            // Equal: none.
+            "",
+            // b changed; d removed after c; f added at the end.
+            "1,1,1,1 3,1,3,0 5,0,4,1",
+            // An added first line.
+            "0,0,0,1",
+            // A removed first line.
+            "0,1,0,0",
+            // Past the limit.
+            "nil",
+            // Its sign on the first line.
+            "0_",
+            "1~ 2_ 4+",
+            // git's headers as hunks: changed, removed, added, removed at
+            // the top.
+            "1,1,1,1 3,1,3,0 5,0,4,2 0,1,0,0",
+        ]
+        .join("|")
+    );
+}
+
 // ---- Stage 13b T4: ed:spawn jobs ----
 
 /// A session whose plugin `p` (granted `run:sh` and reads of its

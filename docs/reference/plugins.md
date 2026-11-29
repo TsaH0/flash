@@ -80,6 +80,7 @@ refused with `offsets are whole numbers`.
 | `option{name, doc, kind, default, ...}` | | `kind` is `"bool"`, `"int"` (`min`, `max`), `"choice"` (`choices`) or `"string"` (`max_len`). Settable with `:set`. |
 | `get(name, v?)` / `set(name, value, v?)` | the value | With a view: that view's value (`set` sets it for the view only); without: the global one. |
 | `mark(v, ranges, scope)` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. |
+| `decorate(v, items)` | count | Line decorations (Stage 13c), each item `{line, sign?, sign_scope?, line_scope?, text?, text_scope?}`: a one-character sign in the sign column (default scope `ui.sign.changed`), the whole row in `line_scope`, and end-of-line text (one line, at most 256 bytes; default `ui.virtual-text`). Markers in the plugin's namespace: they follow their lines through edits, and `unmark` removes them. The `sign-column` option (`auto`, `yes`, `no`) shows the column; `auto` while the document has a sign. |
 | `unmark(v)` | count | Removes the plugin's markers from the view's document. |
 | `on(kinds, fn)` | | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
 | `notify(text)` | | The status line message. |
@@ -104,6 +105,7 @@ events. Each event is a table:
 | `"buffer-opened"`, `"buffer-closed"`, `"saved"` | `buffer` (kinds `buffer`, `save`) |
 | `"focus-gained"`, `"focus-lost"` | none (kind `focus`; the terminal's focus) |
 | `"resize"` | `width`, `height` (kind `resize`) |
+| `"visible"` | `view`, `first`, `last`: the lines a view shows, when they or its document's revision changed (Stage 13c; asked for by name, not part of `all`) |
 
 `ed:on(kinds, filter, fn)` takes a filter table matched in Rust before
 the hook is called: `buffer` (a Buffer), `pane` (a View), `mode` (a mode's
@@ -404,6 +406,13 @@ Untracked) beside the selected file's diff. Its default grants are
 | `b` | branches: `ret` checks out (asks if there are changes), `n` creates one |
 | `l` | the log; the right pane shows the commit's files and diff |
 | `ret` | open the file; `R` refresh; `esc` back to the status, or close; `q` close |
+
+**Git signs** (Stage 13c): once git is loaded, each file's lines that
+differ from the index carry a sign: `+` added, `~` changed, `_` above
+removed lines. They follow unsaved edits, worked out again 300 ms after
+the last one, and read the index again after a panel action and on focus.
+A file outside a repository, or not in the index, has none. Git loads on
+first use (`space g`), so the signs start then.
 
 **CP** (`space t`): competitive programming.
 - **Layout:** a problem is `./problems/<name>/` with `main.cpp` or
