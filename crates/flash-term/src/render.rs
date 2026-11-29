@@ -203,7 +203,7 @@ fn compose(
             height: rect.height.min(height.saturating_sub(rect.y)),
             ..rect
         };
-        let at = draw_view(grid, scratch, editor, id, rect, use_layout, &ui);
+        let at = draw_pane(grid, scratch, editor, id, rect, use_layout, &ui);
         if focus == Some(id) {
             cursor = at;
         }
@@ -241,6 +241,10 @@ fn compose(
                 put_text(grid, after, r.y, 1, " ", 0, ui.separator);
             }
         }
+    }
+    // Docks beside the tiles, then floats over them (Stage 13a-1).
+    if let Some(at) = draw_panels(grid, scratch, editor, use_layout, &ui, height) {
+        cursor = Some(at);
     }
     // The popup over the text, near the focused view's cursor (Stage 10).
     if let Some(at) = cursor {
@@ -354,6 +358,176 @@ fn draw_label(grid: &mut Grid, x: u16, y: u16, gutter: u16, label: Option<Label>
         let digits = usize::from(gutter.saturating_sub(1));
         let text = format!("{:>digits$}", l.number);
         put_text(grid, x, y, gutter.saturating_sub(1), &text, 0, style);
+    }
+}
+
+/// [`draw_view`], then the cursor's row in `ui.cursor-line` where the
+/// view's `cursor-line` is on.
+fn draw_pane(
+    grid: &mut Grid,
+    scratch: &mut Scratch,
+    editor: &Editor,
+    id: ViewId,
+    rect: Rect,
+    use_layout: bool,
+    ui: &UiStyles,
+) -> Option<(u16, u16)> {
+    let at = draw_view(grid, scratch, editor, id, rect, use_layout, ui);
+    if let Some((_, y)) = at
+        && editor.view(id).is_some_and(|v| v.options().cursor_line)
+    {
+        grid.patch(rect.x, y, rect.x + rect.width, ui.cursor_line);
+    }
+    at
+}
+
+/// The panels: each dock's title row, border and hairlines around its
+/// panes; each float's frame (cleared to `ui.popup`), title and header
+/// in its top border, footer in its bottom one, hairlines with their
+/// junctions, then its panes. Returns where the focused pane's cursor is,
+/// if a pane has the focus.
+fn draw_panels(
+    grid: &mut Grid,
+    scratch: &mut Scratch,
+    editor: &Editor,
+    use_layout: bool,
+    ui: &UiStyles,
+    height: u16,
+) -> Option<(u16, u16)> {
+    let focus = editor.focus();
+    let mut cursor = None;
+    let rows = height.saturating_sub(1);
+    for panel in editor.panels() {
+        let Some(frame) = panel.frame else {
+            continue;
+        };
+        if frame.y >= rows {
+            continue;
+        }
+        let border = ui.panel_border;
+        let right = frame.x + frame.width;
+        let bottom = (frame.y + frame.height).min(rows);
+        match panel.kind {
+            flash_core::PanelKind::Dock { side, .. } => {
+                // The title row across the dock; a side dock's border
+                // column faces the tiles.
+                for x in frame.x..right {
+                    grid.put(x, frame.y, right, "─", 1, border, false);
+                }
+                rail(grid, frame.x, frame.y, right, panel.title, panel.header, ui);
+                let column = match side {
+                    flash_core::DockSide::Left => Some(right - 1),
+                    flash_core::DockSide::Right => Some(frame.x),
+                    flash_core::DockSide::Bottom => None,
+                };
+                if let Some(cx) = column {
+                    for y in frame.y + 1..bottom {
+                        grid.put(cx, y, cx + 1, "│", 1, border, false);
+                    }
+                }
+                for &hx in panel.hairlines {
+                    for y in frame.y + 1..bottom {
+                        grid.put(hx, y, hx + 1, "│", 1, border, false);
+                    }
+                }
+            }
+            flash_core::PanelKind::Float { .. } => {
+                for y in frame.y..bottom {
+                    grid.fill(frame.x, y, right, ui.popup);
+                }
+                let last = frame.y + frame.height - 1;
+                for x in frame.x + 1..right - 1 {
+                    grid.put(x, frame.y, right, "─", 1, border, false);
+                    if last < rows {
+                        grid.put(x, last, right, "─", 1, border, false);
+                    }
+                }
+                grid.put(frame.x, frame.y, right, "╭", 1, border, false);
+                grid.put(right - 1, frame.y, right, "╮", 1, border, false);
+                for y in frame.y + 1..last.min(rows) {
+                    grid.put(frame.x, y, right, "│", 1, border, false);
+                    grid.put(right - 1, y, right, "│", 1, border, false);
+                }
+                if last < rows {
+                    grid.put(frame.x, last, right, "╰", 1, border, false);
+                    grid.put(right - 1, last, right, "╯", 1, border, false);
+                }
+                for &hx in panel.hairlines {
+                    grid.put(hx, frame.y, hx + 1, "┬", 1, border, false);
+                    for y in frame.y + 1..last.min(rows) {
+                        grid.put(hx, y, hx + 1, "│", 1, border, false);
+                    }
+                    if last < rows {
+                        grid.put(hx, last, hx + 1, "┴", 1, border, false);
+                    }
+                }
+                rail(
+                    grid,
+                    frame.x + 1,
+                    frame.y,
+                    right - 1,
+                    panel.title,
+                    panel.header,
+                    ui,
+                );
+                if last < rows && !panel.footer.is_empty() {
+                    let cells =
+                        text_width(panel.footer).min(usize::from(frame.width.saturating_sub(6)));
+                    if cells > 0 {
+                        put_text(grid, frame.x + 2, last, 1, " ", 0, border);
+                        put_text(
+                            grid,
+                            frame.x + 3,
+                            last,
+                            cells as u16,
+                            panel.footer,
+                            0,
+                            ui.panel_footer,
+                        );
+                        put_text(grid, frame.x + 3 + cells as u16, last, 1, " ", 0, border);
+                    }
+                }
+            }
+        }
+        for &(id, rect) in panel.panes {
+            let Some(rect) = rect else {
+                continue;
+            };
+            let rect = Rect {
+                height: rect.height.min(rows.saturating_sub(rect.y)),
+                ..rect
+            };
+            let at = draw_pane(grid, scratch, editor, id, rect, use_layout, ui);
+            if focus == Some(id) {
+                cursor = at;
+            }
+        }
+    }
+    cursor
+}
+
+/// `─ title ─ header ` from `x` in row `y`, clipped before `right`: the
+/// title in `ui.panel.title`, the header in the border's style.
+fn rail(grid: &mut Grid, x: u16, y: u16, right: u16, title: &str, header: &str, ui: &UiStyles) {
+    let room = usize::from(right.saturating_sub(x));
+    let mut at = x;
+    let mut put = |grid: &mut Grid, s: &str, style| {
+        let left = usize::from(right.saturating_sub(at)).min(room);
+        let cells = text_width(s).min(left);
+        if cells > 0 {
+            put_text(grid, at, y, cells as u16, s, 0, style);
+            at += cells as u16;
+        }
+    };
+    if !title.is_empty() {
+        put(grid, "─ ", ui.panel_border);
+        put(grid, title, ui.panel_title);
+        put(grid, " ", ui.panel_border);
+    }
+    if !header.is_empty() {
+        put(grid, "─ ", ui.panel_border);
+        put(grid, header, ui.panel_border);
+        put(grid, " ", ui.panel_border);
     }
 }
 

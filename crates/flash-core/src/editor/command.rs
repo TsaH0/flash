@@ -434,6 +434,7 @@ impl Editor {
         self.remove_markers_of(owner);
         self.remove_languages_of(owner);
         self.remove_plugin_work(owner);
+        self.close_panels_of(owner);
         self.close_scratch_of(owner);
         self.refresh_options();
     }

@@ -340,6 +340,101 @@ fn markers_case(json: &mut Option<std::fs::File>, idle: &str, n: usize) {
     }
 }
 
+/// Stage 13a-1's panel case: the key pattern in a tile of the medium
+/// fixture on a 120×40 screen, with or without an unfocused float of
+/// three 200-line panes (the explorer's 22% / 33% / rest) over it, so
+/// each frame draws the frame, its hairlines and its panes.
+fn panel_case(json: &mut Option<std::fs::File>, idle: &str, float: bool) {
+    let fx = common::medium();
+    let mut editor = Editor::new(120, 40);
+    bind_pattern(&mut editor, "");
+    let doc = editor.open(Text::from(fx.content.as_str()), None);
+    let view = editor.open_view(doc).unwrap();
+    let text = editor.document(doc).unwrap().text().snapshot();
+    let middle = text.line_start(text.line_count() / 2).unwrap();
+    editor
+        .set_selection(view, flash_core::Selection::point(middle))
+        .unwrap();
+    if float {
+        let owner = editor.new_owner("bench").unwrap();
+        let list: String = (0..200).map(|i| format!("entry-{i:03}.rs\n")).collect();
+        let widths = [
+            Some(flash_core::Size::Percent(22)),
+            Some(flash_core::Size::Percent(33)),
+            None,
+        ];
+        let panes = widths
+            .iter()
+            .enumerate()
+            .map(|(i, &width)| flash_core::PaneSpec {
+                doc: editor
+                    .open_scratch(
+                        owner,
+                        flash_core::ScratchSpec {
+                            name: format!("pane-{i}"),
+                            text: Text::from(list.as_str()),
+                            language: None,
+                            read_only: true,
+                            listed: false,
+                        },
+                    )
+                    .unwrap(),
+                width,
+                primary: i == 1,
+            })
+            .collect();
+        editor
+            .open_panel(
+                owner,
+                flash_core::PanelSpec {
+                    kind: flash_core::PanelKind::Float { collapse_below: 85 },
+                    title: "Explorer".into(),
+                    header: "~/src".into(),
+                    footer: "[q] Close".into(),
+                    panes,
+                },
+                None,
+            )
+            .unwrap();
+    }
+    let mut t = 0u64;
+    editor.handle_at(
+        &Event::Key(KeyEvent::plain(KeyCode::Char('i'))),
+        Timestamp::from_nanos(t),
+    );
+    let mut renderer = Renderer::new();
+    let mut sink: Vec<u8> = Vec::with_capacity(1 << 16);
+    renderer.render(&editor, 0, &mut sink).unwrap();
+    let mut events = Vec::with_capacity(REPEATS * 20);
+    for _ in 0..REPEATS {
+        for event in pattern() {
+            t += 100_000_000;
+            sink.clear();
+            let start = Instant::now();
+            editor.handle_at(&event, Timestamp::from_nanos(t));
+            renderer.render(&editor, 0, &mut sink).unwrap();
+            events.push(start.elapsed().as_nanos() as u64);
+            black_box(&sink);
+        }
+    }
+    let op = if float {
+        "key pattern, a float open"
+    } else {
+        "key pattern, no panel"
+    };
+    let s = summarize(&events).expect("non-empty");
+    println!(
+        "{:<10} {:<9} {:<6} {:>8} {:>8} {:>8} {:>10}  ({op})",
+        "medium", "120x40", "cells", s.p50, s.p95, s.p99, s.max
+    );
+    if let Some(f) = json.as_mut() {
+        let fields = format!(
+            r#""fixture":"medium","viewport":"120x40","op":"{op}","strategy":"cells","float":{float}{idle}"#
+        );
+        writeln!(f, "{}", s.to_json(&fields)).unwrap();
+    }
+}
+
 /// Resident memory of this process, in KiB (Linux `/proc`; 0 elsewhere).
 fn rss_kib() -> u64 {
     std::fs::read_to_string("/proc/self/status")
@@ -593,6 +688,12 @@ fn main() {
         syntax_case(&mut json, &idle, &fx, SyntaxMode::Default);
         return;
     }
+    // `FLASH_BENCH_ONLY=panels`: only Stage 13a-1's panel case.
+    if std::env::var("FLASH_BENCH_ONLY").is_ok_and(|v| v == "panels") {
+        panel_case(&mut json, &idle, false);
+        panel_case(&mut json, &idle, true);
+        return;
+    }
     if std::env::var("FLASH_BENCH_ONLY").is_ok_and(|v| v == "syntax") {
         syntax_cases(&mut json, &idle, true);
         return;
@@ -656,5 +757,7 @@ fn main() {
     for n in [0, 1_000, 10_000, 100_000] {
         markers_case(&mut json, &idle, n);
     }
+    panel_case(&mut json, &idle, false);
+    panel_case(&mut json, &idle, true);
     syntax_cases(&mut json, &idle, false);
 }

@@ -203,6 +203,20 @@ impl Grid {
         self.cells[i] = cell;
     }
 
+    /// Patches the style of `x..right` of row `y` with `over` (its colors
+    /// where it sets them), keeping the symbols.
+    pub fn patch(&mut self, x: u16, y: u16, right: u16, over: Style) {
+        if y >= self.height {
+            return;
+        }
+        for cx in x..right.min(self.width) {
+            let i = usize::from(y) * usize::from(self.width) + usize::from(cx);
+            if let Some(cell) = self.cells.get_mut(i) {
+                cell.style = cell.style.patch(over);
+            }
+        }
+    }
+
     /// Fills `x..right` of row `y` with blanks in `style`.
     pub fn fill(&mut self, x: u16, y: u16, right: u16, style: Style) {
         if y >= self.height {
