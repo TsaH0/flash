@@ -45,12 +45,12 @@ pub use editor::{
     Action, Bind, BindError, CommandError, CommandId, CommandInfo, Commands, ConfigError, Context,
     CursorShape, DEFAULT_CONFIG, DocumentId, Editor, EditorError, EditorEvent, Effects, Event,
     EventKinds, Geometry, Gutter, HookFilter, HookId, KeyCode, KeyError, KeyEvent, KeySeq, Keymap,
-    Label, LineCol, LineNumbers, MAX_VIEW_KEYS, MIN_TEXT_WIDTH, MarkerApiError, ModeError,
-    ModeFlags, ModeId, ModeInfo, Modes, Modifiers, OpenTarget, OptionError, OptionId, OptionInfo,
-    OptionKind, OptionValue, Options, Owner, OwnerError, Place, PluginOp, Prompt, PromptKind,
-    ProposeError, Rect, RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX, SaveSnapshot, Scope,
-    SearchDone, SearchJob, Separator, ShellAction, Step, View, ViewId, ViewOptions, ViewStateError,
-    file_lines, key_name, parse_key, parse_sequence,
+    Label, LineCol, LineNumbers, LocalTarget, MAX_VIEW_KEYS, MIN_TEXT_WIDTH, MarkerApiError,
+    ModeError, ModeFlags, ModeId, ModeInfo, Modes, Modifiers, OpenTarget, OptionError, OptionId,
+    OptionInfo, OptionKind, OptionValue, Options, Owner, OwnerError, Place, PluginOp, Prompt,
+    PromptKind, ProposeError, Rect, RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX,
+    SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob, Separator, ShellAction, Step, View,
+    ViewId, ViewOptions, ViewStateError, file_lines, key_name, parse_key, parse_sequence,
 };
 pub use layout::{Layout, LayoutConfig, Location, Row};
 pub use motion::{Columns, Motion, Movement, NoColumns};

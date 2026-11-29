@@ -968,6 +968,7 @@ impl Editor {
             .documents
             .iter()
             .filter(|&(id, d)| d.path().is_some() || self.views.values().any(|v| v.doc == id))
+            .filter(|&(id, _)| !self.scratch_unlisted(id))
             .map(|(id, _)| id)
             .collect();
         docs.sort_by_key(|&d| std::cmp::Reverse(self.focused_at.get(d).copied().unwrap_or(0)));
