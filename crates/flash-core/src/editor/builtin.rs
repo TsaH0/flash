@@ -377,6 +377,25 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         ed.request(Request::LoadConfig);
         Effects::default()
     }),
+    // Terminal panes (Stage 13d-2 D7).
+    (
+        "terminal-leave",
+        "Stop sending keys to the terminal: normal keys act on the editor again.",
+        |ed, _| match ed.focus {
+            Some(view) if ed.view(view).is_some_and(|v| v.mode() == ModeId::TERMINAL) => {
+                ed.set_mode(view, ModeId::NORMAL)
+            }
+            _ => Effects::default(),
+        },
+    ),
+    (
+        "terminal-enter",
+        "Send keys to the focused terminal pane's program.",
+        |ed, _| match ed.focus {
+            Some(view) => ed.terminal_enter(view),
+            None => Effects::default(),
+        },
+    ),
     ("plugin-load", "Load a Luau plugin file.", |ed, cx| {
         plugin_op(ed, "plugin-load", "a plugin file", cx, |a| PluginOp::Load {
             path: a.into(),

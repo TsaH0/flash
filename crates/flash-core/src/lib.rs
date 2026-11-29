@@ -23,6 +23,7 @@ pub mod run;
 pub mod search;
 pub mod selection;
 pub mod syntax;
+pub mod term;
 pub mod text;
 pub mod textobject;
 pub mod theme;

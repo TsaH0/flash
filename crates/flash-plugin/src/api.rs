@@ -1352,8 +1352,10 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
                 .map(Option::unwrap_or_default)
         };
         let insert = get("insert")?;
+        // A plugin's mode never sends keys to a terminal (Stage 13d-2).
         let flags = ModeFlags {
             insert_unbound: insert,
+            terminal_unbound: false,
             min_grapheme: !insert,
             extend: get("extend")?,
         };

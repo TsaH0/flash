@@ -52,6 +52,9 @@ impl ModeId {
     /// An open picker (Stage 11c-2): its layer takes every key while it is
     /// open; unbound printable keys are typed into its query.
     pub const PICKER: ModeId = ModeId::at(7);
+    /// A terminal pane taking keys (Stage 13d-2 D7): an unbound key goes
+    /// to the program as bytes.
+    pub const TERMINAL: ModeId = ModeId::at(8);
 
     /// The ID at `index`, generation 0 (built-ins; tests).
     pub(crate) const fn at(index: u32) -> ModeId {
@@ -63,6 +66,9 @@ impl ModeId {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModeFlags {
     pub insert_unbound: bool,
+    /// An unbound key goes to the focused terminal's program (Stage
+    /// 13d-2; only the built-in `terminal` mode).
+    pub terminal_unbound: bool,
     pub min_grapheme: bool,
     pub extend: bool,
 }
@@ -297,6 +303,14 @@ impl Editor {
                 },
                 CursorShape::Bar,
             ),
+            (
+                "terminal",
+                ModeFlags {
+                    terminal_unbound: true,
+                    ..ModeFlags::default()
+                },
+                CursorShape::Block,
+            ),
         ];
         for (i, (name, flags, cursor)) in modes.into_iter().enumerate() {
             let id = self.register_mode(name, Owner::BUILTIN, flags, cursor);
@@ -346,6 +360,10 @@ impl Editor {
         };
         if self.modes.info(mode).is_none() {
             return self.notify(format_args!("no mode #{}", mode.0.index));
+        }
+        // Only a terminal pane takes keys for its program (Stage 13d-2).
+        if mode == ModeId::TERMINAL && !self.terminals.contains_key(v.doc) {
+            return self.notify("not a terminal");
         }
         let from = v.mode;
         v.mode = mode;

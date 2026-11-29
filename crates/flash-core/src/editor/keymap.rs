@@ -403,6 +403,13 @@ pub struct Keymap {
     /// layers.
     active: Option<(ViewId, DocumentId)>,
     pending: Option<Pending>,
+    /// The keys of a sequence the last feed or expiry abandoned without
+    /// running anything (no binding of its own): a terminal pane sends
+    /// them to its program (Stage 13d-2 D7).
+    dropped: KeySeq,
+    /// A mode whose unbound prefixes time out too (the `terminal` mode:
+    /// their keys then go to the program), not only ambiguous ones.
+    expiring: Option<ModeId>,
     /// Test builds: every sequence that ran a binding, by mode, so a
     /// behaviour test can prove it pressed the keys it claims
     /// (`test_keys::covers`, Stage 11b-1).
@@ -795,7 +802,8 @@ impl Keymap {
         let p = self.pending.as_ref()?;
         let trie = pick(&self.tries, &self.local_tries, p.local, p.mode)?;
         let node = trie.node(p.node);
-        if node.sticky || p.sticky.is_some() || node.action.is_none() {
+        let unbound_expires = self.expiring == Some(p.mode);
+        if node.sticky || p.sticky.is_some() || (node.action.is_none() && !unbound_expires) {
             return None;
         }
         Some(Timestamp::from_nanos(
@@ -824,7 +832,20 @@ impl Keymap {
         if action.is_some() {
             self.resolved.insert((mode, p.keys.clone()));
         }
+        if action.is_none() {
+            self.dropped = p.keys.clone();
+        }
         action
+    }
+
+    /// Unbound prefixes pending in `mode` time out too (Stage 13d-2).
+    pub(crate) fn set_expiring(&mut self, mode: ModeId) {
+        self.expiring = Some(mode);
+    }
+
+    /// The keys the last feed or expiry abandoned unbound, once.
+    pub(crate) fn take_dropped(&mut self) -> KeySeq {
+        std::mem::take(&mut self.dropped)
     }
 
     /// The keys of the pending sequence, if any.
@@ -952,6 +973,9 @@ impl Keymap {
             // ambiguous prefix's own action runs, and the key starts over.
             if p.mode == mode {
                 first = trie.node(p.node).action.clone();
+                if first.is_none() {
+                    self.dropped = p.keys.clone();
+                }
                 #[cfg(test)]
                 if first.is_some() {
                     self.resolved.insert((mode, p.keys.clone()));
