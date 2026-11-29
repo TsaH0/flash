@@ -48,6 +48,8 @@ pub(crate) const YIELDING: &[&str] = &[
     "fs_trash",
     "fs_remove",
     "open",
+    // Stage 13c: the syntax node at an offset.
+    "syntax_node",
 ];
 
 /// Calls a task handle yields on only when their first argument is a
@@ -308,6 +310,20 @@ pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::M
         IoAnswer::Confirm(yes) => one(Value::Boolean(yes)),
         IoAnswer::Pick(Some(i)) => one(Value::Integer(i as i64 + 1)),
         IoAnswer::Pick(None) => one(Value::Nil),
+        // The innermost node, each with its `parent` (Stage 13c).
+        IoAnswer::Node(None) => one(Value::Nil),
+        IoAnswer::Node(Some(nodes)) => {
+            let mut parent = Value::Nil;
+            for n in nodes.iter().rev() {
+                let t = lua.create_table_with_capacity(0, 4)?;
+                t.raw_set("kind", n.kind.as_str())?;
+                t.raw_set("start", n.start)?;
+                t.raw_set("end", n.end)?;
+                t.raw_set("parent", parent)?;
+                parent = Value::Table(t);
+            }
+            one(parent)
+        }
         IoAnswer::Open(Ok(())) => one(Value::Boolean(true)),
         IoAnswer::Open(Err(e)) => fail(&e),
         IoAnswer::Run(Ok(out)) => {

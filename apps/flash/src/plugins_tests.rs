@@ -1252,6 +1252,61 @@ fn todo_marks_the_words_on_screen_and_picks_one() {
     assert_eq!(todos.len(), 2, "{now:?} {todos:?}");
 }
 
+// ---- Stage 13c-3 D8: the syntax node, end to end ----
+
+#[test]
+fn a_task_reads_the_syntax_node_with_its_parents() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("p");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"p\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        ed:command("node", "", function(ed)
+            ed:task(function(ed)
+                local n = ed:syntax_node(ed:focus(), 18)
+                local kinds = {}
+                while n do
+                    kinds[#kinds + 1] = n.kind .. "@" .. n.start
+                    n = n.parent
+                end
+                ed:notify(table.concat(kinds, " < "))
+            end)
+        end)"#,
+    )
+    .unwrap();
+    let (mut ed, mut plugins) = started(None);
+    for info in flash_syntax::languages() {
+        ed.register_language(info, Owner::BUILTIN).unwrap();
+    }
+    let doc = ed.open(
+        Text::from("fn a(x: u8) {\n    x;\n}\n"),
+        Some("a.rs".into()),
+    );
+    ed.open_view(doc).unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    ed.run_named("node", &Context::default());
+    // The worker, played here: syntax jobs, then the plugin's turn.
+    let mut syntax = flash_syntax::Syntax::new();
+    let mut state = None;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    for _ in 0..16 {
+        plugins.resume_due(&mut ed);
+        for r in ed.take_requests() {
+            if let flash_core::Request::Syntax(job) = r
+                && let Some(done) = syntax.run(&mut state, job, &cancel)
+            {
+                ed.syntax_done(done);
+            }
+        }
+    }
+    assert_eq!(
+        ed.message(),
+        "identifier@18 < expression_statement@18 < block@12 < function_item@0 < source_file@0"
+    );
+}
+
 // ---- Stage 13b T4: ed:spawn jobs ----
 
 /// A session whose plugin `p` (granted `run:sh` and reads of its
