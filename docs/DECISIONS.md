@@ -4896,3 +4896,100 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   `compile` and `shell-pipe` only open prompts, and nothing lets a plugin
   type into one.
 
+
+## 151 — Owner review of 12c, continued: previews, the cursor word, plugin scopes
+
+- **Date:** 2026-11-29 (the owner's memory and preview review, finished
+  after a handover between sessions).
+- **Picker previews keep a byte budget, and nothing while closed.** Sixteen
+  kept previews of up to 10 MiB each were up to 160 MiB per picker, kept
+  while it was closed, and a reopened picker showed what the files held
+  when they were read. Now the kept previews hold at most
+  `PREVIEWS_KEPT_BYTES` (20 MiB) together, the newest always kept, and a
+  closed picker drops them, so reopening reads the files again.
+  - Alternatives: revalidating by modification time on reopen (a stat per
+    kept file, and a time that can repeat); keeping them and accepting the
+    memory. A re-read costs one worker read per row shown.
+  - Tests: `kept_previews_hold_a_bounded_number_of_bytes`,
+    `a_reopened_picker_reads_its_previews_again`.
+- **An open document's preview is found as accepting finds it.** The
+  preview of a place in an open document used the offset recorded when
+  the place was found, against the current text: after lines were
+  inserted above it, the preview centered on one line and Enter opened
+  another. `Editor::picker_preview_place` now resolves every open-document
+  target (a buffer, a jump, a place mapped from its revision, a language
+  server's place through `lsp_range_now`), and the renderer draws what it
+  returns. Test: `the_preview_of_an_open_place_follows_edits_as_accepting_does`.
+- **An open document's preview is highlighted.** It is drawn in the
+  document's syntax spans, the target line keeping its selection
+  background. The syntax job of a document with a preview showing asks
+  for the lines within a screen height of the previewed line (at most
+  32 KiB before and 64 KiB after it), so a buffer not on screen is
+  highlighted too; the window is part of the job's key, so moving in the
+  picker asks only when it changes. Tests:
+  `a_preview_of_an_open_document_asks_for_its_lines_highlighted`,
+  `the_preview_of_an_open_document_is_highlighted`.
+  - **Not done:** a file that is not open is still previewed plain.
+    Highlighting it means parsing it on the shared picker worker, which
+    also ranks, and a 1 MiB file takes tens of milliseconds to parse.
+    That trade-off is the owner's (a size cap, or a worker of its own).
+- **The cursor word (`cursor-word`, owner request).** As in the owner's
+  other editor: once the primary cursor has rested on a word in normal
+  mode for 200 ms, the word's other whole-word occurrences in visible
+  text take `ui.cursor-word` (default: background 238, which keeps syntax
+  colors). The one under the cursor and longer words containing it are
+  not marked. Any move, edit or mode change hides them in the same frame
+  and starts the pause again. A new built-in option `cursor-word` (Bool,
+  default true) turns it off.
+  - **How:** the key path only notes the time. The word (Helix's word
+    characters, at most 128 bytes) is read and `\b<escaped word>\b`
+    compiled when the pause ends (`tick_at`); the renderer searches only
+    the visible windows, kept between frames, as for search matches. The
+    marks stay while the cursor rests (the owner's description), not for
+    a fixed time.
+  - Alternatives: a language server's `documentHighlight` (needs a server,
+    and none is on by default); markers (persistent state for something
+    that lives one frame).
+  - Tests: `occurrence_tests` (5),
+    `the_cursor_words_other_occurrences_are_drawn_after_the_pause`.
+- **Plugin decoration scopes are capped.** Theme scopes are interned for
+  the editor's life, so a plugin making a new scope name per reload grew
+  the editor without bound (24 reloads left 24 names after every marker
+  was gone). `Editor::plugin_scope`: names at most 256 bytes, at most 1024
+  names interned for plugins in all; a name already interned is free.
+  Test: `plugin_scopes_are_bounded_across_owners`.
+
+## 152 — Hook option 2 built: view objects and field names made once
+
+- **Date:** 2026-11-29 (the owner's 12c review chose option 2 of
+  `docs/stages/stage-12c.md`; built and measured after a handover).
+- **Decision:** a view's object is made once and kept for the view's life,
+  in a registry table keyed by the view ID's 64 bits (a light userdata;
+  a Luau number cannot hold them exactly). `ed:focus()`, `ed:views()` and
+  every event return that object, so `rawequal(e.view, ed:focus())`
+  holds. A lookup checks the object's ID, so where a pointer is narrower
+  than an ID the newer generation replaces the older. Closed views are
+  dropped when the cache reaches twice the open views plus 16. The event
+  tables' field names and kinds are made once per VM. Event tables are
+  still new per dispatch (a hook may keep or change them).
+  - Alternatives: option 3, a `payload = false` flag (new API surface);
+    reusing the event tables (a hook that keeps one would see it change).
+  - Test: `a_view_is_one_object_and_the_cache_stays_bounded` (1,000 views
+    opened and closed leave fewer than 64 entries).
+- **Measured** (release, this machine; raw output in the 12c ledger,
+  `followup-vm.txt`, `followup-pty.jsonl`):
+  - In process, the no-op hook: 1565–1662 / 4610–4709 ns p50 / p99,
+    against 12c's 1907 / 4904 and 12b's 1167 / 2821. A typed key with
+    `standing.luau`: 3840–3865 / 6472–6532 ns, against 4499 / 7404 and
+    3093 / 10420. About a third of 12c's regression in process.
+  - Through the pty, three interleaved rounds of 12b (`0529ef4`), 12c
+    before (`9a8ff4a`) and after, `command` p99 with `standing.luau`:
+    spaced 74.2–81.9 / 86.6–152.7 / **75.5–94.1 µs**; burst 59.8–69.5 /
+    71.3–78.4 / **53.5–69.1 µs**. Without a plugin all three were within
+    noise (spaced 42.0–63.2, burst 36.4–42.6 µs).
+  - **Against the plan's acceptance** (within 10 µs of 12b's p99): burst
+    holds; spaced holds in two of three rounds, the third 12 µs over
+    12b's worst. The remaining in-process cost is the event table itself.
+- **Also:** `bench/pty_burst.py` now fails when the editor's exit log
+  does not list exactly the plugins it was given (12b and 12c-before
+  binaries cannot list them; their results say `plugins_verified: null`).
