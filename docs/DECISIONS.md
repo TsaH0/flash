@@ -5290,3 +5290,34 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   of new `PluginIoOp`s. `path.shell()` and `ed:buffer_close` were added:
   the plugin API had no way to know `$SHELL`, and an exited terminal's
   buffer could not be closed (8 per plugin would have run out).
+
+## 163 — Stage 13e-1 as built: the remaining Neovim plugins, and what they needed
+
+- **Date:** 2026-11-30 (plan `8a99a00`; report `docs/stages/stage-13e-1.md`).
+- **Decision:**
+  - **conform, trouble, gitsigns' hunk actions with blame and gitbrowse,
+    todo-comments' jumps, lualine's segments and rainbow-delimiters are
+    Luau plugins** on the plugin API. Keys follow the Helix keymap where
+    it leaves room: `space l f`, `space q *`, `] g` / `[ g` (Helix's
+    own), `space h *`, `] n` / `[ n`, and `space u *` for toggles
+    *(calls; the Neovim preset is Stage 14)*.
+  - **`ed:run_beneath(name)` with no arguments passes the call on as its
+    caller,** but only inside an override of that same command. The
+    caller could have made exactly that call, so no authority is gained.
+    With arguments, or for another command, the plugin acts as itself.
+    This keeps a user's `:w path` (a save to another file, which no
+    plugin may make) working through a `save` override.
+  - **Manifest `overrides`** loads a lazy plugin on the first run of a
+    command it overrides. A plugin that fails to load leaves the command
+    as it was, so a broken plugin never blocks saving.
+  - **format's defaults include `save`** *(call)*. Without that grant it
+    installs no override.
+  - **A plugin without a command or event stays out of the bundle:** the
+    status line is a package loaded from `init.luau`. No VM is made in a
+    session that asks for none.
+  - **The main loop serves follow-up requests in the same pass,** and
+    plugin resumes end with a flush of the editor's events.
+- **Why:** the owner's Neovim setup, plugin by plugin. Every Rust
+  addition is one a plugin could not do without. The two save fixes come
+  from the PTY tests and keep the saves users already rely on as they
+  were.

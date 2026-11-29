@@ -72,8 +72,12 @@ refused with `offsets are whole numbers`.
 | `clear_state(v, key)` | | |
 | `command(name, doc, fn)` | | `fn(ed, arg, count)`. Names are unique and contain no whitespace. |
 | `override(name, doc, fn)` | | Replaces another owner's command `name` everywhere it runs (its keys, the palette, `:name`) until this plugin unloads. |
-| `run(name, arg?, count?)` | | Runs any command. |
-| `run_beneath(name, arg?, count?)` | | From inside an override: runs the command it hides. |
+| `run(name, arg?, count?, view?)` | | Runs any command; on `view` if given (Stage 13e), else the focused one. |
+| `run_beneath(name, arg?, count?)` | | From inside an override: runs the command it hides. With no `arg` and no `count`, inside an override of that same `name`, the call is passed on as it came: its argument, count and view, **as its caller** (Stage 13e), so a `:w path` the user typed still asks about an existing file. With arguments of its own it acts as the plugin. |
+| `target()` | View or nil | The view the running command acts on: its caller's, else the focused one (Stage 13e; an override's view). |
+| `set_focus(v)` | | Focuses view `v` (Stage 13e). |
+| `language(v)` | string or nil | The name of the language the view's document is in (Stage 13e). |
+| `granted(scope)` | bool | Whether the calling plugin holds grant `scope` (`"save"`, `"run:git"`) (Stage 13e). |
 | `mode(name, {insert?, extend?, cursor?})` | | `insert = true` makes typed text insert. `cursor` is `"block"` (the default), `"bar"` or `"underline"`. If the mode leaves `esc` unbound, `esc` returns to normal mode. |
 | `mode_of(v)` / `set_mode(v, name)` | mode name | |
 | `bind(mode, {keys = command, ...})` | | Sets the plugin's key layer for `mode`, replacing the one it had. A command may carry an argument after a space (`"count 3"`). |
@@ -86,6 +90,7 @@ refused with `offsets are whole numbers`.
 | `notify(text)` | | The status line message. |
 | `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
 | `segment(name, fn)` | true | A status-line segment (Stage 13c): `fn(ed, view)` returns its text (cut to 64 cells) or nil, drawn after the position and before the message, in the order added. It runs again only when the focused view, its document's revision or its mode changed, under the hook budget; it should only read. When the message needs the room, segments are dropped from the right. `segment(name, nil)` removes it; a name belongs to the plugin that added it. |
+| `segments_stale()` | | The plugin's segments made again at the end of the operation, though their view, revision and mode did not move (Stage 13e: what they show came from elsewhere). |
 | `pending()` | table or nil | The unfinished key sequence (Stage 13c): `{keys = {"space", ...}, next = {{key, command?, doc?, prefix}, ...}}`, each key that may follow it in key order with the command it runs (none for a prefix only) and whether more keys may follow. |
 | `diagnostics(v)` | list | The document's diagnostics as they stand now (Stage 13c), by start: `{line, col, end_line, end_col, start, end, severity, message}`, lines and byte columns from 0, `severity` one of `"error"`, `"warning"`, `"info"`, `"hint"`. At most 10,000. |
 | `screen()` | width, height | The screen in cells. |
@@ -119,6 +124,10 @@ the hook is called: `buffer` (a Buffer), `pane` (a View), `mode` (a mode's
 name), `language`, `name` (a plugin event's). A hook is not called for a batch with nothing it
 matches, and gets only the events it matches. The event tables of one
 delivery round are frozen and shared by every hook given the same events.
+
+What a timer, a task or a job's or watch's callback emits or changes is
+delivered when it returns, in the same frame, not at the next key (Stage
+13e).
 
 Hooks run on the keystroke path, so keep them light. A hook that returns
 at once costs about 2 µs per key with the caches warm, and 10–25 µs in
@@ -232,6 +241,13 @@ keys = [["normal", "space e", "explorer"]]
   `:plugin-list` shows them as `(lazy)`. `[plugins] disabled = ["explorer"]`
   in `config.toml` leaves one off. A plugin you load under a bundled
   name replaces it, without its default grants.
+- **`events = ["pending"]`** (Stage 13c) loads a package on the first
+  event of that kind, and **`overrides = [["save", "what it does"]]`**
+  (Stage 13e) on the first run of a command it overrides. Its stub
+  overrides the command, loads the plugin, then runs the command again,
+  which now reaches the plugin's own override. If the plugin fails to
+  load, the command runs as if it were not overridden, so a save is
+  never lost to a broken plugin.
 
 ## Grants
 
@@ -637,6 +653,73 @@ to it. No grants; it loads on first use, so the highlights start then.
 - **Default grants:** `run:sh`, `run:bash`, `run:zsh`, `run:fish`,
   `run:lazygit` and `fs.read:.`. Another shell needs its name (or path)
   added under `[plugins.terminal] allow`.
+
+**Format** (Stage 13e, the owner's conform): `space l f` formats the
+buffer, and every save formats first. `space u f` turns that off and on
+(the `format-on-save` option).
+- **Formatters** by language (the editor's, else the file's extension):
+  `stylua`, `ruff` (imports, then format), `rustfmt` (option
+  `format-rust-edition`, default 2021), `goimports` then `gofmt`,
+  `clang-format` (a project's `.clang-format`, else two-space LLVM),
+  `zig fmt`, `shfmt`, `fish_indent`, `biome`/`prettierd`/`prettier`
+  (the first on `PATH`), `taplo`.
+- Each reads the text on stdin and writes it on stdout, in 1 s. When none
+  is on `PATH`, the language server's formatting is used.
+- **One undo step:** a format is a single edit, whose common lines at the
+  start and the end are left alone. The cursor keeps its line and column.
+- **On save:**
+  - A formatter that fails, times out or is missing still saves the text
+    as it is, and a toast says why. So does an edit made while it ran.
+  - JSON is saved as it is unless `format-json-on-save` is set.
+  - A save-as (`:w path`), or a language with no formatter, saves at
+    once.
+  - Typing `:w` and then a quick `:q` while a formatter runs asks about
+    unsaved changes.
+- **Default grants:** those formatters' `run:` grants, `fs.read:.` and
+  `save`. Without `save` the plugin leaves saving alone.
+
+**Trouble** (Stage 13e): a bottom dock of the diagnostics of every file a
+pane shows (`space q q`), of the focused buffer (`space q b`), its symbols
+from the language server (`space q s`, which leaves the focus in the
+file) or its TODOs (`space q t`). In the dock, `ret` goes to an item, `p`
+shows it and stays, `r` reads the list again, and `q`/`esc` close it; the
+key that opened a list closes it. It follows edits 200 ms after the last,
+and looks at the diagnostics every second while a diagnostics list
+shows. No grants.
+
+**Git hunks** (Stage 13e), once git is loaded:
+
+| Keys | Action |
+|---|---|
+| `] g` / `[ g` | next / previous hunk (wrapping), as Helix |
+| `space h s` | stage the hunk under the cursor, as the buffer has it (unsaved edits too) |
+| `space h r` | put the index's lines back in its place |
+| `space h p` | show the hunk in a dock (`q` closes) |
+| `space h b` | who last changed the line, when and why (a toast) |
+| `space h B` | the file's web page at `HEAD` and the line; opened with a `run:xdg-open` grant, else shown |
+| `space u b` | line blame at the end of the cursor's line, once it rests 500 ms |
+
+Git provides the service `git` with `counts(ed, v)`, which returns
+`{branch, added, changed, removed}`.
+
+**todo** also has `] n` / `[ n`: the next / previous TODO, FIXME or NOTE
+of the buffer (`] t` is Helix's class motion).
+
+**Rainbow** (Stage 13e): `space u r` colours the brackets on screen by
+depth, in `ui.rainbow.1` to `ui.rainbow.6`. The depth at the top of the
+screen comes from at most 2,000 lines above it. Brackets in strings and
+comments count too. To have it on from the start, add
+`ed:run("rainbow-toggle")` to `init.luau`. No grants.
+
+**Status line** (`plugins/statusline`, Stage 13e; not bundled, since it
+would build the plugin VM in every session). Its segments are the branch
+with its diff (`main +3 ~1 -2`, from git's service), the diagnostics
+(`E2 W1`) and the language. It loads git, so the signs and branch are
+there from the start. Load it from `init.luau`; it needs no grants:
+
+```lua
+ed:load_plugin("/path/to/flash/plugins/statusline")
+```
 
 **`:plugin-panel`**: one row per plugin (loaded or lazy, its cost, its
 grants with defaults marked), the VM's heap in the header; `r` reloads,
