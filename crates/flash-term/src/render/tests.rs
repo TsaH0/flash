@@ -2360,6 +2360,32 @@ fn yank_flashes_the_copied_ranges_until_the_deadline() {
     );
 }
 
+/// Owner request 2026-11-29: an open document's preview is drawn in its
+/// syntax highlights, as its view is.
+#[test]
+fn the_preview_of_an_open_document_is_highlighted() {
+    let mut ed = highlighted("fn a() {}\nlet b = 1;\n", 80, 24);
+    keys(&mut ed, "space b");
+    answer_picker(&mut ed);
+    let s = screen(&ed);
+    // The preview is the box's right part; the view behind it is hidden.
+    let (y, x) = (0..24)
+        .find_map(|y| {
+            let row: String = s.cells[y].iter().collect();
+            let x = row
+                .char_indices()
+                .skip(40)
+                .find(|&(i, _)| row[i..].starts_with("fn a()"));
+            x.map(|(i, _)| (y, row[..i].chars().count()))
+        })
+        .expect("the preview shows the document");
+    assert_eq!(
+        &s.underlined[y][x..x + 4],
+        &[true, true, false, false],
+        "`fn` only"
+    );
+}
+
 #[test]
 fn the_preview_needs_a_box_72_wide() {
     for (w, shown) in [(73, false), (74, true)] {
