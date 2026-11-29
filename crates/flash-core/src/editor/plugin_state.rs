@@ -454,6 +454,7 @@ impl Editor {
         }
         self.remove_toasts(owner);
         self.remove_segments(owner);
+        self.remove_node_asks(owner);
         // An accept it queued on another's picker goes too (owner review
         // of 12c).
         if self
