@@ -97,7 +97,9 @@ pub use find::{INLINE_MAX as SEARCH_INLINE_MAX, SearchDone, SearchJob};
 pub use gutter::{
     Geometry, Gutter, Label, LineNumbers, MIN_TEXT_WIDTH, SIGN_WIDTH, SignColumn, file_lines,
 };
-pub use hooks::{EditorEvent, EventKinds, HookFilter, HookFn, HookId, MAX_ROUNDS};
+pub use hooks::{
+    EditorEvent, EventKinds, HookFilter, HookFn, HookId, MAX_PLUGIN_EVENTS, MAX_ROUNDS,
+};
 pub use ids::{DocumentId, ViewId};
 pub use keymap::{
     Action, Bind, KeyError, KeySeq, Keymap, LocalTarget, Resolved, Step, key_name, normalize,

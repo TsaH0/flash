@@ -169,7 +169,8 @@ fn hook_filter(ed: &Editor, t: &Table) -> mlua::Result<flash_core::HookFilter> {
                 );
             }
             ("language", Value::String(l)) => filter.language = Some(l.to_str()?.to_owned()),
-            ("pane" | "buffer" | "mode" | "language", _) => {
+            ("name", Value::String(n)) => filter.name = Some(n.to_str()?.to_owned()),
+            ("pane" | "buffer" | "mode" | "language" | "name", _) => {
                 return Err(err(format!("filter key {key:?} has the wrong type")));
             }
             _ => return Err(err(format!("unknown filter key {key:?}"))),
@@ -387,6 +388,7 @@ pub(crate) fn register_editor(lua: &Lua) -> mlua::Result<()> {
         reads(reg);
         selections_and_edits(reg);
         registrations(reg);
+        crate::services::register(reg);
         options_and_markers(reg);
         control(reg);
     })

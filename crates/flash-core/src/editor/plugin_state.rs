@@ -325,6 +325,14 @@ impl Editor {
         result
     }
 
+    /// Makes `owner` the one acting and returns the one that was: for the
+    /// plugin host's service calls, which run as their provider and give
+    /// the caller back after (Stage 13c). Prefer
+    /// [`acting_as`](Self::acting_as).
+    pub fn set_acting(&mut self, owner: Owner) -> Owner {
+        std::mem::replace(&mut self.plugins.acting, owner)
+    }
+
     /// The owner acting now: [`Owner::BUILTIN`] outside
     /// [`acting_as`](Self::acting_as).
     pub fn acting(&self) -> Owner {

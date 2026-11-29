@@ -929,3 +929,100 @@ fn a_segment_runs_when_its_view_changes_and_an_error_is_reported() {
     h.unload(&mut ed, "p");
     assert_eq!(ed.segment_texts().count(), 0);
 }
+
+// ---- Stage 13c-2 D7: services and events between plugins ----
+
+#[test]
+fn a_service_runs_as_its_provider_on_copies_and_goes_with_it() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        local count = 0
+        ed:provide("counter", {
+            add = function(ed, t)
+                count = count + t.n
+                t.n = 0
+                ed:toast("from p")
+                return { total = count }
+            end,
+        })"#,
+    )
+    .unwrap();
+    h.load(
+        &mut ed,
+        "q",
+        r#"local ed = ...
+        ed:command("use", "", function(ed)
+            local svc = ed:service("counter")
+            local t = { n = 5 }
+            local r = svc.add(ed, t)
+            local ok, e = pcall(svc.add, ed, { n = function() end })
+            local taken, why = pcall(ed.provide, ed, "counter", {})
+            KEPT = svc
+            ed:notify(r.total .. " " .. t.n .. " " .. tostring(ok)
+                .. " " .. tostring(e):match("cannot cross") .. " " .. tostring(why):match("another plugin's"))
+        end)
+        ed:command("in-task", "", function(ed)
+            ed:task(function(ed)
+                local r = ed:service("counter").add(ed, { n = 2 })
+                ed:notify("task " .. r.total)
+            end)
+        end)
+        ed:command("use-later", "", function(ed)
+            local ok, e = pcall(KEPT.add, ed, { n = 1 })
+            ed:notify(tostring(ed:service("counter")) .. " " .. tostring(e):match("withdrawn"))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut ed, "use"),
+        "5 5 false cannot cross another plugin's",
+        "the caller's table is not the provider's"
+    );
+    assert_eq!(
+        ed.toasts()[0].owner,
+        h.owner("p").unwrap(),
+        "the provider acted"
+    );
+    run(&mut ed, "in-task");
+    h.resume_due(&mut ed, FRAME);
+    assert_eq!(ed.message(), "task 7", "from a task's handle");
+    h.unload(&mut ed, "p");
+    assert_eq!(run(&mut ed, "use-later"), "nil withdrawn");
+}
+
+#[test]
+fn a_plugin_event_reaches_hooks_on_its_name_with_copied_data() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "q",
+        r#"local ed = ...
+        GOT = {}
+        ed:on("plugin", { name = "p:changed" }, function(ed, events)
+            for _, e in ipairs(events) do
+                GOT[#GOT + 1] = e.name .. " " .. e.from .. " " .. e.data.files[2]
+            end
+        end)
+        ed:command("got", "", function(ed) ed:notify(table.concat(GOT, ",")) end)"#,
+    )
+    .unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ed:emit("changed", { files = { "a", "b" } })
+            ed:emit("other", { files = { "x", "y" } })
+            local ok, e = pcall(ed.emit, ed, "bad", { f = function() end })
+            ed:notify(tostring(ok))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "go"), "false");
+    assert_eq!(run(&mut ed, "got"), "p:changed p b");
+}
