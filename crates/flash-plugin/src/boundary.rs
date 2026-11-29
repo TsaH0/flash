@@ -119,6 +119,10 @@ pub(crate) struct View(pub(crate) ViewId);
 #[derive(Clone, Copy)]
 pub(crate) struct Buffer(pub(crate) flash_core::DocumentId);
 
+/// A panel, as scripts hold it (Stage 13a-1).
+#[derive(Clone, Copy)]
+pub(crate) struct Panel(pub(crate) flash_core::PanelId);
+
 /// A Lua value a script keeps in view state.
 pub(crate) struct Kept(pub(crate) RegistryKey);
 

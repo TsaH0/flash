@@ -2757,3 +2757,84 @@ fn a_path_under_the_working_directory_is_shown_relative() {
     ed.open_view(doc).unwrap();
     assert!(screen(&ed).row(2).starts_with("NORMAL  src/a.rs"));
 }
+
+// ---- Stage 13a-1 T3: panels and cursor-line ----
+
+fn scratch(ed: &mut Editor, owner: flash_core::Owner, text: &str) -> flash_core::DocumentId {
+    ed.open_scratch(
+        owner,
+        flash_core::ScratchSpec {
+            name: "pane".into(),
+            text: Text::from(text),
+            language: None,
+            read_only: true,
+            listed: false,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_float_panel_draws_one_frame_with_hairlines() {
+    let mut ed = editor_with(&"tile\n".repeat(20), 60, 12);
+    let p = ed.new_owner("p").unwrap();
+    let left = scratch(&mut ed, p, "left\n");
+    let right = scratch(&mut ed, p, "right\n");
+    let pane = |doc| flash_core::PaneSpec {
+        doc,
+        width: None,
+        primary: false,
+    };
+    ed.open_panel(
+        p,
+        flash_core::PanelSpec {
+            kind: flash_core::PanelKind::Float { collapse_below: 0 },
+            title: "X".into(),
+            header: "~/a".into(),
+            footer: "[q] Close".into(),
+            panes: vec![pane(left), pane(right)],
+        },
+        Some(0),
+    )
+    .unwrap();
+    let s = screen(&ed);
+    // Frame {2, 1, 56, 9}; inner width 54: panes of 27 and 26 around a
+    // hairline at column 30.
+    assert!(s.row(1).contains("╭─ X ─ ~/a "), "{:?}", s.row(1));
+    assert!(s.row(1).contains('┬'));
+    assert_eq!(s.cells[2][30], '│');
+    assert!(
+        s.row(2).contains("left") && s.row(2).contains("right"),
+        "{:?}",
+        s.row(2)
+    );
+    assert!(
+        !s.row(2).contains("tile"),
+        "the tile under the frame is covered"
+    );
+    assert!(s.row(9).contains("[q] Close"), "{:?}", s.row(9));
+    assert!(s.row(9).starts_with("tile") || s.row(9).contains('╰'));
+    assert!(
+        s.row(0).starts_with("tile"),
+        "above the frame, the tile shows"
+    );
+}
+
+#[test]
+fn cursor_line_draws_the_cursor_row() {
+    let mut ed = editor_with("one\ntwo\nthree\n", 20, 5);
+    ed.load_config(
+        "test",
+        Some("[keys.insert]\n\"C-o\" = \"open\"\n[options]\ncursor-line = true\n[theme]\n\"ui.cursor-line\" = \"reverse\"\n"),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let view = ed.focus().unwrap();
+    ed.set_selection(view, Selection::point(4)).unwrap();
+    let s = screen(&ed);
+    assert!(
+        s.reversed[1].iter().all(|&r| r),
+        "the whole row: {:?}",
+        s.reversed[1]
+    );
+    assert!(!s.reversed[0].iter().any(|&r| r), "not the others");
+}

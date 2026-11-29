@@ -59,6 +59,11 @@ pub(crate) mod mode;
 mod occurrence;
 mod scratch;
 pub use scratch::ScratchSpec;
+mod panels;
+pub use panels::{
+    DockLayout, DockSide, FloatLayout, PaneSpec, PanelId, PanelKind, PanelShown, PanelSpec, Size,
+    layout_docks, layout_float,
+};
 mod options;
 mod owner;
 mod pending_input;
@@ -146,6 +151,8 @@ mod occurrence_tests;
 mod override_tests;
 #[cfg(test)]
 mod owner_tests;
+#[cfg(test)]
+mod panels_tests;
 #[cfg(test)]
 mod parity_tests;
 #[cfg(test)]
@@ -453,6 +460,12 @@ pub struct Editor {
     occurrence: Option<occurrence::Occurrence>,
     /// Scratch buffers' owners (Stage 13a-1).
     scratch: slotmap::SecondaryMap<DocumentId, scratch::ScratchEntry>,
+    /// Panels (Stage 13a-1), in the order they opened; the panes on
+    /// screen with their rectangles; and each panel's panes as drawn.
+    panels: slots::Slots<panels::PanelEntry>,
+    panel_order: Vec<PanelId>,
+    panel_panes: Vec<(ViewId, Rect)>,
+    panel_shown: std::collections::HashMap<PanelId, Vec<(ViewId, Option<Rect>)>>,
     /// A completion was accepted during this event: it starts no pause.
     completion_accepted: bool,
     /// The last compile (Stage 11c-1), the directory a command runs in
@@ -564,6 +577,10 @@ impl Editor {
             yank_flash: None,
             occurrence: None,
             scratch: slotmap::SecondaryMap::new(),
+            panels: slots::Slots::default(),
+            panel_order: Vec::new(),
+            panel_panes: Vec::new(),
+            panel_shown: std::collections::HashMap::new(),
             completion_accepted: false,
             compilation: None,
             working_dir: None,
@@ -814,12 +831,14 @@ impl Editor {
 
     /// Shows `view`: in the focused view's tile if it is not on screen.
     fn show(&mut self, view: ViewId) {
-        if self.tiling.contains(view) {
+        // A panel's pane is shown by its panel, never as a tile.
+        if self.tiling.contains(view) || self.is_panel_view(view) {
             return;
         }
         // The tile's jumplist goes with it to the view it shows now.
+        // From a panel's pane: the tile the panel took the focus from.
         let replaced = self
-            .focus
+            .tile_focus()
             .filter(|&f| f != view && self.tiling.replace(f, view));
         match (replaced, self.tiling.leaves().first().copied()) {
             (Some(f), _) => self.move_jumps(f, view),
@@ -835,7 +854,8 @@ impl Editor {
     /// Splits the focused view: a new view of its document (same selection
     /// and scroll) below it, or beside it with `vertical`, focused.
     pub(crate) fn split(&mut self, vertical: bool) -> Effects {
-        let Some(focus) = self.focus else {
+        // Only a tile splits: a panel's pane does not (Stage 13a-1).
+        let Some(focus) = self.focus.filter(|&f| self.tiling.contains(f)) else {
             return Effects::default();
         };
         let Some(old) = self.views.get(focus).cloned() else {
@@ -870,7 +890,8 @@ impl Editor {
 
     /// Shows only the focused view.
     pub(crate) fn only(&mut self) -> Effects {
-        let Some(focus) = self.focus else {
+        // A panel's pane never becomes a tile (Stage 13a-1).
+        let Some(focus) = self.focus.filter(|&f| self.tiling.contains(f)) else {
             return Effects::default();
         };
         self.tiling.set_only(focus);
@@ -912,6 +933,8 @@ impl Editor {
             width,
             height,
         };
+        // Docks take their share first; floats lie over the whole area.
+        let area = self.layout_panels(area);
         self.tiling
             .layout(area, &mut self.tiles, &mut self.separators);
         let tiles = std::mem::take(&mut self.tiles);
@@ -923,6 +946,10 @@ impl Editor {
         self.tiles = tiles;
         for i in 0..self.tiles.len() {
             let view = self.tiles[i].0;
+            self.scroll(view);
+        }
+        for i in 0..self.panel_panes.len() {
+            let view = self.panel_panes[i].0;
             self.scroll(view);
         }
     }
@@ -1762,8 +1789,14 @@ impl Editor {
     /// on screen) when nothing changed.
     fn sync_visible(&mut self) -> bool {
         let mut scrolled = false;
-        for i in 0..self.tiles.len() {
-            let view = self.tiles[i].0;
+        // Tiles, then panel panes, by index: no list made per event.
+        let (tiles, panes) = (self.tiles.len(), self.panel_panes.len());
+        for i in 0..tiles + panes {
+            let view = if i < tiles {
+                self.tiles[i].0
+            } else {
+                self.panel_panes[i - tiles].0
+            };
             let stale = self.views.get(view).is_some_and(|v| {
                 self.documents
                     .get(v.doc)
@@ -1797,6 +1830,7 @@ impl Editor {
             self.count = None;
             self.selected_register = None;
             self.cancel_input();
+            self.note_panel_focus(self.focus, view);
         }
         self.focus = view;
         self.stamp_focus();
@@ -1813,12 +1847,11 @@ impl Editor {
     /// Focus a remaining view if the focused one is gone: one on screen if
     /// any, else any view, shown.
     fn refocus(&mut self) {
-        if self.focus.is_some_and(|v| !self.views.contains_key(v)) {
+        if let Some(gone) = self.focus.filter(|&v| !self.views.contains_key(v)) {
+            // A pane closed: back where its panel took the focus from.
             let next = self
-                .tiling
-                .leaves()
-                .first()
-                .copied()
+                .focus_after_pane(gone)
+                .or_else(|| self.tiling.leaves().first().copied())
                 .or_else(|| self.views.keys().next());
             self.focus_to(next);
             if let Some(view) = self.focus {
@@ -1989,6 +2022,8 @@ pub enum EditorError {
     NoSuchView(ViewId),
     /// The commit or selection change was rejected.
     Commit(CommitError),
+    /// A panel call was refused (Stage 13a-1).
+    Panel(&'static str),
 }
 
 impl fmt::Display for EditorError {
@@ -1997,6 +2032,7 @@ impl fmt::Display for EditorError {
             Self::NoSuchDocument(d) => write!(f, "no such document: {d:?}"),
             Self::NoSuchView(v) => write!(f, "no such view: {v:?}"),
             Self::Commit(e) => e.fmt(f),
+            Self::Panel(why) => f.write_str(why),
         }
     }
 }

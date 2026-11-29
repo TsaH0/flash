@@ -210,6 +210,12 @@ pub struct UiStyles {
     pub yank: Style,
     /// The cursor word's other occurrences (`ui.cursor-word`).
     pub cursor_word: Style,
+    /// A panel's frame and hairlines, its title, its footer (Stage 13a-1).
+    pub panel_border: Style,
+    pub panel_title: Style,
+    pub panel_footer: Style,
+    /// The cursor's row where `cursor-line` is on.
+    pub cursor_line: Style,
     /// The status line (`ui.statusline`).
     pub statusline: Style,
     /// The prompt line (`ui.prompt`).
@@ -244,7 +250,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 20] = [
+pub const UI_SCOPES: [&str; 24] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -252,6 +258,11 @@ pub const UI_SCOPES: [&str; 20] = [
     "ui.search",
     "ui.yank",
     "ui.cursor-word",
+    // Panels and list panes (Stage 13a-1).
+    "ui.panel.border",
+    "ui.panel.title",
+    "ui.panel.footer",
+    "ui.cursor-line",
     // The `mark` command's default decoration (Stage 8).
     "ui.mark",
     // The output's error lines, and the current error (Stage 11c-1).
@@ -304,6 +315,10 @@ impl Theme {
             search: get("ui.search"),
             yank: get("ui.yank"),
             cursor_word: get("ui.cursor-word"),
+            panel_border: get("ui.panel.border"),
+            panel_title: get("ui.panel.title"),
+            panel_footer: get("ui.panel.footer"),
+            cursor_line: get("ui.cursor-line"),
             statusline: get("ui.statusline"),
             prompt: get("ui.prompt"),
             separator: get("ui.separator"),

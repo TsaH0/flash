@@ -167,3 +167,40 @@ fn a_plugin_buffer_with_local_keys() {
     h.unload(&mut ed, "p").unwrap();
     assert!(ed.document(doc).is_none(), "its buffer went with it");
 }
+
+// ---- Task 3 ----
+
+#[test]
+fn a_plugin_opens_a_float_panel_and_closes_it() {
+    let (mut ed, main) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("show", "", function(ed)
+            local a = ed:buffer{ name = "a", text = "left\n" }
+            local b = ed:buffer{ name = "b", text = "right\n" }
+            P = ed:panel{ title = "X", collapse_below = 0,
+                panes = { { buffer = a, width = "40%" }, { buffer = b, primary = true } },
+                focus = 2 }
+            ed:panel_set(P, { header = "~/a" })
+            ed:notify(tostring(ed:focus() == ed:panel_pane(P, 2)))
+        end)
+        ed:command("shut", "", function(ed) ed:panel_close(P) end)
+        ed:command("bad", "", function(ed)
+            local ok, e = pcall(ed.panel, ed, { kind = "nope", panes = {} })
+            ed:notify(tostring(e):match("kind \"nope\"") or "?")
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "show"), "true");
+    assert_eq!(h.take_error(), None);
+    let shown = ed.panels().next().expect("a panel");
+    assert_eq!((shown.title, shown.header), ("X", "~/a"));
+    assert_eq!(shown.panes.len(), 2);
+    ed.run_named("shut", &Context::default());
+    assert_eq!(ed.panels().count(), 0);
+    assert_eq!(ed.focus(), Some(main));
+    assert_eq!(run(&mut ed, "bad"), "kind \"nope\"");
+}

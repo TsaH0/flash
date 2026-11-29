@@ -334,7 +334,10 @@ impl Editor {
                     _ => (false, true),
                 };
                 let origin = target.origin.filter(|&o| self.views.contains_key(o));
-                let at = origin.filter(|&o| self.tiling.contains(o)).or(self.focus);
+                // From a panel's pane: beside the tile it came from.
+                let at = origin
+                    .filter(|&o| self.tiling.contains(o))
+                    .or(self.tile_focus());
                 let keep = self.focus.filter(|&f| origin.is_some_and(|o| o != f));
                 let view = self.new_view(doc)?;
                 match at {

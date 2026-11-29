@@ -18,7 +18,7 @@ use flash_core::{
 use mlua::{AnyUserData, Function, Lua, Table, UserDataMethods, Value};
 
 use crate::boundary::{
-    Buffer, Kept, buffer_of, command_body, document, hook_body, kinds_of, noted, shared_of,
+    Buffer, Kept, Panel, buffer_of, command_body, document, hook_body, kinds_of, noted, shared_of,
     view_object, view_of,
 };
 
@@ -32,6 +32,74 @@ pub const MAX_BULK: usize = 1 << 20;
 pub const MAX_ARG_BYTES: usize = 64 << 10;
 /// Luau numbers hold integers exactly up to here.
 const EXACT: i64 = 1 << 53;
+
+/// A size: `n` cells, or `"n%"`.
+fn size_of(v: Value) -> mlua::Result<Option<flash_core::Size>> {
+    match v {
+        Value::Nil => Ok(None),
+        Value::Integer(n) => u16::try_from(n)
+            .map(|n| Some(flash_core::Size::Cells(n)))
+            .map_err(|_| err("a size is 0..65535 cells or \"n%\"")),
+        Value::Number(n) if n.fract() == 0.0 && (0.0..=65535.0).contains(&n) => {
+            Ok(Some(flash_core::Size::Cells(n as u16)))
+        }
+        Value::String(s) => {
+            let s = s.to_str()?;
+            s.strip_suffix('%')
+                .and_then(|p| p.parse::<u8>().ok())
+                .filter(|&p| p <= 100)
+                .map(|p| Some(flash_core::Size::Percent(p)))
+                .ok_or_else(|| err(format!("size {:?}: expected \"0%\"..\"100%\"", &*s)))
+        }
+        _ => Err(err("a size is a number of cells or \"n%\"")),
+    }
+}
+
+/// A panel spec table (`ed:panel`).
+fn panel_spec(t: &Table) -> mlua::Result<flash_core::PanelSpec> {
+    let kind: String = t
+        .get::<Option<String>>("kind")?
+        .unwrap_or_else(|| "float".into());
+    let kind = match kind.as_str() {
+        "float" => flash_core::PanelKind::Float {
+            collapse_below: t.get::<Option<u16>>("collapse_below")?.unwrap_or(85),
+        },
+        "dock" => flash_core::PanelKind::Dock {
+            side: match t
+                .get::<Option<String>>("side")?
+                .as_deref()
+                .unwrap_or("bottom")
+            {
+                "bottom" => flash_core::DockSide::Bottom,
+                "left" => flash_core::DockSide::Left,
+                "right" => flash_core::DockSide::Right,
+                other => return Err(err(format!("panel: side {other:?}: bottom, left or right"))),
+            },
+            size: size_of(t.get("size")?)?.unwrap_or(flash_core::Size::Percent(30)),
+        },
+        other => return Err(err(format!("panel: kind {other:?}: float or dock"))),
+    };
+    let panes: Table = t.get("panes")?;
+    let mut list = Vec::new();
+    for pane in panes.sequence_values::<Table>() {
+        let pane = pane?;
+        let b: AnyUserData = pane.get("buffer")?;
+        list.push(flash_core::PaneSpec {
+            doc: buffer_of(&b)?,
+            width: size_of(pane.get("width")?)?,
+            primary: pane.get::<Option<bool>>("primary")?.unwrap_or(false),
+        });
+    }
+    let text =
+        |k: &str| -> mlua::Result<String> { Ok(t.get::<Option<String>>(k)?.unwrap_or_default()) };
+    Ok(flash_core::PanelSpec {
+        kind,
+        title: text("title")?,
+        header: text("header")?,
+        footer: text("footer")?,
+        panes: list,
+    })
+}
 
 /// A hook filter table: `pane` (a View), `mode` (a mode's name),
 /// `language` (a language's name); any other key is refused.
@@ -625,6 +693,87 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .replace_scratch_text(ed.acting(), doc, &text)
             .map_err(|_| err("set_text: not a buffer of this plugin"))?;
         noted(lua, fx);
+        Ok(())
+    });
+    // `ed:panel{kind, side?, size?, collapse_below?, title?, header?,
+    // footer?, panes = {{buffer, width?, primary?}, …}, focus?}` -> Panel
+    // (Stage 13a-1; laid out in Rust).
+    reg.add_method_mut("panel", |lua, ed, spec: Table| {
+        let spec_rs = panel_spec(&spec)?;
+        let focus = spec
+            .get::<Option<usize>>("focus")?
+            .map(|i| {
+                i.checked_sub(1)
+                    .ok_or_else(|| err("panel: focus is 1-based"))
+            })
+            .transpose()?;
+        let id = ed.open_panel(ed.acting(), spec_rs, focus).map_err(ext)?;
+        noted(
+            lua,
+            flash_core::Effects {
+                resize: true,
+                ..flash_core::Effects::default()
+            },
+        );
+        lua.create_any_userdata(Panel(id))
+    });
+    // `ed:panel_pane(panel, i)` -> the View of pane `i` (1-based).
+    reg.add_method("panel_pane", |lua, ed, (p, i): (AnyUserData, usize)| {
+        let id = p.borrow::<Panel>()?.0;
+        let v = *i
+            .checked_sub(1)
+            .and_then(|i| ed.panel_views(id).get(i))
+            .ok_or_else(|| err("no such pane"))?;
+        view_object(lua, ed, v)
+    });
+    // `ed:panel_set(panel, {title?, header?, footer?})`.
+    reg.add_method_mut("panel_set", |lua, ed, (p, t): (AnyUserData, Table)| {
+        let id = p.borrow::<Panel>()?.0;
+        let get = |k: &str| t.get::<Option<String>>(k);
+        ed.set_panel_text(
+            ed.acting(),
+            id,
+            get("title")?,
+            get("header")?,
+            get("footer")?,
+        )
+        .map_err(ext)?;
+        noted(
+            lua,
+            flash_core::Effects {
+                resize: true,
+                ..flash_core::Effects::default()
+            },
+        );
+        Ok(())
+    });
+    // `ed:panel_focus(panel, i)`.
+    reg.add_method_mut("panel_focus", |lua, ed, (p, i): (AnyUserData, usize)| {
+        let id = p.borrow::<Panel>()?.0;
+        let i = i.checked_sub(1).ok_or_else(|| err("panes are 1-based"))?;
+        ed.focus_panel(ed.acting(), id, i).map_err(ext)?;
+        noted(
+            lua,
+            flash_core::Effects {
+                selection: true,
+                scroll: true,
+                ..flash_core::Effects::default()
+            },
+        );
+        Ok(())
+    });
+    // `ed:panel_close(panel)`.
+    reg.add_method_mut("panel_close", |lua, ed, p: AnyUserData| {
+        let id = p.borrow::<Panel>()?.0;
+        ed.close_panel(ed.acting(), id).map_err(ext)?;
+        noted(
+            lua,
+            flash_core::Effects {
+                resize: true,
+                selection: true,
+                ..flash_core::Effects::default()
+            },
+        );
         Ok(())
     });
     // `ed:buffer_of(view)`: the buffer a view shows.
