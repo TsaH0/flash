@@ -620,7 +620,9 @@ impl Host {
             self.deliver(owner, ticket, answer);
         }
         let mut fx = Effects::default();
+        let mut ran = false;
         for (owner, id) in editor.take_fired_timers() {
+            ran = true;
             fx = fx.or(self.fire_timer(editor, owner, id));
         }
         let cancelled: Vec<u64> = self.shared.tasks.borrow_mut().cancelled.drain().collect();
@@ -640,6 +642,7 @@ impl Host {
                 break;
             };
             first = false;
+            ran = true;
             fx = fx.or(self.watch_callback(editor, owner, id, events));
         }
         // Jobs' output and exits (Stage 13b), oldest first, in the budget.
@@ -652,6 +655,7 @@ impl Host {
                 break;
             };
             first = false;
+            ran = true;
             fx = fx.or(self.job_callback(editor, owner, id, event));
         }
         loop {
@@ -663,7 +667,14 @@ impl Host {
                 break;
             };
             first = false;
+            ran = true;
             fx = fx.or(self.resume(editor, id, answer));
+        }
+        // What they emitted and queued is delivered, and the status-line
+        // segments they made stale are made again, now: not at the next
+        // key (Stage 13e).
+        if ran {
+            fx = fx.or(editor.flush_events());
         }
         fx
     }

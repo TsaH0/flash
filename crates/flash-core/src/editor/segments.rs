@@ -194,6 +194,16 @@ impl Editor {
         changed
     }
 
+    /// Marks `owner`'s segments to be made again at the end of the
+    /// operation, though their view, revision and mode did not move: what
+    /// they show came from elsewhere (Stage 13e: git's counts, new
+    /// diagnostics).
+    pub fn segments_stale(&mut self, owner: Owner) {
+        for s in self.segments.list.iter_mut().filter(|s| s.owner == owner) {
+            s.made_for = None;
+        }
+    }
+
     /// Drops `owner`'s segments (an unload).
     pub(crate) fn remove_segments(&mut self, owner: Owner) {
         self.segments.list.retain(|s| s.owner != owner);

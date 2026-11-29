@@ -15,6 +15,7 @@ commands = [
     ["git-blame-line", "Who last changed the cursor's line, when and why (a toast)"],
     ["git-browse", "The web page of the file at HEAD and the cursor's line (opened with a run:xdg-open grant)"],
     ["git-blame-toggle", "Show who last changed the cursor's line, at its end, as it rests"],
+    ["git-start", "Start git's signs and branch (the status line runs it at startup)"],
 ]
 # Helix's own ]g / [g for hunks; space h for the hunk actions (space g is
 # the panel) (Stage 13e).

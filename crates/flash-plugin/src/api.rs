@@ -663,6 +663,19 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .map(drop)
             .map_err(ext)
     });
+    // `ed:segments_stale()`: the plugin's segments made again at the end
+    // of the operation (Stage 13e).
+    reg.add_method_mut("segments_stale", |lua, ed, ()| {
+        ed.segments_stale(ed.acting());
+        noted(
+            lua,
+            flash_core::Effects {
+                message: true,
+                ..flash_core::Effects::default()
+            },
+        );
+        Ok(())
+    });
     // `ed:segment(name, fn(ed, view) -> text?)` (Stage 13c D4): a
     // status-line segment, made again only when the focused view, its
     // revision or its mode changed; `ed:segment(name, nil)` removes it.

@@ -3,5 +3,14 @@
 # loaded on first use.
 name = "todo"
 api = 1
-commands = [["todo", "Pick a TODO, FIXME or NOTE of the buffer and go to it"]]
-keys = [["normal", "space T", "todo"]]
+commands = [
+    ["todo", "Pick a TODO, FIXME or NOTE of the buffer and go to it"],
+    ["todo-next", "Go to the next TODO, FIXME or NOTE of the buffer"],
+    ["todo-prev", "Go to the previous TODO, FIXME or NOTE of the buffer"],
+]
+# ] n / [ n: ] t is Helix's class motion (Stage 13e).
+keys = [
+    ["normal", "space T", "todo"],
+    ["normal", "] n", "todo-next"],
+    ["normal", "[ n", "todo-prev"],
+]
