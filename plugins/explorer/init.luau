@@ -105,8 +105,10 @@ end
 -- if it is there. In a task. A directory that cannot be read shows a
 -- placeholder and says why; its parent is still listed, so `h` works.
 local function load(ed, dir, select)
+    S.load_gen = (S.load_gen or 0) + 1
+    local gen = S.load_gen
     local entries, err = ed:fs_list(dir, { hidden = S.hidden })
-    if not alive(ed) then
+    if not alive(ed) or gen ~= S.load_gen then
         return
     end
     S.dir = dir
@@ -123,7 +125,7 @@ local function load(ed, dir, select)
     S.parent_entries = {}
     if parent ~= dir then
         S.parent_entries = ed:fs_list(parent, { hidden = S.hidden }) or {}
-        if not alive(ed) then
+        if not alive(ed) or gen ~= S.load_gen then
             return
         end
     end

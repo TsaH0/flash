@@ -294,7 +294,7 @@ fn draw_rows(
         let label_x = (left + MARKER).min(right);
         let x = draw_label(grid, item, &row.highlights, (label_x, right, y), style, ui);
         // The detail, dimmed, two cells after the label.
-        if !item.detail.is_empty() && x + 2 < right {
+        if !item.detail.is_empty() && x.saturating_add(2) < right {
             let dim = style.patch(DIM);
             let first_line = item.detail.lines().next().unwrap_or("");
             put_text(grid, x + 2, y, right - x - 2, first_line, 0, dim);

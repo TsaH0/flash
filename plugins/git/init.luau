@@ -685,8 +685,16 @@ end
 -- The line of the primary cursor (a forward range's head is past it).
 local function cursor_line(ed, v)
     local r = ed:ranges(v)
-    local at = r[2] > r[1] and r[2] - 1 or r[2]
-    return ed:lines(v, { at })[1]
+    local p = (ed:primary(v) - 1) * 2 + 1
+    local a, h = r[p], r[p + 1]
+    local line = ed:lines(v, { h })[1]
+    if h > a and line > 0 then
+        local sp = ed:line_spans(v, { line })
+        if h == sp[1] then
+            return line - 1
+        end
+    end
+    return line
 end
 
 -- View `v`'s hunks for its text now, worked out again if it changed; nil
@@ -806,11 +814,22 @@ ed:command("git-hunk-reset", "Put the index's lines back in place of the hunk un
             return
         end
         local old = string.split(base_of(ed, file) or "", "\n")
-        local now = ed:text(v, 0, ed:len(v))
-        -- The whole text with the hunk put back, as one minimal edit: a
-        -- final newline (or none) comes back as the index has it.
-        local edit = model.edit(now, model.reset_text(old, string.split(now, "\n"), h))
-        if edit ~= nil and ed:propose(v, rev, edit) == nil then
+        -- The hunk's lines put back, as one minimal edit: a final newline
+        -- (or none) comes back as the index has it. Only a window around
+        -- the hunk is read (review of 13e: the whole text of a file over
+        -- 1 MiB could not be).
+        local n = ed:line_count(v)
+        local first, stop = model.reset_window(h, n)
+        local function start_of(line)
+            if line >= n then
+                return ed:len(v)
+            end
+            return ed:line_spans(v, { line })[1]
+        end
+        local from = start_of(first)
+        local to = stop and start_of(stop) or ed:len(v)
+        local e = model.reset_edit(old, ed:text(v, from, to), first, h)
+        if e ~= nil and ed:propose(v, rev, { from + e[1], from + e[2], e[3] }) == nil then
             ed:notify("git: the buffer changed; try again")
         end
     end)

@@ -156,8 +156,18 @@ pub(crate) fn merge(old: SyntaxJob, new: SyntaxJob) -> SyntaxJob {
             })
             .filter(|w| !w.is_empty())
             .collect();
-        kept.dedup();
-        kept
+        kept.sort_unstable_by_key(|w| w.start);
+        let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(kept.len());
+        for w in kept {
+            if let Some(last) = merged.last_mut()
+                && w.start <= last.end
+            {
+                last.end = last.end.max(w.end);
+            } else {
+                merged.push(w);
+            }
+        }
+        merged
     } else {
         new.windows
     };

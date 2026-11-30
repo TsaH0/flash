@@ -43,7 +43,9 @@ impl Editor {
             prefix,
             self.occurrence_deadline(),
             self.picker_requery.map(|(_, due)| due),
-            self.yank_flash.as_ref().map(|flash| flash.due),
+            self.yank_flash
+                .as_ref()
+                .map(|flash| flash.next_frame(self.now)),
             self.timer_deadline(),
             self.toast_deadline(),
             self.pending_keys_deadline(),
@@ -69,7 +71,9 @@ impl Editor {
     /// review of `8fb3eda`).
     pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
         self.fire_timers(now);
-        let yank_flash = self.yank_flash.take_if(|f| f.due <= now).is_some();
+        // Each frame of its fade is drawn; it ends at `due`.
+        let yank_flash = self.yank_flash.take_if(|f| f.due <= now).is_some()
+            || self.yank_flash.as_ref().is_some_and(|f| f.fading(now));
         let mut fx = self.fire_prefix(now).or(self.fire_picker_requery(now));
         fx.yank_flash |= yank_flash;
         fx.message |= self.fire_toasts(now);

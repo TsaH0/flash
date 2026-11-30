@@ -281,7 +281,7 @@ impl Matcher {
                 .min(total);
             let read_to = text.floor_char_boundary(to.saturating_add(OVERRUN).min(total));
             let mut pos = from;
-            while found.len() < limit && (pos < to || (pos == to && to == total)) {
+            while found.len() < limit && pos < to {
                 let Some(cursor) = TextCursor::at(text, pos) else {
                     break;
                 };
@@ -696,6 +696,13 @@ d"
         assert_eq!(lines("^", "a\nb").len(), 2);
         assert_eq!(lines("^$", ""), Vec::<(usize, String)>::new());
         assert_eq!(lines("x*", "ab\ncd\n").len(), 2);
+        // An empty match at the very end of a last line with no
+        // terminator: that line is listed once, not again at the end.
+        assert_eq!(
+            lines("$", "a\nb"),
+            [(0, "a".to_owned()), (1, "b".to_owned())]
+        );
+        assert_eq!(lines("x*", "ab\ncd").len(), 2);
         // A match across a line break counts on the line it starts.
         assert_eq!(lines("a\nb", "xa\nb\n"), [(0, "xa".to_owned())]);
     }

@@ -75,8 +75,18 @@ pub(crate) fn to_json(v: &Value, null: &Table, depth: usize) -> mlua::Result<ser
         Value::Table(t) if t.equals(null)? => J::Null,
         Value::Table(t) => {
             let n = t.raw_len();
-            let count = t.clone().pairs::<Value, Value>().count();
-            if count == n {
+            let mut count = 0usize;
+            let mut is_array = true;
+            for pair in t.clone().pairs::<Value, Value>() {
+                let (k, _) = pair?;
+                count += 1;
+                match k {
+                    Value::Integer(i) if i >= 1 && (i as usize) <= n => {}
+                    Value::Number(f) if f.fract() == 0.0 && f >= 1.0 && f <= (n as f64) => {}
+                    _ => is_array = false,
+                }
+            }
+            if is_array && count == n {
                 let mut list = Vec::with_capacity(n);
                 for i in 1..=n {
                     list.push(to_json(&t.raw_get::<Value>(i)?, null, depth + 1)?);
@@ -144,11 +154,14 @@ pub(crate) fn hash_library(lua: &Lua) -> mlua::Result<Table> {
     t.raw_set(
         "sha256",
         lua.create_function(|_, text: mlua::LuaString| {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
             let digest = sha256(&text.as_bytes());
-            Ok(digest
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>())
+            let mut hex = [0u8; 64];
+            for (i, &b) in digest.iter().enumerate() {
+                hex[i * 2] = HEX[(b >> 4) as usize];
+                hex[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+            }
+            Ok(String::from_utf8(hex.to_vec()).expect("ascii hex"))
         })?,
     )?;
     t.set_readonly(true);
