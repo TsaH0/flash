@@ -85,8 +85,15 @@ end
 
 local function index(ed, problem, arg)
     local v = ed:focus()
-    local value = arg and tonumber(arg) or (v and ui.selected(ed, v)) or 1
-    assert(value == math.floor(value) and value > 0 and problem.tests[value], "Enter a valid testcase number")
+    -- A given argument must be a number (review of 13e: `cp-delete two`
+    -- fell back to the selected testcase).
+    local value
+    if arg ~= nil then
+        value = tonumber(arg)
+    else
+        value = (v and ui.selected(ed, v)) or 1
+    end
+    assert(value and value == math.floor(value) and value > 0 and problem.tests[value], "Enter a valid testcase number")
     return value
 end
 
@@ -104,14 +111,37 @@ receiver.on_problem = function(ed, dir, meta)
     open_file(ed, dir .. "/" .. meta.source)
 end
 
--- The view showing file `p`, if one does.
-local function view_of(ed, p)
-    for _, v in ipairs(ed:views()) do
-        if ed:path(v) == p then
-            return v
+-- `p` absolute, without `.` and `..` parts: a view's path is kept as it
+-- was opened (`main.cpp`, `./main.cpp`, `../A/main.cpp`; review of 13e).
+local function normal(p)
+    if string.sub(p, 1, 1) == "\0" then
+        return p
+    end
+    local parts = {}
+    for part in string.gmatch(config.resolve(p), "[^/]+") do
+        if part == ".." then
+            table.remove(parts)
+        elseif part ~= "." then
+            parts[#parts + 1] = part
         end
     end
-    return nil
+    return "/" .. table.concat(parts, "/")
+end
+
+-- The view showing file `p`, if one does (a modified one first).
+local function view_of(ed, p)
+    p = normal(p)
+    local found = nil
+    for _, v in ipairs(ed:views()) do
+        local q = ed:path(v)
+        if q ~= nil and normal(q) == p then
+            if ed:modified(v) then
+                return v
+            end
+            found = found or v
+        end
+    end
+    return found
 end
 
 local function start_run(ed, p, indices)
@@ -150,11 +180,13 @@ function actions.run(ed, arg)
     end
     assert(#indices > 0, "No testcases; cp-add first")
     assert(p.meta.interactive ~= true, "Interactive problems need an interactor; sample stdin runs are not supported")
-    assert(not runner.running[p.dir], "Tests are already running; cp-stop first")
+    assert(next(runner.running) == nil, "Tests are already running; cp-stop first")
     -- The source saved first; the run starts once it is (its `saved`).
     local v = view_of(ed, p.dir .. "/" .. p.meta.source)
     if v and ed:modified(v) then
-        M.pending = { buffer = ed:buffer_of(v), problem = p, indices = indices }
+        -- Its revision: a save of a later text (the user's own, after this
+        -- one failed) does not start this run (review of 13e).
+        M.pending = { buffer = ed:buffer_of(v), view = v, revision = ed:revision(v), problem = p, indices = indices }
         ed:run("save", nil, nil, v)
         return
     end
@@ -169,7 +201,10 @@ ed:on("save", function(ed, events)
     for _, e in ipairs(events) do
         if e.kind == "saved" and e.buffer == pend.buffer then
             M.pending = nil
-            start_run(ed, pend.problem, pend.indices)
+            local ok, revision = pcall(ed.revision, ed, pend.view)
+            if ok and revision == pend.revision then
+                start_run(ed, pend.problem, pend.indices)
+            end
             return
         end
     end
@@ -213,8 +248,11 @@ function actions.duplicate(ed, arg)
 end
 
 function actions.stop(ed)
-    local p = current(ed)
-    runner.stop(ed, p.dir)
+    if next(runner.running) == nil then
+        ed:notify("cp: no tests are running")
+        return
+    end
+    runner.stop(ed)
     ed:notify("cp: stopping tests")
 end
 

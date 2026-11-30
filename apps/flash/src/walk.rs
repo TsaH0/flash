@@ -55,6 +55,9 @@ pub fn walker(root: &Path) -> Walk {
 /// Helix's `filter_picker_entry`: no VCS directory, and no link to a
 /// place inside the root.
 fn keep(entry: &DirEntry, root: &Path) -> bool {
+    if entry.depth() == 0 {
+        return true;
+    }
     if entry
         .file_name()
         .to_str()

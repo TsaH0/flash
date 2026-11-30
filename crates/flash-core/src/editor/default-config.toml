@@ -734,6 +734,10 @@ left = "prompt-left"
 right = "prompt-right"
 home = "prompt-home"
 end = "prompt-end"
+tab = "prompt-complete-next"
+"S-tab" = "prompt-complete-prev"
+down = "prompt-complete-next"
+up = "prompt-complete-prev"
 
 # A yes/no question.
 [keys.question]
@@ -789,11 +793,12 @@ esc = "prompt-no"
 # so it does not look like a selection (Stage 11c-1).
 "ui.compile.error" = "underline"
 "ui.compile.current" = { modifiers = ["bold", "underline"] }
-# Language-server diagnostics (Stage 10).
-"diagnostic.error" = { fg = "red", modifiers = ["underline"] }
-"diagnostic.warning" = { fg = "yellow", modifiers = ["underline"] }
-"diagnostic.info" = { fg = "blue", modifiers = ["underline"] }
-"diagnostic.hint" = "underline"
+# Language-server diagnostics (Stage 10): tinted text, not underlined
+# (owner, 2026-11-30); a hint is not drawn in the text.
+"diagnostic.error" = { fg = "red" }
+"diagnostic.warning" = { fg = "yellow" }
+"diagnostic.info" = { fg = "blue" }
+"diagnostic.hint" = {}
 # The status line: one reversed row.
 "ui.statusline" = "reverse"
 "ui.prompt" = {}

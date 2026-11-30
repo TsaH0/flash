@@ -98,6 +98,16 @@ word's other whole-word occurrences on screen a gray background. Moving or
 editing clears them. Restyle them with `"ui.cursor-word"` under `[theme]`, or
 set `cursor-word = false` under `[options]` to turn this off.
 
+The command line (`:`) suggests commands, and after `set` or `setlocal` option
+names, then a bool's or a choice's values. Tab and Shift-Tab (or Down and Up)
+cycle through the suggestions for what you typed; typing again ends the cycle.
+`cmdline-style` chooses how it looks: `classic` (the bottom line), `noice` (a
+bordered popup with the list, placed by `cmdline-position`: `center`,
+`top-right`, `top` or `bottom`), or `flow` (a wide palette at the top).
+`auto`, the default, is `classic` in a terminal and `noice` in the GUI.
+`cmdline-border` is `rounded`, `single`, `double`, `heavy` or `none`, and
+`cmdline-suggestions = false` turns the list off.
+
 ### Plugins
 
 Flash runs Luau plugins. At startup it runs
@@ -171,6 +181,7 @@ server under `[language-server.<name>]`.
 | Path | Role |
 | --- | --- |
 | [`apps/flash`](apps/flash/) | CLI and terminal event loop |
+| [`apps/flash-gui`](apps/flash-gui/) | Experimental GPU window (`wgpu`, `winit`): the same editor and workers, drawn natively |
 | [`crates/flash-core`](crates/flash-core/) | Headless editor, editing transactions, and history |
 | [`crates/flash-term`](crates/flash-term/) | Terminal input and rendering |
 | [`crates/flash-syntax`](crates/flash-syntax/), [`crates/flash-lsp`](crates/flash-lsp/), [`crates/flash-pick`](crates/flash-pick/) | Syntax, language server integration, and fuzzy ranking |

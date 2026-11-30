@@ -1600,6 +1600,122 @@ fn cp_judges_a_problem_ac_wa_tle_re_and_q_closes_the_results() {
     assert_eq!(ed.panels().count(), 0);
 }
 
+/// The Sum session with its source opened by a relative path, as `flash
+/// main.py` opens it: through `..` from the start directory (the process's
+/// working directory, where a save writes it), the original view closed.
+/// The buffer is then edited so its answer is wrong.
+fn cp_relative_session(
+    tests: &[(&str, &str)],
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    Editor,
+    Plugins,
+    flash_core::ViewId,
+) {
+    let (d, home, p, mut ed, mut plugins) = cp_session(SUM, tests, None);
+    let cwd = std::env::current_dir().unwrap();
+    plugins.set_places(crate::files::Places {
+        home: home.clone(),
+        start: cwd.clone(),
+        trash: home.join(".trash"),
+    });
+    let up = "../".repeat(cwd.components().count() - 1);
+    let rel = PathBuf::from(format!(
+        "{up}{}",
+        p.join("main.py").to_str().unwrap().trim_start_matches('/')
+    ));
+    let old = ed.focus().unwrap();
+    let old_doc = ed.view(old).unwrap().doc();
+    let loaded = flash_core::file::load(&rel).unwrap();
+    let v = ed.open_document(flash_core::Document::from_loaded(loaded, rel));
+    let doc = ed.view(v).unwrap().doc();
+    ed.close_document(old_doc).unwrap();
+    assert_eq!(ed.focus(), Some(v));
+    let len = ed.document(doc).unwrap().text().byte_len();
+    let c = flash_core::ChangeSet::from_edits(len, [(len..len, "print(0)\n")]).unwrap();
+    ed.commit(v, flash_core::Transaction::new(c, None)).unwrap();
+    (d, p, ed, plugins, v)
+}
+
+/// Review of 13e: cp-run compared the view's path, as it was opened
+/// (`main.py`, `./main.py`, `../x/main.py`), with the problem's absolute
+/// one, so it never saved such a source and judged the file on disk.
+#[test]
+fn cp_run_saves_a_source_opened_by_a_relative_path() {
+    let (_d, p, mut ed, mut plugins, v) = cp_relative_session(&[("2 3\n", "5\n")]);
+    ed.run_named("cp-run", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(
+        fs::read_to_string(p.join("main.py"))
+            .unwrap()
+            .ends_with("print(0)\n"),
+        "saved first: {}",
+        ed.message()
+    );
+    assert!(
+        !ed.document(ed.view(v).unwrap().doc())
+            .unwrap()
+            .is_modified()
+    );
+    assert_eq!(cp_verdicts(&ed), ["WA"], "{}", ed.message());
+}
+
+/// Review of 13e: a cp-run whose save failed stayed pending, and a later
+/// save of the buffer (after more edits) started that old run unasked.
+#[test]
+fn cp_a_run_whose_save_failed_is_not_started_by_a_later_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, p, mut ed, mut plugins, v) = cp_relative_session(&[("2 3\n", "5\n")]);
+    let source = p.join("main.py");
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o555)).unwrap();
+    ed.run_named("cp-run", &Context::default());
+    pump(&mut ed, &mut plugins);
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        ed.document(ed.view(v).unwrap().doc())
+            .unwrap()
+            .is_modified(),
+        "the save failed: {}",
+        ed.message()
+    );
+    assert_eq!(ed.panels().count(), 0);
+    // More edits, then a plain save: no run.
+    let doc = ed.view(v).unwrap().doc();
+    let len = ed.document(doc).unwrap().text().byte_len();
+    let c = flash_core::ChangeSet::from_edits(len, [(len..len, "\n")]).unwrap();
+    ed.commit(v, flash_core::Transaction::new(c, None)).unwrap();
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(!ed.document(doc).unwrap().is_modified(), "{}", ed.message());
+    assert_eq!(ed.panels().count(), 0, "no run started");
+}
+
+/// Review of 13e: `:cp-delete two` fell back to the selected testcase (or
+/// 1) and asked to delete it.
+#[test]
+fn cp_a_testcase_argument_that_is_not_a_number_is_refused() {
+    let (_d, _home, _p, mut ed, mut plugins) = cp_session(SUM, &[("2 3\n", "5\n")], None);
+    for cmd in ["cp-delete", "cp-run", "cp-edit", "cp-duplicate"] {
+        ed.run_named(
+            cmd,
+            &Context {
+                arg: Some("two"),
+                ..Context::default()
+            },
+        );
+        pump(&mut ed, &mut plugins);
+        assert!(
+            ed.message().contains("Enter a valid testcase number"),
+            "{cmd}: {}",
+            ed.message()
+        );
+        assert_eq!(ed.panels().count(), 0, "{cmd}");
+    }
+}
+
 #[test]
 fn cp_without_its_grants_says_what_to_allow() {
     let (_d, _home, _p, mut ed, mut plugins) = cp_session(SUM, &[("2 3\n", "5\n")], Some(""));
@@ -1698,6 +1814,99 @@ fn cp_new_makes_a_problem_in_the_workspace_as_cptui_does() {
         fs::read_to_string(dir.join("tests/tests.json")).unwrap(),
         "{\"entries\":[]}"
     );
+}
+
+/// Review of 13e: a problem received again (a second Competitive
+/// Companion click, a contest re-sent, or `cp-new` of the same name) kept
+/// only the new samples, deleting the user's custom testcases, and reset
+/// its status. Its custom tests and status are kept (owner, 2026-11-30);
+/// with no new samples, the old ones stay too.
+#[test]
+fn cp_a_problem_received_again_keeps_its_custom_tests_and_status() {
+    let (_d, home, _p, mut ed, mut plugins) = cp_session(SUM, &[], None);
+    let new = |ed: &mut Editor, plugins: &mut Plugins| {
+        ed.run_named(
+            "cp-new",
+            &Context {
+                arg: Some("C. Again"),
+                ..Context::default()
+            },
+        );
+        pump(ed, plugins);
+    };
+    new(&mut ed, &mut plugins);
+    let dir = home.join("cp/C.-Again");
+    let tests = dir.join("tests");
+    fs::write(tests.join("1.in"), "1\n").unwrap();
+    fs::write(tests.join("1.out"), "1\n").unwrap();
+    fs::write(tests.join("2.in"), "5\n").unwrap();
+    fs::write(tests.join("2.out"), "6\n").unwrap();
+    fs::write(
+        tests.join("tests.json"),
+        "{\"entries\":[{\"number\":1,\"type\":\"sample\"},{\"number\":2,\"type\":\"custom\"}]}",
+    )
+    .unwrap();
+    let meta = dir.join(".cptui/problem.toml");
+    let solved = fs::read_to_string(&meta)
+        .unwrap()
+        .replace("status = \"Unopened\"", "status = \"Solved\"");
+    fs::write(&meta, &solved).unwrap();
+    new(&mut ed, &mut plugins);
+    assert_eq!(
+        fs::read_to_string(&meta).unwrap(),
+        solved,
+        "{}",
+        ed.message()
+    );
+    assert_eq!(fs::read_to_string(tests.join("1.in")).unwrap(), "1\n");
+    assert_eq!(fs::read_to_string(tests.join("2.in")).unwrap(), "5\n");
+    assert_eq!(fs::read_to_string(tests.join("2.out")).unwrap(), "6\n");
+    assert_eq!(
+        fs::read_to_string(tests.join("tests.json")).unwrap(),
+        "{\"entries\":[{\"number\":1,\"type\":\"sample\"},{\"number\":2,\"type\":\"custom\"}]}"
+    );
+}
+
+/// Review of 13e: runs of two problems could overlap, and cp-stop of one
+/// (`ed:stop_runs`, every run of the plugin's) killed the other, judged
+/// RE. One run at a time; cp-stop stops it from any problem.
+#[test]
+fn cp_runs_one_problem_at_a_time_and_stop_cancels_it_from_another() {
+    let (_d, home, _p, mut ed, mut plugins) = cp_session(SUM, &[("7 7\n", "14\n")], None);
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_procs(crate::procs::Procs::new(move |d| tx.send(d).is_ok()));
+    keys(&mut ed, &mut plugins, "space t");
+    assert_eq!(cp_verdicts(&ed), ["RUNNING"]);
+    // Problem B, its source shown.
+    let b = home.join("cp/B");
+    fs::create_dir_all(b.join("tests")).unwrap();
+    fs::create_dir_all(b.join(".cptui")).unwrap();
+    fs::write(
+        b.join(".cptui/problem.toml"),
+        "id = \"B\"\nname = \"B\"\ngroup = \"\"\nurl = \"https://example.com/b\"\ninteractive = false\nmemory_limit_mb = 256\ntime_limit_ms = 1000\nstatus = \"Unopened\"\nsource = \"main.py\"\nbatch_id = \"\"\n",
+    )
+    .unwrap();
+    fs::write(b.join("main.py"), "print(1)\n").unwrap();
+    fs::write(b.join("tests/1.in"), "").unwrap();
+    fs::write(b.join("tests/1.out"), "1\n").unwrap();
+    let loaded = flash_core::file::load(&b.join("main.py")).unwrap();
+    ed.open_document(flash_core::Document::from_loaded(loaded, b.join("main.py")));
+    ed.run_named("cp-run", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(ed.message().contains("already running"), "{}", ed.message());
+    ed.run_named("cp-stop", &Context::default());
+    pump(&mut ed, &mut plugins);
+    for _ in 0..5 {
+        let Ok(done) = rx.recv_timeout(Duration::from_secs(5)) else {
+            break;
+        };
+        plugins.deliver(done.owner, done.ticket, done.answer);
+        pump(&mut ed, &mut plugins);
+        if cp_verdicts(&ed).iter().all(|v| v != "RUNNING") {
+            break;
+        }
+    }
+    assert_eq!(cp_verdicts(&ed), ["CANCELLED"], "{}", pane(&ed, 1));
 }
 
 #[test]
@@ -1862,7 +2071,66 @@ fn cp_receiver_imports_a_competitive_companion_task() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(refused.join().unwrap().starts_with("HTTP/1.0 403"));
+    let wait = |ed: &mut Editor, plugins: &mut Plugins, what: &str| {
+        let since = std::time::Instant::now();
+        while !ed.message().contains(what) {
+            assert!(
+                since.elapsed() < Duration::from_secs(10),
+                "{}",
+                ed.message()
+            );
+            while let Ok((o, id, e)) = jrx.try_recv() {
+                plugins.job_event(o, id, e);
+            }
+            pump(ed, plugins);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // Review of 13e: a bridge that dies unasked (the output cap kills a
+    // long-lived job) is said, not silently gone.
+    let bridge = fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+            let cmd = fs::read(e.path().join("cmdline")).ok()?;
+            let needle = format!("--port\0{port}\0");
+            cmd.windows(needle.len())
+                .any(|w| w == needle.as_bytes())
+                .then_some(pid)
+        })
+        .next()
+        .expect("the bridge's process");
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-KILL", &bridge.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    wait(&mut ed, &mut plugins, "stopped unexpectedly");
+    // Started again; stopped and at once started again, the old bridge's
+    // late exit does not take the new one's place.
+    keys(&mut ed, &mut plugins, "space m i");
+    wait(&mut ed, &mut plugins, "receiving on");
+    keys(&mut ed, &mut plugins, "space m x space m i");
+    wait(&mut ed, &mut plugins, "receiving on");
+    for _ in 0..50 {
+        while let Ok((o, id, e)) = jrx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(&mut ed, &mut plugins);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    keys(&mut ed, &mut plugins, "space m ?");
+    assert!(
+        ed.message().contains("receiving on port"),
+        "{}",
+        ed.message()
+    );
     keys(&mut ed, &mut plugins, "space m x");
+    assert_eq!(ed.message(), "cp: receiver stopped");
+    keys(&mut ed, &mut plugins, "space m ?");
     assert_eq!(ed.message(), "cp: receiver stopped");
 }
 
@@ -2805,6 +3073,32 @@ fn a_projects_clang_format_file_wins() {
     }
 }
 
+/// Owner, 2026-11-30: formatting Python said `ruff: unexpected argument
+/// '--force-exit-zero'` (a flag ruff never had; `--exit-zero` is meant).
+/// The real ruff, when installed: imports sorted, then formatted.
+#[test]
+fn format_python_with_the_real_ruff() {
+    let Some(ruff) = crate::procs::find_on_path("ruff") else {
+        eprintln!("skipped: no ruff");
+        return;
+    };
+    let (_d, _p, mut ed, mut plugins) = format_session(
+        "a.py",
+        "import sys\nimport os\nprint( os,sys )\n",
+        None,
+        &[],
+    );
+    plugins.which.insert("ruff".into(), Some(ruff));
+    ed.run_named("format", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        buffer_text(&ed),
+        "import os\nimport sys\n\nprint(os, sys)\n",
+        "{}",
+        ed.message()
+    );
+}
+
 #[test]
 fn format_on_save_formats_then_saves() {
     let (_d, path, mut ed, mut plugins) =
@@ -3313,6 +3607,32 @@ fn reset_hunk_restores_the_index_lines_and_preview_shows_them() {
     assert_eq!(ed.message(), "git: no hunk here");
 }
 
+/// Review of 13e: reset read the whole buffer, refused past the plugin
+/// read limit (1 MiB), so a hunk of a larger file could not be reset.
+#[test]
+fn reset_hunk_in_a_file_over_a_mebibyte() {
+    let line = "x".repeat(99);
+    let lines: Vec<String> = (0..12_000).map(|i| format!("{i:05}{line}")).collect();
+    let committed = lines.join("\n") + "\n";
+    assert!(committed.len() > 1 << 20);
+    let mut changed = lines.clone();
+    changed[5000] = "CHANGED".into();
+    let buffer = changed.join("\n") + "\n";
+    let (_d, root, mut ed, mut plugins) = signs_session(true, &committed, &buffer);
+    // On disk too, as signs of a file this large come from `git diff` of
+    // the file; an edit undone makes them again.
+    fs::write(root.join("a.txt"), &buffer).unwrap();
+    keys(&mut ed, &mut plugins, "i x esc u");
+    after_the_pause(&mut ed, &mut plugins);
+    assert_eq!(signs(&ed), [(5000, '~')], "{}", ed.message());
+    let v = ed.focus().unwrap();
+    let at = buffer.find("CHANGED").unwrap();
+    ed.set_selection(v, flash_core::Selection::point(at))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "space h r");
+    assert!(buffer_text(&ed) == committed, "{}", ed.message());
+}
+
 #[test]
 fn blame_line_toast_and_line_blame() {
     let (_d, _root, mut ed, mut plugins) = signs_session(true, "1\n2\n", "1\n2\nnew\n");
@@ -3429,6 +3749,48 @@ fn git_model_patches_counts_dates_and_web_urls() {
         eq(M.patch("f", sp("a\nb\nc\n"), sp("a\nB\nc\n"), { 1, 1, 1, 1 }),
             "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-b\n+B\n", "middle")
         eq(M.reset_text(sp("a\nb"), sp("a\nc\n"), { 1, 1, 1, 2 }), "a\nb", "reset to no newline")
+        -- Review of 13e: a reset reads only a window of the buffer (the
+        -- whole text was over the plugin's 1 MiB read limit for a large
+        -- file); it is the same edit as on the whole text, every case.
+        local function starts(t)
+            local out, at = { 0 }, 1
+            while true do
+                local nl = string.find(t, "\n", at, true)
+                if nl == nil then
+                    return out
+                end
+                out[#out + 1] = nl
+                at = nl + 1
+            end
+        end
+        local function apply(t, e)
+            return e and (string.sub(t, 1, e[1]) .. e[3] .. string.sub(t, e[2] + 1)) or t
+        end
+        local cases = {
+            { "a\nb", "a\nc\n", { 1, 1, 1, 2 } },
+            { "a\nb\nc\n", "a\nB\nc\n", { 1, 1, 1, 1 } },
+            { "x\ny\n", "x\nY\nz\n", { 1, 1, 1, 2 } },
+            { "x\n", "x\nn\n", { 1, 0, 1, 1 } },
+            { "a\nb\n", "a\nb", { 2, 1, 2, 0 } },
+            { "a\nb", "a\nb\n", { 2, 0, 2, 1 } },
+            { "a\nb\nc\n", "b\nc\n", { 0, 1, 0, 0 } },
+            { "b\nc\n", "a\nb\nc\n", { 0, 0, 0, 1 } },
+            { "a\nb\nc\nd\n", "a\nd\n", { 1, 2, 1, 0 } },
+            { "a\nb\nc\n", "a\nb\nX\nY\n", { 2, 1, 2, 2 } },
+        }
+        for i, c in cases do
+            local old, now, h = sp(c[1]), c[2], c[3]
+            local whole = apply(now, M.edit(now, M.reset_text(old, sp(now), h)))
+            local first, stop = M.reset_window(h, #sp(now))
+            local s = starts(now)
+            local from = s[first + 1]
+            local to = stop and s[stop + 1] or #now
+            local w = string.sub(now, from + 1, to)
+            local e = M.reset_edit(old, w, first, h)
+            local windowed = e and apply(now, { from + e[1], from + e[2], e[3] }) or now
+            eq(windowed, whole, "window " .. i)
+            eq(whole, c[1], "reset " .. i)
+        end
         local e = M.edit("aé b", "aé c")
         eq(e[1] .. ":" .. e[2] .. ":" .. e[3], "4:5:c", "edit")
         e = M.edit("é", "è")
@@ -3945,6 +4307,19 @@ fn cp_names_judging_and_base64_match_cptui() {
         eq(U.base64_decode("aGVsbG8="), "hello", "base64")
         eq(U.base64_decode("aGk="), "hi", "base64 padding")
         eq(U.base64_decode("a"), nil, "not base64")
+        eq(U.base64_decode(""), "", "empty")
+        eq(U.base64_decode("AA=="), "\0", "one byte")
+        eq(U.base64_decode("aG=k"), nil, "padding inside")
+        eq(U.base64_decode("aGk=aGk="), nil, "padding before the end")
+        eq(U.base64_decode("a*k="), nil, "not an alphabet byte")
+        eq(U.base64_decode("/+8="), "\255\239", "high bytes")
+        -- Review of 13e: a large image (here 1.2 MB) fits the plugin heap
+        -- and is decoded in pieces between pauses.
+        local pauses = 0
+        local big = U.base64_decode(string.rep("QUJD", 400000), function() pauses += 1 end)
+        eq(#big, 1200000, "large")
+        eq(string.sub(big, -6), "ABCABC", "large end")
+        eq(pauses, 6, "paused between pieces")
         local meta = S.decode_meta(S.encode_meta({ id = "A", name = "x \"q\"", source = "main.py", time_limit_ms = 1000 }))
         eq(meta.name, "x \"q\"", "meta round trip")
         eq(meta.time_limit_ms, 1000, "meta int")
@@ -3952,6 +4327,10 @@ fn cp_names_judging_and_base64_match_cptui() {
     )
     .unwrap();
     let mut ed = editor();
+    // The large decode's time is the pauses' to bound (an unoptimized
+    // test build is slow); its memory stays the default heap's.
+    ed.set_option_text(Scope::Global, "plugin-command-ms", "10000")
+        .unwrap();
     let mut plugins = Plugins::default();
     plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
     assert_eq!(ed.message(), "ok");

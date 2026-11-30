@@ -2343,12 +2343,35 @@ fn yank_flashes_the_copied_ranges_until_the_deadline() {
     );
     assert_eq!(s.cells[0], before.cells[0]);
 
-    let due = ed.deadline().expect("the flash schedules its own redraw");
-    assert!(due > now);
-    ed.tick_at(Timestamp::from_nanos(due.as_nanos() - 1));
-    assert!(screen(&ed).underlined[0][0]);
-    assert!(ed.tick_at(due).needs_redraw());
-    assert_eq!(ed.deadline(), None);
+    // Owner, 2026-11-30: it fades out smoothly. Held at full strength,
+    // then eased out, redrawn about every frame until it is gone.
+    assert_eq!(ed.yank_strength(view), 1.0);
+    let mut at = now;
+    let mut strengths = vec![];
+    let mut frames = 0;
+    while let Some(due) = ed.deadline() {
+        assert!(due > at, "the flash schedules its own redraws");
+        frames += 1;
+        assert!(frames < 100, "it ends");
+        let gap = due.as_nanos() - at.as_nanos();
+        if at.as_nanos() - now.as_nanos() >= 120_000_000 {
+            assert!(gap <= 17_000_000, "a frame at most every 16 ms: {gap}");
+        }
+        at = due;
+        assert!(ed.tick_at(due).needs_redraw());
+        let strength = ed.yank_strength(view);
+        // Modifiers (this theme's flash) show until half way.
+        assert_eq!(screen(&ed).underlined[0][0], strength >= 0.5);
+        strengths.push(strength);
+    }
+    assert!(frames >= 10, "smooth: {frames} frames");
+    assert!(
+        strengths.windows(2).all(|w| w[1] <= w[0]),
+        "it only fades: {strengths:?}"
+    );
+    assert_eq!(*strengths.last().unwrap(), 0.0);
+    let total = at.as_nanos() - now.as_nanos();
+    assert!((300_000_000..=500_000_000).contains(&total), "{total}");
     assert_eq!(screen(&ed).underlined[0], before.underlined[0]);
 
     // The primary-only clipboard command flashes just the copied range.
@@ -3079,5 +3102,39 @@ fn render_terminal_clips_to_the_pane() {
         s.cursor,
         Some((8, 0)),
         "a cursor outside the pane is not drawn there"
+    );
+}
+
+/// The `noice` command line: a bordered popup over the views with its
+/// suggestions; Tab past the rows shown scrolls the list so the selected
+/// one stays in view. The default (`auto`) keeps the bottom line.
+#[test]
+fn noice_command_line_scrolls_to_the_selected_suggestion() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("abc"), None);
+    ed.open_view(doc).unwrap();
+    ed.handle(&plain(KeyCode::Char(':')));
+    assert!(screen(&ed).row(23).starts_with(':'), "classic by default");
+    ed.handle(&plain(KeyCode::Esc));
+    ed.set_option_text(flash_core::Scope::Global, "cmdline-style", "noice")
+        .unwrap();
+    ed.handle(&plain(KeyCode::Char(':')));
+    let s = screen(&ed);
+    let top = (0..23).find(|&y| s.row(y).contains("Command")).unwrap();
+    assert!(s.row(top).contains('╭'), "{}", s.row(top));
+    assert_eq!(s.cursor.map(|(_, y)| y), Some(top + 1), "on the input row");
+    // Twelve Tabs: the twelfth suggestion is selected, past the 8 rows.
+    for _ in 0..12 {
+        ed.handle(&plain(KeyCode::Tab));
+    }
+    let (list, selected) = ed.command_suggestions();
+    assert_eq!(selected, Some(11));
+    let s = screen(&ed);
+    let marked: Vec<usize> = (0..23).filter(|&y| s.row(y).contains('▸')).collect();
+    assert_eq!(marked.len(), 1, "one selected row");
+    assert!(
+        s.row(marked[0]).contains(&list[11].label),
+        "{}",
+        s.row(marked[0])
     );
 }

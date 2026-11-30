@@ -971,6 +971,16 @@ static MODAL: &[(&str, &str, Body)] = &[
         "Move the prompt cursor to the end.",
         |ed, _| ed.prompt_edit(Prompt::end),
     ),
+    (
+        "prompt-complete-next",
+        "Complete the command line with the next suggestion.",
+        |ed, _| ed.prompt_complete(true),
+    ),
+    (
+        "prompt-complete-prev",
+        "Complete the command line with the previous suggestion.",
+        |ed, _| ed.prompt_complete(false),
+    ),
 ];
 
 /// `r` widened to whole lines (with terminators); if it already is, one

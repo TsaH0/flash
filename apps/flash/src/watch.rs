@@ -238,7 +238,7 @@ impl State {
                         },
                     );
                 }
-                gone_wds.push(event.wd());
+                gone_wds.push((event.wd(), !flags.contains(ReadFlags::IGNORED)));
                 continue;
             }
             let Some(name) = event.file_name() else {
@@ -267,8 +267,10 @@ impl State {
                 }
             }
         }
-        for wd in gone_wds {
-            self.by_wd.remove(&wd);
+        for (wd, remove_kernel) in gone_wds {
+            if self.by_wd.remove(&wd).is_some() && remove_kernel {
+                let _ = inotify::remove_watch(&self.fd, wd);
+            }
         }
         for (owner, id, events) in batches {
             self.send(owner, id, events);

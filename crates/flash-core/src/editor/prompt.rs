@@ -78,6 +78,32 @@ impl PromptKind {
     }
 }
 
+/// One command-line suggestion: what Tab puts in the input, and what
+/// the list shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSuggestion {
+    /// The whole command line Tab puts in the input.
+    pub insert: String,
+    /// The name shown in the list.
+    pub label: String,
+    /// Its one-line description.
+    pub doc: String,
+    pub kind: SuggestionKind,
+}
+
+/// What a [`CommandSuggestion`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionKind {
+    /// A registered command.
+    Command,
+    /// A short name the command line itself knows (`w`, `q`, `set`, ...).
+    Alias,
+    /// An option, after `set`/`setlocal`.
+    Option,
+    /// A value of the option named after `set`/`setlocal`.
+    Value,
+}
+
 /// An open prompt: a label, the input typed so far, and a cursor in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
@@ -86,6 +112,10 @@ pub struct Prompt {
     input: String,
     /// Byte offset in `input`, on a char boundary.
     cursor: usize,
+    /// While Tab cycles through command-line suggestions: the text typed
+    /// before the first Tab (the suggestions are still for it) and the
+    /// suggestion now in the input. Any edit ends the cycle.
+    completion: Option<(String, usize)>,
 }
 
 impl Prompt {
@@ -96,6 +126,7 @@ impl Prompt {
             label: label.into(),
             input,
             cursor,
+            completion: None,
         }
     }
 
@@ -121,6 +152,25 @@ impl Prompt {
         self.cursor
     }
 
+    /// The suggestion Tab put in the input, while cycling.
+    pub fn completion(&self) -> Option<usize> {
+        self.completion.as_ref().map(|&(_, i)| i)
+    }
+
+    /// What the suggestions are for: the text typed before the first Tab
+    /// while cycling, else the input.
+    pub fn completion_query(&self) -> &str {
+        self.completion.as_ref().map_or(&self.input, |(q, _)| q)
+    }
+
+    /// Puts suggestion `index` (`text`) in the input, with the cursor at
+    /// its end; the suggestions stay those for `query`.
+    pub(crate) fn complete_to(&mut self, query: String, index: usize, text: String) {
+        self.cursor = text.len();
+        self.input = text;
+        self.completion = Some((query, index));
+    }
+
     /// Inserts `s` at the cursor, dropping control characters (so a
     /// pasted newline cannot end up in a file name).
     pub(crate) fn insert(&mut self, s: &str) {
@@ -128,6 +178,7 @@ impl Prompt {
             self.input.insert(self.cursor, c);
             self.cursor += c.len_utf8();
         }
+        self.completion = None;
     }
 
     /// Deletes the char before the cursor.
@@ -136,6 +187,7 @@ impl Prompt {
             self.cursor -= c.len_utf8();
             self.input.remove(self.cursor);
         }
+        self.completion = None;
     }
 
     /// Deletes the char after the cursor.
@@ -143,6 +195,7 @@ impl Prompt {
         if self.cursor < self.input.len() {
             self.input.remove(self.cursor);
         }
+        self.completion = None;
     }
 
     pub(crate) fn left(&mut self) {

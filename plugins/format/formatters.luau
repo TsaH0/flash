@@ -95,7 +95,10 @@ M.BY_LANGUAGE = {
     lua = { { fixed("stylua", "-") } },
     python = {
         { function(file)
-            return { "ruff", "check", "--fix", "--force-exit-zero", "--no-cache", "--select", "I", "--stdin-filename", file, "-" }
+            -- Imports sorted (conform.nvim's ruff_organize_imports): lint
+            -- findings exit 0 (owner, 2026-11-30: it passed a flag ruff
+            -- does not have, `--force-exit-zero`).
+            return { "ruff", "check", "--fix", "--force-exclude", "--select", "I", "--exit-zero", "--no-cache", "--stdin-filename", file, "-" }
         end },
         { function(file)
             return { "ruff", "format", "--force-exclude", "--stdin-filename", file, "-" }

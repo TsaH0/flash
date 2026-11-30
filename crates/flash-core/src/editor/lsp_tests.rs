@@ -473,6 +473,8 @@ fn detaching_or_a_new_session_clears_diagnostics() {
     assert!(!ed.lsp_diagnostics(b).markers);
 }
 
+/// Diagnostics tint their text by default, never underline it (owner,
+/// 2026-11-30: the red underline looked wrong); a hint is not drawn.
 #[test]
 fn diagnostics_are_drawn_with_theme_defaults() {
     let ed = Editor::new(10, 10);
@@ -484,12 +486,78 @@ fn diagnostics_are_drawn_with_theme_defaults() {
     ] {
         let style = ed.theme().get(scope).unwrap_or_default();
         assert!(
-            style
+            !style
                 .attributes
                 .contains(crate::theme::Attributes::UNDERLINE),
             "{scope}: {style:?}"
         );
+        assert_eq!(
+            style.fg != crate::theme::Color::Reset,
+            scope != "diagnostic.hint",
+            "{scope}: {style:?}"
+        );
     }
+}
+
+/// Owner, 2026-11-30: typing `lng` in C++ turned it red mid-word (the
+/// server's "undeclared identifier" for each prefix) and back. Like
+/// Neovim, a batch that arrives while a view of the document is in insert
+/// mode is held, and shown when the last such view leaves it.
+#[test]
+fn diagnostics_wait_while_a_view_of_the_document_is_inserting() {
+    let (mut ed, doc, view) = attached_editor("abc\n");
+    ed.lsp_diagnostics(batch(&ed, doc, 7, &[(0, 1, Severity::Error, "old")]));
+    ed.set_mode(view, ModeId::INSERT);
+    commit_insert(&mut ed, view, 3, " lng");
+    let fx = ed.lsp_diagnostics(batch(&ed, doc, 7, &[(4, 7, Severity::Error, "lng")]));
+    assert!(!fx.markers, "held while inserting");
+    assert_eq!(
+        diagnostic_ranges(&ed, doc),
+        [(0, 1, Some("diagnostic.error".into()))],
+        "the old ones stay, following the edits"
+    );
+    // A newer batch replaces the held one.
+    ed.lsp_diagnostics(batch(&ed, doc, 7, &[(4, 8, Severity::Warning, "w")]));
+    // A second view of the document in normal mode does not release it.
+    let other = ed.open_view(doc).unwrap();
+    ed.set_mode(other, ModeId::NORMAL);
+    assert_eq!(diagnostic_ranges(&ed, doc).len(), 1);
+    let fx = ed.set_mode(view, ModeId::NORMAL);
+    assert!(fx.markers, "shown on leaving insert mode");
+    assert_eq!(
+        diagnostic_ranges(&ed, doc),
+        [(4, 8, Some("diagnostic.warning".into()))]
+    );
+    // Shown once: leaving again changes nothing.
+    ed.set_mode(view, ModeId::INSERT);
+    assert!(!ed.set_mode(view, ModeId::NORMAL).markers);
+}
+
+#[test]
+fn a_held_batch_is_dropped_when_stale_or_detached_and_shown_when_its_view_closes() {
+    let (mut ed, doc, view) = attached_editor("abc\n");
+    ed.set_mode(view, ModeId::INSERT);
+    let held = batch(&ed, doc, 7, &[(0, 1, Severity::Error, "e")]);
+    ed.lsp_diagnostics(held);
+    commit_insert(&mut ed, view, 0, "x");
+    ed.set_mode(view, ModeId::NORMAL);
+    assert!(diagnostic_ranges(&ed, doc).is_empty(), "stale by then");
+
+    ed.set_mode(view, ModeId::INSERT);
+    ed.lsp_diagnostics(batch(&ed, doc, 7, &[(0, 1, Severity::Error, "e")]));
+    ed.lsp_attached(doc, 8);
+    ed.set_mode(view, ModeId::NORMAL);
+    assert!(
+        diagnostic_ranges(&ed, doc).is_empty(),
+        "a new session drops it"
+    );
+
+    let keep = ed.open_view(doc).unwrap();
+    ed.set_mode(view, ModeId::INSERT);
+    ed.lsp_diagnostics(batch(&ed, doc, 8, &[(0, 1, Severity::Error, "e")]));
+    ed.close_view(view).unwrap();
+    assert_eq!(diagnostic_ranges(&ed, doc).len(), 1, "no view is inserting");
+    let _ = keep;
 }
 
 #[test]

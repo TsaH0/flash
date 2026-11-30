@@ -778,6 +778,11 @@ fn json_round_trips_and_refuses_what_has_no_json() {
             r[#r + 1] = json.encode({ 1, "two", true, json.null, { a = 1.5 } })
             r[#r + 1] = json.encode({ b = { 3 }, a = "é\n" })
             r[#r + 1] = json.encode({})
+            -- A border of 3 with a hole and a named key is no array.
+            local holed = { 1, 2, 3, x = 4 }
+            holed[2] = nil
+            local ok, holed_json = pcall(json.encode, holed)
+            r[#r + 1] = ok and holed_json or "refused"
             local v = json.decode('{"x":[1,2,{"y":null}],"s":"\\u00e9"}')
             r[#r + 1] = tostring(#v.x) .. ":" .. tostring(v.x[3].y == json.null) .. ":" .. v.s
             local cyc = {}
@@ -795,7 +800,7 @@ fn json_round_trips_and_refuses_what_has_no_json() {
     .unwrap();
     assert_eq!(
         run(&mut ed, "t"),
-        "[1,\"two\",true,null,{\"a\":1.5}] | {\"a\":\"é\\n\",\"b\":[3]} | [] | 3:true:é | refused | refused | refused | refused | refused | ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        "[1,\"two\",true,null,{\"a\":1.5}] | {\"a\":\"é\\n\",\"b\":[3]} | [] | refused | 3:true:é | refused | refused | refused | refused | refused | ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 }
 

@@ -18,7 +18,11 @@ use crate::text::Text;
 use crate::transaction::Transaction;
 use crate::{ChangeSet, Range, Selection};
 
-const YANK_FLASH_DURATION: Duration = Duration::from_millis(150);
+/// The yank flash (owner, 2026-11-30: a smooth fade, not a blink): held
+/// at full strength, then eased out, redrawn about every frame meanwhile.
+const YANK_FLASH_HOLD: Duration = Duration::from_millis(120);
+const YANK_FLASH_FADE: Duration = Duration::from_millis(280);
+const YANK_FLASH_FRAME: Duration = Duration::from_millis(16);
 
 /// The copied ranges in their original view and text revision.
 #[derive(Debug, Clone)]
@@ -27,7 +31,37 @@ pub(super) struct YankFlash {
     doc: DocumentId,
     revision: Revision,
     ranges: Vec<Range>,
+    start: Timestamp,
     pub(super) due: Timestamp,
+}
+
+impl YankFlash {
+    /// Its strength at `now`: 1 while held, then eased out (smoothstep)
+    /// to 0 at `due`.
+    fn strength(&self, now: Timestamp) -> f32 {
+        let elapsed = now.as_nanos().saturating_sub(self.start.as_nanos());
+        let hold = YANK_FLASH_HOLD.as_nanos() as u64;
+        if elapsed <= hold {
+            return 1.0;
+        }
+        let t = ((elapsed - hold) as f64 / YANK_FLASH_FADE.as_nanos() as f64).min(1.0);
+        (1.0 - t * t * (3.0 - 2.0 * t)) as f32
+    }
+
+    /// Whether its fade has begun by `now` (each frame is drawn).
+    pub(super) fn fading(&self, now: Timestamp) -> bool {
+        now >= self.start.saturating_add(YANK_FLASH_HOLD)
+    }
+
+    /// When it next needs drawing: the fade's start, then every frame
+    /// until `due`.
+    pub(super) fn next_frame(&self, now: Timestamp) -> Timestamp {
+        let fade = self.start.saturating_add(YANK_FLASH_HOLD);
+        if now < fade {
+            return fade;
+        }
+        now.saturating_add(YANK_FLASH_FRAME).min(self.due)
+    }
 }
 
 /// Where an opened file goes ([`Request::Open`], Stage 11b-1).
@@ -540,8 +574,14 @@ impl Editor {
         if relocated {
             self.apply_language(doc);
         }
+        // Delivered now when the answer comes between operations, as a
+        // diagnostics batch is (review of 13e: a hook waiting on the save
+        // ran only at the next key); inside one, at its end.
         if saved_event {
-            self.emit(super::EditorEvent::Saved { doc });
+            closed = closed.or(self.delivering(|ed| {
+                ed.emit(super::EditorEvent::Saved { doc });
+                Effects::default()
+            }));
         }
         let fx = closed.or(Effects {
             message: self.report(Some(message).filter(|m| !m.is_empty())),
@@ -961,7 +1001,11 @@ impl Editor {
                     doc: v.doc(),
                     revision: doc.revision(),
                     ranges,
-                    due: self.now.saturating_add(YANK_FLASH_DURATION),
+                    start: self.now,
+                    due: self
+                        .now
+                        .saturating_add(YANK_FLASH_HOLD)
+                        .saturating_add(YANK_FLASH_FADE),
                 })
             });
         }
@@ -980,6 +1024,16 @@ impl Editor {
             ..Effects::default()
         };
         fx.or(self.exit_select(view))
+    }
+
+    /// How strongly the yank flash shows now, from 1 (just yanked) to 0
+    /// (gone): what [`yank_highlight`](Self::yank_highlight)'s ranges are
+    /// drawn at.
+    pub fn yank_strength(&self, view: ViewId) -> f32 {
+        self.yank_flash
+            .as_ref()
+            .filter(|f| f.view == view)
+            .map_or(0.0, |f| f.strength(self.now))
     }
 
     /// The ranges briefly highlighted after a yank in this view.
@@ -1109,12 +1163,22 @@ impl Editor {
         if insert {
             let _ = self.checkpoint(view);
         }
+        const MAX_REPEAT_BYTES: usize = 64 << 20;
+        let reps = count.max(1);
+        if values.iter().any(|v| {
+            v.len()
+                .saturating_mul(2)
+                .checked_mul(reps)
+                .is_none_or(|n| n > MAX_REPEAT_BYTES)
+        }) {
+            return self.notify("repeat too large");
+        }
         // A line ending is `\n` or `\r\n`; a lone `\r` is content (B20).
         let linewise = values.iter().any(|v| v.ends_with('\n'));
         let fx = self.edit(view, false, |text, sel, ending| {
             let pieces: Vec<String> = values
                 .iter()
-                .map(|v| with_line_ending(v, ending.as_str()).repeat(count.max(1)))
+                .map(|v| with_line_ending(v, ending.as_str()).repeat(reps))
                 .collect();
             let last = pieces.last().cloned().unwrap_or_default();
             let mut edits = Vec::with_capacity(sel.ranges().len());
@@ -1188,10 +1252,20 @@ impl Editor {
             Ok(_) => return Effects::default(),
             Err(e) => return self.notify(e),
         };
+        const MAX_REPEAT_BYTES: usize = 64 << 20;
+        let reps = count.max(1);
+        if values.iter().any(|v| {
+            v.len()
+                .saturating_mul(2)
+                .checked_mul(reps)
+                .is_none_or(|n| n > MAX_REPEAT_BYTES)
+        }) {
+            return self.notify("repeat too large");
+        }
         let fx = self.edit(view, false, |text, sel, ending| {
             let pieces: Vec<String> = values
                 .iter()
-                .map(|v| with_line_ending(v, ending.as_str()).repeat(count.max(1)))
+                .map(|v| with_line_ending(v, ending.as_str()).repeat(reps))
                 .collect();
             let last = pieces.last().cloned().unwrap_or_default();
             // Empty ranges take no piece (Helix skips them before taking

@@ -322,6 +322,13 @@ impl Host {
                 // Undone before any event is delivered: none of its hooks
                 // runs (owner review of 12c).
                 editor.remove_owner(owner);
+                self.shared.tasks.borrow_mut().drop_owner(owner);
+                self.shared.services.borrow_mut().drop_owner(owner);
+                self.shared.costs.borrow_mut().remove(&owner);
+                self.shared.errors.borrow_mut().remove(&owner);
+                if init {
+                    self.shared.init.set(None);
+                }
                 editor.flush_events();
                 self.collect();
                 Err(e)
@@ -885,13 +892,15 @@ impl Host {
         let shared = Rc::clone(&self.shared);
         let lua = &self.lua;
         let result = boundary::enter(lua, &shared, owner, due, editor, |h| {
+            let args = match answer {
+                None => None,
+                Some(answer) => Some(tasks::answer_values(lua, answer)?),
+            };
             slot.raw_set("h", h)?;
             shared.current_task.set(Some(id));
-            let resumed = match answer {
+            let resumed = match args {
                 None => thread.resume::<mlua::MultiValue>(handle),
-                Some(answer) => {
-                    thread.resume::<mlua::MultiValue>(tasks::answer_values(lua, answer)?)
-                }
+                Some(values) => thread.resume::<mlua::MultiValue>(values),
             };
             shared.current_task.set(None);
             slot.raw_set("h", mlua::Value::Nil)?;

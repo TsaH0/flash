@@ -1,0 +1,270 @@
+//! Configurable TUI command-line overlays (`noice` and `flow` styles) with
+//! selectable placement, border glyphs, and live typing suggestions.
+
+use flash_core::theme::{Attributes, Color, Style, UiStyles};
+use flash_core::{CmdlineBorder, CmdlinePosition, CmdlineStyle, Editor, Prompt, PromptKind};
+
+use super::{prompt_line, put_text, text_width};
+use crate::grid::Grid;
+
+const BOLD: Style = Style {
+    fg: Color::Reset,
+    bg: Color::Reset,
+    attributes: Attributes::BOLD,
+};
+
+/// The most suggestion rows shown; the list scrolls to the selected one.
+const ROWS_MAX: usize = 8;
+
+const DIM: Style = Style {
+    fg: Color::Reset,
+    bg: Color::Reset,
+    attributes: Attributes::DIM,
+};
+
+struct BorderChars {
+    tl: &'static str,
+    tr: &'static str,
+    bl: &'static str,
+    br: &'static str,
+    h: &'static str,
+    v: &'static str,
+    ml: &'static str,
+    mr: &'static str,
+}
+
+fn border_chars(border: CmdlineBorder) -> Option<BorderChars> {
+    Some(match border {
+        CmdlineBorder::Rounded => BorderChars {
+            tl: "╭",
+            tr: "╮",
+            bl: "╰",
+            br: "╯",
+            h: "─",
+            v: "│",
+            ml: "├",
+            mr: "┤",
+        },
+        CmdlineBorder::Single => BorderChars {
+            tl: "┌",
+            tr: "┐",
+            bl: "└",
+            br: "┘",
+            h: "─",
+            v: "│",
+            ml: "├",
+            mr: "┤",
+        },
+        CmdlineBorder::Double => BorderChars {
+            tl: "╔",
+            tr: "╗",
+            bl: "╚",
+            br: "╝",
+            h: "═",
+            v: "║",
+            ml: "╠",
+            mr: "╣",
+        },
+        CmdlineBorder::Heavy => BorderChars {
+            tl: "┏",
+            tr: "┓",
+            bl: "┗",
+            br: "┛",
+            h: "━",
+            v: "┃",
+            ml: "┣",
+            mr: "┫",
+        },
+        CmdlineBorder::None => return None,
+    })
+}
+
+fn prompt_title(prompt: &Prompt) -> &'static str {
+    match prompt.kind() {
+        PromptKind::Command => " Command ",
+        PromptKind::Search { backward: false } => " Search ",
+        PromptKind::Search { backward: true } => " Search Back ",
+        PromptKind::Regex(_) => " Regex ",
+        PromptKind::Shell(_) => " Shell ",
+        PromptKind::Open => " Open ",
+        PromptKind::SaveAs(_) => " Save As ",
+        k if k.is_question() => " Confirm ",
+        _ => " Prompt ",
+    }
+}
+
+/// Draws a floating (`noice`) or top-palette (`flow`) command line in the TUI
+/// when configured, returning the cursor cell `(x, y)` if handled.
+pub(super) fn draw_cmdline(
+    grid: &mut Grid,
+    editor: &Editor,
+    (width, text_rows): (u16, u16),
+    ui: &UiStyles,
+) -> Option<(u16, u16)> {
+    let prompt = editor.prompt()?;
+    let style = editor.cmdline_style();
+    if !matches!(style, CmdlineStyle::Noice | CmdlineStyle::Flow) {
+        return None;
+    }
+    if width < 20 || text_rows < 3 {
+        return None;
+    }
+
+    let (suggestions, selected) = editor.command_suggestions();
+    let shown = suggestions.len().min(ROWS_MAX);
+    let border = border_chars(editor.cmdline_border());
+    let has_border = border.is_some();
+
+    let (box_x, box_y, box_w, box_h, sug_rows) = match style {
+        CmdlineStyle::Flow => {
+            // Flow Control style: wide top-anchored command palette + live list.
+            let w = width.min(104);
+            let x = (width - w) / 2;
+            let max_sugs =
+                usize::from(text_rows.saturating_sub(if has_border { 4 } else { 2 })).min(shown);
+            let extra = if max_sugs > 0 {
+                max_sugs as u16 + u16::from(has_border)
+            } else {
+                0
+            };
+            let h = (if has_border { 3 } else { 1 } + extra).min(text_rows);
+            (x, 0u16, w, h, max_sugs)
+        }
+        CmdlineStyle::Noice => {
+            let pos = editor.cmdline_position();
+            let w = match pos {
+                CmdlinePosition::TopRight => (width / 2).clamp(28.min(width), 58.min(width)),
+                _ => ((width * 3) / 5).clamp(32.min(width), 78.min(width)),
+            };
+            let max_sugs =
+                usize::from(text_rows.saturating_sub(if has_border { 5 } else { 3 })).min(shown);
+            let extra = if max_sugs > 0 {
+                max_sugs as u16 + u16::from(has_border)
+            } else {
+                0
+            };
+            let h = (if has_border { 3 } else { 1 } + extra).min(text_rows);
+            let x = match pos {
+                CmdlinePosition::TopRight => width.saturating_sub(w + 1),
+                _ => (width - w) / 2,
+            };
+            let y = match pos {
+                CmdlinePosition::Center => (text_rows / 5).min(text_rows.saturating_sub(h)),
+                CmdlinePosition::TopRight | CmdlinePosition::Top => {
+                    1u16.min(text_rows.saturating_sub(h))
+                }
+                CmdlinePosition::Bottom => text_rows.saturating_sub(h + 1),
+            };
+            (x, y, w, h, max_sugs)
+        }
+        _ => return None,
+    };
+
+    let right = (box_x + box_w).min(width);
+    let bottom = (box_y + box_h).min(text_rows);
+
+    // Fill background.
+    for y in box_y..bottom {
+        grid.fill(box_x, y, right, ui.popup);
+    }
+
+    // Optional border & title.
+    let (inner_x, inner_right, input_y) = if let Some(b) = &border {
+        let bs = ui.popup_border;
+        grid.put(box_x, box_y, right, b.tl, 1, bs, false);
+        for x in (box_x + 1)..right.saturating_sub(1) {
+            grid.put(x, box_y, right, b.h, 1, bs, false);
+        }
+        grid.put(right - 1, box_y, right, b.tr, 1, bs, false);
+
+        for y in (box_y + 1)..bottom.saturating_sub(1) {
+            grid.put(box_x, y, right, b.v, 1, bs, false);
+            grid.put(right - 1, y, right, b.v, 1, bs, false);
+        }
+        if bottom > box_y + 1 {
+            let by = bottom - 1;
+            grid.put(box_x, by, right, b.bl, 1, bs, false);
+            for x in (box_x + 1)..right.saturating_sub(1) {
+                grid.put(x, by, right, b.h, 1, bs, false);
+            }
+            grid.put(right - 1, by, right, b.br, 1, bs, false);
+        }
+
+        let title = prompt_title(prompt);
+        let tw = text_width(title).min(usize::from(box_w.saturating_sub(4))) as u16;
+        if tw > 0 {
+            put_text(grid, box_x + 2, box_y, tw, title, 0, ui.popup.patch(BOLD));
+        }
+
+        (box_x + 2, right.saturating_sub(2), box_y + 1)
+    } else {
+        (box_x + 1, right.saturating_sub(1), box_y)
+    };
+
+    // Prompt input line.
+    let (line, at) = prompt_line(prompt);
+    let cols = usize::from(inner_right.saturating_sub(inner_x)).max(1);
+    let skip = if at >= cols { at + 1 - cols } else { 0 };
+    put_text(grid, inner_x, input_y, cols as u16, &line, skip, ui.popup);
+
+    let cursor_x = inner_x + (at - skip).min(cols - 1) as u16;
+    let cursor_y = input_y;
+
+    // Live suggestions dropdown rows.
+    if sug_rows > 0 {
+        let mut sy = input_y + 1;
+        if let Some(b) = &border
+            && sy < bottom.saturating_sub(1)
+        {
+            let bs = ui.popup_border;
+            grid.put(box_x, sy, right, b.ml, 1, bs, false);
+            for x in (box_x + 1)..right.saturating_sub(1) {
+                grid.put(x, sy, right, b.h, 1, bs, false);
+            }
+            grid.put(right - 1, sy, right, b.mr, 1, bs, false);
+            sy += 1;
+        }
+        // The first row shown: the selected suggestion stays in view.
+        let first = selected.map_or(0, |i| (i + 1).saturating_sub(sug_rows));
+        let row_left = if has_border { box_x + 1 } else { box_x };
+        let row_right = if has_border { right - 1 } else { right };
+        let row_w = row_right.saturating_sub(row_left);
+        for (i, sug) in suggestions.iter().enumerate().skip(first).take(sug_rows) {
+            let is_selected = selected == Some(i);
+            if sy >= bottom - u16::from(has_border) {
+                break;
+            }
+            let row_style = if is_selected {
+                ui.popup_selected
+            } else {
+                ui.popup
+            };
+            grid.fill(row_left, sy, row_right, row_style);
+            let marker = if is_selected { "▸ " } else { "  " };
+            let name_col = row_left + 2;
+            put_text(grid, row_left, sy, 2, marker, 0, row_style.patch(BOLD));
+            let name_w = text_width(&sug.label).min(usize::from(row_w.saturating_sub(4))) as u16;
+            put_text(
+                grid,
+                name_col,
+                sy,
+                name_w,
+                &sug.label,
+                0,
+                if is_selected {
+                    row_style.patch(BOLD)
+                } else {
+                    row_style
+                },
+            );
+            let desc_x = name_col + name_w + 2;
+            if desc_x + 4 < row_right && !sug.doc.is_empty() {
+                let avail = row_right.saturating_sub(desc_x + 1);
+                put_text(grid, desc_x, sy, avail, &sug.doc, 0, row_style.patch(DIM));
+            }
+            sy += 1;
+        }
+    }
+
+    Some((cursor_x, cursor_y))
+}

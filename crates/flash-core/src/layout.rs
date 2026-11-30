@@ -775,6 +775,24 @@ fn lay_row(
     tab: NonZeroU8,
     width: usize,
 ) -> Option<RowEnd> {
+    let len = line_end.saturating_sub(start);
+    if len > 0 && len < width {
+        let mut ascii = true;
+        for chunk in text.byte_chunks(start..line_end) {
+            if !chunk.iter().all(|&b| (0x20..=0x7E).contains(&b)) {
+                ascii = false;
+                break;
+            }
+        }
+        if ascii {
+            return Some(RowEnd {
+                end: line_end,
+                end_col: col0 + len,
+                read: line_end,
+                last: true,
+            });
+        }
+    }
     let (mut pos, mut col) = (start, col0);
     let mut brk: Option<(usize, usize)> = None;
     if start < line_end {

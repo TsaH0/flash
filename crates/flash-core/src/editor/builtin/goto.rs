@@ -570,12 +570,14 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
     ),
     ("scroll-up", "Scroll up count rows (z k).", |ed, cx| {
         on_view(ed, cx, |ed, v| {
-            ed.scroll_view_by(v, -(cx.count() as isize), false)
+            let rows = isize::try_from(cx.count()).unwrap_or(isize::MAX);
+            ed.scroll_view_by(v, -rows, false)
         })
     }),
     ("scroll-down", "Scroll down count rows (z j).", |ed, cx| {
         on_view(ed, cx, |ed, v| {
-            ed.scroll_view_by(v, cx.count() as isize, false)
+            let rows = isize::try_from(cx.count()).unwrap_or(isize::MAX);
+            ed.scroll_view_by(v, rows, false)
         })
     }),
     (

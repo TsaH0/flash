@@ -98,19 +98,23 @@ impl Highlights {
                 Some(found) => found,
                 None => {
                     let span = bytes_of(text, window);
-                    // From up to `OVERRUN` bytes before too, so a match
-                    // that starts before the window (a layout mark, a
-                    // scrolled-off row, or an earlier line: `one\ntwo`,
-                    // owner review 5) is underlined where it shows (Stage
-                    // 10b). Only matches reaching the window are kept.
-                    let from = text.floor_char_boundary(span.start.saturating_sub(OVERRUN));
-                    let read = span.end.saturating_add(OVERRUN).min(text.byte_len());
-                    self.bytes += read.saturating_sub(from);
-                    let mut found = matcher
-                        .find_window(text, from..span.end, OVERRUN)
-                        .unwrap_or_default();
-                    found.retain(|m| m.end > span.start);
-                    found
+                    if span.is_empty() {
+                        Vec::new()
+                    } else {
+                        // From up to `OVERRUN` bytes before too, so a match
+                        // that starts before the window (a layout mark, a
+                        // scrolled-off row, or an earlier line: `one\ntwo`,
+                        // owner review 5) is underlined where it shows (Stage
+                        // 10b). Only matches reaching the window are kept.
+                        let from = text.floor_char_boundary(span.start.saturating_sub(OVERRUN));
+                        let read = span.end.saturating_add(OVERRUN).min(text.byte_len());
+                        self.bytes += read.saturating_sub(from);
+                        let mut found = matcher
+                            .find_window(text, from..span.end, OVERRUN)
+                            .unwrap_or_default();
+                        found.retain(|m| m.end > span.start);
+                        found
+                    }
                 }
             };
             self.this.insert(key, found);

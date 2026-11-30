@@ -1001,7 +1001,7 @@ fn run_loop(
         }
         // A take due from the last frame: now if no input is waiting, or
         // if it has waited RUN_DUE_MAX behind input.
-        if schedule.begin(Instant::now(), first.is_some()) {
+        if schedule.begin(Instant::now(), input_first) {
             let (fx, ended) = take_runs(editor, workers.runner, workers.run_counts);
             redraw |= fx.needs_redraw();
             full_redraw |= ended;
@@ -1021,7 +1021,7 @@ fn run_loop(
             full_redraw |= handled.suspended;
             resumed |= handled.suspended;
         }
-        if picks.begin(Instant::now(), first.is_some()) {
+        if picks.begin(Instant::now(), input_first) {
             redraw |= take_picks(editor, workers.picker, workers.pick_counts, &mut picks);
             let requests_at = timed.then(Instant::now);
             let handled = handle_requests(

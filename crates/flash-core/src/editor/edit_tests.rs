@@ -223,6 +223,23 @@ fn unindent_with_a_huge_count_removes_all_leading_whitespace() {
 }
 
 #[test]
+fn a_huge_repeat_count_is_refused_not_allocated() {
+    // `>`, `] space` and paste repeat their text `count` times: a count
+    // past the cap leaves the text alone instead of aborting on the
+    // allocation.
+    let huge = Context {
+        count: std::num::NonZeroUsize::new(usize::MAX / 2 + 1),
+        ..Context::default()
+    };
+    for command in ["indent", "add-newline-below", "paste-after"] {
+        let (mut ed, v) = editor("x\n");
+        press(&mut ed, "y");
+        ed.run_named(command, &huge);
+        assert_eq!(text(&ed, v), "x\n", "{command}");
+    }
+}
+
+#[test]
 fn join_lines() {
     let (mut ed, v) = editor("a\n  b\nc");
     press(&mut ed, "J");
