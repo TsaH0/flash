@@ -1019,3 +1019,40 @@ fn review_a_capture_tie_is_broken_by_its_index() {
         );
     }
 }
+
+// ---- Stage 13c-3 D8: the syntax node at an offset, for plugins ----
+
+#[test]
+fn a_plugin_gets_the_named_nodes_around_an_offset() {
+    let src = "fn a(x: u8) {\n    x;\n}\n";
+    let at = src.find("x;").unwrap();
+    let (mut ed, v, mut sx, mut st) = objects_editor(src, "a.rs", 0);
+    let p = ed.new_owner("p").unwrap();
+    ed.ask_plugin_syntax_node(p, 4, v, at);
+    settle(&mut ed, &mut sx, &mut st);
+    let answers = ed.take_plugin_answers();
+    let [(owner, 4, flash_core::IoAnswer::Node(Some(nodes)))] = answers.as_slice() else {
+        panic!("{answers:?}");
+    };
+    assert_eq!(*owner, p);
+    let kinds: Vec<&str> = nodes.iter().map(|n| n.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "identifier",
+            "expression_statement",
+            "block",
+            "function_item",
+            "source_file"
+        ]
+    );
+    assert_eq!((nodes[0].start, nodes[0].end), (at, at + 1));
+    // A document without a language: none, at once.
+    let plain = ed.open(flash_core::Text::from("x"), None);
+    let pv = ed.open_view(plain).unwrap();
+    ed.ask_plugin_syntax_node(p, 5, pv, 0);
+    assert_eq!(
+        ed.take_plugin_answers(),
+        [(p, 5, flash_core::IoAnswer::Node(None))]
+    );
+}

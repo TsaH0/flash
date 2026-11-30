@@ -96,6 +96,38 @@ impl Transaction {
         walk.finish(selection)
     }
 
+    /// One edit near each range's head, from `make` (the indent rules,
+    /// DECISIONS 165). An edit's `from..to` is clamped so it starts after
+    /// the previous range's edit and ends before the next range; the head
+    /// lands `head_at` bytes after its start. A cursor stays a cursor; a
+    /// range keeps its anchor (mapped) with the head moved.
+    pub(crate) fn at_heads(
+        text: &Text,
+        selection: &Selection,
+        mut make: impl FnMut(&Range) -> Result<crate::indent::HeadEdit, TransactionError>,
+    ) -> Result<Transaction, TransactionError> {
+        selection.validate(text)?;
+        let ranges = selection.ranges();
+        let mut walk = Walk::new(text, selection);
+        for (i, r) in ranges.iter().enumerate() {
+            let e = make(r)?;
+            let h = r.head();
+            let limit = ranges.get(i + 1).map_or(text.byte_len(), |n| n.start());
+            let from = e.from.max(walk.old).min(h);
+            let to = e.to.min(limit).max(h);
+            let n = walk.edit(from, to, &e.insert)?;
+            let head = n + e.head_at;
+            let end = n + e.insert.len();
+            let a = r.anchor();
+            walk.push(match a.cmp(&h) {
+                Ordering::Equal => Range::point(head),
+                Ordering::Less => Range::new(n - (from - a.min(from)), head),
+                Ordering::Greater => Range::new(end + a.saturating_sub(to), head),
+            });
+        }
+        walk.finish(selection)
+    }
+
     /// Deletes every range's text. Every range becomes a cursor where its
     /// text was.
     pub fn delete(text: &Text, selection: &Selection) -> Result<Transaction, TransactionError> {

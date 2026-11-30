@@ -1,0 +1,32 @@
+# Git (Stage 13b): bundled, loaded on first use.
+name = "git"
+api = 1
+# Its defaults grant these (design §2); [plugins.git] allow = [...] in
+# config.toml replaces them.
+capabilities = ["run:git", "fs.read:.", "open:."]
+commands = [
+    ["git", "Toggle the git panel: status, diffs, branches, log, commit"],
+    ["git-do", "A git panel key's action (bound in the panel only)"],
+    ["git-hunk-next", "Go to the next changed hunk of the file (against the index)"],
+    ["git-hunk-prev", "Go to the previous changed hunk of the file"],
+    ["git-hunk-stage", "Stage the hunk under the cursor (its lines as the buffer has them)"],
+    ["git-hunk-reset", "Put the index's lines back in place of the hunk under the cursor"],
+    ["git-hunk-preview", "Show the hunk under the cursor: its removed and added lines"],
+    ["git-blame-line", "Who last changed the cursor's line, when and why (a toast)"],
+    ["git-browse", "The web page of the file at HEAD and the cursor's line (opened with a run:xdg-open grant)"],
+    ["git-blame-toggle", "Show who last changed the cursor's line, at its end, as it rests"],
+    ["git-start", "Start git's signs and branch (the status line runs it at startup)"],
+]
+# Helix's own ]g / [g for hunks; space h for the hunk actions (space g is
+# the panel) (Stage 13e).
+keys = [
+    ["normal", "space g", "git"],
+    ["normal", "] g", "git-hunk-next"],
+    ["normal", "[ g", "git-hunk-prev"],
+    ["normal", "space h s", "git-hunk-stage"],
+    ["normal", "space h r", "git-hunk-reset"],
+    ["normal", "space h p", "git-hunk-preview"],
+    ["normal", "space h b", "git-blame-line"],
+    ["normal", "space h B", "git-browse"],
+    ["normal", "space u b", "git-blame-toggle"],
+]

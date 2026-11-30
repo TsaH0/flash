@@ -144,6 +144,7 @@ fn kind_of(body: &ReplyBody) -> String {
         | ReplyBody::Symbols(_) => "empty".into(),
         ReplyBody::Failed(m) => format!("failed: {m}"),
         ReplyBody::TimedOut => "timed out".into(),
+        ReplyBody::Json(_) => "json".into(),
     }
 }
 

@@ -203,7 +203,7 @@ fn compose(
             height: rect.height.min(height.saturating_sub(rect.y)),
             ..rect
         };
-        let at = draw_view(grid, scratch, editor, id, rect, use_layout, &ui);
+        let at = draw_pane(grid, scratch, editor, id, rect, use_layout, &ui);
         if focus == Some(id) {
             cursor = at;
         }
@@ -242,10 +242,16 @@ fn compose(
             }
         }
     }
+    // Docks beside the tiles, then floats over them (Stage 13a-1).
+    if let Some(at) = draw_panels(grid, scratch, editor, use_layout, &ui, height) {
+        cursor = Some(at);
+    }
     // The popup over the text, near the focused view's cursor (Stage 10).
     if let Some(at) = cursor {
         draw_popup(grid, editor, at, (width, height.saturating_sub(1)), &ui);
     }
+    // Toasts above the status line, newest lowest (Stage 13c D3).
+    draw_toasts(grid, editor, (width, height.saturating_sub(1)));
     // The picker over the views (Stage 11c-2); the cursor on its query.
     let text_rows = height.saturating_sub(1);
     if let Some((x, y)) = picker::draw_picker(grid, editor, (width, text_rows), &ui) {
@@ -329,9 +335,9 @@ fn draw_bottom(
         focus,
         doc,
         selection,
-        line,
-        column,
+        (line, column),
         show_latency.then_some(latency_ns),
+        usize::from(width),
     );
     grid.fill(0, bottom, width, ui.statusline);
     put_text(grid, 0, bottom, width, &status, 0, ui.statusline);
@@ -344,6 +350,105 @@ fn draw_bottom(
 
 /// Paints one row's line-number cell at `(x, y)`, `gutter` columns wide:
 /// the number right-aligned and a space after it, or blank (Stage 11a).
+/// What the decorations of one line draw (Stage 13c): its sign, its
+/// background, its end-of-line text.
+#[derive(Default)]
+struct LineDecor {
+    sign: Option<(char, Style)>,
+    background: Option<Style>,
+    text: Option<(String, Style)>,
+}
+
+/// The decorated lines among `lines` of `doc`, by line: only markers with
+/// a decoration, found through the byte range of those lines. Empty
+/// (no allocation) when the document has none.
+fn line_decor(
+    editor: &Editor,
+    doc: &Document,
+    lines: std::ops::Range<usize>,
+) -> std::collections::BTreeMap<usize, LineDecor> {
+    let mut out = std::collections::BTreeMap::new();
+    let markers = doc.markers();
+    if !markers.has_decor() || lines.is_empty() {
+        return out;
+    }
+    let text = doc.text();
+    let last = lines.end.min(text.line_count()).saturating_sub(1);
+    let (Ok(a), Ok(b)) = (text.line_range(lines.start), text.line_range(last)) else {
+        return out;
+    };
+    markers.for_each_in(a.start..=b.end, |m| {
+        let Some(d) = markers.decor(m.id) else {
+            return;
+        };
+        let Ok(line) = text.line_of_offset(m.start) else {
+            return;
+        };
+        let entry: &mut LineDecor = out.entry(line).or_default();
+        if let Some(s) = d.sign {
+            entry.sign = Some((s.ch, editor.scope_style(s.scope)));
+        }
+        if let Some(scope) = d.line_scope {
+            entry.background = Some(editor.scope_style(scope));
+        }
+        if let Some((t, scope)) = &d.text {
+            entry.text = Some((t.to_string(), editor.scope_style(*scope)));
+        }
+    });
+    out
+}
+
+/// The sign column's cells of row `y`: blank in the gutter's style, the
+/// sign if any.
+fn draw_sign(
+    grid: &mut Grid,
+    x: u16,
+    y: u16,
+    width: u16,
+    sign: Option<(char, Style)>,
+    ui: &UiStyles,
+) {
+    if width == 0 {
+        return;
+    }
+    grid.fill(x, y, x + width, ui.linenr);
+    if let Some((ch, style)) = sign {
+        let mut buf = [0u8; 4];
+        put_text(
+            grid,
+            x,
+            y,
+            1,
+            ch.encode_utf8(&mut buf),
+            0,
+            ui.linenr.patch(style),
+        );
+    }
+}
+
+/// End-of-line virtual text: one cell after the line's end (at visual
+/// column `end` of the row drawn at `x0`), clipped at `right`.
+fn draw_eol_text(
+    grid: &mut Grid,
+    x0: u16,
+    y: u16,
+    end: usize,
+    right: u16,
+    text: &str,
+    style: Style,
+) {
+    let x = usize::from(x0) + end + 1;
+    if x >= usize::from(right) {
+        return;
+    }
+    let x = x as u16;
+    let room = usize::from(right - x);
+    let cells = text_width(text).min(room);
+    if cells > 0 {
+        put_text(grid, x, y, cells as u16, text, 0, style);
+    }
+}
+
 fn draw_label(grid: &mut Grid, x: u16, y: u16, gutter: u16, label: Option<Label>, ui: &UiStyles) {
     let style = match label {
         Some(l) if l.current => ui.linenr_selected,
@@ -354,6 +459,229 @@ fn draw_label(grid: &mut Grid, x: u16, y: u16, gutter: u16, label: Option<Label>
         let digits = usize::from(gutter.saturating_sub(1));
         let text = format!("{:>digits$}", l.number);
         put_text(grid, x, y, gutter.saturating_sub(1), &text, 0, style);
+    }
+}
+
+/// [`draw_view`], then the cursor's row in `ui.cursor-line` where the
+/// view's `cursor-line` is on.
+fn draw_pane(
+    grid: &mut Grid,
+    scratch: &mut Scratch,
+    editor: &Editor,
+    id: ViewId,
+    rect: Rect,
+    use_layout: bool,
+    ui: &UiStyles,
+) -> Option<(u16, u16)> {
+    // A terminal pane draws its program's screen (Stage 13d-2 D6).
+    if let Some(screen) = editor
+        .view(id)
+        .and_then(|v| editor.terminal_screen(v.doc()))
+    {
+        return draw_terminal(grid, screen, rect, ui);
+    }
+    let at = draw_view(grid, scratch, editor, id, rect, use_layout, ui);
+    if let Some((_, y)) = at
+        && editor.view(id).is_some_and(|v| v.options().cursor_line)
+    {
+        grid.patch(rect.x, y, rect.x + rect.width, ui.cursor_line);
+    }
+    at
+}
+
+/// A terminal's screen in `rect`: top-left aligned, clipped, the rest
+/// blank, each cell's colors over `ui.text` (its default colors are the
+/// text's). Returns where its cursor is, if shown and inside `rect`.
+fn draw_terminal(
+    grid: &mut Grid,
+    screen: &flash_core::term::TermScreen,
+    rect: Rect,
+    ui: &UiStyles,
+) -> Option<(u16, u16)> {
+    let right = rect.x + rect.width;
+    for y in 0..rect.height {
+        let row = rect.y + y;
+        grid.fill(rect.x, row, right, ui.text);
+        if y >= screen.rows {
+            continue;
+        }
+        let mut x = 0;
+        while x < screen.cols.min(rect.width) {
+            let Some(cell) = screen.cell(x, y) else {
+                break;
+            };
+            let cells = if cell.wide { 2 } else { 1 };
+            let style = ui.text.patch(cell.style);
+            if cell.symbol.is_empty() || cell.symbol == " " {
+                grid.fill(rect.x + x, row, (rect.x + x + cells).min(right), style);
+            } else if x + cells <= rect.width {
+                put_grapheme(
+                    grid,
+                    rect.x + x,
+                    row,
+                    right,
+                    &cell.symbol,
+                    usize::from(cells),
+                    style,
+                );
+            } else {
+                // A wide cell cut by the pane's edge.
+                grid.fill(rect.x + x, row, right, style);
+            }
+            x += cells;
+        }
+    }
+    let (cx, cy) = screen.cursor?;
+    (cx < rect.width && cy < rect.height).then_some((rect.x + cx, rect.y + cy))
+}
+
+/// The panels: each dock's title row, border and hairlines around its
+/// panes; each float's frame (cleared to `ui.popup`), title and header
+/// in its top border, footer in its bottom one, hairlines with their
+/// junctions, then its panes. Returns where the focused pane's cursor is,
+/// if a pane has the focus.
+fn draw_panels(
+    grid: &mut Grid,
+    scratch: &mut Scratch,
+    editor: &Editor,
+    use_layout: bool,
+    ui: &UiStyles,
+    height: u16,
+) -> Option<(u16, u16)> {
+    let focus = editor.focus();
+    let mut cursor = None;
+    let rows = height.saturating_sub(1);
+    for panel in editor.panels() {
+        let Some(frame) = panel.frame else {
+            continue;
+        };
+        if frame.y >= rows {
+            continue;
+        }
+        let border = ui.panel_border;
+        let right = frame.x + frame.width;
+        let bottom = (frame.y + frame.height).min(rows);
+        match panel.kind {
+            flash_core::PanelKind::Dock { side, .. } => {
+                // The title row across the dock; a side dock's border
+                // column faces the tiles.
+                for x in frame.x..right {
+                    grid.put(x, frame.y, right, "─", 1, border, false);
+                }
+                rail(grid, frame.x, frame.y, right, panel.title, panel.header, ui);
+                let column = match side {
+                    flash_core::DockSide::Left => Some(right - 1),
+                    flash_core::DockSide::Right => Some(frame.x),
+                    flash_core::DockSide::Bottom => None,
+                };
+                if let Some(cx) = column {
+                    for y in frame.y + 1..bottom {
+                        grid.put(cx, y, cx + 1, "│", 1, border, false);
+                    }
+                }
+                for &hx in panel.hairlines {
+                    for y in frame.y + 1..bottom {
+                        grid.put(hx, y, hx + 1, "│", 1, border, false);
+                    }
+                }
+            }
+            flash_core::PanelKind::Float { .. } => {
+                for y in frame.y..bottom {
+                    grid.fill(frame.x, y, right, ui.popup);
+                }
+                let last = frame.y + frame.height - 1;
+                for x in frame.x + 1..right - 1 {
+                    grid.put(x, frame.y, right, "─", 1, border, false);
+                    if last < rows {
+                        grid.put(x, last, right, "─", 1, border, false);
+                    }
+                }
+                grid.put(frame.x, frame.y, right, "╭", 1, border, false);
+                grid.put(right - 1, frame.y, right, "╮", 1, border, false);
+                for y in frame.y + 1..last.min(rows) {
+                    grid.put(frame.x, y, right, "│", 1, border, false);
+                    grid.put(right - 1, y, right, "│", 1, border, false);
+                }
+                if last < rows {
+                    grid.put(frame.x, last, right, "╰", 1, border, false);
+                    grid.put(right - 1, last, right, "╯", 1, border, false);
+                }
+                for &hx in panel.hairlines {
+                    grid.put(hx, frame.y, hx + 1, "┬", 1, border, false);
+                    for y in frame.y + 1..last.min(rows) {
+                        grid.put(hx, y, hx + 1, "│", 1, border, false);
+                    }
+                    if last < rows {
+                        grid.put(hx, last, hx + 1, "┴", 1, border, false);
+                    }
+                }
+                rail(
+                    grid,
+                    frame.x + 1,
+                    frame.y,
+                    right - 1,
+                    panel.title,
+                    panel.header,
+                    ui,
+                );
+                if last < rows && !panel.footer.is_empty() {
+                    let cells =
+                        text_width(panel.footer).min(usize::from(frame.width.saturating_sub(6)));
+                    if cells > 0 {
+                        put_text(grid, frame.x + 2, last, 1, " ", 0, border);
+                        put_text(
+                            grid,
+                            frame.x + 3,
+                            last,
+                            cells as u16,
+                            panel.footer,
+                            0,
+                            ui.panel_footer,
+                        );
+                        put_text(grid, frame.x + 3 + cells as u16, last, 1, " ", 0, border);
+                    }
+                }
+            }
+        }
+        for &(id, rect) in panel.panes {
+            let Some(rect) = rect else {
+                continue;
+            };
+            let rect = Rect {
+                height: rect.height.min(rows.saturating_sub(rect.y)),
+                ..rect
+            };
+            let at = draw_pane(grid, scratch, editor, id, rect, use_layout, ui);
+            if focus == Some(id) {
+                cursor = at;
+            }
+        }
+    }
+    cursor
+}
+
+/// `─ title ─ header ` from `x` in row `y`, clipped before `right`: the
+/// title in `ui.panel.title`, the header in the border's style.
+fn rail(grid: &mut Grid, x: u16, y: u16, right: u16, title: &str, header: &str, ui: &UiStyles) {
+    let room = usize::from(right.saturating_sub(x));
+    let mut at = x;
+    let mut put = |grid: &mut Grid, s: &str, style| {
+        let left = usize::from(right.saturating_sub(at)).min(room);
+        let cells = text_width(s).min(left);
+        if cells > 0 {
+            put_text(grid, at, y, cells as u16, s, 0, style);
+            at += cells as u16;
+        }
+    };
+    if !title.is_empty() {
+        put(grid, "─ ", ui.panel_border);
+        put(grid, title, ui.panel_title);
+        put(grid, " ", ui.panel_border);
+    }
+    if !header.is_empty() {
+        put(grid, "─ ", ui.panel_border);
+        put(grid, header, ui.panel_border);
+        put(grid, " ", ui.panel_border);
     }
 }
 
@@ -387,15 +715,19 @@ fn draw_view(
     // for the frame; rows are labelled from it.
     let labels = editor.gutter(id)?;
     let geometry = labels.geometry;
-    let gutter_x = rect.x;
-    let gutter = geometry.gutter;
+    // The sign column first (Stage 13c), then the line numbers.
+    let sign_x = rect.x;
+    let signs = labels.signs;
+    let gutter_x = rect.x + signs;
+    let gutter = geometry.gutter - signs;
     let rect = Rect {
-        x: rect.x + gutter,
+        x: rect.x + geometry.gutter,
         width: geometry.text_width,
         ..rect
     };
-    if gutter > 0 {
-        for y in 0..rect.height {
+    for y in 0..rect.height {
+        draw_sign(grid, sign_x, rect.y + y, signs, None, ui);
+        if gutter > 0 {
             draw_label(grid, gutter_x, rect.y + y, gutter, None, ui);
         }
     }
@@ -440,6 +772,9 @@ fn draw_view(
         tab,
         from,
     };
+    // Decorated lines on screen (Stage 13c): each line takes at least a
+    // row, so the screen's height in lines bounds them.
+    let decor = line_decor(editor, doc, view.top()..view.top() + height);
     let mut cell = None;
     if view.options().soft_wrap {
         let mut y = 0;
@@ -471,6 +806,9 @@ fn draw_view(
                         cell = Some((rect.x + x as u16, rect.y + y as u16));
                     }
                 }
+                let d = decor.get(&line);
+                let sign = d.and_then(|d| d.sign).filter(|_| r.index == 0);
+                draw_sign(grid, sign_x, rect.y + y as u16, signs, sign, ui);
                 if gutter > 0 {
                     let label = labels.label(line, r.index);
                     draw_label(grid, gutter_x, rect.y + y as u16, gutter, label, ui);
@@ -495,6 +833,17 @@ fn draw_view(
                     labels: &label_cells,
                 };
                 draw_span(grid, text, selection, &paint, &s, ui);
+                if let Some(d) = d {
+                    let row_y = rect.y + y as u16;
+                    if let Some(bg) = d.background {
+                        grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
+                    }
+                    if let Some((t, style)) = d.text.as_ref().filter(|_| r.last) {
+                        let end = Layout::locate_from_start(layout.config(), text, r.end)
+                            .map_or(0, |l| l.visual_column());
+                        draw_eol_text(grid, rect.x, row_y, end, rect.x + rect.width, t, *style);
+                    }
+                }
                 y += 1;
             }
             line += 1;
@@ -506,6 +855,15 @@ fn draw_view(
             let Ok(content) = text.line_range(line) else {
                 break;
             };
+            let d = decor.get(&line);
+            draw_sign(
+                grid,
+                sign_x,
+                rect.y + row as u16,
+                signs,
+                d.and_then(|d| d.sign),
+                ui,
+            );
             if gutter > 0 {
                 let label = labels.label(line, 0);
                 draw_label(grid, gutter_x, rect.y + row as u16, gutter, label, ui);
@@ -532,6 +890,7 @@ fn draw_view(
             decorated(editor, doc, visible, decorations);
             *collected += decorations.len();
             let syntax = doc.syntax_spans(from.0..content.end);
+            let line_end = content.end;
             let s = span(content, true, row, view.left(), from);
             let paint = Paint {
                 matches,
@@ -552,6 +911,19 @@ fn draw_view(
                 labels: &label_cells,
             };
             draw_span(grid, text, selection, &paint, &s, ui);
+            if let Some(d) = d {
+                let row_y = rect.y + row as u16;
+                if let Some(bg) = d.background {
+                    grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
+                }
+                // Only for a decorated line: O(its length) to find its end.
+                if let Some((t, style)) = &d.text
+                    && let Some(end) = Layout::locate_from_start(layout.config(), text, line_end)
+                    && let Some(x) = end.column.checked_sub(view.left())
+                {
+                    draw_eol_text(grid, rect.x, row_y, x, rect.x + rect.width, t, *style);
+                }
+            }
         }
         if let Some(c) = cursor_at {
             let x = c.column.checked_sub(view.left()).filter(|&x| x < cols);
@@ -942,9 +1314,9 @@ fn status_line(
     view: ViewId,
     doc: &Document,
     selection: &Selection,
-    line: usize,
-    column: usize,
+    (line, column): (usize, usize),
     latency_ns: Option<u64>,
+    width: usize,
 ) -> String {
     let n = selection.ranges().len();
     let cursors = if n == 1 {
@@ -986,12 +1358,50 @@ fn status_line(
             }),
         message => message.to_owned(),
     };
-    format!(
-        "{mode}{pending}  {}{cursors}  {}:{}{latency}  {message}",
+    let mut status = format!(
+        "{mode}{pending}  {}{cursors}  {}:{}{latency}",
         document_name(editor, doc),
         line + 1,
         column + 1,
-    )
+    );
+    // Plugins' segments (Stage 13c D4), in order while they fit beside
+    // the message, which keeps its room: the rest are dropped.
+    let reserved = if message.is_empty() {
+        0
+    } else {
+        2 + text_width(&message)
+    };
+    let mut used = text_width(&status);
+    for segment in editor.segment_texts() {
+        let w = 2 + text_width(segment);
+        if used + w + reserved > width {
+            break;
+        }
+        status.push_str("  ");
+        status.push_str(segment);
+        used += w;
+    }
+    status.push_str("  ");
+    status.push_str(&message);
+    status
+}
+
+/// Draws [`Editor::toasts`] right-aligned on the rows above `rows` (the
+/// status line's), the newest on the lowest, each with a space either
+/// side, cut to the width.
+fn draw_toasts(grid: &mut Grid, editor: &Editor, (width, rows): (u16, u16)) {
+    for (i, t) in editor.toasts().iter().rev().enumerate() {
+        let Some(y) = rows.checked_sub(1 + i as u16) else {
+            break;
+        };
+        let line = format!(" {} ", t.text);
+        let cells = text_width(&line).min(usize::from(width)) as u16;
+        if cells == 0 {
+            continue;
+        }
+        let style = editor.scope_style(t.scope);
+        put_text(grid, width - cells, y, cells, &line, 0, style);
+    }
 }
 
 /// Bold, patched over a style.

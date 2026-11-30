@@ -574,6 +574,11 @@ impl Document {
         self.markers.add_all(&self.text, specs)
     }
 
+    /// Sets marker `id`'s decoration (Stage 13c); whether it is here.
+    pub fn set_marker_decor(&mut self, id: MarkerId, decor: crate::marker::Decor) -> bool {
+        self.markers.set_decor(id, decor)
+    }
+
     /// Removes a marker; whether it was there.
     pub fn remove_marker(&mut self, id: MarkerId) -> bool {
         self.markers.remove(id)
@@ -734,6 +739,9 @@ impl Document {
             .ok_or(CommitError::NoSuchView(view))?;
         let origin = txn.prepare(&self.text, current)?;
         let changes = txn.into_changes();
+        if self.markers.blocks(&changes) {
+            return Err(CommitError::ReadOnlyRange);
+        }
         let identity = changes.is_identity();
         let own_change = !identity || origin != *current;
         let mut mapped: SmallVec<[(ViewId, Selection); 4]> = SmallVec::new();
@@ -1092,6 +1100,8 @@ pub enum CommitError {
     Transaction(TransactionError),
     /// The document is read-only.
     ReadOnly,
+    /// The change touches a read-only range (a marker's; Stage 13c).
+    ReadOnlyRange,
 }
 
 impl From<TransactionError> for CommitError {
@@ -1107,6 +1117,7 @@ impl fmt::Display for CommitError {
             Self::NoSuchNode(n) => write!(f, "no history node {}", n.index()),
             Self::Transaction(e) => e.fmt(f),
             Self::ReadOnly => f.write_str("document is read-only"),
+            Self::ReadOnlyRange => f.write_str("that text is read-only"),
         }
     }
 }
@@ -1115,7 +1126,9 @@ impl std::error::Error for CommitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transaction(e) => Some(e),
-            Self::NoSuchView(_) | Self::NoSuchNode(_) | Self::ReadOnly => None,
+            Self::NoSuchView(_) | Self::NoSuchNode(_) | Self::ReadOnly | Self::ReadOnlyRange => {
+                None
+            }
         }
     }
 }

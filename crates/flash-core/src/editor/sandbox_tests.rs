@@ -194,3 +194,20 @@ fn a_plugin_key_without_an_argument_runs_as_the_plugin_too() {
     );
     assert_eq!(ed.message(), "plugin p may not use the system clipboard");
 }
+
+#[test]
+fn a_clipboard_grant_lets_a_plugin_use_the_system_clipboard() {
+    let (mut ed, _, _) = editor();
+    assert_eq!(grant(&mut ed, "p", "clipboard"), []);
+    let p = plugin(&mut ed, "p");
+    ed.acting_as(p, |ed| {
+        ed.run_named("yank-to-clipboard", &Context::default())
+    });
+    assert!(
+        ed.take_requests()
+            .iter()
+            .any(|r| matches!(r, Request::Clipboard { .. })),
+        "{}",
+        ed.message()
+    );
+}

@@ -1,0 +1,21 @@
+# Trouble (Stage 13e): bundled, loaded on first use. Diagnostics, symbols
+# and TODOs in a bottom dock, as the owner's trouble.nvim keys (under
+# space q here: space x is the compile pane).
+name = "trouble"
+api = 1
+commands = [
+    ["trouble-diagnostics", "Toggle a dock of the diagnostics of every file a pane shows"],
+    ["trouble-buffer", "Toggle a dock of the focused buffer's diagnostics"],
+    ["trouble-symbols", "Toggle a dock of the focused buffer's symbols (its language server's)"],
+    ["trouble-todos", "Toggle a dock of the focused buffer's TODO, FIXME and NOTE"],
+    ["trouble-jump", "Go to the dock's item under the cursor (bound in the dock)"],
+    ["trouble-preview", "Show the dock's item under the cursor, staying in the dock (bound in the dock)"],
+    ["trouble-refresh", "Read the dock's list again (bound in the dock)"],
+    ["trouble-close", "Close the trouble dock"],
+]
+keys = [
+    ["normal", "space q q", "trouble-diagnostics"],
+    ["normal", "space q b", "trouble-buffer"],
+    ["normal", "space q s", "trouble-symbols"],
+    ["normal", "space q t", "trouble-todos"],
+]

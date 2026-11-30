@@ -107,6 +107,12 @@ pub enum Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Request {
+    /// Bytes for terminal `doc`'s program (Stage 13d-2): keys typed in
+    /// its pane, a paste, a plugin's `terminal_send`.
+    TerminalInput { doc: DocumentId, bytes: Vec<u8> },
+    /// Terminal `doc`'s buffer closed, or a plugin killed its program:
+    /// the program goes (Stage 13d-2).
+    TerminalClose { doc: DocumentId },
     /// Save `doc` to `path` (`file::save` with the document's text, BOM,
     /// and disk state), then call [`Editor::saved`]. `force` skips the
     /// conflict check (the user said to overwrite). Saves of one document
@@ -195,6 +201,50 @@ pub enum Request {
     /// while `by` was acting: the frontend's plugin host serves it and
     /// decides whether `by` may (DECISIONS 142).
     Plugin { by: super::Owner, op: PluginOp },
+    /// A plugin task's file operation or open (Stage 13a-2): the frontend
+    /// checks `by`'s grants, does it, and hands the result to the plugin
+    /// host for `ticket`.
+    PluginIo {
+        by: super::Owner,
+        ticket: u64,
+        op: PluginIoOp,
+    },
+}
+
+/// What [`Request::PluginIo`] asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginIoOp {
+    Fs(crate::fsjob::FsOpKind),
+    /// Open `path` into a buffer, at `place`, through an `open:` grant.
+    Open {
+        path: PathBuf,
+        place: Place,
+    },
+    /// Run a program through a `run:` grant (Stage 13b).
+    Run(Box<crate::procjob::RunJob>),
+    /// Start a long-lived program (a job; the request's ticket is its
+    /// ID): its output and exit come back as job events (Stage 13b).
+    Spawn(Box<crate::procjob::RunJob>),
+    /// Read secret `name` through a `secret:` grant (Stage 13d D1).
+    Secret {
+        name: String,
+    },
+    /// An HTTP request through a `net:` grant (Stage 13d D2).
+    Http(Box<crate::netjob::HttpJob>),
+    /// Watch `path` (a file, or a directory's entries) through an
+    /// `fs.read` grant; the request's ticket is the watch's ID, its events
+    /// come back as watch events (Stage 13d D3).
+    Watch {
+        path: PathBuf,
+    },
+    /// Start a program in a pseudo-terminal for a terminal buffer, through
+    /// a `run:` grant; the request's ticket is its exit's job ID (Stage
+    /// 13d-2 D8).
+    Terminal(Box<crate::term::TermJob>),
+    /// End the asking plugin's running programs (`ed:run`'s; not its jobs
+    /// or terminals). Nothing is answered: each run's own answer says it
+    /// was killed (Stage 13e).
+    StopRuns,
 }
 
 /// What [`Request::Plugin`] asks the plugin host for.
@@ -208,6 +258,16 @@ pub enum PluginOp {
     Reload { name: String },
     /// Say which plugins are loaded.
     List,
+    /// Load lazy plugin `name` (a stub of its command `command` ran), then
+    /// run `command` with the stub's context (Stage 13a-2, design §1).
+    /// Anyone may ask: it does what running the command would.
+    Activate {
+        name: String,
+        command: String,
+        arg: Option<String>,
+        count: Option<usize>,
+        view: Option<ViewId>,
+    },
 }
 
 /// What a save off the main thread writes: taken by
@@ -334,7 +394,10 @@ impl Editor {
                     _ => (false, true),
                 };
                 let origin = target.origin.filter(|&o| self.views.contains_key(o));
-                let at = origin.filter(|&o| self.tiling.contains(o)).or(self.focus);
+                // From a panel's pane: beside the tile it came from.
+                let at = origin
+                    .filter(|&o| self.tiling.contains(o))
+                    .or(self.tile_focus());
                 let keep = self.focus.filter(|&f| origin.is_some_and(|o| o != f));
                 let view = self.new_view(doc)?;
                 match at {
@@ -421,6 +484,8 @@ impl Editor {
         // A save under another path (save-as) re-detects the language
         // and reattaches the language server (Stage 10).
         let mut relocated = false;
+        // A `saved` event for plugins (Stage 13a-2).
+        let mut saved_event = false;
         // What closing a prompt the conflict question replaced did.
         let mut closed = Effects::default();
         let message = match result {
@@ -434,6 +499,7 @@ impl Editor {
                 } else {
                     document.mark_saved_node(path.clone(), saved.disk, node);
                     relocated = true;
+                    saved_event = true;
                     "saved"
                 };
                 let how = match saved.method {
@@ -473,6 +539,9 @@ impl Editor {
         };
         if relocated {
             self.apply_language(doc);
+        }
+        if saved_event {
+            self.emit(super::EditorEvent::Saved { doc });
         }
         let fx = closed.or(Effects {
             message: self.report(Some(message).filter(|m| !m.is_empty())),
@@ -665,14 +734,15 @@ impl Editor {
     /// Why `plugin` may not have `request` done, if it may not: this is
     /// where the external effects are dispatched, so the check is here
     /// (owner review of 12c). Saving to the document's own path and shell
-    /// commands need the user's grant; opening files, writing other paths
-    /// and the system clipboard are never a plugin's.
+    /// commands and the system clipboard need a grant; opening files
+    /// through the editor's commands and writing other paths are never a
+    /// plugin's (it opens through `ed:open` and its `open:` grant).
     fn refused_to_plugin(&self, plugin: super::Owner, request: &Request) -> Option<String> {
         use super::Capability;
         let name = self.owner_name(plugin).unwrap_or("?");
         let never = |what: &str| Some(format!("plugin {name} may not {what}"));
-        let unless = |capability| {
-            (!self.plugin_may(plugin, capability)).then(|| self.refusal(plugin, capability))
+        let unless = |capability: Capability| {
+            (!self.plugin_may(plugin, capability.clone())).then(|| self.refusal(plugin, capability))
         };
         match request {
             Request::Save { doc, path, .. }
@@ -682,7 +752,8 @@ impl Editor {
             }
             Request::Save { .. } => unless(Capability::Save),
             Request::Open { .. } => never("open files"),
-            Request::Clipboard { .. } => never("use the system clipboard"),
+            // A `clipboard` grant (Stage 13a-2; the explorer's `Y`).
+            Request::Clipboard { .. } => unless(Capability::Clipboard),
             Request::Compile(_) | Request::Filter(_) => unless(Capability::Shell),
             _ => None,
         }
@@ -960,17 +1031,35 @@ impl Editor {
             Effects::default()
         };
         fx = fx.or(if change && linewise {
-            // Whole lines become one empty line each, the cursor on it
-            // (Helix opens a line above the deleted ones).
+            // Whole lines become one line each, with the first one's
+            // indent (with `auto-indent`), the cursor after it (Helix opens
+            // a line above the deleted ones; owner request 2026-11-30).
+            let indents: Vec<String> = match self.view_document(view) {
+                Some((_, doc)) => doc.selection(view).map_or_else(Vec::new, |s| {
+                    s.ranges()
+                        .iter()
+                        .map(|r| self.changed_line_indent(view, doc.text(), r.start()))
+                        .collect()
+                }),
+                None => Vec::new(),
+            };
             self.edit(view, true, |t, sel, ending| {
                 let e = ending.as_str();
+                let lines: Vec<String> = (0..sel.ranges().len())
+                    .map(|i| format!("{}{e}", indents.get(i).map_or("", String::as_str)))
+                    .collect();
                 let mut cursors = Vec::with_capacity(sel.ranges().len());
                 let mut shift = 0isize;
-                for r in sel.ranges() {
-                    cursors.push(Range::point((r.start() as isize + shift) as usize));
-                    shift += e.len() as isize - (r.end() - r.start()) as isize;
+                for (r, line) in sel.ranges().iter().zip(&lines) {
+                    let indent = line.len() - e.len();
+                    cursors.push(Range::point((r.start() as isize + shift) as usize + indent));
+                    shift += line.len() as isize - (r.end() - r.start()) as isize;
                 }
-                let edits = sel.ranges().iter().map(|r| (r.start()..r.end(), e));
+                let edits = sel
+                    .ranges()
+                    .iter()
+                    .zip(&lines)
+                    .map(|(r, line)| (r.start()..r.end(), line.as_str()));
                 let changes = ChangeSet::from_edits(t.byte_len(), edits)
                     .map_err(crate::transaction::TransactionError::from)?;
                 let cursors = Selection::new(cursors, sel.primary_index()).ok();
@@ -1270,6 +1359,11 @@ impl Editor {
         }
         let input = prompt.input().to_owned();
         match prompt.into_kind() {
+            // Answered to the plugin's task, Esc included (Stage 13a-2).
+            kind @ (PromptKind::Plugin { .. } | PromptKind::PluginConfirm { .. }) => {
+                self.plugin_prompt_answered(&kind, yes, &input);
+                fx.requests = true;
+            }
             PromptKind::Search { .. } => {
                 fx = fx.or(self.search_closed(yes));
             }

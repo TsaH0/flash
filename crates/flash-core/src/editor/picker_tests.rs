@@ -719,6 +719,8 @@ fn a_file_preview_is_asked_once_and_cached() {
     // Asked once until it arrives.
     assert!(previews(&ed.take_requests()).is_empty());
     let done = |path: &str| PreviewDone {
+        syntax: None,
+        item: None,
         picker: walk.picker,
         path: PathBuf::from(path),
         preview: Preview::Text(Text::from("zero\n")),
@@ -1649,6 +1651,8 @@ fn kept_previews_hold_a_bounded_number_of_bytes() {
     let big = "x".repeat(PREVIEW_MAX_BYTES as usize);
     for i in 0..6 {
         ed.picker_preview(PreviewDone {
+            syntax: None,
+            item: None,
             picker: walk.picker,
             path: PathBuf::from(format!("/w/f{i}")),
             preview: Preview::Text(Text::from(big.as_str())),
@@ -1670,6 +1674,8 @@ fn a_reopened_picker_reads_its_previews_again() {
     ed.picker_items(walk.picker, walk.source, vec![file("/w/f")]);
     settle(&mut ed);
     ed.picker_preview(PreviewDone {
+        syntax: None,
+        item: None,
         picker: walk.picker,
         path: PathBuf::from("/w/f"),
         preview: Preview::Text(Text::from("old\n")),
@@ -1772,4 +1778,195 @@ fn a_preview_of_an_open_document_asks_for_its_lines_highlighted() {
     ed.commit(view, Transaction::new(c, None)).unwrap();
     let asked = windows(&ed.take_requests());
     assert!(!asked.iter().any(|w| w.contains(&line_2000)), "{asked:?}");
+}
+
+// ---- Stage 13c-2 D5: a plugin's picker ----
+
+fn plugin_items() -> Vec<PickSpec> {
+    ["apple", "banana", "cherry"]
+        .iter()
+        .map(|t| PickSpec {
+            language: None,
+            text: (*t).to_owned(),
+            detail: String::new(),
+            preview: Some(Text::from(format!("about {t}").as_str())),
+        })
+        .collect()
+}
+
+#[test]
+fn a_plugin_picker_answers_the_chosen_index_and_previews_its_text() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("x"), None);
+    ed.open_view(doc).unwrap();
+    let p = ed.new_owner("p").unwrap();
+    ed.ask_plugin_pick(p, 7, "Fruit", plugin_items());
+    settle(&mut ed);
+    assert_eq!(ed.picker_title(), "Fruit");
+    assert_eq!(labels(&ed), ["apple", "banana", "cherry"]);
+    assert_eq!(
+        ed.picker_preview_text().map(|t| t.to_string()).as_deref(),
+        Some("about apple")
+    );
+    typed(&mut ed, "che");
+    assert_eq!(current(&ed), "cherry");
+    key(&mut ed, "ret");
+    assert!(ed.picker().is_none());
+    assert_eq!(ed.take_plugin_answers(), [(p, 7, IoAnswer::Pick(Some(2)))]);
+    // Not kept for `space '`.
+    key(&mut ed, "space '");
+    assert!(ed.picker().is_none());
+}
+
+#[test]
+fn a_plugin_picker_closed_or_replaced_answers_none_once() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("x"), None);
+    ed.open_view(doc).unwrap();
+    let p = ed.new_owner("p").unwrap();
+    ed.ask_plugin_pick(p, 1, "A", plugin_items());
+    settle(&mut ed);
+    key(&mut ed, "esc");
+    assert_eq!(ed.take_plugin_answers(), [(p, 1, IoAnswer::Pick(None))]);
+    // Replaced by another picker.
+    ed.ask_plugin_pick(p, 2, "B", plugin_items());
+    settle(&mut ed);
+    ed.run_named("picker-buffers", &Context::default());
+    assert_eq!(ed.take_plugin_answers(), [(p, 2, IoAnswer::Pick(None))]);
+    key(&mut ed, "esc");
+    assert!(ed.take_plugin_answers().is_empty());
+}
+
+// ---- Stage 13e: highlighted previews ----
+
+fn with_rust(ed: &mut Editor) {
+    ed.register_language(
+        crate::syntax::LanguageInfo {
+            name: "rust".into(),
+            extensions: vec!["rs".into()],
+            first_lines: vec![],
+        },
+        crate::editor::Owner::BUILTIN,
+    )
+    .unwrap();
+}
+
+fn preview_jobs(reqs: &[Request]) -> Vec<crate::picker::PreviewJob> {
+    reqs.iter()
+        .filter_map(|r| match r {
+            Request::PickerPreview(job) => Some(job.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_file_preview_is_asked_in_its_language_and_drawn_in_syntax_scopes() {
+    use crate::picker::{Preview, PreviewDone, PreviewSyntax};
+    use crate::syntax::Span;
+    let (mut ed, _, _) = three();
+    with_rust(&mut ed);
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(
+        walk.picker,
+        walk.source,
+        vec![file("/w/x.rs"), file("/w/y.txt")],
+    );
+    let jobs = preview_jobs(&settle(&mut ed));
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].path, Path::new("/w/x.rs"));
+    assert_eq!(jobs[0].language.as_deref(), Some("rust"));
+    ed.picker_preview(PreviewDone {
+        picker: walk.picker,
+        path: PathBuf::from("/w/x.rs"),
+        preview: Preview::Text(Text::from("fn a() {}\n")),
+        syntax: Some(PreviewSyntax {
+            language: "rust".into(),
+            captures: std::sync::Arc::from(vec!["keyword".to_owned(), "function".to_owned()]),
+            spans: vec![
+                Span {
+                    start: 0,
+                    end: 2,
+                    capture: 0,
+                },
+                Span {
+                    start: 3,
+                    end: 4,
+                    capture: 1,
+                },
+            ],
+        }),
+        item: None,
+    });
+    let p = ed.picker().unwrap();
+    let scopes: Vec<(usize, usize, String)> = p
+        .preview_spans(Path::new("/w/x.rs"))
+        .iter()
+        .map(|s| (s.start, s.end, ed.scope_name(s.scope).unwrap().to_owned()))
+        .collect();
+    assert_eq!(
+        scopes,
+        [
+            (0, 2, "syntax.keyword".to_owned()),
+            (3, 4, "syntax.function".to_owned())
+        ]
+    );
+    // A file in no known language is asked with none.
+    let jobs = preview_jobs(&key(&mut ed, "C-n"));
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].language, None);
+}
+
+#[test]
+fn with_syntax_off_previews_are_asked_with_no_language() {
+    let (mut ed, _, _) = three();
+    with_rust(&mut ed);
+    ed.load_config("test", Some("[options]\nsyntax = false\n"));
+    let walk = walk_job(&key(&mut ed, "space f"));
+    ed.picker_items(walk.picker, walk.source, vec![file("/w/x.rs")]);
+    let jobs = preview_jobs(&settle(&mut ed));
+    assert_eq!(jobs[0].language, None);
+}
+
+#[test]
+fn a_plugin_items_preview_is_highlighted_in_the_language_it_names() {
+    use crate::picker::{Preview, PreviewDone, PreviewSyntax};
+    use crate::syntax::Span;
+    let mut ed = Editor::new(80, 24);
+    with_rust(&mut ed);
+    let doc = ed.open(Text::from("x"), None);
+    ed.open_view(doc).unwrap();
+    let p = ed.new_owner("p").unwrap();
+    let mut items = plugin_items();
+    items[0].language = Some("rust".into());
+    items[0].preview = Some(Text::from("fn x() {}"));
+    ed.ask_plugin_pick(p, 1, "Code", items);
+    let jobs = preview_jobs(&settle(&mut ed));
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    let (item, text) = jobs[0].text.clone().unwrap();
+    assert_eq!((item, text.to_string()), (0, "fn x() {}".to_owned()));
+    assert_eq!(jobs[0].language.as_deref(), Some("rust"));
+    ed.picker_preview(PreviewDone {
+        picker: jobs[0].picker,
+        path: PathBuf::new(),
+        preview: Preview::Text(text),
+        syntax: Some(PreviewSyntax {
+            language: "rust".into(),
+            captures: std::sync::Arc::from(vec!["keyword".to_owned()]),
+            spans: vec![Span {
+                start: 0,
+                end: 2,
+                capture: 0,
+            }],
+        }),
+        item: Some(0),
+    });
+    let spans = ed.picker_preview_text_spans();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(ed.scope_name(spans[0].scope), Some("syntax.keyword"));
+    // Asked once; an item naming no language is never asked.
+    assert!(preview_jobs(&settle(&mut ed)).is_empty());
+    let jobs = preview_jobs(&key(&mut ed, "C-n"));
+    assert!(jobs.is_empty(), "{jobs:?}");
+    assert!(ed.picker_preview_text_spans().is_empty());
 }

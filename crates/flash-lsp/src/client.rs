@@ -1301,14 +1301,40 @@ impl Manager {
                 json!({ "textDocument": { "uri": d.uri } }),
             ),
             CallKind::WorkspaceSymbols { query } => ("workspace/symbol", json!({ "query": query })),
+            CallKind::PluginSymbols => (
+                "textDocument/documentSymbol",
+                json!({ "textDocument": { "uri": d.uri } }),
+            ),
+            // A plugin's own request (Stage 13c): its document and, if
+            // asked, the call's position filled in.
+            CallKind::PluginRequest {
+                method,
+                params,
+                position: with_position,
+            } => {
+                let mut params = params.clone();
+                if let Some(map) = params.as_object_mut() {
+                    map.entry("textDocument")
+                        .or_insert_with(|| json!({ "uri": d.uri }));
+                    if *with_position {
+                        map.insert(
+                            "position".into(),
+                            json!({ "line": line, "character": character }),
+                        );
+                    }
+                }
+                (method.as_str(), params)
+            }
         };
         // The calls this one replaces: cancelled on their servers, never
-        // answered.
-        for s in self.servers.values_mut() {
+        // answered. A plugin's call replaces none, and none replaces it
+        // (Stage 13c).
+        let plugin = call.kind.is_plugin();
+        for s in self.servers.values_mut().filter(|_| !plugin) {
             let replaced: Vec<i64> = s
                 .pending
                 .iter()
-                .filter(|(_, p)| matches!(p, Pending::Call { .. }))
+                .filter(|(_, p)| matches!(p, Pending::Call { call, .. } if !call.kind.is_plugin()))
                 .map(|(id, _)| *id)
                 .collect();
             for id in replaced {
@@ -1512,7 +1538,10 @@ impl Manager {
                         .collect(),
                 )
             }
-            CallKind::DocumentSymbols | CallKind::WorkspaceSymbols { .. } => {
+            CallKind::PluginRequest { .. } => ReplyBody::Json(result.clone()),
+            CallKind::DocumentSymbols
+            | CallKind::WorkspaceSymbols { .. }
+            | CallKind::PluginSymbols => {
                 let symbols = flatten_symbols(result)
                     .into_iter()
                     .filter_map(|raw| {

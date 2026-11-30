@@ -1289,3 +1289,46 @@ fn a_stale_publish_after_a_fresh_one_does_not_swallow_it() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+// ---- Stage 13c-3: a plugin's calls ----
+
+#[test]
+fn a_plugin_call_is_filled_in_and_neither_cancels_nor_is_cancelled() {
+    let options = Options {
+        timeout: Duration::from_secs(2),
+        ..options()
+    };
+    let mut h = harness_with("plugin", &["--delay-ms", "200"], "abc\n", options);
+    h.attached();
+    let echo = || CallKind::PluginRequest {
+        method: "flash/echo".into(),
+        params: serde_json::json!({ "x": 1 }),
+        position: true,
+    };
+    // The editor's hover, then a plugin's call: the hover is not replaced.
+    h.call(1, 0, CallKind::Hover);
+    h.call(2, 1, echo());
+    // The server answers in order (and the harness drops what it skips).
+    assert_eq!(
+        h.reply(1),
+        ReplyBody::Hover(Some("hover 0:0 cancelled 0".into()))
+    );
+    let ReplyBody::Json(params) = h.reply(2) else {
+        panic!("a JSON answer");
+    };
+    assert_eq!(params["x"], 1);
+    assert_eq!(
+        params["position"],
+        serde_json::json!({ "line": 0, "character": 1 })
+    );
+    assert!(
+        params["textDocument"]["uri"]
+            .as_str()
+            .is_some_and(|u| u.ends_with(".rs"))
+    );
+    // A plugin's call, then a hover: the plugin's is not replaced either.
+    h.call(3, 0, echo());
+    h.call(4, 0, CallKind::Hover);
+    assert!(matches!(h.reply(3), ReplyBody::Json(_)));
+    assert!(matches!(h.reply(4), ReplyBody::Hover(_)));
+}

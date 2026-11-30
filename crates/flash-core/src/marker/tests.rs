@@ -318,3 +318,91 @@ fn a_batch_not_after_every_marker_is_rebuilt() {
     assert_eq!(range(&m, inside[1]), Some((2, 3)));
     assert_eq!(in_range(&m, 54, 81), [(55, 56), (55, 56), (80, 80)]);
 }
+
+// ---- Stage 13c-1 T1: decorations beside markers ----
+
+fn decor_sign() -> Decor {
+    Decor {
+        sign: Some(Sign {
+            ch: '+',
+            scope: ScopeId(1),
+        }),
+        line_scope: Some(ScopeId(2)),
+        text: Some(("note".into(), ScopeId(3))),
+    }
+}
+
+#[test]
+fn decorations_go_with_their_marker_and_signs_are_counted() {
+    let text = Text::from("aa\nbb\ncc\n");
+    let mut m = Markers::default();
+    let a = m.add(&text, spec(0, 0)).unwrap();
+    let b = m.add(&text, spec(3, 3)).unwrap();
+    assert!(m.set_decor(a, decor_sign()));
+    assert!(m.set_decor(b, decor_sign()));
+    assert_eq!(m.signs(), 2);
+    assert_eq!(
+        m.decor(a).unwrap().text.as_ref().unwrap().0.as_ref(),
+        "note"
+    );
+    // Replacing a decoration without a sign takes it off the count.
+    m.set_decor(b, Decor::default());
+    assert_eq!(m.signs(), 1);
+    m.set_decor(b, decor_sign());
+    assert!(m.remove(a));
+    assert_eq!((m.signs(), m.decor(a).is_none()), (1, true));
+    assert_eq!(m.remove_where(|_| true), 1);
+    assert_eq!(m.signs(), 0);
+}
+
+#[test]
+fn an_invalidated_marker_drops_its_sign() {
+    let t = text("aa\nbb\ncc\n");
+    let mut m = Markers::default();
+    let id = m
+        .add(
+            &t,
+            MarkerSpec {
+                on_delete: OnDelete::Invalidate,
+                ..spec(3, 5)
+            },
+        )
+        .unwrap();
+    m.set_decor(id, decor_sign());
+    assert_eq!(m.signs(), 1);
+    // "bb\n" deleted: the marker's text goes, so does it and its sign.
+    m.map(&change(9, &[(3..6, "")]));
+    assert_eq!((m.signs(), m.decor(id).is_none()), (0, true));
+}
+
+// ---- Stage 13c-3 D9: read-only markers ----
+
+#[test]
+fn a_read_only_marker_blocks_changes_inside_it_but_not_at_its_ends() {
+    use crate::{ChangeSet, Owner};
+    let text = Text::from("> prompt| rest");
+    let mut m = Markers::default();
+    let ns = Namespace::at(1);
+    let id = m
+        .add(
+            &text,
+            MarkerSpec {
+                read_only: true,
+                ..MarkerSpec::new(0, 8, ns, Owner::BUILTIN)
+            },
+        )
+        .unwrap();
+    assert!(m.is_read_only(id));
+    let edit = |from: usize, to: usize, s: &str| {
+        ChangeSet::from_edits(text.byte_len(), [(from..to, s)]).unwrap()
+    };
+    assert!(m.blocks(&edit(3, 3, "x")), "an insert inside");
+    assert!(m.blocks(&edit(7, 9, "")), "a delete across its end");
+    assert!(m.blocks(&edit(0, 14, "all")), "a replace of everything");
+    assert!(!m.blocks(&edit(8, 8, "typed")), "an insert at its end");
+    assert!(!m.blocks(&edit(0, 0, "x")), "an insert at its start");
+    assert!(!m.blocks(&edit(9, 14, "")), "a delete after it");
+    // Gone with its marker.
+    m.remove(id);
+    assert!(!m.blocks(&edit(3, 3, "x")));
+}

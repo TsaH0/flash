@@ -291,24 +291,32 @@ impl Editor {
         if let Some(job) = p.job() {
             self.requests.push(Request::PickerMatch(job));
         }
-        if let Some(job) = p.preview_job(shown) {
+        if let Some(mut job) = p.preview_job(shown) {
+            // Highlighted as the file would be if it were open (Stage 13e).
+            job.language = self.preview_language(Some(&job.path), None);
+            self.requests.push(Request::PickerPreview(job));
+        }
+        // A plugin item's preview, highlighted in the language it names.
+        if shown && let Some(job) = self.plugin_preview_job() {
             self.requests.push(Request::PickerPreview(job));
         }
     }
 
     /// A file preview read for picker `done.picker` (dropped if that
     /// picker is no longer open).
-    pub fn picker_preview(&mut self, done: crate::picker::PreviewDone) -> Effects {
-        match self.picker.as_mut() {
-            Some(p) if p.id() == done.picker => {
-                if p.preview_done(done) {
-                    shown()
-                } else {
-                    Effects::default()
-                }
-            }
-            _ => Effects::default(),
+    pub fn picker_preview(&mut self, mut done: crate::picker::PreviewDone) -> Effects {
+        if self.picker.as_ref().is_none_or(|p| p.id() != done.picker) {
+            return Effects::default();
         }
+        let spans = self.preview_spans(done.syntax.take());
+        if let Some(item) = done.item {
+            return self.plugin_preview_done(done.picker, item, spans);
+        }
+        let current = self
+            .picker
+            .as_mut()
+            .is_some_and(|p| p.preview_done(done, spans));
+        if current { shown() } else { Effects::default() }
     }
 
     /// `space f` / `space F`: a files picker fed by a walk from the
@@ -365,7 +373,13 @@ impl Editor {
         match self.picker.take() {
             Some(mut p) => {
                 p.stop();
-                self.last_picker = Some(p);
+                // A plugin's picker answers none, and is not kept: its
+                // answer is given (Stage 13c D5).
+                if p.kind() == PickerKind::Plugin {
+                    self.end_plugin_pick(p.id(), None);
+                } else {
+                    self.last_picker = Some(p);
+                }
                 shown()
             }
             None => Effects::default(),
@@ -466,6 +480,12 @@ impl Editor {
             Accept::Split { vertical } => Place::Split { vertical },
             Accept::Close | Accept::Stay => Place::Focused,
         };
+        // A plugin's item answers the plugin, and the picker closes.
+        if let PickTarget::Plugin(i) = target {
+            let id = p.id();
+            self.end_plugin_pick(id, Some(i));
+            return self.close_picker();
+        }
         // A command runs with the picker closed, as if typed.
         if let PickTarget::Command(name) = &target {
             let fx = self.close_picker();
@@ -570,7 +590,7 @@ impl Editor {
                 Ok(self.select_in(view, selection))
             }
             PickTarget::Path(_) => unreachable!("file opens are asynchronous"),
-            PickTarget::Command(_) => Ok(Effects::default()),
+            PickTarget::Command(_) | PickTarget::Plugin(_) => Ok(Effects::default()),
         }
     }
 
@@ -968,6 +988,7 @@ impl Editor {
             .documents
             .iter()
             .filter(|&(id, d)| d.path().is_some() || self.views.values().any(|v| v.doc == id))
+            .filter(|&(id, _)| !self.scratch_unlisted(id))
             .map(|(id, _)| id)
             .collect();
         docs.sort_by_key(|&d| std::cmp::Reverse(self.focused_at.get(d).copied().unwrap_or(0)));

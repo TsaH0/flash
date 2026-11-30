@@ -82,6 +82,17 @@ quotes, and backticks in Insert mode. Type the closing delimiter to move past
 it, or press Backspace between an empty pair to remove both characters.
 Auto-pairing is off by default and does not change pasted text.
 
+Insert mode indents as you type. Enter keeps the line's indent and adds one
+level after `{`, `(` or `[` (or after `:` in Python). Between a bracket and its
+closer, the closer moves to its own line. A closing bracket typed on a blank
+line takes its opener's indent. `o` and `O` open indented lines, and `x c`
+keeps the indent of the line it changes. Tab and Backspace move between indent
+stops. Each file's indent is detected from its text (tabs, or a number of
+spaces), else it is `tab-width` spaces. `>`, `<` and the format plugin use the
+same indent: when a project has no `.clang-format`, clang-format and the
+language server's formatting are told it. Set `auto-indent = false` under
+`[options]` to type plain line breaks and tabs.
+
 In Normal mode, when the cursor rests on a word for a moment, Flash gives the
 word's other whole-word occurrences on screen a gray background. Moving or
 editing clears them. Restyle them with `"ui.cursor-word"` under `[theme]`, or
@@ -103,10 +114,52 @@ ed:load_plugin("lines.luau") -- relative to the init script's directory
 entirely as a plugin: copy it next to your init script, then press
 `Space l` to enter it and `J`/`K` to move lines. `:plugin-list`,
 `:plugin-reload <name>` and `:plugin-unload <name>` manage loaded plugins;
-`:plugin-load <file>` loads one by hand. Plugins cannot open files, write
-to other paths or use the system clipboard, even through Flash's commands.
-The API is documented in
+`:plugin-load <file>` loads one by hand. Plugins reach files, opens and
+the system clipboard only through grants in `config.toml`, never through
+Flash's own commands. The API is documented in
 [docs/reference/plugins.md](docs/reference/plugins.md).
+
+#### The explorer
+
+`Space e` opens a file explorer at the focused file's directory: the
+parent directory, the current one and a preview in one frame (only the
+current one in a narrow terminal). `j`/`k` move, `l`/`Enter` enter a
+directory or open a file (`C-s`/`C-v` in a split), `h`/`-` go up, `a`
+creates (`name/` makes a directory), `r` renames, `Space` marks, `y`/`x`/`p`
+copy, cut and paste, `d` trashes and `D` deletes (each asks first), `.`
+shows hidden files, `/` filters, `?` lists the keys, `q` closes. It is a
+bundled plugin, loaded on first use, with default grants to read, write,
+trash and open files under your home directory; replace them with
+`[plugins.explorer] allow = [...]` (`allow = []` revokes them), or turn it
+off with `[plugins] disabled = ["explorer"]`. `:plugin-panel` lists the
+plugins with their cost, their grants and the VM's heap.
+
+#### Git
+
+`Space g` shows the repository's status in sections (staged, unstaged,
+untracked) beside the selected file's diff:
+- `s` and `u` stage and unstage;
+- `X` discards a file's changes, after asking;
+- `c` writes a commit message (`C-c C-c` commits);
+- `b` lists branches (`ret` checks one out, `n` creates one);
+- `l` shows the log with each commit's diff.
+
+It runs `git` itself (its default grant `run:git`), never a shell.
+
+#### Competitive programming
+
+A problem lives in `./problems/<name>/`: `main.cpp` or `main.py`, and
+`tests/<n>.in` / `<n>.out`.
+- `Space t` compiles the focused problem and runs its tests, with the
+  verdicts in a dock (AC, WA with the first difference, TLE, RE, CE).
+- `:cp-new` makes a problem, and `:cp-add-test` adds a test.
+
+It needs your grant first:
+
+```toml
+[plugins.cp]
+allow = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
+```
 
 Language servers are installed separately. For Rust, the defaults already
 configure `rust-analyzer`; put it on your `PATH` and open a Rust file in a

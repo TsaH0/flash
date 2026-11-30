@@ -116,6 +116,9 @@ pub enum PickerKind {
     GlobalSearch,
     Commands,
     References,
+    /// A plugin's list (`ed:pick`, Stage 13c D5); its title is the
+    /// editor's [`picker_title`](crate::Editor::picker_title).
+    Plugin,
 }
 
 impl PickerKind {
@@ -132,6 +135,7 @@ impl PickerKind {
             PickerKind::WorkspaceDiagnostics => "Workspace diagnostics",
             PickerKind::GlobalSearch => "Global search",
             PickerKind::Commands => "Commands",
+            PickerKind::Plugin => "Pick",
             PickerKind::References => "References",
         }
     }
@@ -187,6 +191,8 @@ pub enum PickTarget {
     /// A language server's place (a symbol's name, a reference): its
     /// range selected, the cursor at its start (Stage 11c-2).
     Lsp(crate::lsp::Location),
+    /// Item `n` of a plugin's list: accepting it answers the plugin.
+    Plugin(usize),
 }
 
 /// A picker's items: append-only chunks.
@@ -361,6 +367,24 @@ impl Eq for SearchFilesJob {}
 pub struct PreviewJob {
     pub picker: PickerId,
     pub path: PathBuf,
+    /// The language to highlight it in, if any (Stage 13e).
+    pub language: Option<Arc<str>>,
+    /// A plugin item's own preview to highlight, by item, instead of a
+    /// file to read (`path` is then empty).
+    pub text: Option<(usize, Text)>,
+}
+
+/// The largest preview highlighted (it is parsed whole, on the picker
+/// worker, before the next match).
+pub const PREVIEW_HIGHLIGHT_MAX_BYTES: usize = 512 * 1024;
+
+/// A preview's highlights, as the worker made them: spans indexing
+/// `captures` (mapped to theme scopes by the editor).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewSyntax {
+    pub language: Arc<str>,
+    pub captures: Arc<[String]>,
+    pub spans: Vec<crate::syntax::Span>,
 }
 
 /// A file's preview (the placeholders are Helix's).
@@ -398,6 +422,10 @@ pub struct PreviewDone {
     pub picker: PickerId,
     pub path: PathBuf,
     pub preview: Preview,
+    /// Its highlights, if its language has them (Stage 13e).
+    pub syntax: Option<PreviewSyntax>,
+    /// The plugin item whose preview this highlights, if it is one.
+    pub item: Option<usize>,
 }
 
 /// The job running for a picker, as the picker knows it.
@@ -442,8 +470,9 @@ pub struct Picker {
     /// Bumped when the items are replaced: a ranking of the old set is
     /// dropped even if it is for the current query.
     items_generation: u64,
-    /// File previews read, newest last, and the one asked for.
-    previews: VecDeque<(PathBuf, Preview)>,
+    /// File previews read, with their highlights, newest last, and the
+    /// one asked for.
+    previews: VecDeque<(PathBuf, Preview, Vec<crate::syntax::SyntaxSpan>)>,
     preview_asked: Option<PathBuf>,
 }
 
@@ -540,8 +569,16 @@ impl Picker {
     pub fn preview_of(&self, path: &Path) -> Option<&Preview> {
         self.previews
             .iter()
-            .find(|(p, _)| p == path)
-            .map(|(_, preview)| preview)
+            .find(|(p, _, _)| p == path)
+            .map(|(_, preview, _)| preview)
+    }
+
+    /// The highlights of the preview read for `path` (Stage 13e).
+    pub fn preview_spans(&self, path: &Path) -> &[crate::syntax::SyntaxSpan] {
+        self.previews
+            .iter()
+            .find(|(p, _, _)| p == path)
+            .map_or(&[], |(_, _, spans)| spans)
     }
 
     /// The file the current row previews, if it is not open.
@@ -571,31 +608,41 @@ impl Picker {
         Some(PreviewJob {
             picker: self.id,
             path,
+            language: None,
+            text: None,
         })
     }
 
     /// Keeps a read preview (at most [`PREVIEWS_KEPT`] of them holding at
     /// most [`PREVIEWS_KEPT_BYTES`] of text, the oldest dropped); whether
     /// the current row shows it.
-    pub(crate) fn preview_done(&mut self, done: PreviewDone) -> bool {
+    pub(crate) fn preview_done(
+        &mut self,
+        done: PreviewDone,
+        spans: Vec<crate::syntax::SyntaxSpan>,
+    ) -> bool {
         if self.preview_asked.as_ref() == Some(&done.path) {
             self.preview_asked = None;
         }
-        self.previews.retain(|(p, _)| *p != done.path);
+        self.previews.retain(|(p, _, _)| *p != done.path);
         let bytes = |p: &Preview| match p {
             Preview::Text(text) => text.byte_len(),
             _ => 0,
         };
-        let mut total =
-            bytes(&done.preview) + self.previews.iter().map(|(_, p)| bytes(p)).sum::<usize>();
+        let mut total = bytes(&done.preview)
+            + self
+                .previews
+                .iter()
+                .map(|(_, p, _)| bytes(p))
+                .sum::<usize>();
         while total > PREVIEWS_KEPT_BYTES || self.previews.len() >= PREVIEWS_KEPT {
-            let Some((_, old)) = self.previews.pop_front() else {
+            let Some((_, old, _)) = self.previews.pop_front() else {
                 break;
             };
             total -= bytes(&old);
         }
         let current = self.preview_path() == Some(done.path.as_path());
-        self.previews.push_back((done.path, done.preview));
+        self.previews.push_back((done.path, done.preview, spans));
         current
     }
 

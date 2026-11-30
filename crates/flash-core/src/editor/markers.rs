@@ -35,6 +35,8 @@ pub enum MarkerApiError {
     Marker(MarkerError),
     /// The owner was removed (DECISIONS 122).
     Retired(Owner),
+    /// A decoration's line is past the document's end (Stage 13c).
+    NoSuchLine(usize),
 }
 
 impl fmt::Display for MarkerApiError {
@@ -47,6 +49,7 @@ impl fmt::Display for MarkerApiError {
             }
             Self::Marker(e) => e.fmt(f),
             Self::Retired(o) => write!(f, "owner {} was removed", o.get()),
+            Self::NoSuchLine(l) => write!(f, "no line {l} (lines are 0-based)"),
         }
     }
 }
@@ -205,6 +208,44 @@ impl Editor {
             .ok_or(MarkerApiError::NoSuchDocument(doc))?
             .add_markers(specs)
             .map_err(MarkerApiError::Marker)
+    }
+
+    /// Decorates lines of `doc` (Stage 13c): for each `(line, decor)`, an
+    /// empty marker at the line's start in `ns` (staying at the start when
+    /// text is typed there, moving with its line), carrying `decor`. All
+    /// or none; their IDs.
+    pub fn decorate_lines(
+        &mut self,
+        doc: DocumentId,
+        ns: Namespace,
+        owner: Owner,
+        items: Vec<(usize, crate::marker::Decor)>,
+    ) -> Result<Vec<MarkerId>, MarkerApiError> {
+        self.check_namespace(ns)?;
+        let document = self
+            .documents
+            .get(doc)
+            .ok_or(MarkerApiError::NoSuchDocument(doc))?;
+        let text = document.text();
+        let mut specs = Vec::with_capacity(items.len());
+        for (line, _) in &items {
+            let at = text
+                .line_range(*line)
+                .map_err(|_| MarkerApiError::NoSuchLine(*line))?
+                .start;
+            specs.push(MarkerSpec {
+                start_gravity: Assoc::Before,
+                end_gravity: Assoc::Before,
+                ..MarkerSpec::new(at, at, ns, owner)
+            });
+        }
+        let ids = self.add_markers(doc, specs)?;
+        if let Some(d) = self.documents.get_mut(doc) {
+            for (&id, (_, decor)) in ids.iter().zip(items) {
+                d.set_marker_decor(id, decor);
+            }
+        }
+        Ok(ids)
     }
 
     /// Removes marker `id` from `doc`; whether it was there.

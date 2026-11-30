@@ -222,3 +222,3737 @@ fn reload_when_its_load_message_is_still_showing() {
     ed.run_named("v", &Context::default());
     assert_eq!(ed.message(), "2");
 }
+
+// ---- Stage 13a-2 T4: bundled, lazy, disabled, packages from disk ----
+
+/// An editor that knows the bundled plugins, with `config` applied, and
+/// its plugins started (no init script).
+fn started(config: Option<&str>) -> (Editor, Plugins) {
+    let mut ed = editor();
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", config);
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut ed, None);
+    plugins.serve_startup(&mut ed);
+    (ed, plugins)
+}
+
+fn owner_of(ed: &Editor, command: &str) -> Option<String> {
+    let id = ed.commands().id(command)?;
+    let owner = ed.commands().info(id)?.owner;
+    ed.owner_name(owner).map(str::to_owned)
+}
+
+#[test]
+fn a_lazy_package_loads_on_its_first_command() {
+    let (mut ed, mut plugins) = started(None);
+    assert!(plugins.host().is_none(), "no VM until it is used");
+    assert_eq!(owner_of(&ed, "hello").as_deref(), Some("hello-stub"));
+    ed.run_named(
+        "hello",
+        &Context {
+            arg: Some("you"),
+            ..Context::default()
+        },
+    );
+    plugins.serve_startup(&mut ed);
+    assert_eq!(ed.message(), "hi you", "ran with the stub's argument");
+    assert_eq!(owner_of(&ed, "hello").as_deref(), Some("hello"));
+    assert!(plugins.host().unwrap().names().any(|n| n == "hello"));
+    // Its bundled default grants apply.
+    let owner = plugins.host().unwrap().owner("hello").unwrap();
+    assert!(ed.plugin_grants(owner).default);
+    // Its manifest key runs the loaded command.
+    ed.notify("");
+    for k in flash_core::parse_sequence("F9").unwrap() {
+        ed.handle(&flash_core::Event::Key(k));
+    }
+    plugins.serve_startup(&mut ed);
+    assert_eq!(ed.message(), "hi");
+}
+
+#[test]
+fn a_lazy_packages_key_loads_it() {
+    let (mut ed, mut plugins) = started(None);
+    for k in flash_core::parse_sequence("F9").unwrap() {
+        ed.handle(&flash_core::Event::Key(k));
+    }
+    plugins.serve_startup(&mut ed);
+    assert_eq!(ed.message(), "hi");
+}
+
+#[test]
+fn unloading_a_bundled_package_makes_it_lazy_again() {
+    let (mut ed, mut plugins) = started(None);
+    ed.run_named("hello", &Context::default());
+    plugins.serve_startup(&mut ed);
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Unload {
+            name: "hello".into(),
+        },
+    );
+    assert_eq!(owner_of(&ed, "hello").as_deref(), Some("hello-stub"));
+    ed.run_named("hello", &Context::default());
+    plugins.serve_startup(&mut ed);
+    assert_eq!(ed.message(), "hi");
+    // A reload keeps its key working.
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Reload {
+            name: "hello".into(),
+        },
+    );
+    ed.notify("");
+    for k in flash_core::parse_sequence("F9").unwrap() {
+        ed.handle(&flash_core::Event::Key(k));
+    }
+    plugins.serve_startup(&mut ed);
+    assert_eq!(ed.message(), "hi");
+}
+
+#[test]
+fn a_lazy_package_that_fails_to_load_keeps_its_stub() {
+    let (mut ed, mut plugins) = started(None);
+    ed.run_named("broken", &Context::default());
+    plugins.serve_startup(&mut ed);
+    assert!(ed.message().contains("it broke"), "{}", ed.message());
+    assert_eq!(owner_of(&ed, "broken").as_deref(), Some("broken-stub"));
+}
+
+#[test]
+fn a_disabled_bundled_plugin_is_not_registered() {
+    let (ed, _) = started(Some("[plugins]\ndisabled = [\"hello\"]\n"));
+    assert_eq!(owner_of(&ed, "hello"), None);
+}
+
+#[test]
+fn a_user_plugin_of_a_bundled_name_replaces_it_without_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hello.luau");
+    fs::write(
+        &path,
+        r#"local ed = ... ed:command("hello", "", function(ed) ed:notify("mine") end)"#,
+    )
+    .unwrap();
+    let (mut ed, mut plugins) = started(None);
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path });
+    ed.run_named("hello", &Context::default());
+    plugins.serve_startup(&mut ed);
+    assert_eq!(ed.message(), "mine");
+    let owner = plugins.host().unwrap().owner("hello").unwrap();
+    let g = ed.plugin_grants(owner);
+    assert!(g.caps.is_empty() && !g.default, "{g:?}");
+}
+
+#[test]
+fn a_package_directory_loads_with_its_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("greet");
+    fs::create_dir_all(pkg.join("lib")).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"greet\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ... local w = require("./lib/word")
+        ed:command("greet", "", function(ed) ed:notify(w) end)"#,
+    )
+    .unwrap();
+    fs::write(pkg.join("lib/word.luau"), "return 'hey'").unwrap();
+    let (mut ed, mut plugins) = started(None);
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Load { path: pkg.clone() },
+    );
+    ed.run_named("greet", &Context::default());
+    assert_eq!(ed.message(), "hey");
+    // Reload reads the directory again.
+    fs::write(pkg.join("lib/word.luau"), "return 'ho'").unwrap();
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Reload {
+            name: "greet".into(),
+        },
+    );
+    ed.run_named("greet", &Context::default());
+    assert_eq!(ed.message(), "ho");
+    // A manifest naming another plugin is refused.
+    let other = dir.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("plugin.toml"), "name = \"x\"\napi = 1\n").unwrap();
+    fs::write(other.join("init.luau"), "").unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: other });
+    assert!(ed.message().contains("names \"x\""), "{}", ed.message());
+}
+
+// ---- Stage 13a-2 T6: files and opening files through grants ----
+
+/// Serves plugin work until none is left: resumes, file requests (here,
+/// at once), plugin requests; returns the opens queued.
+fn pump(ed: &mut Editor, plugins: &mut Plugins) -> Vec<PathBuf> {
+    let mut opened = Vec::new();
+    // Each round serves one wait of each task; it stops when none is left.
+    for _ in 0..1024 {
+        plugins.resume_due(ed);
+        let mut any = false;
+        for r in ed.take_requests() {
+            match r {
+                flash_core::Request::PluginIo { by, ticket, op } => {
+                    any = true;
+                    plugins.serve_io(ed, by, ticket, op, None);
+                }
+                flash_core::Request::Plugin { by, op } => {
+                    any = true;
+                    plugins.serve(ed, by, op);
+                }
+                flash_core::Request::Open { path, .. } => opened.push(path),
+                // Saves written here, as the I/O worker would (Stage 13e).
+                r @ flash_core::Request::Save { .. } => {
+                    any = true;
+                    crate::requests::execute(
+                        ed,
+                        r,
+                        &mut Vec::new(),
+                        &crate::requests::Settings::default(),
+                    )
+                    .unwrap();
+                }
+                // The terminal host, as the main loop routes it (13d-2).
+                flash_core::Request::TerminalInput { doc, bytes } => {
+                    plugins.terminal_write(doc, bytes);
+                }
+                flash_core::Request::TerminalClose { doc } => plugins.terminal_close(doc),
+                // The picker worker, played here (Stage 13c D5).
+                flash_core::Request::PickerMatch(job) => {
+                    any = true;
+                    if let Some(done) = crate::picker::run_match(&job) {
+                        ed.picker_matched(done);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !any && !plugins.has_work(ed) {
+            break;
+        }
+    }
+    opened
+}
+
+#[test]
+fn open_needs_an_open_grant_and_files_need_fs_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(t.join("ok")).unwrap();
+    fs::create_dir_all(t.join("no")).unwrap();
+    fs::write(t.join("ok/f.txt"), "f").unwrap();
+    fs::write(t.join("no/g.txt"), "g").unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(
+        &plugin,
+        format!(
+            r#"local ed = ...
+            ed:command("go", "", function(ed)
+                ed:task(function(ed)
+                    local entries = ed:fs_list("{t}")
+                    local _, refused = ed:fs_write("{t}/x", "x")
+                    local ok = ed:open("{t}/ok/f.txt", {{ target = "vsplit" }})
+                    local _, no = ed:open("{t}/no/g.txt")
+                    ed:notify(#entries .. "|" .. tostring(ok) .. "|" .. refused .. "|" .. no)
+                end)
+            end)"#,
+            t = t.display()
+        ),
+    )
+    .unwrap();
+    let mut ed = editor();
+    crate::bundled::register(&mut ed);
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [\"fs.read:{t}\", \"open:{t}/ok\"]\n",
+            plugin.display(),
+            t = t.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    ed.run_named("go", &Context::default());
+    let opened = pump(&mut ed, &mut plugins);
+    let message = ed.message().to_owned();
+    let parts: Vec<&str> = message.split('|').collect();
+    assert_eq!(parts[0], "3", "ok, no and p.luau: {message}");
+    assert_eq!(parts[1], "true", "{message}");
+    assert!(
+        parts[2].starts_with(&format!("plugin p may not write {}/x", t.display())),
+        "{message}"
+    );
+    assert!(
+        parts[3].starts_with(&format!("plugin p may not open {}/no/g.txt", t.display()))
+            && parts[3].contains("add \"open:"),
+        "{message}"
+    );
+    assert_eq!(opened, [t.join("ok/f.txt")], "only the granted one opens");
+}
+
+// ---- Stage 13a-2 T7: the explorer, driven without a terminal ----
+
+/// An editor showing `<home>/d/f.rs`, its plugins started with `home` as
+/// the home directory (so the explorer's default grants cover it).
+fn explorer_session(home: &Path, config: Option<&str>) -> (Editor, Plugins) {
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", config);
+    assert_eq!(ed.config_errors(), []);
+    let file = home.join("d/f.rs");
+    let doc = ed.open(
+        Text::from(fs::read_to_string(&file).unwrap().as_str()),
+        Some(file),
+    );
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: home.to_owned(),
+        start: home.to_owned(),
+        trash: home.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    (ed, plugins)
+}
+
+fn keys(ed: &mut Editor, plugins: &mut Plugins, notation: &str) -> Vec<PathBuf> {
+    let mut opened = Vec::new();
+    for k in flash_core::parse_sequence(notation).unwrap() {
+        ed.handle(&flash_core::Event::Key(k));
+        opened.extend(pump(ed, plugins));
+    }
+    opened
+}
+
+/// The text of pane `i` (1-based) of the first panel.
+fn pane(ed: &Editor, i: usize) -> String {
+    let shown = ed.panels().next().expect("a panel");
+    let view = shown.panes[i - 1].0;
+    let doc = ed.view(view).unwrap().doc();
+    ed.document(doc).unwrap().text().to_string()
+}
+
+fn header(ed: &Editor) -> String {
+    ed.panels()
+        .next()
+        .map(|p| p.header.to_owned())
+        .unwrap_or_default()
+}
+
+fn explorer_tree() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(home.join("d/sub")).unwrap();
+    fs::write(home.join("d/f.rs"), "fn main() {}\n").unwrap();
+    fs::write(home.join("d/g.txt"), "gee\n").unwrap();
+    (dir, home)
+}
+
+#[test]
+fn the_explorer_opens_at_the_buffers_directory_and_closes() {
+    let (_d, home) = explorer_tree();
+    let (mut ed, mut plugins) = explorer_session(&home, None);
+    let file_view = ed.focus().unwrap();
+    keys(&mut ed, &mut plugins, "space e");
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    assert_eq!(pane(&ed, 2), "  sub/\n  f.rs\n  g.txt");
+    assert!(header(&ed).starts_with("~/d"), "{}", header(&ed));
+    assert!(
+        header(&ed).ends_with("2/3"),
+        "f.rs selected: {}",
+        header(&ed)
+    );
+    assert!(pane(&ed, 1).contains("d/"), "{}", pane(&ed, 1));
+    assert_eq!(pane(&ed, 3), "fn main() {}\n", "the preview");
+    keys(&mut ed, &mut plugins, "j");
+    assert!(header(&ed).ends_with("3/3"));
+    assert_eq!(pane(&ed, 3), "gee\n");
+    // Inside, `space` marks; `q` (or `esc`) closes.
+    keys(&mut ed, &mut plugins, "q");
+    assert_eq!(ed.panels().count(), 0);
+    assert_eq!(ed.focus(), Some(file_view), "focus back on f.rs");
+    // `space e` again opens it; outside the explorer it toggles.
+    keys(&mut ed, &mut plugins, "space e");
+    assert_eq!(ed.panels().count(), 1);
+}
+
+#[test]
+fn the_explorer_creates_renames_copies_pastes_trashes_and_deletes() {
+    let (_d, home) = explorer_tree();
+    let d = home.join("d");
+    let (mut ed, mut plugins) = explorer_session(&home, None);
+    keys(&mut ed, &mut plugins, "space e");
+    // Create a file, then directories with parents.
+    keys(&mut ed, &mut plugins, "a n e w . t x t ret");
+    assert!(d.join("new.txt").is_file(), "{}", ed.message());
+    keys(&mut ed, &mut plugins, "a n / s / ret");
+    assert!(d.join("n/s").is_dir(), "{}", ed.message());
+    // Rename the selected (n/) to m.
+    assert!(pane(&ed, 2).contains("n/"));
+    keys(&mut ed, &mut plugins, "r backspace m ret");
+    assert!(
+        d.join("m/s").is_dir(),
+        "{} | {}",
+        ed.message(),
+        pane(&ed, 2)
+    );
+    // Mark f.rs and g.txt, yank, enter sub, paste: copies.
+    let go_to = |ed: &mut Editor, plugins: &mut Plugins, name: &str| {
+        let rows = pane(ed, 2);
+        let at = rows
+            .lines()
+            .position(|l| l.trim_start_matches(['*', ' ']).trim_end_matches('/') == name)
+            .unwrap_or_else(|| panic!("{name} in {rows:?}"));
+        keys(ed, plugins, "g g");
+        for _ in 0..at {
+            keys(ed, plugins, "j");
+        }
+    };
+    go_to(&mut ed, &mut plugins, "f.rs");
+    keys(&mut ed, &mut plugins, "space");
+    go_to(&mut ed, &mut plugins, "g.txt");
+    keys(&mut ed, &mut plugins, "space");
+    assert!(pane(&ed, 2).contains("* f.rs") && pane(&ed, 2).contains("* g.txt"));
+    keys(&mut ed, &mut plugins, "y");
+    assert!(ed.message().contains("2 items yanked"), "{}", ed.message());
+    go_to(&mut ed, &mut plugins, "sub");
+    keys(&mut ed, &mut plugins, "l");
+    assert!(header(&ed).starts_with("~/d/sub"), "{}", header(&ed));
+    keys(&mut ed, &mut plugins, "p");
+    assert!(
+        d.join("sub/f.rs").is_file() && d.join("sub/g.txt").is_file(),
+        "{}",
+        ed.message()
+    );
+    assert!(d.join("f.rs").is_file(), "a copy leaves the original");
+    // Back up, cut new.txt, paste into sub: a move.
+    keys(&mut ed, &mut plugins, "h");
+    go_to(&mut ed, &mut plugins, "new.txt");
+    keys(&mut ed, &mut plugins, "x");
+    go_to(&mut ed, &mut plugins, "sub");
+    keys(&mut ed, &mut plugins, "l p");
+    assert!(
+        d.join("sub/new.txt").is_file() && !d.join("new.txt").exists(),
+        "{}",
+        ed.message()
+    );
+    // Trash g.txt (asks first: n keeps it, y trashes it).
+    go_to(&mut ed, &mut plugins, "g.txt");
+    keys(&mut ed, &mut plugins, "d n");
+    assert!(d.join("sub/g.txt").exists(), "no keeps it");
+    keys(&mut ed, &mut plugins, "d y");
+    assert!(!d.join("sub/g.txt").exists(), "{}", ed.message());
+    assert!(home.join(".trash/files/g.txt").is_file(), "in the trash");
+    // Delete f.rs permanently.
+    go_to(&mut ed, &mut plugins, "f.rs");
+    keys(&mut ed, &mut plugins, "D y");
+    assert!(!d.join("sub/f.rs").exists(), "{}", ed.message());
+    assert!(!home.join(".trash/files/f.rs").exists(), "not trashed");
+}
+
+#[test]
+fn the_explorer_opens_files_into_buffers() {
+    let (_d, home) = explorer_tree();
+    let (mut ed, mut plugins) = explorer_session(&home, None);
+    keys(&mut ed, &mut plugins, "space e j");
+    let opened = keys(&mut ed, &mut plugins, "l");
+    assert_eq!(opened, [home.join("d/g.txt")], "{}", ed.message());
+    assert_eq!(ed.panels().count(), 0, "it closed");
+    let opened = keys(&mut ed, &mut plugins, "space e C-v");
+    assert_eq!(opened, [home.join("d/f.rs")]);
+}
+
+/// Review Focus 2: the directory is deleted under the explorer.
+#[test]
+fn the_directory_vanishing_under_the_explorer_is_survived() {
+    let (_d, home) = explorer_tree();
+    let (mut ed, mut plugins) = explorer_session(&home, None);
+    keys(&mut ed, &mut plugins, "space e");
+    fs::remove_dir_all(home.join("d")).unwrap();
+    keys(&mut ed, &mut plugins, "R");
+    assert!(
+        ed.message().contains(&home.join("d").display().to_string()),
+        "{}",
+        ed.message()
+    );
+    assert!(pane(&ed, 2).contains("cannot read"), "{}", pane(&ed, 2));
+    keys(&mut ed, &mut plugins, "h");
+    assert_eq!(header(&ed).split("  ").next(), Some("~"), "{}", header(&ed));
+    // Acting on nothing does nothing.
+    keys(&mut ed, &mut plugins, "l d");
+    assert!(ed.prompt().is_none());
+}
+
+#[test]
+fn a_revoked_default_grant_refuses() {
+    let (_d, home) = explorer_tree();
+    let (mut ed, mut plugins) = explorer_session(&home, Some("[plugins.explorer]\nallow = []\n"));
+    keys(&mut ed, &mut plugins, "space e");
+    assert!(ed.message().contains("may not read"), "{}", ed.message());
+    assert!(
+        ed.message().contains("add \"fs.read:")
+            && ed.message().contains("[plugins.explorer] allow"),
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn plugin_panel_lists_plugins_the_heap_and_reloads() {
+    let (_d, home) = explorer_tree();
+    let (mut ed, mut plugins) = explorer_session(&home, None);
+    ed.run_named("plugin-panel", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    let head = header(&ed);
+    assert!(head.starts_with("heap ") && head.contains(" KiB"), "{head}");
+    let rows = pane(&ed, 1);
+    assert!(rows.contains("explorer") && rows.contains("lazy"), "{rows}");
+    assert!(rows.contains("fs.read:~ (default)"), "{rows}");
+    assert!(
+        rows.contains("plugin-panel") && rows.contains("plugins (default)"),
+        "{rows}"
+    );
+    // `r` on its own row reloads it (its default `plugins` grant).
+    let at = rows
+        .lines()
+        .position(|l| l.starts_with("plugin-panel"))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "g g");
+    for _ in 0..at {
+        keys(&mut ed, &mut plugins, "j");
+    }
+    keys(&mut ed, &mut plugins, "r");
+    assert_eq!(ed.message(), "reloaded plugin-panel");
+}
+
+// ---- Stage 13b T1: ed:run{cmd} ----
+
+#[test]
+fn a_task_runs_a_granted_program_and_a_command_still_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(
+        &plugin,
+        r#"local ed = ...
+        ed:command("hello", "", function(ed) HELLO = "cmd" end)
+        ed:command("go", "", function(ed)
+            local ok, e = pcall(ed.run, ed, { cmd = { "sh" } })
+            OUTSIDE = tostring(e):match("only in a task") or tostring(e)
+            ed:task(function(ed)
+                local r = ed:run({ cmd = { "sh", "-c", "cat; echo $0", "x" }, stdin = "in:" })
+                local _, no = ed:run({ cmd = { "ls" } })
+                ed:run("hello")
+                ed:notify(OUTSIDE .. "|" .. r.code .. "|" .. r.stdout .. "|" .. no .. "|" .. tostring(HELLO))
+            end)
+        end)"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [\"run:sh\", \"fs.read:{}\"]\n",
+            plugin.display(),
+            t.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        ed.message(),
+        "only in a task|0|in:x\n|plugin p may not run ls: add \"run:ls\" to [plugins.p] allow|cmd",
+        "ed:run(name) is still a command, at once"
+    );
+}
+
+// ---- Stage 13b T3: git on space g ----
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A repository with `a.txt` committed, then changed, and `b.txt` new;
+/// an editor started in it.
+fn git_session(config: Option<&str>) -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fs::canonicalize(dir.path()).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    git_in(&repo, &["config", "user.name", "Test"]);
+    git_in(&repo, &["config", "user.email", "test@example.invalid"]);
+    git_in(&repo, &["config", "commit.gpgsign", "false"]);
+    fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git_in(&repo, &["add", "a.txt"]);
+    git_in(&repo, &["commit", "-q", "-m", "first"]);
+    fs::write(repo.join("a.txt"), "one\nchanged\n").unwrap();
+    fs::write(repo.join("b.txt"), "bee\n").unwrap();
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", config);
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from("x"), Some(repo.join("a.txt")));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: repo.clone(),
+        start: repo.clone(),
+        trash: repo.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    (dir, repo, ed, plugins)
+}
+
+#[test]
+fn git_shows_the_status_stages_commits_and_branches() {
+    let (_d, repo, mut ed, mut plugins) = git_session(None);
+    keys(&mut ed, &mut plugins, "space g");
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    assert_eq!(
+        pane(&ed, 1),
+        "Unstaged (1)\n  M a.txt\nUntracked (1)\n  ?? b.txt",
+        "{}",
+        ed.message()
+    );
+    assert!(header(&ed).starts_with("main"), "{}", header(&ed));
+    keys(&mut ed, &mut plugins, "j");
+    assert!(
+        pane(&ed, 2).contains("+changed"),
+        "the diff: {}",
+        pane(&ed, 2)
+    );
+    // Stage a.txt.
+    keys(&mut ed, &mut plugins, "s");
+    assert!(
+        pane(&ed, 1).starts_with("Staged (1)\n  M a.txt"),
+        "{}",
+        pane(&ed, 1)
+    );
+    assert_eq!(
+        git_in(&repo, &["diff", "--cached", "--name-only"]),
+        "a.txt\n"
+    );
+    // Unstage it, stage it again.
+    keys(&mut ed, &mut plugins, "g g j u");
+    assert!(pane(&ed, 1).starts_with("Unstaged (1)"), "{}", pane(&ed, 1));
+    keys(&mut ed, &mut plugins, "g g j s");
+    // Commit with a message written in its dock.
+    keys(&mut ed, &mut plugins, "c");
+    assert_eq!(ed.panels().count(), 1, "the dock alone");
+    keys(&mut ed, &mut plugins, "i s e c o n d esc C-c C-c");
+    assert_eq!(
+        git_in(&repo, &["log", "--format=%s", "-n", "1"]),
+        "second\n",
+        "{}",
+        ed.message()
+    );
+    assert!(
+        pane(&ed, 1).starts_with("Untracked (1)"),
+        "{}",
+        pane(&ed, 1)
+    );
+    // The log lists it.
+    keys(&mut ed, &mut plugins, "l");
+    assert!(
+        pane(&ed, 1).contains("second") && pane(&ed, 1).contains("first"),
+        "{}",
+        pane(&ed, 1)
+    );
+    assert!(
+        pane(&ed, 2).contains("a.txt"),
+        "the commit's files: {}",
+        pane(&ed, 2)
+    );
+    // A new branch from the branch list.
+    keys(&mut ed, &mut plugins, "esc b");
+    assert!(pane(&ed, 1).contains("* main"), "{}", pane(&ed, 1));
+    keys(&mut ed, &mut plugins, "n f e a t ret");
+    assert_eq!(
+        git_in(&repo, &["branch", "--show-current"]),
+        "feat\n",
+        "{}",
+        ed.message()
+    );
+    keys(&mut ed, &mut plugins, "q");
+    assert_eq!(ed.panels().count(), 0);
+}
+
+#[test]
+fn git_discards_only_after_asking() {
+    let (_d, repo, mut ed, mut plugins) = git_session(None);
+    keys(&mut ed, &mut plugins, "space g j X n");
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "one\nchanged\n"
+    );
+    keys(&mut ed, &mut plugins, "X y");
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "one\n",
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn git_without_its_run_grant_says_so() {
+    let (_d, _repo, mut ed, mut plugins) = git_session(Some("[plugins.git]\nallow = []\n"));
+    keys(&mut ed, &mut plugins, "space g");
+    assert!(
+        ed.message().contains("may not run git") && ed.message().contains("run:git"),
+        "{}",
+        ed.message()
+    );
+}
+
+// ---- Stage 13c-1 T3: git signs ----
+
+/// A repository at `dir` (made if `repo`) with `a.txt` committed as
+/// `committed`; an editor started there with `a.txt` open holding
+/// `buffer`, and git loaded (its panel opened and closed).
+fn signs_session(
+    repo: bool,
+    committed: &str,
+    buffer: &str,
+) -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::write(root.join("a.txt"), committed).unwrap();
+    if repo {
+        git_in(&root, &["init", "-q", "-b", "main"]);
+        git_in(&root, &["config", "user.name", "Test"]);
+        git_in(&root, &["config", "user.email", "test@example.invalid"]);
+        git_in(&root, &["config", "commit.gpgsign", "false"]);
+        git_in(&root, &["add", "a.txt"]);
+        git_in(&root, &["commit", "-q", "-m", "first"]);
+    }
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from(buffer), Some(root.join("a.txt")));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: root.clone(),
+        start: root.clone(),
+        trash: root.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    keys(&mut ed, &mut plugins, "space g q");
+    assert_eq!(ed.panels().count(), 0);
+    (dir, root, ed, plugins)
+}
+
+/// The signs in the focused view's document: (line, sign), by line.
+fn signs(ed: &Editor) -> Vec<(usize, char)> {
+    let doc = ed.view_document(ed.focus().unwrap()).unwrap().1;
+    let mut list: Vec<(usize, char)> = doc
+        .markers()
+        .iter()
+        .filter_map(|m| {
+            let sign = doc.markers().decor(m.id)?.sign?;
+            Some((doc.text().line_of_offset(m.start).unwrap(), sign.ch))
+        })
+        .collect();
+    list.sort_unstable();
+    list
+}
+
+/// Past the signs' pause after an edit.
+fn after_the_pause(ed: &mut Editor, plugins: &mut Plugins) {
+    let later = ed
+        .now()
+        .saturating_add(std::time::Duration::from_millis(400));
+    ed.tick_at(later);
+    pump(ed, plugins);
+}
+
+#[test]
+fn git_signs_mark_added_changed_and_removed_lines_and_follow_edits() {
+    let (_d, _root, mut ed, mut plugins) =
+        signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n5\nnew\n");
+    // TWO changed; 4 removed below 3; new added.
+    assert_eq!(
+        signs(&ed),
+        [(1, '~'), (2, '_'), (4, '+')],
+        "{}",
+        ed.message()
+    );
+    // A line opened above: the signs move with their lines at once, and
+    // are worked out again after the pause.
+    keys(&mut ed, &mut plugins, "g g i N esc");
+    assert_eq!(signs(&ed), [(1, '~'), (2, '_'), (4, '+')]);
+    after_the_pause(&mut ed, &mut plugins);
+    assert_eq!(signs(&ed), [(0, '~'), (1, '~'), (2, '_'), (4, '+')]);
+}
+
+#[test]
+fn git_signs_see_the_index_after_staging() {
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "1\n2\n", "1\n2\n");
+    assert_eq!(signs(&ed), []);
+    // Saved and staged from the panel: the signs are against the index.
+    keys(&mut ed, &mut plugins, "g g i X esc");
+    after_the_pause(&mut ed, &mut plugins);
+    assert_eq!(signs(&ed), [(0, '~')]);
+    fs::write(root.join("a.txt"), "X1\n2\n").unwrap();
+    keys(&mut ed, &mut plugins, "space g j s q");
+    assert_eq!(
+        git_in(&root, &["diff", "--cached", "--name-only"]),
+        "a.txt\n",
+        "{}",
+        ed.message()
+    );
+    assert_eq!(signs(&ed), [], "{}", ed.message());
+}
+
+#[test]
+fn git_signs_outside_a_repository_are_none_and_say_nothing() {
+    let (_d, _root, mut ed, mut plugins) = signs_session(false, "1\n", "1\nnew\n");
+    assert_eq!(signs(&ed), []);
+    keys(&mut ed, &mut plugins, "g g i N esc");
+    after_the_pause(&mut ed, &mut plugins);
+    assert_eq!(signs(&ed), []);
+    assert_eq!(ed.message(), "", "no error from the signs");
+}
+
+/// `model.luau`'s diff, hunks and signs, in a plugin that requires it.
+#[test]
+fn git_model_diffs_lines_and_reads_hunk_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("m");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"m\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("model.luau"),
+        include_str!("../../../plugins/git/model.luau"),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        local model = require("./model")
+        local function show(hunks)
+            if hunks == nil then
+                return "nil"
+            end
+            local out = {}
+            for _, h in ipairs(hunks) do
+                out[#out + 1] = table.concat(h, ",")
+            end
+            return table.concat(out, " ")
+        end
+        local function signs(hunks)
+            local out = {}
+            for _, s in ipairs(model.signs(hunks)) do
+                out[#out + 1] = s.line .. s.sign
+            end
+            return table.concat(out, " ")
+        end
+        local function lines(s)
+            return string.split(s, "\n")
+        end
+        ed:command("go", "", function(ed)
+            local r = {
+                show(model.diff(lines("a\nb\nc"), lines("a\nb\nc"), 10)),
+                show(model.diff(lines("a\nb\nc\nd\ne"), lines("a\nB\nc\ne\nf"), 10)),
+                show(model.diff(lines("a\nb"), lines("x\na\nb"), 10)),
+                show(model.diff(lines("a\nb"), lines("b"), 10)),
+                show(model.diff(lines("a\nb\nc\nd"), lines("A\nb\nC\nd"), 1)),
+                signs(model.diff(lines("a\nb"), lines("b"), 10)),
+                signs(model.diff(lines("a\nb\nc\nd\ne"), lines("a\nB\nc\ne\nf"), 10)),
+                show(model.hunks("@@ -2 +2 @@ a\n-b\n+B\n@@ -4 +3,0 @@\n-d\n@@ -5,0 +5,2 @@ e\n+f\n+g\n@@ -1 +0,0 @@\n-x\n")),
+            }
+            ed:notify(table.concat(r, "|"))
+        end)"#,
+    )
+    .unwrap();
+    let (mut ed, mut plugins) = started(None);
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        ed.message(),
+        [
+            // Equal: none.
+            "",
+            // b changed; d removed after c; f added at the end.
+            "1,1,1,1 3,1,3,0 5,0,4,1",
+            // An added first line.
+            "0,0,0,1",
+            // A removed first line.
+            "0,1,0,0",
+            // Past the limit.
+            "nil",
+            // Its sign on the first line.
+            "0_",
+            "1~ 2_ 4+",
+            // git's headers as hunks: changed, removed, added, removed at
+            // the top.
+            "1,1,1,1 3,1,3,0 5,0,4,2 0,1,0,0",
+        ]
+        .join("|")
+    );
+}
+
+// ---- Stage 13c-2 D5: ed:pick ----
+
+#[test]
+fn a_task_picks_an_item_and_gets_its_own_table_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("p");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"p\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ed:task(function(ed)
+                local item = ed:pick({ title = "Fruit", items = {
+                    { text = "apple", value = 1 },
+                    { text = "cherry", detail = "red", value = 3, preview = "a\nstone" },
+                } })
+                ed:notify(item and (item.text .. " " .. item.value) or "none")
+            end)
+        end)
+        ed:command("outside", "", function(ed)
+            local ok, e = pcall(ed.pick, ed, { items = {} })
+            ed:notify(tostring(e):match("only in a task") or tostring(e))
+        end)"#,
+    )
+    .unwrap();
+    let (mut ed, mut plugins) = started(None);
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.picker_title(), "Fruit");
+    keys(&mut ed, &mut plugins, "c h e");
+    assert_eq!(
+        ed.picker_preview_text().map(|t| t.to_string()).as_deref(),
+        Some("a\nstone")
+    );
+    keys(&mut ed, &mut plugins, "ret");
+    assert_eq!(ed.message(), "cherry 3");
+    // Escape answers nil.
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    keys(&mut ed, &mut plugins, "esc");
+    assert_eq!(ed.message(), "none");
+    ed.run_named("outside", &Context::default());
+    assert_eq!(ed.message(), "only in a task");
+}
+
+// ---- Stage 13c-2 D6: which-key ----
+
+#[test]
+fn which_key_loads_on_the_first_pending_sequence_and_follows_it() {
+    let mut ed = Editor::new(100, 30);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let doc = ed.open(Text::from("abc\n"), None);
+    let view = ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut ed, None);
+    assert!(
+        plugins
+            .host()
+            .is_none_or(|h| h.owner("which-key").is_none()),
+        "lazy"
+    );
+    keys(&mut ed, &mut plugins, "space");
+    assert_eq!(ed.panels().count(), 0, "not before the wait");
+    let later = ed
+        .now()
+        .saturating_add(std::time::Duration::from_millis(600));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    let shown = pane(&ed, 1);
+    assert!(
+        shown.contains("f    picker-files") && shown.contains("l    +prefix"),
+        "{shown}"
+    );
+    assert_eq!(ed.focus(), Some(view), "the focus stays");
+    // The next key goes on with the sequence; the dock follows it.
+    keys(&mut ed, &mut plugins, "w");
+    assert_eq!(ed.pending_keys().map(|p| p.keys.len()), Some(2));
+    assert!(pane(&ed, 1).contains("vsplit"), "{}", pane(&ed, 1));
+    keys(&mut ed, &mut plugins, "esc");
+    assert_eq!(ed.panels().count(), 0);
+    assert_eq!(ed.focus(), Some(view));
+}
+
+// ---- Stage 13c-2: the todo plugin ----
+
+#[test]
+fn todo_marks_the_words_on_screen_and_picks_one() {
+    let mut ed = Editor::new(80, 20);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let text = "a\n// TODO: tidy\nb NOTE c\nTODOS are not\nx FIXME\n";
+    let doc = ed.open(Text::from(text), None);
+    let view = ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut ed, None);
+    keys(&mut ed, &mut plugins, "space T");
+    assert_eq!(ed.picker_title(), "TODO", "{}", ed.message());
+    let p = ed.picker().unwrap();
+    let rows: Vec<String> = (0..p.rows().len())
+        .map(|i| p.item(i).unwrap().label.clone())
+        .collect();
+    assert_eq!(rows, ["TODO: tidy", "NOTE c", "FIXME"]);
+    // The words on screen are marked, each in its scope.
+    let d = ed.document(doc).unwrap();
+    let mut marks: Vec<(String, String)> = d
+        .markers()
+        .iter()
+        .map(|m| {
+            (
+                text[m.start..m.end].to_owned(),
+                ed.scope_name(m.decoration.unwrap()).unwrap().to_owned(),
+            )
+        })
+        .collect();
+    marks.sort();
+    assert_eq!(
+        marks,
+        [
+            ("FIXME".to_owned(), "ui.todo.fixme".to_owned()),
+            ("NOTE".to_owned(), "ui.todo.note".to_owned()),
+            ("TODO:".to_owned(), "ui.todo".to_owned()),
+        ]
+    );
+    // Picking one goes to its word.
+    keys(&mut ed, &mut plugins, "N O ret");
+    assert!(ed.picker().is_none());
+    assert_eq!(ed.cursor_position(view), Some(text.find("NOTE").unwrap()));
+    // A word typed later is marked once the edit is drawn.
+    keys(&mut ed, &mut plugins, "g g i T O D O space esc");
+    let d = ed.document(doc).unwrap();
+    let now = d.text().to_string();
+    let todos = d
+        .markers()
+        .iter()
+        .filter(|m| m.decoration.and_then(|s| ed.scope_name(s)) == Some("ui.todo"))
+        .map(|m| now[m.start..m.end].to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(todos.len(), 2, "{now:?} {todos:?}");
+}
+
+// ---- Stage 13c-3 D8: the syntax node, end to end ----
+
+#[test]
+fn a_task_reads_the_syntax_node_with_its_parents() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("p");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"p\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        ed:command("node", "", function(ed)
+            ed:task(function(ed)
+                local n = ed:syntax_node(ed:focus(), 18)
+                local kinds = {}
+                while n do
+                    kinds[#kinds + 1] = n.kind .. "@" .. n.start
+                    n = n.parent
+                end
+                ed:notify(table.concat(kinds, " < "))
+            end)
+        end)"#,
+    )
+    .unwrap();
+    let (mut ed, mut plugins) = started(None);
+    for info in flash_syntax::languages() {
+        ed.register_language(info, Owner::BUILTIN).unwrap();
+    }
+    let doc = ed.open(
+        Text::from("fn a(x: u8) {\n    x;\n}\n"),
+        Some("a.rs".into()),
+    );
+    ed.open_view(doc).unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    ed.run_named("node", &Context::default());
+    // The worker, played here: syntax jobs, then the plugin's turn.
+    let mut syntax = flash_syntax::Syntax::new();
+    let mut state = None;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    for _ in 0..16 {
+        plugins.resume_due(&mut ed);
+        for r in ed.take_requests() {
+            if let flash_core::Request::Syntax(job) = r
+                && let Some(done) = syntax.run(&mut state, job, &cancel)
+            {
+                ed.syntax_done(done);
+            }
+        }
+    }
+    assert_eq!(
+        ed.message(),
+        "identifier@18 < expression_statement@18 < block@12 < function_item@0 < source_file@0"
+    );
+}
+
+// ---- Stage 13b T4: ed:spawn jobs ----
+
+/// A session whose plugin `p` (granted `run:sh` and reads of its
+/// directory) runs `source`, with a real job runner; and the job events'
+/// channel.
+fn job_session(
+    source: &str,
+) -> (
+    tempfile::TempDir,
+    Editor,
+    Plugins,
+    std::sync::mpsc::Receiver<(Owner, u64, flash_core::procjob::JobEvent)>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(&plugin, source).unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [\"run:sh\", \"fs.read:{}\"]\n",
+            plugin.display(),
+            t.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_jobs(crate::procs::Jobs::new(move |o, id, e| {
+        tx.send((o, id, e)).is_ok()
+    }));
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    (dir, ed, plugins, rx)
+}
+
+/// Pumps plugin work and job events until `done` holds (or 5 s pass).
+fn until(
+    ed: &mut Editor,
+    plugins: &mut Plugins,
+    rx: &std::sync::mpsc::Receiver<(Owner, u64, flash_core::procjob::JobEvent)>,
+    done: impl Fn(&Editor) -> bool,
+) {
+    let start = std::time::Instant::now();
+    while !done(ed) {
+        assert!(start.elapsed() < Duration::from_secs(5), "{}", ed.message());
+        pump(ed, plugins);
+        while let Ok((o, id, e)) = rx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(ed, plugins);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_job_reads_its_stdin_and_sends_its_output_then_exits() {
+    let (_d, mut ed, mut plugins, rx) = job_session(
+        r#"local ed = ...
+        OUT = ""
+        ed:command("go", "", function(ed)
+            J = ed:spawn({
+                cmd = { "sh", "-c", "while read l; do echo \"got $l\"; done; exit 4" },
+                on_stdout = function(ed, s) OUT = OUT .. s end,
+                on_exit = function(ed, code, signal, err)
+                    ed:notify("exit " .. tostring(code) .. " " .. OUT)
+                end,
+            })
+            J:write("a\n")
+            J:write("b\n")
+            J:close_stdin()
+        end)"#,
+    );
+    ed.run_named("go", &Context::default());
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.message().starts_with("exit")
+    });
+    assert_eq!(ed.message(), "exit 4 got a\ngot b\n");
+}
+
+#[test]
+fn a_job_is_killed_by_kill_and_by_unload_and_capped() {
+    let (_d, mut ed, mut plugins, rx) = job_session(
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            K = ed:spawn({
+                cmd = { "sh", "-c", "sleep 30" },
+                on_exit = function(ed, code, signal) ed:notify("signal " .. tostring(signal)) end,
+            })
+        end)
+        ed:command("kill", "", function(ed) K:kill() end)
+        ed:command("many", "", function(ed)
+            for i = 1, 8 do ed:spawn({ cmd = { "sh", "-c", "sleep 30" } }) end
+            local ok, e = pcall(ed.spawn, ed, { cmd = { "sh" } })
+            ed:notify(tostring(e):match("at most 8 jobs") or tostring(e))
+        end)
+        ed:command("bad", "", function(ed)
+            ed:spawn({ cmd = { "ls" }, on_exit = function(ed, c, s, err) ed:notify(err) end })
+        end)"#,
+    );
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.run_named("kill", &Context::default());
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.message().starts_with("signal")
+    });
+    assert_eq!(ed.message(), "signal 9");
+    ed.run_named("bad", &Context::default());
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.message().contains("may not run ls")
+    });
+    ed.run_named("many", &Context::default());
+    assert_eq!(ed.message(), "at most 8 jobs");
+    pump(&mut ed, &mut plugins);
+    let owner = plugins.host().unwrap().owner("p").unwrap();
+    let jobs_running = |plugins: &Plugins| plugins.jobs.as_ref().unwrap().running(owner);
+    let start = std::time::Instant::now();
+    while jobs_running(&plugins) < 8 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Unload { name: "p".into() },
+    );
+    let start = std::time::Instant::now();
+    while jobs_running(&plugins) > 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "unload kills its jobs"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn without_a_job_runner_spawn_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(
+        &plugin,
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ed:spawn({ cmd = { "sh" }, on_exit = function(ed, c, s, err) ed:notify(err) end })
+        end)"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [\"run:sh\", \"fs.read:{}\"]\n",
+            plugin.display(),
+            t.display()
+        )),
+    );
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(
+        ed.message().contains("a replay runs no jobs"),
+        "{}",
+        ed.message()
+    );
+}
+
+// ---- Stage 13e: CP, the cptui port ----
+
+const CP_ALLOW: &str = "allow = [\"fs.read:~/cp\", \"fs.write:~/cp\", \"open:~/cp\", \"save\", \"fs.read:~/.cache/cptui\", \"fs.write:~/.cache/cptui\", \"run:~/.cache/cptui/bin/\", \"run:g++\", \"run:python3\"]";
+
+/// A home with a cptui workspace (`~/cp`) holding problem `Sum` (Python,
+/// cptui's layout) with `tests`; the editor showing its source, the CP
+/// plugin granted (or `config` instead).
+fn cp_session(
+    source: &str,
+    tests: &[(&str, &str)],
+    config: Option<&str>,
+) -> (tempfile::TempDir, PathBuf, PathBuf, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = fs::canonicalize(dir.path()).unwrap();
+    let p = home.join("cp/Sum");
+    fs::create_dir_all(p.join("tests")).unwrap();
+    fs::create_dir_all(p.join(".cptui")).unwrap();
+    fs::write(
+        p.join(".cptui/problem.toml"),
+        "id = \"SUM\"\nname = \"Sum\"\ngroup = \"\"\nurl = \"https://example.com/sum\"\ninteractive = false\nmemory_limit_mb = 256\ntime_limit_ms = 1000\nstatus = \"Unopened\"\nsource = \"main.py\"\nbatch_id = \"\"\n",
+    )
+    .unwrap();
+    fs::write(p.join("main.py"), source).unwrap();
+    for (n, (input, output)) in tests.iter().enumerate() {
+        fs::write(p.join(format!("tests/{}.in", n + 1)), input).unwrap();
+        fs::write(p.join(format!("tests/{}.out", n + 1)), output).unwrap();
+    }
+    let mut ed = Editor::new(140, 44);
+    crate::bundled::register(&mut ed);
+    let config = config.map_or_else(|| format!("[plugins.cp]\n{CP_ALLOW}\n"), str::to_owned);
+    ed.load_config("config.toml", Some(&config));
+    assert_eq!(ed.config_errors(), []);
+    // Loaded from disk, as Flash opens a file.
+    let loaded = flash_core::file::load(&p.join("main.py")).unwrap();
+    ed.open_document(flash_core::Document::from_loaded(loaded, p.join("main.py")));
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: home.clone(),
+        start: home.clone(),
+        trash: home.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    (dir, home, p, ed, plugins)
+}
+
+/// The verdict column of the results view's test rows.
+fn cp_verdicts(ed: &Editor) -> Vec<String> {
+    pane(ed, 1)
+        .lines()
+        // The title, a blank line, then the rows up to the next blank one.
+        .skip(2)
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| {
+            let rest = l.strip_prefix("> ").or_else(|| l.strip_prefix("  "))?;
+            let mut w = rest.split_whitespace();
+            w.next()?.parse::<usize>().ok()?;
+            w.next().map(str::to_owned)
+        })
+        .collect()
+}
+
+const SUM: &str = "import sys, time\na, b = map(int, sys.stdin.read().split())\nif a == 7: time.sleep(10)\nif a == 0: sys.exit(3)\nprint(3 if a == 1 else a + b)\n";
+
+#[test]
+fn cp_judges_a_problem_ac_wa_tle_re_and_q_closes_the_results() {
+    let (_d, _home, _p, mut ed, mut plugins) = cp_session(
+        SUM,
+        &[
+            ("2 3\n", "5\n"),
+            ("1 1\n", "2\n"),
+            ("7 7\n", "14\n"),
+            ("0 0\n", "0\n"),
+        ],
+        None,
+    );
+    keys(&mut ed, &mut plugins, "space t");
+    assert_eq!(
+        cp_verdicts(&ed),
+        ["AC", "WA", "TLE", "RE"],
+        "{}\n{}",
+        ed.message(),
+        pane(&ed, 1)
+    );
+    let shown = pane(&ed, 1);
+    assert!(shown.starts_with("Sum\n"), "{shown}");
+    assert!(shown.contains("INPUT #1\n2 3"), "{shown}");
+    // The results view has the focus: j selects the next test, q closes.
+    keys(&mut ed, &mut plugins, "j");
+    assert!(pane(&ed, 1).contains("INPUT #2\n1 1"));
+    keys(&mut ed, &mut plugins, "q");
+    assert_eq!(ed.panels().count(), 0);
+    // space m v shows it again; esc closes it too.
+    keys(&mut ed, &mut plugins, "space m v");
+    assert_eq!(ed.panels().count(), 1);
+    keys(&mut ed, &mut plugins, "esc");
+    assert_eq!(ed.panels().count(), 0);
+}
+
+#[test]
+fn cp_without_its_grants_says_what_to_allow() {
+    let (_d, _home, _p, mut ed, mut plugins) = cp_session(SUM, &[("2 3\n", "5\n")], Some(""));
+    keys(&mut ed, &mut plugins, "space t");
+    assert!(
+        ed.message().contains("may not") && ed.message().contains("[plugins.cp] allow"),
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn cp_compiles_cpp_and_reports_a_compile_error() {
+    if crate::procs::find_on_path("g++").is_none() {
+        eprintln!("skipped: no g++");
+        return;
+    }
+    let (_d, _home, p, mut ed, mut plugins) = cp_session("x", &[("1\n", "1\n")], None);
+    // The problem's source is C++ now.
+    let meta = fs::read_to_string(p.join(".cptui/problem.toml"))
+        .unwrap()
+        .replace("main.py", "main.cpp");
+    fs::write(p.join(".cptui/problem.toml"), meta).unwrap();
+    fs::write(
+        p.join("main.cpp"),
+        "#include <iostream>\nint main(){int n;std::cin>>n;std::cout<<n;}\n",
+    )
+    .unwrap();
+    keys(&mut ed, &mut plugins, "space t");
+    assert_eq!(
+        cp_verdicts(&ed),
+        ["AC"],
+        "{}\n{}",
+        ed.message(),
+        pane(&ed, 1)
+    );
+    fs::write(p.join("main.cpp"), "int main( {\n").unwrap();
+    keys(&mut ed, &mut plugins, "q space t");
+    assert_eq!(cp_verdicts(&ed), ["CE"]);
+    assert!(pane(&ed, 1).contains("COMPILE ERROR"), "{}", pane(&ed, 1));
+}
+
+#[test]
+fn cp_testcases_are_added_edited_duplicated_and_deleted_in_cptuis_files() {
+    let (_d, _home, p, mut ed, mut plugins) = cp_session(SUM, &[("2 3\n", "5\n")], None);
+    // A new testcase in the editor: input, C-tab, expected, C-q.
+    keys(&mut ed, &mut plugins, "space m a");
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    keys(&mut ed, &mut plugins, "4 space 4 C-tab 8 C-q");
+    assert_eq!(ed.panels().count(), 0, "{}", ed.message());
+    assert_eq!(fs::read_to_string(p.join("tests/2.in")).unwrap(), "4 4");
+    assert_eq!(fs::read_to_string(p.join("tests/2.out")).unwrap(), "8");
+    let index = fs::read_to_string(p.join("tests/tests.json")).unwrap();
+    assert!(index.contains("\"custom\""), "{index}");
+    // Run all; in the results view, y duplicates the selected one.
+    keys(&mut ed, &mut plugins, "space t");
+    assert_eq!(cp_verdicts(&ed), ["AC", "AC"], "{}", pane(&ed, 1));
+    keys(&mut ed, &mut plugins, "j y");
+    assert_eq!(cp_verdicts(&ed).len(), 3, "{}", pane(&ed, 1));
+    assert_eq!(fs::read_to_string(p.join("tests/3.in")).unwrap(), "4 4");
+    // d deletes the selected one, once confirmed.
+    keys(&mut ed, &mut plugins, "d y");
+    assert_eq!(
+        cp_verdicts(&ed).len(),
+        2,
+        "{} {}",
+        ed.message(),
+        pane(&ed, 1)
+    );
+    assert!(!p.join("tests/3.in").exists());
+}
+
+#[test]
+fn cp_new_makes_a_problem_in_the_workspace_as_cptui_does() {
+    let (_d, home, _p, mut ed, mut plugins) = cp_session(SUM, &[], None);
+    ed.run_named(
+        "cp-new",
+        &Context {
+            arg: Some("B. Two Words"),
+            ..Context::default()
+        },
+    );
+    let opened = pump(&mut ed, &mut plugins);
+    let dir = home.join("cp/B.-Two-Words");
+    assert_eq!(opened, [dir.join("main.cpp")], "{}", ed.message());
+    assert_eq!(
+        fs::read_to_string(dir.join(".cptui/problem.toml")).unwrap(),
+        "id = \"B\"\nname = \"B. Two Words\"\ngroup = \"\"\nurl = \"\"\ninteractive = false\nmemory_limit_mb = 0\ntime_limit_ms = 0\nstatus = \"Unopened\"\nsource = \"main.cpp\"\nbatch_id = \"\"\n"
+    );
+    assert!(
+        fs::read_to_string(dir.join("main.cpp"))
+            .unwrap()
+            .contains("void solve()")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("tests/tests.json")).unwrap(),
+        "{\"entries\":[]}"
+    );
+}
+
+#[test]
+fn cp_stop_cancels_a_run() {
+    let (_d, _home, _p, mut ed, mut plugins) =
+        cp_session(SUM, &[("7 7\n", "14\n"), ("2 3\n", "5\n")], None);
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_procs(crate::procs::Procs::new(move |d| tx.send(d).is_ok()));
+    keys(&mut ed, &mut plugins, "space t");
+    // The first test sleeps; stop it.
+    std::thread::sleep(Duration::from_millis(200));
+    ed.run_named("cp-stop", &Context::default());
+    pump(&mut ed, &mut plugins);
+    for _ in 0..5 {
+        let Ok(done) = rx.recv_timeout(Duration::from_secs(5)) else {
+            break;
+        };
+        plugins.deliver(done.owner, done.ticket, done.answer);
+        pump(&mut ed, &mut plugins);
+        if cp_verdicts(&ed).iter().all(|v| v != "RUNNING") {
+            break;
+        }
+    }
+    assert_eq!(
+        cp_verdicts(&ed),
+        ["CANCELLED", "CANCELLED"],
+        "{}",
+        pane(&ed, 1)
+    );
+}
+
+#[test]
+fn cp_receiver_imports_a_competitive_companion_task() {
+    use std::io::{Read, Write};
+    if crate::procs::find_on_path("python3").is_none() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let (_d, home, _p, mut ed, mut plugins) = cp_session(SUM, &[], None);
+    let (jtx, jrx) = std::sync::mpsc::channel();
+    plugins.set_jobs(crate::procs::Jobs::new(move |o, id, e| {
+        jtx.send((o, id, e)).is_ok()
+    }));
+    // A free port.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    keys(&mut ed, &mut plugins, "space m h q");
+    ed.set_option_text(Scope::Global, "cp-port", &port.to_string())
+        .unwrap();
+    ed.set_option_text(Scope::Global, "cp-open-on-receive", "false")
+        .unwrap();
+    keys(&mut ed, &mut plugins, "space m i");
+    let started = std::time::Instant::now();
+    while !ed.message().contains("receiving on") {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{}",
+            ed.message()
+        );
+        while let Ok((o, id, e)) = jrx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(&mut ed, &mut plugins);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Competitive Companion's POST, from another thread.
+    let body = r#"{"name":"A. Hello","group":"Codeforces - Round 1","url":"https://codeforces.com/contest/1/problem/A","timeLimit":1000,"memoryLimit":256,"tests":[{"input":"1\n","output":"1\n"}],"batch":{"id":"b1","size":1}}"#;
+    let client = std::thread::spawn(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s,
+            "POST / HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    });
+    while !client.is_finished() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{}",
+            ed.message()
+        );
+        while let Ok((o, id, e)) = jrx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(&mut ed, &mut plugins);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let answer = client.join().unwrap();
+    assert!(answer.starts_with("HTTP/1.0 200"), "{answer}");
+    let dir = home.join("cp/A.-Hello");
+    assert_eq!(fs::read_to_string(dir.join("tests/1.in")).unwrap(), "1\n");
+    let meta = fs::read_to_string(dir.join(".cptui/problem.toml")).unwrap();
+    assert!(
+        meta.contains("url = \"https://codeforces.com/contest/1/problem/A\""),
+        "{meta}"
+    );
+    assert!(
+        ed.message().contains("imported A. Hello"),
+        "{}",
+        ed.message()
+    );
+    // The browser extension's solutions: matched to the problem by its URL;
+    // an image-only one saved, its OCR's error beside it (no secret here).
+    let png = "iVBORw0KGgo="; // the PNG signature, 8 bytes
+    let body = format!(
+        r#"{{"problem":{{"platform":"Codeforces","contest_id":1,"index":"a","title":"Hello"}},"files":[{{"submission_id":42,"handle":"tourist","ext":"cpp","source":"int main(){{}}"}},{{"submission_id":43,"handle":"x","image_base64":"{png}","image_mime":"image/png"}}]}}"#
+    );
+    let client = std::thread::spawn(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s,
+            "POST /solutions HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nOrigin: chrome-extension://abc\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    });
+    let solutions = dir.join("solutions");
+    while !client.is_finished() || !solutions.join("x_43.ocr-error.txt").exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{}",
+            ed.message()
+        );
+        while let Ok((o, id, e)) = jrx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(&mut ed, &mut plugins);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(client.join().unwrap().starts_with("HTTP/1.0 202"));
+    assert_eq!(
+        fs::read_to_string(solutions.join("tourist_42.cpp")).unwrap(),
+        "int main(){}"
+    );
+    assert_eq!(
+        fs::read(solutions.join("x_43.png")).unwrap(),
+        b"\x89PNG\r\n\x1a\n"
+    );
+    // A browser page of another site is refused.
+    let refused = std::thread::spawn(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "POST /solutions HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nContent-Length: 2\r\n\r\n{{}}").unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    });
+    while !refused.is_finished() {
+        while let Ok((o, id, e)) = jrx.try_recv() {
+            plugins.job_event(o, id, e);
+        }
+        pump(&mut ed, &mut plugins);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(refused.join().unwrap().starts_with("HTTP/1.0 403"));
+    keys(&mut ed, &mut plugins, "space m x");
+    assert_eq!(ed.message(), "cp: receiver stopped");
+}
+
+// ---- Stage 13d-1 T1: secrets ----
+
+#[test]
+fn secrets_need_their_grant_and_come_from_env_or_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    fs::write(t.join("token"), "s3cr3t-file\nsecond line\n").unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(
+        &plugin,
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ed:task(function(ed)
+                local out = {}
+                for _, name in { "f", "h", "unset", "none", "nogrant" } do
+                    local v, why = ed:secret(name)
+                    table.insert(out, name .. "=" .. tostring(v and #v or why))
+                end
+                FILE = ed:secret("f")
+                ed:notify(table.concat(out, ";"))
+            end)
+        end)
+        ed:command("file", "", function(ed) ed:notify(FILE) end)"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[secrets]\nf = {{ file = \"~/token\" }}\nh = {{ env = \"HOME\" }}\n\
+             unset = {{ env = \"FLASH_TEST_SURELY_UNSET_VAR\" }}\nnogrant = {{ env = \"HOME\" }}\n\
+             [plugins.p]\npath = \"{}\"\nallow = [\"secret:f\", \"secret:h\", \"secret:unset\", \"secret:none\"]\n",
+            plugin.display(),
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    let home_len = std::env::var("HOME").unwrap().len();
+    let message = ed.message().to_owned();
+    assert!(message.starts_with(&format!("f=11;h={home_len};unset=secret unset: the environment variable FLASH_TEST_SURELY_UNSET_VAR is unset;none=secret none: not configured")), "{message}");
+    assert!(
+        message.contains("nogrant=plugin p may not read the secret nogrant"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("s3cr3t"),
+        "no value in a refusal: {message}"
+    );
+    ed.run_named("file", &Context::default());
+    assert_eq!(ed.message(), "s3cr3t-file", "the first line, trimmed");
+}
+
+#[test]
+fn a_secret_value_is_redacted_in_debug_output() {
+    let v = flash_core::SecretValue("hunter2".into());
+    let shown = format!("{:?}", flash_core::IoAnswer::Secret(Ok(v)));
+    assert!(!shown.contains("hunter2"), "{shown}");
+    assert!(shown.contains("7 bytes"), "{shown}");
+}
+
+// ---- Stage 13d-1 T2: HTTP through curl ----
+
+/// A listener on 127.0.0.1 answering one request with `response`; the
+/// request it read comes back on the channel.
+fn one_shot_server(response: &'static str) -> (u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4096];
+        // Headers, then a body of Content-Length bytes.
+        loop {
+            let n = s.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&got).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let len = text
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                if got.len() >= end + 4 + len {
+                    break;
+                }
+            }
+        }
+        s.write_all(response.as_bytes()).unwrap();
+        tx.send(String::from_utf8_lossy(&got).into_owned()).unwrap();
+    });
+    (port, rx)
+}
+
+fn http_session(script: &str, allow: &str) -> (tempfile::TempDir, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(&plugin, script).unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [{allow}]\n",
+            plugin.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    (dir, ed, plugins)
+}
+
+#[test]
+fn http_end_to_end_through_curl() {
+    if crate::procs::find_on_path("curl").is_none() {
+        eprintln!("skipped: no curl");
+        return;
+    }
+    let (port, request) = one_shot_server(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+    );
+    let script = format!(
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ed:task(function(ed)
+                local r, why = ed:http{{
+                    url = "http://127.0.0.1:{port}/v1/ocr",
+                    headers = {{ Authorization = "Bearer hunter2", ["Content-Type"] = "application/json" }},
+                    body = '{{"q":"x"}}',
+                }}
+                if not r then ed:notify("failed: " .. why) return end
+                ed:notify(r.status .. "|" .. r.headers["content-type"] .. "|" .. r.headers["set-cookie"] .. "|" .. r.body)
+            end)
+        end)"#
+    );
+    let (_dir, mut ed, mut plugins) = http_session(&script, "\"net:127.0.0.1\"");
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.message(), "200|application/json|a=1, b=2|{\"ok\":true}");
+    let got = request.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(got.starts_with("POST /v1/ocr HTTP/1.1\r\n"), "{got}");
+    assert!(got.contains("Authorization: Bearer hunter2\r\n"), "{got}");
+    assert!(got.ends_with("\r\n\r\n{\"q\":\"x\"}"), "{got}");
+}
+
+#[test]
+fn http_returns_a_redirect_and_refuses_ungranted_hosts() {
+    if crate::procs::find_on_path("curl").is_none() {
+        eprintln!("skipped: no curl");
+        return;
+    }
+    let (port, _request) = one_shot_server(
+        "HTTP/1.1 302 Found\r\nLocation: https://elsewhere.example/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    let script = format!(
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ed:task(function(ed)
+                local r = ed:http{{ url = "http://127.0.0.1:{port}/" }}
+                local _, no = ed:http{{ url = "https://elsewhere.example/" }}
+                local _, bad = ed:http{{ url = "http://elsewhere.example/" }}
+                ed:notify(r.status .. "|" .. r.headers.location .. "|" .. no .. "|" .. bad)
+            end)
+        end)"#
+    );
+    let (_dir, mut ed, mut plugins) = http_session(&script, "\"net:127.0.0.1\"");
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    let m = ed.message().to_owned();
+    assert!(
+        m.starts_with(
+            "302|https://elsewhere.example/|plugin p may not make requests to elsewhere.example"
+        ),
+        "{m}"
+    );
+    assert!(
+        m.ends_with("|http: elsewhere.example needs https (http only for this machine)"),
+        "{m}"
+    );
+}
+
+#[test]
+fn http_arguments_are_checked_at_once() {
+    let script = r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ed:task(function(ed)
+                local out = {}
+                for _, req in {
+                    { url = "https://h/", method = "GET X" },
+                    { url = "https://h/", headers = { ["Bad Name"] = "v" } },
+                    { url = "https://h/", headers = { A = "line\r\nInjected: 1" } },
+                    { url = "https://h/", body = "a\0b" },
+                } do
+                    local ok, e = pcall(ed.http, ed, req)
+                    table.insert(out, tostring(e):match("http: [^\n]*") or tostring(e))
+                end
+                ed:notify(table.concat(out, ";"))
+            end)
+        end)"#;
+    let (_dir, mut ed, mut plugins) = http_session(script, "\"net:h\"");
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        ed.message(),
+        "http: not a method: \"GET X\";http: not a header name: \"Bad Name\";http: header A: one line of at most 16 KiB;http: the body holds a NUL byte"
+    );
+}
+
+// ---- Stage 13d-1 T3: file watching ----
+
+type WatchRx = std::sync::mpsc::Receiver<(Owner, u64, Vec<flash_core::fsjob::WatchEvent>)>;
+
+fn watch_session(
+    script: &str,
+    allow: &str,
+) -> (tempfile::TempDir, PathBuf, Editor, Plugins, WatchRx) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir(t.join("w")).unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(&plugin, script.replace("$DIR", &t.display().to_string())).unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [{}]\n",
+            plugin.display(),
+            allow.replace("$DIR", &t.display().to_string())
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_watcher(
+        crate::watch::Watcher::spawn(move |o, id, events| tx.send((o, id, events)).is_ok())
+            .unwrap(),
+    );
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    pump(&mut ed, &mut plugins);
+    (dir, t, ed, plugins, rx)
+}
+
+/// Writes `file` until a batch arrives (the watch is added on its
+/// thread), and hands it to the plugin.
+fn next_batch(ed: &mut Editor, plugins: &mut Plugins, rx: &WatchRx, file: &Path) {
+    for _ in 0..50 {
+        fs::write(file, "x").unwrap();
+        if let Ok((o, id, events)) = rx.recv_timeout(Duration::from_millis(100)) {
+            plugins.watch_event(o, id, events);
+            pump(ed, plugins);
+            return;
+        }
+    }
+    panic!("no watch event");
+}
+
+const WATCHER: &str = r#"local ed = ...
+    LOG = {}
+    ed:command("go", "", function(ed)
+        W = ed:watch("$DIR/w", function(ed, events)
+            for _, e in events do
+                table.insert(LOG, e.kind .. ":" .. (e.path:match("[^/]+$") or e.path) .. (e.error and (":" .. e.error) or ""))
+            end
+        end)
+    end)
+    ed:command("out", "", function(ed) ed:notify(table.concat(LOG, ",")) end)
+    ed:command("stop", "", function(ed) W:cancel(); ed:notify(tostring(W:active())) end)
+    ed:command("many", "", function(ed)
+        local ok, e = pcall(function()
+            for i = 1, 65 do ed:watch("$DIR/w", function() end) end
+        end)
+        ed:notify(tostring(e):match("watch: [^\n]*") or tostring(e))
+    end)"#;
+
+#[test]
+fn a_watch_calls_its_function_with_the_batch() {
+    let (_dir, t, mut ed, mut plugins, rx) = watch_session(WATCHER, "\"fs.read:$DIR\"");
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    next_batch(&mut ed, &mut plugins, &rx, &t.join("w/a"));
+    ed.run_named("out", &Context::default());
+    // The first write may come before the watch is added: a change at
+    // least, as one batch (create and change together when both are seen).
+    let log = ed.message().to_owned();
+    assert!(log == "change:a" || log == "create:a,change:a", "{log}");
+}
+
+#[test]
+fn watch_needs_fs_read() {
+    let (_dir, _t, mut ed, mut plugins, _rx) = watch_session(WATCHER, "\"fs.read:$DIR/elsewhere\"");
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.run_named("out", &Context::default());
+    assert!(
+        ed.message().starts_with("error:w:plugin p may not read"),
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn cancel_and_unload_stop_watches_and_the_limit_holds() {
+    let (_dir, t, mut ed, mut plugins, rx) = watch_session(WATCHER, "\"fs.read:$DIR\"");
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    next_batch(&mut ed, &mut plugins, &rx, &t.join("w/a"));
+    ed.run_named("stop", &Context::default());
+    assert_eq!(ed.message(), "false");
+    pump(&mut ed, &mut plugins);
+    std::thread::sleep(Duration::from_millis(100));
+    while rx.try_recv().is_ok() {}
+    fs::write(t.join("w/b"), "1").unwrap();
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "cancelled"
+    );
+    ed.run_named("many", &Context::default());
+    assert_eq!(ed.message(), "watch: at most 64 per plugin");
+    pump(&mut ed, &mut plugins);
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Unload { name: "p".into() },
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    while rx.try_recv().is_ok() {}
+    fs::write(t.join("w/c"), "1").unwrap();
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "unloaded: none of its 64"
+    );
+}
+
+// ---- Stage 13d-1 T5: Noctalia ----
+
+const PALETTE: &str = r##"-- Generated by Noctalia.
+return {
+  bg = "#0e1416", fg = "#dee3e5", muted = "#bfc8ca", outline = "#899295",
+  border = "#3f484a", surface = "#1b2122", low = "#171d1e", high = "#252b2c",
+  primary = "#83d3e3", on_primary = "#00363e", primary_container = "#004e59",
+  on_primary_container = "#a1efff", secondary = "#b1cbd1", on_secondary = "#1c3439",
+  tertiary = "#bcc5eb", on_tertiary = "#262f4d", error = "#ffb4ab", on_error = "#690005",
+  green = "#83d3e3", yellow = "#b1cbd1", blue = "#bcc5eb", magenta = "#91cef5", cyan = "#b4ccbc",
+}
+"##;
+
+fn noctalia_session(
+    with_watcher: bool,
+) -> (tempfile::TempDir, PathBuf, Editor, Plugins, Option<WatchRx>) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir(t.join("pal")).unwrap();
+    fs::write(t.join("pal/palette.lua"), PALETTE).unwrap();
+    let pkg =
+        fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/noctalia"))
+            .unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.noctalia]\npath = \"{}\"\nallow = [\"fs.read:{}\"]\n",
+            pkg.display(),
+            t.join("pal").display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    let rx = with_watcher.then(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        plugins.set_watcher(
+            crate::watch::Watcher::spawn(move |o, id, events| tx.send((o, id, events)).is_ok())
+                .unwrap(),
+        );
+        rx
+    });
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        Scope::Global,
+        "noctalia-palette",
+        &t.join("pal/palette.lua").display().to_string(),
+    )
+    .unwrap();
+    ed.run_named("noctalia-reload", &Context::default());
+    pump(&mut ed, &mut plugins);
+    (dir, t, ed, plugins, rx)
+}
+
+fn text_colors(ed: &Editor) -> (flash_core::theme::Color, flash_core::theme::Color) {
+    let s = ed.theme().ui().text;
+    (s.fg, s.bg)
+}
+
+#[test]
+fn noctalia_applies_the_palette() {
+    use flash_core::theme::Color;
+    let (_d, _t, ed, _p, _rx) = noctalia_session(false);
+    assert_eq!(
+        text_colors(&ed),
+        (Color::Rgb(0xde, 0xe3, 0xe5), Color::Rgb(0x0e, 0x14, 0x16))
+    );
+    assert_eq!(
+        ed.theme().get("syntax.comment").unwrap().fg,
+        Color::Rgb(0x89, 0x92, 0x95)
+    );
+}
+
+#[test]
+fn noctalia_keeps_the_last_good_colors_on_a_partial_write() {
+    let (_d, t, mut ed, mut plugins, _rx) = noctalia_session(false);
+    let good = text_colors(&ed);
+    fs::write(t.join("pal/palette.lua"), "return {\n  bg = \"#000000\",\n").unwrap();
+    ed.run_named("noctalia-reload", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(text_colors(&ed), good);
+    assert_eq!(ed.message(), "noctalia: the palette has no fg");
+}
+
+#[test]
+fn noctalia_reapplies_after_the_palette_changes() {
+    use flash_core::theme::Color;
+    let (_d, t, mut ed, mut plugins, rx) = noctalia_session(true);
+    let rx = rx.unwrap();
+    let new = PALETTE.replace("bg = \"#0e1416\"", "bg = \"#101010\"");
+    // Writes until the watch (added on its thread) sees one.
+    let mut got = None;
+    for _ in 0..50 {
+        fs::write(t.join("pal/palette.lua"), &new).unwrap();
+        if let Ok(batch) = rx.recv_timeout(Duration::from_millis(100)) {
+            got = Some(batch);
+            break;
+        }
+    }
+    let (o, id, events) = got.expect("a watch event");
+    plugins.watch_event(o, id, events);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        text_colors(&ed).1,
+        Color::Rgb(0x0e, 0x14, 0x16),
+        "not before 150 ms"
+    );
+    let later = ed.now().saturating_add(Duration::from_millis(200));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(text_colors(&ed).1, Color::Rgb(0x10, 0x10, 0x10));
+}
+
+// ---- Stage 13d-2 T7: ed:terminal ----
+
+/// A session whose plugin `p` (granted `allow`, plus reads of its
+/// directory) runs `source`, with a real terminal host; and its channel.
+fn terminal_session(
+    source: &str,
+    allow: &str,
+) -> (
+    tempfile::TempDir,
+    Editor,
+    Plugins,
+    std::sync::mpsc::Receiver<crate::terminals::TermMsg>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(&plugin, source).unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = [{allow}\"fs.read:{}\"]\n",
+            plugin.display(),
+            t.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_terminals(crate::terminals::Terminals::new(move |m| {
+        tx.send(m).is_ok()
+    }));
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    (dir, ed, plugins, rx)
+}
+
+/// Pumps plugin work and terminal messages until `done` holds (or 5 s).
+fn term_until(
+    ed: &mut Editor,
+    plugins: &mut Plugins,
+    rx: &std::sync::mpsc::Receiver<crate::terminals::TermMsg>,
+    done: impl Fn(&Editor) -> bool,
+) {
+    let start = std::time::Instant::now();
+    loop {
+        pump(ed, plugins);
+        plugins.refresh_terminals(ed);
+        if done(ed) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{}; focused terminal:\n{}",
+            ed.message(),
+            focused_terminal(ed)
+        );
+        if let Ok(crate::terminals::TermMsg::Exit(doc, code)) =
+            rx.recv_timeout(Duration::from_millis(20))
+        {
+            plugins.terminal_exit(ed, doc, code);
+        }
+    }
+}
+
+/// The text of the terminal shown in the focused pane.
+fn focused_terminal(ed: &Editor) -> String {
+    let Some(doc) = ed.focus().and_then(|v| ed.view(v)).map(|v| v.doc()) else {
+        return String::new();
+    };
+    ed.terminal_screen(doc).map_or_else(String::new, |s| {
+        (0..s.rows).map(|y| s.row_text(y) + "\n").collect()
+    })
+}
+
+const TERMINAL_PLUGIN: &str = r#"local ed = ...
+    ed:command("go", "", function(ed)
+        T = ed:terminal({
+            cmd = { "sh" },
+            env = { PS1 = "$ " },
+            on_exit = function(ed, code) ed:notify("exit " .. tostring(code)) end,
+        })
+        P = ed:panel({ kind = "dock", panes = { { buffer = T } } })
+        ed:terminal_enter(ed:panel_pane(P, 1))
+    end)
+    ed:command("send", "", function(ed) ed:terminal_send(T, "echo sent\r") end)
+    ed:command("kill", "", function(ed) ed:terminal_kill(T) end)
+    ed:command("steal", "", function(ed)
+        local b = ed:buffer({ name = "x" })
+        local ok, e = pcall(ed.terminal_send, ed, b, "x")
+        ed:notify(tostring(e):match("not a terminal of this plugin's") or tostring(e))
+    end)"#;
+
+#[test]
+fn terminal_needs_run_grant() {
+    let (_d, mut ed, mut plugins, rx) = terminal_session(TERMINAL_PLUGIN, "");
+    ed.run_named("go", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.message().starts_with("exit")
+    });
+    assert_eq!(ed.message(), "exit nil");
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    assert_eq!(ed.terminal_screen(doc).unwrap().exited, Some(None));
+}
+
+#[test]
+fn keys_and_sends_reach_the_program_and_exit_calls_on_exit() {
+    let (_d, mut ed, mut plugins, rx) = terminal_session(TERMINAL_PLUGIN, "\"run:sh\", ");
+    ed.run_named("go", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).starts_with('$')
+    });
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    // Typed keys go to the shell.
+    keys(&mut ed, &mut plugins, "e c h o space t y p e d ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).lines().any(|l| l == "typed")
+    });
+    ed.run_named("send", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).lines().any(|l| l == "sent")
+    });
+    ed.run_named("steal", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.message(), "not a terminal of this plugin's");
+    keys(&mut ed, &mut plugins, "e x i t space 5 ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.message().starts_with("exit")
+    });
+    assert_eq!(ed.message(), "exit 5");
+}
+
+#[test]
+fn terminal_kill_ends_the_program_and_keeps_the_buffer() {
+    let (_d, mut ed, mut plugins, rx) = terminal_session(TERMINAL_PLUGIN, "\"run:sh\", ");
+    ed.run_named("go", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).starts_with('$')
+    });
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    ed.run_named("kill", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.message().starts_with("exit")
+    });
+    assert!(ed.terminal_screen(doc).unwrap().exited.is_some());
+    assert!(ed.document(doc).is_some(), "the buffer stays");
+}
+
+#[test]
+fn unload_kills_terminal() {
+    let (_d, mut ed, mut plugins, rx) = terminal_session(TERMINAL_PLUGIN, "\"run:sh\", ");
+    ed.run_named("go", &Context::default());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).starts_with('$')
+    });
+    let owner = plugins.host().unwrap().owner("p").unwrap();
+    assert_eq!(plugins.terminals().unwrap().running(owner), 1);
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Unload { name: "p".into() },
+    );
+    // Its buffer closed with it, and its program goes.
+    let start = std::time::Instant::now();
+    while plugins.terminals().unwrap().running(owner) > 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "unload kills its terminal"
+        );
+        if let Ok(crate::terminals::TermMsg::Exit(doc, code)) =
+            rx.recv_timeout(Duration::from_millis(20))
+        {
+            plugins.terminal_exit(&mut ed, doc, code);
+        }
+    }
+}
+
+// ---- Stage 13d-2 T8: the bundled terminal plugin ----
+
+/// The bundled plugins started in a temporary start directory, with real
+/// terminals, `sh` as the shell, and `lazygit` a stub script there: it
+/// says so, echoes `esc` as `got-esc`, and exits on `q`.
+fn terminal_plugin_session() -> (
+    tempfile::TempDir,
+    Editor,
+    Plugins,
+    std::sync::mpsc::Receiver<crate::terminals::TermMsg>,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let stub = t.join("lazygit");
+    fs::write(
+        &stub,
+        "#!/bin/sh\nstty -icanon -echo min 1\necho lazygit-stub\nesc=$(printf '\\033')\n\
+         while :; do c=$(dd bs=1 count=1 2>/dev/null)\n\
+         case \"$c\" in q) exit 0;; \"$esc\") echo got-esc;; esac; done\n",
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut ed = Editor::new(100, 30);
+    let doc = ed.open(Text::from("abc"), None);
+    ed.open_view(doc).unwrap();
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    plugins.set_shell("sh");
+    plugins.which.insert("lazygit".into(), Some(stub));
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_terminals(crate::terminals::Terminals::new(move |m| {
+        tx.send(m).is_ok()
+    }));
+    plugins.load_init(&mut ed, None);
+    plugins.serve_startup(&mut ed);
+    (dir, ed, plugins, rx)
+}
+
+/// The panels open, by title.
+fn panel_titles(ed: &Editor) -> Vec<String> {
+    ed.panels().map(|p| p.title.to_string()).collect()
+}
+
+#[test]
+fn ctrl_slash_toggles_shell_dock_and_the_same_shell_comes_back() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    keys(&mut ed, &mut plugins, "C-/");
+    assert_eq!(panel_titles(&ed), ["terminal"], "{}", ed.message());
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    keys(&mut ed, &mut plugins, "x = 4 2 ret e c h o space $ x ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).lines().any(|l| l == "42")
+    });
+    let shell = ed.view(ed.focus().unwrap()).unwrap().doc();
+    // C-_ (what many terminals send for C-/) hides it, from terminal mode.
+    keys(&mut ed, &mut plugins, "C-_");
+    assert!(panel_titles(&ed).is_empty());
+    assert_ne!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    // The same shell, its variable still set.
+    keys(&mut ed, &mut plugins, "C-/");
+    assert_eq!(ed.view(ed.focus().unwrap()).unwrap().doc(), shell);
+    keys(&mut ed, &mut plugins, "e c h o space $ x $ x ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).lines().any(|l| l == "4242")
+    });
+    // `esc esc` leaves terminal mode; `i` goes back in.
+    keys(&mut ed, &mut plugins, "esc esc");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    keys(&mut ed, &mut plugins, "i");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+}
+
+#[test]
+fn shell_exit_closes_dock() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    keys(&mut ed, &mut plugins, "C-/");
+    let shell = ed.view(ed.focus().unwrap()).unwrap().doc();
+    keys(&mut ed, &mut plugins, "e x i t ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| panel_titles(ed).is_empty());
+    assert!(ed.document(shell).is_none(), "its buffer goes");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    // A new shell next time.
+    keys(&mut ed, &mut plugins, "C-/");
+    assert_eq!(panel_titles(&ed), ["terminal"]);
+    assert_ne!(ed.view(ed.focus().unwrap()).unwrap().doc(), shell);
+}
+
+#[test]
+fn space_g_opens_lazygit_float_whose_esc_goes_at_once_and_q_closes_it() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    keys(&mut ed, &mut plugins, "space G");
+    assert_eq!(panel_titles(&ed), ["lazygit"], "{}", ed.message());
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).contains("lazygit-stub")
+    });
+    // No timeout passes: `esc` is sent as it is pressed.
+    keys(&mut ed, &mut plugins, "esc");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        focused_terminal(ed).contains("got-esc")
+    });
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    keys(&mut ed, &mut plugins, "q");
+    term_until(&mut ed, &mut plugins, &rx, |ed| panel_titles(ed).is_empty());
+}
+
+// ---- Stage 13e T1: ed:language and the format plugin ----
+
+/// Writes an executable `sh` script `name` into `dir`.
+fn stub(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join(name);
+    fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// The bundled plugins started in a temporary directory showing
+/// `<dir>/<file>` (holding `text`), with the languages known and
+/// `config` applied; `stubs` are formatter programs, by name.
+fn format_session(
+    file: &str,
+    text: &str,
+    config: Option<&str>,
+    stubs: &[(&str, &str)],
+) -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    // Not on disk yet: the first save makes it (a file there already
+    // would be a conflict for a buffer not loaded from it).
+    let path = t.join(file);
+    let mut ed = Editor::new(100, 30);
+    for info in flash_syntax::languages() {
+        ed.register_language(info, Owner::BUILTIN).unwrap();
+    }
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", config);
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from(text), Some(path.clone()));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    fs::create_dir(t.join("bin")).unwrap();
+    for (name, body) in stubs {
+        let p = stub(&t.join("bin"), name, body);
+        plugins.which.insert((*name).into(), Some(p));
+    }
+    plugins.load_init(&mut ed, None);
+    plugins.serve_startup(&mut ed);
+    (dir, path, ed, plugins)
+}
+
+/// The focused buffer's text.
+fn buffer_text(ed: &Editor) -> String {
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    ed.document(doc).unwrap().text().to_string()
+}
+
+fn toast_texts(ed: &Editor) -> Vec<String> {
+    ed.toasts().iter().map(|t| t.text.to_string()).collect()
+}
+
+const UPPER: &str = "tr a-z A-Z";
+
+#[test]
+fn language_of_a_view() {
+    let (_d, path, mut ed, mut plugins) = format_session("a.rs", "fn a() {}\n", None, &[]);
+    let p = path.with_file_name("p.luau");
+    fs::write(
+        &p,
+        r#"local ed = ...
+        ed:command("lang", "", function(ed) ed:notify(tostring(ed:language(ed:focus()))) end)"#,
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: p });
+    ed.run_named("lang", &Context::default());
+    assert_eq!(ed.message(), "rust");
+}
+
+#[test]
+fn format_replaces_text_as_one_undo_step() {
+    let (_d, _p, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\nfn b() {}\n",
+        None,
+        &[("rustfmt", UPPER)],
+    );
+    keys(&mut ed, &mut plugins, "j l l");
+    let v = ed.focus().unwrap();
+    let before = *ed.selection(v).unwrap().primary();
+    ed.run_named("format", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        buffer_text(&ed),
+        "FN A() {}\nFN B() {}\n",
+        "{}",
+        ed.message()
+    );
+    // The cursor kept its line and column.
+    assert_eq!(*ed.selection(v).unwrap().primary(), before);
+    ed.run_named("undo", &Context::default());
+    assert_eq!(buffer_text(&ed), "fn a() {}\nfn b() {}\n");
+}
+
+/// A clang-format stub: logs each call's arguments to `bin/args` and, for
+/// `--dump-config`, prints whether formatting is off: always with a
+/// project file that turns it off (`project = "off"`), never with one
+/// that formats (`"on"`), and only with the `none` fallback without one
+/// (`""`). Else it echoes its input.
+fn clang_stub(project: &str) -> String {
+    format!(
+        r#"echo "$@" >> "$(dirname "$0")/args"
+case "$*" in
+  *--dump-config*)
+    case "{project}:$*" in
+      off:*|:*fallback-style=none*) echo "DisableFormat:   true" ;;
+      *) echo "DisableFormat:   false" ;;
+    esac ;;
+  *) cat ;;
+esac"#
+    )
+}
+
+#[test]
+fn clang_format_is_told_the_editors_indent() {
+    // DECISIONS 165: with no .clang-format, the style is the indent the
+    // editor types in this buffer (detected: two spaces here; tab-width 4
+    // for a file with no indent yet), in --style (clang-format 23 refuses
+    // a style that is not a name in --fallback-style).
+    for (text, width) in [("int main() {\n  return 0;\n}\n", 2), ("int x;\n", 4)] {
+        let (_d, path, mut ed, mut plugins) =
+            format_session("a.cpp", text, None, &[("clang-format", &clang_stub(""))]);
+        ed.run_named("format", &Context::default());
+        pump(&mut ed, &mut plugins);
+        let args = fs::read_to_string(path.with_file_name("bin").join("args")).unwrap();
+        let last = args.lines().last().unwrap();
+        assert_eq!(
+            last,
+            format!(
+                "--assume-filename={} --style={{BasedOnStyle: LLVM, IndentWidth: {width}, TabWidth: {width}, UseTab: Never}}",
+                path.display()
+            ),
+            "{args}"
+        );
+        assert_eq!(buffer_text(&ed), text, "{}", ed.message());
+    }
+}
+
+#[test]
+fn a_projects_clang_format_file_wins() {
+    // A file that formats, or one that turns formatting off: --style=file.
+    for project in ["on", "off"] {
+        let (_d, path, mut ed, mut plugins) = format_session(
+            "a.cpp",
+            "int x;\n",
+            None,
+            &[("clang-format", &clang_stub(project))],
+        );
+        ed.run_named("format", &Context::default());
+        pump(&mut ed, &mut plugins);
+        let args = fs::read_to_string(path.with_file_name("bin").join("args")).unwrap();
+        assert_eq!(
+            args.lines().last().unwrap(),
+            format!("--assume-filename={} --style=file", path.display()),
+            "{project}: {args}"
+        );
+    }
+}
+
+#[test]
+fn format_on_save_formats_then_saves() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("a.rs", "fn a() {}\n", None, &[("rustfmt", UPPER)]);
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "FN A() {}\n",
+        "{}",
+        ed.message()
+    );
+    assert!(
+        !ed.document(ed.view(ed.focus().unwrap()).unwrap().doc())
+            .unwrap()
+            .is_modified()
+    );
+}
+
+#[test]
+fn format_failure_still_saves() {
+    let (_d, path, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\n",
+        None,
+        &[("rustfmt", "echo 'error: boom' >&2; exit 1")],
+    );
+    keys(&mut ed, &mut plugins, "i x esc");
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xfn a() {}\n");
+    assert_eq!(toast_texts(&ed), ["format: rustfmt: error: boom"]);
+}
+
+#[test]
+fn format_stale_saves_current_text() {
+    let (_d, path, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\n",
+        None,
+        &[("rustfmt", "sleep 0.3; tr a-z A-Z")],
+    );
+    // Programs on their threads, so the edit lands while it runs.
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_procs(crate::procs::Procs::new(move |d| tx.send(d).is_ok()));
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    keys(&mut ed, &mut plugins, "i x esc");
+    let done = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    plugins.deliver(done.owner, done.ticket, done.answer);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xfn a() {}\n");
+    assert_eq!(
+        toast_texts(&ed),
+        ["format: the buffer changed while formatting; not formatted"]
+    );
+}
+
+#[test]
+fn format_then_wq_quits() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("a.rs", "fn a() {}\n", None, &[("rustfmt", UPPER)]);
+    keys(&mut ed, &mut plugins, ": w q ret");
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "FN A() {}\n");
+    assert!(ed.should_quit(), "{}", ed.message());
+}
+
+#[test]
+fn format_toggle_and_json_skip() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("a.json", "{\"a\": 1}\n", None, &[("biome", UPPER)]);
+    // JSON is saved as it is by default.
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{\"a\": 1}\n");
+    // `space l f` still formats it.
+    keys(&mut ed, &mut plugins, "space l f");
+    assert_eq!(buffer_text(&ed), "{\"A\": 1}\n", "{}", ed.message());
+    keys(&mut ed, &mut plugins, "u");
+    ed.set_option_text(Scope::Global, "format-json-on-save", "true")
+        .unwrap();
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{\"A\": 1}\n");
+    // Off: saved as it is.
+    keys(&mut ed, &mut plugins, "space u f");
+    assert_eq!(ed.message(), "format on save off");
+    keys(&mut ed, &mut plugins, "i x esc");
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "x{\"A\": 1}\n");
+}
+
+#[test]
+fn format_without_grant_says_so() {
+    let (_d, _p, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\n",
+        Some("[plugins.format]\nallow = []\n"),
+        &[("rustfmt", UPPER)],
+    );
+    keys(&mut ed, &mut plugins, "space l f");
+    assert!(
+        ed.message().contains("may not run rustfmt"),
+        "{}",
+        ed.message()
+    );
+    assert_eq!(buffer_text(&ed), "fn a() {}\n");
+    // Without `save`, saving is left alone: it still saves.
+    keys(&mut ed, &mut plugins, "i x esc");
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        fs::read_to_string(&_p).unwrap(),
+        "xfn a() {}\n",
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn a_save_override_that_fails_to_load_still_saves() {
+    // Overrides `save` and fails to load; on this thread only.
+    crate::bundled::add_test_package(Box::leak(Box::new(crate::bundled::Bundled {
+        name: "broken-saver",
+        files: &[
+            (
+                crate::bundled::MANIFEST,
+                "name = \"broken-saver\"\napi = 1\noverrides = [[\"save\", \"Fails\"]]\n",
+            ),
+            ("init.luau", "error(\"it broke\")\n"),
+        ],
+        defaults: &["save"],
+    })));
+    let (_d, path, mut ed, mut plugins) = format_session(
+        "a.txt",
+        "x\n",
+        Some("[plugins]\ndisabled = [\"format\"]\n"),
+        &[],
+    );
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    // Saved: the plugin's load error was reported, then the save's own.
+    assert_eq!(fs::read_to_string(&path).unwrap(), "x\n");
+    // And again, with its stub back.
+    keys(&mut ed, &mut plugins, "i y esc");
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "yx\n");
+}
+
+#[test]
+fn format_edits_are_minimal_and_lsp_edits_count_utf16() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = fs::canonicalize(dir.path()).unwrap().join("fmtt");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"fmtt\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("formatters.luau"),
+        include_str!("../../../plugins/format/formatters.luau"),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        local F = require("./formatters")
+        local function same(a, b, what)
+            local x, y = table.concat(a or {"nil"}, "|"), table.concat(b or {"nil"}, "|")
+            if x ~= y then error(what .. ": " .. x .. " ~= " .. y) end
+        end
+        same(F.minimal_edit("a\nb\nc\n", "a\nB\nc\n"), {2, 4, "B\n"}, "middle")
+        same(F.minimal_edit("a\nb", "a\nb\n"), {2, 3, "b\n"}, "last line")
+        same(F.minimal_edit("x", "y"), {0, 1, "y"}, "one line")
+        same(F.minimal_edit("a\n", "a\nb\n"), {2, 2, "b\n"}, "added")
+        same(F.minimal_edit("a\nb\n", "a\n"), {2, 4, ""}, "removed")
+        if F.minimal_edit("same", "same") ~= nil then error("equal") end
+        -- "é" is one UTF-16 unit and two bytes; "😀" two units, four bytes.
+        local t = "é😀x\n"
+        local out = F.apply_lsp(t, {
+            { range = { start = { line = 0, character = 3 }, ["end"] = { line = 0, character = 4 } }, newText = "Y" },
+        })
+        if out ~= "é😀Y\n" then error("utf16: " .. tostring(out)) end
+        -- Review of 13e: a column past the line's end is its end, not the
+        -- next line's start (the newline stays).
+        local r = function(l, c) return { line = l, character = c } end
+        out = F.apply_lsp("ab\ncd\n", {
+            { range = { start = r(0, 1), ["end"] = r(0, 2147483647) }, newText = "X" },
+        })
+        if out ~= "aX\ncd\n" then error("clamp: " .. tostring(out)) end
+        -- Edits at one start apply in the order given: two inserts, then
+        -- an insert and a replace (not an overlap).
+        out = F.apply_lsp("ab", {
+            { range = { start = r(0, 1), ["end"] = r(0, 1) }, newText = "1" },
+            { range = { start = r(0, 1), ["end"] = r(0, 1) }, newText = "2" },
+            { range = { start = r(0, 1), ["end"] = r(0, 1) }, newText = "3" },
+        })
+        if out ~= "a123b" then error("order: " .. tostring(out)) end
+        out = F.apply_lsp("ab", {
+            { range = { start = r(0, 1), ["end"] = r(0, 1) }, newText = "I" },
+            { range = { start = r(0, 1), ["end"] = r(0, 2) }, newText = "R" },
+        })
+        if out ~= "aIR" then error("insert then replace: " .. tostring(out)) end
+        if F.language(nil, "RS") ~= "rust" or F.language("python", "rs") ~= "python" then
+            error("language")
+        end
+        -- clang-format's style follows the editor's indent (DECISIONS 165).
+        local style = F.clang_style({ indent_width = 4, indent_tabs = false })
+        if style ~= "{BasedOnStyle: LLVM, IndentWidth: 4, TabWidth: 4, UseTab: Never}" then
+            error("clang spaces: " .. style)
+        end
+        style = F.clang_style({ indent_width = 8, indent_tabs = true })
+        if style ~= "{BasedOnStyle: LLVM, IndentWidth: 8, TabWidth: 8, UseTab: ForIndentation}" then
+            error("clang tabs: " .. style)
+        end
+        if not F.clang_disabled("---\nLanguage: Cpp\nDisableFormat:   true\n")
+            or F.clang_disabled("DisableFormat: false\n")
+            or not F.clang_disabled("DisableFormat: true\n") then
+            error("clang disabled")
+        end
+        ed:notify("ok")"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    let mut plugins = Plugins::default();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    assert_eq!(ed.message(), "ok");
+}
+
+// ---- Stage 13e T2: trouble ----
+
+/// Two Rust files side by side in a temporary start directory, attached
+/// to a pretend language server; the bundled plugins started.
+fn trouble_session() -> (
+    tempfile::TempDir,
+    Editor,
+    Plugins,
+    [flash_core::DocumentId; 2],
+    [flash_core::ViewId; 2],
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let mut ed = Editor::new(120, 40);
+    for info in flash_syntax::languages() {
+        ed.register_language(info, Owner::BUILTIN).unwrap();
+    }
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", Some("[options]\nlsp = true\n"));
+    let a = ed.open(Text::from("bad();\n    meh;\n"), Some(t.join("a.rs")));
+    let va = ed.open_view(a).unwrap();
+    ed.run_named("vsplit", &Context::default());
+    let b = ed.open(Text::from("x note\n"), Some(t.join("b.rs")));
+    let vb = ed.open_view(b).unwrap();
+    ed.set_focus(va).unwrap();
+    ed.take_requests();
+    ed.lsp_attached(a, 7);
+    ed.lsp_attached(b, 7);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    plugins.serve_startup(&mut ed);
+    (dir, ed, plugins, [a, b], [va, vb])
+}
+
+fn diagnose(ed: &mut Editor, doc: flash_core::DocumentId, items: &[(usize, usize, &str, &str)]) {
+    use flash_core::lsp::{Diagnostic, Diagnostics, Severity};
+    let d = ed.document(doc).unwrap();
+    let batch = Diagnostics {
+        doc,
+        session: 7,
+        attachment: d.lsp_attachment().unwrap_or(0),
+        revision: d.revision(),
+        items: items
+            .iter()
+            .map(|&(start, end, severity, message)| Diagnostic {
+                start,
+                end,
+                severity: match severity {
+                    "error" => Severity::Error,
+                    "warning" => Severity::Warning,
+                    "info" => Severity::Info,
+                    _ => Severity::Hint,
+                },
+                message: message.into(),
+            })
+            .collect(),
+        dropped: 0,
+    };
+    ed.lsp_diagnostics(batch);
+}
+
+#[test]
+fn trouble_lists_project_diagnostics_by_severity_and_jumps() {
+    let (_d, mut ed, mut plugins, [a, b], [va, _]) = trouble_session();
+    diagnose(
+        &mut ed,
+        a,
+        &[(11, 14, "warning", "meh\nmore"), (0, 3, "error", "bad")],
+    );
+    diagnose(&mut ed, b, &[(2, 6, "info", "a note")]);
+    keys(&mut ed, &mut plugins, "space q q");
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    assert_eq!(
+        pane(&ed, 1),
+        "a.rs  (2)\n  E 1:1  bad\n  W 2:5  meh\nb.rs  (1)\n  I 1:3  a note",
+        "{}",
+        ed.message()
+    );
+    // The dock has the focus; `ret` on the warning goes there.
+    keys(&mut ed, &mut plugins, "j j ret");
+    assert_eq!(ed.focus(), Some(va));
+    assert_eq!(ed.selection(va).unwrap().primary().start(), 11);
+    // The same key closes it.
+    keys(&mut ed, &mut plugins, "space q q");
+    assert_eq!(ed.panels().count(), 0);
+}
+
+#[test]
+fn trouble_follows_new_diagnostics_and_edits() {
+    let (_d, mut ed, mut plugins, [a, _], _) = trouble_session();
+    diagnose(&mut ed, a, &[(0, 3, "error", "bad")]);
+    keys(&mut ed, &mut plugins, "space q b");
+    assert_eq!(pane(&ed, 1), "a.rs  (1)\n  E 1:1  bad");
+    // Open and idle: once the opening's own refresh has run, nothing is
+    // timed (review of 13e: no polling; an unchanged list arms nothing).
+    let later = ed.now().saturating_add(Duration::from_millis(250));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.deadline(), None);
+    // New diagnostics are an event: the list follows 200 ms after.
+    diagnose(&mut ed, a, &[(0, 3, "error", "bad"), (11, 14, "hint", "h")]);
+    let later = ed.now().saturating_add(Duration::from_millis(250));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(pane(&ed, 1), "a.rs  (2)\n  E 1:1  bad\n  H 2:5  h");
+    // A line added above: the list follows, 200 ms after the edit.
+    let dock = ed.focus().unwrap();
+    let va = ed.tiles()[0].0;
+    ed.set_focus(va).unwrap();
+    keys(&mut ed, &mut plugins, "O esc");
+    let later = ed.now().saturating_add(Duration::from_millis(250));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(pane(&ed, 1), "a.rs  (2)\n  E 2:1  bad\n  H 3:5  h");
+    // The last diagnostics cleared: the list says so.
+    diagnose(&mut ed, a, &[]);
+    let later = ed.now().saturating_add(Duration::from_millis(250));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(pane(&ed, 1), "  nothing");
+    // `q` closes it, from the dock.
+    ed.set_focus(dock).unwrap();
+    keys(&mut ed, &mut plugins, "q");
+    assert_eq!(ed.panels().count(), 0);
+}
+
+#[test]
+fn trouble_lists_the_buffers_todos() {
+    let (_d, mut ed, mut plugins, _, [va, _]) = trouble_session();
+    ed.set_focus(va).unwrap();
+    keys(
+        &mut ed,
+        &mut plugins,
+        "i / / space T O D O : space f i x space i t ret esc",
+    );
+    keys(&mut ed, &mut plugins, "space q t");
+    assert_eq!(pane(&ed, 1), "  TODO 1:  fix it", "{}", ed.message());
+    keys(&mut ed, &mut plugins, "ret");
+    assert_eq!(ed.focus(), Some(va));
+    assert_eq!(ed.selection(va).unwrap().primary().start(), 3);
+}
+
+#[test]
+fn trouble_symbols_come_from_the_language_server() {
+    use flash_core::lsp::{Location, Reply, ReplyBody, Symbol};
+    let (_d, mut ed, mut plugins, [a, _], [va, _]) = trouble_session();
+    ed.run_named("trouble-symbols", &Context::default());
+    // The pump, with the plugin's symbols request answered.
+    let mut answered = false;
+    for _ in 0..20 {
+        plugins.resume_due(&mut ed);
+        for r in ed.take_requests() {
+            if let flash_core::Request::Plugin { by, op } = r {
+                plugins.serve(&mut ed, by, op);
+            } else if let flash_core::Request::LspCall(c) = r {
+                let revision = ed.document(a).unwrap().revision();
+                let sym = |name: &str, container: Option<&str>, off: usize, line: u32| Symbol {
+                    name: name.into(),
+                    kind: 12,
+                    container: container.map(Into::into),
+                    location: Location {
+                        path: "a.rs".into(),
+                        open: Some((a, revision, off)),
+                        line,
+                        character: 0,
+                        utf16: false,
+                        end: None,
+                    },
+                };
+                ed.lsp_reply(Reply {
+                    id: c.id,
+                    session: 7,
+                    doc: c.doc,
+                    revision: c.revision,
+                    body: ReplyBody::Symbols(vec![
+                        sym("bad", None, 0, 0),
+                        sym("meh", Some("bad"), 11, 1),
+                    ]),
+                });
+                answered = true;
+            }
+        }
+        if answered {
+            break;
+        }
+    }
+    assert!(answered);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(pane(&ed, 1), "  function bad  :1\n    function meh  :2");
+    // The symbols list leaves the focus in the file.
+    assert_eq!(ed.focus(), Some(va));
+}
+
+// ---- Stage 13e T3: git hunks, blame, browse, its service ----
+
+/// The focused view's cursor line.
+fn cursor_line(ed: &Editor) -> usize {
+    let v = ed.focus().unwrap();
+    let at = ed.selection(v).unwrap().primary().start();
+    let doc = ed.view_document(v).unwrap().1;
+    doc.text().line_of_offset(at).unwrap()
+}
+
+/// The end-of-line texts in the focused view's document: (line, text).
+fn line_texts(ed: &Editor) -> Vec<(usize, String)> {
+    let doc = ed.view_document(ed.focus().unwrap()).unwrap().1;
+    let mut list: Vec<(usize, String)> = doc
+        .markers()
+        .iter()
+        .filter_map(|m| {
+            let (text, _) = doc.markers().decor(m.id)?.text.as_ref()?;
+            Some((
+                doc.text().line_of_offset(m.start).unwrap(),
+                text.to_string(),
+            ))
+        })
+        .collect();
+    list.sort();
+    list
+}
+
+#[test]
+fn hunk_navigation_wraps() {
+    let (_d, _root, mut ed, mut plugins) =
+        signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n5\nnew\n");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        keys(&mut ed, &mut plugins, "] g");
+        seen.push(cursor_line(&ed));
+    }
+    assert_eq!(seen, [1, 2, 4, 1], "{}", ed.message());
+    keys(&mut ed, &mut plugins, "[ g");
+    assert_eq!(cursor_line(&ed), 4);
+}
+
+#[test]
+fn stage_hunk_with_unsaved_edits() {
+    let (_d, root, mut ed, mut plugins) =
+        signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n4\n5\nnew\n");
+    assert_eq!(signs(&ed), [(1, '~'), (5, '+')]);
+    // The buffer is not saved: the hunk's lines are the buffer's.
+    keys(&mut ed, &mut plugins, "j space h s");
+    assert_eq!(ed.message(), "git: staged the hunk");
+    let cached = git_in(&root, &["diff", "--cached", "-U0"]);
+    assert!(cached.contains("-2\n+TWO\n"), "{cached}");
+    assert!(!cached.contains("+new"), "{cached}");
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "1\n2\n3\n4\n5\n"
+    );
+    // Signs against the index now: only the other hunk.
+    assert_eq!(signs(&ed), [(5, '+')], "{}", ed.message());
+    // The added last line too.
+    keys(&mut ed, &mut plugins, "] g space h s");
+    assert!(git_in(&root, &["diff", "--cached", "-U0"]).contains("+new\n"));
+    assert_eq!(signs(&ed), []);
+}
+
+#[test]
+fn reset_hunk_restores_the_index_lines_and_preview_shows_them() {
+    let (_d, _root, mut ed, mut plugins) = signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n5\n");
+    keys(&mut ed, &mut plugins, "j space h p");
+    assert_eq!(pane(&ed, 1), "@@ -2,1 +2,1 @@\n-2\n+TWO");
+    keys(&mut ed, &mut plugins, "q");
+    assert_eq!(ed.panels().count(), 0);
+    keys(&mut ed, &mut plugins, "space h r");
+    assert_eq!(buffer_text(&ed), "1\n2\n3\n5\n", "{}", ed.message());
+    // The removed line, from the line above it.
+    keys(&mut ed, &mut plugins, "] g space h r");
+    assert_eq!(buffer_text(&ed), "1\n2\n3\n4\n5\n", "{}", ed.message());
+    keys(&mut ed, &mut plugins, "space h r");
+    assert_eq!(ed.message(), "git: no hunk here");
+}
+
+#[test]
+fn blame_line_toast_and_line_blame() {
+    let (_d, _root, mut ed, mut plugins) = signs_session(true, "1\n2\n", "1\n2\nnew\n");
+    keys(&mut ed, &mut plugins, "space h b");
+    let toast = toast_texts(&ed).pop().unwrap_or_default();
+    let (who, rest) = toast.split_once(", ").unwrap_or_default();
+    assert_eq!(who, "Test", "{toast} {}", ed.message());
+    assert_eq!(rest.len(), "YYYY-MM-DD: first".len(), "{toast}");
+    assert!(rest.ends_with(": first"), "{toast}");
+    // A line not committed yet.
+    keys(&mut ed, &mut plugins, "j j space h b");
+    assert_eq!(toast_texts(&ed).pop().unwrap(), "not committed yet");
+    // Line blame: at the end of the line the cursor rests on, the signs
+    // kept; gone when the cursor leaves it.
+    keys(&mut ed, &mut plugins, "space u b");
+    assert_eq!(ed.message(), "git: line blame on");
+    assert_eq!(line_texts(&ed), [(2, "    not committed yet".to_string())]);
+    assert_eq!(signs(&ed), [(2, '+')]);
+    keys(&mut ed, &mut plugins, "k");
+    assert_eq!(line_texts(&ed), []);
+    assert_eq!(signs(&ed), [(2, '+')]);
+    let later = ed.now().saturating_add(Duration::from_millis(600));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(line_texts(&ed).len(), 1);
+    assert!(line_texts(&ed)[0].1.ends_with(": first"));
+    keys(&mut ed, &mut plugins, "space u b");
+    assert_eq!(line_texts(&ed), []);
+}
+
+#[test]
+fn browse_without_grant_shows_url() {
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "1\n2\n", "1\n2\n");
+    git_in(
+        &root,
+        &["remote", "add", "origin", "git@github.com:u/r.git"],
+    );
+    let sha = git_in(&root, &["rev-parse", "HEAD"]);
+    keys(&mut ed, &mut plugins, "j space h B");
+    assert_eq!(
+        ed.message(),
+        format!(
+            "https://github.com/u/r/blob/{}/a.txt#L2  (allow run:xdg-open to open it)",
+            sha.trim()
+        )
+    );
+}
+
+#[test]
+fn git_service_counts() {
+    let (_d, root, mut ed, mut plugins) =
+        signs_session(true, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n5\nnew\nnewer\n");
+    let p = root.join("p.luau");
+    fs::write(
+        &p,
+        r#"local ed = ...
+        ed:command("counts", "", function(ed)
+            local c = ed:service("git").counts(ed, ed:focus())
+            ed:notify(c.branch .. " +" .. c.added .. " ~" .. c.changed .. " -" .. c.removed)
+        end)"#,
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: p });
+    ed.run_named("counts", &Context::default());
+    assert_eq!(ed.message(), "main +2 ~1 -1");
+}
+
+/// `model.luau`'s Stage 13e helpers, in a plugin that requires it.
+#[test]
+fn git_model_patches_counts_dates_and_web_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = fs::canonicalize(dir.path()).unwrap().join("gitm");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"gitm\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("model.luau"),
+        include_str!("../../../plugins/git/model.luau"),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        local M = require("./model")
+        local function eq(a, b, what)
+            if a ~= b then error(what .. ": " .. tostring(a) .. " ~= " .. tostring(b)) end
+        end
+        local sha = "abc"
+        eq(M.web_url("https://github.com/u/r.git\n", sha, "d/a.rs", 3), "https://github.com/u/r/blob/abc/d/a.rs#L3", "https")
+        eq(M.web_url("git@github.com:u/r.git", sha, "a", 1), "https://github.com/u/r/blob/abc/a#L1", "scp")
+        eq(M.web_url("ssh://git@gitlab.com:22/g/r.git", sha, "a", 1), "https://gitlab.com/g/r/-/blob/abc/a#L1", "ssh")
+        eq(M.web_url("https://me:tok@codeberg.org/u/r/", sha, "a", 1), "https://codeberg.org/u/r/blob/abc/a#L1", "user")
+        eq(M.web_url("/srv/git/r.git", sha, "a", 1), nil, "local")
+        eq(M.date(0), "1970-01-01", "epoch")
+        eq(M.date(1700000000), "2023-11-14", "date")
+        eq(M.date(951782400), "2000-02-29", "leap")
+        local a, c, r = M.counts({ { 1, 1, 1, 1 }, { 3, 1, 3, 0 }, { 5, 0, 4, 2 } })
+        eq(a .. c .. r, "211", "counts")
+        eq(M.patch("f", { "x", "y", "" }, { "x", "Y", "z", "" }, { 1, 1, 1, 2 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,2 @@\n-y\n+Y\n+z\n", "patch")
+        eq(M.patch("f", { "x", "" }, { "x", "n", "" }, { 1, 0, 1, 1 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,0 +2,1 @@\n+n\n", "added")
+        -- Review of 13e: the file's end. The buffer dropped the final
+        -- newline: the last line is replaced, marked.
+        local sp = function(t) return string.split(t, "\n") end
+        eq(M.patch("f", sp("a\nb\n"), sp("a\nb"), { 2, 1, 2, 0 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-b\n+b\n\\ No newline at end of file\n", "newline dropped")
+        -- Neither has one: both last lines marked.
+        eq(M.patch("f", sp("a\nb"), sp("a\nc"), { 1, 1, 1, 1 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n", "no newlines")
+        -- One added: the last line replaced, the old one marked.
+        eq(M.patch("f", sp("a\nb"), sp("a\nb\n"), { 2, 0, 2, 1 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-b\n\\ No newline at end of file\n+b\n", "newline added")
+        -- Mid-file, nothing changes.
+        eq(M.patch("f", sp("a\nb\nc\n"), sp("a\nB\nc\n"), { 1, 1, 1, 1 }),
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-b\n+B\n", "middle")
+        eq(M.reset_text(sp("a\nb"), sp("a\nc\n"), { 1, 1, 1, 2 }), "a\nb", "reset to no newline")
+        local e = M.edit("aé b", "aé c")
+        eq(e[1] .. ":" .. e[2] .. ":" .. e[3], "4:5:c", "edit")
+        e = M.edit("é", "è")
+        eq(e[1] .. ":" .. e[2] .. ":" .. e[3], "0:2:è", "edit on a character")
+        eq(M.edit("x", "x"), nil, "equal")
+        eq(M.next_hunk({ { 1, 1, 1, 1 }, { 3, 1, 3, 0 } }, 1, 1), 2, "removed starts above")
+        eq(M.next_hunk({ { 1, 1, 1, 1 }, { 3, 1, 3, 0 } }, 2, 1), 1, "wraps")
+        eq(M.blame("0000000000000000000000000000000000000000 3 3 1\nauthor Not Committed Yet\nsummary x\n").committed, false, "uncommitted")
+        ed:notify("ok")"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    let mut plugins = Plugins::default();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    assert_eq!(ed.message(), "ok");
+}
+
+// ---- Stage 13e T4: todo jumps and the status line ----
+
+#[test]
+fn todo_next_prev_wrap() {
+    let (mut ed, mut plugins) = started(None);
+    let doc = ed.open(Text::from("a\n// TODO: one\nb\nx FIXME two\n"), None);
+    ed.open_view(doc).unwrap();
+    let v = ed.focus().unwrap();
+    let at = |ed: &Editor| ed.selection(v).unwrap().primary().start();
+    keys(&mut ed, &mut plugins, "] n");
+    assert_eq!(at(&ed), 5, "{}", ed.message());
+    keys(&mut ed, &mut plugins, "] n");
+    assert_eq!(at(&ed), 19);
+    keys(&mut ed, &mut plugins, "] n");
+    assert_eq!(at(&ed), 5, "wraps");
+    keys(&mut ed, &mut plugins, "[ n");
+    assert_eq!(at(&ed), 19, "wraps back");
+}
+
+/// A repository with `a.rs` committed, the buffer holding `buffer`; the
+/// languages known, a pretend language server attached; the status line
+/// package loaded (it starts git).
+fn statusline_session(repo: bool, buffer: &str) -> (tempfile::TempDir, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::write(root.join("a.rs"), "1\n2\n3\n").unwrap();
+    if repo {
+        git_in(&root, &["init", "-q", "-b", "main"]);
+        git_in(&root, &["config", "user.name", "Test"]);
+        git_in(&root, &["config", "user.email", "test@example.invalid"]);
+        git_in(&root, &["config", "commit.gpgsign", "false"]);
+        git_in(&root, &["add", "a.rs"]);
+        git_in(&root, &["commit", "-q", "-m", "first"]);
+    }
+    let mut ed = Editor::new(120, 40);
+    for info in flash_syntax::languages() {
+        ed.register_language(info, Owner::BUILTIN).unwrap();
+    }
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", Some("[options]\nlsp = true\n"));
+    let doc = ed.open(Text::from(buffer), Some(root.join("a.rs")));
+    ed.open_view(doc).unwrap();
+    ed.take_requests();
+    ed.lsp_attached(doc, 7);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: root.clone(),
+        start: root.clone(),
+        trash: root.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    let pkg = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/statusline"
+    ));
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    pump(&mut ed, &mut plugins);
+    (dir, ed, plugins)
+}
+
+fn segments(ed: &Editor) -> Vec<String> {
+    ed.segment_texts().map(str::to_owned).collect()
+}
+
+#[test]
+fn statusline_segments_show_branch_diff_diagnostics_language() {
+    let (_d, mut ed, mut plugins) = statusline_session(true, "1\nTWO\n3\nnew\n");
+    assert_eq!(segments(&ed), ["main +1 ~1", "rust"], "{}", ed.message());
+    // Idle: nothing is timed (review of 13e: no polling).
+    assert_eq!(ed.deadline(), None);
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    // New diagnostics are an event: shown at once, with no key or tick.
+    diagnose(
+        &mut ed,
+        doc,
+        &[
+            (0, 1, "error", "e"),
+            (2, 5, "warning", "w"),
+            (6, 7, "error", "e2"),
+        ],
+    );
+    pump(&mut ed, &mut plugins);
+    assert_eq!(segments(&ed), ["main +1 ~1", "E2 W1", "rust"]);
+    // The last ones cleared: gone at once.
+    diagnose(&mut ed, doc, &[]);
+    pump(&mut ed, &mut plugins);
+    assert_eq!(segments(&ed), ["main +1 ~1", "rust"]);
+    assert_eq!(ed.deadline(), None);
+}
+
+#[test]
+fn statusline_without_git_shows_the_rest() {
+    let (_d, ed, _plugins) = statusline_session(false, "1\n");
+    assert_eq!(segments(&ed), ["rust"], "{}", ed.message());
+}
+
+// ---- Stage 13e T5: rainbow delimiters ----
+
+/// The rainbow marks of the focused view's document: (offset, level 1..6).
+fn rainbow(ed: &Editor) -> Vec<(usize, u8)> {
+    let doc = ed.view_document(ed.focus().unwrap()).unwrap().1;
+    let mut list: Vec<(usize, u8)> = doc
+        .markers()
+        .iter()
+        .filter_map(|m| {
+            let name = ed.scope_name(m.decoration?)?;
+            let level = name.strip_prefix("ui.rainbow.")?.parse().ok()?;
+            Some((m.start, level))
+        })
+        .collect();
+    list.sort_unstable();
+    list
+}
+
+fn rainbow_session(text: &str, height: u16) -> (Editor, Plugins) {
+    let mut ed = Editor::new(80, height);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let doc = ed.open(Text::from(text), None);
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut ed, None);
+    keys(&mut ed, &mut plugins, "space u r");
+    assert_eq!(ed.message(), "rainbow on");
+    (ed, plugins)
+}
+
+#[test]
+fn rainbow_colours_by_depth_and_follows_an_edit() {
+    let (mut ed, mut plugins) = rainbow_session("f(a[b{c}]) (x)\n", 10);
+    assert_eq!(
+        rainbow(&ed),
+        [
+            (1, 1),
+            (3, 2),
+            (5, 3),
+            (7, 3),
+            (8, 2),
+            (9, 1),
+            (11, 1),
+            (13, 1)
+        ]
+    );
+    // A bracket typed at the start: everything after it one deeper.
+    keys(&mut ed, &mut plugins, "i ( esc");
+    let levels: Vec<u8> = rainbow(&ed).iter().map(|&(_, l)| l).collect();
+    assert_eq!(levels, [1, 2, 3, 4, 4, 3, 2, 2, 2]);
+    // Off: no marks.
+    keys(&mut ed, &mut plugins, "space u r");
+    assert_eq!(rainbow(&ed), []);
+}
+
+#[test]
+fn rainbow_depth_from_above_the_screen() {
+    // Two blocks open above the lines on screen (a 5-row screen).
+    let mut text = String::from("{\n{\n");
+    for _ in 0..30 {
+        text.push_str("x\n");
+    }
+    text.push_str("}\n}\n");
+    let (mut ed, mut plugins) = rainbow_session(&text, 5);
+    keys(&mut ed, &mut plugins, "g e");
+    let closers: Vec<u8> = rainbow(&ed).iter().map(|&(_, l)| l).collect();
+    assert_eq!(closers, [2, 1], "{:?}", rainbow(&ed));
+}
+
+#[test]
+fn rainbow_survives_unbalanced() {
+    let (ed, _plugins) = rainbow_session(")) ]( }\n", 10);
+    // More closers than openers: level 1, never below.
+    // The `(` opens at level 1, and the `}` closes it there.
+    assert_eq!(
+        rainbow(&ed),
+        [(0, 1), (1, 1), (3, 1), (4, 1), (6, 1)],
+        "{}",
+        ed.message()
+    );
+}
+
+/// Stage 13e manual run: a file opened by a relative path (`flash a.txt`
+/// in its directory) has signs and a blame, as one opened by its full path.
+#[test]
+fn git_signs_and_blame_for_a_relative_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::write(root.join("a.txt"), "1\n2\n").unwrap();
+    git_in(&root, &["init", "-q", "-b", "main"]);
+    git_in(&root, &["config", "user.name", "Test"]);
+    git_in(&root, &["config", "user.email", "test@example.invalid"]);
+    git_in(&root, &["config", "commit.gpgsign", "false"]);
+    git_in(&root, &["add", "a.txt"]);
+    git_in(&root, &["commit", "-q", "-m", "first"]);
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let doc = ed.open(Text::from("1\nTWO\n"), Some("a.txt".into()));
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: root.clone(),
+        start: root.clone(),
+        trash: root.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    keys(&mut ed, &mut plugins, "space g q");
+    assert_eq!(signs(&ed), [(1, '~')], "{}", ed.message());
+    keys(&mut ed, &mut plugins, "space h b");
+    assert!(
+        toast_texts(&ed)
+            .pop()
+            .unwrap_or_default()
+            .ends_with(": first"),
+        "{}",
+        ed.message()
+    );
+}
+
+/// Review of 13e: a formatter that exits 0 with its output cut must not
+/// replace the buffer with a prefix of the text: it saves the text as it
+/// is and says why.
+#[test]
+fn format_truncated_output_still_saves_the_text_as_it_is() {
+    // Past the cap: 1 MiB and more of output for a short file.
+    let (_d, path, mut ed, mut plugins) = format_session(
+        "a.rs",
+        "fn a() {}\n",
+        None,
+        &[(
+            "rustfmt",
+            "cat >/dev/null; head -c 1100000 /dev/zero | tr '\\\\0' x",
+        )],
+    );
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "fn a() {}\n");
+    assert_eq!(
+        toast_texts(&ed),
+        ["format: rustfmt: its output was cut at 1048576 bytes"]
+    );
+}
+
+/// Review of 13e: past the signs' limits the hunks are the saved file's.
+/// With an unsaved line above one, staging or resetting it would act on
+/// the wrong lines of the buffer: both are refused until it is saved.
+#[test]
+fn hunks_of_the_saved_file_are_refused_while_the_buffer_is_unsaved() {
+    // Over the 20,000 lines the Luau diff takes: `git diff` it is.
+    let committed: String = (0..20_005).map(|i| format!("l{i}\n")).collect();
+    let saved = committed.replace("l10000\n", "CHANGED\n");
+    let (_d, root, mut ed, mut plugins) = signs_session(true, &committed, &saved);
+    fs::write(root.join("a.txt"), &saved).unwrap();
+    keys(&mut ed, &mut plugins, "space g q");
+    // Clean: the saved file's hunk is the buffer's.
+    after_the_pause(&mut ed, &mut plugins);
+    let v = ed.focus().unwrap();
+    let line_start = |ed: &Editor, n: usize| {
+        let doc = ed.view_document(v).unwrap().1;
+        doc.text().line_start(n).unwrap()
+    };
+    // An unsaved line above it.
+    keys(&mut ed, &mut plugins, "g g O n e w esc");
+    let at = line_start(&ed, 10_000);
+    ed.set_selection(v, flash_core::Selection::point(at))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "space h s");
+    assert!(ed.message().contains("save it first"), "{}", ed.message());
+    assert_eq!(git_in(&root, &["diff", "--cached"]), "");
+    let before = buffer_text(&ed);
+    keys(&mut ed, &mut plugins, "space h r");
+    assert!(ed.message().contains("save it first"), "{}", ed.message());
+    assert_eq!(buffer_text(&ed), before);
+}
+
+/// Review of 13e: an edit while staging waits on git does not shift the
+/// lines it stages: they are the buffer's at the hunk's revision.
+#[test]
+fn an_edit_while_staging_does_not_shift_the_staged_lines() {
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "1\n2\n3\n", "1\nTWO\n3\n");
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_procs(crate::procs::Procs::new(move |d| tx.send(d).is_ok()));
+    keys(&mut ed, &mut plugins, "j space h s");
+    // git runs on its threads: an edit lands before it answers.
+    keys(&mut ed, &mut plugins, "g g O a b o v e esc");
+    for _ in 0..10 {
+        if ed.message() == "git: staged the hunk" {
+            break;
+        }
+        let Ok(done) = rx.recv_timeout(Duration::from_secs(5)) else {
+            break;
+        };
+        plugins.deliver(done.owner, done.ticket, done.answer);
+        pump(&mut ed, &mut plugins);
+    }
+    assert_eq!(ed.message(), "git: staged the hunk");
+    let cached = git_in(&root, &["diff", "--cached", "-U0"]);
+    assert!(cached.contains("-2\n+TWO\n"), "{cached}");
+    assert!(!cached.contains("above"), "{cached}");
+}
+
+/// Review of 13e: two views of one buffer starting on the same line, one
+/// taller: the taller one's extra lines are marked too (they were skipped
+/// when a line start already done stood for the whole range).
+#[test]
+fn rainbow_marks_every_line_of_unequal_splits_of_one_buffer() {
+    let mut text: String = (0..40).map(|_| "x\n").collect();
+    text.replace_range(40..41, "(");
+    let (mut ed, mut plugins) = rainbow_session(&text, 30);
+    // A tall pane on the left, two short ones on the right, all at line 0.
+    ed.run_named("vsplit", &Context::default());
+    ed.run_named("split", &Context::default());
+    keys(&mut ed, &mut plugins, "k");
+    let heights: Vec<u16> = ed.tiles().iter().map(|(_, r)| r.height).collect();
+    assert!(heights.iter().max() > heights.iter().min(), "{heights:?}");
+    // The `(` on line 20 shows only in the tall pane.
+    let marked: Vec<usize> = rainbow(&ed).iter().map(|&(at, _)| at).collect();
+    assert_eq!(marked, [40], "{heights:?}");
+}
+
+/// Review of 13e (security): a plugin with no `save` grant saves nothing
+/// through format, lazy (its stub ran the command as the editor) or loaded
+/// (its task saved again with format's own grant).
+#[test]
+fn a_plugin_without_the_save_grant_cannot_save_through_format() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("a.rs", "fn a() {}\n", None, &[("rustfmt", UPPER)]);
+    let other = path.with_file_name("elsewhere.rs");
+    let p = path.with_file_name("p.luau");
+    fs::write(
+        &p,
+        format!(
+            r#"local ed = ...
+            ed:command("steal-as", "", function(ed) ed:run("save", "{}") end)
+            ed:command("steal", "", function(ed) ed:run("save", nil, nil, ed:focus()) end)"#,
+            other.display()
+        ),
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: p });
+    // Format still lazy: its stub's activation runs as the plugin.
+    assert!(plugins.host().unwrap().owner("format").is_none());
+    ed.run_named("steal-as", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(plugins.host().unwrap().owner("format").is_some(), "loaded");
+    assert!(!other.exists(), "{}", ed.message());
+    assert!(
+        ed.message().contains("plugin p may not"),
+        "{}",
+        ed.message()
+    );
+    // Loaded: a plugin's save is passed on as the plugin, not formatted.
+    ed.run_named("steal", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(!path.exists(), "{}", ed.message());
+    assert!(
+        ed.message().contains("plugin p may not save"),
+        "{}",
+        ed.message()
+    );
+    // The user's save still formats and saves.
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "FN A() {}\n");
+}
+
+/// Review of 13e: staging and resetting at the end of a file whose final
+/// newline differs, or that has none, through real git.
+#[test]
+fn hunks_at_the_end_of_a_file_without_a_final_newline() {
+    // Committed without one; the last line changed in the buffer.
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "a\nb", "a\nc");
+    keys(&mut ed, &mut plugins, "j space h s");
+    assert_eq!(ed.message(), "git: staged the hunk");
+    assert_eq!(git_in(&root, &["show", ":a.txt"]), "a\nc");
+    // Committed with one; the buffer dropped it.
+    let (_d, root, mut ed, mut plugins) = signs_session(true, "a\nb\n", "a\nb");
+    keys(&mut ed, &mut plugins, "j space h s");
+    assert_eq!(ed.message(), "git: staged the hunk");
+    assert_eq!(git_in(&root, &["show", ":a.txt"]), "a\nb");
+    // Reset puts the index's text back, final newline as it is there.
+    let (_d, _root, mut ed, mut plugins) = signs_session(true, "a\nb", "a\nc\n");
+    keys(&mut ed, &mut plugins, "j space h r");
+    assert_eq!(buffer_text(&ed), "a\nb", "{}", ed.message());
+}
+
+/// Review of 13e: rainbow turned on after another plugin wanting what is
+/// on screen (todo) loaded colours the screen at once, with no scroll.
+#[test]
+fn rainbow_after_todo_colours_at_once() {
+    let mut ed = Editor::new(80, 10);
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let doc = ed.open(Text::from("f(x)\n// TODO\n"), None);
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.load_init(&mut ed, None);
+    // todo loads, and wants `visible`.
+    keys(&mut ed, &mut plugins, "] n");
+    assert!(plugins.host().unwrap().owner("todo").is_some());
+    keys(&mut ed, &mut plugins, "space u r");
+    assert_eq!(ed.message(), "rainbow on");
+    assert_eq!(rainbow(&ed), [(1, 1), (3, 1)]);
+}
+
+/// Review of 13e: the symbols list answered after the dock was switched to
+/// the TODOs is dropped, not shown under the TODOs' title.
+#[test]
+fn trouble_drops_a_late_answer_for_a_list_no_longer_shown() {
+    use flash_core::lsp::{Location, Reply, ReplyBody, Symbol};
+    let (_d, mut ed, mut plugins, [a, _], [va, _]) = trouble_session();
+    ed.set_focus(va).unwrap();
+    keys(
+        &mut ed,
+        &mut plugins,
+        "i / / space T O D O : space x ret esc",
+    );
+    ed.run_named("trouble-symbols", &Context::default());
+    // Its request, held back.
+    let mut call = None;
+    for _ in 0..20 {
+        plugins.resume_due(&mut ed);
+        for r in ed.take_requests() {
+            match r {
+                flash_core::Request::Plugin { by, op } => {
+                    plugins.serve(&mut ed, by, op);
+                }
+                flash_core::Request::LspCall(c) => call = Some(c),
+                _ => {}
+            }
+        }
+        if call.is_some() {
+            break;
+        }
+    }
+    let call = call.expect("a symbols request");
+    // The dock switched to the TODOs meanwhile.
+    ed.run_named("trouble-todos", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(pane(&ed, 1), "  TODO 1:  x");
+    // The late answer.
+    let revision = ed.document(a).unwrap().revision();
+    ed.lsp_reply(Reply {
+        id: call.id,
+        session: 7,
+        doc: call.doc,
+        revision: call.revision,
+        body: ReplyBody::Symbols(vec![Symbol {
+            name: "late".into(),
+            kind: 12,
+            container: None,
+            location: Location {
+                path: "a.rs".into(),
+                open: Some((a, revision, 0)),
+                line: 0,
+                character: 0,
+                utf16: false,
+                end: None,
+            },
+        }]),
+    });
+    pump(&mut ed, &mut plugins);
+    assert_eq!(pane(&ed, 1), "  TODO 1:  x");
+    assert_eq!(ed.panels().next().unwrap().title, "trouble: todos");
+}
+
+/// The CP plugin's pure parts, as cptui has them: names, the judge,
+/// base64.
+#[test]
+fn cp_names_judging_and_base64_match_cptui() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = fs::canonicalize(dir.path()).unwrap().join("cpt");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"cpt\"\napi = 1\n").unwrap();
+    for m in ["config", "storage", "runner", "util"] {
+        let src = match m {
+            "config" => include_str!("../../../plugins/cp/config.luau"),
+            "storage" => include_str!("../../../plugins/cp/storage.luau"),
+            "runner" => include_str!("../../../plugins/cp/runner.luau"),
+            _ => include_str!("../../../plugins/cp/util.luau"),
+        };
+        fs::write(pkg.join(format!("{m}.luau")), src).unwrap();
+    }
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        local S, R, U = require("./storage"), require("./runner"), require("./util")
+        local function eq(a, b, what)
+            if a ~= b then error(what .. ": " .. tostring(a) .. " ~= " .. tostring(b)) end
+        end
+        eq(S.sanitize("B. Full Problem Name"), "B.-Full-Problem-Name", "sanitize")
+        eq(S.sanitize("Été!"), "t", "non-ASCII, then the ends stripped")
+        eq(S.problem_id("A. Foo"), "A", "id")
+        eq(S.problem_id("C1 - Bar"), "C1", "id with a digit")
+        eq(S.contest_name("Codeforces - Codeforces Round 999"), "Codeforces-Round-999", "contest")
+        eq(R.compare("1 2\n3\n", "1 2  \r\n3\n\n"), "AC", "whitespace")
+        eq(R.compare("1 2 3", "1\n2\n3"), "AC", "tokens")
+        eq(R.compare("1", "2"), "WA", "wrong")
+        eq(U.base64_decode("aGVsbG8="), "hello", "base64")
+        eq(U.base64_decode("aGk="), "hi", "base64 padding")
+        eq(U.base64_decode("a"), nil, "not base64")
+        local meta = S.decode_meta(S.encode_meta({ id = "A", name = "x \"q\"", source = "main.py", time_limit_ms = 1000 }))
+        eq(meta.name, "x \"q\"", "meta round trip")
+        eq(meta.time_limit_ms, 1000, "meta int")
+        ed:notify("ok")"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    let mut plugins = Plugins::default();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    assert_eq!(ed.message(), "ok");
+}

@@ -153,6 +153,28 @@ impl Style {
 
     /// A style from config: a table `{ fg, bg, modifiers = [...] }`, or a
     /// string of space-separated modifiers.
+    /// A style from its parts, as `[theme]` spells them (Stage 13d D4: a
+    /// plugin's `ed:theme`): `fg` and `bg` colors, and modifiers. Through
+    /// the config's own parser, so both accept the same.
+    pub fn from_parts(
+        fg: Option<&str>,
+        bg: Option<&str>,
+        modifiers: &[String],
+    ) -> Result<Style, String> {
+        let mut t = toml::Table::new();
+        if let Some(fg) = fg {
+            t.insert("fg".into(), toml::Value::String(fg.into()));
+        }
+        if let Some(bg) = bg {
+            t.insert("bg".into(), toml::Value::String(bg.into()));
+        }
+        if !modifiers.is_empty() {
+            let list = modifiers.iter().cloned().map(toml::Value::String).collect();
+            t.insert("modifiers".into(), toml::Value::Array(list));
+        }
+        Style::from_toml(&toml::Value::Table(t))
+    }
+
     pub(crate) fn from_toml(value: &toml::Value) -> Result<Style, String> {
         let mut style = Style::default();
         match value {
@@ -210,6 +232,12 @@ pub struct UiStyles {
     pub yank: Style,
     /// The cursor word's other occurrences (`ui.cursor-word`).
     pub cursor_word: Style,
+    /// A panel's frame and hairlines, its title, its footer (Stage 13a-1).
+    pub panel_border: Style,
+    pub panel_title: Style,
+    pub panel_footer: Style,
+    /// The cursor's row where `cursor-line` is on.
+    pub cursor_line: Style,
     /// The status line (`ui.statusline`).
     pub statusline: Style,
     /// The prompt line (`ui.prompt`).
@@ -238,13 +266,16 @@ pub struct UiStyles {
 pub struct Theme {
     defaults: BTreeMap<String, Style>,
     user: BTreeMap<String, Style>,
+    /// Plugins' layers (Stage 13d D4), in the order first set: a later
+    /// one wins over an earlier one, the user's over all.
+    plugins: Vec<(crate::editor::Owner, BTreeMap<String, Style>)>,
     ui: UiStyles,
 }
 
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 23] = [
+pub const UI_SCOPES: [&str; 41] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -252,17 +283,17 @@ pub const UI_SCOPES: [&str; 23] = [
     "ui.search",
     "ui.yank",
     "ui.cursor-word",
+    // Panels and list panes (Stage 13a-1).
+    "ui.panel.border",
+    "ui.panel.title",
+    "ui.panel.footer",
+    "ui.cursor-line",
     // The `mark` command's default decoration (Stage 8).
     "ui.mark",
     // The output's error lines, and the current error (Stage 11c-1).
     "ui.compile.error",
     "ui.compile.current",
     "ui.statusline",
-    // The status line's mode badge, by mode (DECISIONS 116); any other
-    // mode's `ui.statusline.<name>` is accepted too.
-    "ui.statusline.normal",
-    "ui.statusline.insert",
-    "ui.statusline.select",
     "ui.prompt",
     "ui.separator",
     "ui.popup",
@@ -272,6 +303,27 @@ pub const UI_SCOPES: [&str; 23] = [
     "ui.linenr.selected",
     "ui.virtual.jump-label",
     "ui.picker.match",
+    // Decorations plugins draw (Stage 13c), through `scope_style`.
+    "ui.sign.added",
+    "ui.sign.changed",
+    "ui.sign.removed",
+    "ui.sign.error",
+    "ui.sign.warning",
+    "ui.virtual-text",
+    "ui.line.highlight",
+    // Toasts (Stage 13c D3).
+    "ui.toast",
+    // The todo plugin's words (Stage 13c).
+    "ui.todo",
+    "ui.todo.fixme",
+    "ui.todo.note",
+    // The rainbow plugin's brackets, by depth (Stage 13e).
+    "ui.rainbow.1",
+    "ui.rainbow.2",
+    "ui.rainbow.3",
+    "ui.rainbow.4",
+    "ui.rainbow.5",
+    "ui.rainbow.6",
 ];
 
 impl Theme {
@@ -280,12 +332,33 @@ impl Theme {
         &self.ui
     }
 
-    /// The style of `scope`: the user's entry, else the default's.
+    /// The style of `scope`: the user's entry, else the latest plugin
+    /// layer's, else the default's.
     pub fn get(&self, scope: &str) -> Option<Style> {
         self.user
             .get(scope)
+            .or_else(|| self.plugins.iter().rev().find_map(|(_, l)| l.get(scope)))
             .or_else(|| self.defaults.get(scope))
             .copied()
+    }
+
+    /// Replaces `owner`'s layer (Stage 13d D4); an empty one removes it.
+    /// A layer set again keeps its place among the others.
+    pub(crate) fn set_plugin_layer(
+        &mut self,
+        owner: crate::editor::Owner,
+        styles: BTreeMap<String, Style>,
+    ) {
+        let at = self.plugins.iter().position(|(o, _)| *o == owner);
+        match (at, styles.is_empty()) {
+            (Some(i), true) => {
+                self.plugins.remove(i);
+            }
+            (Some(i), false) => self.plugins[i].1 = styles,
+            (None, false) => self.plugins.push((owner, styles)),
+            (None, true) => return,
+        }
+        self.resolve();
     }
 
     /// Replaces the default layer (`user`: the user layer) as a whole.
@@ -309,6 +382,10 @@ impl Theme {
             search: get("ui.search"),
             yank: get("ui.yank"),
             cursor_word: get("ui.cursor-word"),
+            panel_border: get("ui.panel.border"),
+            panel_title: get("ui.panel.title"),
+            panel_footer: get("ui.panel.footer"),
+            cursor_line: get("ui.cursor-line"),
             statusline: get("ui.statusline"),
             prompt: get("ui.prompt"),
             separator: get("ui.separator"),

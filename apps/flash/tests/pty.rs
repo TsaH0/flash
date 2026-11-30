@@ -577,6 +577,51 @@ fn plugin_reload_picks_up_an_edited_file() {
     assert_eq!(fs::read_to_string(doc).unwrap(), "Wabc\n");
 }
 
+/// `:set` of a limit applies at once, not at the next `:config-reload`
+/// (owner audit 2026-11-29; a 12c deferred minor).
+#[test]
+fn a_plugin_limit_set_with_set_applies_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("doc.txt");
+    fs::write(&doc, "abc\n").unwrap();
+    let config = write_files(
+        dir.path(),
+        &[
+            ("config.toml", "[options]\nplugin-command-ms = 5000\n"),
+            (
+                "init.luau",
+                r#"local ed = ...
+ed:command("grow", "", function(ed)
+    local t = {}
+    for i = 1, 200000 do t[i] = i end
+    ed:notify("grown " .. #t)
+end)"#,
+            ),
+        ],
+    );
+    let init = dir.path().join("init.luau");
+    let mut s = Session::start(
+        &[
+            Path::new("--config"),
+            &config,
+            Path::new("--init"),
+            &init,
+            &doc,
+        ],
+        &[],
+    );
+    s.wait_ready();
+    s.send(b":grow\r");
+    s.wait_until("16 MiB holds it", |s| s.text().contains("grown 200000"));
+    let before = s.text().len();
+    s.send(b":set plugin-memory-mib 1\r:grow\r");
+    s.wait_until("1 MiB does not", |s| {
+        s.text()[before..].contains("out of memory")
+    });
+    s.send(b":q\r");
+    assert!(s.wait_exit().success());
+}
+
 #[test]
 fn plugin_limits_follow_the_options_and_a_config_reload() {
     let dir = tempfile::tempdir().unwrap();
@@ -1110,6 +1155,166 @@ fn the_keyboard_flag_is_pushed_and_a_config_turns_it_off() {
     assert!(s.wait_exit().success());
     assert!(!s.text().contains(KITTY_PUSH));
     s.assert_restored();
+}
+
+/// Focus reporting (Stage 13a-2): on at start, off before exit (and
+/// around a suspend, through the same restore); a focus event from the
+/// terminal reaches a plugin's `focus` hook.
+#[test]
+fn focus_reporting_is_enabled_and_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let init = write_files(
+        dir.path(),
+        &[(
+            "init.luau",
+            r#"local ed = ...
+            ed:on("focus", function(ed, events) ed:notify("focus " .. events[1].kind) end)"#,
+        )],
+    );
+    let mut s = Session::start(&[Path::new("--init"), &init], &[]);
+    s.wait_ready();
+    let on = "\x1b[?1004h";
+    let off = "\x1b[?1004l";
+    assert!(s.text().contains(on), "focus reporting on");
+    // The terminal's "focus lost": CSI O.
+    s.send(b"\x1b[O");
+    s.wait_until("the hook's message", |s| {
+        s.text().contains("focus focus-lost")
+    });
+    s.send(b":q\r");
+    assert!(s.wait_exit().success());
+    let text = s.text();
+    assert!(text.rfind(off) > text.rfind(on), "off after on: {text:?}");
+    s.assert_restored();
+}
+
+/// The bundled explorer in the real binary (Stage 13a-2): loaded on its
+/// first `space e`, its listing off the main thread, drawn in one frame
+/// (only the current pane at 80 columns), a file created through its
+/// default grant on the file worker, closed with `q`.
+#[test]
+fn space_e_opens_the_explorer_at_the_buffers_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(home.join("d/sub")).unwrap();
+    fs::write(home.join("d/f.rs"), "fn main() {}\n").unwrap();
+    let file = home.join("d/f.rs");
+    let home_s = home.display().to_string();
+    let data = home.join("data").display().to_string();
+    let mut s = Session::start(
+        &[file.as_path()],
+        &[("HOME", &home_s), ("XDG_DATA_HOME", &data)],
+    );
+    s.wait_ready();
+    s.send(b" e");
+    s.wait_until("the explorer's frame", |s| {
+        let t = s.text();
+        t.contains("Explorer") && t.contains("~/d") && t.contains("sub/") && t.contains("2/2")
+    });
+    assert!(s.text().contains("\u{256d}"), "a rounded frame");
+    s.send(b"a");
+    s.wait_until("the create prompt", |s| s.text().contains("Create"));
+    s.send(b"new.txt\r");
+    s.wait_until("the new file", |_| home.join("d/new.txt").is_file());
+    s.wait_until("it listed", |s| s.text().contains("new.txt"));
+    s.send(b"q");
+    s.send(b":q\r");
+    assert!(s.wait_exit().success());
+    s.assert_restored();
+}
+
+/// Git on `space g` in the real binary (Stage 13b): `git status` run on a
+/// process thread through the default `run:git` grant, the status drawn
+/// in its frame, a file staged with `s`.
+#[test]
+fn space_g_shows_the_status_and_stages() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fs::canonicalize(dir.path()).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("new.txt"), "n\n").unwrap();
+    let mut s = Session::start_in(&repo, &[Path::new("new.txt")], &[]);
+    s.wait_ready();
+    s.send(b" g");
+    s.wait_until("the status", |s| {
+        let t = s.text();
+        t.contains("Git") && t.contains("Untracked (1)") && t.contains("?? new.txt")
+    });
+    s.send(b"js");
+    s.wait_until("staged", |s| s.text().contains("Staged (1)"));
+    let staged = std::process::Command::new("git")
+        .args(["diff", "--cached", "--name-only"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&staged.stdout), "new.txt\n");
+    s.send(b"q:q!\r");
+    assert!(s.wait_exit().success());
+    s.assert_restored();
+}
+
+/// The explorer's first frame on a directory of 1,000 entries (design
+/// "Performance": the number measured becomes the bound): from `space e`
+/// to the frame showing `1/1000`, the package's lazy load and the VM's
+/// start included. Ten fresh sessions. Run on the release build:
+/// `cargo test --release -p flash --test pty -- --ignored explorer_first_frame`.
+#[test]
+#[ignore = "a measurement; run on the release build"]
+fn explorer_first_frame_latency() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(home.join("big")).unwrap();
+    for i in 0..1000 {
+        fs::write(home.join(format!("big/file-{i:04}.txt")), "x").unwrap();
+    }
+    let home_s = home.display().to_string();
+    let (mut times, mut warm) = (Vec::new(), Vec::new());
+    for _ in 0..10 {
+        let mut s = Session::start_in(&home.join("big"), &[], &[("HOME", &home_s)]);
+        s.wait_ready();
+        let sent = Instant::now();
+        s.send(b" e");
+        // Polled every 100 µs (`wait_until` sleeps 10 ms between looks).
+        while !s.text().contains("/1000") {
+            assert!(sent.elapsed() < TIMEOUT, "timed out: {:?}", s.text());
+            thread::sleep(Duration::from_micros(100));
+        }
+        times.push(sent.elapsed().as_micros() as u64);
+        // Again in the same session: the VM and the package loaded.
+        s.send(b"q");
+        thread::sleep(Duration::from_millis(50));
+        let before = s.text().matches("/1000").count();
+        let sent = Instant::now();
+        s.send(b" e");
+        while s.text().matches("/1000").count() == before {
+            assert!(sent.elapsed() < TIMEOUT, "timed out reopening");
+            thread::sleep(Duration::from_micros(100));
+        }
+        warm.push(sent.elapsed().as_micros() as u64);
+        s.send(b"q:q!\r");
+        s.wait_exit();
+    }
+    for (what, mut times) in [
+        ("first frame (lazy load included)", times),
+        ("reopened", warm),
+    ] {
+        times.sort_unstable();
+        println!(
+            "explorer {what}, 1,000 entries, 10 runs: p50 {} us, p99 {} us, max {} us",
+            times[times.len() / 2],
+            times[(times.len() * 99 / 100).min(times.len() - 1)],
+            times[times.len() - 1]
+        );
+    }
 }
 
 /// Saving runs off the main loop (PLAN 2.8): keys typed right after

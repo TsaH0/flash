@@ -2506,6 +2506,8 @@ fn take_walk(ed: &mut Editor) -> flash_core::picker::WalkJob {
 fn previewed(ed: &mut Editor, path: &str, preview: flash_core::picker::Preview) {
     let picker = ed.picker().unwrap().id();
     ed.picker_preview(flash_core::picker::PreviewDone {
+        syntax: None,
+        item: None,
         picker,
         path: PathBuf::from(path),
         preview,
@@ -2522,6 +2524,48 @@ fn file_preview_uses_global_tab_stops() {
         flash_core::picker::Preview::Text(Text::from("\tx")),
     );
     assert_eq!(screen(&ed).cells[4][41 + 8], 'x');
+}
+
+/// Stage 13e: a file not open is previewed in its highlights (as the
+/// picker worker made them), drawn in the theme's syntax scopes.
+#[test]
+fn file_preview_is_drawn_in_its_highlights() {
+    use flash_core::picker::{Preview, PreviewDone, PreviewSyntax};
+    use flash_core::syntax::Span;
+    let mut ed = files_picker();
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"syntax.keyword\" = \"underline\"\n"),
+    );
+    let picker = ed.picker().unwrap().id();
+    ed.picker_preview(PreviewDone {
+        picker,
+        path: PathBuf::from("/w/a.txt"),
+        preview: Preview::Text(Text::from("fn a fn")),
+        syntax: Some(PreviewSyntax {
+            language: "rust".into(),
+            captures: std::sync::Arc::from(vec!["keyword".to_owned()]),
+            spans: vec![
+                Span {
+                    start: 0,
+                    end: 2,
+                    capture: 0,
+                },
+                Span {
+                    start: 5,
+                    end: 7,
+                    capture: 0,
+                },
+            ],
+        }),
+        item: None,
+    });
+    let s = screen(&ed);
+    assert_eq!(s.cells[4][41..48], ['f', 'n', ' ', 'a', ' ', 'f', 'n']);
+    assert_eq!(
+        s.underlined[4][41..48],
+        [true, true, false, false, false, true, true]
+    );
 }
 
 #[test]
@@ -2720,18 +2764,32 @@ fn the_status_line_is_one_plain_row_with_the_position_before_the_message() {
     assert!(!s.contains(" NORMAL "), "no badge: {s:?}");
 }
 
+/// The one-row status line draws no mode badge (`4cb5e1a`), so a mode's
+/// `ui.statusline.<mode>` is refused, not silently ignored (owner,
+/// 2026-11-29, after the audit).
 #[test]
-fn mode_badge_scopes_are_accepted_by_name_only() {
+fn mode_badge_scopes_are_refused() {
     let mut ed = Editor::new(30, 3);
     ed.load_config(
         "test",
-        Some("[theme]\n\"ui.statusline.mymode\" = \"bold\"\n\"ui.statusline.a.b\" = \"bold\"\n"),
+        Some(
+            "[theme]\n\"ui.statusline.normal\" = \"bold\"\n\"ui.statusline.insert\" = \"bold\"\n\"ui.statusline.select\" = \"bold\"\n\"ui.statusline.mymode\" = \"bold\"\n\"ui.statusline\" = \"bold\"\n",
+        ),
     );
-    let errors = ed.config_errors();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        format!("{errors:?}").contains("ui.statusline.a.b"),
-        "{errors:?}"
+    let errors: Vec<&str> = ed
+        .config_errors()
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            "theme.\"ui.statusline.insert\"",
+            "theme.\"ui.statusline.mymode\"",
+            "theme.\"ui.statusline.normal\"",
+            "theme.\"ui.statusline.select\"",
+        ],
+        "only the status line's own scope is kept"
     );
 }
 
@@ -2742,4 +2800,284 @@ fn a_path_under_the_working_directory_is_shown_relative() {
     let doc = ed.open(Text::from("x"), Some(PathBuf::from("/w/src/a.rs")));
     ed.open_view(doc).unwrap();
     assert!(screen(&ed).row(2).starts_with("NORMAL  src/a.rs"));
+}
+
+// ---- Stage 13a-1 T3: panels and cursor-line ----
+
+fn scratch(ed: &mut Editor, owner: flash_core::Owner, text: &str) -> flash_core::DocumentId {
+    ed.open_scratch(
+        owner,
+        flash_core::ScratchSpec {
+            name: "pane".into(),
+            text: Text::from(text),
+            language: None,
+            read_only: true,
+            listed: false,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_float_panel_draws_one_frame_with_hairlines() {
+    let mut ed = editor_with(&"tile\n".repeat(20), 60, 12);
+    let p = ed.new_owner("p").unwrap();
+    let left = scratch(&mut ed, p, "left\n");
+    let right = scratch(&mut ed, p, "right\n");
+    let pane = |doc| flash_core::PaneSpec {
+        doc,
+        width: None,
+        primary: false,
+    };
+    ed.open_panel(
+        p,
+        flash_core::PanelSpec {
+            kind: flash_core::PanelKind::Float { collapse_below: 0 },
+            title: "X".into(),
+            header: "~/a".into(),
+            footer: "[q] Close".into(),
+            panes: vec![pane(left), pane(right)],
+        },
+        Some(0),
+    )
+    .unwrap();
+    let s = screen(&ed);
+    // Frame {2, 1, 56, 9}; inner width 54: panes of 27 and 26 around a
+    // hairline at column 30.
+    assert!(s.row(1).contains("╭─ X ─ ~/a "), "{:?}", s.row(1));
+    assert!(s.row(1).contains('┬'));
+    assert_eq!(s.cells[2][30], '│');
+    assert!(
+        s.row(2).contains("left") && s.row(2).contains("right"),
+        "{:?}",
+        s.row(2)
+    );
+    assert!(
+        !s.row(2).contains("tile"),
+        "the tile under the frame is covered"
+    );
+    assert!(s.row(9).contains("[q] Close"), "{:?}", s.row(9));
+    assert!(s.row(9).starts_with("tile") || s.row(9).contains('╰'));
+    assert!(
+        s.row(0).starts_with("tile"),
+        "above the frame, the tile shows"
+    );
+}
+
+#[test]
+fn cursor_line_draws_the_cursor_row() {
+    let mut ed = editor_with("one\ntwo\nthree\n", 20, 5);
+    ed.load_config(
+        "test",
+        Some("[keys.insert]\n\"C-o\" = \"open\"\n[options]\ncursor-line = true\n[theme]\n\"ui.cursor-line\" = \"reverse\"\n"),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let view = ed.focus().unwrap();
+    ed.set_selection(view, Selection::point(4)).unwrap();
+    let s = screen(&ed);
+    assert!(
+        s.reversed[1].iter().all(|&r| r),
+        "the whole row: {:?}",
+        s.reversed[1]
+    );
+    assert!(!s.reversed[0].iter().any(|&r| r), "not the others");
+}
+
+// ---- Stage 13c-1 T1: signs, line backgrounds, end-of-line text ----
+
+fn decorate_lines(ed: &mut Editor, items: Vec<(usize, flash_core::marker::Decor)>) {
+    let ns = ed
+        .register_namespace("test-decor", flash_core::Owner::CONFIG)
+        .unwrap();
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    ed.decorate_lines(doc, ns, flash_core::Owner::CONFIG, items)
+        .unwrap();
+}
+
+fn sign(ed: &mut Editor, ch: char) -> flash_core::marker::Decor {
+    flash_core::marker::Decor {
+        sign: Some(flash_core::marker::Sign {
+            ch,
+            scope: ed.scope("ui.sign.added"),
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn signs_take_a_column_while_the_document_has_them() {
+    let mut ed = editor_with("one\ntwo\nthree\n", 30, 5);
+    assert_eq!(screen(&ed).row(0), "one", "no column without signs");
+    let mut d = sign(&mut ed, '+');
+    d.text = Some(("note".into(), ed.scope("ui.virtual-text")));
+    decorate_lines(&mut ed, vec![(1, d)]);
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "  one");
+    assert_eq!(s.row(1), "+ two note");
+    assert_eq!(s.row(2), "  three");
+    // The text width shrank by the column.
+    let v = ed.focus().unwrap();
+    assert_eq!(ed.geometry(v).unwrap().text_width, 28);
+    // Beside line numbers: the signs, then the numbers.
+    ed.set_option_text(flash_core::Scope::Global, "line-numbers", "absolute")
+        .unwrap();
+    assert_eq!(screen(&ed).row(1), "+ 2 two note");
+    ed.set_option_text(flash_core::Scope::Global, "line-numbers", "off")
+        .unwrap();
+    // `sign-column = no` hides it; `yes` shows it with no signs.
+    ed.set_option_text(flash_core::Scope::Global, "sign-column", "no")
+        .unwrap();
+    assert_eq!(screen(&ed).row(1), "two note");
+    let mut plain = editor_with("one\n", 30, 3);
+    plain
+        .set_option_text(flash_core::Scope::Global, "sign-column", "yes")
+        .unwrap();
+    assert_eq!(screen(&plain).row(0), "  one");
+}
+
+#[test]
+fn a_sign_follows_its_line_and_end_of_line_text_is_cut_at_the_edge() {
+    let mut ed = editor_with("ab\ncd\n", 12, 4);
+    let mut d = sign(&mut ed, '~');
+    d.text = Some(("a long note".into(), ed.scope("ui.virtual-text")));
+    decorate_lines(&mut ed, vec![(1, d)]);
+    assert_eq!(screen(&ed).row(1), "~ cd a long", "cut at the view's edge");
+    // A line inserted above: the sign moves down with its line.
+    let v = ed.focus().unwrap();
+    ed.set_selection(v, Selection::point(0)).unwrap();
+    for k in flash_core::parse_sequence("x ret").unwrap() {
+        ed.handle(&Event::Key(k));
+    }
+    let s = screen(&ed);
+    assert_eq!(s.row(2), "~ cd a long", "{:?}", s.row(2));
+}
+
+#[test]
+fn a_line_scope_draws_the_rows_background() {
+    let mut ed = editor_with("one\ntwo\n", 20, 4);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"ui.line.highlight\" = { bg = \"196\" }\n"),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let scope = ed.scope("ui.line.highlight");
+    decorate_lines(
+        &mut ed,
+        vec![(
+            1,
+            flash_core::marker::Decor {
+                line_scope: Some(scope),
+                ..Default::default()
+            },
+        )],
+    );
+    let out = String::from_utf8_lossy(&frame(&ed)).into_owned();
+    assert!(out.contains("48;5;196"), "the background is drawn");
+}
+
+// ---- Stage 13c-2 D3: toasts ----
+
+#[test]
+fn toasts_stack_bottom_right_above_the_status_line() {
+    let mut ed = editor_with("one\ntwo\nthree\nfour\n", 20, 6);
+    ed.toast(flash_core::Owner::CONFIG, "first", None, None, None)
+        .unwrap();
+    ed.toast(flash_core::Owner::CONFIG, "second", None, None, None)
+        .unwrap();
+    let s = screen(&ed);
+    assert_eq!(s.row(3), "four          first", "{:?}", s.row(3));
+    assert_eq!(s.row(4), "             second");
+    // One wider than the screen is cut to it.
+    ed.toast(flash_core::Owner::CONFIG, &"x".repeat(40), None, None, None)
+        .unwrap();
+    assert_eq!(screen(&ed).row(4), format!(" {}", "x".repeat(19)));
+}
+
+// ---- Stage 13c-2 D4: status-line segments ----
+
+#[test]
+fn segments_follow_the_position_and_give_way_to_the_message() {
+    let mut ed = editor_with("one\n", 40, 3);
+    let p = ed.new_owner("p").unwrap();
+    ed.add_segment("a", p, |_, _| Some("AAAA".into())).unwrap();
+    ed.add_segment("b", p, |_, _| Some("BBBB".into())).unwrap();
+    ed.flush_events();
+    let bottom = screen(&ed).row(2).to_owned();
+    assert!(bottom.ends_with("1:1  AAAA  BBBB"), "{bottom:?}");
+    // A message that needs the room: the segments go from the right.
+    ed.notify("x".repeat(8));
+    let bottom = screen(&ed).row(2).to_owned();
+    assert!(bottom.ends_with("1:1  AAAA  xxxxxxxx"), "{bottom:?}");
+}
+
+// ---- Stage 13c-2 D5: a plugin's picker ----
+
+#[test]
+fn a_plugin_picker_shows_its_title() {
+    let mut ed = editor_with("one\n", 40, 10);
+    let p = ed.new_owner("p").unwrap();
+    let items = vec![flash_core::PickSpec {
+        language: None,
+        text: "apple".into(),
+        ..Default::default()
+    }];
+    ed.ask_plugin_pick(p, 1, "Fruit", items);
+    let s = screen(&ed);
+    assert!(s.row(1).contains("Fruit"), "{:?}", s.row(1));
+}
+
+// ---- Stage 13d-2: terminal panes ----
+
+fn terminal_editor(width: u16, height: u16) -> (Editor, flash_core::DocumentId) {
+    let mut ed = Editor::new(width, height);
+    let owner = ed.new_owner("t").unwrap();
+    let doc = ed
+        .open_terminal(owner, "term", (width, height - 1))
+        .unwrap();
+    let view = ed.open_view(doc).unwrap();
+    ed.terminal_enter(view);
+    (ed, doc)
+}
+
+fn term_screen(rows: &[&str], cols: u16) -> flash_core::term::TermScreen {
+    let mut s = flash_core::term::TermScreen::blank(cols, rows.len() as u16);
+    for (y, row) in rows.iter().enumerate() {
+        for (x, c) in row.chars().enumerate() {
+            s.cells[y * usize::from(cols) + x].symbol = c.to_string().into();
+        }
+    }
+    s
+}
+
+#[test]
+fn render_terminal_cells_and_cursor() {
+    let (mut ed, doc) = terminal_editor(20, 4);
+    let mut t = term_screen(&["$ ls", "a.txt  b.txt", "$"], 20);
+    t.cells[0].style.attributes = flash_core::theme::Attributes::REVERSE;
+    t.cursor = Some((2, 2));
+    ed.set_terminal_screen(doc, t);
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "$ ls");
+    assert_eq!(s.row(1), "a.txt  b.txt");
+    assert_eq!(s.row(2), "$");
+    assert!(s.reversed[0][0], "the cell's own style");
+    assert!(!s.reversed[0][1]);
+    assert_eq!(s.cursor, Some((2, 2)), "the program's cursor");
+}
+
+#[test]
+fn render_terminal_clips_to_the_pane() {
+    let (mut ed, doc) = terminal_editor(6, 3);
+    // A screen bigger than the pane (before the program is resized).
+    let mut t = term_screen(&["abcdefghij", "klmnopqrst", "uvwxyz"], 10);
+    t.cursor = Some((8, 0));
+    ed.set_terminal_screen(doc, t);
+    let s = screen(&ed);
+    assert_eq!(s.row(0), "abcdef");
+    assert_eq!(s.row(1), "klmnop");
+    assert_ne!(
+        s.cursor,
+        Some((8, 0)),
+        "a cursor outside the pane is not drawn there"
+    );
 }

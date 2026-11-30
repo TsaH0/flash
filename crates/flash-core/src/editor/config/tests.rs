@@ -414,3 +414,206 @@ fn reloading_keeps_set_values_the_config_does_not_set() {
     ed.load_config("a.toml", Some(""));
     assert_eq!(ed.option(timeout, None), Some(OptionValue::Int(100)));
 }
+
+// ---- Stage 13a-2 T4: scoped grants, bundled names, disabled ----
+
+#[test]
+fn scoped_grants_parse_and_bad_ones_are_named() {
+    use crate::editor::{Capability, FsOp, GrantDir};
+    use std::path::PathBuf;
+    let (mut ed, _) = editor("");
+    ed.set_bundled_defaults("explorer", Vec::new());
+    ed.load_config(
+        "test",
+        Some(
+            "[plugins.explorer]\nallow = [\"fs.read:~\", \"fs.write:~/x\", \"open:.\", \"run:git\", \"fs.trash:/tmp/t\", \"clipboard\"]\n",
+        ),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let p = ed.new_owner("explorer").unwrap();
+    ed.set_plugin_source(p, "bundled:explorer");
+    assert_eq!(
+        ed.plugin_grants(p).caps,
+        [
+            Capability::Fs {
+                op: FsOp::Read,
+                dir: GrantDir::Home(PathBuf::new())
+            },
+            Capability::Fs {
+                op: FsOp::Write,
+                dir: GrantDir::Home("x".into())
+            },
+            Capability::Open {
+                dir: GrantDir::Start(PathBuf::new())
+            },
+            Capability::Run {
+                program: "git".into()
+            },
+            Capability::Fs {
+                op: FsOp::Trash,
+                dir: GrantDir::Absolute("/tmp/t".into())
+            },
+            Capability::Clipboard,
+        ]
+    );
+    for bad in [
+        "fs.read:",
+        "fs.read:relative",
+        "run:",
+        "fs.write:~/../etc",
+        // `net:` is a grant since Stage 13d; a bad host is still refused.
+        "net:a/b",
+        "nope:x",
+    ] {
+        ed.load_config(
+            "test",
+            Some(&format!("[plugins.explorer]\nallow = [\"{bad}\"]\n")),
+        );
+        let errors = ed.config_errors();
+        assert_eq!(errors.len(), 1, "{bad}: {errors:?}");
+        assert!(
+            errors[0].to_string().contains(&format!("{bad:?}")),
+            "{bad}: {}",
+            errors[0]
+        );
+    }
+    // Without a path: only for a bundled name.
+    ed.load_config("test", Some("[plugins.other]\nallow = [\"save\"]\n"));
+    assert_eq!(ed.config_errors().len(), 1);
+    assert!(
+        ed.config_errors()[0].to_string().contains("path"),
+        "{}",
+        ed.config_errors()[0]
+    );
+}
+
+#[test]
+fn disabled_plugins_are_listed() {
+    let (mut ed, _) = editor("");
+    ed.load_config("test", Some("[plugins]\ndisabled = [\"explorer\"]\n"));
+    assert_eq!(ed.config_errors(), []);
+    assert!(ed.plugin_disabled("explorer"));
+    assert!(!ed.plugin_disabled("git"));
+    ed.load_config("test", Some("[plugins]\ndisabled = [1]\n"));
+    assert_eq!(ed.config_errors().len(), 1);
+    ed.load_config("test", None);
+    assert!(
+        !ed.plugin_disabled("explorer"),
+        "a reload replaces the list"
+    );
+}
+
+#[test]
+fn config_secrets_parse() {
+    use crate::SecretSource;
+    let (mut ed, _) = editor("");
+    ed.load_config(
+        "c.toml",
+        Some(
+            r#"
+[secrets]
+mistral = { env = "MISTRAL_API_KEY" }
+github = { file = "~/.config/flash/gh.token" }
+inline = { value = "hunter2" }
+"Bad_Name" = { env = "X" }
+"#,
+        ),
+    );
+    assert_eq!(
+        ed.secret_source("mistral"),
+        Some(&SecretSource::Env("MISTRAL_API_KEY".into()))
+    );
+    assert_eq!(
+        ed.secret_source("github"),
+        Some(&SecretSource::File("~/.config/flash/gh.token".into()))
+    );
+    assert_eq!(ed.secret_source("inline"), None);
+    let errors: Vec<String> = ed.config_errors().iter().map(|e| e.to_string()).collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("secrets.inline") && e.contains("never the value"))
+    );
+    assert!(errors.iter().any(|e| e.contains("secrets.Bad_Name")));
+    // No error repeats the value given inline.
+    assert!(errors.iter().all(|e| !e.contains("hunter2")));
+    // A reload without the table forgets them.
+    ed.load_config("c.toml", Some(""));
+    assert_eq!(ed.secret_source("mistral"), None);
+}
+
+#[test]
+fn net_and_secret_grants_parse() {
+    use crate::Capability;
+    assert_eq!(
+        Capability::from_name("net:API.Mistral.ai"),
+        Some(Capability::Net {
+            host: "api.mistral.ai".into()
+        })
+    );
+    assert_eq!(
+        Capability::from_name("net:*.example.com"),
+        Some(Capability::Net {
+            host: "*.example.com".into()
+        })
+    );
+    assert_eq!(Capability::from_name("net:"), None);
+    assert_eq!(Capability::from_name("net:a/b"), None);
+    assert_eq!(
+        Capability::from_name("secret:mistral"),
+        Some(Capability::Secret {
+            name: "mistral".into()
+        })
+    );
+    assert_eq!(Capability::from_name("secret:A"), None);
+    for name in ["net:api.mistral.ai", "secret:mistral"] {
+        assert_eq!(Capability::from_name(name).unwrap().name(), name);
+    }
+}
+
+#[test]
+fn plugin_theme_layers_rank_between_the_defaults_and_the_user() {
+    use crate::theme::{Color, Style};
+    let (mut ed, _) = editor("");
+    let style = |fg: &str| Style::from_parts(Some(fg), None, &[]).unwrap();
+    let default_text = ed.theme().get("ui.text");
+    let a = ed.new_owner("a").unwrap();
+    let b = ed.new_owner("b").unwrap();
+    ed.set_plugin_theme(a, [("ui.text".to_owned(), style("#111111"))].into());
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x11, 0x11, 0x11),
+        "plugin over default"
+    );
+    ed.set_plugin_theme(b, [("ui.text".to_owned(), style("#222222"))].into());
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x22, 0x22, 0x22),
+        "later plugin wins"
+    );
+    // Set again, `a` keeps its place under `b`.
+    ed.set_plugin_theme(a, [("ui.text".to_owned(), style("#333333"))].into());
+    assert_eq!(ed.theme().ui().text.fg, Color::Rgb(0x22, 0x22, 0x22));
+    ed.load_config(
+        "c.toml",
+        Some("[theme]\n\"ui.text\" = { fg = \"#444444\" }\n"),
+    );
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x44, 0x44, 0x44),
+        "the user's last word"
+    );
+    ed.load_config("c.toml", Some(""));
+    ed.remove_owner(b);
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x33, 0x33, 0x33),
+        "unload clears b"
+    );
+    ed.set_plugin_theme(a, Default::default());
+    assert_eq!(ed.theme().get("ui.text"), default_text, "empty clears a");
+    assert!(Editor::themable_scope("keyword.control"));
+    assert!(Editor::themable_scope("ui.text"));
+    assert!(!Editor::themable_scope("ui.nope"));
+}

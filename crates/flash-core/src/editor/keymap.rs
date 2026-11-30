@@ -26,7 +26,7 @@ use smallvec::SmallVec;
 use super::command::CommandId;
 use super::mode::ModeId;
 use super::owner::Owner;
-use super::{KeyCode, KeyEvent, Modifiers};
+use super::{DocumentId, KeyCode, KeyEvent, Modifiers, ViewId};
 use crate::document::Timestamp;
 
 #[cfg(test)]
@@ -228,6 +228,40 @@ fn sort_key(key: KeyEvent) -> u64 {
     (code << 3) | u64::from(m.shift) | (u64::from(m.ctrl) << 1) | (u64::from(m.alt) << 2)
 }
 
+/// The key sort key `k` stands for: [`sort_key`]'s inverse (Stage 13c,
+/// to list a prefix's continuations).
+fn key_of_sort(k: u64) -> Option<KeyEvent> {
+    const SPECIALS: [KeyCode; 13] = [
+        KeyCode::Enter,
+        KeyCode::Tab,
+        KeyCode::Backspace,
+        KeyCode::Delete,
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Up,
+        KeyCode::Down,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+        KeyCode::Esc,
+    ];
+    let modifiers = Modifiers {
+        shift: k & 1 != 0,
+        ctrl: k & 2 != 0,
+        alt: k & 4 != 0,
+    };
+    let code = k >> 3;
+    let value = code & 0xffff_ffff;
+    let code = match code >> 32 {
+        0 => KeyCode::Char(char::from_u32(u32::try_from(value).ok()?)?),
+        1 => *SPECIALS.get(usize::try_from(value).ok()?)?,
+        2 => KeyCode::F(u8::try_from(value).ok()?),
+        _ => return None,
+    };
+    Some(KeyEvent::new(code, modifiers))
+}
+
 #[derive(Debug, Clone, Default)]
 struct Node {
     /// Sorted by key.
@@ -289,6 +323,9 @@ struct Layer {
 #[derive(Debug, Clone)]
 struct Pending {
     mode: ModeId,
+    /// The pane and buffer whose local layers the sequence's trie holds
+    /// (Stage 13a-1): a key in another pane does not continue it.
+    local: Option<(ViewId, DocumentId)>,
     node: u32,
     /// Time of the last key of the sequence.
     at: Timestamp,
@@ -306,6 +343,7 @@ impl Pending {
         let (node, len) = self.sticky?;
         Some(Pending {
             mode: self.mode,
+            local: self.local,
             node,
             at: now,
             keys: self.keys.iter().take(len).copied().collect(),
@@ -355,12 +393,161 @@ pub struct Keymap {
     /// Indexed by mode slot, with the mode's generation; `None` for a mode
     /// without bindings.
     tries: Vec<Option<(u32, Trie)>>,
+    /// Layers local to a buffer or a pane (Stage 13a-1).
+    local: Vec<LocalLayer>,
+    /// Merged tries (global, then the buffer's, then the pane's layers)
+    /// by pane, buffer and mode, built on first use and dropped on any
+    /// change; `None` for no bindings.
+    local_tries: HashMap<(ViewId, DocumentId, ModeId), Option<Trie>>,
+    /// The pane and buffer of the key being fed, when they have local
+    /// layers.
+    active: Option<(ViewId, DocumentId)>,
     pending: Option<Pending>,
+    /// The keys of a sequence the last feed or expiry abandoned without
+    /// running anything (no binding of its own): a terminal pane sends
+    /// them to its program (Stage 13d-2 D7).
+    dropped: KeySeq,
+    /// A mode whose unbound prefixes time out too (the `terminal` mode:
+    /// their keys then go to the program), not only ambiguous ones.
+    expiring: Option<ModeId>,
     /// Test builds: every sequence that ran a binding, by mode, so a
     /// behaviour test can prove it pressed the keys it claims
     /// (`test_keys::covers`, Stage 11b-1).
     #[cfg(test)]
     resolved: std::collections::HashSet<(ModeId, KeySeq)>,
+}
+
+/// What a local layer is local to (Stage 13a-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocalTarget {
+    /// Every pane showing the buffer.
+    Doc(DocumentId),
+    /// One pane.
+    View(ViewId),
+}
+
+#[derive(Debug, Clone)]
+struct LocalLayer {
+    owner: Owner,
+    target: LocalTarget,
+    mode: ModeId,
+    binds: Vec<(KeySeq, Bind)>,
+}
+
+/// A layer of a merged trie, lowest first: its owner, its bindings, and
+/// whether it is local (Stage 13a-2: a local layer's key hides the lower
+/// layers' longer sequences that start with it, so a pane's `space` runs
+/// at once instead of waiting as the leader's prefix).
+type Ordered<'a> = (Owner, &'a [(KeySeq, Bind)], bool);
+
+/// Each sequence's binding from the highest layer of `ordered` (lowest
+/// first) that binds it; `Unbound` and sticky hide lower ones.
+fn merged_bindings(ordered: &[Ordered<'_>]) -> Vec<(KeySeq, Action)> {
+    let mut map: BTreeMap<Vec<u64>, (KeySeq, Action)> = BTreeMap::new();
+    for &(owner, binds, local) in ordered {
+        if local {
+            for (keys, bind) in binds {
+                if matches!(bind, Bind::Command { .. }) {
+                    let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
+                    map.retain(|seq, _| seq.len() <= k.len() || !seq.starts_with(&k));
+                }
+            }
+        }
+        for (keys, bind) in binds {
+            let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
+            match bind {
+                Bind::Command { id, arg } => {
+                    let normal: KeySeq = keys.iter().map(|&k| normalize(k)).collect();
+                    map.insert(
+                        k,
+                        (
+                            normal,
+                            Action {
+                                command: *id,
+                                arg: arg.clone(),
+                                acting: super::owner::is_plugin(owner).then_some(owner),
+                            },
+                        ),
+                    );
+                }
+                // A sticky prefix has no action of its own.
+                Bind::Unbound | Bind::Sticky => {
+                    map.remove(&k);
+                }
+            }
+        }
+    }
+    map.into_values().collect()
+}
+
+/// The sticky prefixes of `ordered` (each sequence's highest layer).
+fn merged_sticky(ordered: &[Ordered<'_>]) -> Vec<Vec<u64>> {
+    let mut set: std::collections::BTreeSet<Vec<u64>> = std::collections::BTreeSet::new();
+    for &(_, binds, local) in ordered {
+        if local {
+            // A local key is no longer a prefix of a lower layer's: not
+            // sticky either.
+            for (keys, bind) in binds {
+                if matches!(bind, Bind::Command { .. }) {
+                    let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
+                    set.retain(|seq| !seq.starts_with(&k));
+                }
+            }
+        }
+        for (keys, bind) in binds {
+            let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
+            if matches!(bind, Bind::Sticky) {
+                set.insert(k);
+            } else {
+                set.remove(&k);
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// A trie of `bindings` with `sticky` prefixes marked; `None` if empty.
+fn build_trie(bindings: &[(KeySeq, Action)], sticky: &[Vec<u64>]) -> Option<Trie> {
+    if bindings.is_empty() {
+        return None;
+    }
+    let bindings: BTreeMap<Vec<u64>, Action> = bindings
+        .iter()
+        .map(|(keys, a)| (keys.iter().map(|&k| sort_key(k)).collect(), a.clone()))
+        .collect();
+    let mut trie = Trie::build(&bindings);
+    for prefix in sticky {
+        let mut at = Some(0u32);
+        for &k in prefix {
+            at = at.and_then(|n| {
+                let children = &trie.nodes[n as usize].children;
+                children
+                    .binary_search_by_key(&k, |&(c, _)| c)
+                    .ok()
+                    .map(|i| children[i].1)
+            });
+        }
+        if let Some(n) = at.filter(|&n| n != 0) {
+            trie.nodes[n as usize].sticky = true;
+        }
+    }
+    Some(trie)
+}
+
+/// The trie for `mode`: the merged one of `local`'s pane and buffer if
+/// they have local layers, else the mode's own.
+fn pick<'a>(
+    tries: &'a [Option<(u32, Trie)>],
+    local_tries: &'a HashMap<(ViewId, DocumentId, ModeId), Option<Trie>>,
+    local: Option<(ViewId, DocumentId)>,
+    mode: ModeId,
+) -> Option<&'a Trie> {
+    if let Some((v, d)) = local
+        && let Some(merged) = local_tries.get(&(v, d, mode))
+    {
+        return merged.as_ref();
+    }
+    trie_of(tries, mode)
 }
 
 /// Higher wins: the user's config, then plugins (later owners higher),
@@ -408,6 +595,39 @@ impl Keymap {
         self.compile(mode);
     }
 
+    /// Points every binding of command `old` at `new` (a stack's bottom
+    /// that moved up) and recompiles the modes that changed.
+    pub(crate) fn rebind_command(&mut self, old: CommandId, new: CommandId) {
+        for layer in &mut self.local {
+            for (_, bind) in &mut layer.binds {
+                if let Bind::Command { id, .. } = bind
+                    && *id == old
+                {
+                    *id = new;
+                }
+            }
+        }
+        self.drop_local_tries();
+        let mut modes = Vec::new();
+        for layer in &mut self.layers {
+            let mut changed = false;
+            for (_, bind) in &mut layer.binds {
+                if let Bind::Command { id, .. } = bind
+                    && *id == old
+                {
+                    *id = new;
+                    changed = true;
+                }
+            }
+            if changed && !modes.contains(&layer.mode) {
+                modes.push(layer.mode);
+            }
+        }
+        for mode in modes {
+            self.compile(mode);
+        }
+    }
+
     /// Removes every layer of `owner` and recompiles the modes it bound.
     pub fn remove_owner(&mut self, owner: Owner) {
         let modes: Vec<ModeId> = self
@@ -418,6 +638,11 @@ impl Keymap {
             .collect();
         self.layers.retain(|l| l.owner != owner);
         self.ranks.remove(&owner);
+        let before = self.local.len();
+        self.local.retain(|l| l.owner != owner);
+        if self.local.len() != before {
+            self.drop_local_tries();
+        }
         for mode in modes {
             self.compile(mode);
         }
@@ -439,54 +664,93 @@ impl Keymap {
     /// The effective bindings of `mode` (each sequence's highest layer),
     /// in key order.
     pub fn bindings(&self, mode: ModeId) -> Vec<(KeySeq, Action)> {
-        let mut layers: Vec<&Layer> = self.layers.iter().filter(|l| l.mode == mode).collect();
-        layers.sort_by_key(|l| self.rank_of(l.owner));
-        let mut map: BTreeMap<Vec<u64>, (KeySeq, Action)> = BTreeMap::new();
-        for layer in layers {
-            for (keys, bind) in &layer.binds {
-                let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
-                match bind {
-                    Bind::Command { id, arg } => {
-                        let normal: KeySeq = keys.iter().map(|&k| normalize(k)).collect();
-                        map.insert(
-                            k,
-                            (
-                                normal,
-                                Action {
-                                    command: *id,
-                                    arg: arg.clone(),
-                                    acting: super::owner::is_plugin(layer.owner)
-                                        .then_some(layer.owner),
-                                },
-                            ),
-                        );
-                    }
-                    // A sticky prefix has no action of its own.
-                    Bind::Unbound | Bind::Sticky => {
-                        map.remove(&k);
-                    }
-                }
-            }
-        }
-        map.into_values().collect()
+        merged_bindings(&self.ordered(mode, None))
     }
 
-    /// The sticky prefixes of `mode` (each sequence's highest layer).
-    fn sticky_prefixes(&self, mode: ModeId) -> Vec<Vec<u64>> {
-        let mut layers: Vec<&Layer> = self.layers.iter().filter(|l| l.mode == mode).collect();
-        layers.sort_by_key(|l| self.rank_of(l.owner));
-        let mut set: std::collections::BTreeSet<Vec<u64>> = std::collections::BTreeSet::new();
-        for layer in layers {
-            for (keys, bind) in &layer.binds {
-                let k: Vec<u64> = keys.iter().map(|&k| sort_key(normalize(k))).collect();
-                if matches!(bind, Bind::Sticky) {
-                    set.insert(k);
-                } else {
-                    set.remove(&k);
-                }
+    /// The layers that make up `mode`'s trie, lowest first: the global
+    /// ones by rank, then (for `local`) the buffer's by rank, then the
+    /// pane's by rank.
+    fn ordered(&self, mode: ModeId, local: Option<(ViewId, DocumentId)>) -> Vec<Ordered<'_>> {
+        let mut layers: Vec<Ordered<'_>> = self
+            .layers
+            .iter()
+            .filter(|l| l.mode == mode)
+            .map(|l| (l.owner, &l.binds[..], false))
+            .collect();
+        layers.sort_by_key(|&(o, _, _)| self.rank_of(o));
+        if let Some((v, d)) = local {
+            for target in [LocalTarget::Doc(d), LocalTarget::View(v)] {
+                let mut level: Vec<Ordered<'_>> = self
+                    .local
+                    .iter()
+                    .filter(|l| l.mode == mode && l.target == target)
+                    .map(|l| (l.owner, &l.binds[..], true))
+                    .collect();
+                level.sort_by_key(|&(o, _, _)| self.rank_of(o));
+                layers.extend(level);
             }
         }
-        set.into_iter().collect()
+        layers
+    }
+
+    /// Sets `owner`'s layer local to `target` for `mode` (empty: removes
+    /// it).
+    pub(crate) fn set_local(
+        &mut self,
+        owner: Owner,
+        target: LocalTarget,
+        mode: ModeId,
+        binds: Vec<(KeySeq, Bind)>,
+    ) {
+        self.local
+            .retain(|l| !(l.owner == owner && l.target == target && l.mode == mode));
+        if !binds.is_empty() {
+            self.local.push(LocalLayer {
+                owner,
+                target,
+                mode,
+                binds,
+            });
+        }
+        self.drop_local_tries();
+    }
+
+    /// Every local layer of `target` goes (it closed).
+    pub(crate) fn drop_local_target(&mut self, target: LocalTarget) {
+        let before = self.local.len();
+        self.local.retain(|l| l.target != target);
+        if self.local.len() != before {
+            self.drop_local_tries();
+        }
+    }
+
+    /// Local layers held, over every target.
+    pub fn local_layer_count(&self) -> usize {
+        self.local.len()
+    }
+
+    fn has_local(&self, view: ViewId, doc: DocumentId) -> bool {
+        self.local
+            .iter()
+            .any(|l| l.target == LocalTarget::View(view) || l.target == LocalTarget::Doc(doc))
+    }
+
+    /// The merged tries go; a sequence pending in one goes too.
+    fn drop_local_tries(&mut self) {
+        self.local_tries.clear();
+        if self.pending.as_ref().is_some_and(|p| p.local.is_some()) {
+            self.pending = None;
+        }
+    }
+
+    /// Builds the merged trie of `local` for `mode` if it is not built.
+    fn ensure_local(&mut self, (view, doc): (ViewId, DocumentId), mode: ModeId) {
+        if self.local_tries.contains_key(&(view, doc, mode)) {
+            return;
+        }
+        let ordered = self.ordered(mode, Some((view, doc)));
+        let trie = build_trie(&merged_bindings(&ordered), &merged_sticky(&ordered));
+        self.local_tries.insert((view, doc, mode), trie);
     }
 
     /// The binding of exactly `keys` in `mode`, if any.
@@ -512,32 +776,11 @@ impl Keymap {
         {
             return;
         }
-        let bindings: BTreeMap<Vec<u64>, Action> = self
-            .bindings(mode)
-            .into_iter()
-            .map(|(keys, a)| (keys.iter().map(|&k| sort_key(k)).collect(), a))
-            .collect();
-        self.tries[i] = if bindings.is_empty() {
-            None
-        } else {
-            let mut trie = Trie::build(&bindings);
-            for prefix in self.sticky_prefixes(mode) {
-                let mut at = Some(0u32);
-                for &k in &prefix {
-                    at = at.and_then(|n| {
-                        let children = &trie.nodes[n as usize].children;
-                        children
-                            .binary_search_by_key(&k, |&(c, _)| c)
-                            .ok()
-                            .map(|i| children[i].1)
-                    });
-                }
-                if let Some(n) = at.filter(|&n| n != 0) {
-                    trie.nodes[n as usize].sticky = true;
-                }
-            }
-            Some((mode.0.generation, trie))
-        };
+        let ordered = self.ordered(mode, None);
+        let trie = build_trie(&merged_bindings(&ordered), &merged_sticky(&ordered));
+        self.tries[i] = trie.map(|t| (mode.0.generation, t));
+        // Every merged trie holds the global layers: they go too.
+        self.drop_local_tries();
         // The trie changed under a pending sequence: drop it.
         if self.pending.as_ref().is_some_and(|p| p.mode == mode) {
             self.pending = None;
@@ -557,9 +800,10 @@ impl Keymap {
     /// (a prefix with no action has nothing to run).
     pub(crate) fn pending_deadline(&self, timeout_ns: u64) -> Option<Timestamp> {
         let p = self.pending.as_ref()?;
-        let trie = trie_of(&self.tries, p.mode)?;
+        let trie = pick(&self.tries, &self.local_tries, p.local, p.mode)?;
         let node = trie.node(p.node);
-        if node.sticky || p.sticky.is_some() || node.action.is_none() {
+        let unbound_expires = self.expiring == Some(p.mode);
+        if node.sticky || p.sticky.is_some() || (node.action.is_none() && !unbound_expires) {
             return None;
         }
         Some(Timestamp::from_nanos(
@@ -582,18 +826,60 @@ impl Keymap {
             return None;
         }
         let p = self.pending.take()?;
-        let trie = trie_of(&self.tries, mode)?;
+        let trie = pick(&self.tries, &self.local_tries, self.active, mode)?;
         let action = trie.node(p.node).action.clone();
         #[cfg(test)]
         if action.is_some() {
             self.resolved.insert((mode, p.keys.clone()));
         }
+        if action.is_none() {
+            self.dropped = p.keys.clone();
+        }
         action
+    }
+
+    /// Unbound prefixes pending in `mode` time out too (Stage 13d-2).
+    pub(crate) fn set_expiring(&mut self, mode: ModeId) {
+        self.expiring = Some(mode);
+    }
+
+    /// The keys the last feed or expiry abandoned unbound, once.
+    pub(crate) fn take_dropped(&mut self) -> KeySeq {
+        std::mem::take(&mut self.dropped)
     }
 
     /// The keys of the pending sequence, if any.
     pub fn pending(&self) -> &[KeyEvent] {
         self.pending.as_ref().map_or(&[], |p| &p.keys)
+    }
+
+    /// What may follow the pending sequence, in key order: each key, the
+    /// action it runs (if any), and whether it is itself a prefix. Empty
+    /// with none pending.
+    pub fn continuations(&self) -> Vec<(KeyEvent, Option<Action>, bool)> {
+        let Some(p) = self.pending.as_ref() else {
+            return Vec::new();
+        };
+        let Some(trie) = pick(&self.tries, &self.local_tries, p.local, p.mode) else {
+            return Vec::new();
+        };
+        trie.node(p.node)
+            .children
+            .iter()
+            .filter_map(|&(k, n)| {
+                let node = trie.node(n);
+                Some((
+                    key_of_sort(k)?,
+                    node.action.clone(),
+                    !node.children.is_empty(),
+                ))
+            })
+            .collect()
+    }
+
+    /// When the pending sequence's last key came, if one is pending.
+    pub(crate) fn pending_since(&self) -> Option<Timestamp> {
+        self.pending.as_ref().map(|p| p.at)
     }
 
     /// The mode the pending sequence is being resolved in, if any.
@@ -616,7 +902,29 @@ impl Keymap {
         now: Timestamp,
         timeout_ns: u64,
     ) -> Resolved {
-        let Some(trie) = trie_of(&self.tries, mode) else {
+        self.feed_in(mode, None, key, now, timeout_ns)
+    }
+
+    /// [`feed`](Self::feed) in pane `local.0` of buffer `local.1`: their
+    /// local layers, if any, rank above the mode's own (Stage 13a-1). A
+    /// sequence pending in another pane does not continue here.
+    pub fn feed_in(
+        &mut self,
+        mode: ModeId,
+        local: Option<(ViewId, DocumentId)>,
+        key: KeyEvent,
+        now: Timestamp,
+        timeout_ns: u64,
+    ) -> Resolved {
+        let local = local.filter(|&(v, d)| self.has_local(v, d));
+        if self.pending.as_ref().is_some_and(|p| p.local != local) {
+            self.pending = None;
+        }
+        self.active = local;
+        if let Some(local) = local {
+            self.ensure_local(local, mode);
+        }
+        let Some(trie) = pick(&self.tries, &self.local_tries, self.active, mode) else {
             self.pending = None;
             return Resolved {
                 first: None,
@@ -665,13 +973,16 @@ impl Keymap {
             // ambiguous prefix's own action runs, and the key starts over.
             if p.mode == mode {
                 first = trie.node(p.node).action.clone();
+                if first.is_none() {
+                    self.dropped = p.keys.clone();
+                }
                 #[cfg(test)]
                 if first.is_some() {
                     self.resolved.insert((mode, p.keys.clone()));
                 }
             }
         }
-        let Some(trie) = trie_of(&self.tries, mode) else {
+        let Some(trie) = pick(&self.tries, &self.local_tries, self.active, mode) else {
             return Resolved {
                 first,
                 step: Step::Unbound,
@@ -696,7 +1007,7 @@ impl Keymap {
     /// prefix stays pending (a key leading deeper descends as usual);
     /// `esc` leaves it; any other key is swallowed (owner, design §8).
     fn feed_sticky(&mut self, mode: ModeId, p: Pending, key: KeyEvent, now: Timestamp) -> Resolved {
-        let Some(trie) = trie_of(&self.tries, mode) else {
+        let Some(trie) = pick(&self.tries, &self.local_tries, self.active, mode) else {
             return Resolved {
                 first: None,
                 step: Step::Unbound,
@@ -746,7 +1057,7 @@ impl Keymap {
         keys: KeySeq,
         sticky: Option<(u32, usize)>,
     ) -> Resolved {
-        let Some(trie) = trie_of(&self.tries, mode) else {
+        let Some(trie) = pick(&self.tries, &self.local_tries, self.active, mode) else {
             return Resolved {
                 first: None,
                 step: Step::Unbound,
@@ -761,6 +1072,7 @@ impl Keymap {
             }
             let chord = Pending {
                 mode,
+                local: self.active,
                 node,
                 at: now,
                 keys,
@@ -776,6 +1088,7 @@ impl Keymap {
         } else {
             self.pending = Some(Pending {
                 mode,
+                local: self.active,
                 node,
                 at: now,
                 keys,

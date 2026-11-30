@@ -96,6 +96,9 @@ enum Work {
     Start(ListJob),
     Match(MatchJob),
     Preview(PreviewJob),
+    /// A preview whose highlighting newer work cut short, highlighted
+    /// again (its text was already handed over).
+    Highlight(PreviewJob, Preview),
     /// The walk's next batch, at most this many items.
     Batch(usize),
 }
@@ -112,12 +115,32 @@ struct Slots {
     preview: Option<PreviewDone>,
     woken: bool,
     closed: bool,
+    /// Set by newer work (a query's match, another preview, a walk): a
+    /// preview being highlighted stops, so it never delays them (review
+    /// of 13e).
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// The preview to highlight again once the newer work is done.
+    again: Option<(PreviewJob, Preview)>,
 }
 
 impl Slots {
     /// A newer job replaces one not started.
     fn submit(&mut self, job: MatchJob) {
         self.job = Some(job);
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    /// A newer preview: it replaces one waiting and one to highlight again.
+    fn submit_preview(&mut self, job: PreviewJob) {
+        self.preview_job = Some(job);
+        self.again = None;
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    /// The flag a preview's highlighting runs under, cleared.
+    fn start_highlight(&mut self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.cancel.store(false, Ordering::Release);
+        Arc::clone(&self.cancel)
     }
 
     /// The next thing to do (`walking`: a walk is under way): a new walk,
@@ -131,6 +154,9 @@ impl Slots {
         }
         if let Some(job) = self.preview_job.take() {
             return Some(Work::Preview(job));
+        }
+        if let Some((job, preview)) = self.again.take() {
+            return Some(Work::Highlight(job, preview));
         }
         let room = PICKER_PENDING_ITEMS - self.pending;
         (walking && room > 0).then(|| Work::Batch(room.min(PICKER_BATCH)))
@@ -207,6 +233,59 @@ pub fn run_match(job: &MatchJob) -> Option<MatchDone> {
             })
             .collect(),
         matched: ranked.matched,
+    })
+}
+
+/// A preview job's answer, highlighted under `cancel`; and, when newer
+/// work cut the highlighting short, the job to highlight again. A file's
+/// text is handed over unhighlighted at once then (so typing never waits
+/// for it, nor blanks it), unless it was handed over already (`again`: a
+/// second try) or is a plugin item's (shown from the editor's own copy).
+fn preview_work(
+    syntax: &mut flash_syntax::Syntax,
+    job: PreviewJob,
+    preview: Preview,
+    cancel: &std::sync::atomic::AtomicBool,
+    again: bool,
+) -> (Option<PreviewDone>, Option<(PreviewJob, Preview)>) {
+    let highlights = preview_syntax(syntax, job.language.as_ref(), &preview, cancel);
+    let cut = highlights.is_none()
+        && job.language.is_some()
+        && matches!(preview, Preview::Text(_))
+        && cancel.load(Ordering::Acquire);
+    let item = job.text.as_ref().map(|(i, _)| *i);
+    let retry = cut.then(|| (job.clone(), preview.clone()));
+    let deliver = !cut || (!again && item.is_none());
+    let done = deliver.then(|| PreviewDone {
+        picker: job.picker,
+        path: job.path,
+        preview,
+        syntax: highlights,
+        item,
+    });
+    (done, retry)
+}
+
+/// `preview`'s highlights in `language`, unless `cancel` is set while it
+/// runs: none for no language, a placeholder, or text over
+/// [`PREVIEW_HIGHLIGHT_MAX_BYTES`] (Stage 13e).
+pub fn preview_syntax(
+    syntax: &mut flash_syntax::Syntax,
+    language: Option<&std::sync::Arc<str>>,
+    preview: &Preview,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<flash_core::picker::PreviewSyntax> {
+    let (language, Preview::Text(text)) = (language?, preview) else {
+        return None;
+    };
+    if text.byte_len() > flash_core::picker::PREVIEW_HIGHLIGHT_MAX_BYTES {
+        return None;
+    }
+    let (spans, captures) = syntax.highlight_text(language, text, cancel)?;
+    Some(flash_core::picker::PreviewSyntax {
+        language: std::sync::Arc::clone(language),
+        captures,
+        spans,
     })
 }
 
@@ -375,17 +454,23 @@ impl PickerWorker {
 
     /// Starts `job`'s walk, replacing any other.
     pub fn submit_walk(&self, job: WalkJob) {
-        self.with(|s| s.walk_job = Some(ListJob::Walk(job)));
+        self.with(|s| {
+            s.walk_job = Some(ListJob::Walk(job));
+            s.cancel.store(true, Ordering::Release);
+        });
     }
 
     /// Starts `job`'s search, replacing any walk or search.
     pub fn submit_search(&self, job: SearchFilesJob) {
-        self.with(|s| s.walk_job = Some(ListJob::Search(job)));
+        self.with(|s| {
+            s.walk_job = Some(ListJob::Search(job));
+            s.cancel.store(true, Ordering::Release);
+        });
     }
 
     /// Reads a preview, replacing one not started.
     pub fn submit_preview(&self, job: PreviewJob) {
-        self.with(|s| s.preview_job = Some(job));
+        self.with(|s| s.submit_preview(job));
     }
 
     /// What is waiting, within a frame's amounts (see [`PickerTaken`]).
@@ -404,6 +489,9 @@ impl PickerWorker {
 fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
     let (lock, ready) = &**shared;
     let mut walking: Option<Listing> = None;
+    // Previews are highlighted here (Stage 13e): a parser of its own, its
+    // queries compiled on first use.
+    let mut syntax = flash_syntax::Syntax::new();
     loop {
         let next = {
             let mut slots = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -437,13 +525,34 @@ fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
                 store(&mut |s| done.take().is_some_and(|d| s.finished(d)))
             }
             Work::Preview(job) => {
-                let preview = read_preview(&job.path);
-                let mut done = Some(PreviewDone {
-                    picker: job.picker,
-                    path: job.path,
-                    preview,
-                });
-                store(&mut |s| done.take().is_some_and(|d| s.previewed(d)))
+                let preview = match &job.text {
+                    Some((_, text)) => Preview::Text(text.clone()),
+                    None => read_preview(&job.path),
+                };
+                let cancel = lock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .start_highlight();
+                let (mut done, mut again) = preview_work(&mut syntax, job, preview, &cancel, false);
+                store(&mut |s| {
+                    if s.preview_job.is_none() {
+                        s.again = again.take();
+                    }
+                    done.take().is_some_and(|d| s.previewed(d))
+                })
+            }
+            Work::Highlight(job, preview) => {
+                let cancel = lock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .start_highlight();
+                let (mut done, mut again) = preview_work(&mut syntax, job, preview, &cancel, true);
+                store(&mut |s| {
+                    if s.preview_job.is_none() {
+                        s.again = again.take();
+                    }
+                    done.take().is_some_and(|d| s.previewed(d))
+                })
             }
             Work::Batch(max) => {
                 let w = walking
@@ -572,6 +681,8 @@ mod tests {
         ));
         slots.submit(job("a", 1, &["a"]));
         slots.preview_job = Some(PreviewJob {
+            language: None,
+            text: None,
             picker: PickerId(1),
             path: "x".into(),
         });
@@ -800,11 +911,113 @@ mod tests {
         })
         .unwrap();
         worker.submit_preview(PreviewJob {
+            language: None,
+            text: None,
             picker: PickerId(3),
             path: path.clone(),
         });
         wait_until("the wake", || wakes.load(Ordering::SeqCst) == 1);
         let done = worker.take().preview.unwrap();
         assert_eq!((done.picker, done.path), (PickerId(3), path));
+    }
+
+    /// Stage 13e: a preview is highlighted in its language, here, with the
+    /// real grammars; none for no language, a placeholder or a large text.
+    #[test]
+    fn a_preview_is_highlighted_in_its_language() {
+        let mut syntax = flash_syntax::Syntax::new();
+        let rust: std::sync::Arc<str> = "rust".into();
+        let text = Preview::Text(Text::from("fn main() {\n    let x = 1;\n}\n"));
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let done = preview_syntax(&mut syntax, Some(&rust), &text, &never).expect("highlighted");
+        assert_eq!(&*done.language, "rust");
+        let first = done.spans.first().expect("spans");
+        assert_eq!((first.start, first.end), (0, 2), "{:?}", done.spans);
+        let name = &done.captures[first.capture as usize];
+        assert!(name.starts_with("keyword"), "{name}");
+        // Spans are sorted and disjoint, as the renderer reads them.
+        assert!(done.spans.windows(2).all(|w| w[0].end <= w[1].start));
+        assert!(preview_syntax(&mut syntax, None, &text, &never).is_none());
+        assert!(preview_syntax(&mut syntax, Some(&rust), &Preview::Binary, &never).is_none());
+        let big = "x".repeat(flash_core::picker::PREVIEW_HIGHLIGHT_MAX_BYTES + 1);
+        let big = Preview::Text(Text::from(big.as_str()));
+        assert!(preview_syntax(&mut syntax, Some(&rust), &big, &never).is_none());
+        let unknown: std::sync::Arc<str> = "klingon".into();
+        assert!(preview_syntax(&mut syntax, Some(&unknown), &text, &never).is_none());
+    }
+
+    /// Review of 13e: newer work cuts a preview's highlighting short. The
+    /// file's text is handed over at once, unhighlighted, and highlighted
+    /// again after; a second cut hands nothing over twice.
+    #[test]
+    fn a_cut_highlight_hands_the_text_over_and_is_done_again() {
+        use std::sync::atomic::AtomicBool;
+        let mut syntax = flash_syntax::Syntax::new();
+        let job = PreviewJob {
+            picker: PickerId(1),
+            path: PathBuf::from("/w/a.rs"),
+            language: Some("rust".into()),
+            text: None,
+        };
+        let text = Preview::Text(Text::from("fn main() {}\n"));
+        let cut = AtomicBool::new(true);
+        let (done, again) = preview_work(&mut syntax, job.clone(), text.clone(), &cut, false);
+        let done = done.expect("the text at once");
+        assert_eq!(done.preview, text);
+        assert!(done.syntax.is_none());
+        let (job2, preview2) = again.expect("to highlight again");
+        assert_eq!(
+            (job2.path.as_path(), &preview2),
+            (job.path.as_path(), &text)
+        );
+        // Cut again: nothing handed over twice, tried again.
+        let (done, again) = preview_work(&mut syntax, job2.clone(), preview2.clone(), &cut, true);
+        assert!(done.is_none());
+        assert!(again.is_some());
+        // Not cut: highlighted.
+        let ok = AtomicBool::new(false);
+        let (done, again) = preview_work(&mut syntax, job2, preview2, &ok, true);
+        assert!(done.unwrap().syntax.is_some());
+        assert!(again.is_none());
+    }
+
+    /// Newer work cancels a highlight under way; the match runs before
+    /// the preview highlighted again, and a newer preview replaces it.
+    #[test]
+    fn newer_work_cancels_a_highlight_and_runs_first() {
+        let mut slots = Slots::default();
+        let flag = slots.start_highlight();
+        slots.again = Some((
+            PreviewJob {
+                picker: PickerId(1),
+                path: PathBuf::from("/w/a.rs"),
+                language: Some("rust".into()),
+                text: None,
+            },
+            Preview::Text(Text::from("x")),
+        ));
+        slots.submit(job("a", 1, &["a"]));
+        assert!(flag.load(Ordering::Acquire), "the match cancels it");
+        assert!(matches!(slots.next_work(false), Some(Work::Match(_))));
+        assert!(matches!(slots.next_work(false), Some(Work::Highlight(..))));
+        let flag = slots.start_highlight();
+        assert!(!flag.load(Ordering::Acquire));
+        slots.again = Some((
+            PreviewJob {
+                picker: PickerId(1),
+                path: PathBuf::from("/w/a.rs"),
+                language: None,
+                text: None,
+            },
+            Preview::Binary,
+        ));
+        slots.submit_preview(PreviewJob {
+            picker: PickerId(1),
+            path: PathBuf::from("/w/b.rs"),
+            language: None,
+            text: None,
+        });
+        assert!(flag.load(Ordering::Acquire));
+        assert!(slots.again.is_none(), "a newer preview replaces it");
     }
 }

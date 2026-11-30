@@ -44,6 +44,9 @@ impl Editor {
             self.occurrence_deadline(),
             self.picker_requery.map(|(_, due)| due),
             self.yank_flash.as_ref().map(|flash| flash.due),
+            self.timer_deadline(),
+            self.toast_deadline(),
+            self.pending_keys_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -65,9 +68,12 @@ impl Editor {
     /// (which the new ask replaces: its answer would be stale anyway;
     /// review of `8fb3eda`).
     pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
+        self.fire_timers(now);
         let yank_flash = self.yank_flash.take_if(|f| f.due <= now).is_some();
         let mut fx = self.fire_prefix(now).or(self.fire_picker_requery(now));
         fx.yank_flash |= yank_flash;
+        fx.message |= self.fire_toasts(now);
+        self.fire_pending_keys(now);
         fx.cursor_word |= self.fire_occurrence(now);
         let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
             return fx;
@@ -107,7 +113,16 @@ impl Editor {
             return Effects::default();
         }
         let timeout = self.sequence_timeout_ns();
-        let Some(action) = self.keymap.expire(mode, now, timeout) else {
+        let expired = self.keymap.expire(mode, now, timeout);
+        // A terminal pane's sequence that timed out unbound: its keys go
+        // to the program (Stage 13d-2 D7: `esc` alone, after the pause).
+        let dropped = self.keymap.take_dropped();
+        if self.modes.flags(mode).terminal_unbound && !dropped.is_empty() {
+            let mut fx = self.terminal_keys(&dropped);
+            fx.pending = true;
+            return fx;
+        }
+        let Some(action) = expired else {
             return Effects::default();
         };
         let mut fx = self.run_action(&action);
@@ -122,7 +137,7 @@ impl Editor {
     pub(crate) fn note_auto_completion(&mut self, event: &Event, typed: bool) {
         let accepted = std::mem::take(&mut self.completion_accepted);
         match event {
-            Event::Resize { .. } => return,
+            Event::Resize { .. } | Event::Focus { .. } => return,
             Event::Key(_) | Event::Paste { .. } => self.auto_completion = None,
         }
         if !typed || accepted || !matches!(event, Event::Key(_)) {

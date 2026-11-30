@@ -275,6 +275,31 @@ fn indent_first_line(c: &mut Criterion) {
     g.finish();
 }
 
+/// Enter in a big indented file: the indent style is detected on each
+/// press (DECISIONS 165), from at most 1000 lines.
+fn enter_auto_indent(c: &mut Criterion) {
+    use flash_core::{Context, Editor, ModeId, Selection};
+    let mut g = c.benchmark_group("enter_auto_indent");
+    for lines in [10, 100_000] {
+        let text = Text::from("fn f() {\n    let x = 1;\n}\n".repeat(lines).as_str());
+        g.bench_function(BenchmarkId::from_parameter(lines), |b| {
+            b.iter_batched_ref(
+                || {
+                    let mut ed = Editor::new(80, 24);
+                    let doc = ed.open(text.clone(), None);
+                    let v = ed.open_view(doc).unwrap();
+                    ed.set_selection(v, Selection::point(8)).unwrap();
+                    ed.set_mode(v, ModeId::INSERT);
+                    ed
+                },
+                |ed| ed.run_named("insert-newline", &Context::default()),
+                BatchSize::PerIteration,
+            )
+        });
+    }
+    g.finish();
+}
+
 fn align_two_rows(c: &mut Criterion) {
     use flash_core::{Context, Editor, Range, Selection};
     let mut g = c.benchmark_group("align_two_rows");
@@ -338,6 +363,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = edits, queries, grapheme_crop_comparison, traversal, build, completion_prefix, indent_first_line, align_two_rows, lsp_position
+    targets = edits, queries, grapheme_crop_comparison, traversal, build, completion_prefix, indent_first_line, enter_auto_indent, align_two_rows, lsp_position
 }
 criterion_main!(benches);

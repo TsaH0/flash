@@ -10,16 +10,21 @@ pub mod changeset;
 pub mod document;
 pub mod editor;
 pub mod file;
+pub mod fsjob;
 pub mod increment;
+pub mod indent;
 pub mod layout;
 pub mod lsp;
 pub mod marker;
 pub mod motion;
+pub mod netjob;
 pub mod picker;
+pub mod procjob;
 pub mod run;
 pub mod search;
 pub mod selection;
 pub mod syntax;
+pub mod term;
 pub mod text;
 pub mod textobject;
 pub mod theme;
@@ -42,15 +47,21 @@ pub use document::{
     RevisionLog, Timestamp,
 };
 pub use editor::{
-    Action, Bind, BindError, CommandError, CommandId, CommandInfo, Commands, ConfigError, Context,
-    CursorShape, DEFAULT_CONFIG, DocumentId, Editor, EditorError, EditorEvent, Effects, Event,
-    EventKinds, Geometry, Gutter, HookId, KeyCode, KeyError, KeyEvent, KeySeq, Keymap, Label,
-    LineCol, LineNumbers, MAX_VIEW_KEYS, MIN_TEXT_WIDTH, MarkerApiError, ModeError, ModeFlags,
-    ModeId, ModeInfo, Modes, Modifiers, OpenTarget, OptionError, OptionId, OptionInfo, OptionKind,
-    OptionValue, Options, Owner, OwnerError, Place, PluginOp, Prompt, PromptKind, ProposeError,
-    Rect, RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX, SaveSnapshot, Scope, SearchDone,
-    SearchJob, Separator, ShellAction, Step, View, ViewId, ViewOptions, ViewStateError, file_lines,
-    key_name, parse_key, parse_sequence,
+    Action, Bind, BindError, Capability, CommandError, CommandId, CommandInfo, Commands,
+    ConfigError, Context, Continuation, CursorShape, DEFAULT_CONFIG, DockLayout, DockSide,
+    DocumentId, Editor, EditorError, EditorEvent, Effects, Event, EventKinds, FloatLayout, FsOp,
+    Geometry, GrantDir, GrantSet, Gutter, HookFilter, HookId, IoAnswer, KeyCode, KeyError,
+    KeyEvent, KeySeq, Keymap, Label, LineCol, LineNumbers, LocalTarget, MAX_PANES, MAX_PICK_ITEMS,
+    MAX_PLUGIN_EVENTS, MAX_PLUGIN_TIMERS, MAX_SEGMENT_CELLS, MAX_SEGMENTS, MAX_TOAST_BYTES,
+    MAX_TOASTS, MAX_VIEW_KEYS, MIN_TEXT_WIDTH, MarkerApiError, ModeError, ModeFlags, ModeId,
+    ModeInfo, Modes, Modifiers, OpenTarget, OptionError, OptionId, OptionInfo, OptionKind,
+    OptionValue, Options, Owner, OwnerError, PaneSpec, PanelId, PanelKind, PanelShown, PanelSpec,
+    PendingKeys, PickSpec, Place, PluginIoOp, PluginLsp, PluginOp, Prompt, PromptKind,
+    ProposeError, Rect, RegistrySlots, Request, Resolved, SEARCH_INLINE_MAX, SIGN_WIDTH,
+    SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob, SecretSource, SecretValue,
+    SegmentError, SegmentFn, Separator, ShellAction, SignColumn, Size, Step, TOAST_DEFAULT,
+    TOAST_MAX, Toast, ToastError, View, ViewId, ViewOptions, ViewStateError, bundled_source,
+    file_lines, key_name, layout_docks, layout_float, parse_key, parse_sequence, valid_secret_name,
 };
 pub use layout::{Layout, LayoutConfig, Location, Row};
 pub use motion::{Columns, Motion, Movement, NoColumns};

@@ -236,6 +236,7 @@ fn answer(
             id: q.id,
             ranges,
             missing,
+            nodes: Vec::new(),
         }),
     }
 }

@@ -228,6 +228,16 @@ enum Msg {
     /// The picker worker has a result (Stage 11c-2): at most one is
     /// queued at a time.
     Picker,
+    /// A plugin's file operation finished (Stage 13a-2).
+    Files(flash_app::files::Done),
+    /// A plugin's program finished (Stage 13b).
+    Procs(flash_app::procs::Done),
+    /// A plugin job's output or exit (Stage 13b).
+    Job(Owner, u64, flash_core::procjob::JobEvent),
+    /// A plugin watch's batch of events (Stage 13d).
+    Watch(Owner, u64, Vec<flash_core::fsjob::WatchEvent>),
+    /// A plugin terminal drew or its program ended (Stage 13d-2).
+    Term(flash_app::terminals::TermMsg),
 }
 
 fn nanos(d: Duration) -> u64 {
@@ -309,6 +319,9 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             .register_language(info, Owner::BUILTIN)
             .expect("the built-in owner is never retired");
     }
+    // The bundled plugins, before the config: an entry for one needs no
+    // path (Stage 13a-2).
+    flash_app::bundled::register(&mut editor);
     let (_, config_hash) = requests::load_config(&mut editor, settings);
     let document = match initial {
         Initial::Loaded(document) => *document,
@@ -419,6 +432,39 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
         let send = sender(&tx);
         Io::spawn(move |done| send(Msg::Io(done))).map_err(|e| format!("I/O thread: {e}"))?
     };
+    // Plugins' file operations (Stage 13a-2).
+    let files_worker = {
+        let send = sender(&tx);
+        flash_app::files::Files::spawn(move |done| send(Msg::Files(done)))
+            .map_err(|e| format!("plugin files thread: {e}"))?
+    };
+    // Plugin programs, each on a thread of its own (Stage 13b); until
+    // here (startup) they run at once.
+    {
+        let send = sender(&tx);
+        plugins.set_procs(flash_app::procs::Procs::new(move |done| {
+            send(Msg::Procs(done))
+        }));
+        let send = sender(&tx);
+        plugins.set_jobs(flash_app::procs::Jobs::new(move |owner, id, event| {
+            send(Msg::Job(owner, id, event))
+        }));
+        // File watches (Stage 13d): without inotify, `ed:watch` says so.
+        let send = sender(&tx);
+        match flash_app::watch::Watcher::spawn(move |owner, id, events| {
+            send(Msg::Watch(owner, id, events))
+        }) {
+            Ok(watcher) => plugins.set_watcher(watcher),
+            Err(e) => {
+                editor.notify(format_args!("file watching is off: {e}"));
+            }
+        }
+        // Plugin terminals (Stage 13d-2).
+        let send = sender(&tx);
+        plugins.set_terminals(flash_app::terminals::Terminals::new(move |msg| {
+            send(Msg::Term(msg))
+        }));
+    }
     // Shell runs (Stage 11c-1). Its wake runs under the runner's lock:
     // the send never blocks and never calls back into the runner. Each
     // wake is counted as it is sent and as the main loop receives it.
@@ -509,6 +555,7 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
             pick_counts: &mut pick_counts,
             picker_wakes: &picker_wakes,
             plugins: &mut plugins,
+            files: &files_worker,
         },
         &mut stages,
         &mut recording,
@@ -685,6 +732,8 @@ struct Workers<'a> {
     /// The plugin VM (Stage 12c): serves plugin requests, and steps its
     /// collector after each frame.
     plugins: &'a mut Plugins,
+    /// Plugins' file operations (Stage 13a-2).
+    files: &'a flash_app::files::Files,
 }
 
 /// What handling the editor's requests did.
@@ -718,103 +767,134 @@ fn handle_requests(
     syntax: Syntax,
 ) -> io::Result<Handled> {
     let mut handled = Handled::default();
-    let taking = timed.then(Instant::now);
-    let requests = match syntax {
-        Syntax::Build => editor.take_requests(),
-        Syntax::Later => editor.take_requests_except_syntax(),
-    };
-    handled.take_ns = taking.map_or(0, |t| nanos(t.elapsed()));
-    for request in requests {
-        let request = match request {
-            Request::Search(job) => {
-                workers.searcher.submit(job);
-                continue;
-            }
-            Request::Syntax(job) => {
-                workers.syntax.submit(job);
-                continue;
-            }
-            Request::SyntaxClose(doc) => {
-                workers.syntax.close(doc);
-                continue;
-            }
-            Request::Compile(job) => {
-                workers.runner.compile(job);
-                continue;
-            }
-            Request::Filter(job) => {
-                workers.runner.filter(job);
-                continue;
-            }
-            Request::StopRun(id) => {
-                workers.runner.stop(id);
-                continue;
-            }
-            Request::PickerMatch(job) => {
-                workers.picker.submit_match(job);
-                continue;
-            }
-            Request::PickerWalk(job) => {
-                workers.picker.submit_walk(job);
-                continue;
-            }
-            Request::PickerPreview(job) => {
-                workers.picker.submit_preview(job);
-                continue;
-            }
-            Request::PickerSearch(job) => {
-                workers.picker.submit_search(job);
-                continue;
-            }
-            other => other,
+    // A plugin request served can queue more (a lazy plugin loaded, then
+    // the command it stood for: a save): those in the same pass, so a key
+    // typed next sees them (Stage 13e; at most `ROUNDS`, as a replay).
+    for _ in 0..flash_app::replay::ROUNDS {
+        let taking = timed.then(Instant::now);
+        let requests = match syntax {
+            Syntax::Build => editor.take_requests(),
+            Syntax::Later => editor.take_requests_except_syntax(),
         };
-        // Language-server requests: queued, never waited for (syncs merge
-        // per document; only a call can be refused).
-        let call = match &request {
-            Request::LspCall(c) => Some(c.id),
-            _ => None,
-        };
-        let request = match workers.lsp.handle(request) {
-            flash_lsp::Handled::Queued => {
-                if let Some(id) = call {
-                    workers.lsp_times.sent(id, Instant::now());
-                }
-                continue;
-            }
-            flash_lsp::Handled::Busy { .. } => {
-                handled.redraw |= editor.notify("language server busy").needs_redraw();
-                continue;
-            }
-            flash_lsp::Handled::NotLsp(request) => request,
-        };
-        let request = match workers.io.submit(editor, request) {
-            Ok(fx) => {
-                handled.redraw |= fx.needs_redraw();
-                continue;
-            }
-            Err(request) => request,
-        };
-        let request = match request {
-            Request::Plugin { by, op } => {
-                handled.redraw |= workers.plugins.serve(editor, by, op).needs_redraw();
-                continue;
-            }
-            other => other,
-        };
-        let config = matches!(request, Request::LoadConfig);
-        let outcome = requests::execute(editor, request, out, settings)?;
-        if config {
-            workers.plugins.reload_limits(editor);
+        handled.take_ns += taking.map_or(0, |t| nanos(t.elapsed()));
+        if requests.is_empty() {
+            break;
         }
-        match outcome {
-            Outcome::Done(fx) => handled.redraw |= fx.needs_redraw(),
-            Outcome::Suspend => {
-                out.flush()?;
-                suspend()?;
-                handled.suspended = true;
+        let mut served_plugin = false;
+        for request in requests {
+            let request = match request {
+                Request::Search(job) => {
+                    workers.searcher.submit(job);
+                    continue;
+                }
+                Request::Syntax(job) => {
+                    workers.syntax.submit(job);
+                    continue;
+                }
+                Request::SyntaxClose(doc) => {
+                    workers.syntax.close(doc);
+                    continue;
+                }
+                Request::Compile(job) => {
+                    workers.runner.compile(job);
+                    continue;
+                }
+                Request::Filter(job) => {
+                    workers.runner.filter(job);
+                    continue;
+                }
+                Request::StopRun(id) => {
+                    workers.runner.stop(id);
+                    continue;
+                }
+                Request::PickerMatch(job) => {
+                    workers.picker.submit_match(job);
+                    continue;
+                }
+                Request::PickerWalk(job) => {
+                    workers.picker.submit_walk(job);
+                    continue;
+                }
+                Request::PickerPreview(job) => {
+                    workers.picker.submit_preview(job);
+                    continue;
+                }
+                Request::PickerSearch(job) => {
+                    workers.picker.submit_search(job);
+                    continue;
+                }
+                Request::TerminalInput { doc, bytes } => {
+                    workers.plugins.terminal_write(doc, bytes);
+                    continue;
+                }
+                Request::TerminalClose { doc } => {
+                    workers.plugins.terminal_close(doc);
+                    continue;
+                }
+                other => other,
+            };
+            // Language-server requests: queued, never waited for (syncs merge
+            // per document; only a call can be refused).
+            let call = match &request {
+                Request::LspCall(c) => Some(c.id),
+                _ => None,
+            };
+            let request = match workers.lsp.handle(request) {
+                flash_lsp::Handled::Queued => {
+                    if let Some(id) = call {
+                        workers.lsp_times.sent(id, Instant::now());
+                    }
+                    continue;
+                }
+                flash_lsp::Handled::Busy { .. } => {
+                    // A plugin's call is answered so its task resumes (13c).
+                    if let Some(id) = call {
+                        editor.plugin_lsp_refused(id, "language server busy");
+                    }
+                    handled.redraw |= editor.notify("language server busy").needs_redraw();
+                    continue;
+                }
+                flash_lsp::Handled::NotLsp(request) => request,
+            };
+            let request = match workers.io.submit(editor, request) {
+                Ok(fx) => {
+                    handled.redraw |= fx.needs_redraw();
+                    continue;
+                }
+                Err(request) => request,
+            };
+            let request = match request {
+                Request::Plugin { by, op } => {
+                    served_plugin = true;
+                    handled.redraw |= workers.plugins.serve(editor, by, op).needs_redraw();
+                    continue;
+                }
+                Request::PluginIo { by, ticket, op } => {
+                    let fx = workers
+                        .plugins
+                        .serve_io(editor, by, ticket, op, Some(workers.files));
+                    handled.redraw |= fx.needs_redraw();
+                    continue;
+                }
+                other => other,
+            };
+            let outcome = requests::execute(editor, request, out, settings)?;
+            match outcome {
+                Outcome::Done(fx) => handled.redraw |= fx.needs_redraw(),
+                Outcome::Suspend => {
+                    out.flush()?;
+                    suspend()?;
+                    handled.suspended = true;
+                }
             }
+        }
+        if !served_plugin {
+            break;
         }
     }
+    // A `:set` or a config reload of a limit option applies before the
+    // next plugin entry.
+    workers.plugins.sync_limits(editor);
     Ok(handled)
 }
 
@@ -874,7 +954,7 @@ fn run_loop(
         let due_at = deadline.map(|t| session + Duration::from_nanos(t.as_nanos()));
         // Keys still come first: the wait returns a queued message before
         // it times out.
-        let until = if schedule.is_due() || picks.is_due() {
+        let until = if schedule.is_due() || picks.is_due() || workers.plugins.has_work(editor) {
             Some(Instant::now())
         } else {
             due_at
@@ -998,6 +1078,25 @@ fn run_loop(
                 Msg::Signal(SIGWINCH) => {}
                 Msg::Signal(sig) => return Ok(Exit::Signal(sig)),
                 Msg::Io(done) => redraw |= workers.io.complete(editor, done).needs_redraw(),
+                // Resumed with the frame's other plugin work.
+                Msg::Files(done) => workers.plugins.deliver(
+                    done.owner,
+                    done.ticket,
+                    flash_core::IoAnswer::Fs(done.result),
+                ),
+                Msg::Procs(done) => workers
+                    .plugins
+                    .deliver(done.owner, done.ticket, done.answer),
+                Msg::Job(owner, id, event) => workers.plugins.job_event(owner, id, event),
+                Msg::Watch(owner, id, events) => workers.plugins.watch_event(owner, id, events),
+                // Drawn at the frame's refresh.
+                Msg::Term(flash_app::terminals::TermMsg::Wakeup(_)) => {}
+                Msg::Term(flash_app::terminals::TermMsg::Exit(doc, code)) => {
+                    redraw |= workers
+                        .plugins
+                        .terminal_exit(editor, doc, code)
+                        .needs_redraw();
+                }
                 Msg::Search(done) => redraw |= editor.search_done(done).needs_redraw(),
                 Msg::Syntax(done) => redraw |= editor.syntax_done(done).needs_redraw(),
                 Msg::Lsp(event) => {
@@ -1051,8 +1150,14 @@ fn run_loop(
                 next = source.try_next()?;
             }
         }
-        // Once a frame, before drawing: the syntax jobs for what the
-        // drained messages changed (and anything they queued since).
+        // Once a frame, before drawing: plugin tasks resumed and timers
+        // run, within their frame budget (Stage 13a-2); what they ask for
+        // is served below.
+        redraw |= workers.plugins.resume_due(editor).needs_redraw();
+        // Terminals that drew since the last frame (Stage 13d-2).
+        redraw |= workers.plugins.refresh_terminals(editor).needs_redraw();
+        // The syntax jobs for what the drained messages changed (and
+        // anything they queued since).
         let requests_at = timed.then(Instant::now);
         let handled = handle_requests(
             editor,
@@ -1118,6 +1223,8 @@ fn run_loop(
         if redraw || full_redraw {
             // After the frame is out: no key waits on this step.
             workers.plugins.gc_step();
+            // Each terminal's program sized to the pane laid out.
+            workers.plugins.sync_terminal_sizes(editor);
         }
         if redraw || full_redraw {
             // Every frame written, once, with or without input events.
@@ -1288,6 +1395,7 @@ fn replay(trace_path: &Path, config: Option<PathBuf>, init: Option<&Path>) -> Re
         tab_width: None,
         init: None,
     };
+    flash_app::bundled::register(&mut editor);
     let (_, hash) = requests::load_config(&mut editor, &settings);
     if !editor.config_errors().is_empty() || hash != reader.header().config {
         let recorded = reader
