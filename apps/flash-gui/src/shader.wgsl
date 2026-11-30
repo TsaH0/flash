@@ -1,5 +1,5 @@
 // Single-pass instanced GPU shaders for Flash GUI:
-// 1. SDF rounded rectangles + crisp borders + soft drop shadows (1 draw call).
+// 1. SDF rounded rectangles + crisp borders + dual-layer soft drop shadows + subtle top rim (1 draw call).
 // 2. Dynamic glyph atlas quads supporting grayscale alpha text & color emoji (1 draw call).
 
 struct Globals {
@@ -41,7 +41,7 @@ fn vs_quad(@builtin(vertex_index) vid: u32, inst: QuadInstance) -> QuadOut {
         vec2<f32>(1.0, 1.0),
     );
     let uv = corners[vid];
-    let shadow_pad = inst.params.z * 2.0;
+    let shadow_pad = inst.params.z * 2.2;
     let expand = vec2<f32>(shadow_pad, shadow_pad);
     let origin = inst.rect.xy - expand;
     let size = inst.rect.zw + expand * 2.0;
@@ -87,20 +87,33 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
 
     var out_col = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 
-    // Soft drop shadow outside the rect.
+    // Dual-layer soft drop shadow outside the rect (tight contact + ambient penumbra).
     if shadow_blur > 0.0 && shadow_alpha > 0.0 {
-        let shadow_dist = sdf_rounded_box(
-            in.local_pos - vec2<f32>(0.0, shadow_blur * 0.25),
+        let contact_dist = sdf_rounded_box(
+            in.local_pos - vec2<f32>(0.0, shadow_blur * 0.14),
             in.half_size,
             radius,
         );
-        let s = exp(-max(shadow_dist, 0.0) * 2.4 / shadow_blur) * shadow_alpha;
+        let ambient_dist = sdf_rounded_box(
+            in.local_pos - vec2<f32>(0.0, shadow_blur * 0.32),
+            in.half_size,
+            radius,
+        );
+        let contact = exp(-max(contact_dist, 0.0) * 5.0 / max(shadow_blur, 1.0)) * 0.45;
+        let ambient = exp(-max(ambient_dist, 0.0) * 2.1 / max(shadow_blur, 1.0)) * 0.65;
+        let s = clamp(contact + ambient, 0.0, 1.0) * shadow_alpha;
         out_col = vec4<f32>(0.0, 0.0, 0.0, s * (1.0 - fill_mask));
     }
 
-    // Fill + optional crisp inner border.
+    // Fill + optional crisp inner border + subtle top-edge specular rim for elevated cards.
     if fill_mask > 0.001 {
         var surface = in.color;
+        if shadow_blur >= 10.0 && surface.a > 0.5 {
+            // Very gentle vertical top-to-bottom sheen inside elevated panels.
+            let t = clamp((in.local_pos.y + in.half_size.y) / max(in.half_size.y * 2.0, 1.0), 0.0, 1.0);
+            let lift = (1.0 - smoothstep(0.0, 0.35, t)) * 0.012;
+            surface = vec4<f32>(surface.rgb + vec3<f32>(lift, lift, lift * 1.15), surface.a);
+        }
         if border_w > 0.0 {
             let inner_mask = 1.0 - smoothstep(-aa, aa, dist + border_w);
             let border_mix = clamp(fill_mask - inner_mask, 0.0, 1.0) * in.border_color.a;
