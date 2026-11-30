@@ -80,19 +80,19 @@ fn change_case(s: &str, case: Case) -> String {
     match case {
         Case::Lower => s.to_lowercase(),
         Case::Upper => s.to_uppercase(),
-        Case::Switch => s
-            .chars()
-            .flat_map(|c| {
-                let out: Vec<char> = if c.is_lowercase() {
-                    c.to_uppercase().collect()
+        Case::Switch => {
+            let mut out = String::with_capacity(s.len());
+            for c in s.chars() {
+                if c.is_lowercase() {
+                    out.extend(c.to_uppercase());
                 } else if c.is_uppercase() {
-                    c.to_lowercase().collect()
+                    out.extend(c.to_lowercase());
                 } else {
-                    vec![c]
-                };
-                out
-            })
-            .collect(),
+                    out.push(c);
+                }
+            }
+            out
+        }
     }
 }
 
@@ -188,8 +188,17 @@ impl Editor {
 
     /// `>`: every non-blank selected line gets `count` indent units.
     fn indent(&mut self, view: ViewId, count: usize) -> Effects {
+        const MAX_REPEAT_BYTES: usize = 64 << 20;
         let unit = self.indent_unit(view);
-        let indent = unit.repeat(count.max(1));
+        let reps = count.max(1);
+        if unit
+            .len()
+            .checked_mul(reps)
+            .is_none_or(|n| n > MAX_REPEAT_BYTES)
+        {
+            return self.notify("repeat too large");
+        }
+        let indent = unit.repeat(reps);
         let fx = self.edit(view, false, |text, sel, _| {
             let mut edits = Vec::new();
             for line in Self::selected_lines(text, sel)? {
@@ -516,8 +525,14 @@ impl Editor {
     /// `[ space`/`] space`: `count` empty lines above the first (below the
     /// last) line of each selection.
     fn add_newlines(&mut self, view: ViewId, below: bool, count: usize) -> Effects {
+        const MAX_REPEAT_BYTES: usize = 64 << 20;
+        let reps = count.max(1);
+        if reps > MAX_REPEAT_BYTES / 2 {
+            return self.notify("repeat too large");
+        }
         self.edit(view, false, |text, sel, ending| {
             let mut edits = Vec::new();
+            let nl = ending.as_str().repeat(reps);
             for &r in sel.ranges() {
                 let (start, end) = line_range(text, r)?;
                 let pos = if below {
@@ -525,7 +540,7 @@ impl Editor {
                 } else {
                     text.line_start(start)?
                 };
-                edits.push((pos..pos, ending.as_str().repeat(count.max(1))));
+                edits.push((pos..pos, nl.clone()));
             }
             edits.sort_by_key(|e| e.0.start);
             let set =

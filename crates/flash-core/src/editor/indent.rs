@@ -35,7 +35,11 @@ impl Editor {
 
     /// `view`'s indent unit, when `auto-indent` is on.
     fn auto_unit(&self, view: ViewId) -> Option<(IndentStyle, String)> {
-        let style = self.indent_style(view).filter(|_| self.auto_indent(view))?;
+        // The option first: detecting reads up to 1000 lines (review of 13e).
+        if !self.auto_indent(view) {
+            return None;
+        }
+        let style = self.indent_style(view)?;
         Some((style, style.unit()))
     }
 

@@ -237,11 +237,58 @@ impl SpanCache {
         if self.spans.is_empty() || groups.is_empty() {
             return;
         }
-        self.spans.retain_mut(|s| {
+        let first = self.spans.partition_point(|s| s.end <= groups[0].old);
+        if first == self.spans.len() {
+            return;
+        }
+        if let [g] = groups {
+            let old_end = g.old + g.deleted;
+            let mut write = first;
+            let mut read = first;
+            while read < self.spans.len() {
+                let mut s = self.spans[read];
+                if s.start >= old_end {
+                    break;
+                }
+                s.start = map_through(groups, s.start, Assoc::After);
+                s.end = map_through(groups, s.end, Assoc::Before);
+                if s.start < s.end {
+                    self.spans[write] = s;
+                    write += 1;
+                }
+                read += 1;
+            }
+            if write == read {
+                if g.inserted != g.deleted {
+                    for s in &mut self.spans[read..] {
+                        s.start = s.start - g.deleted + g.inserted;
+                        s.end = s.end - g.deleted + g.inserted;
+                    }
+                }
+            } else {
+                while read < self.spans.len() {
+                    let mut s = self.spans[read];
+                    s.start = s.start - g.deleted + g.inserted;
+                    s.end = s.end - g.deleted + g.inserted;
+                    self.spans[write] = s;
+                    write += 1;
+                    read += 1;
+                }
+                self.spans.truncate(write);
+            }
+            return;
+        }
+        let mut write = first;
+        for read in first..self.spans.len() {
+            let mut s = self.spans[read];
             s.start = map_through(groups, s.start, Assoc::After);
             s.end = map_through(groups, s.end, Assoc::Before);
-            s.start < s.end
-        });
+            if s.start < s.end {
+                self.spans[write] = s;
+                write += 1;
+            }
+        }
+        self.spans.truncate(write);
     }
 
     /// The spans overlapping `range` (`start < range.end && end >

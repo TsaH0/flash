@@ -229,9 +229,8 @@ fn compiled<'a>(
     cache: &'a mut HashMap<String, Result<Compiled, Failed>>,
     language: &str,
 ) -> Result<&'a mut Compiled, &'a mut Failed> {
-    let entry = cache
-        .entry(language.to_owned())
-        .or_insert_with(|| match grammar(language) {
+    if !cache.contains_key(language) {
+        let value = match grammar(language) {
             Some(g) => compile((g.language)(), g.highlights).map(|mut c| {
                 c.objects = crate::objects::query(g.name).and_then(Result::ok);
                 c
@@ -240,8 +239,10 @@ fn compiled<'a>(
                 message: None,
                 reported: false,
             }),
-        });
-    entry.as_mut()
+        };
+        cache.insert(language.to_owned(), value);
+    }
+    cache.get_mut(language).expect("just inserted").as_mut()
 }
 
 /// `highlights` compiled for `language`, which the parser must accept; the

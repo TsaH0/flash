@@ -366,6 +366,29 @@ function M.reset_text(old, new, h)
     return table.concat(out, "\n")
 end
 
+-- The lines of a buffer of `n` lines (as `string.split` counts them) a
+-- reset of hunk `h` reads: from 0-based line `first` (the line above the
+-- hunk) to the start of line `stop`, or to the text's end when `stop` is
+-- nil (the hunk reaches the last line, whose final newline may differ).
+-- A bounded window (review of 13e: the whole text of a file over 1 MiB
+-- could not be read).
+function M.reset_window(h, n)
+    local first = math.max(h[3] - 1, 0)
+    local stop = h[3] + h[4]
+    if stop >= n - 1 then
+        return first, nil
+    end
+    return first, stop
+end
+
+-- The edit `{from, to, text}` within window `w` (from line `first`, as
+-- `reset_window` gives) putting hunk `h`'s old lines back: the same edit
+-- as `reset_text` over the whole text, or nil if none.
+function M.reset_edit(old, w, first, h)
+    local window = { h[1], h[2], h[3] - first, h[4] }
+    return M.edit(w, M.reset_text(old, string.split(w, "\n"), window))
+end
+
 -- The one edit `{from, to, text}` turning `a` into `b`: their common
 -- bytes at both ends left alone, cut on UTF-8 character boundaries; nil
 -- when they are equal.

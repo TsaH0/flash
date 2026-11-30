@@ -10,6 +10,7 @@ description = "Flash language-server client: processes, framing, JSON-RPC, posit
 flash-core.workspace = true
 # JSON-RPC messages (already in the tree for traces).
 serde_json.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 proptest.workspace = true

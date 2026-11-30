@@ -50,12 +50,14 @@ static ENTERED: AtomicBool = AtomicBool::new(false);
 pub fn enter() -> io::Result<()> {
     terminal::enable_raw_mode()?;
     let mut out = io::stdout();
-    write_enter(&mut out, KITTY_WANTED.load(Ordering::Relaxed))?;
-    if KITTY_WANTED.load(Ordering::Relaxed) {
+    let kitty = KITTY_WANTED.load(Ordering::Relaxed);
+    write_enter(&mut out, kitty)?;
+    out.flush()?;
+    if kitty {
         KITTY_PUSHED.store(true, Ordering::Relaxed);
     }
     ENTERED.store(true, Ordering::Relaxed);
-    out.flush()
+    Ok(())
 }
 
 /// Best-effort restore of everything [`enter`] changed, plus the cursor;

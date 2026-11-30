@@ -191,8 +191,9 @@ fn a_save_is_an_event() {
         },
         dir_synced: true,
     };
+    // Delivered when the save's answer comes, with no key after it
+    // (review of 13e: `cp-run` saved, then judged only at the next key).
     ed.saved(doc, path, Ok(saved));
-    ed.flush_events();
     assert_eq!(*seen.lock().unwrap(), [EditorEvent::Saved { doc }]);
 }
 

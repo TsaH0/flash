@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/flash-core", "crates/flash-term", "crates/flash-syntax", "crates/flash-lsp", "crates/flash-pick", "crates/flash-plugin", "apps/flash"]
+members = ["crates/flash-core", "crates/flash-term", "crates/flash-syntax", "crates/flash-lsp", "crates/flash-pick", "crates/flash-plugin", "apps/flash", "apps/flash-gui"]
 # Vendored dependencies are patches, not workspace members.
 exclude = ["vendor", "crates/flash-core/fuzz"]
 

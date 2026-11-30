@@ -69,8 +69,12 @@ impl Grid {
         self.width = width;
         self.height = height;
         let n = usize::from(width) * usize::from(height);
-        self.cells.clear();
-        self.cells.resize(n, Cell::blank(style));
+        if self.cells.len() == n {
+            self.cells.fill(Cell::blank(style));
+        } else {
+            self.cells.clear();
+            self.cells.resize(n, Cell::blank(style));
+        }
     }
 
     pub fn cell(&self, x: u16, y: u16) -> &Cell {
@@ -155,6 +159,14 @@ impl Grid {
         style: Style,
         spill: usize,
     ) {
+        let right = right.min(self.width);
+        if width == 0 || x >= right || y >= self.height {
+            return;
+        }
+        if usize::from(x) + width > usize::from(right) {
+            self.fill(x, y, right, style);
+            return;
+        }
         // Judged by the full width (Stage 7c follow-up review F3): a spill
         // a cell cannot record, or that would cross the right edge, falls
         // back to U+FFFD.

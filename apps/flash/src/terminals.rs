@@ -312,7 +312,11 @@ impl Terminals {
             rows: usize::from(rows),
         });
         let _ = e.sender.send(Msg::Resize(window(cols, rows)));
-        e.shared.dirty.store(true, Ordering::Release);
+        if !e.shared.dirty.swap(true, Ordering::AcqRel)
+            && let Ok(mut d) = self.deliver.lock()
+        {
+            d(TermMsg::Wakeup(doc));
+        }
     }
 
     /// Sizes every terminal to the panes showing it.
@@ -364,7 +368,12 @@ impl Terminals {
     /// (and sends no more wakes) until a pane shows it again: its grid is
     /// not copied for nothing (review of 13e).
     pub fn refresh(&self, editor: &mut Editor) -> Effects {
-        if self.live.is_empty() {
+        if self.live.is_empty()
+            || !self
+                .live
+                .values()
+                .any(|e| e.shared.dirty.load(Ordering::Acquire))
+        {
             return Effects::default();
         }
         let shown: Vec<DocumentId> = editor
@@ -405,24 +414,26 @@ impl Drop for Terminals {
     /// Flash is quitting: every program goes.
     fn drop(&mut self) {
         for e in self.live.values() {
-            let _ =
-                rustix::process::kill_process_group(pid_of(e.pid), rustix::process::Signal::HUP);
+            if let Some(group) = pid_of(e.pid) {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::HUP);
+            }
             let _ = e.sender.send(Msg::Shutdown);
         }
     }
 }
 
-fn pid_of(pid: u32) -> rustix::process::Pid {
-    // A child's ID is positive; 1 (init) is never a child of ours.
-    rustix::process::Pid::from_raw(i32::try_from(pid).unwrap_or(i32::MAX))
-        .unwrap_or(rustix::process::Pid::INIT)
+fn pid_of(pid: u32) -> Option<rustix::process::Pid> {
+    let raw = i32::try_from(pid).ok().filter(|&p| p > 1)?;
+    rustix::process::Pid::from_raw(raw)
 }
 
 /// SIGHUP to `pid`'s group now, SIGKILL after [`KILL_GRACE`] unless its
 /// exit was reported meanwhile.
 fn hang_up(pid: u32, shared: Arc<Shared>) {
     use rustix::process::{Signal, kill_process_group};
-    let group = pid_of(pid);
+    let Some(group) = pid_of(pid) else {
+        return;
+    };
     let _ = kill_process_group(group, Signal::HUP);
     std::thread::spawn(move || {
         std::thread::sleep(KILL_GRACE);
@@ -468,16 +479,18 @@ pub fn screen_of<T>(term: &Term<T>, title: String) -> TermScreen {
             let (bg, _) = color(cell.bg);
             let f = cell.flags;
             let mut attributes = Attributes::NONE;
-            for (flag, attr) in [
-                (Flags::BOLD, Attributes::BOLD),
-                (Flags::DIM, Attributes::DIM),
-                (Flags::ITALIC, Attributes::ITALIC),
-                (Flags::ALL_UNDERLINES, Attributes::UNDERLINE),
-                (Flags::INVERSE, Attributes::REVERSE),
-                (Flags::STRIKEOUT, Attributes::STRIKE),
-            ] {
-                if f.intersects(flag) {
-                    attributes = attributes | attr;
+            if !f.is_empty() {
+                for (flag, attr) in [
+                    (Flags::BOLD, Attributes::BOLD),
+                    (Flags::DIM, Attributes::DIM),
+                    (Flags::ITALIC, Attributes::ITALIC),
+                    (Flags::ALL_UNDERLINES, Attributes::UNDERLINE),
+                    (Flags::INVERSE, Attributes::REVERSE),
+                    (Flags::STRIKEOUT, Attributes::STRIKE),
+                ] {
+                    if f.intersects(flag) {
+                        attributes = attributes | attr;
+                    }
                 }
             }
             if dim_fg {
@@ -487,6 +500,7 @@ pub fn screen_of<T>(term: &Term<T>, title: String) -> TermScreen {
                 CompactString::const_new("")
             } else if f.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER)
                 || cell.c.is_control()
+                || (cell.c == ' ' && cell.zerowidth().is_none())
             {
                 CompactString::const_new(" ")
             } else {
