@@ -913,8 +913,19 @@ fn draw_view(
                         grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
                     }
                     if let Some((t, style)) = d.text.as_ref().filter(|_| r.last) {
-                        let end = Layout::locate_from_start(layout.config(), text, r.end)
-                            .map_or(0, |l| l.visual_column());
+                        // Measure only the last wrapped row: O(row width) instead of O(line).
+                        let mut col = r.column;
+                        let mut pos = r.start;
+                        if let Ok(graphemes) = text.graphemes(r.start, Direction::Forward) {
+                            for g in graphemes {
+                                if pos >= r.end {
+                                    break;
+                                }
+                                col += grapheme_width(&g, col, tab);
+                                pos += g.len();
+                            }
+                        }
+                        let end = col.saturating_sub(r.column);
                         draw_eol_text(grid, rect.x, row_y, end, rect.x + rect.width, t, *style);
                     }
                 }

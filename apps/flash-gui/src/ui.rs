@@ -3,18 +3,17 @@
 //! border styles, and live typing suggestions), elevated Fuzzy Picker, and
 //! floating Toasts into instanced GPU primitives.
 
+use std::num::NonZeroU8;
 use std::time::Instant;
 
-use flash_core::picker::{PickTarget, Picker, Preview};
+use flash_core::picker::{PickTarget, Picker, PickerItem, Preview};
 use flash_core::syntax::SyntaxSpan;
-use flash_core::theme::{Attributes, Color, Style, UiStyles};
+use flash_core::theme::{Attributes, Color, UiStyles};
+use flash_core::width::grapheme_width;
 use flash_core::{
-    CmdlineBorder, CmdlinePosition, CmdlineStyle, CommandSuggestion, Editor, Prompt, PromptKind,
-    SuggestionKind, Text,
+    CmdlineBorder, CmdlinePosition, CmdlineStyle, CommandSuggestion, Direction, Document, Editor,
+    OptionId, OptionValue, Prompt, PromptKind, SuggestionKind, Text,
 };
-
-/// The most suggestion rows shown; the list scrolls to the selected one.
-const SUGGESTION_ROWS: usize = 8;
 use flash_term::emit::{CursorState, Shape};
 use flash_term::grid::Grid;
 use unicode_segmentation::UnicodeSegmentation;
@@ -22,12 +21,35 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::atlas::GlyphAtlas;
 use crate::color::{
     ACCENT_ALT_SRGB, ACCENT_CYAN_SRGB, ACCENT_GREEN_SRGB, ACCENT_RED_SRGB, ACCENT_SRGB,
-    ACCENT_YELLOW_SRGB, DEFAULT_BG_SRGB, DEFAULT_FG_SRGB, MUTED_FG_SRGB, SPECULAR_HIGHLIGHT_SRGB,
-    SURFACE_BG_SRGB, SURFACE_BORDER_SRGB, SURFACE_ELEVATED_SRGB, SURFACE_HOVER_SRGB, color_to_srgb,
-    mix_rgba, resolve_style, rgba_from_srgb, with_alpha,
+    ACCENT_YELLOW_SRGB, DEFAULT_BG_SRGB, DEFAULT_FG_SRGB, GuiPalette, color_to_srgb, mix_rgba,
+    resolve_bg, resolve_fg, rgba_from_srgb, with_alpha,
 };
 use crate::cursor::SmoothCursor;
 use crate::gpu::{GlyphInstance, QuadInstance};
+
+/// The most suggestion rows shown; the list scrolls to the selected one.
+const SUGGESTION_ROWS: usize = 8;
+
+/// Display cells of one grapheme in UI overlays (control chars take 1 cell).
+#[inline]
+fn overlay_cells(g: &str) -> usize {
+    if g.len() == 1 {
+        let b = g.as_bytes()[0];
+        if (0x20..=0x7E).contains(&b) {
+            return 1;
+        }
+    }
+    if g.chars().any(char::is_control) {
+        1
+    } else {
+        grapheme_width(g, 0, NonZeroU8::MIN)
+    }
+}
+
+/// Total display column width of `s` for UI overlays.
+fn overlay_width(s: &str) -> usize {
+    s.graphemes(true).map(overlay_cells).sum()
+}
 
 /// Reusable per-frame instance buffers (base canvas + floating overlay layer).
 pub struct SceneBuilder {
@@ -94,6 +116,7 @@ impl SceneBuilder {
         let ui = *editor.theme().ui();
         let default_fg = color_to_srgb(ui.text.fg, DEFAULT_FG_SRGB);
         let default_bg = color_to_srgb(ui.text.bg, DEFAULT_BG_SRGB);
+        let palette = GuiPalette::from_theme(default_bg, default_fg);
         self.clear_color = rgba_from_srgb(default_bg, 1.0);
 
         let metrics = atlas.metrics();
@@ -106,37 +129,44 @@ impl SceneBuilder {
         let cols = grid.width();
         let rows = grid.height();
         let status_row = rows.saturating_sub(1);
+        let status_py = status_row as f32 * ch;
         for y in 0..rows {
             let row = grid.row(y);
             let py = y as f32 * ch;
 
-            // Subtle elevated strip for the bottom statusline.
+            // Elevated surface strip under the bottom statusline.
             if y == status_row {
                 self.base_quads.push(QuadInstance::solid(
                     0.0,
                     py,
                     vw,
                     (vh - py).max(ch),
-                    rgba_from_srgb(SURFACE_BG_SRGB, 1.0),
-                ));
-                self.base_quads.push(QuadInstance::solid(
-                    0.0,
-                    py,
-                    vw,
-                    1.0,
-                    rgba_from_srgb(SURFACE_BORDER_SRGB, 0.7),
+                    rgba_from_srgb(palette.surface, 1.0),
                 ));
             }
 
             let mut run_start: Option<(u16, [f32; 4])> = None;
             for x in 0..cols {
                 let cell = &row[usize::from(x)];
-                let (_, bg) = resolve_style(cell.style, default_fg, default_bg);
                 let is_default_bg = cell.style.bg == Color::Reset
                     && !cell.style.attributes.contains(Attributes::REVERSE);
 
+                if is_default_bg {
+                    if let Some((sx, sbg)) = run_start.take() {
+                        self.base_quads.push(QuadInstance::solid(
+                            sx as f32 * cw,
+                            py,
+                            f32::from(x - sx) * cw,
+                            ch,
+                            sbg,
+                        ));
+                    }
+                    continue;
+                }
+
+                let bg = resolve_bg(cell.style, default_fg, default_bg);
                 match run_start {
-                    Some((_, sbg)) if !is_default_bg && sbg == bg => {}
+                    Some((_, sbg)) if sbg == bg => {}
                     Some((sx, sbg)) => {
                         self.base_quads.push(QuadInstance::solid(
                             sx as f32 * cw,
@@ -145,12 +175,10 @@ impl SceneBuilder {
                             ch,
                             sbg,
                         ));
-                        run_start = if is_default_bg { None } else { Some((x, bg)) };
+                        run_start = Some((x, bg));
                     }
                     None => {
-                        if !is_default_bg {
-                            run_start = Some((x, bg));
-                        }
+                        run_start = Some((x, bg));
                     }
                 }
             }
@@ -169,23 +197,38 @@ impl SceneBuilder {
                 if cell.is_continuation() {
                     continue;
                 }
-                let px = x as f32 * cw;
-                let (fg, _) = resolve_style(cell.style, default_fg, default_bg);
                 let attrs = cell.style.attributes;
-
-                if attrs.contains(Attributes::UNDERLINE) {
-                    let ul_y = (py + metrics.baseline + 2.0).min(py + ch - 1.5);
-                    self.base_quads
-                        .push(QuadInstance::solid(px, ul_y, cw, 1.5, fg));
-                }
-                if attrs.contains(Attributes::STRIKE) {
-                    let st_y = py + ch * 0.5;
-                    self.base_quads
-                        .push(QuadInstance::solid(px, st_y, cw, 1.5, fg));
-                }
-
+                let has_ul = attrs.contains(Attributes::UNDERLINE);
+                let has_st = attrs.contains(Attributes::STRIKE);
                 let sym = cell.symbol.as_str();
-                if sym.is_empty() || sym == " " {
+                let has_glyph = !sym.is_empty() && sym != " ";
+                if !has_ul && !has_st && !has_glyph {
+                    continue;
+                }
+
+                let px = x as f32 * cw;
+                let fg = resolve_fg(cell.style, default_fg, default_bg);
+
+                if has_ul || has_st {
+                    // Span continuation cells so wide characters (CJK/emoji) get full-width lines.
+                    let span_cells = 1 + row[usize::from(x) + 1..]
+                        .iter()
+                        .take_while(|c| c.is_continuation())
+                        .count();
+                    let line_w = cw * span_cells as f32;
+                    if has_ul {
+                        let ul_y = (py + metrics.baseline + 2.0).min(py + ch - 1.5);
+                        self.base_quads
+                            .push(QuadInstance::solid(px, ul_y, line_w, 1.5, fg));
+                    }
+                    if has_st {
+                        let st_y = py + ch * 0.5;
+                        self.base_quads
+                            .push(QuadInstance::solid(px, st_y, line_w, 1.5, fg));
+                    }
+                }
+
+                if !has_glyph {
                     continue;
                 }
                 let bold = attrs.contains(Attributes::BOLD);
@@ -206,6 +249,17 @@ impl SceneBuilder {
             }
         }
 
+        // Crisp 1px top hairline over the statusline (drawn after cell backgrounds so it stays visible).
+        if rows > 0 {
+            self.base_quads.push(QuadInstance::solid(
+                0.0,
+                status_py,
+                vw,
+                1.0,
+                rgba_from_srgb(palette.border, 0.78),
+            ));
+        }
+
         // 2. Neovide-style smooth animated cursor on the editor canvas.
         let picker_open = editor.picker().is_some();
         let prompt_open = editor.prompt().is_some();
@@ -216,22 +270,28 @@ impl SceneBuilder {
         {
             let cx = f32::from(c.x) * cw;
             let cy = f32::from(c.y) * ch;
-            let target = match c.shape {
-                Shape::Block => [cx, cy, cw, ch],
-                Shape::Bar => [cx, cy + 1.0, (cw * 0.22).max(2.0), ch - 2.0],
-                Shape::Underline => [cx, cy + ch - 2.5, cw, 2.5],
+            let (target, cursor_srgb, fill_alpha, border_w, glow_blur) = match c.shape {
+                Shape::Block => ([cx, cy, cw, ch], ACCENT_SRGB, 0.28, 1.5, 9.0),
+                Shape::Bar => (
+                    [cx, cy + 1.0, (cw * 0.22).max(2.2), ch - 2.0],
+                    ACCENT_CYAN_SRGB,
+                    0.96,
+                    0.0,
+                    6.0,
+                ),
+                Shape::Underline => (
+                    [cx, cy + ch - 2.5, cw, 2.5],
+                    ACCENT_YELLOW_SRGB,
+                    0.95,
+                    0.0,
+                    5.0,
+                ),
             };
             self.cursor.set_target(target);
             animating = self.cursor.step(now);
             let rect = self.cursor.rect();
-            let cursor_col = rgba_from_srgb(
-                ACCENT_SRGB,
-                match c.shape {
-                    Shape::Block => 0.30,
-                    Shape::Bar | Shape::Underline => 0.96,
-                },
-            );
-            let cursor_border = rgba_from_srgb(ACCENT_SRGB, 0.94);
+            let cursor_col = rgba_from_srgb(cursor_srgb, fill_alpha);
+            let cursor_border = rgba_from_srgb(cursor_srgb, 0.94);
             self.base_quads.push(QuadInstance::panel(
                 rect[0],
                 rect[1],
@@ -240,20 +300,20 @@ impl SceneBuilder {
                 cursor_col,
                 cursor_border,
                 3.0,
-                if c.shape == Shape::Block { 1.5 } else { 0.0 },
-                if c.shape == Shape::Block { 8.0 } else { 5.0 },
-                0.32,
+                border_w,
+                glow_blur,
+                0.34,
             ));
         }
 
         // 3. Floating Toasts (bottom-right rounded notification cards).
         if !editor.toasts().is_empty() {
-            self.draw_floating_toasts(editor, (vw, vh), default_fg, atlas, queue);
+            self.draw_floating_toasts(editor, (vw, vh), &palette, default_fg, atlas, queue);
         }
 
         // 4. Configurable Command Line (`noice`, `flow`, or `classic`) with live suggestions.
         if let Some(prompt) = editor.prompt() {
-            self.draw_cmdline(editor, prompt, (vw, vh), default_fg, atlas, queue);
+            self.draw_cmdline(editor, prompt, (vw, vh), &palette, default_fg, atlas, queue);
         }
 
         // 5. Elevated Fuzzy Picker Modal.
@@ -263,6 +323,7 @@ impl SceneBuilder {
                 picker,
                 (vw, vh),
                 &ui,
+                &palette,
                 default_fg,
                 default_bg,
                 atlas,
@@ -276,10 +337,10 @@ impl SceneBuilder {
     /// Resolves `(radius, border_width, is_double)` from `CmdlineBorder`.
     fn border_metrics(border: CmdlineBorder) -> (f32, f32, bool) {
         match border {
-            CmdlineBorder::Rounded => (12.0, 1.4, false),
+            CmdlineBorder::Rounded => (12.0, 1.35, false),
             CmdlineBorder::Single => (3.0, 1.25, false),
             CmdlineBorder::Double => (8.0, 1.5, true),
-            CmdlineBorder::Heavy => (6.0, 2.6, false),
+            CmdlineBorder::Heavy => (6.0, 2.5, false),
             CmdlineBorder::None => (10.0, 0.0, false),
         }
     }
@@ -292,6 +353,7 @@ impl SceneBuilder {
         editor: &Editor,
         prompt: &Prompt,
         (vw, vh): (f32, f32),
+        palette: &GuiPalette,
         default_fg: [u8; 3],
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
@@ -301,10 +363,11 @@ impl SceneBuilder {
             other => other,
         };
         let (all, selected) = editor.command_suggestions();
+        let total_suggestions = all.len();
         // A window of the list that keeps the selected suggestion in view.
         let first = selected.map_or(0, |i| (i + 1).saturating_sub(SUGGESTION_ROWS));
         let suggestions = &all[first.min(all.len())..all.len().min(first + SUGGESTION_ROWS)];
-        let selected = selected.map(|i| i - first);
+        let selected = selected.map(|i| i.saturating_sub(first));
         let border_kind = editor.cmdline_border();
 
         let (badge_icon, badge_text, badge_srgb) = match prompt.kind() {
@@ -343,13 +406,13 @@ impl SceneBuilder {
                 };
                 let total_h = bar_h + sug_h;
 
-                let bg = rgba_from_srgb(SURFACE_BG_SRGB, 1.0);
-                let border_col = rgba_from_srgb(SURFACE_BORDER_SRGB, 0.95);
+                let bg = rgba_from_srgb(palette.surface, 1.0);
+                let border_col = rgba_from_srgb(palette.border, 0.95);
                 let accent = rgba_from_srgb(badge_srgb, 1.0);
 
                 self.draw_bordered_card(
                     bar_x, bar_y, bar_w, total_h, bg, border_col, accent, radius, border_w,
-                    is_double, 26.0, 0.52,
+                    is_double, 28.0, 0.54,
                 );
                 // Top subtle specular accent hairline.
                 self.overlay_quads.push(QuadInstance::rounded(
@@ -365,7 +428,8 @@ impl SceneBuilder {
                     prompt,
                     (bar_x, bar_y, bar_w, bar_h, pad_x),
                     (badge_icon, badge_text, badge_srgb),
-                    suggestions.len(),
+                    total_suggestions,
+                    palette,
                     default_fg,
                     atlas,
                     queue,
@@ -378,13 +442,16 @@ impl SceneBuilder {
                         bar_y + bar_h,
                         bar_w - 4.0,
                         1.0,
-                        rgba_from_srgb(SURFACE_BORDER_SRGB, 0.8),
+                        rgba_from_srgb(palette.border, 0.8),
                     ));
                     self.draw_suggestions_list(
                         suggestions,
                         selected,
+                        first,
+                        total_suggestions,
                         (bar_x + 8.0, bar_y + bar_h + 6.0, bar_w - 16.0, sug_row_h),
                         badge_srgb,
+                        palette,
                         default_fg,
                         atlas,
                         queue,
@@ -396,6 +463,7 @@ impl SceneBuilder {
                     bar_x,
                     bar_y + total_h + 8.0,
                     bar_w,
+                    palette,
                     atlas,
                     queue,
                 );
@@ -404,7 +472,7 @@ impl SceneBuilder {
                 // Classic bottom-docked bar with rising suggestion popup above it.
                 let bar_h = (ch * 1.55).round();
                 let bar_y = vh - bar_h;
-                let bg = rgba_from_srgb(SURFACE_ELEVATED_SRGB, 1.0);
+                let bg = rgba_from_srgb(palette.elevated, 1.0);
                 let accent = rgba_from_srgb(badge_srgb, 1.0);
                 self.overlay_quads
                     .push(QuadInstance::solid(0.0, bar_y, vw, bar_h, bg));
@@ -413,13 +481,14 @@ impl SceneBuilder {
                     bar_y,
                     vw,
                     1.5,
-                    with_alpha(accent, 0.7),
+                    with_alpha(accent, 0.72),
                 ));
                 self.draw_cmdline_input_row(
                     prompt,
                     (0.0, bar_y, vw, bar_h, cw * 1.4),
                     (badge_icon, badge_text, badge_srgb),
-                    suggestions.len(),
+                    total_suggestions,
+                    palette,
                     default_fg,
                     atlas,
                     queue,
@@ -436,20 +505,23 @@ impl SceneBuilder {
                         sug_y,
                         sug_w,
                         sug_h,
-                        rgba_from_srgb(SURFACE_BG_SRGB, 1.0),
-                        rgba_from_srgb(SURFACE_BORDER_SRGB, 0.95),
+                        rgba_from_srgb(palette.surface, 1.0),
+                        rgba_from_srgb(palette.border, 0.95),
                         accent,
                         radius,
                         border_w,
                         is_double,
-                        20.0,
-                        0.45,
+                        22.0,
+                        0.46,
                     );
                     self.draw_suggestions_list(
                         suggestions,
                         selected,
+                        first,
+                        total_suggestions,
                         (sug_x + 8.0, sug_y + 7.0, sug_w - 16.0, sug_row_h),
                         badge_srgb,
+                        palette,
                         default_fg,
                         atlas,
                         queue,
@@ -480,13 +552,13 @@ impl SceneBuilder {
                 }
                 .round();
 
-                let bg = rgba_from_srgb(SURFACE_BG_SRGB, 1.0);
+                let bg = rgba_from_srgb(palette.surface, 1.0);
                 let border_col = rgba_from_srgb(badge_srgb, 0.62);
                 let accent = rgba_from_srgb(badge_srgb, 1.0);
 
                 self.draw_bordered_card(
                     card_x, card_y, card_w, card_h, bg, border_col, accent, radius, border_w,
-                    is_double, 26.0, 0.54,
+                    is_double, 28.0, 0.55,
                 );
                 // Specular top sheen.
                 self.overlay_quads.push(QuadInstance::rounded(
@@ -494,7 +566,7 @@ impl SceneBuilder {
                     card_y + 1.0,
                     (card_w - radius.max(6.0) * 2.0).max(16.0),
                     1.0,
-                    rgba_from_srgb(SPECULAR_HIGHLIGHT_SRGB, 0.25),
+                    rgba_from_srgb(palette.specular, 0.25),
                     0.5,
                 ));
 
@@ -502,7 +574,8 @@ impl SceneBuilder {
                     prompt,
                     (card_x, card_y, card_w, card_h, pad_x),
                     (badge_icon, badge_text, badge_srgb),
-                    suggestions.len(),
+                    total_suggestions,
+                    palette,
                     default_fg,
                     atlas,
                     queue,
@@ -523,20 +596,23 @@ impl SceneBuilder {
                             sug_y,
                             card_w,
                             sug_h,
-                            rgba_from_srgb(SURFACE_BG_SRGB, 1.0),
-                            rgba_from_srgb(SURFACE_BORDER_SRGB, 0.9),
+                            rgba_from_srgb(palette.surface, 1.0),
+                            rgba_from_srgb(palette.border, 0.9),
                             accent,
                             radius,
                             border_w.min(1.5),
                             false,
-                            20.0,
-                            0.44,
+                            22.0,
+                            0.46,
                         );
                         self.draw_suggestions_list(
                             suggestions,
                             selected,
+                            first,
+                            total_suggestions,
                             (card_x + 8.0, sug_y + 7.0, card_w - 16.0, sug_row_h),
                             badge_srgb,
+                            palette,
                             default_fg,
                             atlas,
                             queue,
@@ -548,7 +624,7 @@ impl SceneBuilder {
                     } else {
                         card_y + card_h + 8.0
                     };
-                    self.draw_cmdline_message(editor, card_x, msg_y, card_w, atlas, queue);
+                    self.draw_cmdline_message(editor, card_x, msg_y, card_w, palette, atlas, queue);
                 }
             }
         }
@@ -605,6 +681,7 @@ impl SceneBuilder {
         (x, y, w, h, pad_x): (f32, f32, f32, f32, f32),
         (badge_icon, badge_text, badge_srgb): (&str, &str, [u8; 3]),
         suggestion_count: usize,
+        palette: &GuiPalette,
         default_fg: [u8; 3],
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
@@ -614,12 +691,12 @@ impl SceneBuilder {
         let ch = m.height;
         let text_y = y + (h - ch) * 0.5;
         let fg = rgba_from_srgb(default_fg, 1.0);
-        let muted = rgba_from_srgb(MUTED_FG_SRGB, 1.0);
+        let muted = rgba_from_srgb(palette.muted, 1.0);
 
         // Mode badge pill.
         let badge_label = format!("{badge_icon} {badge_text}");
         let badge_pad = cw * 0.75;
-        let badge_w = badge_label.chars().count() as f32 * cw + badge_pad * 2.0;
+        let badge_w = overlay_width(&badge_label) as f32 * cw + badge_pad * 2.0;
         let badge_h = (ch * 1.12).min(h - 8.0);
         let badge_x = x + pad_x * 0.7;
         let badge_y = y + (h - badge_h) * 0.5;
@@ -629,7 +706,7 @@ impl SceneBuilder {
             badge_w,
             badge_h,
             rgba_from_srgb(badge_srgb, 0.16),
-            rgba_from_srgb(badge_srgb, 0.35),
+            rgba_from_srgb(badge_srgb, 0.38),
             6.0,
             1.0,
             0.0,
@@ -651,15 +728,19 @@ impl SceneBuilder {
         // Right-side Tab hint pill when live suggestions are available.
         let right_edge = if suggestion_count > 0 && w > 40.0 * cw {
             let hint = "Tab ↹";
-            let hw = hint.chars().count() as f32 * cw + cw * 1.1;
+            let hw = overlay_width(hint) as f32 * cw + cw * 1.1;
             let hx = x + w - pad_x * 0.7 - hw;
-            self.overlay_quads.push(QuadInstance::rounded(
+            self.overlay_quads.push(QuadInstance::panel(
                 hx,
                 badge_y,
                 hw,
                 badge_h,
-                rgba_from_srgb(SURFACE_ELEVATED_SRGB, 1.0),
+                rgba_from_srgb(palette.elevated, 1.0),
+                rgba_from_srgb(palette.border, 0.65),
                 5.0,
+                1.0,
+                0.0,
+                0.0,
             ));
             draw_str_overlay(
                 &mut self.overlay_glyphs,
@@ -702,44 +783,52 @@ impl SceneBuilder {
         let avail = (right_edge - label_end).max(cw);
         let input = prompt.input();
         let cursor_byte = prompt.cursor().min(input.len());
-        let cursor_cols = input[..cursor_byte].graphemes(true).count();
+        let cursor_cols = overlay_width(&input[..cursor_byte]);
         let max_cols = (avail / cw).floor().max(1.0) as usize;
         let skip_cols = cursor_cols.saturating_sub(max_cols.saturating_sub(1));
 
-        if input.is_empty() && prompt.kind() == &PromptKind::Command {
-            draw_str_overlay(
-                &mut self.overlay_glyphs,
-                atlas,
-                queue,
-                label_end,
-                text_y,
-                avail,
-                "Type a command or :set option…",
-                with_alpha(muted, 0.58),
-                false,
-                true,
-            );
+        if input.is_empty() {
+            let placeholder = match prompt.kind() {
+                PromptKind::Command => Some("Type a command or :set option…"),
+                PromptKind::Search { backward: false } => Some("Search forward…"),
+                PromptKind::Search { backward: true } => Some("Search backward…"),
+                PromptKind::Regex(_) => Some("Enter regular expression…"),
+                PromptKind::Shell(_) => Some("Run shell command…"),
+                PromptKind::Open => Some("File path to open…"),
+                PromptKind::SaveAs(_) => Some("Save file as…"),
+                _ => None,
+            };
+            if let Some(hint) = placeholder {
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    label_end,
+                    text_y,
+                    avail,
+                    hint,
+                    with_alpha(muted, 0.58),
+                    false,
+                    true,
+                );
+            }
         } else {
-            let visible: String = input
-                .graphemes(true)
-                .skip(skip_cols)
-                .take(max_cols)
-                .collect();
-            draw_str_overlay(
+            draw_str_overlay_skipped(
                 &mut self.overlay_glyphs,
                 atlas,
                 queue,
                 label_end,
                 text_y,
-                avail,
-                &visible,
+                max_cols,
+                skip_cols,
+                input,
                 fg,
                 false,
                 false,
             );
         }
 
-        let cur_x = label_end + (cursor_cols - skip_cols) as f32 * cw;
+        let cur_x = label_end + cursor_cols.saturating_sub(skip_cols) as f32 * cw;
         self.overlay_quads.push(QuadInstance::panel(
             cur_x,
             text_y + 1.5,
@@ -749,8 +838,8 @@ impl SceneBuilder {
             [0.0; 4],
             1.0,
             0.0,
-            4.0,
-            0.4,
+            4.5,
+            0.42,
         ));
     }
 
@@ -759,8 +848,11 @@ impl SceneBuilder {
         &mut self,
         suggestions: &[CommandSuggestion],
         selected: Option<usize>,
+        first: usize,
+        total: usize,
         (x, y, w, row_h): (f32, f32, f32, f32),
         accent_srgb: [u8; 3],
+        palette: &GuiPalette,
         default_fg: [u8; 3],
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
@@ -770,16 +862,25 @@ impl SceneBuilder {
         let ch = m.height;
         let accent = rgba_from_srgb(accent_srgb, 1.0);
         let fg = rgba_from_srgb(default_fg, 1.0);
-        let muted = rgba_from_srgb(MUTED_FG_SRGB, 1.0);
+        let muted = rgba_from_srgb(palette.muted, 1.0);
+
+        let has_scroll = total > suggestions.len() && !suggestions.is_empty();
+        let content_w = if has_scroll {
+            (w - 8.0).max(cw * 8.0)
+        } else {
+            w
+        };
 
         // One name column for the rows shown: as wide as the longest name,
         // at most 45% of the row; descriptions take the rest.
         let longest = suggestions
             .iter()
-            .map(|s| s.label.graphemes(true).count())
+            .map(|s| overlay_width(&s.label))
             .max()
             .unwrap_or(0);
-        let name_w = ((longest as f32 + 1.0) * cw).min(w * 0.45).max(cw * 4.0);
+        let name_w = ((longest as f32 + 1.0) * cw)
+            .min(content_w * 0.45)
+            .max(cw * 4.0);
         for (i, sug) in suggestions.iter().enumerate() {
             let ry = y + i as f32 * row_h;
             let ty = ry + (row_h - ch) * 0.5;
@@ -788,10 +889,10 @@ impl SceneBuilder {
                 self.overlay_quads.push(QuadInstance::panel(
                     x,
                     ry + 1.0,
-                    w,
+                    content_w,
                     row_h - 2.0,
                     with_alpha(accent, 0.15),
-                    with_alpha(accent, 0.38),
+                    with_alpha(accent, 0.40),
                     7.0,
                     1.0,
                     0.0,
@@ -816,13 +917,17 @@ impl SceneBuilder {
             };
             let tag_w = (tag.len() as f32 + 1.4) * cw;
             let tag_x = x + 10.0;
-            self.overlay_quads.push(QuadInstance::rounded(
+            self.overlay_quads.push(QuadInstance::panel(
                 tag_x,
                 ry + (row_h - ch * 0.92) * 0.5,
                 tag_w,
                 ch * 0.92,
                 rgba_from_srgb(tag_srgb, 0.14),
+                rgba_from_srgb(tag_srgb, 0.28),
                 4.0,
+                0.8,
+                0.0,
+                0.0,
             ));
             draw_str_overlay(
                 &mut self.overlay_glyphs,
@@ -839,14 +944,13 @@ impl SceneBuilder {
 
             // Suggestion name.
             let name_x = tag_x + tag_w + cw * 1.1;
-            let name_max = name_w;
             let name_end = draw_str_overlay(
                 &mut self.overlay_glyphs,
                 atlas,
                 queue,
                 name_x,
                 ty,
-                name_max,
+                name_w,
                 &sug.label,
                 if is_sel { fg } else { with_alpha(fg, 0.92) },
                 is_sel,
@@ -855,7 +959,7 @@ impl SceneBuilder {
 
             // Description aligned neatly to the right of the name.
             let desc_x = (name_x + name_w + cw * 1.5).max(name_end + cw * 1.5);
-            let desc_avail = (x + w - 10.0 - desc_x).max(0.0);
+            let desc_avail = (x + content_w - 10.0 - desc_x).max(0.0);
             if desc_avail > cw * 4.0 && !sug.doc.is_empty() {
                 draw_str_overlay(
                     &mut self.overlay_glyphs,
@@ -871,14 +975,41 @@ impl SceneBuilder {
                 );
             }
         }
+
+        if has_scroll {
+            let track_h = suggestions.len() as f32 * row_h;
+            let thumb_h = (track_h * (suggestions.len() as f32 / total as f32)).max(18.0);
+            let max_first = total.saturating_sub(suggestions.len()).max(1);
+            let frac = (first as f32 / max_first as f32).clamp(0.0, 1.0);
+            let thumb_y = y + frac * (track_h - thumb_h);
+            let track_x = x + w - 4.0;
+            self.overlay_quads.push(QuadInstance::rounded(
+                track_x,
+                y,
+                3.0,
+                track_h,
+                rgba_from_srgb(palette.border, 0.35),
+                1.5,
+            ));
+            self.overlay_quads.push(QuadInstance::rounded(
+                track_x,
+                thumb_y,
+                3.0,
+                thumb_h,
+                with_alpha(accent, 0.6),
+                1.5,
+            ));
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_cmdline_message(
         &mut self,
         editor: &Editor,
         x: f32,
         y: f32,
         w: f32,
+        palette: &GuiPalette,
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
     ) {
@@ -893,8 +1024,8 @@ impl SceneBuilder {
             y,
             w - 20.0,
             msg_h,
-            rgba_from_srgb(SURFACE_ELEVATED_SRGB, 1.0),
-            rgba_from_srgb(SURFACE_BORDER_SRGB, 0.85),
+            rgba_from_srgb(palette.elevated, 1.0),
+            rgba_from_srgb(palette.border, 0.85),
             8.0,
             1.0,
             12.0,
@@ -915,8 +1046,8 @@ impl SceneBuilder {
     }
 
     /// Renders a premium elevated Fuzzy Picker modal with search bar,
-    /// highlighted fuzzy matches, smooth selection pill, scrollbar, and split
-    /// syntax-highlighted preview pane with file header.
+    /// highlighted fuzzy matches, smooth selection pill, scrollbar track + thumb,
+    /// split syntax-highlighted preview pane with file header, and keybind footer.
     #[allow(clippy::too_many_arguments)]
     fn draw_floating_picker(
         &mut self,
@@ -924,6 +1055,7 @@ impl SceneBuilder {
         picker: &Picker,
         (vw, vh): (f32, f32),
         ui: &UiStyles,
+        palette: &GuiPalette,
         default_fg: [u8; 3],
         default_bg: [u8; 3],
         atlas: &mut GlyphAtlas,
@@ -934,8 +1066,13 @@ impl SceneBuilder {
         let ch = m.height;
 
         // Subtle dark backdrop scrim.
-        self.overlay_quads
-            .push(QuadInstance::solid(0.0, 0.0, vw, vh, [0.0, 0.0, 0.0, 0.44]));
+        self.overlay_quads.push(QuadInstance::solid(
+            0.0,
+            0.0,
+            vw,
+            vh,
+            [0.0, 0.0, 0.0, palette.scrim_alpha],
+        ));
 
         let modal_w = (vw * 0.84)
             .clamp((60.0 * cw).min(vw - 24.0), (180.0 * cw).min(vw - 24.0))
@@ -946,17 +1083,17 @@ impl SceneBuilder {
         let mx = ((vw - modal_w) * 0.5).round();
         let my = ((vh - modal_h) * 0.44).max(16.0).round();
 
-        let surface = rgba_from_srgb(SURFACE_BG_SRGB, 1.0);
-        let elevated = rgba_from_srgb(SURFACE_ELEVATED_SRGB, 1.0);
-        let border = rgba_from_srgb(SURFACE_BORDER_SRGB, 0.95);
+        let surface = rgba_from_srgb(palette.surface, 1.0);
+        let elevated = rgba_from_srgb(palette.elevated, 1.0);
+        let border = rgba_from_srgb(palette.border, 0.95);
         let accent = rgba_from_srgb(ACCENT_SRGB, 1.0);
         let fg = rgba_from_srgb(default_fg, 1.0);
-        let muted = rgba_from_srgb(MUTED_FG_SRGB, 1.0);
+        let muted = rgba_from_srgb(palette.muted, 1.0);
         let match_fg = rgba_from_srgb(color_to_srgb(ui.picker_match.fg, ACCENT_YELLOW_SRGB), 1.0);
 
         // Main modal container with rounded corners & deep soft shadow.
         self.overlay_quads.push(QuadInstance::panel(
-            mx, my, modal_w, modal_h, surface, border, 14.0, 1.25, 32.0, 0.60,
+            mx, my, modal_w, modal_h, surface, border, 14.0, 1.25, 34.0, 0.62,
         ));
         // Subtle specular top highlight.
         self.overlay_quads.push(QuadInstance::rounded(
@@ -964,7 +1101,7 @@ impl SceneBuilder {
             my + 1.0,
             modal_w - 28.0,
             1.0,
-            rgba_from_srgb(SPECULAR_HIGHLIGHT_SRGB, 0.22),
+            rgba_from_srgb(palette.specular, 0.24),
             0.5,
         ));
 
@@ -989,7 +1126,7 @@ impl SceneBuilder {
         let header_ty = my + (header_h - ch) * 0.5;
         let title = editor.picker_title();
         let title_pad = cw * 0.8;
-        let title_w = (title.chars().count() as f32 * cw + title_pad * 2.0).min(modal_w * 0.28);
+        let title_w = (overlay_width(title) as f32 * cw + title_pad * 2.0).min(modal_w * 0.28);
         let title_x = mx + 14.0;
         self.overlay_quads.push(QuadInstance::panel(
             title_x,
@@ -997,7 +1134,7 @@ impl SceneBuilder {
             title_w,
             ch * 1.15,
             with_alpha(accent, 0.16),
-            with_alpha(accent, 0.34),
+            with_alpha(accent, 0.36),
             7.0,
             1.0,
             0.0,
@@ -1024,15 +1161,19 @@ impl SceneBuilder {
         } else {
             format!("{} / {}", picker.matched(), picker.total())
         };
-        let count_w = count_str.len() as f32 * cw + cw * 1.4;
+        let count_w = overlay_width(&count_str) as f32 * cw + cw * 1.4;
         let count_x = mx + modal_w - count_w - 14.0;
-        self.overlay_quads.push(QuadInstance::rounded(
+        self.overlay_quads.push(QuadInstance::panel(
             count_x,
             my + (header_h - ch * 1.1) * 0.5,
             count_w,
             ch * 1.1,
-            rgba_from_srgb(DEFAULT_BG_SRGB, 0.85),
+            rgba_from_srgb(default_bg, 0.85),
+            with_alpha(border, 0.65),
             6.0,
+            1.0,
+            0.0,
+            0.0,
         ));
         draw_str_overlay(
             &mut self.overlay_glyphs,
@@ -1052,7 +1193,7 @@ impl SceneBuilder {
         let q_avail = (count_x - q_x - cw).max(cw * 4.0);
         let query = picker.query();
         let q_cur_byte = picker.query_cursor().min(query.len());
-        let q_cur_cols = query[..q_cur_byte].graphemes(true).count();
+        let q_cur_cols = overlay_width(&query[..q_cur_byte]);
         let q_max_cols = (q_avail / cw).floor().max(1.0) as usize;
         let q_skip = q_cur_cols.saturating_sub(q_max_cols.saturating_sub(1));
         if query.is_empty() {
@@ -1069,25 +1210,21 @@ impl SceneBuilder {
                 true,
             );
         } else {
-            let vis: String = query
-                .graphemes(true)
-                .skip(q_skip)
-                .take(q_max_cols)
-                .collect();
-            draw_str_overlay(
+            draw_str_overlay_skipped(
                 &mut self.overlay_glyphs,
                 atlas,
                 queue,
                 q_x,
                 header_ty,
-                q_avail,
-                &vis,
+                q_max_cols,
+                q_skip,
+                query,
                 fg,
                 false,
                 false,
             );
         }
-        let q_cursor_x = q_x + (q_cur_cols - q_skip) as f32 * cw;
+        let q_cursor_x = q_x + q_cur_cols.saturating_sub(q_skip) as f32 * cw;
         self.overlay_quads.push(QuadInstance::panel(
             q_cursor_x,
             header_ty + 1.5,
@@ -1098,12 +1235,20 @@ impl SceneBuilder {
             1.0,
             0.0,
             4.0,
-            0.35,
+            0.38,
         ));
+
+        // Optional compact footer hint bar when the modal is tall enough.
+        let show_footer = modal_h >= ch * 16.0;
+        let footer_h = if show_footer {
+            (ch * 1.45).round()
+        } else {
+            0.0
+        };
 
         // Body area: left results list + optional right preview pane.
         let body_y = my + header_h + 1.0;
-        let body_h = (modal_h - header_h - 2.0).max(ch);
+        let body_h = (modal_h - header_h - footer_h - 2.0).max(ch);
         let show_preview = picker.preview_shown() && modal_w >= 90.0 * cw;
         let list_w = if show_preview {
             (modal_w * 0.44).round()
@@ -1138,7 +1283,7 @@ impl SceneBuilder {
                 );
             }
         } else {
-            let inner_list_w = list_w - 24.0;
+            let inner_list_w = list_w - 28.0;
             for (slot, row_idx) in (scroll..rows.len()).take(visible_rows).enumerate() {
                 let ry = body_y + list_pad + slot as f32 * row_h;
                 let ty = ry + (row_h - ch) * 0.5;
@@ -1147,10 +1292,10 @@ impl SceneBuilder {
                     self.overlay_quads.push(QuadInstance::panel(
                         mx + 10.0,
                         ry + 1.0,
-                        list_w - 22.0,
+                        list_w - 24.0,
                         row_h - 2.0,
-                        rgba_from_srgb(SURFACE_HOVER_SRGB, 0.92),
-                        with_alpha(accent, 0.45),
+                        rgba_from_srgb(palette.hover, 0.94),
+                        with_alpha(accent, 0.46),
                         7.0,
                         1.0,
                         0.0,
@@ -1174,7 +1319,9 @@ impl SceneBuilder {
                 let right = mx + 14.0 + inner_list_w;
                 let mut hi = 0usize;
                 for (byte_idx, g) in item.label.grapheme_indices(true) {
-                    if x + cw > right {
+                    let cells = overlay_cells(g);
+                    let gw = cw * cells as f32;
+                    if x + gw > right {
                         break;
                     }
                     let end_byte = byte_idx + g.len();
@@ -1186,8 +1333,15 @@ impl SceneBuilder {
                         .get(hi)
                         .is_some_and(|&b| (b as usize) < end_byte);
                     let color = if matched { match_fg } else { fg };
-                    if let Some(entry) =
-                        atlas.get_or_rasterize(queue, g, matched || selected, false)
+                    let sym = if g.chars().any(char::is_control) {
+                        "\u{fffd}"
+                    } else {
+                        g
+                    };
+                    if sym != " "
+                        && cells > 0
+                        && let Some(entry) =
+                            atlas.get_or_rasterize(queue, sym, matched || selected, false)
                     {
                         self.overlay_glyphs.push(GlyphInstance::new(
                             [
@@ -1201,7 +1355,7 @@ impl SceneBuilder {
                             entry.is_color,
                         ));
                     }
-                    x += cw;
+                    x += gw;
                 }
                 if !item.detail.is_empty() && x + cw * 2.0 < right {
                     let detail = item.detail.lines().next().unwrap_or("");
@@ -1225,12 +1379,21 @@ impl SceneBuilder {
                 let thumb_h = (track_h * (visible_rows as f32 / rows.len() as f32)).max(28.0);
                 let frac = scroll as f32 / (rows.len() - visible_rows).max(1) as f32;
                 let thumb_y = body_y + list_pad + frac * (track_h - thumb_h);
+                let track_x = mx + list_w - 8.0;
                 self.overlay_quads.push(QuadInstance::rounded(
-                    mx + list_w - 7.5,
+                    track_x,
+                    body_y + list_pad,
+                    4.0,
+                    track_h,
+                    with_alpha(border, 0.32),
+                    2.0,
+                ));
+                self.overlay_quads.push(QuadInstance::rounded(
+                    track_x,
                     thumb_y,
                     4.0,
                     thumb_h,
-                    with_alpha(accent, 0.5),
+                    with_alpha(accent, 0.56),
                     2.0,
                 ));
             }
@@ -1243,22 +1406,23 @@ impl SceneBuilder {
                 .push(QuadInstance::solid(px, body_y, 1.0, body_h, border));
 
             if let Some(item) = picker.item(cur) {
-                // Preview sub-header bar showing the previewed item name.
-                let sub_h = (ch * 1.45).round();
+                // Preview sub-header bar showing the relative path / preview title.
+                let sub_h = (ch * 1.48).round();
                 self.overlay_quads.push(QuadInstance::solid(
                     px + 1.0,
                     body_y,
                     pw - 2.0,
                     sub_h,
-                    rgba_from_srgb(DEFAULT_BG_SRGB, 0.55),
+                    rgba_from_srgb(default_bg, 0.55),
                 ));
                 self.overlay_quads.push(QuadInstance::solid(
                     px + 1.0,
                     body_y + sub_h,
                     pw - 2.0,
                     1.0,
-                    with_alpha(border, 0.7),
+                    with_alpha(border, 0.72),
                 ));
+                let preview_name = preview_title(editor, item);
                 draw_str_overlay(
                     &mut self.overlay_glyphs,
                     atlas,
@@ -1266,8 +1430,8 @@ impl SceneBuilder {
                     px + 14.0,
                     body_y + (sub_h - ch) * 0.5,
                     pw - 28.0,
-                    &item.label,
-                    rgba_from_srgb(ACCENT_CYAN_SRGB, 0.9),
+                    &preview_name,
+                    rgba_from_srgb(ACCENT_CYAN_SRGB, 0.94),
                     true,
                     false,
                 );
@@ -1281,12 +1445,45 @@ impl SceneBuilder {
                         pw - 26.0,
                         body_h - sub_h - 16.0,
                     ),
+                    palette,
                     default_fg,
                     default_bg,
                     atlas,
                     queue,
                 );
             }
+        }
+
+        if show_footer {
+            let fy = my + modal_h - footer_h;
+            self.overlay_quads.push(QuadInstance::solid(
+                mx + 1.0,
+                fy,
+                modal_w - 2.0,
+                1.0,
+                with_alpha(border, 0.75),
+            ));
+            self.overlay_quads.push(QuadInstance::rounded(
+                mx + 1.0,
+                fy + 1.0,
+                modal_w - 2.0,
+                footer_h - 2.0,
+                with_alpha(elevated, 0.75),
+                12.0,
+            ));
+            let hints = "↑↓ navigate   ·   Enter open   ·   C-t toggle preview   ·   Esc close";
+            draw_str_overlay(
+                &mut self.overlay_glyphs,
+                atlas,
+                queue,
+                mx + 16.0,
+                fy + (footer_h - ch) * 0.5,
+                modal_w - 32.0,
+                hints,
+                with_alpha(muted, 0.82),
+                false,
+                false,
+            );
         }
     }
 
@@ -1295,8 +1492,9 @@ impl SceneBuilder {
         &mut self,
         editor: &Editor,
         picker: &Picker,
-        item: &flash_core::picker::PickerItem,
+        item: &PickerItem,
         (x, y, w, h): (f32, f32, f32, f32),
+        palette: &GuiPalette,
         default_fg: [u8; 3],
         default_bg: [u8; 3],
         atlas: &mut GlyphAtlas,
@@ -1305,51 +1503,18 @@ impl SceneBuilder {
         let m = atlas.metrics();
         let cw = m.width;
         let ch = m.height;
-        let muted = rgba_from_srgb(MUTED_FG_SRGB, 1.0);
+        let muted = rgba_from_srgb(palette.muted, 1.0);
         let accent = rgba_from_srgb(ACCENT_SRGB, 1.0);
+        let border = rgba_from_srgb(palette.border, 0.45);
 
-        let (text_ref, spans, target_line, placeholder): (
-            Option<&Text>,
-            &[SyntaxSpan],
-            Option<usize>,
-            Option<&str>,
-        ) = match &item.target {
-            PickTarget::Path(path) => match picker.preview_of(path) {
-                Some(Preview::Text(t)) => (Some(t), picker.preview_spans(path), None, None),
-                Some(other) => (None, &[], None, other.placeholder()),
-                None => (None, &[], None, Some("Loading preview…")),
-            },
-            PickTarget::Place { path, line_col, .. } => {
-                // `LineCol` is 1-based; the preview counts from 0.
-                let line = line_col.map(|lc| (lc.line as usize).saturating_sub(1));
-                match picker.preview_of(path) {
-                    Some(Preview::Text(t)) => (Some(t), picker.preview_spans(path), line, None),
-                    Some(other) => (None, &[], line, other.placeholder()),
-                    None => (None, &[], line, Some("Loading preview…")),
-                }
-            }
-            PickTarget::Document(doc_id) => match editor.document(*doc_id) {
-                Some(doc) => (
-                    Some(doc.text()),
-                    doc.syntax_spans(0..doc.text().byte_len()),
-                    None,
-                    None,
-                ),
-                None => (None, &[], None, Some("Document closed")),
-            },
-            PickTarget::Lsp(loc) => match picker.preview_of(&loc.path) {
-                Some(Preview::Text(t)) => (
-                    Some(t),
-                    picker.preview_spans(&loc.path),
-                    usize::try_from(loc.line).ok(),
-                    None,
-                ),
-                Some(other) => (None, &[], None, other.placeholder()),
-                None => (None, &[], None, Some("Loading preview…")),
-            },
-            PickTarget::Command(cmd) => (None, &[], None, Some(cmd.as_str())),
-            _ => (None, &[], None, None),
-        };
+        let PreviewSource {
+            text: text_ref,
+            doc: doc_ref,
+            spans: own_spans,
+            line: target_line,
+            tab: tab_width,
+            placeholder,
+        } = preview_source(editor, picker, item);
 
         let Some(text) = text_ref else {
             if let Some(note) = placeholder {
@@ -1376,9 +1541,15 @@ impl SceneBuilder {
             .unwrap_or(0)
             .min(total_lines.saturating_sub(1));
 
-        let gutter_w = cw * 5.0;
-        let code_x = x + gutter_w + cw * 0.8;
-        let code_w = (w - gutter_w - cw).max(cw);
+        let gutter_w = cw * 4.5;
+        let divider_x = x + gutter_w + cw * 0.4;
+        let code_x = divider_x + cw * 0.8;
+        let code_w = (x + w - code_x).max(cw);
+        let max_code_cols = (code_w / cw).floor().max(1.0) as usize;
+
+        // Subtle vertical hairline separating preview line numbers from code.
+        self.overlay_quads
+            .push(QuadInstance::solid(divider_x, y, 1.0, h, border));
 
         for (row_i, line_no) in (first_line..total_lines).take(max_lines).enumerate() {
             let ly = y + row_i as f32 * ch;
@@ -1405,7 +1576,7 @@ impl SceneBuilder {
                 if is_target {
                     accent
                 } else {
-                    with_alpha(muted, 0.7)
+                    with_alpha(muted, 0.68)
                 },
                 is_target,
                 false,
@@ -1414,56 +1585,79 @@ impl SceneBuilder {
             let Ok(range) = text.line_range(line_no) else {
                 continue;
             };
-            let Ok(slice) = text.slice(range.clone()) else {
+            let spans: &[SyntaxSpan] = match doc_ref {
+                Some(doc) => doc.syntax_spans(range.clone()),
+                None => {
+                    let lo = own_spans.partition_point(|s| s.end <= range.start);
+                    let hi = lo + own_spans[lo..].partition_point(|s| s.start < range.end);
+                    &own_spans[lo..hi]
+                }
+            };
+            let Ok(graphemes) = text.graphemes(range.start, Direction::Forward) else {
                 continue;
             };
-            let line_str = slice.to_string();
-            let mut next_span = spans.partition_point(|s| s.end <= range.start);
-            let mut gx = code_x;
-            let right = code_x + code_w;
-            for (rel_byte, g) in line_str.grapheme_indices(true) {
-                if gx + cw > right {
+            let mut next_span = 0usize;
+            let mut abs_byte = range.start;
+            let mut col = 0usize;
+            for g in graphemes {
+                if abs_byte >= range.end || col >= max_code_cols {
                     break;
                 }
-                if g == "\t" {
-                    gx += cw * 4.0;
-                    continue;
+                let g_len = g.len();
+                let cells = if g == "\t" {
+                    grapheme_width("\t", col, tab_width)
+                } else {
+                    overlay_cells(&g)
+                };
+                if col + cells > max_code_cols {
+                    break;
                 }
-                let abs_byte = range.start + rel_byte;
-                while next_span < spans.len() && spans[next_span].end <= abs_byte {
-                    next_span += 1;
+                if g != "\t" && cells > 0 {
+                    while next_span < spans.len() && spans[next_span].end <= abs_byte {
+                        next_span += 1;
+                    }
+                    let style = spans
+                        .get(next_span)
+                        .filter(|s| s.start <= abs_byte)
+                        .map(|s| editor.scope_style(s.scope))
+                        .unwrap_or_default();
+                    let fg = resolve_fg(style, default_fg, default_bg);
+                    let bold = style.attributes.contains(Attributes::BOLD);
+                    let italic = style.attributes.contains(Attributes::ITALIC);
+                    let sym = if g.chars().any(char::is_control) {
+                        "\u{fffd}"
+                    } else {
+                        g.as_ref()
+                    };
+                    if sym != " "
+                        && let Some(entry) = atlas.get_or_rasterize(queue, sym, bold, italic)
+                    {
+                        let gx = code_x + col as f32 * cw;
+                        self.overlay_glyphs.push(GlyphInstance::new(
+                            [
+                                gx + entry.offset_x,
+                                ly + entry.offset_y,
+                                entry.width,
+                                entry.height,
+                            ],
+                            entry.uv,
+                            fg,
+                            entry.is_color,
+                        ));
+                    }
                 }
-                let style = spans
-                    .get(next_span)
-                    .filter(|s| s.start <= abs_byte)
-                    .map(|s| editor.scope_style(s.scope))
-                    .unwrap_or(Style::default());
-                let (fg, _) = resolve_style(style, default_fg, default_bg);
-                let bold = style.attributes.contains(Attributes::BOLD);
-                let italic = style.attributes.contains(Attributes::ITALIC);
-                if let Some(entry) = atlas.get_or_rasterize(queue, g, bold, italic) {
-                    self.overlay_glyphs.push(GlyphInstance::new(
-                        [
-                            gx + entry.offset_x,
-                            ly + entry.offset_y,
-                            entry.width,
-                            entry.height,
-                        ],
-                        entry.uv,
-                        fg,
-                        entry.is_color,
-                    ));
-                }
-                gx += cw;
+                col += cells;
+                abs_byte += g_len;
             }
         }
     }
 
-    /// Renders bottom-right floating notification toast pills.
+    /// Renders bottom-right floating notification toast pills with left accent stripes.
     fn draw_floating_toasts(
         &mut self,
         editor: &Editor,
         (vw, vh): (f32, f32),
+        palette: &GuiPalette,
         default_fg: [u8; 3],
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
@@ -1472,10 +1666,11 @@ impl SceneBuilder {
         let pad_x = 14.0;
         let pad_y = 8.0;
         let gap = 8.0;
+        let stripe_w = 3.0;
         let mut bottom = vh - m.height - 16.0;
         for toast in editor.toasts().iter().rev() {
-            let text_w = (toast.text.graphemes(true).count() as f32 * m.width).min(vw * 0.5);
-            let card_w = text_w + pad_x * 2.0;
+            let text_w = (overlay_width(&toast.text) as f32 * m.width).min(vw * 0.5);
+            let card_w = text_w + pad_x * 2.0 + stripe_w + 4.0;
             let card_h = m.height + pad_y * 2.0;
             let y = bottom - card_h;
             if y < 12.0 {
@@ -1483,21 +1678,40 @@ impl SceneBuilder {
             }
             let x = vw - card_w - 16.0;
             let style = editor.scope_style(toast.scope);
-            let accent = rgba_from_srgb(color_to_srgb(style.fg, ACCENT_SRGB), 0.72);
+            let accent_srgb = color_to_srgb(style.fg, ACCENT_SRGB);
+            let accent = rgba_from_srgb(accent_srgb, 0.72);
             // Opaque: in linear light a few percent of bright text behind a dark
             // card shows plainly once encoded to sRGB.
             let bg = with_alpha(
-                mix_rgba(rgba_from_srgb(SURFACE_ELEVATED_SRGB, 1.0), accent, 0.08),
+                mix_rgba(rgba_from_srgb(palette.elevated, 1.0), accent, 0.07),
                 1.0,
             );
             self.overlay_quads.push(QuadInstance::panel(
-                x, y, card_w, card_h, bg, accent, 9.0, 1.1, 16.0, 0.42,
+                x,
+                y,
+                card_w,
+                card_h,
+                bg,
+                with_alpha(accent, 0.55),
+                9.0,
+                1.1,
+                18.0,
+                0.44,
+            ));
+            // Crisp left accent stripe inside the toast card.
+            self.overlay_quads.push(QuadInstance::rounded(
+                x + 4.0,
+                y + 5.0,
+                stripe_w,
+                card_h - 10.0,
+                rgba_from_srgb(accent_srgb, 0.95),
+                1.5,
             ));
             draw_str_overlay(
                 &mut self.overlay_glyphs,
                 atlas,
                 queue,
-                x + pad_x,
+                x + pad_x + stripe_w + 2.0,
                 y + pad_y,
                 text_w,
                 &toast.text,
@@ -1510,7 +1724,136 @@ impl SceneBuilder {
     }
 }
 
-/// Draws a single-line string into `glyphs`, returning the final `x` position.
+/// What the picker preview shows, chosen as the TUI picker chooses it: an
+/// open document at its place, a plugin item's own text, else the read
+/// file (at its line for a place or a language server location).
+struct PreviewSource<'a> {
+    text: Option<&'a Text>,
+    /// The open document: its own highlights are used.
+    doc: Option<&'a Document>,
+    /// Highlights of `text` when it is not an open document.
+    spans: &'a [SyntaxSpan],
+    /// The line to center and mark.
+    line: Option<usize>,
+    tab: NonZeroU8,
+    /// Shown when there is no text.
+    placeholder: Option<&'a str>,
+}
+
+impl<'a> PreviewSource<'a> {
+    fn text(text: &'a Text, spans: &'a [SyntaxSpan], line: Option<usize>, tab: NonZeroU8) -> Self {
+        Self {
+            text: Some(text),
+            doc: None,
+            spans,
+            line,
+            tab,
+            placeholder: None,
+        }
+    }
+
+    fn placeholder(placeholder: Option<&'a str>, tab: NonZeroU8) -> Self {
+        Self {
+            text: None,
+            doc: None,
+            spans: &[],
+            line: None,
+            tab,
+            placeholder,
+        }
+    }
+}
+
+fn preview_source<'a>(
+    editor: &'a Editor,
+    picker: &'a Picker,
+    item: &'a PickerItem,
+) -> PreviewSource<'a> {
+    let tab = editor.tab_width();
+    if let Some((doc_id, at, view)) = editor.picker_preview_place() {
+        let Some(doc) = editor.document(doc_id) else {
+            return PreviewSource::placeholder(Some("Document closed"), tab);
+        };
+        let text = doc.text();
+        let tab = match editor
+            .options()
+            .get(OptionId::TAB_WIDTH, view, Some(doc_id))
+        {
+            Some(OptionValue::Int(n)) => u8::try_from(n).ok().and_then(NonZeroU8::new),
+            _ => None,
+        }
+        .unwrap_or(tab);
+        // A buffer row previews its document where its cursor is, but
+        // only a place (a jump, a match, a location) marks its line.
+        let marks_line = matches!(
+            item.target,
+            PickTarget::Jump { .. } | PickTarget::Place { .. } | PickTarget::Lsp(_)
+        );
+        let line = marks_line.then(|| text.line_of_offset(at).ok()).flatten();
+        return PreviewSource {
+            doc: Some(doc),
+            ..PreviewSource::text(text, &[], line, tab)
+        };
+    }
+    // A plugin's item: its own text.
+    if let Some(text) = editor.picker_preview_text() {
+        return PreviewSource::text(text, editor.picker_preview_text_spans(), None, tab);
+    }
+    let in_file = |path: &'a std::path::Path, line: Option<usize>| match picker.preview_of(path) {
+        Some(Preview::Text(t)) => PreviewSource::text(t, picker.preview_spans(path), line, tab),
+        Some(other) => PreviewSource::placeholder(other.placeholder(), tab),
+        None => PreviewSource::placeholder(Some("Loading preview…"), tab),
+    };
+    match &item.target {
+        PickTarget::Path(path) => in_file(path, None),
+        // `LineCol` is 1-based; the preview counts from 0.
+        PickTarget::Place { path, line_col, .. } => in_file(
+            path,
+            line_col.map(|lc| (lc.line as usize).saturating_sub(1)),
+        ),
+        PickTarget::Lsp(loc) => in_file(&loc.path, usize::try_from(loc.line).ok()),
+        PickTarget::Document(id) => match editor.document(*id) {
+            Some(doc) => PreviewSource {
+                doc: Some(doc),
+                ..PreviewSource::text(doc.text(), &[], None, tab)
+            },
+            None => PreviewSource::placeholder(Some("Document closed"), tab),
+        },
+        PickTarget::Command(cmd) => PreviewSource::placeholder(Some(cmd.as_str()), tab),
+        _ => PreviewSource::placeholder(None, tab),
+    }
+}
+
+/// Relative path or document title for the picker preview header.
+fn preview_title(editor: &Editor, item: &PickerItem) -> String {
+    let doc = match &item.target {
+        PickTarget::Document(doc) | PickTarget::Jump { doc, .. } => Some(*doc),
+        PickTarget::Place {
+            open: Some((doc, _)),
+            ..
+        } => Some(*doc),
+        _ => None,
+    };
+    let path = match &item.target {
+        PickTarget::Place { path, .. } | PickTarget::Path(path) => Some(path.as_path()),
+        PickTarget::Lsp(l) => Some(l.path.as_path()),
+        _ => None,
+    };
+    let path = path.or_else(|| editor.document(doc?)?.path());
+    if let Some(path) = path {
+        let shown = editor
+            .working_dir()
+            .and_then(|dir| path.strip_prefix(dir).ok())
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .unwrap_or(path);
+        return shown.display().to_string();
+    }
+    doc.and_then(|d| editor.document(d)?.name().map(str::to_owned))
+        .unwrap_or_else(|| item.label.clone())
+}
+
+/// Draws a single-line string into `glyphs` using display column widths,
+/// sanitizing control chars and returning the final `x` position.
 #[allow(clippy::too_many_arguments)]
 fn draw_str_overlay(
     glyphs: &mut Vec<GlyphInstance>,
@@ -1525,15 +1868,34 @@ fn draw_str_overlay(
     italic: bool,
 ) -> f32 {
     let cw = atlas.metrics().width;
+    let max_cols = (max_w / cw).floor().max(0.0) as usize;
+    if max_cols == 0 {
+        return x0;
+    }
+    let total_cols = overlay_width(text);
+    let fits = total_cols <= max_cols;
+    let limit = if fits {
+        max_cols
+    } else {
+        max_cols.saturating_sub(1)
+    };
     let mut x = x0;
-    // Text that does not fit ends in `…` in its last cell.
-    let cols = (max_w / cw).floor().max(0.0) as usize;
-    let fits = text.graphemes(true).nth(cols).is_none();
-    let shown = if fits { cols } else { cols.saturating_sub(1) };
-    let ellipsis = (!fits && cols > 0).then_some("…");
-    for g in text.graphemes(true).take(shown).chain(ellipsis) {
-        if g != " "
-            && let Some(entry) = atlas.get_or_rasterize(queue, g, bold, italic)
+    let mut col = 0usize;
+    for g in text.graphemes(true) {
+        let cells = overlay_cells(g);
+        if col + cells > limit {
+            break;
+        }
+        let sym = if g == "\t" {
+            " "
+        } else if g.chars().any(char::is_control) {
+            "\u{fffd}"
+        } else {
+            g
+        };
+        if sym != " "
+            && cells > 0
+            && let Some(entry) = atlas.get_or_rasterize(queue, sym, bold, italic)
         {
             glyphs.push(GlyphInstance::new(
                 [
@@ -1547,7 +1909,92 @@ fn draw_str_overlay(
                 entry.is_color,
             ));
         }
+        x += cw * cells as f32;
+        col += cells;
+    }
+    if !fits && let Some(entry) = atlas.get_or_rasterize(queue, "…", bold, italic) {
+        glyphs.push(GlyphInstance::new(
+            [
+                x + entry.offset_x,
+                y + entry.offset_y,
+                entry.width,
+                entry.height,
+            ],
+            entry.uv,
+            color,
+            entry.is_color,
+        ));
         x += cw;
     }
     x
+}
+
+/// Draws a horizontally scrolled single-line input string, skipping the first
+/// `skip_cols` display columns and drawing up to `max_cols` display columns.
+#[allow(clippy::too_many_arguments)]
+fn draw_str_overlay_skipped(
+    glyphs: &mut Vec<GlyphInstance>,
+    atlas: &mut GlyphAtlas,
+    queue: &wgpu::Queue,
+    x0: f32,
+    y: f32,
+    max_cols: usize,
+    skip_cols: usize,
+    text: &str,
+    color: [f32; 4],
+    bold: bool,
+    italic: bool,
+) {
+    let cw = atlas.metrics().width;
+    let mut col = 0usize;
+    let end_col = skip_cols.saturating_add(max_cols);
+    for g in text.graphemes(true) {
+        let cells = overlay_cells(g);
+        let next_col = col + cells;
+        if next_col > end_col {
+            break;
+        }
+        if col >= skip_cols && cells > 0 {
+            let sym = if g == "\t" {
+                " "
+            } else if g.chars().any(char::is_control) {
+                "\u{fffd}"
+            } else {
+                g
+            };
+            if sym != " "
+                && let Some(entry) = atlas.get_or_rasterize(queue, sym, bold, italic)
+            {
+                let x = x0 + (col - skip_cols) as f32 * cw;
+                glyphs.push(GlyphInstance::new(
+                    [
+                        x + entry.offset_x,
+                        y + entry.offset_y,
+                        entry.width,
+                        entry.height,
+                    ],
+                    entry.uv,
+                    color,
+                    entry.is_color,
+                ));
+            }
+        }
+        col = next_col;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{overlay_cells, overlay_width};
+
+    #[test]
+    fn overlay_widths_are_display_cells() {
+        assert_eq!(overlay_width("abc"), 3);
+        assert_eq!(overlay_width("日本"), 4, "wide characters take two cells");
+        assert_eq!(overlay_width("e\u{301}"), 1, "a cluster is one cell");
+        // Control characters are drawn as one replacement cell.
+        assert_eq!(overlay_cells("\t"), 1);
+        assert_eq!(overlay_cells("\u{1b}"), 1);
+        assert_eq!(overlay_width("Tab ↹"), 5);
+    }
 }

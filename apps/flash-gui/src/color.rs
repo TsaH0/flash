@@ -1,4 +1,4 @@
-//! Theme color conversion (sRGB -> linear RGBA for wgpu) and premium GUI palette.
+//! Theme color conversion (sRGB -> linear RGBA for wgpu) and adaptive GUI palette.
 
 use std::sync::LazyLock;
 
@@ -22,6 +22,87 @@ pub const ACCENT_GREEN_SRGB: [u8; 3] = [0x9e, 0xce, 0x6a];
 pub const ACCENT_YELLOW_SRGB: [u8; 3] = [0xe0, 0xaf, 0x68];
 pub const ACCENT_RED_SRGB: [u8; 3] = [0xf7, 0x76, 0x8e];
 pub const MUTED_FG_SRGB: [u8; 3] = [0x72, 0x7b, 0x9e];
+
+/// Adaptive surface palette derived from the active theme's background and foreground.
+/// Uses the tuned deep-midnight swatches for the default theme, and smoothly derives
+/// cohesive layered surfaces for any custom dark or light theme.
+#[derive(Debug, Clone, Copy)]
+pub struct GuiPalette {
+    pub surface: [u8; 3],
+    pub elevated: [u8; 3],
+    pub hover: [u8; 3],
+    pub border: [u8; 3],
+    pub muted: [u8; 3],
+    pub specular: [u8; 3],
+    pub scrim_alpha: f32,
+}
+
+impl GuiPalette {
+    pub fn from_theme(bg: [u8; 3], fg: [u8; 3]) -> Self {
+        if bg == DEFAULT_BG_SRGB {
+            return Self {
+                surface: SURFACE_BG_SRGB,
+                elevated: SURFACE_ELEVATED_SRGB,
+                hover: SURFACE_HOVER_SRGB,
+                border: SURFACE_BORDER_SRGB,
+                muted: MUTED_FG_SRGB,
+                specular: SPECULAR_HIGHLIGHT_SRGB,
+                scrim_alpha: 0.44,
+            };
+        }
+        let luma =
+            0.2126 * f32::from(bg[0]) + 0.7152 * f32::from(bg[1]) + 0.0722 * f32::from(bg[2]);
+        let is_light = luma > 128.0;
+        let step_target = if is_light {
+            [0x00, 0x00, 0x00]
+        } else {
+            [0xff, 0xff, 0xff]
+        };
+        let surface = if is_light {
+            blend_srgb(bg, [0xff, 0xff, 0xff], 0.55)
+        } else {
+            blend_srgb(bg, step_target, 0.04)
+        };
+        let elevated = if is_light {
+            blend_srgb(bg, step_target, 0.04)
+        } else {
+            blend_srgb(bg, step_target, 0.08)
+        };
+        let hover = blend_srgb(bg, step_target, if is_light { 0.09 } else { 0.13 });
+        let border = blend_srgb(bg, fg, if is_light { 0.22 } else { 0.20 });
+        let muted = blend_srgb(bg, fg, 0.52);
+        let specular = if is_light {
+            [0xff, 0xff, 0xff]
+        } else {
+            blend_srgb(fg, ACCENT_SRGB, 0.45)
+        };
+        Self {
+            surface,
+            elevated,
+            hover,
+            border,
+            muted,
+            specular,
+            scrim_alpha: if is_light { 0.22 } else { 0.44 },
+        }
+    }
+}
+
+#[inline]
+pub fn blend_srgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let inv = 1.0 - t;
+    [
+        (f32::from(a[0]) * inv + f32::from(b[0]) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f32::from(a[1]) * inv + f32::from(b[1]) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f32::from(a[2]) * inv + f32::from(b[2]) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+    ]
+}
 
 /// 16 ANSI colors (standard + bright) tuned for crisp contrast on dark surfaces.
 const ANSI_16: [[u8; 3]; 16] = [
@@ -102,24 +183,31 @@ pub fn color_to_srgb(color: Color, default: [u8; 3]) -> [u8; 3] {
     }
 }
 
-/// Resolves `(fg, bg)` linear RGBA colors for a `Style`, applying `REVERSE` and `DIM`.
+/// Resolves only the background linear RGBA for a `Style` (fast path for grid background pass).
 #[inline]
-pub fn resolve_style(
-    style: Style,
-    default_fg: [u8; 3],
-    default_bg: [u8; 3],
-) -> ([f32; 4], [f32; 4]) {
-    let mut fg = color_to_srgb(style.fg, default_fg);
-    let mut bg = color_to_srgb(style.bg, default_bg);
-    if style.attributes.contains(Attributes::REVERSE) {
-        std::mem::swap(&mut fg, &mut bg);
-    }
+pub fn resolve_bg(style: Style, default_fg: [u8; 3], default_bg: [u8; 3]) -> [f32; 4] {
+    let bg = if style.attributes.contains(Attributes::REVERSE) {
+        color_to_srgb(style.fg, default_fg)
+    } else {
+        color_to_srgb(style.bg, default_bg)
+    };
+    rgba_from_srgb(bg, 1.0)
+}
+
+/// Resolves only the foreground linear RGBA for a `Style`, applying `REVERSE` and `DIM`.
+#[inline]
+pub fn resolve_fg(style: Style, default_fg: [u8; 3], default_bg: [u8; 3]) -> [f32; 4] {
+    let fg = if style.attributes.contains(Attributes::REVERSE) {
+        color_to_srgb(style.bg, default_bg)
+    } else {
+        color_to_srgb(style.fg, default_fg)
+    };
     let fg_alpha = if style.attributes.contains(Attributes::DIM) {
         0.58
     } else {
         1.0
     };
-    (rgba_from_srgb(fg, fg_alpha), rgba_from_srgb(bg, 1.0))
+    rgba_from_srgb(fg, fg_alpha)
 }
 
 #[inline]
@@ -141,7 +229,9 @@ pub fn mix_rgba(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, indexed_to_srgb, srgb_to_linear};
+    use super::{
+        DEFAULT_BG_SRGB, DEFAULT_FG_SRGB, GuiPalette, decode, indexed_to_srgb, srgb_to_linear,
+    };
 
     #[test]
     fn the_table_is_the_transfer_function() {
@@ -159,5 +249,14 @@ mod tests {
         assert_eq!(indexed_to_srgb(231), [255, 255, 255]);
         assert_eq!(indexed_to_srgb(232), [8, 8, 8]);
         assert_eq!(indexed_to_srgb(255), [238, 238, 238]);
+    }
+
+    #[test]
+    fn adaptive_palette_handles_dark_and_light_themes() {
+        let dark = GuiPalette::from_theme(DEFAULT_BG_SRGB, DEFAULT_FG_SRGB);
+        assert_eq!(dark.scrim_alpha, 0.44);
+        let light = GuiPalette::from_theme([0xf8, 0xf8, 0xf8], [0x20, 0x20, 0x20]);
+        assert!(light.scrim_alpha < dark.scrim_alpha);
+        assert!(light.surface[0] >= 0xf8);
     }
 }
