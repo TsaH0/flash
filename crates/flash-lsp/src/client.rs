@@ -1069,6 +1069,7 @@ impl Manager {
         };
         server.session = session;
         server.pending.clear();
+        server.answers.clear();
         // A new session has nothing open.
         server.closing.clear();
         let spawned = spawn_process(&server.config, &server.root, session, outbound, tx, shared);
@@ -1893,7 +1894,7 @@ fn initialize_params(root: &Path) -> Value {
             "textDocument": {
                 "synchronization": { "dynamicRegistration": false },
                 "publishDiagnostics": { "versionSupport": true },
-                "hover": { "contentFormat": ["plaintext", "markdown"] },
+                "hover": { "contentFormat": ["markdown", "plaintext"] },
                 "definition": { "linkSupport": false },
                 "completion": { "completionItem": { "snippetSupport": false } },
             },
@@ -1927,7 +1928,7 @@ fn spawn_process(
     let taken = Arc::clone(&queued);
     let shutdown = Arc::new(ShutdownReply::default());
     let answered = Arc::clone(&shutdown);
-    thread::Builder::new()
+    if let Err(e) = thread::Builder::new()
         .name("flash-lsp-write".to_owned())
         .spawn(move || {
             for body in outbound {
@@ -1936,8 +1937,13 @@ fn spawn_process(
                     break;
                 }
             }
-        })?;
-    thread::Builder::new()
+        })
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
+    if let Err(e) = thread::Builder::new()
         .name("flash-lsp-read".to_owned())
         .spawn(move || {
             let mut r = BufReader::with_capacity(64 << 10, stdout);
@@ -1964,7 +1970,12 @@ fn spawn_process(
             }
             answered.ended();
             let _ = tx.send(Input::Exited(session));
-        })?;
+        })
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
     Ok(Proc {
         child,
         writer,
@@ -2165,22 +2176,65 @@ impl FloorBoundary for String {
 }
 
 fn hover_text(contents: &Value) -> Option<String> {
+    fn part(v: &Value) -> Option<String> {
+        match v {
+            // Legacy MarkedString: a string is Markdown, a language/value pair is code.
+            Value::String(s) => Some(hover_markdown(s)),
+            Value::Object(o) => {
+                let value = o.get("value")?.as_str()?;
+                Some(
+                    if o.get("kind").and_then(Value::as_str) == Some("markdown") {
+                        hover_markdown(value)
+                    } else {
+                        value.to_owned()
+                    },
+                )
+            }
+            _ => None,
+        }
+    }
     let text = match contents {
-        Value::String(s) => s.clone(),
-        Value::Object(o) => o.get("value").and_then(Value::as_str)?.to_owned(),
-        Value::Array(a) => a
-            .iter()
-            .filter_map(|c| match c {
-                Value::String(s) => Some(s.clone()),
-                Value::Object(o) => o.get("value").and_then(Value::as_str).map(str::to_owned),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
+        Value::Array(a) => a.iter().filter_map(part).collect::<Vec<_>>().join("\n"),
+        v => part(v)?,
     };
-    let text = text.trim().to_owned();
-    (!text.is_empty()).then_some(text)
+    let text = text.trim_end();
+    (!text.trim().is_empty()).then(|| text.to_owned())
+}
+
+/// Flatten Markdown to readable terminal text without interpreting code as markup.
+fn hover_markdown(source: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+    let mut out = String::new();
+    for event in Parser::new(source) {
+        match event {
+            Event::Text(s) | Event::Code(s) | Event::InlineHtml(s) | Event::Html(s) => {
+                out.push_str(&s)
+            }
+            Event::SoftBreak => out.push(' '),
+            Event::HardBreak => out.push('\n'),
+            Event::Start(Tag::Item) => out.push_str("• "),
+            Event::End(TagEnd::Item) => {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::List(_),
+            )
+            | Event::Rule
+                if !out.is_empty() && !out.ends_with("\n\n") =>
+            {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out.truncate(out.trim_end_matches('\n').len());
+    out
 }
 
 /// Completion items kept from one answer, at most (after matching).
@@ -2369,6 +2423,26 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_renders_markdown_but_preserves_literal_code_and_plaintext() {
+        let md = "```rust\ncore::time::Duration\n```\n\n```rust\npub const fn from_millis(millis: u64) -> Duration\n```\n\n---\n\nCreates a `Duration`.";
+        assert_eq!(
+            hover_text(&json!({"kind": "markdown", "value": md})).as_deref(),
+            Some(
+                "core::time::Duration\n\npub const fn from_millis(millis: u64) -> Duration\n\nCreates a Duration."
+            )
+        );
+        assert_eq!(
+            hover_text(&json!({"kind": "plaintext", "value": md})).as_deref(),
+            Some(md)
+        );
+        assert_eq!(
+            hover_text(&json!(["**Example**", {"language":"rust","value":"// `literal`"}]))
+                .as_deref(),
+            Some("Example\n// `literal`")
+        );
+    }
 
     /// The old path: every item sorted and decoded, then matched, then
     /// capped; the raw-first path must give the same items.

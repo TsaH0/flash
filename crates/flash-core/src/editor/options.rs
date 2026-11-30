@@ -72,6 +72,18 @@ impl OptionId {
     /// and Backspace go by indent stops (owner request 2026-11-30,
     /// DECISIONS 165).
     pub const AUTO_INDENT: OptionId = OptionId::at(24);
+    /// Command-line presentation: auto, noice, flow, or classic.
+    pub const CMDLINE_STYLE: OptionId = OptionId::at(25);
+    /// Floating command-line placement: center, top-right, top, or bottom.
+    pub const CMDLINE_POSITION: OptionId = OptionId::at(26);
+    /// Command-line popup border: rounded, single, double, heavy, or none.
+    pub const CMDLINE_BORDER: OptionId = OptionId::at(27);
+    /// Show live command/option suggestions while typing in the command line.
+    pub const CMDLINE_SUGGESTIONS: OptionId = OptionId::at(28);
+    /// The GUI's font family; empty: the system's monospace font.
+    pub const GUI_FONT: OptionId = OptionId::at(29);
+    /// The GUI's font size in logical pixels.
+    pub const GUI_FONT_SIZE: OptionId = OptionId::at(30);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -116,6 +128,41 @@ pub enum OptionValue {
     Int(i64),
     Choice(u16),
     Str(Arc<str>),
+}
+
+/// Command-line presentation style (`cmdline-style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CmdlineStyle {
+    /// Noice-style floating popup in GUI, classic bottom bar in TUI.
+    #[default]
+    Auto,
+    /// Floating Noice.nvim-style popup card with border and attached suggestions.
+    Noice,
+    /// Flow Control-style wide top-anchored command palette with live dropdown.
+    Flow,
+    /// Classic one-line bottom command bar.
+    Classic,
+}
+
+/// Floating command-line position (`cmdline-position`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CmdlinePosition {
+    #[default]
+    Center,
+    TopRight,
+    Top,
+    Bottom,
+}
+
+/// Command-line popup border style (`cmdline-border`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CmdlineBorder {
+    #[default]
+    Rounded,
+    Single,
+    Double,
+    Heavy,
+    None,
 }
 
 /// Where a value is set.
@@ -227,7 +274,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 25] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 31] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -398,6 +445,42 @@ impl Options {
                 "In insert mode, a new line keeps its line's indent (one level more after an opening bracket), a typed closing bracket takes its opener's indent, and Tab and Backspace go by indent levels. The level is the file's (detected), else tab-width spaces.",
                 OptionKind::Bool,
                 OptionValue::Bool(true),
+            ),
+            (
+                "cmdline-style",
+                "Command-line look: auto, noice (floating popup), flow (top command palette), or classic (bottom line).",
+                OptionKind::choice(&["auto", "noice", "flow", "classic"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "cmdline-position",
+                "Where a floating command-line popup appears: center, top-right, top, or bottom.",
+                OptionKind::choice(&["center", "top-right", "top", "bottom"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "cmdline-border",
+                "Border style of the command-line popup: rounded, single, double, heavy, or none.",
+                OptionKind::choice(&["rounded", "single", "double", "heavy", "none"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "cmdline-suggestions",
+                "Show live command and option suggestions while typing in the command line.",
+                OptionKind::Bool,
+                OptionValue::Bool(true),
+            ),
+            (
+                "gui-font",
+                "The GUI's font family (as fc-list names it); empty: the system's monospace font. flash-gui --font overrides it.",
+                OptionKind::Str { max_len: 256 },
+                OptionValue::Str("".into()),
+            ),
+            (
+                "gui-font-size",
+                "The GUI's font size in logical pixels; Ctrl + and Ctrl - zoom from it. flash-gui --font-size overrides it.",
+                OptionKind::Int { min: 8, max: 48 },
+                OptionValue::Int(15),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {

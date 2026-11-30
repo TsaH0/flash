@@ -53,11 +53,12 @@ local function layout(next, width)
         more = #cells - (MAX_ROWS - 1) * columns
         rows = MAX_ROWS
     end
+    local stride = more > 0 and (rows - 1) or rows
     local lines = {}
     for r = 1, rows do
         local parts = {}
         for col = 1, columns do
-            local s = cells[(col - 1) * rows + r]
+            local s = cells[(col - 1) * stride + r]
             if s == nil or (more > 0 and r == rows) then
                 break
             end
@@ -97,7 +98,15 @@ local function show(ed)
         })
         S.rows = #lines
     else
-        ed:panel_set(S.panel, { title = title, size = #lines + 2 })
+        if not pcall(ed.panel_set, ed, S.panel, { title = title, size = #lines + 2 }) then
+            S.panel = ed:panel({
+                kind = "dock",
+                side = "bottom",
+                size = #lines + 2,
+                title = title,
+                panes = { { buffer = S.buf } },
+            })
+        end
         S.rows = #lines
     end
 end

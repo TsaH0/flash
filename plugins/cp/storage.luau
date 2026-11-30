@@ -193,7 +193,8 @@ function M.create_problem(ed, task)
     local id = M.problem_id(task.name)
     local dir = problem_dir(ed, parent, task)
     local previous = read(ed, dir .. "/.cptui/problem.toml")
-    local source = previous and M.decode_meta(previous).source or config.source_for(ed, ext)
+    local old = previous and M.decode_meta(previous)
+    local source = old and old.source or config.source_for(ed, ext)
     local meta = {
         id = id,
         name = task.name or id,
@@ -212,6 +213,18 @@ function M.create_problem(ed, task)
     local tests = {}
     for _, t in ipairs(task.tests or {}) do
         tests[#tests + 1] = { input = t.input or "", expected = t.output or "", kind = "sample" }
+    end
+    -- Received again (review of 13e; owner, 2026-11-30, unlike cptui): the
+    -- samples are refreshed, but the user's custom tests and the status
+    -- stay; with no new samples, the old ones stay too.
+    if old then
+        meta.status = old.status or meta.status
+        local fresh = #tests > 0
+        for _, t in ipairs(M.load_tests(ed, dir)) do
+            if t.kind == "custom" or not fresh then
+                tests[#tests + 1] = t
+            end
+        end
     end
     M.save_meta(ed, dir, meta)
     M.save_tests(ed, dir, tests)

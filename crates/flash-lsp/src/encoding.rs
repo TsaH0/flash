@@ -80,9 +80,22 @@ pub fn from_position(
     flash_core::lsp::offset_of_position(text, line, character, enc == Encoding::Utf16, lone_cr)
 }
 
+fn str_utf16_len(s: &str) -> usize {
+    if s.is_ascii() {
+        return s.len();
+    }
+    let mut units = 0usize;
+    for &b in s.as_bytes() {
+        // Every non-continuation UTF-8 byte contributes 1 UTF-16 code unit;
+        // 4-byte lead bytes (>= 0xF0) add a second surrogate unit.
+        units += usize::from((b & 0xC0) != 0x80) + usize::from(b >= 0xF0);
+    }
+    units
+}
+
 fn utf16_len(text: &Text, range: std::ops::Range<usize>) -> usize {
     text.slice(range)
-        .map(|s| s.chunks().map(|c| c.encode_utf16().count()).sum())
+        .map(|s| s.chunks().map(str_utf16_len).sum())
         .unwrap_or(0)
 }
 

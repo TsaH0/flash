@@ -230,6 +230,10 @@ impl Editor {
     /// Each marker does not grow at its edges and is removed when its text
     /// is deleted; it is drawn in `diagnostic.<severity>`. At most
     /// [`MAX_DIAGNOSTICS`] are kept (the transport caps them too).
+    ///
+    /// While a view of the document is in an insert mode, the batch is
+    /// held instead, and shown when none is (owner, 2026-11-30: a word
+    /// being typed turned red at each prefix; Neovim's default).
     pub fn lsp_diagnostics(&mut self, batch: Diagnostics) -> Effects {
         let Some(document) = self.documents.get(batch.doc) else {
             return Effects::default();
@@ -241,6 +245,19 @@ impl Editor {
         if !current {
             return Effects::default();
         }
+        if self.inserting_in(batch.doc) {
+            if let Some(lsp) = self
+                .documents
+                .get_mut(batch.doc)
+                .and_then(|d| d.lsp_state_mut())
+            {
+                lsp.held = Some(batch);
+            }
+            return Effects::default();
+        }
+        let Some(document) = self.documents.get(batch.doc) else {
+            return Effects::default();
+        };
         let text = document.text().clone();
         let len = text.byte_len();
         let Some(ns) = self.namespace(LSP_NAMESPACE) else {
@@ -309,7 +326,33 @@ impl Editor {
         fx
     }
 
-    /// Removes `doc`'s diagnostic markers.
+    /// Whether a view of `doc` is in an insert mode (one whose unbound
+    /// keys insert).
+    fn inserting_in(&self, doc: DocumentId) -> bool {
+        self.documents.get(doc).is_some_and(|d| {
+            d.views().any(|v| {
+                self.views
+                    .get(v)
+                    .is_some_and(|v| self.modes.flags(v.mode).insert_unbound)
+            })
+        })
+    }
+
+    /// Shows `doc`'s held diagnostics batch once no view of it is in an
+    /// insert mode; dropped if the text changed since it was made.
+    pub(crate) fn release_held_diagnostics(&mut self, doc: DocumentId) -> Effects {
+        if self.inserting_in(doc) {
+            return Effects::default();
+        }
+        let held = self
+            .documents
+            .get_mut(doc)
+            .and_then(|d| d.lsp_state_mut())
+            .and_then(|l| l.held.take());
+        held.map_or_else(Effects::default, |b| self.lsp_diagnostics(b))
+    }
+
+    /// Removes `doc`'s diagnostic markers, and a held batch.
     fn clear_diagnostics(&mut self, doc: DocumentId) -> Effects {
         let Some(ns) = self.namespace(LSP_NAMESPACE) else {
             return Effects::default();
@@ -320,6 +363,7 @@ impl Editor {
         let removed = document.remove_markers_where(|m| m.namespace == ns);
         if let Some(lsp) = document.lsp_state_mut() {
             lsp.messages.clear();
+            lsp.held = None;
         }
         let fx = Effects {
             markers: removed > 0,

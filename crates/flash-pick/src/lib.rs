@@ -44,9 +44,31 @@ pub fn rank<S: AsRef<str>>(
     limit: usize,
     cancel: &AtomicBool,
 ) -> Option<Ranked> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    if query.trim().is_empty() {
+        let mut total: u64 = 0;
+        let max_items = u64::from(u32::MAX) + 1;
+        for chunk in chunks {
+            total = total.saturating_add(chunk.len() as u64).min(max_items);
+        }
+        let matched = total as usize;
+        let take = matched.min(limit);
+        let rows = (0..take)
+            .map(|i| Row {
+                item: i as u32,
+                score: 0,
+                highlights: Vec::new(),
+            })
+            .collect();
+        return Some(Ranked { rows, matched });
+    }
     let mut matcher = Matcher::from_query(query, &Config::default());
+    let prune_at = limit.saturating_mul(2).max(MATCH_CHUNK);
     // (score, item): the best kept so far.
-    let mut best: Vec<(u16, u32)> = Vec::new();
+    let mut best: Vec<(u16, u32)> = Vec::with_capacity(prune_at.min(MATCH_CHUNK * 2));
+    let mut cutoff: Option<(u16, u32)> = None;
     let mut matched = 0;
     let mut base: u64 = 0;
     let order = |a: &(u16, u32), b: &(u16, u32)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
@@ -60,11 +82,17 @@ pub fn rank<S: AsRef<str>>(
                     break 'chunks;
                 };
                 matched += 1;
-                best.push((m.score, item));
+                if limit > 0 {
+                    let cand = (m.score, item);
+                    if cutoff.is_none_or(|c| order(&cand, &c).is_lt()) {
+                        best.push(cand);
+                    }
+                }
             }
-            if best.len() > limit.saturating_mul(2).max(MATCH_CHUNK) {
-                best.sort_unstable_by(order);
+            if limit > 0 && best.len() > prune_at {
+                best.select_nth_unstable_by(limit - 1, order);
                 best.truncate(limit);
+                cutoff = Some(best[limit - 1]);
             }
             base += slice.len() as u64;
         }
@@ -72,40 +100,44 @@ pub fn rank<S: AsRef<str>>(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
+    if limit > 0 && best.len() > limit {
+        best.select_nth_unstable_by(limit, order);
+        best.truncate(limit);
+    }
     best.sort_unstable_by(order);
     best.truncate(limit);
-    let rows = best
-        .into_iter()
-        .map(|(score, item)| {
-            let label = label(chunks, item);
-            let highlights = if query.trim().is_empty() {
-                Vec::new()
-            } else {
-                matcher
-                    .match_one_indices(label, item)
-                    .map(|m| char_starts(label, m.indices))
-                    .unwrap_or_default()
-            };
-            Row {
-                item,
-                score,
-                highlights,
-            }
-        })
-        .collect();
+    let mut starts: Vec<usize> = Vec::with_capacity(chunks.len());
+    let mut acc = 0usize;
+    for chunk in chunks {
+        starts.push(acc);
+        acc = acc.saturating_add(chunk.len());
+    }
+    let mut rows = Vec::with_capacity(best.len());
+    for (score, item) in best {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let label = label_at(chunks, &starts, item);
+        let highlights = matcher
+            .match_one_indices(label, item)
+            .map(|m| char_starts(label, m.indices))
+            .unwrap_or_default();
+        rows.push(Row {
+            item,
+            score,
+            highlights,
+        });
+    }
     Some(Ranked { rows, matched })
 }
 
-/// The label of item `item`, counted across `chunks`.
-fn label<'a, S: AsRef<str>>(chunks: &[&'a [S]], item: u32) -> &'a str {
-    let mut at = item as usize;
-    for chunk in chunks {
-        if at < chunk.len() {
-            return chunk[at].as_ref();
-        }
-        at -= chunk.len();
-    }
-    ""
+/// The label of item `item`, counted across `chunks` using precomputed `starts`.
+fn label_at<'a, S: AsRef<str>>(chunks: &[&'a [S]], starts: &[usize], item: u32) -> &'a str {
+    let at = item as usize;
+    let Some(ci) = starts.partition_point(|&s| s <= at).checked_sub(1) else {
+        return "";
+    };
+    chunks[ci].get(at - starts[ci]).map_or("", AsRef::as_ref)
 }
 
 /// `frizbee`'s byte indices (in reverse, every byte of a matched

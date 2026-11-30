@@ -484,14 +484,12 @@ fn selections_and_edits(reg: &mut mlua::UserDataRegistry<Editor>) {
         if 2 * sel.ranges().len() > MAX_BULK {
             return Err(err(format!("ranges: at most {MAX_BULK} entries")));
         }
-        sequence(
-            lua,
-            sel.ranges()
-                .iter()
-                .flat_map(|r| [r.anchor(), r.head()])
-                .collect::<Vec<_>>()
-                .into_iter(),
-        )
+        let t = lua.create_table_with_capacity(2 * sel.ranges().len(), 0)?;
+        for r in sel.ranges() {
+            t.raw_push(r.anchor())?;
+            t.raw_push(r.head())?;
+        }
+        Ok(t)
     });
     // `ed:set_ranges(v, {anchor, head, ...}, primary)`, primary 1-based.
     reg.add_method_mut(
@@ -864,7 +862,9 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .get::<Option<f64>>("timeout_ms")?
             .filter(|ms| ms.is_finite() && *ms > 0.0)
             .map_or(DEFAULT_TIMEOUT, |ms| {
-                std::time::Duration::from_secs_f64(ms / 1000.0).min(MAX_TIMEOUT)
+                std::time::Duration::try_from_secs_f64(ms / 1000.0)
+                    .unwrap_or(MAX_TIMEOUT)
+                    .min(MAX_TIMEOUT)
             });
         let max_bytes = t
             .get::<Option<usize>>("max_bytes")?
@@ -1089,7 +1089,7 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
     // `__start_run{cmd, cwd?, stdin?, timeout_ms?, max_output?}` (Stage
     // 13b): a program through a `run:` grant; the task handle yields.
     reg.add_method_mut("__start_run", |lua, ed, t: Table| {
-        use flash_core::procjob::{DEFAULT_OUTPUT, DEFAULT_TIMEOUT, MAX_ARGS, RunJob};
+        use flash_core::procjob::{DEFAULT_OUTPUT, DEFAULT_TIMEOUT, MAX_ARGS, MAX_TIMEOUT, RunJob};
         let cmd: Table = t
             .get::<Option<Table>>("cmd")?
             .ok_or_else(|| err("run: expected {cmd = {program, args...}}"))?;
@@ -1114,7 +1114,9 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .get::<Option<f64>>("timeout_ms")?
             .filter(|ms| ms.is_finite() && *ms >= 0.0)
             .map_or(DEFAULT_TIMEOUT, |ms| {
-                std::time::Duration::from_secs_f64(ms / 1000.0)
+                std::time::Duration::try_from_secs_f64(ms / 1000.0)
+                    .unwrap_or(MAX_TIMEOUT)
+                    .min(MAX_TIMEOUT)
             });
         let max_output = t
             .get::<Option<usize>>("max_output")?
@@ -1268,15 +1270,15 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         }
         env.sort();
         let title = t.get::<Option<String>>("title")?.unwrap_or(first);
+        let on_exit = t
+            .get::<Option<Function>>("on_exit")?
+            .map(|f| lua.create_registry_value(f))
+            .transpose()?;
         let owner = ed.acting();
-        let doc = ed.open_terminal(owner, &title, (80, 24)).map_err(ext)?;
         let shared = shared_of(lua)?;
+        let doc = ed.open_terminal(owner, &title, (80, 24)).map_err(ext)?;
         let id = {
             let mut tasks = shared.tasks.borrow_mut();
-            let on_exit = t
-                .get::<Option<Function>>("on_exit")?
-                .map(|f| lua.create_registry_value(f))
-                .transpose()?;
             tasks.next_job += 1;
             let id = tasks.next_job;
             tasks.jobs.insert(

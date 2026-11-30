@@ -16,7 +16,8 @@ local batches = {}
 M.on_problem = nil
 
 local function say(ed, message)
-    M.status = message
+    -- Kept without the prefix: `cp-receive status` adds it.
+    M.status = (string.gsub(message, "^cp: ", ""))
     ed:notify(message)
 end
 
@@ -178,7 +179,12 @@ function M.save_solutions(ed, batch)
         if file.image_base64 then
             local ext = ({ ["image/jpeg"] = "jpg", ["image/webp"] = "webp" })[file.image_mime] or "png"
             local image = dir .. "/" .. stem .. "." .. ext
-            local bytes = util.base64_decode(file.image_base64)
+            -- Decoded in pieces, each waiting on a cheap stat so the next
+            -- resumes with a fresh budget (review of 13e: a large image ran
+            -- past one resume's).
+            local bytes = util.base64_decode(file.image_base64, function()
+                ed:fs_stat(dir)
+            end)
             if bytes and not storage.exists(ed, image) then
                 storage.write(ed, image, bytes)
             end
@@ -310,7 +316,8 @@ function M.start(ed)
     batches = {}
     M.alive, M.port = false, nil
     say(ed, "cp: starting the receiver on port " .. tostring(port))
-    M.job = ed:spawn({
+    local this
+    this = ed:spawn({
         cmd = { "python3", "-u", "-c", bridge, "--port", tostring(port) },
         cwd = workspace,
         on_stdout = on_stdout,
@@ -318,19 +325,30 @@ function M.start(ed)
             stderr = string.sub(stderr .. text, -4000)
         end,
         on_exit = function(ed, code, signal, err)
+            -- Stopped (cp-receiver-stop said so), or replaced by a newer
+            -- bridge: this late exit is not the current one's (review of
+            -- 13e: it cleared a bridge started since).
+            if this ~= nil and M.job ~= this then
+                return
+            end
             local was = M.alive
             M.job, M.alive = nil, false
+            local detail = util.trim(stderr)
+            detail = detail ~= "" and (": " .. string.match(detail, "[^\n]*$")) or ""
             if err then
                 say(ed, "cp: the receiver could not start: " .. err)
             elseif not was and signal == nil then
-                local detail = util.trim(stderr)
-                say(ed, "cp: the receiver stopped (port " .. tostring(port) .. " in use by cptui or Neovim?)"
-                    .. (detail ~= "" and (": " .. string.match(detail, "[^\n]*$")) or ""))
+                say(ed, "cp: the receiver stopped (port " .. tostring(port) .. " in use by cptui or Neovim?)" .. detail)
             else
-                M.status = "Receiver stopped"
+                -- Not asked to stop (review of 13e: a bridge killed by the
+                -- output cap of a long-lived job was silently gone).
+                say(ed, "cp: the receiver stopped unexpectedly ("
+                    .. (signal and ("signal " .. tostring(signal)) or ("exit " .. tostring(code)))
+                    .. ")" .. detail .. "; cp-receive starts it again")
             end
         end,
     })
+    M.job = this
     send({ jsonrpc = "2.0", id = 0, method = "ping" })
 end
 

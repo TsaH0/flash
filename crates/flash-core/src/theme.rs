@@ -151,6 +151,37 @@ impl Style {
         }
     }
 
+    /// `self` drawn over `under` at `strength` (0 to 1; the yank flash's
+    /// fade, owner 2026-11-30): where both colors are RGB, a blend of the
+    /// two; any other color, and `self`'s modifiers, shown while the
+    /// strength is at least half. At 1, `under.patch(self)`; at 0, `under`.
+    pub fn faded_over(self, under: Style, strength: f32) -> Style {
+        let s = strength.clamp(0.0, 1.0);
+        if s >= 1.0 {
+            return under.patch(self);
+        }
+        let shown = s >= 0.5;
+        let mix = |over: Color, base: Color| match (over, base) {
+            (Color::Reset, _) => base,
+            (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+                let lerp =
+                    |a: u8, b: u8| (f32::from(a) * s + f32::from(b) * (1.0 - s)).round() as u8;
+                Color::Rgb(lerp(r1, r2), lerp(g1, g2), lerp(b1, b2))
+            }
+            _ if shown => over,
+            _ => base,
+        };
+        Style {
+            fg: mix(self.fg, under.fg),
+            bg: mix(self.bg, under.bg),
+            attributes: if shown {
+                under.attributes | self.attributes
+            } else {
+                under.attributes
+            },
+        }
+    }
+
     /// A style from config: a table `{ fg, bg, modifiers = [...] }`, or a
     /// string of space-separated modifiers.
     /// A style from its parts, as `[theme]` spells them (Stage 13d D4: a
@@ -420,6 +451,44 @@ impl fmt::Display for Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The yank flash fades (owner, 2026-11-30): RGB colors blend toward
+    /// what is under them; other colors and the modifiers go at half way.
+    #[test]
+    fn a_style_fades_over_another() {
+        let over = Style {
+            fg: Color::Rgb(255, 255, 255),
+            bg: Color::Rgb(200, 100, 0),
+            attributes: Attributes::BOLD,
+        };
+        let under = Style {
+            fg: Color::Rgb(0, 0, 0),
+            bg: Color::Rgb(0, 100, 200),
+            attributes: Attributes::ITALIC,
+        };
+        assert_eq!(over.faded_over(under, 1.0), under.patch(over));
+        assert_eq!(over.faded_over(under, 0.0), under);
+        let half = over.faded_over(under, 0.5);
+        assert_eq!(half.fg, Color::Rgb(128, 128, 128));
+        assert_eq!(half.bg, Color::Rgb(100, 100, 100));
+        assert_eq!(half.attributes, Attributes::BOLD | Attributes::ITALIC);
+        let late = over.faded_over(under, 0.25);
+        assert_eq!(late.bg, Color::Rgb(50, 100, 150));
+        assert_eq!(late.attributes, Attributes::ITALIC);
+        // Not blendable: the over color until half way, then the under one.
+        let ansi = Style {
+            bg: Color::Ansi(3),
+            ..Style::default()
+        };
+        assert_eq!(ansi.faded_over(under, 0.6).bg, Color::Ansi(3));
+        assert_eq!(ansi.faded_over(under, 0.4).bg, under.bg);
+        // Nothing set over: what is under shows through.
+        assert_eq!(ansi.faded_over(under, 0.9).fg, under.fg);
+        // Over the terminal's own color (unknown): kept, then gone.
+        let plain = Style::default();
+        assert_eq!(over.faded_over(plain, 0.6).bg, over.bg);
+        assert_eq!(over.faded_over(plain, 0.4).bg, Color::Reset);
+    }
 
     #[test]
     fn colors_parse() {

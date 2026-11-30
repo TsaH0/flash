@@ -199,6 +199,7 @@ pub enum PickTarget {
 #[derive(Debug, Clone, Default)]
 pub struct Items {
     chunks: Vec<Arc<[PickerItem]>>,
+    starts: Vec<usize>,
     len: usize,
 }
 
@@ -216,15 +217,13 @@ impl Items {
         &self.chunks
     }
 
-    /// Item `i`, counted across the chunks. O(chunks).
-    pub fn get(&self, mut i: usize) -> Option<&PickerItem> {
-        for chunk in &self.chunks {
-            if i < chunk.len() {
-                return chunk.get(i);
-            }
-            i -= chunk.len();
+    /// Item `i`, counted across the chunks. O(log chunks).
+    pub fn get(&self, i: usize) -> Option<&PickerItem> {
+        if i >= self.len {
+            return None;
         }
-        None
+        let ci = self.starts.partition_point(|&s| s <= i).checked_sub(1)?;
+        self.chunks[ci].get(i - self.starts[ci])
     }
 
     /// Appends `batch` as one chunk, up to [`PICKER_ITEMS_MAX`] in all;
@@ -234,6 +233,7 @@ impl Items {
         let fit = batch.len() <= room;
         batch.truncate(room);
         if !batch.is_empty() {
+            self.starts.push(self.len);
             self.len += batch.len();
             self.chunks.push(batch.into());
         }
