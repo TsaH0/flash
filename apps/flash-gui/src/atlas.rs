@@ -10,9 +10,12 @@ use std::collections::HashMap;
 const ASCII_FIRST: u8 = b'!';
 const ASCII_COUNT: usize = (b'~' - b'!' + 1) as usize;
 
-/// Upper bound on cached non-ASCII entries (including `None` entries for
-/// unrenderable/zero-width clusters) so the map can never grow without bound.
-const MAX_ENTRIES: usize = 8192;
+/// The most cached `None` entries (clusters with no bitmap: zero width,
+/// missing from every font) before they are dropped. Glyphs with a
+/// bitmap are bounded by the texture (full, it is cleared); these take no
+/// texture space, so without a cap the map could grow without bound.
+/// Dropping them moves no glyph, so the frame being built stays valid.
+const MAX_EMPTY_ENTRIES: usize = 8192;
 
 /// Rows cleared per upload strip when resetting the atlas texture (512 KiB
 /// scratch instead of a 16 MiB single allocation).
@@ -73,6 +76,8 @@ pub struct GlyphAtlas {
     /// Bumped whenever the texture is cleared: entries taken before are
     /// stale (a frame that saw it change is built again).
     generation: u64,
+    /// `None` entries in `entries` (see [`MAX_EMPTY_ENTRIES`]).
+    empty_entries: usize,
     cursor_x: u32,
     cursor_y: u32,
     shelf_h: u32,
@@ -132,6 +137,7 @@ impl GlyphAtlas {
             entries: HashMap::with_capacity(512),
             ascii: Box::new([[None; ASCII_COUNT]; 4]),
             generation: 0,
+            empty_entries: 0,
             cursor_x: 1,
             cursor_y: 1,
             shelf_h: 0,
@@ -188,6 +194,7 @@ impl GlyphAtlas {
     /// the atlas texture in bounded strips.
     pub fn clear(&mut self, queue: &wgpu::Queue) {
         self.entries.clear();
+        self.empty_entries = 0;
         // Reset CPU-side swash bitmap cache so font zooms / evictions never leak RAM.
         self.swash_cache = SwashCache::new();
         *self.ascii = [[None; ASCII_COUNT]; 4];
@@ -257,10 +264,14 @@ impl GlyphAtlas {
         if let Some(&cached) = self.entries.get(&key) {
             return cached;
         }
-        if self.entries.len() >= MAX_ENTRIES {
-            self.clear(queue);
-        }
         let entry = self.rasterize(queue, text, bold, italic);
+        if entry.is_none() {
+            self.empty_entries += 1;
+            if self.empty_entries > MAX_EMPTY_ENTRIES {
+                self.entries.retain(|_, e| e.is_some());
+                self.empty_entries = 0;
+            }
+        }
         self.entries.insert(key, entry);
         entry
     }

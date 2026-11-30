@@ -3188,3 +3188,36 @@ fn suggestion_descriptions_line_up() {
     );
     assert!(columns.windows(2).all(|w| w[0] == w[1]), "{columns:?}");
 }
+
+/// In a narrow command line a name longer than the shared column is cut
+/// (ending in `…`) so its description still starts in that column.
+#[test]
+fn a_long_suggestion_name_is_cut_to_the_description_column() {
+    let mut ed = Editor::new(44, 24);
+    let doc = ed.open(Text::from("abc"), None);
+    ed.open_view(doc).unwrap();
+    ed.set_option_text(flash_core::Scope::Global, "cmdline-style", "noice")
+        .unwrap();
+    for k in flash_core::parse_sequence(": s e t space c m d").unwrap() {
+        ed.handle(&Event::Key(k));
+    }
+    let (list, _) = ed.command_suggestions();
+    let s = screen(&ed);
+    let rows: Vec<String> = (0..23)
+        .map(|y| s.row(y))
+        .filter(|r| r.contains('▸') || r.contains("cmdline"))
+        .collect();
+    assert!(rows.iter().any(|r| r.contains('…')), "{rows:#?}\n{list:?}");
+    let mut columns = Vec::new();
+    for sug in list.iter().filter(|s| !s.doc.is_empty()) {
+        let head: String = sug.doc.chars().take(5).collect();
+        if let Some(row) = rows.iter().find(|r| r.contains(&head)) {
+            columns.push(row[..row.find(&head).unwrap()].chars().count());
+        }
+    }
+    assert!(columns.len() >= 2, "{rows:#?}");
+    assert!(
+        columns.windows(2).all(|w| w[0] == w[1]),
+        "{columns:?}\n{rows:#?}"
+    );
+}
