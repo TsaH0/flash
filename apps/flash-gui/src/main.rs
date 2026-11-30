@@ -170,18 +170,17 @@ fn base_font_size(cli: &Cli, backend: Option<&Backend>) -> f32 {
     })
 }
 
-/// Wanted font family (zero allocation) and clamped logical size.
-fn wanted_font<'a>(cli: &'a Cli, backend: Option<&'a Backend>, zoom: f32) -> (Option<&'a str>, f32) {
+/// The font family wanted (the command line's, else `gui-font`) and the
+/// logical size, zoom included and clamped.
+fn wanted_font(cli: &Cli, backend: Option<&Backend>, zoom: f32) -> (Option<String>, f32) {
     let editor = backend.map(|b| &b.editor);
-    let family = cli.font_family.as_deref().or_else(|| {
-        match editor?.option(OptionId::GUI_FONT, None)? {
-            OptionValue::Str(s) => {
-                let trimmed = s.trim();
-                (!trimmed.is_empty()).then_some(trimmed)
-            }
-            _ => None,
-        }
-    });
+    let family =
+        cli.font_family
+            .clone()
+            .or_else(|| match editor?.option(OptionId::GUI_FONT, None)? {
+                OptionValue::Str(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+                _ => None,
+            });
     let size = (base_font_size(cli, backend) + zoom).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
     (family, size)
 }
@@ -232,14 +231,15 @@ impl FlashGuiApp {
     }
 
     /// The font follows [`wanted_font`] at the window's scale; the grid is
-    /// resized if the cells changed. Allocation-free when nothing changed.
+    /// resized if the cells changed. Cheap when nothing did: it runs every
+    /// loop, so `:set gui-font` applies at once.
     fn sync_font(&mut self) {
         let (family, size) = wanted_font(&self.cli, self.backend.as_ref(), self.zoom);
         let px = (size * self.scale_factor).round();
         if self
             .gpu
             .as_mut()
-            .is_some_and(|gpu| gpu.set_font(family, px))
+            .is_some_and(|gpu| gpu.set_font(family.as_deref(), px))
         {
             self.sync_grid_size();
         }
@@ -388,7 +388,6 @@ impl ApplicationHandler<GuiWake> for FlashGuiApp {
         self.scale_factor = window.scale_factor() as f32;
         // The command line's font for now; the config's once it is read.
         let (family, size) = wanted_font(&self.cli, self.backend.as_ref(), self.zoom);
-        let family = family.map(str::to_owned);
         let font_px = (size * self.scale_factor).round();
         let gpu = match GpuState::new(Arc::clone(&window), family, font_px) {
             Ok(g) => g,

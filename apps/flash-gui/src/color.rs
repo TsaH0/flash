@@ -50,9 +50,14 @@ impl GuiPalette {
                 scrim_alpha: 0.44,
             };
         }
-        let luma = 0.2126 * f32::from(bg[0]) + 0.7152 * f32::from(bg[1]) + 0.0722 * f32::from(bg[2]);
+        let luma =
+            0.2126 * f32::from(bg[0]) + 0.7152 * f32::from(bg[1]) + 0.0722 * f32::from(bg[2]);
         let is_light = luma > 128.0;
-        let step_target = if is_light { [0x00, 0x00, 0x00] } else { [0xff, 0xff, 0xff] };
+        let step_target = if is_light {
+            [0x00, 0x00, 0x00]
+        } else {
+            [0xff, 0xff, 0xff]
+        };
         let surface = if is_light {
             blend_srgb(bg, [0xff, 0xff, 0xff], 0.55)
         } else {
@@ -87,9 +92,15 @@ impl GuiPalette {
 pub fn blend_srgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let inv = 1.0 - t;
     [
-        (f32::from(a[0]) * inv + f32::from(b[0]) * t).round().clamp(0.0, 255.0) as u8,
-        (f32::from(a[1]) * inv + f32::from(b[1]) * t).round().clamp(0.0, 255.0) as u8,
-        (f32::from(a[2]) * inv + f32::from(b[2]) * t).round().clamp(0.0, 255.0) as u8,
+        (f32::from(a[0]) * inv + f32::from(b[0]) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f32::from(a[1]) * inv + f32::from(b[1]) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f32::from(a[2]) * inv + f32::from(b[2]) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
     ]
 }
 
@@ -199,20 +210,6 @@ pub fn resolve_fg(style: Style, default_fg: [u8; 3], default_bg: [u8; 3]) -> [f3
     rgba_from_srgb(fg, fg_alpha)
 }
 
-/// Resolves `(fg, bg)` linear RGBA colors for a `Style`, applying `REVERSE` and `DIM`.
-#[inline]
-#[allow(dead_code)]
-pub fn resolve_style(
-    style: Style,
-    default_fg: [u8; 3],
-    default_bg: [u8; 3],
-) -> ([f32; 4], [f32; 4]) {
-    (
-        resolve_fg(style, default_fg, default_bg),
-        resolve_bg(style, default_fg, default_bg),
-    )
-}
-
 #[inline]
 pub fn with_alpha(mut c: [f32; 4], alpha: f32) -> [f32; 4] {
     c[3] = alpha;
@@ -232,7 +229,9 @@ pub fn mix_rgba(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_BG_SRGB, DEFAULT_FG_SRGB, GuiPalette, decode, indexed_to_srgb, srgb_to_linear};
+    use super::{
+        DEFAULT_BG_SRGB, DEFAULT_FG_SRGB, GuiPalette, decode, indexed_to_srgb, srgb_to_linear,
+    };
 
     #[test]
     fn the_table_is_the_transfer_function() {
