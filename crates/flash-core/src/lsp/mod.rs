@@ -107,6 +107,9 @@ pub(crate) struct DocLsp {
     /// The installed diagnostics' severities and messages, by the index
     /// their markers carry as data.
     pub(crate) messages: Vec<(Severity, String)>,
+    /// The latest batch that came while a view of the document was in an
+    /// insert mode, shown once none is (owner, 2026-11-30).
+    pub(crate) held: Option<Diagnostics>,
 }
 
 impl DocLsp {
@@ -127,6 +130,7 @@ impl DocLsp {
             session: None,
             failed: None,
             messages: Vec::new(),
+            held: None,
         }
     }
 

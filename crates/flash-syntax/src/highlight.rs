@@ -48,6 +48,9 @@ pub(crate) fn highlight(
     // specific pattern also matches. Keep that capture as a fallback.
     let variable = query.capture_index_for_name("variable");
     for window in windows {
+        if window.is_empty() {
+            continue;
+        }
         // A window with more matches in progress at once than the limit
         // (deeply nested code) would silently lose some: it is run again
         // with a larger limit (Stage 10b).

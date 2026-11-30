@@ -42,6 +42,12 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::SIGN_COLUMN, "sign-column"),
             (OptionId::WHICH_KEY_MS, "which-key-ms"),
             (OptionId::AUTO_INDENT, "auto-indent"),
+            (OptionId::CMDLINE_STYLE, "cmdline-style"),
+            (OptionId::CMDLINE_POSITION, "cmdline-position"),
+            (OptionId::CMDLINE_BORDER, "cmdline-border"),
+            (OptionId::CMDLINE_SUGGESTIONS, "cmdline-suggestions"),
+            (OptionId::GUI_FONT, "gui-font"),
+            (OptionId::GUI_FONT_SIZE, "gui-font-size"),
         ]
     );
     assert!(
@@ -114,7 +120,7 @@ fn registering_removing_and_owners() {
     o.remove_owner(plugin);
     assert_eq!((o.id("a"), o.id("b")), (None, None));
     assert!(o.info(b).is_none());
-    assert_eq!(o.iter().count(), 25, "built-ins stay");
+    assert_eq!(o.iter().count(), 31, "built-ins stay");
 }
 
 #[test]

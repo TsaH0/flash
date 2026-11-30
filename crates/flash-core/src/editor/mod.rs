@@ -39,6 +39,7 @@ use crate::transaction::{Transaction, TransactionError};
 
 mod auto_completion;
 mod builtin;
+mod cmdline;
 mod command;
 mod commands;
 mod comments;
@@ -93,6 +94,7 @@ pub use toasts::{
     MAX_TOAST_BYTES, MAX_TOASTS, TOAST_DEFAULT, TOAST_MAX, TOAST_SCOPE, Toast, ToastError,
 };
 
+pub use cmdline::SUGGESTIONS_MAX;
 pub use command::{BindError, CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
 pub use commands::{LineCol, OpenTarget, Place, PluginIoOp, PluginOp, Request, SaveSnapshot};
 pub use config::{ConfigError, DEFAULT_CONFIG};
@@ -114,14 +116,15 @@ pub use lsp::LSP_NAMESPACE;
 pub use markers::{MARK_NAMESPACE, MARK_SCOPE, MarkerApiError};
 pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};
 pub use options::{
-    OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Scope, ViewOptions,
+    CmdlineBorder, CmdlinePosition, CmdlineStyle, OptionError, OptionId, OptionInfo, OptionKind,
+    OptionValue, Options, Scope, ViewOptions,
 };
 pub use owner::{Owner, OwnerError, RegistrySlots};
 pub use plugin_state::{
     Capability, FsOp, GrantDir, GrantSet, MAX_VIEW_KEYS, SecretSource, ViewStateError,
     bundled_source, valid_secret_name,
 };
-pub use prompt::{Prompt, PromptKind, ShellAction};
+pub use prompt::{CommandSuggestion, Prompt, PromptKind, ShellAction, SuggestionKind};
 pub use propose::ProposeError;
 pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
 pub use select::RegexAction;
@@ -131,6 +134,8 @@ pub use tiles::{Rect, Separator};
 mod auto_completion_tests;
 #[cfg(test)]
 mod backlog_tests;
+#[cfg(test)]
+mod cmdline_tests;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
@@ -813,6 +818,8 @@ impl Editor {
         if let Some(doc) = self.documents.get_mut(removed.doc) {
             doc.remove_view(view);
         }
+        // A batch held while it was inserting is shown (the close redraws).
+        let _ = self.release_held_diagnostics(removed.doc);
         self.options.forget_view(view);
         self.forget_view_state(view);
         self.keymap.drop_local_target(LocalTarget::View(view));
@@ -1521,8 +1528,11 @@ impl Editor {
             if now_mode != mode || self.focus != focus {
                 self.keymap.cancel();
                 mode = now_mode;
+                let local = self
+                    .focus
+                    .and_then(|v| self.views.get(v).map(|view| (v, view.doc)));
                 let timeout_ns = self.sequence_timeout_ns();
-                resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
+                resolved = self.keymap.feed_in(mode, local, key, self.now, timeout_ns);
             }
         }
         match resolved.step {
@@ -2083,7 +2093,9 @@ impl View {
             if line == cursor.0 {
                 rows += cursor.1 - first;
             } else {
-                let at_most = self.layout.rows_at_most(text, line, first + height);
+                let at_most = self
+                    .layout
+                    .rows_at_most(text, line, first + (height - rows));
                 rows += at_most.unwrap_or(1).max(first + 1) - first;
             }
         }

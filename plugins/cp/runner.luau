@@ -53,11 +53,16 @@ local function truncate(ed, text)
     return text
 end
 
--- Stops `dir`'s run: what runs is killed, what is left is not started.
-function M.stop(ed, dir)
-    local state = M.running[dir]
-    if state then
+-- Stops the run (there is at most one, of any problem): what runs is
+-- killed, what is left is not started. `ed:stop_runs` kills every run of
+-- the plugin's, so every state is cancelled (review of 13e).
+function M.stop(ed)
+    local any = false
+    for _, state in pairs(M.running) do
         state.cancelled = true
+        any = true
+    end
+    if any then
         ed:stop_runs()
     end
 end
@@ -65,7 +70,9 @@ end
 -- Compiles `problem` and runs testcases `indices`, in a task; `update(p)`
 -- after each step (the results view redraws).
 function M.run(ed, problem, indices, update)
-    assert(not M.running[problem.dir], "Tests are already running for this problem; cp-stop first")
+    -- One run at a time, of any problem: cp-stop kills all of the
+    -- plugin's runs (review of 13e).
+    assert(next(M.running) == nil, "Tests are already running; cp-stop first")
     local state = { cancelled = false }
     M.running[problem.dir] = state
     local ok, failure = pcall(function()

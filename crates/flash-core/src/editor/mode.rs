@@ -394,6 +394,10 @@ impl Editor {
                 from,
                 to: mode,
             });
+            // Diagnostics held while the view was inserting are shown.
+            if let Some(doc) = self.views.get(view).map(|v| v.doc) {
+                fx = fx.or(self.release_held_diagnostics(doc));
+            }
         }
         fx.or(self.enforce_min(view))
     }
