@@ -145,7 +145,7 @@ fn draw_title(
 
 /// The preview's name: the target's path (relative to Flash's working
 /// directory when under it), else its document's name, else the label.
-fn preview_title(editor: &Editor, item: &PickerItem) -> String {
+pub fn preview_title(editor: &Editor, item: &PickerItem) -> String {
     let doc = match &item.target {
         PickTarget::Document(doc) | PickTarget::Jump { doc, .. } => Some(*doc),
         PickTarget::Place {
@@ -161,11 +161,7 @@ fn preview_title(editor: &Editor, item: &PickerItem) -> String {
     };
     let path = path.or_else(|| editor.document(doc?)?.path());
     if let Some(path) = path {
-        let shown = editor
-            .working_dir()
-            .and_then(|dir| path.strip_prefix(dir).ok())
-            .unwrap_or(path);
-        return shown.display().to_string();
+        return super::display_path(editor, path).display().to_string();
     }
     doc.and_then(|d| editor.document(d)?.name().map(str::to_owned))
         .unwrap_or_else(|| item.label.clone())

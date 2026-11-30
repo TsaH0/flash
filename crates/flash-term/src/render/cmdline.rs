@@ -268,13 +268,22 @@ pub(super) fn draw_cmdline(
             );
             let name_col = (row_left + marker_w).min(row_right);
             let name_room = row_right.saturating_sub(name_col);
-            let name_w = (text_width(&sug.label) as u16).min(name_room);
-            if name_w > 0 {
+            let label_w = text_width(&sug.label) as u16;
+            // A row with a description keeps its name in the shared column
+            // (cut, `…` in its last cell); one without may use the row.
+            let cut = !sug.doc.is_empty() && label_w > aligned_name_w && aligned_name_w > 1;
+            let name_w = if cut { aligned_name_w } else { label_w }.min(name_room);
+            let cut = cut && name_w > 1;
+            if cut {
+                put_text(grid, name_col + name_w - 1, sy, 1, "…", 0, row_style);
+            }
+            let shown_w = if cut { name_w - 1 } else { name_w };
+            if shown_w > 0 {
                 put_text(
                     grid,
                     name_col,
                     sy,
-                    name_w,
+                    shown_w,
                     &sug.label,
                     0,
                     if is_selected {
