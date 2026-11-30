@@ -1,6 +1,7 @@
 //! Low-latency `wgpu` 2-draw-call instanced renderer for Flash GUI.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -108,6 +109,7 @@ pub struct GpuState {
     quad_cap: usize,
     glyph_buf: wgpu::Buffer,
     glyph_cap: usize,
+    layer_ranges: Vec<(Range<u32>, Range<u32>)>,
     pub atlas: GlyphAtlas,
 }
 
@@ -362,6 +364,7 @@ impl GpuState {
             quad_cap,
             glyph_buf,
             glyph_cap,
+            layer_ranges: Vec::with_capacity(4),
             atlas,
         };
         state.write_globals();
@@ -434,7 +437,7 @@ impl GpuState {
 
         let mut q_off = 0usize;
         let mut g_off = 0usize;
-        let mut ranges = Vec::with_capacity(layers.len());
+        self.layer_ranges.clear();
         for &(quads, glyphs) in layers {
             if !quads.is_empty() {
                 let byte_off = (q_off * std::mem::size_of::<QuadInstance>()) as u64;
@@ -446,7 +449,7 @@ impl GpuState {
                 self.queue
                     .write_buffer(&self.glyph_buf, byte_off, bytemuck::cast_slice(glyphs));
             }
-            ranges.push((
+            self.layer_ranges.push((
                 q_off as u32..(q_off + quads.len()) as u32,
                 g_off as u32..(g_off + glyphs.len()) as u32,
             ));
@@ -485,19 +488,19 @@ impl GpuState {
                 occlusion_query_set: None,
             });
 
-            for (q_range, g_range) in ranges {
+            // Group 0 (`globals_bg`) is shared by both pipelines.
+            pass.set_bind_group(0, &self.globals_bg, &[]);
+            for (q_range, g_range) in &self.layer_ranges {
                 if !q_range.is_empty() {
                     pass.set_pipeline(&self.quad_pipeline);
-                    pass.set_bind_group(0, &self.globals_bg, &[]);
                     pass.set_vertex_buffer(0, self.quad_buf.slice(..));
-                    pass.draw(0..6, q_range);
+                    pass.draw(0..6, q_range.clone());
                 }
                 if !g_range.is_empty() {
                     pass.set_pipeline(&self.glyph_pipeline);
-                    pass.set_bind_group(0, &self.globals_bg, &[]);
                     pass.set_bind_group(1, &self.atlas_bg, &[]);
                     pass.set_vertex_buffer(0, self.glyph_buf.slice(..));
-                    pass.draw(0..6, g_range);
+                    pass.draw(0..6, g_range.clone());
                 }
             }
         }
