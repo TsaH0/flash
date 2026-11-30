@@ -12,7 +12,7 @@ use flash_core::theme::{Attributes, Color, UiStyles};
 use flash_core::width::grapheme_width;
 use flash_core::{
     CmdlineBorder, CmdlinePosition, CmdlineStyle, CommandSuggestion, Direction, Document, Editor,
-    OptionId, OptionValue, Prompt, PromptKind, SuggestionKind, Text,
+    ModeId, OptionId, OptionValue, Prompt, PromptKind, SuggestionKind, Text,
 };
 use flash_term::emit::{CursorState, Shape};
 use flash_term::grid::Grid;
@@ -44,6 +44,32 @@ fn overlay_cells(g: &str) -> usize {
     } else {
         grapheme_width(g, 0, NonZeroU8::MIN)
     }
+}
+
+/// The glyph drawn for one grapheme in UI overlays: `None` for a blank
+/// (space, tab) or a zero-width cluster, U+FFFD for a control character.
+#[inline]
+fn overlay_symbol(g: &str) -> Option<&str> {
+    if g == " " || g == "\t" || overlay_cells(g) == 0 {
+        None
+    } else if g.chars().any(char::is_control) {
+        Some("\u{fffd}")
+    } else {
+        Some(g)
+    }
+}
+
+/// Whether `s` takes at most `max_cols` overlay cells: reads only as far
+/// as the columns go, so a megabyte line costs what is shown.
+fn overlay_fits(s: &str, max_cols: usize) -> bool {
+    let mut cols = 0usize;
+    for g in s.graphemes(true) {
+        cols += overlay_cells(g);
+        if cols > max_cols {
+            return false;
+        }
+    }
+    true
 }
 
 /// Total display column width of `s` for UI overlays.
@@ -1333,13 +1359,7 @@ impl SceneBuilder {
                         .get(hi)
                         .is_some_and(|&b| (b as usize) < end_byte);
                     let color = if matched { match_fg } else { fg };
-                    let sym = if g.chars().any(char::is_control) {
-                        "\u{fffd}"
-                    } else {
-                        g
-                    };
-                    if sym != " "
-                        && cells > 0
+                    if let Some(sym) = overlay_symbol(g)
                         && let Some(entry) =
                             atlas.get_or_rasterize(queue, sym, matched || selected, false)
                     {
@@ -1422,7 +1442,7 @@ impl SceneBuilder {
                     1.0,
                     with_alpha(border, 0.72),
                 ));
-                let preview_name = preview_title(editor, item);
+                let preview_name = flash_term::render::preview_title(editor, item);
                 draw_str_overlay(
                     &mut self.overlay_glyphs,
                     atlas,
@@ -1471,7 +1491,7 @@ impl SceneBuilder {
                 with_alpha(elevated, 0.75),
                 12.0,
             ));
-            let hints = "↑↓ navigate   ·   Enter open   ·   C-t toggle preview   ·   Esc close";
+            let hints = picker_hints(editor);
             draw_str_overlay(
                 &mut self.overlay_glyphs,
                 atlas,
@@ -1479,7 +1499,7 @@ impl SceneBuilder {
                 mx + 16.0,
                 fy + (footer_h - ch) * 0.5,
                 modal_w - 32.0,
-                hints,
+                &hints,
                 with_alpha(muted, 0.82),
                 false,
                 false,
@@ -1511,7 +1531,8 @@ impl SceneBuilder {
             text: text_ref,
             doc: doc_ref,
             spans: own_spans,
-            line: target_line,
+            center,
+            marked: target_line,
             tab: tab_width,
             placeholder,
         } = preview_source(editor, picker, item);
@@ -1536,12 +1557,13 @@ impl SceneBuilder {
 
         let max_lines = (h / ch).floor().max(1.0) as usize;
         let total_lines = text.line_count();
-        let first_line = target_line
+        let first_line = center
             .map(|l| l.saturating_sub(max_lines / 3))
             .unwrap_or(0)
             .min(total_lines.saturating_sub(1));
 
-        let gutter_w = cw * 4.5;
+        let digits = gutter_digits((first_line + max_lines).min(total_lines));
+        let gutter_w = cw * (digits as f32 + 0.5);
         let divider_x = x + gutter_w + cw * 0.4;
         let code_x = divider_x + cw * 0.8;
         let code_w = (x + w - code_x).max(cw);
@@ -1564,7 +1586,7 @@ impl SceneBuilder {
                     4.0,
                 ));
             }
-            let ln = format!("{:>4}", line_no + 1);
+            let ln = format!("{:>digits$}", line_no + 1);
             draw_str_overlay(
                 &mut self.overlay_glyphs,
                 atlas,
@@ -1624,12 +1646,7 @@ impl SceneBuilder {
                     let fg = resolve_fg(style, default_fg, default_bg);
                     let bold = style.attributes.contains(Attributes::BOLD);
                     let italic = style.attributes.contains(Attributes::ITALIC);
-                    let sym = if g.chars().any(char::is_control) {
-                        "\u{fffd}"
-                    } else {
-                        g.as_ref()
-                    };
-                    if sym != " "
+                    if let Some(sym) = overlay_symbol(&g)
                         && let Some(entry) = atlas.get_or_rasterize(queue, sym, bold, italic)
                     {
                         let gx = code_x + col as f32 * cw;
@@ -1733,20 +1750,24 @@ struct PreviewSource<'a> {
     doc: Option<&'a Document>,
     /// Highlights of `text` when it is not an open document.
     spans: &'a [SyntaxSpan],
-    /// The line to center and mark.
-    line: Option<usize>,
+    /// The line the preview scrolls to (a third of the way down).
+    center: Option<usize>,
+    /// The line marked as the target (a place, not a buffer's cursor).
+    marked: Option<usize>,
     tab: NonZeroU8,
     /// Shown when there is no text.
     placeholder: Option<&'a str>,
 }
 
 impl<'a> PreviewSource<'a> {
+    /// `line` is scrolled to and marked.
     fn text(text: &'a Text, spans: &'a [SyntaxSpan], line: Option<usize>, tab: NonZeroU8) -> Self {
         Self {
             text: Some(text),
             doc: None,
             spans,
-            line,
+            center: line,
+            marked: line,
             tab,
             placeholder: None,
         }
@@ -1757,7 +1778,8 @@ impl<'a> PreviewSource<'a> {
             text: None,
             doc: None,
             spans: &[],
-            line: None,
+            center: None,
+            marked: None,
             tab,
             placeholder,
         }
@@ -1789,9 +1811,10 @@ fn preview_source<'a>(
             item.target,
             PickTarget::Jump { .. } | PickTarget::Place { .. } | PickTarget::Lsp(_)
         );
-        let line = marks_line.then(|| text.line_of_offset(at).ok()).flatten();
+        let line = text.line_of_offset(at).ok();
         return PreviewSource {
             doc: Some(doc),
+            marked: line.filter(|_| marks_line),
             ..PreviewSource::text(text, &[], line, tab)
         };
     }
@@ -1824,32 +1847,34 @@ fn preview_source<'a>(
     }
 }
 
-/// Relative path or document title for the picker preview header.
-fn preview_title(editor: &Editor, item: &PickerItem) -> String {
-    let doc = match &item.target {
-        PickTarget::Document(doc) | PickTarget::Jump { doc, .. } => Some(*doc),
-        PickTarget::Place {
-            open: Some((doc, _)),
-            ..
-        } => Some(*doc),
-        _ => None,
-    };
-    let path = match &item.target {
-        PickTarget::Place { path, .. } | PickTarget::Path(path) => Some(path.as_path()),
-        PickTarget::Lsp(l) => Some(l.path.as_path()),
-        _ => None,
-    };
-    let path = path.or_else(|| editor.document(doc?)?.path());
-    if let Some(path) = path {
-        let shown = editor
-            .working_dir()
-            .and_then(|dir| path.strip_prefix(dir).ok())
-            .filter(|rel| !rel.as_os_str().is_empty())
-            .unwrap_or(path);
-        return shown.display().to_string();
+/// The preview gutter's width in digits: as many as line `last` (1-based)
+/// needs, at least 4.
+fn gutter_digits(last: usize) -> usize {
+    (last.max(1).ilog10() as usize + 1).max(4)
+}
+
+/// The picker footer's hints, read from the keymap so they follow the
+/// user's bindings; a command bound to no key is left out.
+fn picker_hints(editor: &Editor) -> String {
+    let hints = [
+        ("picker-next", "next"),
+        ("picker-previous", "previous"),
+        ("picker-accept", "open"),
+        ("picker-toggle-preview", "preview"),
+        ("picker-close", "close"),
+    ];
+    let mut out = String::new();
+    for (command, what) in hints {
+        if let Some(key) = editor.key_for(ModeId::PICKER, command) {
+            if !out.is_empty() {
+                out.push_str("   ·   ");
+            }
+            out.push_str(&key);
+            out.push(' ');
+            out.push_str(what);
+        }
     }
-    doc.and_then(|d| editor.document(d)?.name().map(str::to_owned))
-        .unwrap_or_else(|| item.label.clone())
+    out
 }
 
 /// Draws a single-line string into `glyphs` using display column widths,
@@ -1872,8 +1897,7 @@ fn draw_str_overlay(
     if max_cols == 0 {
         return x0;
     }
-    let total_cols = overlay_width(text);
-    let fits = total_cols <= max_cols;
+    let fits = overlay_fits(text, max_cols);
     let limit = if fits {
         max_cols
     } else {
@@ -1886,15 +1910,7 @@ fn draw_str_overlay(
         if col + cells > limit {
             break;
         }
-        let sym = if g == "\t" {
-            " "
-        } else if g.chars().any(char::is_control) {
-            "\u{fffd}"
-        } else {
-            g
-        };
-        if sym != " "
-            && cells > 0
+        if let Some(sym) = overlay_symbol(g)
             && let Some(entry) = atlas.get_or_rasterize(queue, sym, bold, italic)
         {
             glyphs.push(GlyphInstance::new(
@@ -1954,30 +1970,22 @@ fn draw_str_overlay_skipped(
         if next_col > end_col {
             break;
         }
-        if col >= skip_cols && cells > 0 {
-            let sym = if g == "\t" {
-                " "
-            } else if g.chars().any(char::is_control) {
-                "\u{fffd}"
-            } else {
-                g
-            };
-            if sym != " "
-                && let Some(entry) = atlas.get_or_rasterize(queue, sym, bold, italic)
-            {
-                let x = x0 + (col - skip_cols) as f32 * cw;
-                glyphs.push(GlyphInstance::new(
-                    [
-                        x + entry.offset_x,
-                        y + entry.offset_y,
-                        entry.width,
-                        entry.height,
-                    ],
-                    entry.uv,
-                    color,
-                    entry.is_color,
-                ));
-            }
+        if col >= skip_cols
+            && let Some(sym) = overlay_symbol(g)
+            && let Some(entry) = atlas.get_or_rasterize(queue, sym, bold, italic)
+        {
+            let x = x0 + (col - skip_cols) as f32 * cw;
+            glyphs.push(GlyphInstance::new(
+                [
+                    x + entry.offset_x,
+                    y + entry.offset_y,
+                    entry.width,
+                    entry.height,
+                ],
+                entry.uv,
+                color,
+                entry.is_color,
+            ));
         }
         col = next_col;
     }
@@ -1985,7 +1993,105 @@ fn draw_str_overlay_skipped(
 
 #[cfg(test)]
 mod tests {
-    use super::{overlay_cells, overlay_width};
+    use flash_core::picker::{MatchDone, PickTarget, PickerRow};
+    use flash_core::{Editor, Event, Selection, Text, parse_sequence};
+
+    use super::{
+        gutter_digits, overlay_cells, overlay_fits, overlay_symbol, overlay_width, picker_hints,
+        preview_source,
+    };
+
+    fn press(ed: &mut Editor, keys: &str) {
+        for k in parse_sequence(keys).unwrap() {
+            ed.handle(&Event::Key(k));
+        }
+        // Play the picker's worker: rank every match it asks for.
+        for _ in 0..8 {
+            let jobs: Vec<_> = ed
+                .take_requests()
+                .into_iter()
+                .filter_map(|r| match r {
+                    flash_core::Request::PickerMatch(job) => Some(job),
+                    _ => None,
+                })
+                .collect();
+            if jobs.is_empty() {
+                break;
+            }
+            for job in jobs {
+                let chunks: Vec<&[_]> = job.items.iter().map(|c| &c[..]).collect();
+                let Some(ranked) = flash_pick::rank(&job.query, &chunks, job.limit, &job.cancel)
+                else {
+                    continue;
+                };
+                ed.picker_matched(MatchDone {
+                    picker: job.picker,
+                    query_generation: job.query_generation,
+                    items_generation: job.items_generation,
+                    covered: job.items.iter().map(|c| c.len()).sum(),
+                    rows: ranked
+                        .rows
+                        .into_iter()
+                        .map(|r| PickerRow {
+                            item: r.item,
+                            highlights: r.highlights,
+                        })
+                        .collect(),
+                    matched: ranked.matched,
+                });
+            }
+        }
+    }
+
+    /// A buffer row's preview scrolls to the buffer's cursor (as the TUI's
+    /// does) but does not mark that line: only a place marks its line.
+    #[test]
+    fn a_buffer_preview_centers_on_the_cursor_unmarked() {
+        let mut ed = Editor::new(100, 30);
+        let body: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let doc = ed.open(Text::from(body.as_str()), None);
+        let view = ed.open_view(doc).unwrap();
+        let at = ed
+            .document(doc)
+            .unwrap()
+            .text()
+            .line_range(80)
+            .unwrap()
+            .start;
+        ed.set_selection(view, Selection::point(at)).unwrap();
+        press(&mut ed, "space b");
+        let picker = ed.picker().expect("the buffer picker");
+        let item = picker.item(picker.cursor()).unwrap();
+        assert!(matches!(item.target, PickTarget::Document(_)));
+        let source = preview_source(&ed, picker, item);
+        assert_eq!(source.center, Some(80));
+        assert_eq!(source.marked, None);
+    }
+
+    #[test]
+    fn the_gutter_fits_the_last_line_number() {
+        assert_eq!(gutter_digits(0), 4);
+        assert_eq!(gutter_digits(9999), 4);
+        assert_eq!(gutter_digits(10000), 5);
+        assert_eq!(gutter_digits(123_456), 6);
+    }
+
+    #[test]
+    fn picker_hints_follow_the_keymap() {
+        let mut ed = Editor::new(80, 24);
+        assert!(
+            picker_hints(&ed).contains("C-t preview"),
+            "{}",
+            picker_hints(&ed)
+        );
+        ed.load_config("test", Some("[keys.picker]\n\"C-t\" = \"picker-close\"\n"));
+        assert!(
+            !picker_hints(&ed).contains("preview"),
+            "{}",
+            picker_hints(&ed)
+        );
+        assert!(picker_hints(&ed).contains("close"), "{}", picker_hints(&ed));
+    }
 
     #[test]
     fn overlay_widths_are_display_cells() {
@@ -1996,5 +2102,22 @@ mod tests {
         assert_eq!(overlay_cells("\t"), 1);
         assert_eq!(overlay_cells("\u{1b}"), 1);
         assert_eq!(overlay_width("Tab ↹"), 5);
+    }
+
+    #[test]
+    fn overlay_symbols_blank_tabs_and_replace_controls() {
+        assert_eq!(overlay_symbol("a"), Some("a"));
+        assert_eq!(overlay_symbol(" "), None);
+        assert_eq!(overlay_symbol("\t"), None, "a tab is blank, not U+FFFD");
+        assert_eq!(overlay_symbol("\u{1b}"), Some("\u{fffd}"));
+        assert_eq!(overlay_symbol("\u{200b}"), None, "zero width");
+    }
+
+    #[test]
+    fn overlay_fits_stops_at_the_columns() {
+        assert!(overlay_fits("abcd", 4));
+        assert!(!overlay_fits("abcde", 4));
+        assert!(!overlay_fits("日本日", 5));
+        assert!(overlay_fits("", 0));
     }
 }

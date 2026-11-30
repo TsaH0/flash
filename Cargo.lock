@@ -893,6 +893,7 @@ dependencies = [
  "flash",
  "flash-core",
  "flash-lsp",
+ "flash-pick",
  "flash-syntax",
  "flash-term",
  "pollster",

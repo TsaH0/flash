@@ -135,6 +135,7 @@ struct FlashGuiApp {
     proxy: EventLoopProxy<GuiWake>,
     window: Option<Arc<Window>>,
     window_title: String,
+    title_key: TitleKey,
     gpu: Option<GpuState>,
     backend: Option<Backend>,
     renderer: Renderer,
@@ -185,6 +186,17 @@ fn wanted_font(cli: &Cli, backend: Option<&Backend>, zoom: f32) -> (Option<Strin
     (family, size)
 }
 
+/// What the window title was last built from (see `sync_title`).
+#[derive(Default)]
+struct TitleKey {
+    set: bool,
+    doc: Option<flash_core::DocumentId>,
+    cwd: Option<std::path::PathBuf>,
+    modified: bool,
+    path: Option<std::path::PathBuf>,
+    name: Option<String>,
+}
+
 impl FlashGuiApp {
     fn new(cli: Cli, proxy: EventLoopProxy<GuiWake>) -> Self {
         let animate = cli.animate_cursor;
@@ -193,6 +205,7 @@ impl FlashGuiApp {
             proxy,
             window: None,
             window_title: String::from("Flash"),
+            title_key: TitleKey::default(),
             gpu: None,
             backend: None,
             renderer: Renderer::new(),
@@ -245,34 +258,41 @@ impl FlashGuiApp {
         }
     }
 
-    /// Keeps the native window title synced with the focused document name and
-    /// modified indicator, updating winit only when the title text changes.
+    /// The window title follows the focused document's name and whether it
+    /// is modified. What it depends on is compared first (no allocation),
+    /// so the frames of a cursor animation do not rebuild it.
     fn sync_title(&mut self) {
         let (Some(win), Some(backend)) = (&self.window, &self.backend) else {
             return;
         };
         let editor = &backend.editor;
-        let next = if let Some((_, doc)) = editor.focus().and_then(|v| editor.view_document(v)) {
-            let name = doc
-                .path()
-                .map(|p| {
-                    editor
-                        .working_dir()
-                        .and_then(|dir| p.strip_prefix(dir).ok())
-                        .filter(|rel| !rel.as_os_str().is_empty())
-                        .unwrap_or(p)
-                        .display()
-                        .to_string()
-                })
-                .or_else(|| doc.name().map(str::to_owned))
-                .unwrap_or_else(|| "[scratch]".to_owned());
-            if doc.is_modified() {
-                format!("{name} • Flash")
-            } else {
-                format!("{name} — Flash")
+        let focused = editor.focus().and_then(|v| editor.view_document(v));
+        let key = &self.title_key;
+        let unchanged = key.doc == focused.map(|(v, _)| v.doc())
+            && key.cwd.as_deref() == editor.working_dir()
+            && focused.is_none_or(|(_, doc)| {
+                key.modified == doc.is_modified()
+                    && key.path.as_deref() == doc.path()
+                    && key.name.as_deref() == doc.name()
+            });
+        if unchanged && key.set {
+            return;
+        }
+        let next = match focused {
+            Some((_, doc)) => {
+                let name = flash_term::render::display_name(editor, doc);
+                let mark = if doc.is_modified() { "•" } else { "—" };
+                format!("{name} {mark} Flash")
             }
-        } else {
-            String::from("Flash")
+            None => String::from("Flash"),
+        };
+        self.title_key = TitleKey {
+            set: true,
+            doc: focused.map(|(v, _)| v.doc()),
+            cwd: editor.working_dir().map(ToOwned::to_owned),
+            modified: focused.is_some_and(|(_, d)| d.is_modified()),
+            path: focused.and_then(|(_, d)| d.path().map(ToOwned::to_owned)),
+            name: focused.and_then(|(_, d)| d.name().map(str::to_owned)),
         };
         if next != self.window_title {
             win.set_title(&next);
