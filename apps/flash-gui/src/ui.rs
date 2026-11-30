@@ -313,7 +313,7 @@ impl SceneBuilder {
                     5.0,
                 ),
             };
-            self.cursor.set_target(target);
+            self.cursor.set_target(target, (cw, ch));
             animating = self.cursor.step(now);
             let rect = self.cursor.rect();
             let cursor_col = rgba_from_srgb(cursor_srgb, fill_alpha);
