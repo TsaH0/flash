@@ -11,8 +11,8 @@ use flash_core::syntax::SyntaxSpan;
 use flash_core::theme::{Attributes, Color, UiStyles};
 use flash_core::width::grapheme_width;
 use flash_core::{
-    CmdlineBorder, CmdlinePosition, CmdlineStyle, CommandSuggestion, Direction, Editor, OptionId,
-    OptionValue, Prompt, PromptKind, SuggestionKind, Text,
+    CmdlineBorder, CmdlinePosition, CmdlineStyle, CommandSuggestion, Direction, Document, Editor,
+    OptionId, OptionValue, Prompt, PromptKind, SuggestionKind, Text,
 };
 use flash_term::emit::{CursorState, Shape};
 use flash_term::grid::Grid;
@@ -865,7 +865,11 @@ impl SceneBuilder {
         let muted = rgba_from_srgb(palette.muted, 1.0);
 
         let has_scroll = total > suggestions.len() && !suggestions.is_empty();
-        let content_w = if has_scroll { (w - 8.0).max(cw * 8.0) } else { w };
+        let content_w = if has_scroll {
+            (w - 8.0).max(cw * 8.0)
+        } else {
+            w
+        };
 
         // One name column for the rows shown: as wide as the longest name,
         // at most 45% of the row; descriptions take the rest.
@@ -1236,7 +1240,11 @@ impl SceneBuilder {
 
         // Optional compact footer hint bar when the modal is tall enough.
         let show_footer = modal_h >= ch * 16.0;
-        let footer_h = if show_footer { (ch * 1.45).round() } else { 0.0 };
+        let footer_h = if show_footer {
+            (ch * 1.45).round()
+        } else {
+            0.0
+        };
 
         // Body area: left results list + optional right preview pane.
         let body_y = my + header_h + 1.0;
@@ -1499,86 +1507,14 @@ impl SceneBuilder {
         let accent = rgba_from_srgb(ACCENT_SRGB, 1.0);
         let border = rgba_from_srgb(palette.border, 0.45);
 
-        // Resolve preview source identically to TUI picker: open document place,
-        // plugin preview text, or cached file preview.
-        let mut tab_width = editor.tab_width();
-        let (text_ref, doc_ref, own_spans, target_line, placeholder): (
-            Option<&Text>,
-            Option<&flash_core::Document>,
-            &[SyntaxSpan],
-            Option<usize>,
-            Option<&str>,
-        ) = if let Some((doc_id, at, view)) = editor.picker_preview_place() {
-            if let Some(doc) = editor.document(doc_id) {
-                let text = doc.text();
-                let line = text.line_of_offset(at).ok();
-                if let Some(OptionValue::Int(n)) =
-                    editor.options().get(OptionId::TAB_WIDTH, view, Some(doc_id))
-                    && let Some(nz) = u8::try_from(n).ok().and_then(NonZeroU8::new)
-                {
-                    tab_width = nz;
-                }
-                let highlight_line = matches!(
-                    item.target,
-                    PickTarget::Jump { .. } | PickTarget::Place { .. } | PickTarget::Lsp(_)
-                );
-                (
-                    Some(text),
-                    Some(doc),
-                    &[],
-                    if highlight_line { line } else { None },
-                    None,
-                )
-            } else {
-                (None, None, &[], None, Some("Document closed"))
-            }
-        } else if let Some(text) = editor.picker_preview_text() {
-            (
-                Some(text),
-                None,
-                editor.picker_preview_text_spans(),
-                None,
-                None,
-            )
-        } else {
-            match &item.target {
-                PickTarget::Path(path) => match picker.preview_of(path) {
-                    Some(Preview::Text(t)) => {
-                        (Some(t), None, picker.preview_spans(path), None, None)
-                    }
-                    Some(other) => (None, None, &[], None, other.placeholder()),
-                    None => (None, None, &[], None, Some("Loading preview…")),
-                },
-                PickTarget::Place { path, line_col, .. } => {
-                    // `LineCol` is 1-based; the preview counts from 0.
-                    let line = line_col.map(|lc| (lc.line as usize).saturating_sub(1));
-                    match picker.preview_of(path) {
-                        Some(Preview::Text(t)) => {
-                            (Some(t), None, picker.preview_spans(path), line, None)
-                        }
-                        Some(other) => (None, None, &[], line, other.placeholder()),
-                        None => (None, None, &[], line, Some("Loading preview…")),
-                    }
-                }
-                PickTarget::Document(doc_id) => match editor.document(*doc_id) {
-                    Some(doc) => (Some(doc.text()), Some(doc), &[], None, None),
-                    None => (None, None, &[], None, Some("Document closed")),
-                },
-                PickTarget::Lsp(loc) => match picker.preview_of(&loc.path) {
-                    Some(Preview::Text(t)) => (
-                        Some(t),
-                        None,
-                        picker.preview_spans(&loc.path),
-                        usize::try_from(loc.line).ok(),
-                        None,
-                    ),
-                    Some(other) => (None, None, &[], None, other.placeholder()),
-                    None => (None, None, &[], None, Some("Loading preview…")),
-                },
-                PickTarget::Command(cmd) => (None, None, &[], None, Some(cmd.as_str())),
-                _ => (None, None, &[], None, None),
-            }
-        };
+        let PreviewSource {
+            text: text_ref,
+            doc: doc_ref,
+            spans: own_spans,
+            line: target_line,
+            tab: tab_width,
+            placeholder,
+        } = preview_source(editor, picker, item);
 
         let Some(text) = text_ref else {
             if let Some(note) = placeholder {
@@ -1788,6 +1724,106 @@ impl SceneBuilder {
     }
 }
 
+/// What the picker preview shows, chosen as the TUI picker chooses it: an
+/// open document at its place, a plugin item's own text, else the read
+/// file (at its line for a place or a language server location).
+struct PreviewSource<'a> {
+    text: Option<&'a Text>,
+    /// The open document: its own highlights are used.
+    doc: Option<&'a Document>,
+    /// Highlights of `text` when it is not an open document.
+    spans: &'a [SyntaxSpan],
+    /// The line to center and mark.
+    line: Option<usize>,
+    tab: NonZeroU8,
+    /// Shown when there is no text.
+    placeholder: Option<&'a str>,
+}
+
+impl<'a> PreviewSource<'a> {
+    fn text(text: &'a Text, spans: &'a [SyntaxSpan], line: Option<usize>, tab: NonZeroU8) -> Self {
+        Self {
+            text: Some(text),
+            doc: None,
+            spans,
+            line,
+            tab,
+            placeholder: None,
+        }
+    }
+
+    fn placeholder(placeholder: Option<&'a str>, tab: NonZeroU8) -> Self {
+        Self {
+            text: None,
+            doc: None,
+            spans: &[],
+            line: None,
+            tab,
+            placeholder,
+        }
+    }
+}
+
+fn preview_source<'a>(
+    editor: &'a Editor,
+    picker: &'a Picker,
+    item: &'a PickerItem,
+) -> PreviewSource<'a> {
+    let tab = editor.tab_width();
+    if let Some((doc_id, at, view)) = editor.picker_preview_place() {
+        let Some(doc) = editor.document(doc_id) else {
+            return PreviewSource::placeholder(Some("Document closed"), tab);
+        };
+        let text = doc.text();
+        let tab = match editor
+            .options()
+            .get(OptionId::TAB_WIDTH, view, Some(doc_id))
+        {
+            Some(OptionValue::Int(n)) => u8::try_from(n).ok().and_then(NonZeroU8::new),
+            _ => None,
+        }
+        .unwrap_or(tab);
+        // A buffer row previews its document where its cursor is, but
+        // only a place (a jump, a match, a location) marks its line.
+        let marks_line = matches!(
+            item.target,
+            PickTarget::Jump { .. } | PickTarget::Place { .. } | PickTarget::Lsp(_)
+        );
+        let line = marks_line.then(|| text.line_of_offset(at).ok()).flatten();
+        return PreviewSource {
+            doc: Some(doc),
+            ..PreviewSource::text(text, &[], line, tab)
+        };
+    }
+    // A plugin's item: its own text.
+    if let Some(text) = editor.picker_preview_text() {
+        return PreviewSource::text(text, editor.picker_preview_text_spans(), None, tab);
+    }
+    let in_file = |path: &'a std::path::Path, line: Option<usize>| match picker.preview_of(path) {
+        Some(Preview::Text(t)) => PreviewSource::text(t, picker.preview_spans(path), line, tab),
+        Some(other) => PreviewSource::placeholder(other.placeholder(), tab),
+        None => PreviewSource::placeholder(Some("Loading preview…"), tab),
+    };
+    match &item.target {
+        PickTarget::Path(path) => in_file(path, None),
+        // `LineCol` is 1-based; the preview counts from 0.
+        PickTarget::Place { path, line_col, .. } => in_file(
+            path,
+            line_col.map(|lc| (lc.line as usize).saturating_sub(1)),
+        ),
+        PickTarget::Lsp(loc) => in_file(&loc.path, usize::try_from(loc.line).ok()),
+        PickTarget::Document(id) => match editor.document(*id) {
+            Some(doc) => PreviewSource {
+                doc: Some(doc),
+                ..PreviewSource::text(doc.text(), &[], None, tab)
+            },
+            None => PreviewSource::placeholder(Some("Document closed"), tab),
+        },
+        PickTarget::Command(cmd) => PreviewSource::placeholder(Some(cmd.as_str()), tab),
+        _ => PreviewSource::placeholder(None, tab),
+    }
+}
+
 /// Relative path or document title for the picker preview header.
 fn preview_title(editor: &Editor, item: &PickerItem) -> String {
     let doc = match &item.target {
@@ -1876,9 +1912,7 @@ fn draw_str_overlay(
         x += cw * cells as f32;
         col += cells;
     }
-    if !fits
-        && let Some(entry) = atlas.get_or_rasterize(queue, "…", bold, italic)
-    {
+    if !fits && let Some(entry) = atlas.get_or_rasterize(queue, "…", bold, italic) {
         glyphs.push(GlyphInstance::new(
             [
                 x + entry.offset_x,
@@ -1946,5 +1980,21 @@ fn draw_str_overlay_skipped(
             }
         }
         col = next_col;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{overlay_cells, overlay_width};
+
+    #[test]
+    fn overlay_widths_are_display_cells() {
+        assert_eq!(overlay_width("abc"), 3);
+        assert_eq!(overlay_width("日本"), 4, "wide characters take two cells");
+        assert_eq!(overlay_width("e\u{301}"), 1, "a cluster is one cell");
+        // Control characters are drawn as one replacement cell.
+        assert_eq!(overlay_cells("\t"), 1);
+        assert_eq!(overlay_cells("\u{1b}"), 1);
+        assert_eq!(overlay_width("Tab ↹"), 5);
     }
 }
