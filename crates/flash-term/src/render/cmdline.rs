@@ -227,11 +227,26 @@ pub(super) fn draw_cmdline(
         // The first row shown: the selected suggestion stays in view.
         let first = selected.map_or(0, |i| (i + 1).saturating_sub(sug_rows));
         let row_left = if has_border { box_x + 1 } else { box_x };
-        let row_right = if has_border { right - 1 } else { right };
+        let row_right = if has_border {
+            right.saturating_sub(1)
+        } else {
+            right
+        };
         let row_w = row_right.saturating_sub(row_left);
+        // Align descriptions across visible rows into one clean column.
+        let max_name_col = usize::from(row_w.saturating_sub(4));
+        let aligned_name_w = suggestions
+            .iter()
+            .skip(first)
+            .take(sug_rows)
+            .map(|s| text_width(&s.label))
+            .max()
+            .unwrap_or(0)
+            .min(max_name_col.min(usize::from(row_w) / 2)) as u16;
+
         for (i, sug) in suggestions.iter().enumerate().skip(first).take(sug_rows) {
             let is_selected = selected == Some(i);
-            if sy >= bottom - u16::from(has_border) {
+            if sy >= bottom.saturating_sub(u16::from(has_border)) {
                 break;
             }
             let row_style = if is_selected {
@@ -241,24 +256,38 @@ pub(super) fn draw_cmdline(
             };
             grid.fill(row_left, sy, row_right, row_style);
             let marker = if is_selected { "▸ " } else { "  " };
-            let name_col = row_left + 2;
-            put_text(grid, row_left, sy, 2, marker, 0, row_style.patch(BOLD));
-            let name_w = text_width(&sug.label).min(usize::from(row_w.saturating_sub(4))) as u16;
+            let marker_w = 2u16.min(row_w);
             put_text(
                 grid,
-                name_col,
+                row_left,
                 sy,
-                name_w,
-                &sug.label,
+                marker_w,
+                marker,
                 0,
-                if is_selected {
-                    row_style.patch(BOLD)
-                } else {
-                    row_style
-                },
+                row_style.patch(BOLD),
             );
-            let desc_x = name_col + name_w + 2;
-            if desc_x + 4 < row_right && !sug.doc.is_empty() {
+            let name_col = (row_left + marker_w).min(row_right);
+            let name_room = row_right.saturating_sub(name_col);
+            let name_w = (text_width(&sug.label) as u16).min(name_room);
+            if name_w > 0 {
+                put_text(
+                    grid,
+                    name_col,
+                    sy,
+                    name_w,
+                    &sug.label,
+                    0,
+                    if is_selected {
+                        row_style.patch(BOLD)
+                    } else {
+                        row_style
+                    },
+                );
+            }
+            let desc_x = name_col
+                .saturating_add(name_w.max(aligned_name_w))
+                .saturating_add(2);
+            if desc_x.saturating_add(4) < row_right && !sug.doc.is_empty() {
                 let avail = row_right.saturating_sub(desc_x + 1);
                 put_text(grid, desc_x, sy, avail, &sug.doc, 0, row_style.patch(DIM));
             }
