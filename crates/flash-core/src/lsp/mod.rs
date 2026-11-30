@@ -588,6 +588,15 @@ pub fn offset_of_position(
     let Ok(range) = text.line_range(line) else {
         return text.byte_len();
     };
+    if !utf16 {
+        // UTF-8 columns already count bytes. Only an offset inside a
+        // multibyte character needs to move (at most three bytes).
+        let mut offset = range.start + (character as usize).min(range.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        return offset;
+    }
     let Ok(content) = text.slice(range.clone()) else {
         return range.start;
     };
@@ -595,7 +604,7 @@ pub fn offset_of_position(
     let mut offset = range.start;
     for chunk in content.chunks() {
         for c in chunk.chars() {
-            let width = if utf16 { c.len_utf16() } else { c.len_utf8() };
+            let width = c.len_utf16();
             if units + width > character as usize {
                 return offset;
             }
