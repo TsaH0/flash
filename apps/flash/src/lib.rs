@@ -5,15 +5,23 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bundled;
+pub mod files;
 pub mod grep;
+pub mod http;
 pub mod io;
 pub mod latency;
+pub mod manifest;
 pub mod picker;
 pub mod plugins;
+pub mod procs;
 pub mod replay;
 pub mod requests;
 pub mod runner;
 pub mod schedule;
 pub mod searcher;
+pub mod secrets;
 pub mod source;
+pub mod terminals;
 pub mod walk;
+pub mod watch;

@@ -219,8 +219,12 @@ impl Commands {
 
     /// Removes `id`, splicing it out of its name's stack: what it
     /// overrode is back where it was.
-    pub(crate) fn remove(&mut self, id: CommandId) -> Result<(), CommandError> {
+    /// Removes command `id`. If it was the bottom of a stack with an
+    /// override above it, that override is the stack's bottom now:
+    /// returned, so key bindings, which hold the bottom, can follow it.
+    pub(crate) fn remove(&mut self, id: CommandId) -> Result<Option<CommandId>, CommandError> {
         let entry = self.entries.remove(id.0).ok_or(CommandError::Unknown(id))?;
+        let new_base = entry.beneath.is_none().then_some(entry.above).flatten();
         if let Some(b) = entry.beneath.and_then(|b| self.entries.get_mut(b.0)) {
             b.above = entry.above;
         }
@@ -235,22 +239,21 @@ impl Commands {
                 }
             },
         }
-        Ok(())
+        Ok(new_base)
     }
 
-    /// Removes every command of `owner`, overridden or not; returns their
-    /// IDs.
-    pub(crate) fn remove_owner(&mut self, owner: Owner) -> Vec<CommandId> {
+    /// Removes every command of `owner`, overridden or not; returns each
+    /// stack bottom that moved up, `(old, new)`, in order.
+    pub(crate) fn remove_owner(&mut self, owner: Owner) -> Vec<(CommandId, CommandId)> {
         let ids: Vec<CommandId> = self
             .entries
             .iter()
             .filter(|(_, e)| e.owner == owner)
             .map(|(key, _)| CommandId(key))
             .collect();
-        for &id in &ids {
-            let _ = self.remove(id);
-        }
-        ids
+        ids.into_iter()
+            .filter_map(|id| Some((id, self.remove(id).ok().flatten()?)))
+            .collect()
     }
 
     pub fn id(&self, name: &str) -> Option<CommandId> {
@@ -377,7 +380,10 @@ impl Editor {
 
     /// Removes a command. Key bindings to it then do nothing (and say so).
     pub fn remove_command(&mut self, id: CommandId) -> Result<(), CommandError> {
-        self.commands.remove(id)
+        if let Some(new) = self.commands.remove(id)? {
+            self.keymap.rebind_command(id, new);
+        }
+        Ok(())
     }
 
     /// Runs command `id`. An unknown ID changes nothing and sets the
@@ -418,12 +424,20 @@ impl Editor {
         self.owners.retire(owner);
         self.remove_modes_of(owner);
         self.keymap.remove_owner(owner);
-        self.commands.remove_owner(owner);
+        // A key bound to a stack whose bottom goes follows the override
+        // above it (owner audit 2026-11-29).
+        for (old, new) in self.commands.remove_owner(owner) {
+            self.keymap.rebind_command(old, new);
+        }
         self.options.remove_owner(owner);
         self.hooks.remove_owner(owner);
         self.remove_markers_of(owner);
         self.remove_languages_of(owner);
         self.remove_plugin_work(owner);
+        self.close_panels_of(owner);
+        self.remove_plugin_io(owner);
+        self.close_scratch_of(owner);
+        self.set_plugin_theme(owner, std::collections::BTreeMap::new());
         self.refresh_options();
     }
 }
@@ -440,6 +454,8 @@ pub enum BindError {
     /// Two entries bind one key sequence (two spellings of one key: `F1`
     /// and `F01`): which wins would depend on their order.
     Duplicate(String),
+    /// A local layer's buffer or pane is not open.
+    NoTarget,
 }
 
 impl fmt::Display for BindError {
@@ -449,6 +465,7 @@ impl fmt::Display for BindError {
             BindError::Keys { keys, reason } => write!(f, "keys {keys:?}: {reason}"),
             BindError::UnknownCommand(n) => write!(f, "unknown command {n:?}"),
             BindError::Duplicate(k) => write!(f, "keys {k:?} are bound twice"),
+            BindError::NoTarget => write!(f, "no such buffer or pane"),
         }
     }
 }
@@ -469,6 +486,43 @@ impl Editor {
         mode: super::ModeId,
         binds: &[(&str, &str)],
     ) -> Result<(), BindError> {
+        let layer = self.parse_layer(owner, binds)?;
+        self.keymap.set_layer(owner, mode, layer);
+        Ok(())
+    }
+
+    /// Sets `owner`'s key layer for `mode` local to `target`, a buffer or
+    /// a pane (Stage 13a-1): parsed as [`bind_keys`](Self::bind_keys);
+    /// an empty list removes it. Keyed by (owner, target, mode), so
+    /// several owners each keep their own on one target. A pane's layers
+    /// win over its buffer's, which win over the global ones. The layer
+    /// goes when its target closes or its owner is removed.
+    pub fn bind_local(
+        &mut self,
+        owner: Owner,
+        target: super::LocalTarget,
+        mode: super::ModeId,
+        binds: &[(&str, &str)],
+    ) -> Result<(), BindError> {
+        let live = match target {
+            super::LocalTarget::Doc(d) => self.documents.contains_key(d),
+            super::LocalTarget::View(v) => self.views.contains_key(v),
+        };
+        if !live {
+            return Err(BindError::NoTarget);
+        }
+        let layer = self.parse_layer(owner, binds)?;
+        self.keymap.set_local(owner, target, mode, layer);
+        Ok(())
+    }
+
+    /// `binds` as a layer for `owner`: each `(keys, "command [argument]")`
+    /// parsed, the command held by the bottom of its name's stack.
+    fn parse_layer(
+        &self,
+        owner: Owner,
+        binds: &[(&str, &str)],
+    ) -> Result<Vec<(super::KeySeq, super::Bind)>, BindError> {
         self.owners
             .check(owner)
             .map_err(|_| BindError::Retired(owner))?;
@@ -480,7 +534,7 @@ impl Editor {
                     reason: e.to_string(),
                 })?;
                 // `"command [argument]"`, as in the config (`"count 3"`).
-                let (name, arg) = match command.trim().split_once(' ') {
+                let (name, arg) = match command.trim().split_once(char::is_whitespace) {
                     Some((name, arg)) => (name, Some(arg.trim())),
                     None => (command.trim(), None),
                 };
@@ -500,7 +554,6 @@ impl Editor {
                 return Err(BindError::Duplicate(keys.join(" ")));
             }
         }
-        self.keymap.set_layer(owner, mode, layer);
-        Ok(())
+        Ok(layer)
     }
 }

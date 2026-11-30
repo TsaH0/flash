@@ -1,0 +1,22 @@
+# Formatting (Stage 13e): bundled, loaded on the first format or save.
+# The formatters of the owner's conform setup, by language; a language
+# server's formatting when none is on PATH.
+name = "format"
+api = 1
+# Its defaults grant these (DECISIONS 163); [plugins.format] allow =
+# [...] in config.toml replaces them.
+capabilities = [
+    "run:stylua", "run:ruff", "run:rustfmt", "run:goimports", "run:gofmt",
+    "run:clang-format", "run:zig", "run:shfmt", "run:fish_indent",
+    "run:biome", "run:prettierd", "run:prettier", "run:taplo", "fs.read:.",
+    "save",
+]
+commands = [
+    ["format", "Format the buffer with its language's formatter (or its language server)"],
+    ["format-toggle", "Turn format on save on or off"],
+]
+overrides = [["save", "Format the file (format on save), then save it"]]
+keys = [
+    ["normal", "space l f", "format"],
+    ["normal", "space u f", "format-toggle"],
+]

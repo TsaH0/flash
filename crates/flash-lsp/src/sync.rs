@@ -11,7 +11,7 @@ use flash_core::lsp::Change;
 use flash_core::{Op, Text};
 use serde_json::{Value, json};
 
-use crate::encoding::{Encoding, to_position};
+use crate::encoding::{Encoding, inside_crlf, to_position};
 
 /// One edit of a change set: `deleted` bytes at `old` (in the text
 /// before) replaced by `inserted`.
@@ -53,19 +53,6 @@ fn edits(change: &Change) -> Vec<Edit<'_>> {
 
 fn position((line, character): (u32, u32)) -> Value {
     json!({ "line": line, "character": character })
-}
-
-/// Whether `at` falls between a CR and the LF after it in `text`: no LSP
-/// position names it (a spec-following server ends the line before the
-/// CR and clamps a character past it there).
-fn inside_crlf(text: &Text, at: usize) -> bool {
-    at > 0
-        && at < text.byte_len()
-        && text
-            .byte_chunks(at - 1..at + 1)
-            .flatten()
-            .copied()
-            .eq(*b"\r\n")
 }
 
 /// `change` as `contentChanges`, last edit first, ranges in `enc` against

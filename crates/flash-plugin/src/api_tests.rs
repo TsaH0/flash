@@ -170,6 +170,119 @@ fn an_override_from_a_script_wraps_the_native_command() {
     assert_eq!(ed.message(), "w");
 }
 
+/// Stage 13e: `run_beneath(name)` with no arguments passes the call on as
+/// it came, as its caller; with arguments, or for another command, it
+/// acts as the plugin (which may not write other files, nor save).
+#[test]
+fn run_beneath_without_arguments_passes_the_call_on_as_its_caller() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("x"), Some("a.txt".into()));
+    ed.open_view(doc).unwrap();
+    let _h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:override("save", "", function(ed, arg, count)
+            if arg == "explicit" then
+                ed:run_beneath("save", "b.txt")
+            else
+                ed:run_beneath("save")
+            end
+        end)
+        ed:override("split", "", function(ed) ed:run_beneath("save") end)
+        "#,
+    );
+    let saves = |ed: &mut Editor| -> Vec<std::path::PathBuf> {
+        ed.take_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Save { path, .. } => Some(path),
+                _ => None,
+            })
+            .collect()
+    };
+    saves(&mut ed);
+    // The user's `:w b.txt`, passed on: a save-as, as the user.
+    ed.run_named(
+        "save",
+        &Context {
+            arg: Some("b.txt"),
+            ..Context::default()
+        },
+    );
+    assert_eq!(
+        saves(&mut ed),
+        [std::path::PathBuf::from("b.txt")],
+        "{}",
+        ed.message()
+    );
+    // The user's `:w`: the document's own file.
+    ed.run_named("save", &Context::default());
+    assert_eq!(saves(&mut ed), [std::path::PathBuf::from("a.txt")]);
+    // With arguments of its own, the plugin acts as itself.
+    ed.run_named(
+        "save",
+        &Context {
+            arg: Some("explicit"),
+            ..Context::default()
+        },
+    );
+    assert!(saves(&mut ed).is_empty());
+    assert!(
+        ed.message().contains("may not write other files"),
+        "{}",
+        ed.message()
+    );
+    // Another command's call is not one to pass on: no `save` grant.
+    ed.run_named("split", &Context::default());
+    assert!(saves(&mut ed).is_empty());
+    assert!(
+        ed.message().contains("may not save files"),
+        "{}",
+        ed.message()
+    );
+}
+
+/// Review of 13e (security): the pass-through is the override's own
+/// plugin's. Another plugin running inside it (a service's provider, which
+/// overrides the command lower down) acts as itself: without `save`, its
+/// `run_beneath("save")` saves nothing.
+#[test]
+fn only_the_overrides_own_plugin_passes_its_call_on() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("x"), Some("a.txt".into()));
+    ed.open_view(doc).unwrap();
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "d",
+        r#"local ed = ...
+        ed:override("save", "", function(ed) ed:run_beneath("save") end)
+        ed:provide("d", { go = function(ed) ed:run_beneath("save") end })"#,
+    )
+    .unwrap();
+    h.load(
+        &mut ed,
+        "a",
+        r#"local ed = ...
+        ed:override("save", "", function(ed) ed:service("d").go(ed) end)"#,
+    )
+    .unwrap();
+    ed.take_requests();
+    ed.run_named("save", &Context::default());
+    let saves = ed
+        .take_requests()
+        .into_iter()
+        .filter(|r| matches!(r, Request::Save { .. }))
+        .count();
+    assert_eq!(saves, 0, "{}", ed.message());
+    assert!(
+        ed.message().contains("may not save files"),
+        "{}",
+        ed.message()
+    );
+}
+
 #[test]
 fn a_script_mode_with_flags() {
     let (mut ed, v) = editor("abc");
@@ -371,4 +484,28 @@ fn a_mode_change_from_a_script_is_reported() {
     let fx = ed.run_named("t", &Context::default());
     assert!(fx.mode);
     assert_eq!(ed.view(v).unwrap().mode(), ModeId::INSERT);
+}
+
+#[test]
+fn indent_is_the_editors_level() {
+    // DECISIONS 165: what the editor indents with, for formatters.
+    for (src, want) in [
+        ("x\n", "4 false"),
+        ("a {\n  b\n}\n", "2 false"),
+        ("a {\n\tb\n}\n", "4 true"),
+    ] {
+        let (mut ed, _) = editor(src);
+        let h = plugin(
+            &mut ed,
+            r#"
+            local ed = ...
+            ed:command("t", "", function(ed)
+                local width, tabs = ed:indent(ed:focus())
+                ed:notify(width .. " " .. tostring(tabs))
+            end)
+            "#,
+        );
+        assert_eq!(t(&mut ed), want, "{src:?}");
+        assert_eq!(h.take_error(), None);
+    }
 }

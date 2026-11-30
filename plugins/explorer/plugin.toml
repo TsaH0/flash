@@ -1,0 +1,11 @@
+# The file explorer (Stage 13a-2): bundled, loaded on first use.
+name = "explorer"
+api = 1
+# What it asks for; its defaults grant these (design §2). A
+# [plugins.explorer] allow = [...] in config.toml replaces them.
+capabilities = ["fs.read:~", "fs.write:~", "fs.trash:~", "open:~"]
+commands = [
+    ["explorer", "Toggle the file explorer at the focused file's directory"],
+    ["explorer-do", "An explorer key's action (bound in the explorer only)"],
+]
+keys = [["normal", "space e", "explorer"]]

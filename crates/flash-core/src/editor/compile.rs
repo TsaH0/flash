@@ -446,7 +446,8 @@ impl Editor {
                 Err(_) => return false,
             },
         };
-        let at = self.focus.filter(|&f| self.tiling.contains(f));
+        // From a panel's pane: below the tile it came from.
+        let at = self.tile_focus();
         match at {
             Some(at) if self.tiling.split(at, view, false) => {}
             _ => {

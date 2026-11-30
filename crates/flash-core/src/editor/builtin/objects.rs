@@ -218,6 +218,9 @@ impl Editor {
         let Some(answer) = &done.objects else {
             return Effects::default();
         };
+        if self.plugin_node_done(done, answer) {
+            return Effects::default();
+        }
         let Some(p) = self.object_request.take_if(|p| p.id == answer.id) else {
             return Effects::default();
         };
@@ -257,6 +260,7 @@ impl Editor {
                 }
                 (Some((s, e)), ObjectKind::Goto { forward: true }) => Range::new(s, e),
                 (Some((s, e)), ObjectKind::Goto { forward: false }) => Range::new(e, s),
+                (Some(_), ObjectKind::Node) => r,
             });
         match Selection::new(ranges, sel.primary_index()) {
             Ok(next) if next != sel => match self.set_selection(p.view, next) {

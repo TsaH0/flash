@@ -293,10 +293,20 @@ impl Editor {
         if let Some(lsp) = document.lsp_state_mut() {
             lsp.messages = messages;
         }
-        Effects {
+        let fx = Effects {
             markers: removed > 0 || added,
             ..Effects::default()
+        };
+        // Delivered now when the frontend hands a batch over between
+        // operations (no key need follow); inside one, at its end.
+        if removed > 0 || added {
+            let doc = batch.doc;
+            return fx.or(self.delivering(|ed| {
+                ed.emit(super::EditorEvent::DiagnosticsChanged { doc });
+                Effects::default()
+            }));
         }
+        fx
     }
 
     /// Removes `doc`'s diagnostic markers.
@@ -311,10 +321,43 @@ impl Editor {
         if let Some(lsp) = document.lsp_state_mut() {
             lsp.messages.clear();
         }
-        Effects {
+        let fx = Effects {
             markers: removed > 0,
             ..Effects::default()
+        };
+        if removed > 0 {
+            return fx.or(self.delivering(|ed| {
+                ed.emit(super::EditorEvent::DiagnosticsChanged { doc });
+                Effects::default()
+            }));
         }
+        fx
+    }
+
+    /// `doc`'s diagnostics as they stand now (their markers mapped through
+    /// the edits since), by start: (start, end, severity, message). At
+    /// most [`MAX_DIAGNOSTICS`](crate::lsp::MAX_DIAGNOSTICS) (Stage 13c,
+    /// for plugins).
+    pub fn diagnostics_of(&self, doc: DocumentId) -> Vec<(usize, usize, Severity, &str)> {
+        let mut out = Vec::new();
+        let (Some(ns), Some(document)) = (self.namespace(LSP_NAMESPACE), self.documents.get(doc))
+        else {
+            return out;
+        };
+        let Some(lsp) = document.lsp_state() else {
+            return out;
+        };
+        document
+            .markers()
+            .for_each_in(0..=document.text().byte_len(), |m| {
+                if m.namespace != ns || out.len() >= crate::lsp::MAX_DIAGNOSTICS {
+                    return;
+                }
+                if let Some((severity, message)) = lsp.messages.get(m.data as usize) {
+                    out.push((m.start, m.end, *severity, message.as_str()));
+                }
+            });
+        out
     }
 
     /// The diagnostic under `view`'s primary cursor (the first, by
@@ -466,6 +509,10 @@ impl Editor {
 
     /// [`Editor::lsp_reply`], also saying what became of the reply.
     pub fn lsp_reply_outcome(&mut self, reply: Reply) -> (Effects, ReplyOutcome) {
+        // A plugin's call is answered to its task (Stage 13c).
+        let Some(reply) = self.plugin_lsp_reply(reply) else {
+            return (Effects::default(), ReplyOutcome::Stale);
+        };
         // The answer acts with the authority of whoever asked: a plugin's
         // definition opens no file (owner review of 12c).
         let asker = self.plugins.lsp_call;
@@ -552,6 +599,8 @@ impl Editor {
                 let fx = self.show_popup(&call, PopupContent::Completion { items, selected: 0 });
                 (fx, Used)
             }
+            // Only a plugin's call is answered so, and those go first.
+            ReplyBody::Json(_) => stale,
         }
     }
 

@@ -59,6 +59,19 @@ impl OptionId {
     /// The cursor word's other occurrences show after a pause (owner
     /// request 2026-11-29).
     pub const CURSOR_WORD: OptionId = OptionId::at(20);
+    /// The cursor's row is drawn in `ui.cursor-line` (Stage 13a-1; list
+    /// panes turn it on).
+    pub const CURSOR_LINE: OptionId = OptionId::at(21);
+    /// The sign column: auto (while the document has signs), yes, no
+    /// (Stage 13c).
+    pub const SIGN_COLUMN: OptionId = OptionId::at(22);
+    /// How long a key sequence is pending before hooks are told to show
+    /// it (Stage 13c, which-key).
+    pub const WHICH_KEY_MS: OptionId = OptionId::at(23);
+    /// New lines keep the indent, brackets add and remove a level, Tab
+    /// and Backspace go by indent stops (owner request 2026-11-30,
+    /// DECISIONS 165).
+    pub const AUTO_INDENT: OptionId = OptionId::at(24);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -122,6 +135,8 @@ pub struct ViewOptions {
     pub normal_min_grapheme: bool,
     pub soft_wrap: bool,
     pub line_numbers: super::gutter::LineNumbers,
+    pub cursor_line: bool,
+    pub sign_column: super::gutter::SignColumn,
 }
 
 impl Default for ViewOptions {
@@ -132,6 +147,8 @@ impl Default for ViewOptions {
             normal_min_grapheme: true,
             soft_wrap: false,
             line_numbers: super::gutter::LineNumbers::Off,
+            cursor_line: false,
+            sign_column: super::gutter::SignColumn::Auto,
         }
     }
 }
@@ -210,7 +227,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 21] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 25] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -352,6 +369,33 @@ impl Options {
             (
                 "cursor-word",
                 "In normal mode, once the cursor rests on a word for a moment, mark the word's other whole-word occurrences on screen (ui.cursor-word).",
+                OptionKind::Bool,
+                OptionValue::Bool(true),
+            ),
+            (
+                "cursor-line",
+                "Draw the row of the primary cursor in ui.cursor-line.",
+                OptionKind::Bool,
+                OptionValue::Bool(false),
+            ),
+            (
+                "sign-column",
+                "The two-cell sign column left of the line numbers: auto (while the document has signs, from plugins such as git), yes, or no.",
+                OptionKind::choice(&["auto", "yes", "no"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "which-key-ms",
+                "How long a key sequence is pending before plugins (which-key) are told to show what may follow it.",
+                OptionKind::Int {
+                    min: 0,
+                    max: 60_000,
+                },
+                OptionValue::Int(500),
+            ),
+            (
+                "auto-indent",
+                "In insert mode, a new line keeps its line's indent (one level more after an opening bracket), a typed closing bracket takes its opener's indent, and Tab and Backspace go by indent levels. The level is the file's (detected), else tab-width spaces.",
                 OptionKind::Bool,
                 OptionValue::Bool(true),
             ),
@@ -637,6 +681,13 @@ impl Options {
             normal_min_grapheme: self.get(OptionId::NORMAL_MIN_GRAPHEME, view, doc)
                 != Some(OptionValue::Bool(false)),
             soft_wrap: self.get(OptionId::SOFT_WRAP, view, doc) == Some(OptionValue::Bool(true)),
+            cursor_line: self.get(OptionId::CURSOR_LINE, view, doc)
+                == Some(OptionValue::Bool(true)),
+            sign_column: match self.get(OptionId::SIGN_COLUMN, view, doc) {
+                Some(OptionValue::Choice(1)) => super::gutter::SignColumn::Yes,
+                Some(OptionValue::Choice(2)) => super::gutter::SignColumn::No,
+                _ => super::gutter::SignColumn::Auto,
+            },
             line_numbers: match self.get(OptionId::LINE_NUMBERS, view, doc) {
                 Some(OptionValue::Choice(1)) => super::gutter::LineNumbers::Absolute,
                 Some(OptionValue::Choice(2)) => super::gutter::LineNumbers::Relative,

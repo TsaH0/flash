@@ -49,6 +49,7 @@ mod filter;
 mod find;
 mod hooks;
 mod ids;
+mod indent;
 mod jumps;
 mod keymap;
 mod labels;
@@ -57,30 +58,56 @@ mod macros;
 mod markers;
 pub(crate) mod mode;
 mod occurrence;
+mod scratch;
+pub use scratch::ScratchSpec;
+mod panels;
+mod plugin_io;
+pub use panels::{
+    DockLayout, DockSide, FloatLayout, MAX_PANES, PaneSpec, PanelId, PanelKind, PanelShown,
+    PanelSpec, Size, layout_docks, layout_float,
+};
+pub use plugin_io::{IoAnswer, MAX_PLUGIN_TIMERS, SecretValue};
 mod options;
 mod owner;
 mod pending_input;
+mod pending_keys;
 mod picker;
+pub use pending_keys::{Continuation, PendingKeys};
+mod plugin_data;
+pub use plugin_data::PluginLsp;
+mod plugin_pick;
 mod plugin_state;
 mod prompt;
 mod propose;
 mod registers;
+pub use plugin_pick::{MAX_PICK_ITEMS, PickSpec};
+mod segments;
 mod select;
 pub(crate) mod slots;
 mod syntax;
+pub use segments::{MAX_SEGMENT_CELLS, MAX_SEGMENTS, SegmentError, SegmentFn};
+mod terminal;
 mod tiles;
+mod toasts;
+pub use toasts::{
+    MAX_TOAST_BYTES, MAX_TOASTS, TOAST_DEFAULT, TOAST_MAX, TOAST_SCOPE, Toast, ToastError,
+};
 
 pub use command::{BindError, CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
-pub use commands::{LineCol, OpenTarget, Place, PluginOp, Request, SaveSnapshot};
+pub use commands::{LineCol, OpenTarget, Place, PluginIoOp, PluginOp, Request, SaveSnapshot};
 pub use config::{ConfigError, DEFAULT_CONFIG};
 pub use event::{Event, KeyCode, KeyEvent, Modifiers};
 pub use find::{INLINE_MAX as SEARCH_INLINE_MAX, SearchDone, SearchJob};
-pub use gutter::{Geometry, Gutter, Label, LineNumbers, MIN_TEXT_WIDTH, file_lines};
-pub use hooks::{EditorEvent, EventKinds, HookFn, HookId, MAX_ROUNDS};
+pub use gutter::{
+    Geometry, Gutter, Label, LineNumbers, MIN_TEXT_WIDTH, SIGN_WIDTH, SignColumn, file_lines,
+};
+pub use hooks::{
+    EditorEvent, EventKinds, HookFilter, HookFn, HookId, MAX_PLUGIN_EVENTS, MAX_ROUNDS,
+};
 pub use ids::{DocumentId, ViewId};
 pub use keymap::{
-    Action, Bind, KeyError, KeySeq, Keymap, Resolved, Step, key_name, normalize, parse_key,
-    parse_sequence,
+    Action, Bind, KeyError, KeySeq, Keymap, LocalTarget, Resolved, Step, key_name, normalize,
+    parse_key, parse_sequence,
 };
 pub use labels::{JUMP_LABEL_ALPHABET, JumpLabels};
 pub use lsp::LSP_NAMESPACE;
@@ -90,7 +117,10 @@ pub use options::{
     OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Scope, ViewOptions,
 };
 pub use owner::{Owner, OwnerError, RegistrySlots};
-pub use plugin_state::{Capability, MAX_VIEW_KEYS, ViewStateError};
+pub use plugin_state::{
+    Capability, FsOp, GrantDir, GrantSet, MAX_VIEW_KEYS, SecretSource, ViewStateError,
+    bundled_source, valid_secret_name,
+};
 pub use prompt::{Prompt, PromptKind, ShellAction};
 pub use propose::ProposeError;
 pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
@@ -121,11 +151,15 @@ mod geometry_tests;
 mod goto_tests;
 mod gutter;
 #[cfg(test)]
+mod indent_tests;
+#[cfg(test)]
 mod jumps_tests;
 #[cfg(test)]
 mod labels_tests;
 #[cfg(test)]
 mod line_keys_tests;
+#[cfg(test)]
+mod local_keys_tests;
 #[cfg(test)]
 mod lsp_calls_tests;
 #[cfg(test)]
@@ -143,11 +177,17 @@ mod override_tests;
 #[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
+mod panels_tests;
+#[cfg(test)]
 mod parity_tests;
 #[cfg(test)]
 mod pending_input_tests;
 #[cfg(test)]
+mod pending_keys_tests;
+#[cfg(test)]
 mod picker_tests;
+#[cfg(test)]
+mod plugin_io_tests;
 #[cfg(test)]
 mod plugin_state_tests;
 #[cfg(test)]
@@ -161,6 +201,10 @@ mod review_tests;
 #[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
+mod scratch_tests;
+#[cfg(test)]
+mod segments_tests;
+#[cfg(test)]
 mod selections_tests;
 #[cfg(test)]
 mod substitute_tests;
@@ -172,6 +216,8 @@ mod syntax_tests;
 mod test_keys;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod toasts_tests;
 #[cfg(test)]
 mod windows_tests;
 #[cfg(test)]
@@ -335,6 +381,9 @@ pub struct Editor {
     focus: Option<ViewId>,
     screen: (u16, u16),
     message: String,
+    /// Bumped whenever `message` changes, so a caller can tell a change
+    /// it was not told of (owner audit 2026-11-29).
+    message_serial: u64,
     quit: bool,
     /// The time of the event being handled (the last one given).
     now: Timestamp,
@@ -435,13 +484,37 @@ pub struct Editor {
     /// next request's number (Stage 11b-2).
     object_request: Option<builtin::objects::PendingObjects>,
     next_object_request: u64,
+    /// Plugins' syntax node questions in flight (Stage 13c D8).
+    node_asks: Vec<plugin_data::NodeAsk>,
+    /// Plugins' language-server calls in flight (Stage 13c D8).
+    lsp_asks: Vec<plugin_data::LspAsk>,
     /// Jump labels waiting for their letters (Stage 11b-2).
     labels: Option<labels::JumpLabels>,
     /// The completion `auto-completion` will ask for after a pause.
     auto_completion: Option<auto_completion::AutoCompletion>,
     yank_flash: Option<commands::YankFlash>,
+    /// Toasts (Stage 13c D3).
+    toasts: toasts::Toasts,
+    /// Status-line segments (Stage 13c D4).
+    segments: segments::Segments,
+    /// The plugin picker open now (Stage 13c D5).
+    plugin_pick: Option<plugin_pick::PluginPick>,
+    /// The pending sequence last sent to hooks (Stage 13c D6).
+    which_key: pending_keys::WhichKey,
     /// The cursor word's occurrences, pending or shown (`cursor-word`).
     occurrence: Option<occurrence::Occurrence>,
+    /// Plugin answers and timers (Stage 13a-2).
+    plugin_io: plugin_io::PluginIo,
+    /// Scratch buffers' owners (Stage 13a-1).
+    scratch: slotmap::SecondaryMap<DocumentId, scratch::ScratchEntry>,
+    /// Panels (Stage 13a-1), in the order they opened; the panes on
+    /// screen with their rectangles; and each panel's panes as drawn.
+    panels: slots::Slots<panels::PanelEntry>,
+    panel_order: Vec<PanelId>,
+    panel_panes: Vec<(ViewId, Rect)>,
+    /// Terminal buffers' screens (Stage 13d-2).
+    terminals: slotmap::SecondaryMap<DocumentId, crate::term::TermScreen>,
+    panel_shown: std::collections::HashMap<PanelId, Vec<(ViewId, Option<Rect>)>>,
     /// A completion was accepted during this event: it starts no pause.
     completion_accepted: bool,
     /// The last compile (Stage 11c-1), the directory a command runs in
@@ -495,6 +568,7 @@ impl Editor {
             focus: None,
             screen: (width, height),
             message: String::new(),
+            message_serial: 0,
             quit: false,
             now: Timestamp::ZERO,
             prompt: None,
@@ -547,10 +621,23 @@ impl Editor {
             jumps: slotmap::SecondaryMap::new(),
             object_request: None,
             next_object_request: 1,
+            node_asks: Vec::new(),
+            lsp_asks: Vec::new(),
             labels: None,
             auto_completion: None,
             yank_flash: None,
+            toasts: toasts::Toasts::default(),
+            segments: segments::Segments::default(),
+            plugin_pick: None,
+            which_key: pending_keys::WhichKey::default(),
             occurrence: None,
+            plugin_io: plugin_io::PluginIo::default(),
+            scratch: slotmap::SecondaryMap::new(),
+            panels: slots::Slots::default(),
+            panel_order: Vec::new(),
+            panel_panes: Vec::new(),
+            terminals: slotmap::SecondaryMap::new(),
+            panel_shown: std::collections::HashMap::new(),
             completion_accepted: false,
             compilation: None,
             working_dir: None,
@@ -570,6 +657,7 @@ impl Editor {
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
+        editor.keymap.set_expiring(ModeId::TERMINAL);
         // `mark`'s namespace is the built-ins' from the start, so no other
         // owner can take the name (Stage 8 review F4).
         let mark = editor.register_namespace(MARK_NAMESPACE, Owner::BUILTIN);
@@ -643,6 +731,7 @@ impl Editor {
         self.next_opened += 1;
         self.join_replay(doc);
         self.apply_language(doc);
+        self.emit(EditorEvent::BufferOpened { doc });
         doc
     }
 
@@ -726,6 +815,7 @@ impl Editor {
         }
         self.options.forget_view(view);
         self.forget_view_state(view);
+        self.keymap.drop_local_target(LocalTarget::View(view));
         self.emit(EditorEvent::ViewClosed { view });
         self.refocus();
         Ok(())
@@ -757,7 +847,11 @@ impl Editor {
             self.quit_after = None;
         }
         self.saves_owed.remove(doc);
+        self.scratch.remove(doc);
+        self.forget_terminal(doc);
+        self.keymap.drop_local_target(LocalTarget::Doc(doc));
         for view in removed.views() {
+            self.keymap.drop_local_target(LocalTarget::View(view));
             self.views.remove(view);
             self.tiling.remove(view);
             self.drop_jumps(view);
@@ -768,6 +862,7 @@ impl Editor {
         self.forget_jumps_in(doc);
         self.options.forget_document(doc);
         self.chosen_language.remove(doc);
+        self.emit(EditorEvent::BufferClosed { doc });
         self.refocus();
         Ok(())
     }
@@ -797,12 +892,14 @@ impl Editor {
 
     /// Shows `view`: in the focused view's tile if it is not on screen.
     fn show(&mut self, view: ViewId) {
-        if self.tiling.contains(view) {
+        // A panel's pane is shown by its panel, never as a tile.
+        if self.tiling.contains(view) || self.is_panel_view(view) {
             return;
         }
         // The tile's jumplist goes with it to the view it shows now.
+        // From a panel's pane: the tile the panel took the focus from.
         let replaced = self
-            .focus
+            .tile_focus()
             .filter(|&f| f != view && self.tiling.replace(f, view));
         match (replaced, self.tiling.leaves().first().copied()) {
             (Some(f), _) => self.move_jumps(f, view),
@@ -818,7 +915,8 @@ impl Editor {
     /// Splits the focused view: a new view of its document (same selection
     /// and scroll) below it, or beside it with `vertical`, focused.
     pub(crate) fn split(&mut self, vertical: bool) -> Effects {
-        let Some(focus) = self.focus else {
+        // Only a tile splits: a panel's pane does not (Stage 13a-1).
+        let Some(focus) = self.focus.filter(|&f| self.tiling.contains(f)) else {
             return Effects::default();
         };
         let Some(old) = self.views.get(focus).cloned() else {
@@ -853,7 +951,8 @@ impl Editor {
 
     /// Shows only the focused view.
     pub(crate) fn only(&mut self) -> Effects {
-        let Some(focus) = self.focus else {
+        // A panel's pane never becomes a tile (Stage 13a-1).
+        let Some(focus) = self.focus.filter(|&f| self.tiling.contains(f)) else {
             return Effects::default();
         };
         self.tiling.set_only(focus);
@@ -895,6 +994,8 @@ impl Editor {
             width,
             height,
         };
+        // Docks take their share first; floats lie over the whole area.
+        let area = self.layout_panels(area);
         self.tiling
             .layout(area, &mut self.tiles, &mut self.separators);
         let tiles = std::mem::take(&mut self.tiles);
@@ -906,6 +1007,10 @@ impl Editor {
         self.tiles = tiles;
         for i in 0..self.tiles.len() {
             let view = self.tiles[i].0;
+            self.scroll(view);
+        }
+        for i in 0..self.panel_panes.len() {
+            let view = self.panel_panes[i].0;
             self.scroll(view);
         }
     }
@@ -1228,14 +1333,33 @@ impl Editor {
                     (view.width, view.height) = (w, h);
                 }
                 self.relayout();
+                self.emit(EditorEvent::Resized {
+                    width: *width,
+                    height: *height,
+                });
                 Effects {
                     resize: true,
                     ..Effects::default()
                 }
             }
+            // The terminal's focus (Stage 13a-2): an event for hooks only.
+            Event::Focus { gained } => {
+                self.emit(if *gained {
+                    EditorEvent::FocusGained
+                } else {
+                    EditorEvent::FocusLost
+                });
+                Effects::default()
+            }
             // A paste is one transaction and its own undo step (PLAN 2.9);
             // into the prompt, its text (not into a yes/no question).
             Event::Paste { text } if self.input_mode() == ModeId::PICKER => self.picker_type(text),
+            // Into a terminal taking keys, its program's (Stage 13d-2).
+            Event::Paste { text }
+                if self.prompt.is_none() && self.input_mode() == ModeId::TERMINAL =>
+            {
+                self.terminal_paste(text).unwrap_or_default()
+            }
             Event::Paste { text } => match self.prompt.as_mut() {
                 Some(p) if !p.kind().is_question() => match prompt_paste(p.kind(), text) {
                     Ok(text) => {
@@ -1369,7 +1493,18 @@ impl Editor {
         // Read after the completion layer, whose prefix may change it.
         let mut mode = self.input_mode();
         let focus = self.focus;
-        let mut resolved = self.keymap.feed(mode, key, self.now, timeout_ns);
+        // The focused pane's and its buffer's local layers (Stage 13a-1).
+        let local = self
+            .focus
+            .and_then(|v| self.views.get(v).map(|view| (v, view.doc)));
+        let mut resolved = self.keymap.feed_in(mode, local, key, self.now, timeout_ns);
+        // A sequence abandoned unbound in a terminal pane: its keys go to
+        // the program first, in order (Stage 13d-2 D7: `esc` then `x`
+        // beside an `esc esc` binding).
+        let dropped = self.keymap.take_dropped();
+        if self.modes.flags(mode).terminal_unbound && !dropped.is_empty() {
+            fx = fx.or(self.terminal_keys(&dropped));
+        }
         if let Some(action) = resolved.first.take() {
             fx = fx.or(self.run_action(&action));
             // The prefix's action waits for an argument (`f` beside an
@@ -1434,6 +1569,22 @@ impl Editor {
     fn unbound(&mut self, mode: ModeId, key: KeyEvent) -> Effects {
         self.count = None;
         self.selected_register = None;
+        // A terminal pane's program takes every unbound key (Stage 13d-2).
+        if self.modes.flags(mode).terminal_unbound {
+            return self.terminal_keys(&[key]);
+        }
+        // A plugin's mode that leaves `esc` unbound still has a way out
+        // (owner audit 2026-11-29; a 12c deferred minor): back to normal.
+        if key == KeyEvent::plain(KeyCode::Esc)
+            && self
+                .modes
+                .info(mode)
+                .is_some_and(|m| owner::is_plugin(m.owner))
+            && let Some(view) = self.focus
+            && self.view(view).is_some_and(|v| v.mode() == mode)
+        {
+            return self.set_mode(view, ModeId::NORMAL);
+        }
         let printable = match key.code {
             KeyCode::Char(c) if !key.modifiers.ctrl && !key.modifiers.alt => Some(c),
             _ => None,
@@ -1455,8 +1606,15 @@ impl Editor {
                         }
                     }
                     (None, Some(view)) => {
+                        let pairs = self.auto_pairs_enabled(view);
+                        if matches!(c, ')' | ']' | '}')
+                            && self.view(view).is_some_and(|v| v.mode() == ModeId::INSERT)
+                            && let Some(fx) = self.type_closer(view, c, pairs)
+                        {
+                            return fx;
+                        }
                         if matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '\'' | '"' | '`')
-                            && self.auto_pairs_enabled(view)
+                            && pairs
                         {
                             return self.edit(view, true, |t, sel, _| {
                                 Transaction::type_delimiter(t, sel, c)
@@ -1683,7 +1841,14 @@ impl Editor {
         }
         let changed = next != self.message;
         self.message = next;
+        self.message_serial += u64::from(changed);
         changed
+    }
+
+    /// A count of status-message changes: equal before and after a call
+    /// if the call left the message as it was.
+    pub fn message_serial(&self) -> u64 {
+        self.message_serial
     }
 
     // ---- internals ----
@@ -1722,8 +1887,14 @@ impl Editor {
     /// on screen) when nothing changed.
     fn sync_visible(&mut self) -> bool {
         let mut scrolled = false;
-        for i in 0..self.tiles.len() {
-            let view = self.tiles[i].0;
+        // Tiles, then panel panes, by index: no list made per event.
+        let (tiles, panes) = (self.tiles.len(), self.panel_panes.len());
+        for i in 0..tiles + panes {
+            let view = if i < tiles {
+                self.tiles[i].0
+            } else {
+                self.panel_panes[i - tiles].0
+            };
             let stale = self.views.get(view).is_some_and(|v| {
                 self.documents
                     .get(v.doc)
@@ -1757,6 +1928,7 @@ impl Editor {
             self.count = None;
             self.selected_register = None;
             self.cancel_input();
+            self.note_panel_focus(self.focus, view);
         }
         self.focus = view;
         self.stamp_focus();
@@ -1773,12 +1945,11 @@ impl Editor {
     /// Focus a remaining view if the focused one is gone: one on screen if
     /// any, else any view, shown.
     fn refocus(&mut self) {
-        if self.focus.is_some_and(|v| !self.views.contains_key(v)) {
+        if let Some(gone) = self.focus.filter(|&v| !self.views.contains_key(v)) {
+            // A pane closed: back where its panel took the focus from.
             let next = self
-                .tiling
-                .leaves()
-                .first()
-                .copied()
+                .focus_after_pane(gone)
+                .or_else(|| self.tiling.leaves().first().copied())
                 .or_else(|| self.views.keys().next());
             self.focus_to(next);
             if let Some(view) = self.focus {
@@ -1949,6 +2120,10 @@ pub enum EditorError {
     NoSuchView(ViewId),
     /// The commit or selection change was rejected.
     Commit(CommitError),
+    /// A panel call was refused (Stage 13a-1).
+    Panel(&'static str),
+    /// A plugin timer or ask was refused (Stage 13a-2).
+    Plugin(&'static str),
 }
 
 impl fmt::Display for EditorError {
@@ -1957,6 +2132,7 @@ impl fmt::Display for EditorError {
             Self::NoSuchDocument(d) => write!(f, "no such document: {d:?}"),
             Self::NoSuchView(v) => write!(f, "no such view: {v:?}"),
             Self::Commit(e) => e.fmt(f),
+            Self::Panel(why) | Self::Plugin(why) => f.write_str(why),
         }
     }
 }

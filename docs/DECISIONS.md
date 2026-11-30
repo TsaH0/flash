@@ -4993,3 +4993,437 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Also:** `bench/pty_burst.py` now fails when the editor's exit log
   does not list exactly the plugins it was given (12b and 12c-before
   binaries cannot list them; their results say `plugins_verified: null`).
+
+## 153 — The owner's audit of 2026-11-29: eleven reported bugs, six fixed
+
+- **Date:** 2026-11-29 (the owner: "look into the .html audit i placed
+  and fix the bugs"; `flash_codebase_audit_emacs_grade_plugin_platform_panel_ui_redesign.html`).
+  Each was checked against the code first; four of the six fixed were
+  12c deferred minors (`docs/stages/stage-12c.md`).
+- **Fixed:**
+  - `:set` of `plugin-memory-mib`, `plugin-command-ms` or
+    `plugin-hook-ms` applied only at the next `:config-reload`. The app
+    now compares the limits with those it last applied after every
+    event's requests, live and in replay (`Plugins::sync_limits`). Test:
+    pty `a_plugin_limit_set_with_set_applies_at_once`.
+  - A key bound to a name holds its override stack's bottom. When the
+    bottom (plugin A's command) went while plugin B's override of it
+    stayed, the key ran a removed command ("no command #N"). Removing a
+    bottom now repoints bindings to the command above it
+    (`Keymap::rebind_command`). Test:
+    `a_key_follows_its_name_when_the_bottom_of_the_stack_goes`.
+  - A refusal inside `Editor::request` during a plugin's entry set the
+    message without `Effects`, so it showed only at the next redraw.
+    The editor counts message changes (`Editor::message_serial`) and an
+    entry compares the count before and after. Test:
+    `a_refusal_inside_a_plugin_command_is_reported`.
+  - A plugin mode that leaves `esc` unbound now returns to normal mode
+    on `esc` (before, only the recovery key, which unloads every plugin,
+    got out). A mode that binds `esc` keeps its binding. Test:
+    `esc_leaves_a_plugin_mode_that_does_not_bind_it`.
+  - A plugin needs a name: `:plugin-load` of a path without a file stem
+    named it "". Test: `a_plugin_needs_a_name`.
+  - Any whitespace separates a binding's command from its argument, in
+    the config and in `ed:bind` (`"count\t3"` was an unknown command).
+    Test: `a_tab_separates_a_bindings_argument`.
+- **Not bugs as reported:**
+  - "The collector never steps without a redraw": Luau's own
+    allocation-driven collection is not stopped; the step after a frame
+    (DECISIONS 144) is extra idle-time work, not the only collection.
+  - "`Keymap::remove_owner` never prunes ranks": it does
+    (`ranks.remove`). The init script's owner kept in the host after it
+    unloads is never reused, so it cannot act again; nothing to fix.
+- **Left, with reasons:**
+  - A started document search runs to its end when the pattern is
+    refined (regex-cursor cannot be interrupted; the stale result is
+    dropped). Cancellation means chunked searching with care at chunk
+    edges: a performance change, listed with the audit's others.
+  - Unloading a plugin drops its language-server call without
+    `$/cancelRequest`; so does every other path, because the client
+    sends no cancellations at all. A feature for `flash-lsp`, not an
+    unload fix.
+  - `ui.statusline.normal/insert/select` are accepted but no longer
+    drawn: the owner chose the one-row status line without a badge
+    (`4cb5e1a`). Wiring them back, or refusing them, is the owner's call.
+
+## 154 — Stage 13a-1 as built: the plugin primitives
+
+- **Date:** 2026-11-29 (plan `715916e`, Tasks 1–3; report
+  `docs/stages/stage-13a-1.md`).
+- **Decision:** 13a-1 ships the primitives the explorer will need, each
+  owned and removed with its owner: a sampled interrupt (the clock every
+  256 safepoints); hook filters matched in Rust, with one frozen event
+  table per round; scratch buffers; key layers local to a buffer or a
+  pane (pane over buffer over global, merged tries cached per pane,
+  buffer and mode); and panels (floats in one frame, docks carved from
+  the tiles), laid out by pure functions in `flash-core` and drawn by
+  `flash-term`.
+  - **Panels and the tile tree:** a pane's view is never a tile.
+    `split`, `vsplit` and `only` do nothing in a pane. A document opened
+    from a pane goes to the tile its panel took the focus from (a split
+    beside it, a compile output below it). A panel records where the
+    focus came from in `focus_to`, however the focus moved, and gives it
+    back when it closes or its pane's view closes.
+  - **Bounds:** at most 16 panes per panel (`MAX_PANES`), counted before
+    a script's table is read; panel text is held to the 1 MiB rule.
+  - **Luau handles** (`Buffer`, `Panel`) hold only an ID, so their
+    operations are methods on `ed` (`ed:panel_pane(P, i)`,
+    `ed:buffer_of(view)`), not on the handle as the spec sketched.
+  - **The interrupt's 1.5× target is not met:** 2.22× a plain VM on a
+    tight loop, against 2.07× for an mlua interrupt that does nothing.
+    Lower needs `unsafe` (forbidden) or an mlua change. Kept at 256.
+- **Measured:** with no panels and no local layers the key pattern is
+  within noise of before (medium 80×24: 63.6 / 149.3 µs p50 / p99,
+  against 64.6 / 155.6). An open three-pane float at 120×40 doubles it
+  (206 / 298 µs, against 103 / 190), because the tile is composed under
+  the frame. Deferred.
+
+## 155 — Stage 13a-2 as built: packages, grants, tasks, files, the explorer
+
+- **Date:** 2026-11-29 (plan `715916e`, Tasks 4–7; report
+  `docs/stages/stage-13a-2.md`). The owner approved 13a-1 ("continue")
+  and asked for the work to go on through 13b and later stages without
+  stopping at each gate.
+- **Decision:**
+  - **Bundled plugins are lazy through two owners per package:**
+    `<name>-stub` holds the manifest's commands and queues
+    `PluginOp::Activate`; `<name>-keys` holds its keys. Keys are rebound
+    by name after each load, unload or reload, because a binding holds a
+    command ID and the package's commands replace the stubs'.
+  - **Grants are scoped and checked where the I/O is done** (the app's
+    file worker), against the plugin's `GrantSet`: the config's grant
+    for its name and source, else the compiled-in default, else none.
+    A bundled plugin's source is `bundled:<name>`.
+  - **Tasks are coroutines whose handle is a Luau table forwarding to
+    the live editor handle,** repointed for each resume. Waiting calls
+    yield in Luau on a ticket from `__start_<call>`, because Rust cannot
+    yield through mlua's safe API.
+  - **Input and confirm are editor prompts tagged with the owner and the
+    ticket.** Files and opens go through `Request::PluginIo` to the
+    frontend.
+  - **Exact paths:** a non-UTF-8 path travels as `"\0raw:<hex>"`.
+  - **A local key layer's key hides the lower layers' longer sequences
+    that start with it,** so a pane's `space` is not the leader. As a
+    result the explorer has no `space e` inside its pane.
+  - **A `plugins` capability** lets `:plugin-panel`'s keys load, unload
+    and reload, as the user may. It is the panel's default grant only.
+- **Measured:** the explorer's first frame on 1,000 entries, through a
+  pty on the release build, 15.1 / 15.9 ms p50 / p99 (14.2 / 14.8 ms
+  reopened). The spec's bound becomes 16 ms at p50. In-process it takes
+  about 4 ms.
+- **Not verified:** the standing pty benchmark with the bundled plugins
+  lazy.
+
+## 156 — Stage 13b-1 as built: programs, json and hash, git
+
+- **Date:** 2026-11-29 (plan `c27e9b6`; report `docs/stages/stage-13b-1.md`).
+- **Decision:**
+  - **Programs run without a shell, granted by name or by path.**
+    - A bare name is granted by `run:<name>` and resolved on `PATH`
+      once.
+    - An absolute path is granted by `run:<path>`, or by naming what a
+      granted name resolves to.
+    - The working directory must lie under an `fs.read` grant.
+  - **Each run is a thread and a process group of its own,** killed whole
+    at its timeout, or when its plugin unloads. A child left holding the
+    pipes after the program exits is killed at the run's deadline.
+  - **The per-plugin cap (8) counts a run from submit,** not from when
+    its process starts: an earlier version raced past the cap.
+  - **`ed:run` is overloaded:** a table runs a program and waits, a
+    string runs a command at once.
+  - **`json` and `hash` are VM globals without grants.** SHA-256 is
+    written out rather than taken from a crate; `serde_json` (already in
+    the workspace) does JSON.
+  - **Git is a bundled plugin** on these, with defaults `run:git`,
+    `fs.read:.` and `open:.`.
+
+## 157 — Stage 13b-2 as built: jobs and CP
+
+- **Date:** 2026-11-29 (report `docs/stages/stage-13b-2.md`).
+- **Decision:**
+  - **`ed:spawn` returns a `Job` without waiting.** Its events (chunks
+    cut on UTF-8 boundaries, then the exit) run their callbacks in the
+    frame's plugin budget. Its ops (`write`, `close_stdin`, `kill`) are
+    queued in the host and applied by the app each frame. An op made
+    before the spawn is served is kept until the job starts.
+  - **Stdin is written on a thread per job,** so the editor never blocks
+    on a full pipe.
+  - **`run:<dir>/`** grants the programs under a directory (resolved as
+    other grant directories).
+  - **CP is bundled with no default grants,** following the owner's
+    rule that defaults are for the explorer and git only.
+
+## 158 — Stage 13c-1 as built: decorations, visible events, git signs
+
+- **Date:** 2026-11-29 (plan `9038772`; report `docs/stages/stage-13c-1.md`).
+- **Decision:**
+  - **Decorations are markers** with a sign, a line scope and
+    end-of-line text (`ed:decorate`), in the plugin's namespace. The
+    sign column is two cells. `sign-column = "auto"` shows it while the
+    document has a sign, from a count kept by the marker store.
+  - **`visible` is an event kind,** not a provider callback. It is sent
+    when a view's lines on screen or its document's revision changed. It
+    is computed only while a hook wants it, and is not part of `all`.
+  - **Git signs diff the buffer against the index in Luau,** not the
+    file on disk with `git diff`. The plan's `git diff -U0 -- <file>`
+    after a pause could not see unsaved edits, so the refresh it asked
+    for would have changed nothing.
+    - The index's copy is read with `git show :./<name>`, run in the
+      file's directory, and kept per path. It is read again after a panel
+      action and on focus gained, since git may have run elsewhere.
+    - The diff (`model.diff`) cuts the common start and end, then runs
+      Myers.
+    - Past 400 lines added or removed, or a buffer over 20,000 lines or
+      1 MiB, the signs fall back to `git diff -U0` of the file as saved.
+      This keeps one resume within the 50 ms command budget: 200 changed
+      lines in 20,000 take 22 ms on the release build. The walk-back
+      trace is one flat array, so it fits the shared 16 MiB heap.
+  - **The refresh comes 300 ms after the last edit.** The `document`
+    hook only cancels and re-arms a timer. A view already drawn at its
+    revision is skipped. At most one task waits per view.
+  - **Signs start when git loads** (it stays lazy). An eager-load key
+    for bundled plugins is left to the owner *(call)*.
+
+## 159 — Stage 13c-2 as built: toasts, segments, picking, pending keys, services
+
+- **Date:** 2026-11-29 (plan `9038772`; report `docs/stages/stage-13c-2.md`).
+- **Decision:**
+  - **Toasts** expire on the editor's clock, at most three at once.
+    Progress is a toast replaced by its ID, by its owner only.
+  - **Segments** are editor-held closures with a cached text. They are
+    made again at the end of an operation only when the focused view,
+    its revision or its mode changed. They are drawn between the
+    position and the message, and dropped from the right when the
+    message needs the room.
+  - **`ed:pick`** opens the editor's own picker; the answer is the item's
+    index, which the task handle turns back into the item's table. Any
+    close but an accept answers nil, once.
+  - **The `pending` event** comes after `which-key-ms`, again at once as
+    a shown sequence grows, and `active = false` at its end. Nothing is
+    timed while no hook wants it.
+  - **which-key is lazy on that event.** The manifest's `events =
+    ["pending"]` gives it a Rust stub hook, so no VM is built until a
+    sequence is left pending. The plan's "loaded at startup, only its
+    hook" would build the VM in every session.
+  - **Service calls run as the provider and copy across:** arguments and
+    results are plain values, deep-copied tables without metatables, and
+    view, buffer and panel handles. A function is refused, since it
+    would run with the provider's grants.
+  - **Plugin events are named `<emitter>:<name>`,** with JSON data kept
+    beside the hook queue until delivered. Neither `pending` nor `plugin`
+    is part of `all`.
+  - **todo** marks its words in the lines on screen from `visible`
+    events and picks among the buffer's. Like git's signs, it starts
+    when it loads *(call)*.
+
+## 160 — Stage 13c-3 as built: editor data, read-only marks; `invisible` later
+
+- **Date:** 2026-11-29 (plan `9038772`; report `docs/stages/stage-13c-3.md`).
+- **Decision:**
+  - **Diagnostics are read at once** from their markers, so they are
+    mapped through later edits. There is no `source`: the language-server
+    layer does not keep it.
+  - **The syntax node is a worker query** (`ObjectKind::Node`) awaited in
+    a task. The tree lives only on the syntax worker.
+  - **A plugin's language-server call is outside the editor's one call
+    at a time.** It is its own kind (`PluginSymbols`, `PluginRequest`),
+    it neither cancels nor is cancelled, and it is answered on every
+    outcome (busy included), so a waiting task always resumes. The client
+    fills in `textDocument` and, with `at`, `position`.
+  - **A read-only mark refuses any commit that changes text inside it,**
+    whole, edits and history moves alike. Typing at either end goes in,
+    and the owner's `set_text` still works. It costs one emptiness check
+    per commit while there are none.
+  - **`invisible` waits for the performance stage.** It needs the layout
+    to skip bytes on its hot path. The design (a per-line query of the
+    marker store, guarded by an O(1) count, used by motion too) is in
+    the report, with the benchmark it has to pass.
+
+## 161 — Stage 13d-1 as built: secrets, HTTP through curl, watching, plugin themes
+
+- **Date:** 2026-11-29 (plan `f11bd35`; report `docs/stages/stage-13d-1.md`).
+- **Decision:**
+  - **HTTP is the system `curl`** (owner: "do whatever is faster"), with
+    fixed arguments and the request in a config on stdin. No TLS stack
+    is in the binary and no secret is ever an argument. Redirects are
+    never followed; `net:<host>` is checked on the URL Flash parsed.
+  - **`[secrets]` names where a value is** (an environment variable, or
+    a file's first line), never the value. The value is read when asked
+    and redacted in `Debug`.
+  - **Watching is inotify through `rustix`** (no new dependency): one
+    thread, one batch per read, a file watched through its directory.
+  - **Plugin theme layers sit under the user's `[theme]`**, the later
+    plugin over the earlier one.
+  - **Noctalia is a package, not bundled:** it is the owner's own setup,
+    loaded from `init.luau`.
+- **Why:** what cptui's OCR request, a token, and Noctalia's live colors
+  need, at the least cost. Each piece reuses what was there: the program
+  threads, the fs grants, the config's style parser.
+
+## 162 — Stage 13d-2 as built: terminal panes on alacritty_terminal
+
+- **Date:** 2026-11-29 (plan `f11bd35`; report `docs/stages/stage-13d-2.md`).
+- **Decision:**
+  - **The emulator and the PTY are `alacritty_terminal` 0.26.0** (owner:
+    "do whatever is faster"), in the app crate only: its `Term`, its
+    `tty::Pty` and its `EventLoop` thread per terminal. The core holds a
+    `TermScreen` snapshot per terminal buffer, copied once a frame for
+    the terminals that drew, and stays free of I/O.
+  - **A terminal is a plugin-owned, read-only scratch buffer**; its
+    program is a `run:`-granted program as `ed:run`'s, and its exit runs
+    `on_exit` through the job path (`JobEvent::Exit`).
+  - **The `terminal` mode sends what it does not bind** (keys, pastes,
+    the keys of an abandoned sequence); `esc esc` leaves it, as the
+    owner's Neovim `<Esc><Esc>` does.
+  - **A kill is SIGHUP to the process group, SIGKILL after 1 s**, from a
+    thread of its own; the reader thread drops the PTY and reaps the
+    program, never the main loop.
+  - **The bundled `terminal` plugin** has default grants for the common
+    shells, lazygit and the start directory *(call)*. `C-7` is bound
+    beside `C-/` and `C-_`: crossterm reads 0x1f as `C-7` from a terminal
+    without the kitty protocol (found in the manual run under tmux).
+- **Why:** the terminal and lazygit of the owner's Snacks setup, at the
+  least new code: alacritty's crate is the emulator Zed and Lapce use,
+  and every one of its dependencies was already in the cache.
+- **Changes from the plan:** `ed:terminal_send` and `ed:terminal_kill`
+  reuse the core's `Request::TerminalInput` and `TerminalClose` instead
+  of new `PluginIoOp`s. `path.shell()` and `ed:buffer_close` were added:
+  the plugin API had no way to know `$SHELL`, and an exited terminal's
+  buffer could not be closed (8 per plugin would have run out).
+
+## 163 — Stage 13e-1 as built: the remaining Neovim plugins, and what they needed
+
+- **Date:** 2026-11-30 (plan `8a99a00`; report `docs/stages/stage-13e-1.md`).
+- **Decision:**
+  - **conform, trouble, gitsigns' hunk actions with blame and gitbrowse,
+    todo-comments' jumps, lualine's segments and rainbow-delimiters are
+    Luau plugins** on the plugin API. Keys follow the Helix keymap where
+    it leaves room: `space l f`, `space q *`, `] g` / `[ g` (Helix's
+    own), `space h *`, `] n` / `[ n`, and `space u *` for toggles
+    *(calls; the Neovim preset is Stage 14)*.
+  - **`ed:run_beneath(name)` with no arguments passes the call on as its
+    caller,** but only inside an override of that same command. The
+    caller could have made exactly that call, so no authority is gained.
+    With arguments, or for another command, the plugin acts as itself.
+    This keeps a user's `:w path` (a save to another file, which no
+    plugin may make) working through a `save` override.
+  - **Manifest `overrides`** loads a lazy plugin on the first run of a
+    command it overrides. A plugin that fails to load leaves the command
+    as it was, so a broken plugin never blocks saving.
+  - **format's defaults include `save`** *(call)*. Without that grant it
+    installs no override.
+  - **A plugin without a command or event stays out of the bundle:** the
+    status line is a package loaded from `init.luau`. No VM is made in a
+    session that asks for none.
+  - **The main loop serves follow-up requests in the same pass,** and
+    plugin resumes end with a flush of the editor's events.
+- **Why:** the owner's Neovim setup, plugin by plugin. Every Rust
+  addition is one a plugin could not do without. The two save fixes come
+  from the PTY tests and keep the saves users already rely on as they
+  were.
+
+## 164 — The CP plugin is the owner's cptui Greed plugin, ported
+
+- **Date:** 2026-11-30 (owner: "port" the full cptui plugin).
+- **Decision:**
+  - **`plugins/cp` is the Greed plugin's six modules on Flash's API.** It
+    keeps cptui's `~/cp` workspace, metadata, test files, naming,
+    collision rules, judge, receiver protocol and OCR, so cptui, its
+    Neovim plugin and Flash share problems. Stage 13b's `./problems/`
+    layout is gone; the names `cp-test`, `cp-close` and `cp-add-test` stay.
+  - **The receiver is cptui's Python bridge, embedded** and run as
+    `python3 -u -c`, as a bundled plugin has no folder on disk. It speaks
+    JSON-RPC over the job's stdin and stdout. Each HTTP request is handled
+    in a task, since file calls wait.
+  - **Keys are under `space m`** *(call)*. The owner's `space c p` cannot be
+    used while `space c` is toggle-comments in the Helix keymap; Stage 14's
+    Neovim preset can bind it. `space t` still runs the tests.
+  - **The platform gains two calls:** `fs_write` takes any bytes (fetched
+    solution images), and `ed:stop_runs()` kills the plugin's runs (cptui's
+    stop).
+  - **Differences from Greed:** `cp-timeout-percent` (int, 150) replaces
+    `cp-timeout-multiplier` (1.5), since options are bool, int, choice or
+    string. `cp-import-language` is `auto`/`cpp`/`py`. Settings are made
+    with `:set`, not `setup()`. `contest.toml` has no `started_at` (it is
+    optional in cptui; plugins read no clock). The test editor saves with
+    `C-s`, not `:w`, since its buffers have no file.
+  - **Still no default grants** (the owner's rule: defaults only for the
+    explorer and git). The README and `space m h` give the `allow` line.
+
+## 165 — Insert mode indents, with one indent for the editor and the formatter
+
+- **Date:** 2026-11-30 (owner: "take care of indentation while writing
+  code", `x c` "should stay at indentation of line being changed", Enter
+  after a brace indented properly, and no mismatch "between lsp
+  indentation width and our editor's". On Neovim: "neovim mismatch is
+  fine, just our lsp and editor should not have mismatch").
+- **Decision:**
+  - **One indent per document,** `Editor::indent_style`: the style is
+    detected from the first 1000 lines, as Helix 25.07.1's
+    `auto_detect_indent_style` does (a histogram of indent increases, with
+    tabs counted twice, used only when it is clear). Otherwise it is
+    `tab-width` spaces. It is computed again on each use, from a bounded
+    scan, so after a format rewrites the indent the editor follows the
+    new one at once. This replaces DECISIONS 075's "a tab if any line
+    starts with one" for `>` and `<`.
+  - **Enter** keeps the indent before the cursor and adds one level when
+    the last non-blank before the cursor is `{`, `(` or `[` (or `:` in
+    Python). Between a bracket and its matching closer, the closer goes on
+    its own line at the old indent, with the cursor on the line between.
+    Blanks after the cursor are dropped, and so is a line with only blanks
+    before the cursor (they move to the new line). Blanks after text stay,
+    so Enter then Backspace gives the line back.
+  - **`o`** is Enter at the line's end without removing anything. **`O`**
+    takes the line's indent, one level more on a line starting with a
+    closer.
+  - **`c` on whole lines** (`x c`) leaves one line with the first changed
+    line's indent, and the cursor after it. Before, the line was empty;
+    Helix opens a line indented by its syntax tree.
+  - **A typed `)`, `]` or `}`** on a line with only blanks before the
+    cursor takes the indent of its opener's line, found by scanning back
+    up to 10 000 chars (Helix's plain-text limit). If no opener is found,
+    the line loses one level. With auto-pairs, typing a closer just before
+    the same closer still moves over it.
+  - **Tab** inserts a tab, or spaces up to the next multiple of the level.
+    **Backspace** in an indent made only of spaces goes back to the
+    previous stop.
+  - **The formatter is told the same indent:** `ed:indent(v)` gives the
+    width and whether it is a tab. The format plugin sends it as the
+    language server's `tabSize`/`insertSpaces` (before, `insertSpaces` was
+    always true), and as clang-format's style when no `.clang-format`
+    applies. Before, that style was a fixed two-space LLVM while the
+    editor typed four. A project's `.clang-format` still wins, and the
+    editor then follows it from the formatted text.
+  - **clang-format's style goes in `--style`, not `--fallback-style`.**
+    clang-format 23.1.5 takes only a style's name there. With the old
+    `--fallback-style={BasedOnStyle: …}` it printed "Invalid fallback
+    style" and exited 1 for every C/C++ file without a `.clang-format`, so
+    those files were never formatted. Whether a file applies is asked of
+    clang-format (`--dump-config --style=file`, with the `none` fallback
+    and, if formatting comes out off, again with `LLVM`). No file-read
+    grant is needed for that. A project file that turns formatting off is
+    respected. That is up to two extra runs per C/C++ format, as the
+    owner's Neovim setup does with a file search.
+  - **`auto-indent`** (bool, default true) turns all of this off. Enter,
+    `o`, `O`, Tab, Backspace, closers and `x c` then do what they did
+    before.
+- **Alternatives:** tree-sitter indent queries, as Helix uses (more exact,
+  but Flash has no indent queries yet, and the text rules cover braces and
+  Python blocks); caching the detected style per document (stale after a
+  format, which is the mismatch this fixes); keeping the old fixed
+  two-space clang-format style (the mismatch itself).
+- **Limits:** the rules are on text, so a bracket in a string or comment
+  counts. Python's `else:` is not dedented. clangd 23's own formatting
+  ignores `tabSize`/`insertSpaces` (checked: 2 spaces with tabSize 4 and
+  8) and uses its fallback style unless the project has a
+  `.clang-format`. Flash formats through clangd only when clang-format is
+  not on PATH. clangd's code actions also indent in that style.
+- **Evidence:** `indent::tests` (detection, newline, closer, Tab,
+  Backspace), `editor::indent_tests` (every key, the detected style,
+  several cursors, `auto-indent = false`, undo), the updated
+  `edit_tests`, plugin `api_tests::indent_is_the_editors_level`, app
+  `plugins_tests::clang_format_is_told_the_editors_indent`,
+  `plugins_tests::a_projects_clang_format_file_wins`, the formatter unit
+  checks, and a run of the real clang-format and clangd 23.1.5.
+- **Reopen if:** Flash gets tree-sitter indent queries, or the owner
+  wants a per-language indent setting.

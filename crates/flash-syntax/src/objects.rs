@@ -85,7 +85,11 @@ pub(crate) fn answer(
         id: q.id,
         ranges: vec![None; q.ranges.len()],
         missing: true,
+        nodes: Vec::new(),
     };
+    if q.kind == ObjectKind::Node {
+        return Some(node_answer(tree, q));
+    }
     let names: Vec<String> = match q.kind {
         ObjectKind::Select { around } => {
             vec![format!(
@@ -98,6 +102,7 @@ pub(crate) fn answer(
             .iter()
             .map(|t| format!("{}.{t}", q.object))
             .collect(),
+        ObjectKind::Node => unreachable!("answered above"),
     };
     let Some(query) = query else {
         return Some(missing());
@@ -112,7 +117,36 @@ pub(crate) fn answer(
         id: q.id,
         ranges,
         missing: false,
+        nodes: Vec::new(),
     })
+}
+
+/// The named nodes around the first range's head, innermost first, at
+/// most [`MAX_NODE_DEPTH`](flash_core::syntax::MAX_NODE_DEPTH) (Stage 13c).
+fn node_answer(tree: &Tree, q: &ObjectQuery) -> ObjectAnswer {
+    let mut nodes = Vec::new();
+    if let Some(&(_, at)) = q.ranges.first() {
+        let mut node = tree.root_node().named_descendant_for_byte_range(at, at);
+        while let Some(n) = node {
+            if nodes.len() >= flash_core::syntax::MAX_NODE_DEPTH {
+                break;
+            }
+            if n.is_named() {
+                nodes.push(flash_core::syntax::SyntaxNode {
+                    kind: n.kind().to_owned(),
+                    start: n.start_byte(),
+                    end: n.end_byte(),
+                });
+            }
+            node = n.parent();
+        }
+    }
+    ObjectAnswer {
+        id: q.id,
+        ranges: vec![None; q.ranges.len()],
+        missing: false,
+        nodes,
+    }
 }
 
 /// The answer for each of `ranges` from the captured `nodes` (in match
@@ -141,6 +175,7 @@ pub(crate) fn resolve(
     let len = text.byte_len();
     let usable = |&(s, e): &(usize, usize)| s < len && e < len;
     match kind {
+        ObjectKind::Node => vec![None; ranges.len()],
         ObjectKind::Select { .. } => {
             use std::collections::BinaryHeap;
             // Node indices by start; cursors by position.
@@ -221,6 +256,7 @@ pub(crate) fn resolve_by_scan(
     ranges
         .iter()
         .map(|&range| match kind {
+            ObjectKind::Node => None,
             ObjectKind::Select { .. } => {
                 let pos = cursor_of(text, range);
                 nodes

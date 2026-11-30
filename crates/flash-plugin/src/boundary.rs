@@ -23,6 +23,9 @@ use mlua::{
 
 use crate::{Limits, PluginError};
 
+/// Entries a plugin's cost is the mean of (`:plugin-panel`).
+pub const COST_WINDOW: usize = 1000;
+
 /// Entries into scripts in progress at once, at most.
 pub const MAX_NESTING: u32 = 64;
 
@@ -40,6 +43,9 @@ pub(crate) struct Shared {
     /// The view the running command was asked to act on, if any: what an
     /// override's `run_beneath` passes on (owner review of 12c).
     pub(crate) target: Cell<Option<ViewId>>,
+    /// The override call running, if any: what `run_beneath` with no
+    /// arguments passes on unchanged, as its caller (Stage 13e).
+    pub(crate) call: std::cell::RefCell<Option<OverrideCall>>,
     /// The dispatch the last hook ran in, and when its hooks' shared
     /// budget runs out (owner review of 12c).
     dispatch: Cell<(u64, Option<Instant>)>,
@@ -50,6 +56,32 @@ pub(crate) struct Shared {
     /// The event tables' field names and kinds, made once (owner review
     /// of 12c, hook option 2).
     names: std::cell::OnceCell<Names>,
+    /// The frozen event table of the last delivery round, and the events
+    /// it was made from: every hook of a round given the same events gets
+    /// the same table (Stage 13a-1).
+    events: std::cell::RefCell<Option<(u64, Vec<EditorEvent>, Table)>>,
+    /// Safepoints left before the interrupt reads the clock again.
+    ticks: Cell<u16>,
+    /// Every plugin's tasks and timer functions (Stage 13a-2).
+    pub(crate) tasks: std::cell::RefCell<crate::tasks::Tasks>,
+    /// The task being resumed, if one is.
+    pub(crate) current_task: Cell<Option<u64>>,
+    /// Services plugins provide (Stage 13c).
+    pub(crate) services: std::cell::RefCell<crate::services::Services>,
+    /// The loaded plugins, by name, in load order (the host's list, for
+    /// `ed:plugins()`).
+    pub(crate) loaded: std::cell::RefCell<Vec<(String, Owner)>>,
+    /// Each plugin's last [`COST_WINDOW`] entries' times, in ns, and its
+    /// last error (`:plugin-panel`, design §13).
+    pub(crate) costs:
+        std::cell::RefCell<std::collections::HashMap<Owner, std::collections::VecDeque<u32>>>,
+    pub(crate) errors: std::cell::RefCell<std::collections::HashMap<Owner, String>>,
+    /// The home directory and the one Flash started in, for `path.home()`
+    /// and `path.start()` (set by the frontend; the environment's until).
+    pub(crate) places: std::cell::RefCell<(std::path::PathBuf, std::path::PathBuf)>,
+    /// The user's shell, for `path.shell()` (Stage 13d-2): `$SHELL`, else
+    /// `sh`.
+    pub(crate) shell: std::cell::RefCell<String>,
 }
 
 /// The strings an event table is made of.
@@ -62,6 +94,28 @@ pub(crate) struct Names {
     selection: LuaString,
     view_opened: LuaString,
     view_closed: LuaString,
+    // Stage 13a-2.
+    buffer: LuaString,
+    buffer_opened: LuaString,
+    buffer_closed: LuaString,
+    saved: LuaString,
+    focus_gained: LuaString,
+    focus_lost: LuaString,
+    resize: LuaString,
+    width: LuaString,
+    height: LuaString,
+    // Stage 13c.
+    visible: LuaString,
+    first: LuaString,
+    last: LuaString,
+    pending: LuaString,
+    active: LuaString,
+    plugin: LuaString,
+    name: LuaString,
+    from: LuaString,
+    data: LuaString,
+    // Stage 13e review.
+    diagnostics: LuaString,
 }
 
 impl Names {
@@ -75,6 +129,25 @@ impl Names {
             selection: lua.create_string("selection")?,
             view_opened: lua.create_string("view-opened")?,
             view_closed: lua.create_string("view-closed")?,
+            buffer: lua.create_string("buffer")?,
+            buffer_opened: lua.create_string("buffer-opened")?,
+            buffer_closed: lua.create_string("buffer-closed")?,
+            saved: lua.create_string("saved")?,
+            focus_gained: lua.create_string("focus-gained")?,
+            focus_lost: lua.create_string("focus-lost")?,
+            resize: lua.create_string("resize")?,
+            width: lua.create_string("width")?,
+            height: lua.create_string("height")?,
+            visible: lua.create_string("visible")?,
+            first: lua.create_string("first")?,
+            last: lua.create_string("last")?,
+            pending: lua.create_string("pending")?,
+            active: lua.create_string("active")?,
+            plugin: lua.create_string("plugin")?,
+            name: lua.create_string("name")?,
+            from: lua.create_string("from")?,
+            data: lua.create_string("data")?,
+            diagnostics: lua.create_string("diagnostics")?,
         })
     }
 }
@@ -108,6 +181,26 @@ impl std::error::Error for Interrupt {}
 /// A view, as scripts hold it.
 #[derive(Clone, Copy)]
 pub(crate) struct View(pub(crate) ViewId);
+
+/// A scratch buffer (or any document), as scripts hold it (Stage 13a-1).
+#[derive(Clone, Copy)]
+pub(crate) struct Buffer(pub(crate) flash_core::DocumentId);
+
+/// A job, as scripts hold it (Stage 13b): its owner and ID.
+#[derive(Clone, Copy)]
+pub(crate) struct Job(pub(crate) Owner, pub(crate) u64);
+
+/// A watch, as scripts hold it (Stage 13d): its ID.
+#[derive(Clone, Copy)]
+pub(crate) struct Watch(pub(crate) u64);
+
+/// A plugin timer, as scripts hold it (Stage 13a-2).
+#[derive(Clone, Copy)]
+pub(crate) struct Timer(pub(crate) u64);
+
+/// A panel, as scripts hold it (Stage 13a-1).
+#[derive(Clone, Copy)]
+pub(crate) struct Panel(pub(crate) flash_core::PanelId);
 
 /// A Lua value a script keeps in view state.
 pub(crate) struct Kept(pub(crate) RegistryKey);
@@ -144,6 +237,10 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     let math: Table = globals.raw_get("math")?;
     math.raw_set("random", Value::Nil)?;
     math.raw_set("randomseed", Value::Nil)?;
+    globals.raw_set("path", path_library(&lua)?)?;
+    // Stage 13b: no grant, no I/O.
+    globals.raw_set("json", crate::libs::json_library(&lua)?)?;
+    globals.raw_set("hash", crate::libs::hash_library(&lua)?)?;
     lua.sandbox(true)?;
     lua.set_memory_limit(limits.memory)?;
     let shared = Rc::new(Shared {
@@ -158,11 +255,44 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         cached_views: Cell::new(0),
         views: std::cell::OnceCell::new(),
         names: std::cell::OnceCell::new(),
+        events: std::cell::RefCell::new(None),
+        ticks: Cell::new(0),
+        tasks: std::cell::RefCell::new(crate::tasks::Tasks::default()),
+        current_task: Cell::new(None),
+        call: std::cell::RefCell::new(None),
+        services: std::cell::RefCell::new(crate::services::Services::default()),
+        loaded: std::cell::RefCell::new(Vec::new()),
+        costs: std::cell::RefCell::new(std::collections::HashMap::new()),
+        errors: std::cell::RefCell::new(std::collections::HashMap::new()),
+        places: std::cell::RefCell::new((
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map_or_else(|| "/".into(), std::path::PathBuf::from),
+            std::env::current_dir().unwrap_or_else(|_| "/".into()),
+        )),
+        shell: std::cell::RefCell::new(
+            std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "sh".into()),
+        ),
     });
     let clock = Rc::clone(&shared);
-    lua.set_interrupt(move |_| match clock.deadline.get() {
-        Some(due) if Instant::now() >= due => Err(mlua::Error::external(Interrupt)),
-        _ => Ok(VmState::Continue),
+    // The clock is read every `CLOCK_EVERY` safepoints, not at each:
+    // reading it at each made a tight loop 5.3× slower (12b M3; Stage
+    // 13a-1). `enter` zeroes the count, so an entry's first safepoint
+    // checks.
+    lua.set_interrupt(move |_| {
+        let left = clock.ticks.get();
+        if left > 0 {
+            clock.ticks.set(left - 1);
+            return Ok(VmState::Continue);
+        }
+        clock.ticks.set(CLOCK_EVERY);
+        match clock.deadline.get() {
+            Some(due) if Instant::now() >= due => Err(mlua::Error::external(Interrupt)),
+            _ => Ok(VmState::Continue),
+        }
     });
     let views = lua.create_table()?;
     lua.set_named_registry_value(VIEWS, &views)?;
@@ -175,8 +305,134 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
             Ok(other.borrow::<View>().is_ok_and(|o| o.0 == this.0))
         });
     })?;
+    // A job, as `ed:spawn` returns it (Stage 13b): its methods are queued
+    // for the frontend, applied once a frame.
+    lua.register_userdata_type::<Job>(|reg| {
+        let queue = |lua: &Lua, job: &Job, op: crate::tasks::JobOp| -> mlua::Result<()> {
+            let shared = shared_of(lua)?;
+            let mut tasks = shared.tasks.borrow_mut();
+            if tasks.jobs.contains_key(&job.1) {
+                tasks.job_ops.push((job.0, job.1, op));
+            }
+            Ok(())
+        };
+        reg.add_method("write", move |lua, this, text: String| {
+            if text.len() > flash_core::procjob::MAX_STDIN {
+                return Err(mlua::Error::runtime("job:write: over 16 MiB"));
+            }
+            queue(lua, this, crate::tasks::JobOp::Write(text))
+        });
+        reg.add_method("close_stdin", move |lua, this, ()| {
+            queue(lua, this, crate::tasks::JobOp::CloseStdin)
+        });
+        reg.add_method("kill", move |lua, this, ()| {
+            queue(lua, this, crate::tasks::JobOp::Kill)
+        });
+        reg.add_method("running", |lua, this, ()| {
+            Ok(shared_of(lua)?.tasks.borrow().jobs.contains_key(&this.1))
+        });
+    })?;
+    // A watch, as `ed:watch` returns it (Stage 13d): `cancel` stops its
+    // calls at once and the frontend's watch at the next frame.
+    lua.register_userdata_type::<Watch>(|reg| {
+        reg.add_method("cancel", |lua, this, ()| {
+            let shared = shared_of(lua)?;
+            let mut tasks = shared.tasks.borrow_mut();
+            if tasks.watches.remove(&this.0).is_some() {
+                tasks.unwatched.push(this.0);
+                tasks.watch_events.retain(|(_, id, _)| *id != this.0);
+            }
+            Ok(())
+        });
+        reg.add_method("active", |lua, this, ()| {
+            Ok(shared_of(lua)?.tasks.borrow().watches.contains_key(&this.0))
+        });
+    })?;
+    // A timer, as `ed:after` and `ed:every` return it (Stage 13a-2).
+    lua.register_userdata_type::<Timer>(|reg| {
+        reg.add_method("cancel", |lua, this, ()| {
+            let shared = shared_of(lua)?;
+            let mut tasks = shared.tasks.borrow_mut();
+            if tasks.timers.remove(&this.0).is_some() {
+                tasks.cancelled.insert(this.0);
+            }
+            Ok(())
+        });
+    })?;
+    lua.register_userdata_type::<Buffer>(|reg| {
+        reg.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
+            Ok(other.borrow::<Buffer>().is_ok_and(|o| o.0 == this.0))
+        });
+    })?;
     crate::api::register_editor(&lua)?;
     Ok((lua, shared))
+}
+
+/// `path` (Stage 13a-2, design §10): string helpers, no I/O, no grant:
+/// `join(a, b, …)`, `parent(p)`, `name(p)`, `ext(p)`, `home()`, `start()`.
+/// Exact paths (a non-UTF-8 name's form) go in and come out as such.
+fn path_library(lua: &Lua) -> mlua::Result<Table> {
+    use flash_core::fsjob::{decode_path, encode_path};
+    use std::path::{Path, PathBuf};
+    fn decode(s: &str) -> mlua::Result<PathBuf> {
+        decode_path(s).ok_or_else(|| mlua::Error::runtime(format!("a malformed exact path: {s:?}")))
+    }
+    #[cfg(unix)]
+    fn encode(p: &Path) -> String {
+        use std::os::unix::ffi::OsStrExt;
+        encode_path(p.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    fn encode(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+    let t = lua.create_table()?;
+    t.raw_set(
+        "join",
+        lua.create_function(|_, parts: mlua::Variadic<String>| {
+            let mut out = PathBuf::new();
+            for part in parts.iter() {
+                out.push(decode(part)?);
+            }
+            Ok(encode(&out))
+        })?,
+    )?;
+    t.raw_set(
+        "parent",
+        lua.create_function(|_, p: String| {
+            let p = decode(&p)?;
+            Ok(encode(p.parent().unwrap_or(&p)))
+        })?,
+    )?;
+    t.raw_set(
+        "name",
+        lua.create_function(|_, p: String| {
+            let p = decode(&p)?;
+            Ok(p.file_name().map(|n| encode(Path::new(n))))
+        })?,
+    )?;
+    t.raw_set(
+        "ext",
+        lua.create_function(|_, p: String| {
+            let p = decode(&p)?;
+            Ok(p.extension().map(|e| e.to_string_lossy().into_owned()))
+        })?,
+    )?;
+    t.raw_set(
+        "home",
+        lua.create_function(|lua, ()| Ok(encode(&shared_of(lua)?.places.borrow().0)))?,
+    )?;
+    t.raw_set(
+        "start",
+        lua.create_function(|lua, ()| Ok(encode(&shared_of(lua)?.places.borrow().1)))?,
+    )?;
+    // The user's shell: a program for `ed:terminal` (Stage 13d-2).
+    t.raw_set(
+        "shell",
+        lua.create_function(|lua, ()| Ok(shared_of(lua)?.shell.borrow().clone()))?,
+    )?;
+    t.set_readonly(true);
+    Ok(t)
 }
 
 /// Compiles `source` without running it: whether it would load.
@@ -198,8 +454,12 @@ pub(crate) fn run_chunk(
     owner: Owner,
     name: &str,
     source: &str,
+    package: Option<&Rc<crate::PackageFiles>>,
 ) -> Result<(Table, Effects), PluginError> {
     let env = plugin_env(lua).map_err(classify)?;
+    if let Some(files) = package {
+        install_require(lua, &env, name, Rc::clone(files)).map_err(classify)?;
+    }
     let chunk = lua
         .load(source)
         .set_name(format!("={name}"))
@@ -216,6 +476,89 @@ pub(crate) fn run_chunk(
     result.map(|()| (env, fx))
 }
 
+/// The module a `require` names: `"./x"`, `"x"` or `"./lib/x"` (an
+/// extension `.luau` or `.lua` may be given) is `x.luau` or `lib/x.luau`
+/// of the package; `None` for an absolute name, `..`, `.` or an empty
+/// part (Stage 13a-2, design §1).
+pub(crate) fn module_path(name: &str) -> Option<String> {
+    if name.starts_with('/') {
+        return None;
+    }
+    let rest = name.strip_prefix("./").unwrap_or(name);
+    let rest = rest
+        .strip_suffix(".luau")
+        .or_else(|| rest.strip_suffix(".lua"))
+        .unwrap_or(rest);
+    let fine = !rest.is_empty()
+        && rest
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+    fine.then(|| format!("{rest}.luau"))
+}
+
+/// The Luau side of `require`: caches each module by its resolved path,
+/// so `require("./a")` and `require("a")` are one module, loaded once;
+/// refuses a module that requires itself while it loads. Its upvalues
+/// (the package's globals) form a cycle only Lua holds, so an unload
+/// frees it.
+const REQUIRE: &str = r#"local resolve, load_module, env = ...
+local cache, loading = {}, {}
+return function(name)
+    if type(name) ~= "string" then
+        error("require: expected a module name", 2)
+    end
+    local path = resolve(name)
+    local hit = cache[path]
+    if hit ~= nil then
+        return hit
+    end
+    if loading[path] then
+        error("require: \"" .. name .. "\" requires itself", 2)
+    end
+    loading[path] = true
+    local ok, value = pcall(load_module, path, env)
+    loading[path] = nil
+    if not ok then
+        error(value, 0)
+    end
+    if value == nil then
+        value = true
+    end
+    cache[path] = value
+    return value
+end"#;
+
+/// `require` in package `name`'s globals, reading modules from `files`.
+fn install_require(
+    lua: &Lua,
+    env: &Table,
+    name: &str,
+    files: Rc<crate::PackageFiles>,
+) -> mlua::Result<()> {
+    let resolve = lua.create_function(|_, req: String| {
+        module_path(&req)
+            .ok_or_else(|| mlua::Error::runtime(format!("require: {req:?} is outside the plugin")))
+    })?;
+    let package = name.to_owned();
+    let load_module = lua.create_function(move |lua, (path, env): (String, Table)| {
+        let source = files.get(&path).ok_or_else(|| {
+            mlua::Error::runtime(format!(
+                "require: no module {:?} in plugin {package}",
+                path.trim_end_matches(".luau")
+            ))
+        })?;
+        lua.load(source.as_str())
+            .set_name(format!("={package}/{path}"))
+            .set_environment(env)
+            .call::<Value>(())
+    })?;
+    let require: Function =
+        lua.load(REQUIRE)
+            .set_name("=require")
+            .call((resolve, load_module, env.clone()))?;
+    env.raw_set("require", require)
+}
+
 /// A plugin's globals: its own writes, the shared library underneath.
 fn plugin_env(lua: &Lua) -> mlua::Result<Table> {
     let env = lua.create_table()?;
@@ -227,7 +570,7 @@ fn plugin_env(lua: &Lua) -> mlua::Result<Table> {
 
 /// One entry into the VM: `call` gets a handle to `editor`, valid for the
 /// call, with `owner` acting.
-fn enter(
+pub(crate) fn enter(
     lua: &Lua,
     shared: &Shared,
     owner: Owner,
@@ -242,16 +585,29 @@ fn enter(
         )));
     }
     shared.depth.set(depth + 1);
+    shared.ticks.set(0);
     let outer = shared.deadline.get();
     shared
         .deadline
         .set(Some(outer.map_or(due, |outer| outer.min(due))));
+    let started = Instant::now();
     let result = editor.acting_as(owner, |ed| {
         lua.scope(|scope| {
             let handle = scope.create_any_userdata_ref_mut(ed)?;
             call(handle)
         })
     });
+    // The entry's time for `:plugin-panel`; an outer entry's includes
+    // its nested ones (Stage 13a-2).
+    if depth == 0 {
+        let ns = u32::try_from(started.elapsed().as_nanos()).unwrap_or(u32::MAX);
+        let mut costs = shared.costs.borrow_mut();
+        let ring = costs.entry(owner).or_default();
+        if ring.len() >= COST_WINDOW {
+            ring.pop_front();
+        }
+        ring.push_back(ns);
+    }
     shared.deadline.set(outer);
     shared.depth.set(depth);
     result.map_err(classify)
@@ -292,13 +648,16 @@ fn innermost(e: &mlua::Error) -> String {
 /// The focused view, its document's revision and its selection version:
 /// compared before and after an entry, to report what it changed.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Seen {
+pub(crate) struct Seen {
     focus: Option<ViewId>,
     revision: Option<Revision>,
     selection: Option<u64>,
+    /// The editor's message serial: a message set where no `Effects`
+    /// came back (a refusal inside `Editor::request`) is still reported.
+    message: u64,
 }
 
-fn seen(ed: &Editor) -> Seen {
+pub(crate) fn seen(ed: &Editor) -> Seen {
     let focus = ed.focus();
     let doc = focus.and_then(|v| ed.view_document(v));
     Seen {
@@ -307,6 +666,7 @@ fn seen(ed: &Editor) -> Seen {
         selection: focus
             .zip(doc)
             .and_then(|(v, (_, d))| d.selection_version(v)),
+        message: ed.message_serial(),
     }
 }
 
@@ -314,7 +674,7 @@ fn seen(ed: &Editor) -> Seen {
 /// they changed (and so its scroll), as a native command would; an error
 /// is the editor's message and the host's last error. Reporting more makes
 /// the frontend redo work for nothing on every key (12b, M5).
-fn settle(
+pub(crate) fn settle(
     ed: &mut Editor,
     shared: &Shared,
     owner: Owner,
@@ -325,6 +685,7 @@ fn settle(
     if let Err(e) = result {
         let name = ed.owner_name(owner).unwrap_or("plugin").to_owned();
         fx = fx.or(ed.notify(format_args!("{name}: {e}")));
+        shared.errors.borrow_mut().insert(owner, e.to_string());
         shared.error.set(Some(e));
     }
     fx
@@ -340,6 +701,7 @@ fn changed(ed: &Editor, before: Seen) -> Effects {
         text,
         selection,
         scroll: selection,
+        message: after.message != before.message,
         ..Effects::default()
     }
 }
@@ -359,10 +721,27 @@ pub(crate) fn shared_of(lua: &Lua) -> mlua::Result<Rc<Shared>> {
 }
 
 /// A core command whose body is the script function `key`.
+/// An override's call as it came (Stage 13e): `ed:run_beneath(name)`
+/// with no arguments, for this same command, runs what it hides with
+/// these, as the caller (it could have run that itself).
+#[derive(Debug, Clone)]
+pub(crate) struct OverrideCall {
+    pub(crate) name: String,
+    /// The override's own plugin: only it may pass the call on.
+    pub(crate) owner: Owner,
+    pub(crate) caller: Owner,
+    pub(crate) arg: Option<String>,
+    pub(crate) count: Option<usize>,
+    pub(crate) view: Option<ViewId>,
+}
+
+/// A command's body that runs script function `key` as `owner`; for an
+/// override of `overriding`, its call is kept for `run_beneath`.
 pub(crate) fn command_body(
     lua: &Lua,
     owner: Owner,
     key: RegistryKey,
+    overriding: Option<String>,
 ) -> mlua::Result<impl Fn(&mut Editor, &Context<'_>) -> Effects + 'static> {
     let weak = lua.weak();
     let shared = shared_of(lua)?;
@@ -375,6 +754,16 @@ pub(crate) fn command_body(
         let due = Instant::now() + shared.limits.get().command_budget;
         let before = seen(ed);
         let outer_target = shared.target.replace(cx.view);
+        let outer_call = shared
+            .call
+            .replace(overriding.as_ref().map(|name| OverrideCall {
+                name: name.clone(),
+                owner,
+                caller: ed.acting(),
+                arg: arg.clone(),
+                count,
+                view: cx.view,
+            }));
         let result = lua
             .registry_value::<Function>(&key)
             .map_err(classify)
@@ -384,7 +773,41 @@ pub(crate) fn command_body(
                 })
             });
         shared.target.set(outer_target);
+        *shared.call.borrow_mut() = outer_call;
         settle(ed, &shared, owner, before, result)
+    })
+}
+
+/// A status-line segment whose body is the script function `key`, called
+/// as `fn(ed, view)` under the hook budget (Stage 13c D4): its string, or
+/// none for nil, any other value or an error (reported as a hook's is).
+pub(crate) fn segment_body(
+    lua: &Lua,
+    owner: Owner,
+    key: RegistryKey,
+) -> mlua::Result<impl Fn(&mut Editor, ViewId) -> Option<String> + 'static> {
+    let weak = lua.weak();
+    let shared = shared_of(lua)?;
+    Ok(move |ed: &mut Editor, view: ViewId| {
+        let lua = weak.try_upgrade()?;
+        let due = Instant::now() + shared.limits.get().hook_budget;
+        let before = seen(ed);
+        let out = std::cell::RefCell::new(None);
+        let result = lua
+            .registry_value::<Function>(&key)
+            .and_then(|f| Ok((f, view_object(&lua, ed, view)?)))
+            .map_err(classify)
+            .and_then(|(f, v)| {
+                enter(&lua, &shared, owner, due, ed, |h| {
+                    if let Value::String(s) = f.call::<Value>((h, v))? {
+                        *out.borrow_mut() = Some(s.to_string_lossy());
+                    }
+                    Ok(())
+                })
+            });
+        // Its effects come with the operation the refresh ends.
+        let _ = settle(ed, &shared, owner, before, result);
+        out.into_inner()
     })
 }
 
@@ -413,7 +836,7 @@ pub(crate) fn hook_body(
         if now >= due {
             return settle(ed, &shared, owner, before, Err(PluginError::Interrupted));
         }
-        let result = event_tables(&lua, ed, events)
+        let result = round_tables(&lua, &shared, ed, events)
             .and_then(|batch| Ok((lua.registry_value::<Function>(&key)?, batch)))
             .map_err(classify)
             .and_then(|(f, batch)| {
@@ -478,6 +901,29 @@ fn view_key(v: ViewId) -> LightUserData {
     LightUserData(std::ptr::without_provenance_mut(v.data().as_ffi() as usize))
 }
 
+/// Safepoints between two reads of the clock by the interrupt.
+const CLOCK_EVERY: u16 = 256;
+
+/// The frozen event tables for `events` in this delivery round: made by
+/// the round's first hook given these events, reused by the rest.
+fn round_tables(
+    lua: &Lua,
+    shared: &Shared,
+    ed: &Editor,
+    events: &[EditorEvent],
+) -> mlua::Result<Table> {
+    let round = ed.delivery_round();
+    if let Some((r, seen, table)) = &*shared.events.borrow()
+        && *r == round
+        && seen.as_slice() == events
+    {
+        return Ok(table.clone());
+    }
+    let table = event_tables(lua, ed, events)?;
+    *shared.events.borrow_mut() = Some((round, events.to_vec(), table.clone()));
+    Ok(table)
+}
+
 /// `{kind = "document", revision = n}`, `{kind = "selection", view = v}`,
 /// `{kind = "mode", view = v, mode = name}`, `{kind = "view-opened" |
 /// "view-closed", view = v}`, in order.
@@ -516,10 +962,58 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
                 t.raw_set(&n.kind, &n.view_closed)?;
                 t.raw_set(&n.view, view(v)?)?;
             }
+            EditorEvent::BufferOpened { doc }
+            | EditorEvent::BufferClosed { doc }
+            | EditorEvent::Saved { doc }
+            | EditorEvent::DiagnosticsChanged { doc } => {
+                let kind = match *e {
+                    EditorEvent::BufferOpened { .. } => &n.buffer_opened,
+                    EditorEvent::BufferClosed { .. } => &n.buffer_closed,
+                    EditorEvent::DiagnosticsChanged { .. } => &n.diagnostics,
+                    _ => &n.saved,
+                };
+                t.raw_set(&n.kind, kind)?;
+                t.raw_set(&n.buffer, lua.create_any_userdata(Buffer(doc))?)?;
+            }
+            EditorEvent::FocusGained => t.raw_set(&n.kind, &n.focus_gained)?,
+            EditorEvent::FocusLost => t.raw_set(&n.kind, &n.focus_lost)?,
+            EditorEvent::Resized { width, height } => {
+                t.raw_set(&n.kind, &n.resize)?;
+                t.raw_set(&n.width, width)?;
+                t.raw_set(&n.height, height)?;
+            }
+            EditorEvent::Visible {
+                view: v,
+                first,
+                last,
+            } => {
+                t.raw_set(&n.kind, &n.visible)?;
+                t.raw_set(&n.view, view(v)?)?;
+                t.raw_set(&n.first, first)?;
+                t.raw_set(&n.last, last)?;
+            }
+            EditorEvent::Pending { active } => {
+                t.raw_set(&n.kind, &n.pending)?;
+                t.raw_set(&n.active, active)?;
+            }
+            EditorEvent::Plugin { id } => {
+                let Some((name, data)) = ed.plugin_event(id) else {
+                    continue;
+                };
+                t.raw_set(&n.kind, &n.plugin)?;
+                t.raw_set(&n.name, name)?;
+                t.raw_set(&n.from, name.split(':').next().unwrap_or(""))?;
+                let null = crate::services::json_null(lua)?;
+                t.raw_set(&n.data, crate::libs::from_json(lua, data, &null, 0)?)?;
+            }
             _ => continue,
         }
+        // Shared by the round's hooks: frozen, so none sees another's
+        // change (Stage 13a-1).
+        t.set_readonly(true);
         batch.raw_push(t)?;
     }
+    batch.set_readonly(true);
     Ok(batch)
 }
 
@@ -533,6 +1027,14 @@ pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
                 "selection" => EventKinds::SELECTION,
                 "mode" => EventKinds::MODE,
                 "view" => EventKinds::VIEW,
+                "buffer" => EventKinds::BUFFER,
+                "save" => EventKinds::SAVE,
+                "focus" => EventKinds::FOCUS,
+                "resize" => EventKinds::RESIZE,
+                "visible" => EventKinds::VISIBLE,
+                "pending" => EventKinds::PENDING,
+                "plugin" => EventKinds::PLUGIN,
+                "diagnostics" => EventKinds::DIAGNOSTICS,
                 "all" => EventKinds::ALL,
                 other => {
                     return Err(mlua::Error::runtime(format!(
@@ -545,6 +1047,10 @@ pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
 
 pub(crate) fn view_of(handle: &AnyUserData) -> mlua::Result<ViewId> {
     Ok(handle.borrow::<View>()?.0)
+}
+
+pub(crate) fn buffer_of(handle: &AnyUserData) -> mlua::Result<flash_core::DocumentId> {
+    Ok(handle.borrow::<Buffer>()?.0)
 }
 
 pub(crate) fn document(ed: &Editor, view: ViewId) -> mlua::Result<&flash_core::Document> {

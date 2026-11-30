@@ -302,3 +302,79 @@ fn a_removed_owner_cannot_apply_a_config() {
         "no layer was set"
     );
 }
+
+// ---- Stage 13a-2 T4: default grants ----
+
+fn explorer_defaults() -> Vec<Capability> {
+    ["fs.read:~", "open:~"]
+        .iter()
+        .map(|s| Capability::from_name(s).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_bundled_default_applies_until_the_config_replaces_it() {
+    let (mut ed, _) = editor("abc");
+    ed.set_bundled_defaults("explorer", explorer_defaults());
+    let p = ed.new_owner("explorer").unwrap();
+    ed.set_plugin_source(p, "bundled:explorer");
+    let g = ed.plugin_grants(p);
+    assert_eq!((g.caps, g.default), (explorer_defaults(), true));
+    ed.load_config("test", Some("[plugins.explorer]\nallow = []\n"));
+    assert_eq!(ed.config_errors(), []);
+    let g = ed.plugin_grants(p);
+    assert_eq!((g.caps.len(), g.default), (0, false), "allow = [] revokes");
+    ed.load_config("test", Some("[plugins.explorer]\nallow = [\"open:~\"]\n"));
+    let g = ed.plugin_grants(p);
+    assert_eq!(
+        (g.caps, g.default),
+        (vec![Capability::from_name("open:~").unwrap()], false)
+    );
+    // A grant for another file of that name leaves the default.
+    ed.load_config(
+        "test",
+        Some("[plugins.explorer]\npath = \"/cfg/explorer.luau\"\nallow = []\n"),
+    );
+    assert!(ed.plugin_grants(p).default);
+}
+
+#[test]
+fn a_user_file_shadowing_a_bundled_name_gets_no_defaults() {
+    let (mut ed, _) = editor("abc");
+    ed.set_bundled_defaults("explorer", explorer_defaults());
+    let p = ed.new_owner("explorer").unwrap();
+    ed.set_plugin_source(p, "/home/u/.config/flash/plugins/explorer");
+    let g = ed.plugin_grants(p);
+    assert_eq!((g.caps.len(), g.default), (0, false));
+    // Nor a plugin with no source at all.
+    let q = ed.new_owner("explorer").unwrap();
+    assert!(ed.plugin_grants(q).caps.is_empty());
+}
+
+#[test]
+fn a_run_grant_names_a_program_or_a_directory_of_them() {
+    for ok in [
+        "run:git",
+        "run:/usr/bin/git",
+        "run:./problems/",
+        "run:~/bin/",
+        "run:/opt/x/",
+    ] {
+        assert!(Capability::from_name(ok).is_some(), "{ok}");
+    }
+    for bad in [
+        "run:",
+        "run:./x",
+        "run:a b",
+        "run:../x/",
+        "run:./../x/",
+        "run:rel/",
+    ] {
+        assert!(Capability::from_name(bad).is_none(), "{bad}");
+    }
+    assert_eq!(
+        Capability::from_name("run:./problems/").unwrap().run_dir(),
+        Some(GrantDir::Start("problems".into()))
+    );
+    assert_eq!(Capability::from_name("run:git").unwrap().run_dir(), None);
+}

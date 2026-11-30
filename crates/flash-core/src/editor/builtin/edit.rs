@@ -166,46 +166,12 @@ impl Editor {
         fx.or(self.exit_select(view))
     }
 
-    /// The indent unit: a tab if any line starts with one, else
-    /// `tab-width` spaces (Flash has no indent option; Helix detects the
-    /// style from the text).
+    /// The indent unit: the file's detected style, else `tab-width`
+    /// spaces (Helix's rule; DECISIONS 165, which replaces 075's "a tab if
+    /// any line starts with one").
     fn indent_unit(&self, view: ViewId) -> String {
-        let Some((v, doc)) = self.view_document(view) else {
-            return "    ".to_owned();
-        };
-        let width = usize::from(v.options().tab_width.get());
-        let text = doc.text();
-        let mut start = 0;
-        let tabbed = loop {
-            let Some((chunk, base)) = text.chunk_containing(start) else {
-                break false;
-            };
-            // Always enter at a line start. Check all later line starts
-            // in this chunk without a rope descent per line.
-            let tail = &chunk[start - base..];
-            if tail.starts_with('\t') || tail.contains("\n\t") {
-                break true;
-            }
-            let end = base + chunk.len();
-            if tail.ends_with('\n') {
-                start = end;
-            } else if end == text.byte_len() {
-                break false;
-            } else {
-                // The next chunk continues a line already checked. Skip
-                // its remainder via the line index (it can be megabytes).
-                let line = text.line_of_offset(end).expect("chunk boundary");
-                let Ok(next) = text.line_start(line + 1) else {
-                    break false;
-                };
-                start = next;
-            }
-        };
-        if tabbed {
-            "\t".to_owned()
-        } else {
-            " ".repeat(width)
-        }
+        self.indent_style(view)
+            .map_or_else(|| "    ".to_owned(), |s| s.unit())
     }
 
     /// The lines of every selection, in order, each once.
@@ -246,7 +212,10 @@ impl Editor {
             return Effects::default();
         };
         let tab = usize::from(v.options().tab_width.get());
-        let limit = count.max(1).saturating_mul(tab);
+        let level = self
+            .indent_style(view)
+            .map_or(tab, |s| s.width(v.options().tab_width));
+        let limit = count.max(1).saturating_mul(level);
         let fx = self.edit(view, false, |text, sel, _| {
             let mut edits = Vec::new();
             for line in Self::selected_lines(text, sel)? {

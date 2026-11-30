@@ -120,6 +120,17 @@ impl<T> Slots<T> {
         })
     }
 
+    /// Every live value with its key, mutably, by index.
+    pub(crate) fn iter_mut_keys(&mut self) -> impl Iterator<Item = (SlotKey, &mut T)> {
+        self.slots.iter_mut().enumerate().filter_map(|(i, s)| {
+            let key = SlotKey {
+                index: i as u32,
+                generation: s.generation,
+            };
+            Some((key, s.value.as_mut()?))
+        })
+    }
+
     /// Every live value, mutably, by index.
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.slots.iter_mut().filter_map(|s| s.value.as_mut())

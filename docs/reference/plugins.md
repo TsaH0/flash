@@ -72,17 +72,31 @@ refused with `offsets are whole numbers`.
 | `clear_state(v, key)` | | |
 | `command(name, doc, fn)` | | `fn(ed, arg, count)`. Names are unique and contain no whitespace. |
 | `override(name, doc, fn)` | | Replaces another owner's command `name` everywhere it runs (its keys, the palette, `:name`) until this plugin unloads. |
-| `run(name, arg?, count?)` | | Runs any command. |
-| `run_beneath(name, arg?, count?)` | | From inside an override: runs the command it hides. |
-| `mode(name, {insert?, extend?, cursor?})` | | `insert = true` makes typed text insert. `cursor` is `"block"` (the default), `"bar"` or `"underline"`. |
+| `run(name, arg?, count?, view?)` | | Runs any command; on `view` if given (Stage 13e), else the focused one. |
+| `run_beneath(name, arg?, count?)` | | From inside an override: runs the command it hides. With no `arg` and no `count`, inside an override of that same `name`, the call is passed on as it came: its argument, count and view, **as its caller** (Stage 13e), so a `:w path` the user typed still asks about an existing file. With arguments of its own it acts as the plugin. |
+| `caller()` | string or nil | Inside an override: the name of the plugin whose call it handles, or nil for the user (Stage 13e). An override must not do with its own grants what its caller may not: pass a plugin's call on with `run_beneath(name)`. |
+| `modified(v)` | bool | Whether the view's document has changes not saved (Stage 13e). |
+| `target()` | View or nil | The view the running command acts on: its caller's, else the focused one (Stage 13e; an override's view). |
+| `set_focus(v)` | | Focuses view `v` (Stage 13e). |
+| `language(v)` | string or nil | The name of the language the view's document is in (Stage 13e). |
+| `indent(v)` | int, bool | The indent level the editor types in the view's document: its width in columns, and whether it is a tab. It is the style detected from the text (as Helix detects it), else `tab-width` spaces. The format plugin passes it to clang-format's fallback style and to the language server's formatting, so they write what the editor types (DECISIONS 165). |
+| `granted(scope)` | bool | Whether the calling plugin holds grant `scope` (`"save"`, `"run:git"`) (Stage 13e). |
+| `mode(name, {insert?, extend?, cursor?})` | | `insert = true` makes typed text insert. `cursor` is `"block"` (the default), `"bar"` or `"underline"`. If the mode leaves `esc` unbound, `esc` returns to normal mode. |
 | `mode_of(v)` / `set_mode(v, name)` | mode name | |
 | `bind(mode, {keys = command, ...})` | | Sets the plugin's key layer for `mode`, replacing the one it had. A command may carry an argument after a space (`"count 3"`). |
 | `option{name, doc, kind, default, ...}` | | `kind` is `"bool"`, `"int"` (`min`, `max`), `"choice"` (`choices`) or `"string"` (`max_len`). Settable with `:set`. |
 | `get(name, v?)` / `set(name, value, v?)` | the value | With a view: that view's value (`set` sets it for the view only); without: the global one. |
-| `mark(v, ranges, scope)` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. |
+| `mark(v, ranges, scope, {read_only?})` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. With `read_only = true` (Stage 13c), an edit that changes text inside a range is refused whole ("that text is read-only"): typing at either end goes in, a delete or replace across it does not. Undo is refused the same way. The plugin's own `set_text` still replaces its buffer. |
+| `decorate(v, items)` | count | Line decorations (Stage 13c), each item `{line, sign?, sign_scope?, line_scope?, text?, text_scope?}`: a one-character sign in the sign column (default scope `ui.sign.changed`), the whole row in `line_scope`, and end-of-line text (one line, at most 256 bytes; default `ui.virtual-text`). Markers in the plugin's namespace: they follow their lines through edits, and `unmark` removes them. The `sign-column` option (`auto`, `yes`, `no`) shows the column; `auto` while the document has a sign. |
 | `unmark(v)` | count | Removes the plugin's markers from the view's document. |
 | `on(kinds, fn)` | | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
 | `notify(text)` | | The status line message. |
+| `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
+| `segment(name, fn)` | true | A status-line segment (Stage 13c): `fn(ed, view)` returns its text (cut to 64 cells) or nil, drawn after the position and before the message, in the order added. It runs again only when the focused view, its document's revision or its mode changed, under the hook budget; it should only read. When the message needs the room, segments are dropped from the right. `segment(name, nil)` removes it; a name belongs to the plugin that added it. |
+| `segments_stale()` | | The plugin's segments made again at the end of the operation, though their view, revision and mode did not move (Stage 13e: what they show came from elsewhere). |
+| `pending()` | table or nil | The unfinished key sequence (Stage 13c): `{keys = {"space", ...}, next = {{key, command?, doc?, prefix}, ...}}`, each key that may follow it in key order with the command it runs (none for a prefix only) and whether more keys may follow. |
+| `diagnostics(v)` | list | The document's diagnostics as they stand now (Stage 13c), by start: `{line, col, end_line, end_col, start, end, severity, message}`, lines and byte columns from 0, `severity` one of `"error"`, `"warning"`, `"info"`, `"hint"`. At most 10,000. |
+| `screen()` | width, height | The screen in cells. |
 | `load_plugin(path)` | | The init script only. |
 | `unload()` | | Removes the calling plugin. |
 
@@ -101,6 +115,23 @@ events. Each event is a table:
 | `"selection"` | `view` |
 | `"mode"` | `view`, `mode`: the new mode's name |
 | `"view-opened"`, `"view-closed"` | `view` |
+| `"buffer-opened"`, `"buffer-closed"`, `"saved"` | `buffer` (kinds `buffer`, `save`) |
+| `"focus-gained"`, `"focus-lost"` | none (kind `focus`; the terminal's focus) |
+| `"resize"` | `width`, `height` (kind `resize`) |
+| `"visible"` | `view`, `first`, `last`: the lines a view shows, when they or its document's revision changed (Stage 13c; asked for by name, not part of `all`) |
+| `"pending"` | `active`: a key sequence has been pending for `which-key-ms` (default 500), or grew while shown (true), or ended (false); `ed:pending()` says what it is (Stage 13c; asked for by name, not part of `all`) |
+| `"plugin"` | `name` (`"<plugin>:<name>"`), `from`, `data`: a plugin's `ed:emit` (Stage 13c; asked for by name, filter `{name = ...}`) |
+| `"diagnostics"` | `buffer`: its diagnostics changed (a server's new batch, or cleared); delivered at once, with no key (Stage 13e; asked for by name, not part of `all`) |
+
+`ed:on(kinds, filter, fn)` takes a filter table matched in Rust before
+the hook is called: `buffer` (a Buffer), `pane` (a View), `mode` (a mode's
+name), `language`, `name` (a plugin event's). A hook is not called for a batch with nothing it
+matches, and gets only the events it matches. The event tables of one
+delivery round are frozen and shared by every hook given the same events.
+
+What a timer, a task or a job's or watch's callback emits or changes is
+delivered when it returns, in the same frame, not at the next key (Stage
+13e).
 
 Hooks run on the keystroke path, so keep them light. A hook that returns
 at once costs about 2 µs per key with the caches warm, and 10–25 µs in
@@ -125,8 +156,8 @@ end
 
 ## Limits
 
-Three global options set the limits. Change them in `config.toml`; they
-apply after `:config-reload`.
+Three global options set the limits. Change them in `config.toml` or
+with `:set`; a change applies before the next plugin call.
 
 | Option | Default | What |
 |---|---|---|
@@ -147,22 +178,25 @@ larger one is refused with `<method>: at most 1048576 entries`).
 ## The sandbox
 
 Plugins see Luau's safe libraries: `table`, `string`, `utf8`, `bit32`,
-`math`, `buffer` and `coroutine`. They do not get:
+`math`, `buffer` and `coroutine`, and `path` (below). They do not get:
 - `os`, `io` or `debug`;
-- `require`, `load`, `loadstring` or `dofile`;
+- `load`, `loadstring` or `dofile`; `require` only inside a package, for
+  its own modules;
 - `print`, `getfenv` or `setfenv`;
 - `math.random` or `math.randomseed` (a recorded session must replay the
   same).
 
 The standard library is read-only, and each plugin has its own globals.
 
-Plugins have no file or network access of their own. The same holds
-through Flash's commands: while a plugin's code runs, Flash refuses to
+Plugins have no file or network access of their own: files and opens go
+through [grants](#grants) only. The same holds through Flash's commands:
+while a plugin's code runs, Flash refuses to
 - save a document anywhere but its own path ("plugin p may not write
   other files");
-- open a file, from `open`, a picker or a language server's answer
-  ("plugin p may not open files");
-- write the system clipboard (`+`, `*`).
+- open a file through `open`, a picker or a language server's answer
+  ("plugin p may not open files"; `ed:open` with an `open:` grant is the
+  way);
+- write the system clipboard (`+`, `*`) without a `clipboard` grant.
 
 A plugin's key binding that carries an argument (`Q = "open x"`) runs with
 the plugin's rights, not the user's, even when the user presses it. A
@@ -186,3 +220,557 @@ A view left in the plugin's mode returns to normal mode.
 A session recorded with `FLASH_TRACE` stores a hash of the init script.
 `flash --replay <trace> --init <file>` replays it with that script's
 plugins, and warns if the script differs from the recorded one.
+
+## Packages, bundled plugins and lazy loading (Stage 13a)
+
+A plugin is a file, or a **package**: a directory with `plugin.toml` and
+`init.luau`. `:plugin-load <dir>` and `ed:load_plugin(dir)` load one.
+
+```toml
+name = "explorer"            # the directory's name
+api = 1                      # the plugin API it was written for
+capabilities = ["fs.read:~"] # what it asks for (grants nothing)
+commands = [["explorer", "Toggle the file explorer"]]
+keys = [["normal", "space e", "explorer"]]
+```
+
+- `require("./ui")` (or `require("ui")`, `require("./lib/ui")`) loads
+  `ui.luau` of the same package once and returns what it returned. A
+  name with `..` or starting with `/` is refused ("is outside the
+  plugin").
+- **Bundled plugins** are packages compiled into Flash (`plugins/` in the
+  repository): `explorer` (`space e`) and `plugin-panel`. They load on
+  their first command or key: until then Flash keeps only a stub command
+  per manifest entry and the manifest's keys, and no VM is made.
+  `:plugin-list` shows them as `(lazy)`. `[plugins] disabled = ["explorer"]`
+  in `config.toml` leaves one off. A plugin you load under a bundled
+  name replaces it, without its default grants.
+- **`events = ["pending"]`** (Stage 13c) loads a package on the first
+  event of that kind, and **`overrides = [["save", "what it does"]]`**
+  (Stage 13e) on the first run of a command it overrides. Its stub
+  overrides the command, loads the plugin, then runs the command again,
+  as whoever ran the stub, which now reaches the plugin's own override. If the plugin fails to
+  load, the command runs as if it were not overridden, so a save is
+  never lost to a broken plugin.
+
+## Grants
+
+The manifest asks; your config grants:
+
+```toml
+[plugins.explorer]              # a bundled plugin needs no path
+allow = ["fs.read:~", "fs.write:~", "fs.trash:~", "open:~"]
+
+[plugins.mine]
+path = "/home/me/.config/flash/plugins/mine"
+allow = ["fs.read:.", "open:.", "clipboard"]
+```
+
+| Scope | Allows |
+|---|---|
+| `save`, `shell` | saving a document to its own path; compiles and filters |
+| `clipboard` | the system clipboard (`ed:clipboard(text)`, the `+` register) |
+| `plugins` | loading, unloading and reloading plugins (`:plugin-panel`'s keys) |
+| `fs.read:<dir>` | listing, stat and reading files under `<dir>` |
+| `fs.write:<dir>` | creating, writing, renaming, copying into and removing under `<dir>` |
+| `fs.trash:<dir>` | moving files under `<dir>` to the trash |
+| `open:<dir>` | opening files under `<dir>` into buffers (`ed:open`) |
+| `run:<program>` | running `<program>` with `ed:run{cmd}` or `ed:spawn{cmd}`: a name found on `PATH`, or an absolute path |
+| `run:<dir>/` | running any program under `<dir>` (a trailing `/`; compiled solutions) |
+| `net:<host>` | HTTP requests to `<host>` with `ed:http` (Stage 13d); `net:*.example.com` covers its subdomains, not `example.com` itself |
+| `secret:<name>` | reading the secret `<name>` that `[secrets]` configures, with `ed:secret` (Stage 13d) |
+
+`<dir>` is `~` or `~/x` (the home directory), `.` or `./x` (where Flash
+started), or an absolute path, never with `..`. Every path is checked on
+every call: made absolute, its existing parts resolved through links,
+then compared with the grants of that kind, so `..` and links cannot
+leave a scope. A refused call returns `nil` and a message such as
+`plugin explorer may not write /etc/x: add "fs.write:/etc" to
+[plugins.explorer] allow`.
+
+**Defaults.** Only the compiled-in bundled plugins have defaults: the
+explorer `fs.read:~`, `fs.write:~`, `fs.trash:~` and `open:~`;
+`plugin-panel` `plugins`. A `[plugins.<name>] allow = [...]` replaces a
+default, so `allow = []` revokes it. `:plugin-panel` marks a default
+grant as `(default)`.
+
+## Buffers, panels and local keys (Stage 13a)
+
+| Method | Returns | Notes |
+|---|---|---|
+| `buffer{name, text?, language?, read_only?, listed?}` | Buffer | A pathless document the plugin owns, named where a path shows. `read_only` refuses the user's edits; `listed` shows it in the buffer picker. Closed when the plugin unloads. |
+| `set_text(buf, text)` | | Replaces its text as one change, outside undo; the owner only. |
+| `buffer_close(buf)` | | Closes the plugin's own buffer and its views (a terminal's program goes too; Stage 13d-2). |
+| `buffer_of(v)` | Buffer | The buffer a view shows. |
+| `path(v)` | string or nil | The file a view shows (its exact form, below). |
+| `bind_local(buf_or_view, mode, {keys = command})` | | A key layer only in that buffer's views, or that pane. A pane's layer wins over its buffer's, which wins over the global ones; a local key hides the global sequences that start with it (a local `space` runs at once). |
+| `panel{kind = "float" \| "dock", side?, size?, collapse_below?, title?, header?, footer?, panes = {{buffer, width?, primary?}, …}, focus?}` | Panel | Laid out by Flash: a float is one frame over the tiles (its panes side by side, widths `n` cells or `"n%"`), only the primary pane under `collapse_below` columns (default 85); a dock takes rows (`bottom`) or columns (`left`, `right`) from the tiles. At most 16 panes. |
+| `panel_pane(P, i)` | View | Pane `i` (1-based). |
+| `panel_set(P, {title?, header?, footer?, size?})` | | `size` resizes a dock in place (Stage 13c). |
+| `panel_focus(P, i)`, `panel_close(P)` | | Closing gives the focus back to where it was. |
+
+A view option `cursor-line` draws the cursor's row in `ui.cursor-line`
+(list panes turn it on with `ed:set("cursor-line", true, v)`). The theme
+scopes `ui.panel.border`, `ui.panel.title` and `ui.panel.footer` style
+panels.
+
+## Tasks: waiting without blocking (Stage 13a)
+
+`ed:task(fn)` runs `fn(ed)` as a coroutine, started before the next
+frame. Inside it, these calls wait for their answer without blocking
+the editor; outside a task they raise `only in a task`:
+
+| Call | Returns |
+|---|---|
+| `input{prompt, default?}` | the line, or nil if cancelled (also if a prompt was already open) |
+| `confirm(text)` | true for `y`, false for `n` or `esc` |
+| `fs_list(dir, {hidden?})` | entries `{name, path, kind, size, mtime, link_target?}` (directories first, then by name), and whether it was cut at 100,000 |
+| `fs_stat(path)` | an entry, or nil |
+| `fs_read(path, {max_bytes?})` | the text, or nil and `"binary"` / `"too large"` (at most 10 MiB) |
+| `fs_write(path, text)` | true (written atomically; any bytes, Stage 13e) |
+| `fs_mkdir(path)` | true (parents too) |
+| `fs_create(path)` | true; fails if it exists |
+| `fs_rename(from, to, {overwrite?})` | true |
+| `fs_copy(from, to, {overwrite?})` | true; directories recursively, at most 100,000 entries and 1 GiB, never into itself |
+| `fs_trash(path)` | true (the freedesktop trash; refused across filesystems) |
+| `fs_remove(path, {recursive?})` | true (permanent) |
+| `open(path, {target = "here" \| "split" \| "vsplit"})` | true |
+
+A failed call returns `nil` and why. A name that is not UTF-8 is shown
+with U+FFFD in `name`, and its `path` is an exact form (`"\0raw:…"`) that
+every call accepts: pass `path` back, never a name you rebuilt.
+
+The `ed` a task gets stays valid across waits (a plain handle does not);
+used outside its task it raises `task handle used outside its task`.
+Each resume has a fresh command budget; the resumes of one frame take
+at most 2 ms together, the rest wait for the next frame. A plugin has at
+most 64 live tasks and 32 outstanding requests. Unloading or reloading a
+plugin ends its tasks; a late answer resumes nothing. A bare
+`coroutine.yield` ends the task.
+
+`path.join(a, b, …)`, `path.parent(p)`, `path.name(p)`, `path.ext(p)`,
+`path.home()` and `path.start()` work on strings (exact forms included)
+and need no grant. `path.shell()` is the user's shell: `$SHELL`, else
+`sh` (Stage 13d-2).
+
+**Syntax nodes** (Stage 13c): `ed:syntax_node(v, offset)`, in a task,
+asks the syntax worker for the named node around `offset` and returns
+`{kind, start, end, parent}`, each `parent` the same shape up to the
+root (at most 64 deep), or nil if the document has no syntax tree. The
+node is for the text as it was when asked.
+
+**Language-server calls** (Stage 13c), in a task, on the document's
+running server:
+- `ed:symbols(v)` returns `{{name, kind, container?, line, character,
+  start?, end?}, ...}`: `kind` a word (`"function"`, `"struct"`, …),
+  `line` and `character` as the server counts them (from 0), `start` and
+  `end` byte offsets in the text as it was when asked.
+- `ed:lsp_request(v, method, params?, {at?})` sends `method` with
+  `params` (a table, through the JSON value model) and returns the result
+  as JSON values. `textDocument` is added to `params` if it has none, and
+  `position` from the byte offset `at` (in the server's encoding) when
+  `at` is given.
+- Either returns nil and why on any failure: no server, a timeout, the
+  server's error, a full queue. A plugin's call neither replaces the
+  editor's own (hover, completion) nor is replaced by it. At most 32
+  are in flight at once, from every plugin together.
+
+**Picking** (Stage 13c): `ed:pick{title?, items = {{text, detail?,
+preview?, language?, ...}, ...}}`, in a task, opens the editor's picker over the
+items (its matching and keys) and returns the chosen item's own table,
+other fields included, or nil if the picker closed without a choice
+(escape, another picker, an unload). `preview` is text shown in the
+preview pane, highlighted in `language` when an item names one Flash
+knows (`"rust"`, …; at most 512 KiB; Stage 13e). At most 100,000 items.
+A plugin's picker is not kept for `space '`.
+
+Every picker's preview is highlighted (Stage 13e). An open document's
+comes from its own highlights. A file not open is highlighted in the
+language its path names (up to 512 KiB, parsed on the picker worker).
+With `syntax` off, nothing is.
+
+## Programs (Stage 13b)
+
+`ed:run{cmd = {"git", "status"}, cwd?, stdin?, timeout_ms?, max_output?}`
+in a task runs a program and waits for it. It returns
+`{code, signal?, stdout, stderr, timed_out, truncated, ms}`, or `nil` and
+why.
+
+- **No shell runs.** `cmd[1]` is the program: a name granted by
+  `run:<name>` and found on `PATH`, or an absolute path granted by
+  `run:<path>` (or naming a granted name's program).
+- **`cwd`** must be a directory under an `fs.read` grant; it defaults to
+  where Flash started.
+- **Caps:**
+  - stdout and stderr are kept up to `max_output` bytes each (16 MiB by
+    default, at most 64), the rest dropped (`truncated`);
+  - `timeout_ms` defaults to 30 s, at most 10 min, and kills the whole
+    process group (`timed_out`);
+  - at most 8 programs per plugin and 32 in all.
+- **Unloading** a plugin kills its programs; `ed:stop_runs()` (Stage
+  13e) kills them at once, each run answering killed (its jobs and
+  terminals stay).
+- `ed:run(name, arg?, count?)` with a string still runs an editor
+  command, at once.
+
+`ed:spawn{cmd, cwd?, on_stdout?, on_stderr?, on_exit?}` starts a
+long-lived program and returns a `Job` at once (it is not a task call).
+- **Output:** `on_stdout(ed, text)` and `on_stderr(ed, text)` get its
+  output in chunks, in order per stream.
+- **Exit:** `on_exit(ed, code, signal, error)` comes after both streams
+  end; `error` says why a job never started.
+- **The `Job`:** `job:write(text)` (written on the job's own thread),
+  `job:close_stdin()`, `job:kill()` and `job:running()`.
+- **Limits:** at most 8 jobs per plugin; a job past 64 MiB of output is
+  killed, and unloading kills them all. A replay starts none.
+
+`json.encode(v)` / `json.decode(text)`:
+- a table keyed exactly `1..n` (or empty) is an array, any other an
+  object with string keys;
+- `json.null` stands for null;
+- at most 128 deep and 16 MiB.
+
+`hash.sha256(text)` is lowercase hex. Neither library needs a grant.
+
+## Network, secrets, watching, themes (Stage 13d)
+
+**HTTP.** `ed:http{url, method?, headers?, body?, timeout_ms?,
+max_bytes?}`, in a task, sends one request and returns `{status, headers,
+body, truncated}`, or `nil` and why.
+- **Grant:** `net:<host>` for the URL's host. The scheme is `https`;
+  `http` only for `localhost`, `127.0.0.1` and `[::1]`. A URL with a user
+  name or password is refused.
+- **Redirects are not followed:** a 3xx comes back as it is, its
+  `headers.location` there for a request of your own (which its host's
+  grant must allow).
+- **Defaults and caps:** `method` is `GET`, or `POST` with a `body`;
+  `timeout_ms` 30 s, at most 10 min; `body` text of at most 8 MiB;
+  `max_bytes` of the response 8 MiB (at most 64), the rest dropped
+  (`truncated`); at most 64 headers, each one line.
+- **Headers** come back with lowercased names; a repeated one is joined
+  with `", "`.
+- Flash runs the system `curl` (it must be on `PATH`), with the request
+  on its standard input, so no header (a token, a key) is ever in a
+  process's arguments. It counts towards the 8 programs per plugin.
+
+**Secrets.** `ed:secret(name)`, in a task, returns the value or `nil` and
+why. The config says where each one is, never the value:
+
+```toml
+[secrets]
+mistral = { env = "MISTRAL_API_KEY" }      # an environment variable
+github = { file = "~/.config/flash/gh" }   # the first line of a file
+
+[plugins.cp]
+allow = ["net:api.mistral.ai", "secret:mistral"]
+```
+
+Names are `[a-z0-9-]+`. The value is read when asked, goes only to the
+task, and is never in a message, an error or a trace.
+
+**Watching.** `ed:watch(path, fn(ed, events))` returns a Watch at once
+(not a task call); `w:cancel()` stops it, `w:active()` says whether it
+runs.
+- `path` is a file or a directory under an `fs.read` grant. A directory's
+  entries are watched, not deeper. A file is watched through its
+  directory, so a save that renames a new file over it is seen.
+- `fn` gets each batch: what one read of the kernel's events held, as
+  `{path, kind}` with `kind` one of `"change"`, `"create"`, `"remove"`
+  (a rename is a remove and a create), `"overflow"` (events were lost:
+  look again), or `"error"` with `error` (it could not start, or its
+  directory went; the watch is over).
+- An editor's atomic save is one batch; debounce with `ed:after`.
+- At most 64 per plugin; unloading stops them. A replay watches nothing.
+
+**Themes.** `ed:theme(styles)` sets the plugin's own theme layer and
+returns how many scopes it set. `styles` maps scope names to what
+`[theme]` takes: `"bold italic"`, or `{fg?, bg?, modifiers?}`. The
+user's `[theme]` still wins over every plugin, a later plugin over an
+earlier one, and both over the defaults. `ed:theme(nil)` (or `{}`)
+clears the layer, and unloading does too. An unknown `ui.*` scope is
+refused, with nothing set.
+
+**Noctalia** (`plugins/noctalia`, not bundled): the generated palette
+applied as a theme layer, again 150 ms after the file changes and when
+the terminal regains the focus. A palette caught mid-write keeps the last
+good colors. Load it from `init.luau` and grant it the palette's
+directory:
+
+```lua
+ed:load_plugin("/path/to/flash/plugins/noctalia")
+```
+
+```toml
+[plugins.noctalia]
+path = "/path/to/flash/plugins/noctalia"
+allow = ["fs.read:~/.config/nvim/lua/noctalia"]
+```
+
+The option `noctalia-palette` names the file
+(`~/.config/nvim/lua/noctalia/palette.lua` by default);
+`:noctalia-reload` reads it again.
+
+## Terminals (Stage 13d-2)
+
+`ed:terminal{cmd, cwd?, env?, title?, on_exit?}` returns a Buffer at once
+(not a task call) and starts `cmd` in a pseudo-terminal. The buffer shows
+the program's screen in any pane, as its emulator draws it.
+- **Grants:** `cmd` is checked as `ed:run`'s (a `run:` grant, `cwd` under
+  an `fs.read` grant). A refusal, or a program that cannot start, comes
+  to `on_exit` as its `error`.
+- **Environment:** Flash's own, then `TERM=xterm-256color` and
+  `COLORTERM=truecolor`, then `env` (at most 64 entries).
+- **Size:** the first pane showing it (tiles first, then panels); 80 × 24
+  until one does.
+- **Exit:** `on_exit(ed, code, signal, error)` after the program ended
+  and its last output was drawn. The buffer stays, with the last screen.
+- **Limits:** at most 8 terminals per plugin and 32 in all.
+
+| Method | Notes |
+|---|---|
+| `terminal_send(buf, text)` | Bytes for the program, as typed. |
+| `terminal_kill(buf)` | Hangs the program up (SIGHUP to its process group), SIGKILL 1 s later if it is still there. `on_exit` runs. |
+| `terminal_enter(v)` | Focuses pane `v` in the `terminal` mode. |
+| `buffer_close(buf)` | Closes the buffer; its program goes as with `terminal_kill`. |
+
+Closing the buffer, or unloading the plugin, ends its programs too.
+
+**The `terminal` mode** (status `TERMINAL`): a key it does not bind is
+sent to the focused terminal's program (xterm's encoding), and so is a
+paste (bracketed if the program asked). `esc esc` leaves it, to normal
+mode in the same pane: the screen stays, and normal keys act on the
+editor. A lone `esc` reaches the program once the sequence times out
+(`sequence-timeout-ms`; the terminal plugin sets 200 ms on its panes).
+Bind more under `[keys.terminal]`. A local `esc` binding (as lazygit's
+pane has) hides `esc esc` and sends at once.
+
+**Not yet** *(13d)*: scrollback, the mouse, selecting text in a
+terminal, the clipboard (OSC 52), colour queries, and a `:terminal`
+command without a plugin.
+
+## Services and events between plugins (Stage 13c)
+
+- **`ed:provide(name, {fn = function(ed, ...) ... end, ...})`** publishes
+  a frozen table under `name`; **`ed:service(name)`** returns it, or nil.
+  A name is its first provider's; providing it again replaces the table.
+- **A call runs as the provider,** with its grants, and is synchronous
+  (it cannot wait like a task). So that nothing of the caller's runs
+  with those grants, arguments and results are **copied**: strings,
+  numbers, booleans, tables (deep, without metatables), views, buffers
+  and panels. A function anywhere in them is refused, and no table is
+  shared.
+- **An unload withdraws** the plugin's services. A table kept from
+  before raises `service "x" was withdrawn`.
+- **`ed:emit(name, data)`** sends `{kind = "plugin", name =
+  "<plugin>:<name>", from, data}` to hooks on `ed:on("plugin", {name =
+  "git:changed"}, fn)`, at the end of the operation. The name is
+  prefixed with the emitter's, so no plugin speaks for another. `data`
+  goes through the JSON value model (as `json.encode`). At most 1,024
+  events per operation.
+
+## Timers and the rest (Stage 13a)
+
+| Method | Returns | Notes |
+|---|---|---|
+| `after(ms, fn)`, `every(ms, fn)` | Timer | `fn(ed)` once after `ms`, or every `ms`; on the editor's clock, so a replay fires them at the same times. `timer:cancel()`. At most 256 per plugin. |
+| `clipboard(text)` | | The system clipboard; needs a `clipboard` grant. |
+| `plugins()` | rows | `{name, state = "loaded" \| "lazy", cost_us, entries, grants = {{scope, default}}, error?}`: `cost_us` is the mean time of the plugin's last 1,000 entries. |
+| `vm_heap()` | bytes | The one shared VM's heap. |
+
+## The bundled plugins
+
+**The explorer** (`space e`): one float with the parent directory, the
+current one and a preview; only the current one under 85 columns. It
+opens at the focused file's directory with that file selected.
+
+| Keys | Action |
+|---|---|
+| `j` `k`, `gg` `G`, `C-d` `C-u` | move, first/last, page |
+| `l` `right` `ret`; `h` `left` `-` | enter a directory or open a file; parent |
+| `C-s` / `C-v` | open in a split / vsplit |
+| `.` / `/` / `R` | hidden files / filter names / refresh |
+| `a` | create: a name ending in `/` makes a directory, parents included |
+| `r` | rename or move |
+| `space` | mark entries (several at once) |
+| `y` / `x` / `p` | yank (copy) / cut / paste into this directory |
+| `d` / `D` | to the trash / delete permanently (each asks first) |
+| `Y` | copy the path to the clipboard (a `clipboard` grant, not a default) |
+| `~` | home directory |
+| `q` `esc` | close (`space e` toggles it from outside) |
+| `?` | these keys, in the preview |
+
+**Git** (`space g`): a float with the status (Staged, Unstaged,
+Untracked) beside the selected file's diff. Its default grants are
+`run:git`, `fs.read:.` and `open:.`.
+
+| Keys | Action |
+|---|---|
+| `s` / `u` | stage / unstage the file (or its section, on a header) |
+| `X` | discard a file's unstaged changes (asks first) |
+| `c` | write a commit message in a dock; there `C-c C-c` commits, `C-c C-k` abandons |
+| `b` | branches: `ret` checks out (asks if there are changes), `n` creates one |
+| `l` | the log; the right pane shows the commit's files and diff |
+| `ret` | open the file; `R` refresh; `esc` back to the status, or close; `q` close |
+
+**Git signs** (Stage 13c): once git is loaded, each file's lines that
+differ from the index carry a sign: `+` added, `~` changed, `_` above
+removed lines. They follow unsaved edits, worked out again 300 ms after
+the last one, and read the index again after a panel action and on focus.
+A file outside a repository, or not in the index, has none. Git loads on
+first use (`space g`), so the signs start then.
+
+**which-key**: when a key sequence has been pending for `which-key-ms`
+(default 500 ms), a dock at the bottom lists the keys that may follow it,
+each with its command or `+prefix`, in columns. It follows the sequence
+as it grows and closes when it ends, and never takes the focus. It has no
+grants and loads on the first pending sequence (its manifest's
+`events = ["pending"]`). Turn it off with `[plugins] disabled =
+["which-key"]`.
+
+**todo** (`space T`): TODO, FIXME and NOTE (as whole words, with a `:`
+after them) are drawn in `ui.todo`, `ui.todo.fixme` and `ui.todo.note`
+in the lines on screen, and `space T` picks one of the buffer's and goes
+to it. No grants; it loads on first use, so the highlights start then.
+
+**CP** (competitive programming; Stage 13e: the owner's cptui Greed
+plugin, ported). It shares cptui's workspace (`~/cp`, option
+`cp-workspace`): `[<contest>/]<full title>/` with the source,
+`tests/{N.in,N.out,tests.json}` and `.cptui/problem.toml`, so cptui, its
+Neovim plugin and Flash read each other's problems.
+- **Receiver:** `space m i` starts the Competitive Companion and
+  browser-extension receiver on `127.0.0.1:27121` (`cp-port`); `space m x`
+  stops it, `space m ?` says its state. It is cptui's Python bridge
+  (`python3`, standard library), never started by itself. Only one
+  receiver can hold a port: stop cptui's or Neovim's first.
+- **Running:** `space m r` (or `space t`) saves the source, compiles it
+  (C++ `g++ -std=c++23 -O2 -Wall -Wextra -Wshadow -DLOCAL`, binaries in
+  `~/.cache/cptui/bin`; also C, Rust, Python 3, Java) and runs every test;
+  `space m t` asks for one. The time limit is the problem's, times
+  `cp-timeout-percent` (150). `space m k` stops the run.
+- **Results** (`space m v`): a float listing each test's verdict (AC, WA,
+  TLE, RE, CE, DONE with no expected output, CANCELLED), and the selected
+  test's input, expected output, output and stderr.
+
+  | Keys | Action |
+  |---|---|
+  | `j` / `k` | select a test |
+  | `r` / `R` | run the selected test / all |
+  | `a` / `e` / `d` / `y` | add / edit / delete (asks) / duplicate |
+  | `o` | take the output as the expected output |
+  | `q` or `esc` | close the results |
+
+- **Testcase editor** (`a`, `e`, or `space m a` / `space m e`): a float
+  with the input and expected output side by side. `C-s` saves, `C-q` (or
+  `q` in normal mode) saves and closes, `C-tab` (`tab` in normal mode)
+  switches fields, `:cp-cancel` closes without saving. A save is refused
+  if the tests changed on disk meanwhile.
+- **Problems:** `space m o` picks one, `space m n` / `space m p` go to the
+  next or previous problem of the contest, `space m l` picks C++ or
+  Python 3, `space m u` the problem's page (with `run:xdg-open`), and
+  `cp-new <name>` makes one without the receiver.
+- **Solutions:** the browser extension's "Fetch top solutions" saves them
+  into the problem's `solutions/`. `space m s` picks one, its preview
+  highlighted. An image-only source (VJudge) is read with Mistral OCR when
+  the `mistral` secret is set.
+- **It has no default grants.** Allow it in `config.toml`:
+
+  ```toml
+  [plugins.cp]
+  allow = ["fs.read:~/cp", "fs.write:~/cp", "open:~/cp", "save",
+           "fs.read:~/.cache/cptui", "fs.write:~/.cache/cptui",
+           "run:~/.cache/cptui/bin/", "run:g++", "run:python3",
+           "net:api.mistral.ai", "secret:mistral"]
+
+  [secrets]
+  mistral = { env = "MISTRAL_API_KEY" }
+  ```
+
+  Add `run:gcc`, `run:rustc`, `run:javac` and `run:java` for those
+  languages. The runner is **not a sandbox**: run only code you trust.
+
+**Terminal**: a shell and lazygit (Stage 13d-2).
+- **`C-/`** (in normal and terminal modes) shows or hides a bottom dock
+  (30%) with your shell (`$SHELL`) in Flash's start directory. Hiding it
+  keeps the shell running, and the same one comes back; when it exits,
+  the dock and its buffer go. A terminal without the kitty keyboard
+  protocol (tmux among them) sends `C-/` as `C-7` or `C-_`; both are
+  bound too.
+- In its pane, `esc esc` leaves the terminal mode; `i`, `a` or `ret` go
+  back in.
+- **`space G`** opens lazygit in a float. `esc` goes to lazygit at once
+  (its back key); `q` in lazygit quits it and the float closes. A
+  non-zero exit is reported.
+- **Default grants:** `run:sh`, `run:bash`, `run:zsh`, `run:fish`,
+  `run:lazygit` and `fs.read:.`. Another shell needs its name (or path)
+  added under `[plugins.terminal] allow`.
+
+**Format** (Stage 13e, the owner's conform): `space l f` formats the
+buffer, and every save formats first. `space u f` turns that off and on
+(the `format-on-save` option).
+- **Formatters** by language (the editor's, else the file's extension):
+  `stylua`, `ruff` (imports, then format), `rustfmt` (option
+  `format-rust-edition`, default 2021), `goimports` then `gofmt`,
+  `clang-format` (a project's `.clang-format`, else two-space LLVM),
+  `zig fmt`, `shfmt`, `fish_indent`, `biome`/`prettierd`/`prettier`
+  (the first on `PATH`), `taplo`.
+- Each reads the text on stdin and writes it on stdout, in 1 s. When none
+  is on `PATH`, the language server's formatting is used.
+- **One undo step:** a format is a single edit, whose common lines at the
+  start and the end are left alone. The cursor keeps its line and column.
+- **On save:**
+  - A formatter that fails, times out or is missing still saves the text
+    as it is, and a toast says why. So does an edit made while it ran.
+  - JSON is saved as it is unless `format-json-on-save` is set.
+  - A save-as (`:w path`), or a language with no formatter, saves at
+    once.
+  - Typing `:w` and then a quick `:q` while a formatter runs asks about
+    unsaved changes.
+- **Default grants:** those formatters' `run:` grants, `fs.read:.` and
+  `save`. Without `save` the plugin leaves saving alone.
+
+**Trouble** (Stage 13e): a bottom dock of the diagnostics of every file a
+pane shows (`space q q`), of the focused buffer (`space q b`), its symbols
+from the language server (`space q s`, which leaves the focus in the
+file) or its TODOs (`space q t`). In the dock, `ret` goes to an item, `p`
+shows it and stays, `r` reads the list again, and `q`/`esc` close it; the
+key that opened a list closes it. It follows edits and new diagnostics
+200 ms after the last; idle, it does nothing. No grants.
+
+**Git hunks** (Stage 13e), once git is loaded:
+
+| Keys | Action |
+|---|---|
+| `] g` / `[ g` | next / previous hunk (wrapping), as Helix |
+| `space h s` | stage the hunk under the cursor, as the buffer has it (unsaved edits too) |
+| `space h r` | put the index's lines back in its place |
+| `space h p` | show the hunk in a dock (`q` closes) |
+| `space h b` | who last changed the line, when and why (a toast) |
+| `space h B` | the file's web page at `HEAD` and the line; opened with a `run:xdg-open` grant, else shown |
+| `space u b` | line blame at the end of the cursor's line, once it rests 500 ms |
+
+Git provides the service `git` with `counts(ed, v)`, which returns
+`{branch, added, changed, removed}`.
+
+**todo** also has `] n` / `[ n`: the next / previous TODO, FIXME or NOTE
+of the buffer (`] t` is Helix's class motion).
+
+**Rainbow** (Stage 13e): `space u r` colours the brackets on screen by
+depth, in `ui.rainbow.1` to `ui.rainbow.6`. The depth at the top of the
+screen comes from at most 2,000 lines above it. Brackets in strings and
+comments count too. To have it on from the start, add
+`ed:run("rainbow-toggle")` to `init.luau`. No grants.
+
+**Status line** (`plugins/statusline`, Stage 13e; not bundled, since it
+would build the plugin VM in every session). Its segments are the branch
+with its diff (`main +3 ~1 -2`, from git's service), the diagnostics
+(`E2 W1`) and the language. It loads git, so the signs and branch are
+there from the start. Load it from `init.luau`; it needs no grants:
+
+```lua
+ed:load_plugin("/path/to/flash/plugins/statusline")
+```
+
+**`:plugin-panel`**: one row per plugin (loaded or lazy, its cost, its
+grants with defaults marked), the VM's heap in the header; `r` reloads,
+`u` unloads, `e` shows a plugin's last error, `R` refreshes, `q` closes.
+

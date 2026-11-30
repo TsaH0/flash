@@ -75,6 +75,10 @@ struct Checked {
     /// `[plugins.<name>] allow = [...]`, if the file has a `[plugins]`
     /// section (owner review of 12c).
     grants: Option<std::collections::HashMap<String, super::plugin_state::Grant>>,
+    /// `[plugins] disabled = [...]` (Stage 13a-2).
+    disabled: Option<Vec<String>>,
+    /// `[secrets]` (Stage 13d), if the file has one.
+    secrets: Option<std::collections::HashMap<String, super::SecretSource>>,
 }
 
 impl Editor {
@@ -162,7 +166,15 @@ impl Editor {
         // grants as a whole.
         if owner == Owner::CONFIG {
             self.plugins.grants = checked.grants.unwrap_or_default();
-        } else if checked.grants.is_some() {
+            self.plugins.disabled = checked.disabled.unwrap_or_default();
+            self.plugins.secrets = checked.secrets.unwrap_or_default();
+        } else if checked.secrets.is_some() {
+            errors.push(ConfigError {
+                source: source.to_owned(),
+                entry: "secrets".into(),
+                reason: "secrets belong in the user's config".into(),
+            });
+        } else if checked.grants.is_some() || checked.disabled.is_some() {
             errors.push(ConfigError {
                 source: source.to_owned(),
                 entry: "plugins".into(),
@@ -183,6 +195,29 @@ impl Editor {
         errors
     }
 
+    /// Sets plugin `owner`'s theme layer (Stage 13d D4, `ed:theme`):
+    /// `styles` by scope name, as the config's `[theme]` (an unknown
+    /// `ui.*` name is refused, with nothing set). Empty clears it.
+    pub fn set_plugin_theme(
+        &mut self,
+        owner: Owner,
+        styles: BTreeMap<String, Style>,
+    ) -> super::Effects {
+        self.theme.set_plugin_layer(owner, styles);
+        self.refresh_scope_styles();
+        super::Effects {
+            markers: true,
+            syntax: true,
+            ..super::Effects::default()
+        }
+    }
+
+    /// `scope` may be themed: a `ui.*` name the editor draws, or any
+    /// other (a syntax scope).
+    pub fn themable_scope(scope: &str) -> bool {
+        !scope.starts_with("ui.") || UI_SCOPES.contains(&scope)
+    }
+
     fn check_config(&self, source: &str, text: &str, errors: &mut Vec<ConfigError>) -> Checked {
         let mut checked = Checked {
             options: Vec::new(),
@@ -192,6 +227,8 @@ impl Editor {
             languages: BTreeMap::new(),
             comment_tokens: BTreeMap::new(),
             grants: None,
+            disabled: None,
+            secrets: None,
         };
         let error = |entry: String, reason: String| ConfigError {
             source: source.to_owned(),
@@ -273,18 +310,54 @@ impl Editor {
                         checked.keys.push((mode, layer));
                     }
                 }
+                // `[secrets] name = { env = "VAR" }` or `{ file = "~/path" }`
+                // (Stage 13d D1): where a value is, never the value.
+                ("secrets", toml::Value::Table(secrets)) => {
+                    let out = checked.secrets.get_or_insert_default();
+                    for (name, value) in secrets {
+                        let entry = format!("secrets.{name}");
+                        if !super::valid_secret_name(name) {
+                            errors.push(error(entry, "a secret's name is [a-z0-9-]+".into()));
+                            continue;
+                        }
+                        let source = match value {
+                            toml::Value::Table(t) if t.len() == 1 => {
+                                match t.iter().next() {
+                                    Some((k, toml::Value::String(v)))
+                                        if k == "env" && !v.is_empty() =>
+                                    {
+                                        Some(super::SecretSource::Env(v.clone()))
+                                    }
+                                    Some((k, toml::Value::String(v)))
+                                        if k == "file"
+                                            && (v.starts_with("~/") || v.starts_with('/')) =>
+                                    {
+                                        Some(super::SecretSource::File(v.clone()))
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        match source {
+                            Some(s) => {
+                                out.insert(name.clone(), s);
+                            }
+                            None => errors.push(error(
+                                entry,
+                                "expected { env = \"VAR\" } or { file = \"~/path\" } (never the value itself)".into(),
+                            )),
+                        }
+                    }
+                }
                 ("theme", toml::Value::Table(styles)) => {
                     for (scope, value) in styles {
                         let entry = format!("theme.{scope:?}");
                         // `ui.*` names are a fixed set (a typo would do
                         // nothing); other names are for syntax (Stage 9).
-                        let mode_badge = scope
-                            .strip_prefix("ui.statusline.")
-                            .is_some_and(|m| !m.is_empty() && !m.contains('.'));
-                        if scope.starts_with("ui.")
-                            && !mode_badge
-                            && !UI_SCOPES.contains(&scope.as_str())
-                        {
+                        // The mode badge's `ui.statusline.<mode>` went with
+                        // the badge (owner, 2026-11-29).
+                        if scope.starts_with("ui.") && !UI_SCOPES.contains(&scope.as_str()) {
                             errors.push(error(entry, "unknown ui scope".into()));
                             continue;
                         }
@@ -366,35 +439,74 @@ impl Editor {
                     let grants = checked.grants.get_or_insert_default();
                     for (name, value) in plugins {
                         let entry = format!("plugins.{name}");
-                        let table = value.as_table();
-                        let path = table
-                            .and_then(|t| t.get("path"))
-                            .and_then(toml::Value::as_str)
-                            .filter(|p| p.starts_with('/'));
-                        let allow = table
-                            .and_then(|t| t.get("allow"))
-                            .and_then(toml::Value::as_array)
-                            .and_then(|a| {
+                        // `[plugins] disabled = [...]` (Stage 13a-2).
+                        if name == "disabled" && !value.is_table() {
+                            match value.as_array().and_then(|a| {
                                 a.iter()
-                                    .map(|v| v.as_str().and_then(super::Capability::from_name))
+                                    .map(|v| v.as_str().map(str::to_owned))
                                     .collect::<Option<Vec<_>>>()
-                            });
-                        let known = table.is_some_and(|t| t.keys().all(|k| k == "path" || k == "allow"));
-                        match (path, allow, known) {
-                            (Some(path), Some(allow), true) => {
-                                grants.insert(
-                                    name.clone(),
-                                    super::plugin_state::Grant {
-                                        path: path.to_owned(),
-                                        allow,
-                                    },
-                                );
+                            }) {
+                                Some(list) => checked.disabled = Some(list),
+                                None => errors.push(error(
+                                    entry,
+                                    "expected disabled = [\"name\", ...] (bundled plugins to leave off)".into(),
+                                )),
                             }
-                            _ => errors.push(error(
-                                entry,
-                                "expected path = \"/absolute/path/to/plugin.luau\" and allow = [\"save\", \"shell\"] (a list of save, shell)".into(),
-                            )),
+                            continue;
                         }
+                        let Some(table) = value.as_table() else {
+                            errors.push(error(entry, "expected a table: [plugins.<name>] allow = [...]".into()));
+                            continue;
+                        };
+                        if let Some(key) = table.keys().find(|k| *k != "path" && *k != "allow") {
+                            errors.push(error(entry, format!("unknown key {key:?} (expected path and allow)")));
+                            continue;
+                        }
+                        let path = match table.get("path") {
+                            None => None,
+                            Some(p) => match p.as_str().filter(|p| p.starts_with('/')) {
+                                Some(p) => Some(p.to_owned()),
+                                None => {
+                                    errors.push(error(entry, "expected path = \"/absolute/path/to/plugin\"".into()));
+                                    continue;
+                                }
+                            },
+                        };
+                        // A bundled plugin's grant names no file (Stage
+                        // 13a-2); any other names the file it is for.
+                        if path.is_none() && !self.is_bundled(name) {
+                            errors.push(error(
+                                entry,
+                                "expected path = \"/absolute/path/to/plugin.luau\" and allow = [\"save\", \"shell\"]: only a bundled plugin's grant may leave out path".into(),
+                            ));
+                            continue;
+                        }
+                        let Some(list) = table.get("allow").and_then(toml::Value::as_array) else {
+                            errors.push(error(entry, "expected allow = [\"save\", \"shell\", ...]".into()));
+                            continue;
+                        };
+                        let mut allow = Vec::with_capacity(list.len());
+                        let mut bad = None;
+                        for v in list {
+                            match v.as_str().and_then(super::Capability::from_name) {
+                                Some(c) => allow.push(c),
+                                None => {
+                                    bad = Some(v.as_str().map_or_else(|| format!("{:?}", v.type_str()), |s| format!("{s:?}")));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(bad) = bad {
+                            errors.push(error(
+                                entry,
+                                format!("allow entry {bad}: expected save, shell, clipboard, plugins, fs.read:<dir>, fs.write:<dir>, fs.trash:<dir>, open:<dir> or run:<program>, where <dir> is ~, ~/x, ., ./x or an absolute path without .."),
+                            ));
+                            continue;
+                        }
+                        grants.insert(
+                            name.clone(),
+                            super::plugin_state::Grant { path, allow },
+                        );
                     }
                 }
                 (name, _) => errors.push(error(
@@ -411,7 +523,7 @@ impl Editor {
         match value {
             toml::Value::Boolean(false) => Ok(Bind::Unbound),
             toml::Value::String(s) => {
-                let (name, arg) = match s.trim().split_once(' ') {
+                let (name, arg) = match s.trim().split_once(char::is_whitespace) {
                     Some((name, arg)) => (name, Some(arg.trim())),
                     None => (s.trim(), None),
                 };

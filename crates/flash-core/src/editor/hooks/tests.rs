@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
-use crate::{Context, Event, KeyCode, KeyEvent, Selection, Text, Transaction};
+use crate::{Context, Event, KeyCode, KeyEvent, ModeId, Selection, Text, Transaction};
 
 type Log = Rc<RefCell<Vec<Vec<EditorEvent>>>>;
 
@@ -224,4 +224,68 @@ fn only_wanted_kinds_are_queued() {
     ed.remove_owner(Owner(4));
     edit(&mut ed);
     assert!(ed.hooks.queue.is_empty());
+}
+
+// ---- Stage 13a-1 T1: filters matched in Rust ----
+
+fn record_filtered(
+    ed: &mut Editor,
+    kinds: EventKinds,
+    filter: HookFilter,
+) -> (Log, Rc<RefCell<usize>>) {
+    let log: Log = Rc::default();
+    let calls = Rc::new(RefCell::new(0));
+    let (l, c) = (Rc::clone(&log), Rc::clone(&calls));
+    ed.subscribe_filtered(kinds, filter, Owner(3), move |_, batch| {
+        *c.borrow_mut() += 1;
+        l.borrow_mut().push(batch.to_vec());
+        Effects::default()
+    })
+    .unwrap();
+    (log, calls)
+}
+
+#[test]
+fn a_filtered_hook_sees_only_matching_events() {
+    let (mut ed, a, va) = editor("abc");
+    let b = ed.open(Text::from("xyz"), None);
+    let vb = ed.open_view(b).unwrap();
+    crate::editor::tests::insert_mode(&mut ed, vb);
+    let filter = HookFilter {
+        doc: Some(a),
+        ..HookFilter::default()
+    };
+    let (log, calls) = record_filtered(&mut ed, EventKinds::DOCUMENT, filter);
+    // An edit in B only: nothing delivered.
+    ed.handle(&key(KeyCode::Char('q')));
+    assert_eq!(*calls.borrow(), 0, "{:?}", log.borrow());
+    // An edit in A: delivered, and only A's event.
+    ed.set_focus(va).unwrap();
+    ed.handle(&key(KeyCode::Char('q')));
+    assert_eq!(*calls.borrow(), 1);
+    assert!(
+        log.borrow()[0]
+            .iter()
+            .all(|e| matches!(e, EditorEvent::DocumentChanged { doc, .. } if *doc == a))
+    );
+}
+
+#[test]
+fn a_mode_filter_matches_the_views_mode_at_dispatch() {
+    let (mut ed, _, view) = editor("abc");
+    let filter = HookFilter {
+        mode: Some(ModeId::INSERT),
+        ..HookFilter::default()
+    };
+    let (_, calls) = record_filtered(&mut ed, EventKinds::SELECTION, filter);
+    // The view is in insert mode (the helper): a move is delivered.
+    ed.handle(&key(KeyCode::Right));
+    assert_eq!(*calls.borrow(), 1);
+    ed.set_mode(view, ModeId::NORMAL);
+    ed.flush_events();
+    let before = *calls.borrow();
+    let at = ed.selection(view).unwrap().primary().head();
+    ed.run_named("move-left", &Context::default());
+    assert_ne!(ed.selection(view).unwrap().primary().head(), at, "it moved");
+    assert_eq!(*calls.borrow(), before, "not delivered in normal mode");
 }

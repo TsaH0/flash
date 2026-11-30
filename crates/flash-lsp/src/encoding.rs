@@ -26,12 +26,28 @@ impl Encoding {
     }
 }
 
+/// Whether `at` falls between a CR and the LF after it in `text`: no LSP
+/// position names it (a spec-following server ends the line before the
+/// CR and clamps a character past it there).
+pub(crate) fn inside_crlf(text: &Text, at: usize) -> bool {
+    at > 0
+        && at < text.byte_len()
+        && text
+            .byte_chunks(at - 1..at + 1)
+            .flatten()
+            .copied()
+            .eq(*b"\r\n")
+}
+
 /// The position of byte `offset` (clamped to the text, moved back to a
 /// char boundary). O(log n + the line's prefix) for UTF-16; O(offset)
 /// with `lone_cr`.
 pub fn to_position(text: &Text, offset: usize, enc: Encoding, lone_cr: bool) -> (u32, u32) {
     let mut offset = offset.min(text.byte_len());
     while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    if inside_crlf(text, offset) {
         offset -= 1;
     }
     let (line, start) = if lone_cr {
@@ -129,7 +145,8 @@ mod tests {
             (1, 4),
             "line end before CRLF"
         );
-        assert_eq!(to_pos(&t, 9, Encoding::Utf16), (1, 5), "between CR and LF");
+        assert_eq!(to_pos(&t, 9, Encoding::Utf16), (1, 4), "between CR and LF");
+        assert_eq!(to_pos(&t, 9, Encoding::Utf8), (1, 6), "between CR and LF");
         assert_eq!(to_pos(&t, 10, Encoding::Utf16), (2, 0));
         assert_eq!(to_pos(&t, 999, Encoding::Utf8), (2, 3), "clamped");
         assert_eq!(

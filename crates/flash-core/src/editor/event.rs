@@ -16,6 +16,9 @@ pub enum Event {
     Paste { text: String },
     /// The terminal (screen) size changed.
     Resize { width: u16, height: u16 },
+    /// The terminal gained or lost the focus (Stage 13a-2; `CSI ?1004h`
+    /// reporting): an event for plugins' hooks, nothing else.
+    Focus { gained: bool },
 }
 
 /// A key and the modifiers held with it.

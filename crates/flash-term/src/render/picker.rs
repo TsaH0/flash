@@ -15,6 +15,7 @@
 
 use flash_core::Text;
 use flash_core::picker::{PickTarget, Picker, PickerFrame, PickerItem, Preview};
+use flash_core::syntax::SyntaxSpan;
 use flash_core::theme::{Attributes, Color, Style, UiStyles};
 use flash_core::{Direction, Editor};
 use unicode_segmentation::UnicodeSegmentation;
@@ -47,7 +48,7 @@ pub(super) fn draw_picker(
             frame.x + 1,
             frame.right - 1,
             frame.y,
-            picker.kind().title(),
+            editor.picker_title(),
             title,
             ui,
         );
@@ -354,13 +355,14 @@ fn draw_preview(
     if height == 0 || right <= left {
         return;
     }
-    let (text, line, tab, doc) = match preview_of(editor, picker, &item.target) {
+    let (text, line, tab, doc, own) = match preview_of(editor, picker, &item.target) {
         Some(Shown::Lines {
             text,
             line,
             tab,
             doc,
-        }) => (text, line, usize::from(tab.get()), doc),
+            spans,
+        }) => (text, line, usize::from(tab.get()), doc, spans),
         Some(Shown::Placeholder(alt)) => {
             let cells = text_width(alt).min(usize::from(right - left)) as u16;
             let x = left + (right - left - cells) / 2;
@@ -386,7 +388,10 @@ fn draw_preview(
             ui.popup
         };
         if let Ok(range) = text.line_range(n) {
-            let spans = doc.map_or(&[][..], |d| d.syntax_spans(range));
+            let spans = match doc {
+                Some(d) => d.syntax_spans(range),
+                None => spans_in(own, range),
+            };
             let mut i = 0;
             visit_line(text, n, cells, tab, |at, col, g, width| {
                 while i < spans.len() && spans[i].end <= at {
@@ -410,12 +415,21 @@ fn draw_preview(
     }
 }
 
+/// The spans of sorted, disjoint `list` that overlap `range`.
+fn spans_in(list: &[SyntaxSpan], range: std::ops::Range<usize>) -> &[SyntaxSpan] {
+    let lo = list.partition_point(|s| s.end <= range.start);
+    let hi = lo + list[lo..].partition_point(|s| s.start < range.end);
+    &list[lo..hi]
+}
+
 /// What a preview shows.
 enum Shown<'a> {
-    /// Text, and the line to center.
+    /// Text, and the line to center; its highlights are the document's,
+    /// or `spans` (a file not open, a plugin item's text: Stage 13e).
     Lines {
         text: &'a Text,
         doc: Option<&'a flash_core::Document>,
+        spans: &'a [SyntaxSpan],
         line: usize,
         tab: std::num::NonZeroU8,
     },
@@ -447,14 +461,26 @@ fn preview_of<'a>(
         return Some(Shown::Lines {
             text,
             doc: Some(document),
+            spans: &[],
             line,
             tab,
+        });
+    }
+    // A plugin's item: its own text (Stage 13c D5).
+    if let Some(text) = editor.picker_preview_text() {
+        return Some(Shown::Lines {
+            text,
+            doc: None,
+            spans: editor.picker_preview_text_spans(),
+            line: 0,
+            tab: editor.tab_width(),
         });
     }
     let in_file = |path: &std::path::Path, line: usize| match picker.preview_of(path)? {
         Preview::Text(text) => Some(Shown::Lines {
             text,
             doc: None,
+            spans: picker.preview_spans(path),
             line,
             tab: editor.tab_width(),
         }),

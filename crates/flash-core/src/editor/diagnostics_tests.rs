@@ -90,3 +90,41 @@ fn no_diagnostics_no_change() {
         assert_eq!(ed.message(), before, "{keys}: no message (Helix)");
     }
 }
+
+/// Review of 13e: a document's diagnostics changing is an event, delivered
+/// at once when the frontend hands a batch over (no key need follow): a
+/// new batch, an empty one, and a server stopping all say so; a batch that
+/// changes nothing does not.
+#[test]
+fn diagnostics_changing_is_an_event_delivered_at_once() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut ed, doc, _) = attached_editor("aaaa bbbb\n");
+    let seen: Rc<RefCell<Vec<DocumentId>>> = Rc::default();
+    let o = ed.new_owner("p").unwrap();
+    let got = Rc::clone(&seen);
+    ed.subscribe(EventKinds::DIAGNOSTICS, o, move |_, events| {
+        for e in events {
+            if let EditorEvent::DiagnosticsChanged { doc } = e {
+                got.borrow_mut().push(*doc);
+            }
+        }
+        Effects::default()
+    })
+    .unwrap();
+    let b = batch(&ed, doc, 7, &[(5, 9, Severity::Error, "b")]);
+    ed.lsp_diagnostics(b);
+    assert_eq!(*seen.borrow(), [doc], "delivered with no flush after");
+    let b = batch(&ed, doc, 7, &[]);
+    ed.lsp_diagnostics(b);
+    assert_eq!(seen.borrow().len(), 2, "cleared by an empty batch");
+    let b = batch(&ed, doc, 7, &[]);
+    ed.lsp_diagnostics(b);
+    assert_eq!(seen.borrow().len(), 2, "nothing changed: no event");
+    let b = batch(&ed, doc, 7, &[(0, 4, Severity::Hint, "a")]);
+    ed.lsp_diagnostics(b);
+    ed.lsp_stopped(doc, 7);
+    assert_eq!(seen.borrow().len(), 4, "a stopped server clears them");
+    // Not part of `all`: asked for by name.
+    assert!(!EventKinds::ALL.contains(EventKinds::DIAGNOSTICS));
+}

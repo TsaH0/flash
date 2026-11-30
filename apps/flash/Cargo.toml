@@ -12,6 +12,9 @@ name = "flash_app"
 path = "src/lib.rs"
 
 [dependencies]
+# The terminal pane (Stage 13d-2).
+alacritty_terminal.workspace = true
+compact_str.workspace = true
 flash-core.workspace = true
 flash-term.workspace = true
 # Tree-sitter parsing and highlighting on a worker thread (Stage 9).
@@ -24,6 +27,8 @@ flash-pick.workspace = true
 flash-plugin.workspace = true
 # The file pickers' walk (Stage 11c-2).
 ignore.workspace = true
+# Plugin manifests, `plugin.toml` (Stage 13a-2; already flash-core's).
+toml.workspace = true
 crossterm.workspace = true
 # SIGTSTP/SIGCONT/SIGTERM/SIGHUP/SIGINT handling (already in the tree
 # through crossterm).

@@ -174,7 +174,8 @@ fn case_keys() {
 fn indent_and_unindent() {
     let (mut ed, v) = editor("a\n\n  b\n");
     press(&mut ed, "% >");
-    assert_eq!(text(&ed, v), "    a\n\n      b\n", "blank lines untouched");
+    // The file indents by 2 (DECISIONS 165: the detected style).
+    assert_eq!(text(&ed, v), "  a\n\n    b\n", "blank lines untouched");
     press(&mut ed, "<");
     assert_eq!(text(&ed, v), "a\n\n  b\n");
     press(&mut ed, "<");
@@ -195,11 +196,12 @@ fn indent_and_unindent() {
 
 #[test]
 fn indent_detects_only_line_leading_tabs_across_chunks() {
+    // Within the 1000 lines detection reads (DECISIONS 165).
     for (last, unit) in [("\t界", "\t"), ("界\t", "    ")] {
         let src = format!(
             "x\r\n{}\t\r\n{}{last}",
             "a".repeat(100_000),
-            "z\r\n".repeat(3000)
+            "z\r\n".repeat(300)
         );
         let (mut ed, v) = editor(&src);
         press(&mut ed, ">");
@@ -404,7 +406,8 @@ fn insert_mode_keys() {
     press(&mut ed, "S-backspace backspace x y left C-d");
     assert_eq!(text(&ed, v), "x");
     press(&mut ed, "left del z C-j w ret q S-tab tab");
-    assert_eq!(text(&ed, v), "z\nw\nq\t\t");
+    // Tab goes to the next indent stop in spaces (DECISIONS 165).
+    assert_eq!(text(&ed, v), "z\nw\nq       ");
     // C-s: an undo checkpoint inside one insert session.
     press(&mut ed, "esc i 1 C-s");
     let at_checkpoint = text(&ed, v);

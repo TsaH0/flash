@@ -20,6 +20,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use slotmap::SecondaryMap;
@@ -62,47 +63,237 @@ struct Value {
 }
 
 /// What a plugin may do beyond the editor itself, only when the user's
-/// config grants it (`[plugins.<name>] allow = ["save", "shell"]`; owner
-/// review of 12c). Opening files, writing other paths and the system
-/// clipboard are never granted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// config grants it (`[plugins.<name>] allow = [...]`; owner review of
+/// 12c), or a compiled-in bundled plugin's default does (Stage 13a-2,
+/// design §2). The scoped ones (`fs.*`, `open`, `run`) are checked by
+/// the frontend, which does the I/O, against [`Editor::plugin_grants`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Capability {
     /// Save a document to its own path.
     Save,
     /// Start a shell command: a compile (`recompile` included) or a
     /// selection filter.
     Shell,
+    /// The system clipboard.
+    Clipboard,
+    /// Load, unload and reload plugins, as the user may (`:plugin-panel`'s
+    /// keys; Stage 13a-2).
+    Plugins,
+    /// Files under `dir`: read (list, stat, read), write (create, write,
+    /// rename, copy into, remove) or trash.
+    Fs { op: FsOp, dir: GrantDir },
+    /// Open files under `dir` into buffers.
+    Open { dir: GrantDir },
+    /// Run `program` (a name looked up on `PATH`, or an absolute path).
+    Run { program: String },
+    /// HTTP requests to `host` (Stage 13d): exact and lowercased, or
+    /// `*.example.com` for its subdomains (not the domain itself).
+    Net { host: String },
+    /// Read the secret `name` that `[secrets]` configures (Stage 13d).
+    Secret { name: String },
 }
 
-/// A grant in the user's config: the file it is for, and what it allows.
+/// What an `fs` grant allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FsOp {
+    Read,
+    Write,
+    Trash,
+}
+
+impl FsOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            FsOp::Read => "read",
+            FsOp::Write => "write",
+            FsOp::Trash => "trash",
+        }
+    }
+}
+
+/// A grant's directory: under the home directory (`~`, `~/x`), under the
+/// directory Flash started in (`.`, `./x`), or absolute. The frontend
+/// resolves it; the core never reads the environment.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GrantDir {
+    Home(PathBuf),
+    Start(PathBuf),
+    Absolute(PathBuf),
+}
+
+impl GrantDir {
+    /// `~`, `~/x`, `.`, `./x` or an absolute path, with no `..`.
+    fn parse(s: &str) -> Option<GrantDir> {
+        let rel = |rest: &str| -> Option<PathBuf> {
+            let p = Path::new(rest);
+            p.components()
+                .all(|c| matches!(c, Component::Normal(_)))
+                .then(|| p.to_owned())
+        };
+        let dir = match s {
+            "~" => GrantDir::Home(PathBuf::new()),
+            "." => GrantDir::Start(PathBuf::new()),
+            _ if s.starts_with("~/") => GrantDir::Home(rel(s[2..].trim_end_matches('/'))?),
+            _ if s.starts_with("./") => GrantDir::Start(rel(s[2..].trim_end_matches('/'))?),
+            _ if s.starts_with('/') => {
+                let p = Path::new(s);
+                if p.components().any(|c| matches!(c, Component::ParentDir)) {
+                    return None;
+                }
+                GrantDir::Absolute(p.to_owned())
+            }
+            _ => return None,
+        };
+        Some(dir)
+    }
+
+    fn spelled(&self) -> String {
+        let join = |base: &str, p: &Path| {
+            if p.as_os_str().is_empty() {
+                base.to_owned()
+            } else {
+                format!("{base}/{}", p.display())
+            }
+        };
+        match self {
+            GrantDir::Home(p) => join("~", p),
+            GrantDir::Start(p) => join(".", p),
+            GrantDir::Absolute(p) => p.display().to_string(),
+        }
+    }
+}
+
+/// A grant in the user's config: the file it is for (`None`: the bundled
+/// plugin of that name), and what it allows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Grant {
-    pub(crate) path: String,
+    pub(crate) path: Option<String>,
     pub(crate) allow: Vec<Capability>,
 }
 
-impl Capability {
-    pub const ALL: [Capability; 2] = [Capability::Save, Capability::Shell];
+/// What a plugin may do, and whether that is a bundled plugin's default
+/// (shown as such in `:plugin-panel`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GrantSet {
+    pub caps: Vec<Capability>,
+    pub default: bool,
+}
 
+/// The source a compiled-in bundled plugin is loaded from.
+pub fn bundled_source(name: &str) -> String {
+    format!("bundled:{name}")
+}
+
+impl Capability {
     /// Its name in the config.
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
-            Capability::Save => "save",
-            Capability::Shell => "shell",
+            Capability::Save => "save".into(),
+            Capability::Shell => "shell".into(),
+            Capability::Clipboard => "clipboard".into(),
+            Capability::Plugins => "plugins".into(),
+            Capability::Fs { op, dir } => format!("fs.{}:{}", op.name(), dir.spelled()),
+            Capability::Open { dir } => format!("open:{}", dir.spelled()),
+            Capability::Run { program } => format!("run:{program}"),
+            Capability::Net { host } => format!("net:{host}"),
+            Capability::Secret { name } => format!("secret:{name}"),
         }
     }
 
+    /// `save`, `shell`, `clipboard`, `fs.read:<dir>`, `fs.write:<dir>`,
+    /// `fs.trash:<dir>`, `open:<dir>`, `run:<program>`, `net:<host>` or
+    /// `secret:<name>`.
     pub fn from_name(name: &str) -> Option<Capability> {
-        Capability::ALL.into_iter().find(|c| c.name() == name)
+        match name {
+            "save" => return Some(Capability::Save),
+            "shell" => return Some(Capability::Shell),
+            "clipboard" => return Some(Capability::Clipboard),
+            "plugins" => return Some(Capability::Plugins),
+            _ => {}
+        }
+        let (scope, arg) = name.split_once(':')?;
+        match scope {
+            "fs.read" | "fs.write" | "fs.trash" => Some(Capability::Fs {
+                op: match scope {
+                    "fs.read" => FsOp::Read,
+                    "fs.write" => FsOp::Write,
+                    _ => FsOp::Trash,
+                },
+                dir: GrantDir::parse(arg)?,
+            }),
+            "open" => Some(Capability::Open {
+                dir: GrantDir::parse(arg)?,
+            }),
+            "run" => {
+                let plain =
+                    !arg.is_empty() && !arg.chars().any(|c| c.is_whitespace() || c.is_control());
+                // A directory of programs (Stage 13b): `./problems/`, `~/bin/`.
+                let dir = arg.len() > 1
+                    && arg.ends_with('/')
+                    && GrantDir::parse(arg.trim_end_matches('/')).is_some();
+                let program = !arg.contains('/')
+                    || GrantDir::parse(arg).is_some_and(|d| matches!(d, GrantDir::Absolute(_)));
+                (plain && (dir || program)).then(|| Capability::Run {
+                    program: arg.to_owned(),
+                })
+            }
+            "net" => {
+                let host = arg.strip_prefix("*.").unwrap_or(arg);
+                crate::netjob::valid_host(host).then(|| Capability::Net {
+                    host: arg.to_ascii_lowercase(),
+                })
+            }
+            "secret" => valid_secret_name(arg).then(|| Capability::Secret {
+                name: arg.to_owned(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// A `run:<dir>/` grant's directory: the programs under it are
+    /// granted (Stage 13b; compiled solutions).
+    pub fn run_dir(&self) -> Option<GrantDir> {
+        match self {
+            Capability::Run { program } if program.len() > 1 && program.ends_with('/') => {
+                GrantDir::parse(program.trim_end_matches('/'))
+            }
+            _ => None,
+        }
     }
 
     /// What a refusal says the plugin may not do without it.
-    fn refused(self) -> &'static str {
+    fn refused(&self) -> String {
         match self {
-            Capability::Save => "save files",
-            Capability::Shell => "run shell commands",
+            Capability::Save => "save files".into(),
+            Capability::Shell => "run shell commands".into(),
+            Capability::Clipboard => "use the system clipboard".into(),
+            Capability::Plugins => "load, unload or reload plugins".into(),
+            Capability::Fs { op, dir } => format!("{} files under {}", op.name(), dir.spelled()),
+            Capability::Open { dir } => format!("open files under {}", dir.spelled()),
+            Capability::Run { program } => format!("run {program}"),
+            Capability::Net { host } => format!("make requests to {host}"),
+            Capability::Secret { name } => format!("read the secret {name}"),
         }
     }
+}
+
+/// A secret's name: `[a-z0-9-]+`, at most 64 bytes (Stage 13d).
+pub fn valid_secret_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Where `[secrets]` says a secret's value is (Stage 13d D1): never the
+/// value itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretSource {
+    /// An environment variable.
+    Env(String),
+    /// The first line of a file (`~/…` or absolute), trimmed.
+    File(String),
 }
 
 /// The plugin bookkeeping of one [`Editor`].
@@ -113,6 +304,13 @@ pub(crate) struct PluginState {
     /// it names (`[plugins.<name>] path = "…" allow = [...]`; owner review
     /// of 12c).
     pub(crate) grants: HashMap<String, Grant>,
+    /// The compiled-in bundled plugins' default grants, by name (only the
+    /// app sets them; Stage 13a-2).
+    bundled: HashMap<String, Vec<Capability>>,
+    /// `[plugins] disabled = [...]`: bundled plugins not registered.
+    pub(crate) disabled: Vec<String>,
+    /// `[secrets]`: where each secret is (Stage 13d).
+    pub(crate) secrets: HashMap<String, SecretSource>,
     /// The file each plugin was loaded from, as its host reports it: a
     /// grant applies only to the file it names.
     sources: HashMap<Owner, String>,
@@ -134,6 +332,9 @@ impl Default for PluginState {
         PluginState {
             acting: Owner::BUILTIN,
             grants: HashMap::new(),
+            bundled: HashMap::new(),
+            disabled: Vec::new(),
+            secrets: HashMap::new(),
             sources: HashMap::new(),
             views: SecondaryMap::new(),
             runs: Vec::new(),
@@ -163,6 +364,14 @@ impl Editor {
         let result = f(self);
         self.plugins.acting = outer;
         result
+    }
+
+    /// Makes `owner` the one acting and returns the one that was: for the
+    /// plugin host's service calls, which run as their provider and give
+    /// the caller back after (Stage 13c). Prefer
+    /// [`acting_as`](Self::acting_as).
+    pub fn set_acting(&mut self, owner: Owner) -> Owner {
+        std::mem::replace(&mut self.plugins.acting, owner)
     }
 
     /// The owner acting now: [`Owner::BUILTIN`] outside
@@ -284,6 +493,9 @@ impl Editor {
         if self.yank_flash.is_some() && self.plugins.yank_flash == owner {
             self.yank_flash = None;
         }
+        self.remove_toasts(owner);
+        self.remove_segments(owner);
+        self.remove_node_asks(owner);
         // An accept it queued on another's picker goes too (owner review
         // of 12c).
         if self
@@ -303,24 +515,83 @@ impl Editor {
         self.plugins.sources.insert(owner, path.to_owned());
     }
 
-    /// Whether the user's config grants plugin `owner` `capability`: a
-    /// grant under its name, for the file it was loaded from.
-    pub fn plugin_may(&self, owner: Owner, capability: Capability) -> bool {
+    /// Bundled plugin `name` is compiled in, with these default grants
+    /// (the app calls this, only for its compiled-in packages, before the
+    /// config loads: a config entry for it needs no `path`).
+    pub fn set_bundled_defaults(&mut self, name: &str, caps: Vec<Capability>) {
+        self.plugins.bundled.insert(name.to_owned(), caps);
+    }
+
+    /// Whether `name` is a compiled-in bundled plugin.
+    pub fn is_bundled(&self, name: &str) -> bool {
+        self.plugins.bundled.contains_key(name)
+    }
+
+    /// Whether the config turns bundled plugin `name` off
+    /// (`[plugins] disabled = [...]`).
+    pub fn plugin_disabled(&self, name: &str) -> bool {
+        self.plugins.disabled.iter().any(|d| d == name)
+    }
+
+    /// What plugin `owner` may do: the config's grant for its name and
+    /// source, else (for the compiled-in bundled plugin of that name) its
+    /// defaults, else nothing. A config grant replaces the defaults, so
+    /// `allow = []` revokes them.
+    pub fn plugin_grants(&self, owner: Owner) -> GrantSet {
         let (Some(name), Some(source)) = (self.owner_name(owner), self.plugins.sources.get(&owner))
         else {
-            return false;
+            return GrantSet::default();
         };
-        self.plugins
-            .grants
-            .get(name)
-            .is_some_and(|g| g.path == *source && g.allow.contains(&capability))
+        self.grants_of(name, source)
+    }
+
+    /// The compiled-in bundled plugins' names, sorted.
+    pub fn bundled_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.plugins.bundled.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// What plugin `name` loaded from `source` may do (see
+    /// [`plugin_grants`](Self::plugin_grants)): also for a bundled plugin
+    /// not loaded yet (`source` its [`bundled_source`]).
+    pub fn grants_of(&self, name: &str, source: &str) -> GrantSet {
+        let bundled = *source == bundled_source(name);
+        let applies = |g: &&Grant| match &g.path {
+            Some(path) => path == source,
+            None => bundled,
+        };
+        if let Some(g) = self.plugins.grants.get(name).filter(applies) {
+            return GrantSet {
+                caps: g.allow.clone(),
+                default: false,
+            };
+        }
+        match self.plugins.bundled.get(name) {
+            Some(caps) if bundled => GrantSet {
+                caps: caps.clone(),
+                default: true,
+            },
+            _ => GrantSet::default(),
+        }
+    }
+
+    /// Where `[secrets]` says secret `name` is (Stage 13d).
+    pub fn secret_source(&self, name: &str) -> Option<&SecretSource> {
+        self.plugins.secrets.get(name)
+    }
+
+    /// Whether plugin `owner` has `capability` exactly (see
+    /// [`plugin_grants`](Self::plugin_grants)).
+    pub fn plugin_may(&self, owner: Owner, capability: Capability) -> bool {
+        self.plugin_grants(owner).caps.contains(&capability)
     }
 
     /// The refusal of `capability` to the plugin acting, if one acts
     /// without it: the message, and its effects.
     pub(crate) fn refuse_to_plugin(&mut self, capability: Capability) -> Option<super::Effects> {
         let plugin = self.plugin_acting()?;
-        if self.plugin_may(plugin, capability) {
+        if self.plugin_may(plugin, capability.clone()) {
             return None;
         }
         Some(self.notify(self.refusal(plugin, capability)))
@@ -328,19 +599,50 @@ impl Editor {
 
     /// Why `plugin` may not use `capability`, and the config that would
     /// let it (valid TOML for any plugin name).
-    pub(crate) fn refusal(&self, plugin: Owner, capability: Capability) -> String {
+    pub fn refusal(&self, plugin: Owner, capability: Capability) -> String {
         let name = self.owner_name(plugin).unwrap_or("?");
         let what = capability.refused();
         match self.plugins.sources.get(&plugin) {
             None => format!(
                 "plugin {name} may not {what}: it was loaded without a file, so it cannot be granted"
             ),
+            Some(path) if *path == bundled_source(name) => format!(
+                "plugin {name} may not {what}; to allow it, add to config.toml: [plugins.{}] allow = [{}]",
+                toml_key(name),
+                toml_string(&capability.name()),
+            ),
             Some(path) => format!(
                 "plugin {name} may not {what}; to allow it, add to config.toml: [plugins.{}] path = {} allow = [{}]",
                 toml_key(name),
                 toml_string(path),
-                toml_string(capability.name()),
+                toml_string(&capability.name()),
             ),
+        }
+    }
+
+    /// The body of a lazy plugin's stub command (Stage 13a-2, design §1):
+    /// asks the frontend to load plugin `name`, then run `command` with
+    /// this context. Queued as a plugin request, so the load happens where
+    /// plugin requests are served, before the next key.
+    pub fn activate_plugin(
+        &mut self,
+        name: &str,
+        command: &str,
+        cx: &super::Context<'_>,
+    ) -> super::Effects {
+        self.requests.push(Request::Plugin {
+            by: self.acting(),
+            op: super::PluginOp::Activate {
+                name: name.to_owned(),
+                command: command.to_owned(),
+                arg: cx.arg.map(str::to_owned),
+                count: cx.count.map(std::num::NonZeroUsize::get),
+                view: cx.view,
+            },
+        });
+        super::Effects {
+            requests: true,
+            ..super::Effects::default()
         }
     }
 

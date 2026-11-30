@@ -864,3 +864,63 @@ fn a_plugins_definition_answer_opens_no_file() {
     );
     assert_eq!(ed.message(), "plugin p may not open files");
 }
+
+// ---- Stage 13c-3 D8: a plugin's language-server calls ----
+
+#[test]
+fn a_plugin_call_is_answered_to_its_ticket_beside_the_editors_own() {
+    let (mut ed, doc, view) = attached_editor("fn a() {}\n");
+    let p = ed.new_owner("p").unwrap();
+    // The editor's own hover, then a plugin's request: both go out.
+    ed.run_named("hover", &Context::default());
+    let hover = one_call(&mut ed);
+    let kind = CallKind::PluginRequest {
+        method: "custom/thing".into(),
+        params: serde_json::json!({ "x": 1 }),
+        position: true,
+    };
+    ed.ask_plugin_lsp(p, 9, view, 3, kind.clone());
+    let call = one_call(&mut ed);
+    assert_eq!((call.doc, call.offset, &call.kind), (doc, 3, &kind));
+    // Its answer goes to the plugin, and the hover is still awaited.
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Json(serde_json::json!({ "ok": true })),
+    ));
+    assert_eq!(
+        ed.take_plugin_answers(),
+        [(
+            p,
+            9,
+            IoAnswer::Lsp(Ok(PluginLsp::Json(serde_json::json!({ "ok": true }))))
+        )]
+    );
+    ed.lsp_reply(reply(&hover, ReplyBody::Hover(Some("doc".into()))));
+    assert!(ed.popup().is_some(), "the editor's call was not replaced");
+    // A failure, a refusal and no server are answered too.
+    ed.ask_plugin_lsp(p, 10, view, 0, CallKind::PluginSymbols);
+    let symbols = one_call(&mut ed);
+    ed.lsp_reply(reply(&symbols, ReplyBody::TimedOut));
+    ed.ask_plugin_lsp(p, 11, view, 0, CallKind::PluginSymbols);
+    let refused = one_call(&mut ed);
+    ed.plugin_lsp_refused(refused.id, "language server busy");
+    let plain = ed.open(Text::from("x"), None);
+    let pv = ed.open_view(plain).unwrap();
+    ed.ask_plugin_lsp(p, 12, pv, 0, CallKind::PluginSymbols);
+    let answers: Vec<(u64, String)> = ed
+        .take_plugin_answers()
+        .into_iter()
+        .map(|(_, t, a)| match a {
+            IoAnswer::Lsp(Err(why)) => (t, why),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (10, "the language server did not answer in time".to_owned()),
+            (11, "language server busy".to_owned()),
+            (12, "no language server for this document".to_owned()),
+        ]
+    );
+}
