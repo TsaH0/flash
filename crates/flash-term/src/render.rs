@@ -33,6 +33,7 @@ use crate::emit::{CursorState, Emitter, Shape, Stats, Strategy};
 use crate::grid::Grid;
 use highlight::{Highlights, Window};
 
+mod cmdline;
 mod highlight;
 mod picker;
 
@@ -141,6 +142,43 @@ impl Renderer {
             self.stats = Stats::default();
             return &self.buf;
         }
+        let cursor = self.compose_next(editor, (width, height), latency_ns, false);
+        let prev = self.shown_valid.then_some(&self.shown);
+        self.stats = self
+            .emitter
+            .frame(&mut self.buf, prev, &self.next, cursor, self.strategy);
+        std::mem::swap(&mut self.next, &mut self.shown);
+        self.shown_valid = true;
+        &self.buf
+    }
+
+    /// Composes `editor`'s frame into a [`Grid`] and emits nothing, for a
+    /// frontend that draws cells itself (the GUI). With `skip_overlays`,
+    /// the picker, the prompt and toasts are left out: the frontend draws
+    /// its own. `None` for an empty screen.
+    pub fn compose_grid(
+        &mut self,
+        editor: &Editor,
+        latency_ns: u64,
+        skip_overlays: bool,
+    ) -> Option<(&Grid, Option<CursorState>)> {
+        let (width, height) = editor.screen();
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let cursor = self.compose_next(editor, (width, height), latency_ns, skip_overlays);
+        Some((&self.next, cursor))
+    }
+
+    /// `editor`'s frame into `self.next` (at most [`MAX_CELLS`] cells);
+    /// the cursor's place. `width` and `height` are not 0.
+    fn compose_next(
+        &mut self,
+        editor: &Editor,
+        (width, height): (u16, u16),
+        latency_ns: u64,
+        skip_overlays: bool,
+    ) -> Option<CursorState> {
         let rows = (MAX_CELLS / usize::from(width)).clamp(1, usize::from(u16::MAX));
         let height = height.min(rows as u16);
         self.scratch.highlights.begin(editor.search_highlight());
@@ -153,16 +191,11 @@ impl Renderer {
             (width, height),
             latency_ns,
             self.use_layout,
+            skip_overlays,
         );
         self.scratch.highlights.end();
         self.scratch.occurrences.end();
-        let prev = self.shown_valid.then_some(&self.shown);
-        self.stats = self
-            .emitter
-            .frame(&mut self.buf, prev, &self.next, cursor, self.strategy);
-        std::mem::swap(&mut self.next, &mut self.shown);
-        self.shown_valid = true;
-        &self.buf
+        cursor
     }
 
     /// Writes the frame for `editor` to `out` (the caller flushes).
@@ -192,6 +225,7 @@ fn compose(
     (width, height): (u16, u16),
     latency_ns: u64,
     use_layout: bool,
+    skip_overlays: bool,
 ) -> Option<CursorState> {
     let ui = *editor.theme().ui();
     grid.reset(width, height, ui.text);
@@ -250,25 +284,45 @@ fn compose(
     if let Some(at) = cursor {
         draw_popup(grid, editor, at, (width, height.saturating_sub(1)), &ui);
     }
-    // Toasts above the status line, newest lowest (Stage 13c D3).
-    draw_toasts(grid, editor, (width, height.saturating_sub(1)));
-    // The picker over the views (Stage 11c-2); the cursor on its query.
-    let text_rows = height.saturating_sub(1);
-    if let Some((x, y)) = picker::draw_picker(grid, editor, (width, text_rows), &ui) {
-        draw_bottom(
-            grid,
-            editor,
-            cursor,
-            (width, height),
-            latency_ns,
-            use_layout,
-            &ui,
-        );
-        return Some(CursorState {
-            x,
-            y,
-            shape: shape(editor.cursor_shape(focus)),
-        });
+    if !skip_overlays {
+        // Toasts above the status line, newest lowest (Stage 13c D3).
+        draw_toasts(grid, editor, (width, height.saturating_sub(1)));
+        // The picker over the views (Stage 11c-2); the cursor on its query.
+        let text_rows = height.saturating_sub(1);
+        if let Some((x, y)) = picker::draw_picker(grid, editor, (width, text_rows), &ui) {
+            draw_bottom(
+                grid,
+                editor,
+                cursor,
+                (width, height),
+                latency_ns,
+                use_layout,
+                &ui,
+                false,
+            );
+            return Some(CursorState {
+                x,
+                y,
+                shape: shape(editor.cursor_shape(focus)),
+            });
+        }
+        if let Some((x, y)) = cmdline::draw_cmdline(grid, editor, (width, text_rows), &ui) {
+            draw_bottom(
+                grid,
+                editor,
+                cursor,
+                (width, height),
+                latency_ns,
+                use_layout,
+                &ui,
+                true,
+            );
+            return Some(CursorState {
+                x,
+                y,
+                shape: Shape::Bar,
+            });
+        }
     }
     draw_bottom(
         grid,
@@ -278,11 +332,13 @@ fn compose(
         latency_ns,
         use_layout,
         &ui,
+        skip_overlays,
     )
 }
 
 /// The last row: the prompt, or the focused view's status line; where
 /// the cursor goes (the prompt's, else the focused view's).
+#[allow(clippy::too_many_arguments)]
 fn draw_bottom(
     grid: &mut Grid,
     editor: &Editor,
@@ -291,10 +347,11 @@ fn draw_bottom(
     latency_ns: u64,
     use_layout: bool,
     ui: &UiStyles,
+    skip_prompt: bool,
 ) -> Option<CursorState> {
     let focus = editor.focus();
     let bottom = height - 1;
-    if let Some(prompt) = editor.prompt() {
+    if !skip_prompt && let Some(prompt) = editor.prompt() {
         let (line, at) = prompt_line(prompt);
         let cols = usize::from(width);
         let skip = if at >= cols { at + 1 - cols } else { 0 };
@@ -456,9 +513,29 @@ fn draw_label(grid: &mut Grid, x: u16, y: u16, gutter: u16, label: Option<Label>
     };
     grid.fill(x, y, x + gutter, style);
     if let Some(l) = label {
-        let digits = usize::from(gutter.saturating_sub(1));
-        let text = format!("{:>digits$}", l.number);
-        put_text(grid, x, y, gutter.saturating_sub(1), &text, 0, style);
+        let width = gutter.saturating_sub(1);
+        let digits = usize::from(width);
+        let mut buf = [b' '; 32];
+        let mut n = l.number;
+        let mut pos = buf.len();
+        loop {
+            pos -= 1;
+            buf[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        let num_len = buf.len() - pos;
+        if digits <= buf.len() {
+            let start = buf.len() - digits.max(num_len);
+            if let Ok(text) = std::str::from_utf8(&buf[start..]) {
+                put_text(grid, x, y, width, text, 0, style);
+            }
+        } else {
+            let text = format!("{:>digits$}", l.number);
+            put_text(grid, x, y, width, &text, 0, style);
+        }
     }
 }
 
@@ -733,6 +810,7 @@ fn draw_view(
     }
     let selection = doc.selection(id)?;
     let yanked = editor.yank_highlight(id);
+    let yank_strength = editor.yank_strength(id);
     let text = doc.text();
     let tab = view.options().tab_width;
     let cols = usize::from(rect.width);
@@ -791,6 +869,7 @@ fn draw_view(
                 _ => Window::Rows { start: 0, end: 0 },
             };
             let matches = highlights.matches(highlight, text, view.doc(), doc.revision(), window);
+            let occ = occurrences.matches(occurrence, text, view.doc(), doc.revision(), window);
             if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
                 decorated(editor, doc, a.start..b.end, decorations);
                 *collected += decorations.len();
@@ -816,13 +895,7 @@ fn draw_view(
                 let s = span(r.start..r.end, r.last, y, r.column, (r.start, r.column));
                 let paint = Paint {
                     matches,
-                    occurrences: occurrences.matches(
-                        occurrence,
-                        text,
-                        view.doc(),
-                        doc.revision(),
-                        window,
-                    ),
+                    occurrences: occ,
                     cursor_at: head,
                     decorations,
                     syntax,
@@ -830,6 +903,7 @@ fn draw_view(
                     block,
                     thin_caret,
                     yanked,
+                    yank_strength,
                     labels: &label_cells,
                 };
                 draw_span(grid, text, selection, &paint, &s, ui);
@@ -908,6 +982,7 @@ fn draw_view(
                 block,
                 thin_caret,
                 yanked,
+                yank_strength,
                 labels: &label_cells,
             };
             draw_span(grid, text, selection, &paint, &s, ui);
@@ -1017,6 +1092,8 @@ struct Paint<'a> {
     thin_caret: Option<usize>,
     /// Ranges briefly highlighted after a yank in this view.
     yanked: &'a [flash_core::Range],
+    /// How strongly they show (1 to 0 as the flash fades).
+    yank_strength: f32,
     /// Jump-label letters by offset, sorted (Stage 11b-2): drawn over the
     /// grapheme starting there.
     labels: &'a [(usize, char)],
@@ -1120,48 +1197,60 @@ fn draw_span(
             .get(next_yank)
             .is_some_and(|r| r.start() <= pos)
     };
+    let mut next_occ = if paint.occurrences.is_empty() {
+        0
+    } else {
+        paint.occurrences.partition_point(|r| r.end <= from)
+    };
+    let mut in_occ = |pos: usize| {
+        while next_occ < paint.occurrences.len() && paint.occurrences[next_occ].end <= pos {
+            next_occ += 1;
+        }
+        paint
+            .occurrences
+            .get(next_occ)
+            .is_some_and(|r| r.contains(&pos) && !r.contains(&paint.cursor_at))
+    };
     // Syntax, decorations, search, selection/cursor, then the yank flash.
     // A decoration styles a grapheme if it covers any of its `len` bytes
     // (one that starts inside a cluster, on a combining mark, is drawn:
     // Stage 8 review F5).
-    let style_at =
-        |m: Mark, matched: bool, pos: usize, len: usize, highlight: Option<Style>, yanked: bool| {
-            let mut base = ui.text;
-            if let Some(h) = highlight {
-                base = base.patch(h);
+    let style_at = |m: Mark,
+                    matched: bool,
+                    occ: bool,
+                    pos: usize,
+                    len: usize,
+                    highlight: Option<Style>,
+                    yanked: bool| {
+        let mut base = ui.text;
+        if let Some(h) = highlight {
+            base = base.patch(h);
+        }
+        let end = pos + len.max(1);
+        for (r, style) in decorations.iter().take_while(|(r, _)| r.start < end) {
+            if pos < r.end {
+                base = base.patch(*style);
             }
-            let end = pos + len.max(1);
-            for (r, style) in decorations.iter().take_while(|(r, _)| r.start < end) {
-                if pos < r.end {
-                    base = base.patch(*style);
-                }
-            }
-            // The cursor word's other occurrences, not the one under it.
-            if !paint.occurrences.is_empty() {
-                let i = paint.occurrences.partition_point(|r| r.end <= pos);
-                if paint
-                    .occurrences
-                    .get(i)
-                    .is_some_and(|r| r.contains(&pos) && !r.contains(&paint.cursor_at))
-                {
-                    base = base.patch(ui.cursor_word);
-                }
-            }
-            if matched {
-                base = base.patch(ui.search);
-            }
-            let selected = match m {
-                Mark::None => base,
-                Mark::Selection { primary: true } => base.patch(ui.primary_selection),
-                Mark::Selection { primary: false } => base.patch(ui.selection),
-                Mark::Cursor => base.patch(ui.cursor),
-            };
-            if yanked {
-                selected.patch(ui.yank)
-            } else {
-                selected
-            }
+        }
+        // The cursor word's other occurrences, not the one under it.
+        if occ {
+            base = base.patch(ui.cursor_word);
+        }
+        if matched {
+            base = base.patch(ui.search);
+        }
+        let selected = match m {
+            Mark::None => base,
+            Mark::Selection { primary: true } => base.patch(ui.primary_selection),
+            Mark::Selection { primary: false } => base.patch(ui.selection),
+            Mark::Cursor => base.patch(ui.cursor),
         };
+        if yanked {
+            ui.yank.faded_over(selected, paint.yank_strength)
+        } else {
+            selected
+        }
+    };
     let (left, tab) = (s.left, s.tab);
     let right = left.saturating_add(s.width);
     let x_right = x0 + s.width as u16;
@@ -1182,6 +1271,7 @@ fn draw_span(
         let style = style_at(
             mark(pos),
             in_match(pos),
+            in_occ(pos),
             pos,
             g.len(),
             syntax_at(pos),
@@ -1222,7 +1312,7 @@ fn draw_span(
                 x_right,
                 " ",
                 1,
-                style_at(m, false, content.end, 1, None, yanked),
+                style_at(m, false, in_occ(content.end), content.end, 1, None, yanked),
                 false,
             );
         }
@@ -1237,42 +1327,60 @@ fn is_bidi_control(c: char) -> bool {
 
 /// Puts one grapheme of `cells` cells (never raw control characters).
 fn put_grapheme(grid: &mut Grid, x: u16, y: u16, right: u16, g: &str, cells: usize, style: Style) {
+    if g.len() == 1 && (0x20..=0x7E).contains(&g.as_bytes()[0]) {
+        grid.put(x, y, right, g, cells, style, false);
+        return;
+    }
     if g.chars().any(char::is_control) {
         // Every control grapheme other than tab (handled by the caller) is
         // one cell wide for unicode-width: draw it as one U+FFFD.
         grid.put(x, y, right, "\u{fffd}", 1, style, false);
-        grid.fill(x + 1, y, (x + cells as u16).min(right), style);
-    } else if g.chars().any(is_bidi_control) {
-        let kept: String = g.chars().filter(|&c| !is_bidi_control(c)).collect();
-        grid.put(x, y, right, &kept, cells, style, false);
-    } else {
-        // Terminals may disagree on this cluster's width: the cursor is
-        // placed explicitly after it, and the cells a per-char terminal
-        // draws past it are repainted.
-        if disputed(g, cells) {
-            let spill = per_char_width(g).saturating_sub(cells);
-            grid.put_disputed(x, y, right, g, cells, style, spill);
-        } else {
-            grid.put(x, y, right, g, cells, style, false);
+        grid.fill(
+            x.saturating_add(1),
+            y,
+            x.saturating_add(cells as u16).min(right),
+            style,
+        );
+        return;
+    }
+    let stripped: String;
+    let sym = if g.chars().any(is_bidi_control) {
+        stripped = g.chars().filter(|&c| !is_bidi_control(c)).collect();
+        if stripped.is_empty() {
+            grid.fill(x, y, x.saturating_add(cells as u16).min(right), style);
+            return;
         }
+        stripped.as_str()
+    } else {
+        g
+    };
+    // Terminals may disagree on this cluster's width: the cursor is
+    // placed explicitly after it, and the cells a per-char terminal
+    // draws past it are repainted.
+    if let Some(spill) = disputed_spill(sym, cells) {
+        grid.put_disputed(x, y, right, sym, cells, style, spill);
+    } else {
+        grid.put(x, y, right, sym, cells, style, false);
     }
 }
 
-/// Whether terminals may draw cluster `g` other than `cells` wide: a
-/// terminal that does not join clusters draws the sum of its chars'
-/// widths; one that sizes a cluster by its first char draws that char's
-/// width (a regional-indicator flag: 1, where `unicode-width` says 2).
-fn disputed(g: &str, cells: usize) -> bool {
+/// If terminals may draw cluster `g` other than `cells` wide, returns the
+/// extra cells a per-char terminal may spill past `cells`: a terminal that
+/// does not join clusters draws the sum of its chars' widths; one that sizes
+/// a cluster by its first char draws that char's width (a regional-indicator
+/// flag: 1, where `unicode-width` says 2).
+fn disputed_spill(g: &str, cells: usize) -> Option<usize> {
     let mut chars = g.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if chars.next().is_none() {
-        return false;
-    }
+    let first = chars.next()?;
+    chars.next()?;
     let mut buf = [0; 4];
-    let first = grapheme_width(first.encode_utf8(&mut buf), 0, NonZeroU8::MIN);
-    per_char_width(g) != cells || first != cells
+    let first_w = grapheme_width(first.encode_utf8(&mut buf), 0, NonZeroU8::MIN);
+    let per_char = per_char_width(g);
+    if per_char != cells || first_w != cells {
+        Some(per_char.saturating_sub(cells))
+    } else {
+        None
+    }
 }
 
 /// The width of `g` summed per char: what a terminal that does not join
@@ -1400,6 +1508,7 @@ fn draw_toasts(grid: &mut Grid, editor: &Editor, (width, rows): (u16, u16)) {
             continue;
         }
         let style = editor.scope_style(t.scope);
+        grid.fill(width - cells, y, width, style);
         put_text(grid, width - cells, y, cells, &line, 0, style);
     }
 }

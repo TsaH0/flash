@@ -18,3 +18,4 @@
 
 # Local agent settings and worktrees
 /.claude/
+target/

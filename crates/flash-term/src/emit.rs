@@ -21,8 +21,6 @@
 //! with the cursor hidden; a frame that only moves the cursor writes just
 //! that.
 
-use std::io::Write;
-
 use flash_core::theme::{Attributes, Color, Style};
 
 use crate::grid::{Cell, Grid};
@@ -128,8 +126,8 @@ impl Emitter {
                 let row = next.row(y);
                 let old = prev.map(|p| p.row(y));
                 match (strategy, old) {
+                    (Strategy::Cells | Strategy::Rows, Some(old)) if old == row => {}
                     (Strategy::Cells, Some(old)) => w.row_cells(y, old, row),
-                    (Strategy::Rows, Some(old)) if old == row => {}
                     _ => w.row_full(y, row),
                 }
             }
@@ -190,8 +188,11 @@ impl Writer<'_> {
     }
 
     fn cup(&mut self, x: u16, y: u16) {
-        // Writing into a Vec cannot fail.
-        let _ = write!(self.out, "\x1b[{};{}H", y + 1, x + 1);
+        self.out.extend_from_slice(b"\x1b[");
+        push_u32(self.out, u32::from(y) + 1);
+        self.out.push(b';');
+        push_u32(self.out, u32::from(x) + 1);
+        self.out.push(b'H');
         self.pen.pos = Some((x, y));
     }
 
@@ -361,12 +362,46 @@ fn blank_tail(row: &[Cell]) -> usize {
 
 /// The SGR parameters for `c` as a foreground (`base` 30) or background
 /// (`base` 40) color.
+fn push_u32(out: &mut Vec<u8>, mut n: u32) {
+    let mut buf = [0u8; 10];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
 fn color(out: &mut Vec<u8>, c: Color, base: u8) {
-    let _ = match c {
-        Color::Reset => Ok(()),
-        Color::Ansi(i) if i < 8 => write!(out, ";{}", base + i),
-        Color::Ansi(i) => write!(out, ";{}", base + 60 + (i - 8) % 8),
-        Color::Indexed(i) => write!(out, ";{};5;{i}", base + 8),
-        Color::Rgb(r, g, b) => write!(out, ";{};2;{r};{g};{b}", base + 8),
-    };
+    match c {
+        Color::Reset => {}
+        Color::Ansi(i) if i < 8 => {
+            out.push(b';');
+            push_u32(out, u32::from(base + i));
+        }
+        Color::Ansi(i) => {
+            out.push(b';');
+            push_u32(out, u32::from(base + 60 + (i - 8) % 8));
+        }
+        Color::Indexed(i) => {
+            out.push(b';');
+            push_u32(out, u32::from(base + 8));
+            out.extend_from_slice(b";5;");
+            push_u32(out, u32::from(i));
+        }
+        Color::Rgb(r, g, b) => {
+            out.push(b';');
+            push_u32(out, u32::from(base + 8));
+            out.extend_from_slice(b";2;");
+            push_u32(out, u32::from(r));
+            out.push(b';');
+            push_u32(out, u32::from(g));
+            out.push(b';');
+            push_u32(out, u32::from(b));
+        }
+    }
 }

@@ -642,6 +642,9 @@ impl Editor {
         if let Some(e) = error {
             return fx.or(self.notify(e));
         }
+        if count > 0 && !fx.text {
+            return fx;
+        }
         let message = match count {
             0 if whole => format!("no match for {pattern}"),
             0 => format!("no match for {pattern} in the selections (:%s for the whole text)"),

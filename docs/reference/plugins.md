@@ -115,7 +115,7 @@ events. Each event is a table:
 | `"selection"` | `view` |
 | `"mode"` | `view`, `mode`: the new mode's name |
 | `"view-opened"`, `"view-closed"` | `view` |
-| `"buffer-opened"`, `"buffer-closed"`, `"saved"` | `buffer` (kinds `buffer`, `save`) |
+| `"buffer-opened"`, `"buffer-closed"`, `"saved"` | `buffer` (kinds `buffer`, `save`); `saved` is delivered when the write finishes, with no key |
 | `"focus-gained"`, `"focus-lost"` | none (kind `focus`; the terminal's focus) |
 | `"resize"` | `width`, `height` (kind `resize`) |
 | `"visible"` | `view`, `first`, `last`: the lines a view shows, when they or its document's revision changed (Stage 13c; asked for by name, not part of `all`) |

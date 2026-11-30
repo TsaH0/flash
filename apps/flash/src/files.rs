@@ -13,8 +13,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::UNIX_EPOCH;
@@ -421,10 +422,16 @@ fn list(dir: &Path, hidden: bool) -> io::Result<FsResult> {
 /// The file's text; `Binary` for NUL bytes or invalid UTF-8.
 fn read(path: &Path, max: usize) -> io::Result<FsResult> {
     let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
     if meta.len() > max as u64 {
         return Ok(FsResult::TooLarge);
     }
-    let data = fs::read(path)?;
+    let file = fs::File::open(path)?;
+    let mut data = Vec::with_capacity((meta.len() as usize).min(max));
+    file.take((max as u64).saturating_add(1))
+        .read_to_end(&mut data)?;
     if data.len() > max {
         return Ok(FsResult::TooLarge);
     }
@@ -440,23 +447,26 @@ fn read(path: &Path, max: usize) -> io::Result<FsResult> {
 /// Writes `data` to a temporary file beside `path`, flushes it, then
 /// renames it over `path`.
 fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("no directory"))?;
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("no name"))?;
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
     let mut tmp_name = std::ffi::OsString::from(".");
     tmp_name.push(name);
-    tmp_name.push(format!(".flash-tmp-{}", std::process::id()));
+    tmp_name.push(format!(".flash-tmp-{}-{seq}", std::process::id()));
     let tmp = dir.join(tmp_name);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
     let written = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
+        drop(f);
         fs::rename(&tmp, path)
     })();
     if written.is_err() {
