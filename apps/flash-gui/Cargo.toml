@@ -23,3 +23,6 @@ pollster = "0.4"
 unicode-segmentation.workspace = true
 wgpu = "24"
 winit = "0.30"
+
+[dev-dependencies]
+flash-pick.workspace = true

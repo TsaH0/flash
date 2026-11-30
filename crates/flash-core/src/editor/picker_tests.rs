@@ -1970,3 +1970,19 @@ fn a_plugin_items_preview_is_highlighted_in_the_language_it_names() {
     assert!(jobs.is_empty(), "{jobs:?}");
     assert!(ed.picker_preview_text_spans().is_empty());
 }
+
+/// Hints follow the keymap: the default key, nothing for an unknown
+/// command, and nothing once the user binds that key to another command.
+#[test]
+fn key_for_follows_the_keymap() {
+    let mut ed = Editor::new(80, 24);
+    assert_eq!(
+        ed.key_for(ModeId::PICKER, "picker-toggle-preview")
+            .as_deref(),
+        Some("C-t")
+    );
+    assert_eq!(ed.key_for(ModeId::PICKER, "no-such-command"), None);
+    ed.load_config("test", Some("[keys.picker]\n\"C-t\" = \"picker-close\"\n"));
+    assert_eq!(ed.config_errors(), []);
+    assert_eq!(ed.key_for(ModeId::PICKER, "picker-toggle-preview"), None);
+}
