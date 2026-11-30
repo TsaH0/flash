@@ -1102,6 +1102,23 @@ impl Editor {
         self.open_picker(kind_of(workspace), items)
     }
 
+    /// The first key sequence bound to `command` (with no argument) in
+    /// `mode`, as [`key_name`] writes keys: for hints that follow the
+    /// user's keymap. `None` if the command is unknown or unbound.
+    pub fn key_for(&self, mode: ModeId, command: &str) -> Option<String> {
+        let id = self.commands.iter().find(|info| info.name == command)?.id;
+        let bindings = self.keymap.bindings(mode);
+        let (seq, _) = bindings
+            .iter()
+            .find(|(_, a)| a.command == id && a.arg.is_none())?;
+        Some(
+            seq.iter()
+                .map(|&k| key_name(k))
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+
     fn open_commands_picker(&mut self) -> Effects {
         let mode = self
             .focus
