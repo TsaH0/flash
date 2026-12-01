@@ -2244,6 +2244,8 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 - **Reopen if:** 11c reads the clipboard (then `+`, `*`, `space p`,
   `space P` and `space R` are bound), or the owner wants `y` to write the
   clipboard again.
+- **Reopened:** DECISIONS 166 (2026-12-01): the GUI reads `+`/`*` and the
+  `space p`/`P`/`R` keys are bound.
 
 ## 074 — Goto, visual-row motions, paging and view mode `z` as Helix
 
@@ -5427,3 +5429,50 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   checks, and a run of the real clang-format and clangd 23.1.5.
 - **Reopen if:** Flash gets tree-sitter indent queries, or the owner
   wants a per-language indent setting.
+
+## 166 — The GUI reads the system clipboard: `"+p`, `space p`/`P`/`R`
+
+- **Date:** 2026-12-01 (owner: "+ register ... does not work for me" in
+  the GUI, then "fix it").
+- **Decision:**
+  - The GUI's `arboard` is built with `wayland-data-control`. Without it,
+    `arboard` wrote only the X11 (XWayland) selection. Wayland apps never
+    saw that, so `space y` seemed to do nothing on a Wayland session
+    (checked with `wl-paste` before and after).
+  - The editor reads `+` and `*` through a `ClipboardReader` that the
+    frontend gives (`Editor::set_clipboard_reader`). The GUI gives one.
+    The terminal gives none yet, so there a read says "this frontend
+    cannot read the system clipboard". The core still does no I/O of its
+    own (DECISIONS 020's rule): the frontend owns the read.
+  - As Helix's `read_from_clipboard`: while the clipboard holds exactly
+    the pieces last written to the register, joined with the native line
+    ending, it reads back as those pieces, one per selection. Anything
+    else is one piece. Unlike Helix, trailing text after the pieces makes
+    it one piece, so nothing is dropped. An empty clipboard is "register
+    [+] is empty". A failed read is "register [+]: <why>".
+  - A plugin reads `+`/`*` only with the `clipboard` grant, as for
+    writing (DECISIONS 073, Stage 13a-2).
+  - The GUI reads on a thread of its own and waits at most 500 ms
+    (`apps/flash-gui/src/clipboard.rs`), so a clipboard owner that never
+    answers costs a message, not a frozen window. Reads that queued
+    behind a stuck one share one read when it returns. `Ctrl+Shift+V` uses the
+    same reader and now reports a failed read.
+  - `space p` (`paste-clipboard-after`), `space P`
+    (`paste-clipboard-before`) and `space R`
+    (`replace-selections-with-clipboard`) are bound in normal and select
+    mode, as Helix binds them. This reopens DECISIONS 073 as it said.
+- **Alternatives:** an asynchronous read (a request, then the paste when
+  the text arrives): no freeze at all, but a paste has to be held across
+  frames with its count, register and mode. Helix reads synchronously.
+  Reading with `wl-paste` in the GUI: an extra process, and `arboard`
+  already reads natively.
+- **Evidence:** `editor::registers_tests`
+  (`clipboard_register_reads_through_the_frontends_reader`,
+  `clipboard_keeps_the_yanked_pieces_while_it_holds_them`,
+  `clipboard_read_failures_and_emptiness_are_reported`, select mode for
+  the new keys), `editor::sandbox_tests::a_plugin_cannot_read_the_system_clipboard`,
+  the parity table rows, and the GUI's `clipboard::tests` (answers, a
+  stuck owner timing out, and reads queued behind it sharing one read). The Wayland write was checked on the owner's
+  session with a probe program and `wl-paste`.
+- **Reopen if:** the terminal gets a reader (`wl-paste`, `xclip`,
+  `pbpaste`), or a 500 ms stall is too long.

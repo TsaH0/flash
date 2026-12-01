@@ -126,7 +126,7 @@ pub use plugin_state::{
 };
 pub use prompt::{CommandSuggestion, Prompt, PromptKind, ShellAction, SuggestionKind};
 pub use propose::ProposeError;
-pub use registers::{DEFAULT_REGISTER, RegisterError, Registers};
+pub use registers::{ClipboardReader, DEFAULT_REGISTER, RegisterError, Registers};
 pub use select::RegexAction;
 pub use tiles::{Rect, Separator};
 

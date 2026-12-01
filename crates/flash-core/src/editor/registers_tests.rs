@@ -6,6 +6,7 @@ use super::registers::RegisterError;
 use super::test_keys::{covers, press};
 use super::*;
 use crate::{Range, Selection};
+use std::sync::{Arc, Mutex};
 
 fn editor(s: &str) -> (Editor, ViewId) {
     let mut ed = Editor::new(80, 24);
@@ -109,6 +110,7 @@ fn special_reads() {
     press(&mut ed, "/ c d ret");
     assert_eq!(reg(&ed, v, '/'), Ok(vec!["cd".to_owned()]));
     assert_eq!(reg(&ed, v, '+'), Err(RegisterError::ClipboardRead('+')));
+    assert_eq!(reg(&ed, v, '*'), Err(RegisterError::ClipboardRead('*')));
 }
 
 /// Writing `/` sets the search pattern, so `n` finds it (Helix's search
@@ -134,9 +136,12 @@ fn clipboard_register_writes_osc52() {
     press(&mut ed, "space Y");
     assert_eq!(clipboard(&mut ed), ["ab"], "the primary only");
     assert_eq!(ed.message(), "yanked primary selection to register +");
-    // Reading the clipboard comes with 11c.
+    // Without a frontend's reader, reading it says so.
     press(&mut ed, "\" + p");
-    assert!(ed.message().contains("11c"), "{}", ed.message());
+    assert_eq!(
+        ed.message(),
+        "register [+]: this frontend cannot read the system clipboard"
+    );
     assert_eq!(text(&ed, v), "ab cd ef");
     covers(
         &ed,
@@ -260,6 +265,7 @@ fn replace_with_yanked() {
 #[test]
 fn select_mode_commands_leave_select_mode() {
     let (mut ed, v) = editor("ab cd ef");
+    system_clipboard(&mut ed, Ok("Q"));
     let mode = |ed: &Editor| ed.view(v).unwrap().mode();
     for keys in [
         "v l y",
@@ -268,6 +274,9 @@ fn select_mode_commands_leave_select_mode() {
         "v l space y",
         "v space Y",
         "v R",
+        "v space p",
+        "v space P",
+        "v l space R",
         "v l A-d",
     ] {
         press(&mut ed, keys);
@@ -286,6 +295,9 @@ fn select_mode_commands_leave_select_mode() {
             "select space y",
             "select space Y",
             "select R",
+            "select space p",
+            "select space P",
+            "select space R",
             "select A-d",
             "select A-c",
             "select \"",
@@ -310,4 +322,92 @@ fn insert_ctrl_r() {
     press(&mut ed, "u");
     assert_eq!(text(&ed, v), "ab cd ef");
     covers(&ed, &["insert C-r", "normal i"]);
+}
+
+/// A frontend's clipboard: what the reader gives, settable by the test
+/// as another application would.
+fn system_clipboard(
+    ed: &mut Editor,
+    contents: Result<&str, &str>,
+) -> Arc<Mutex<Result<String, String>>> {
+    let shared = Arc::new(Mutex::new(
+        contents.map(str::to_owned).map_err(str::to_owned),
+    ));
+    let read = Arc::clone(&shared);
+    ed.set_clipboard_reader(Some(Arc::new(move || read.lock().unwrap().clone())));
+    shared
+}
+
+/// Owner, 2026-12-01: `"+p` reads the system clipboard where the frontend
+/// can (the GUI), and `space p` / `space P` / `space R` are Helix's.
+#[test]
+fn clipboard_register_reads_through_the_frontends_reader() {
+    let (mut ed, v) = editor("ab cd");
+    system_clipboard(&mut ed, Ok("XY"));
+    assert_eq!(reg(&ed, v, '+'), Ok(vec!["XY".to_owned()]));
+    assert_eq!(reg(&ed, v, '*'), Ok(vec!["XY".to_owned()]));
+    select(&mut ed, v, &[(0, 2)]);
+    press(&mut ed, "\" + p");
+    assert_eq!(text(&ed, v), "abXY cd");
+    select(&mut ed, v, &[(0, 2)]);
+    press(&mut ed, "space P");
+    assert_eq!(text(&ed, v), "XYabXY cd");
+    select(&mut ed, v, &[(7, 9)]);
+    press(&mut ed, "space p");
+    assert_eq!(text(&ed, v), "XYabXY cdXY");
+    select(&mut ed, v, &[(0, 2)]);
+    press(&mut ed, "space R");
+    assert_eq!(text(&ed, v), "XYabXY cdXY");
+    select(&mut ed, v, &[(2, 4)]);
+    press(&mut ed, "space R");
+    assert_eq!(text(&ed, v), "XYXYXY cdXY");
+    covers(
+        &ed,
+        &[
+            "normal space p",
+            "normal space P",
+            "normal space R",
+            "normal \"",
+            "normal p",
+        ],
+    );
+}
+
+/// Helix's `read_from_clipboard`: what was just yanked comes back one
+/// piece per selection; anything else another program put there is one
+/// piece.
+#[test]
+fn clipboard_keeps_the_yanked_pieces_while_it_holds_them() {
+    let (mut ed, v) = editor("ab cd");
+    let cb = system_clipboard(&mut ed, Ok(""));
+    select(&mut ed, v, &[(0, 2), (3, 5)]);
+    press(&mut ed, "space y");
+    let sent = clipboard(&mut ed);
+    assert_eq!(sent, ["ab\ncd"]);
+    *cb.lock().unwrap() = Ok(sent[0].clone());
+    assert_eq!(reg(&ed, v, '+'), Ok(vec!["ab".to_owned(), "cd".to_owned()]));
+    *cb.lock().unwrap() = Ok("other".to_owned());
+    assert_eq!(reg(&ed, v, '+'), Ok(vec!["other".to_owned()]));
+    *cb.lock().unwrap() = Ok("ab\ncd\nef".to_owned());
+    assert_eq!(reg(&ed, v, '+'), Ok(vec!["ab\ncd\nef".to_owned()]));
+}
+
+#[test]
+fn clipboard_read_failures_and_emptiness_are_reported() {
+    let (mut ed, v) = editor("ab");
+    let cb = system_clipboard(&mut ed, Err("timed out"));
+    assert_eq!(
+        reg(&ed, v, '+'),
+        Err(RegisterError::ClipboardFailed('+', "timed out".to_owned()))
+    );
+    press(&mut ed, "space p");
+    assert_eq!(ed.message(), "register [+]: timed out");
+    assert_eq!(text(&ed, v), "ab");
+    *cb.lock().unwrap() = Ok(String::new());
+    assert_eq!(reg(&ed, v, '+'), Err(RegisterError::Empty('+')));
+    press(&mut ed, "space p");
+    assert_eq!(ed.message(), "register [+] is empty");
+    assert_eq!(text(&ed, v), "ab");
+    ed.set_clipboard_reader(None);
+    assert_eq!(reg(&ed, v, '+'), Err(RegisterError::ClipboardRead('+')));
 }
