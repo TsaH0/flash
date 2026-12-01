@@ -131,6 +131,38 @@ fn generic_variables_do_not_hide_function_names() {
     }
 }
 
+/// A specific capture beats a broad one on the same node, whatever the
+/// query's order (the second zip): a method call is `function.method`,
+/// not the `property` its field identifier matched first; a Python
+/// builtin is `function.builtin`, not the plain call's `function`.
+#[test]
+fn specific_captures_win_over_broad_ones() {
+    for (path, source, word, expected) in [
+        (
+            "a.rs",
+            "fn f(n: i32) -> i32 { n.abs() }\n",
+            "abs",
+            "function.method",
+        ),
+        ("a.py", "print(len(x))\n", "print", "function.builtin"),
+        ("a.py", "print(len(x))\n", "len", "function.builtin"),
+        // Unchanged: a plain call, and a parameter (C's @variable fallback).
+        ("a.c", "int f(int a) { return g(a); }", "g", "function"),
+        ("a.c", "int f(int a) { return g(a); }", "a)", "variable"),
+    ] {
+        let (mut ed, _, _) = editor_with(source, path);
+        let done = Syntax::new()
+            .run(&mut None, job_of(&mut ed).unwrap(), &not_cancelled())
+            .unwrap();
+        let at = source.find(word).unwrap();
+        let span = done.spans.iter().find(|s| s.start == at).unwrap();
+        assert_eq!(
+            done.captures[span.capture as usize], expected,
+            "{path}: {word}"
+        );
+    }
+}
+
 #[test]
 fn keywords_are_captured() {
     let (mut ed, doc, _) = editor_with("fn main() {}\n", "main.rs");

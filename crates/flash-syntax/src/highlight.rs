@@ -44,9 +44,26 @@ pub(crate) fn highlight(
     let mut progress = stop_on(cancel);
     let mut out = Vec::new();
     let mut captures: Vec<(usize, usize, u32, u32)> = Vec::new();
-    // C and Python match every identifier as @variable, even when a more
-    // specific pattern also matches. Keep that capture as a fallback.
-    let variable = query.capture_index_for_name("variable");
+    // Broad fallback captures (like @variable in C/Python or generic
+    // @punctuation/@operator) should never shadow more specific captures
+    // (like @function.method, @type.builtin, @variable.builtin, @property).
+    // Precompute a specificity tier per capture index (lower wins):
+    //   0: specific dotted captures (e.g. type.builtin, function.method, variable.builtin)
+    //   1: standard top-level captures (keyword, function, type, constant, string, ...)
+    //   2: broad fallback captures (variable, punctuation, operator)
+    let capture_tiers: Vec<u32> = query
+        .capture_names()
+        .iter()
+        .map(|name| {
+            if matches!(*name, "variable" | "punctuation" | "operator") {
+                2
+            } else if name.contains('.') {
+                0
+            } else {
+                1
+            }
+        })
+        .collect();
     for window in windows {
         if window.is_empty() {
             continue;
@@ -66,11 +83,10 @@ pub(crate) fn highlight(
             while let Some((m, i)) = matches.next() {
                 let c = m.captures[*i];
                 let (start, end) = (c.node.start_byte(), c.node.end_byte());
-                let priority = if Some(c.index) == variable {
-                    u32::MAX
-                } else {
-                    m.pattern_index as u32
-                };
+                let tier = capture_tiers.get(c.index as usize).copied().unwrap_or(1);
+                // Pack tier in the top 2 bits and pattern_index below so more specific
+                // captures win over broad ones while preserving query order within a tier.
+                let priority = (tier << 30) | ((m.pattern_index as u32) & 0x3FFF_FFFF);
                 captures.push((start, end, priority, c.index));
             }
             if cancel.load(Ordering::Relaxed) {
@@ -95,8 +111,10 @@ pub(crate) fn highlight(
 /// Flattens captures `(start, end, pattern, capture)` (nested or disjoint,
 /// as a tree's nodes are) into disjoint spans in order: inside a node,
 /// an inner node's capture wins; for one node captured by several
-/// patterns, the first pattern wins (Tree-sitter's highlight convention),
-/// and for one pattern's two captures of it, the lower capture index.
+/// patterns, the lowest `pattern` value wins ([`highlight`] packs a
+/// specificity tier above the pattern index, so it is the first pattern
+/// within a tier: Tree-sitter's convention), and for one pattern's two
+/// captures of it, the lower capture index.
 /// Adjacent spans of one capture merge; empty captures are dropped.
 /// O(c log c).
 pub fn flatten(captures: &mut Vec<(usize, usize, u32, u32)>) -> Vec<Span> {

@@ -5509,3 +5509,25 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   preset_sits_between_defaults_and_user_overrides`, `toasts_tests`,
   `diagnostics_tests::line_diagnostics_picks_highest_severity_and_counts_per_line`,
   `render::tests::inline_diagnostics_render_next_to_lines_like_helix`.
+
+## 168 — The third zip: specific highlight captures win, fuller theme syntax
+
+- **Date:** 2026-12-01 (owner: "another zip with some additional changes,
+  read review and merge if fine"; `flash-main-verified.zip`).
+- **Decision:** it was the second zip with the sender's own fixes, not
+  built on DECISIONS 167's merge, so taken as a whole it would undo that
+  review (the confirm prompt, wrapped `scrolloff`, the watch test, the
+  removed `gui-line-height` and toast bar, DECISIONS 167). Only its new
+  changes are taken:
+  - Highlighting: for one node matched by several patterns, a dotted
+    capture (`function.method`, `function.builtin`) wins over a plain one,
+    which wins over `variable`/`punctuation`/`operator`; within a tier the
+    first pattern still wins. Checked on Rust, C, Python and TOML samples:
+    only `x.abs()` (`property` → `function.method`) and Python's `len`,
+    `print` (`function` → `function.builtin`) changed.
+  - More `syntax.*` scopes in the default config and every preset; in
+    presets `diagnostic.*` underline without recolouring (the token's
+    syntax colour stays; the severity shows inline and in the gutter).
+  - The TUI's border glyphs are a struct, not a 6-tuple.
+- **Evidence:** `flash-syntax` `tests::specific_captures_win_over_broad_ones`
+  (fails before).
