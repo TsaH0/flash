@@ -794,6 +794,31 @@ static MODAL: &[(&str, &str, Body)] = &[
         },
     ),
     (
+        "paste-clipboard-after",
+        "Paste the system clipboard (register +) after each selection, count times (space p).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                let fx = ed.paste(v, '+', Paste::After, cx.count());
+                fx.or(ed.exit_select(v))
+            })
+        },
+    ),
+    (
+        "paste-clipboard-before",
+        "Paste the system clipboard (register +) before each selection, count times (space P).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                let fx = ed.paste(v, '+', Paste::Before, cx.count());
+                fx.or(ed.exit_select(v))
+            })
+        },
+    ),
+    (
+        "replace-selections-with-clipboard",
+        "Replace each selection with the system clipboard's piece for it (register +) (space R).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.replace_with_yanked(v, '+', cx.count())),
+    ),
+    (
         "yank-to-clipboard",
         "Yank every selection to the system clipboard (register +).",
         |ed, cx| on_view(ed, cx, |ed, v| ed.yank(v, '+', false)),

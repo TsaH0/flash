@@ -8,14 +8,17 @@
 //!   document's name: read-only;
 //! - `/` the search pattern: reading gives it, writing sets it;
 //! - `+` and `*` the system clipboard: a write also goes out through
-//!   [`Request::Clipboard`] (OSC 52); reading it needs an external command
-//!   and comes with 11c.
+//!   [`Request::Clipboard`] (OSC 52, or the GUI's clipboard); a read asks
+//!   the frontend's [`ClipboardReader`], when it gave one (the GUI does),
+//!   and gives back the yanked pieces while the clipboard still holds
+//!   them (Helix's `read_from_clipboard`).
 //!
 //! `"x` selects register `x` for the next command, which consumes it
 //! whatever it is (Helix's `selected_register`).
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use super::{Editor, Request, ViewId};
 use crate::search::Matcher;
@@ -23,10 +26,26 @@ use crate::search::Matcher;
 /// The register a command uses when none is selected.
 pub const DEFAULT_REGISTER: char = '"';
 
+/// Reads the system clipboard's text for `+` and `*`, given by the
+/// frontend that can ([`Editor::set_clipboard_reader`]); the error is
+/// shown as `register [+]: <error>`. It runs on the editor's thread, so it
+/// must not block for long (the GUI's waits a bounded time).
+pub type ClipboardReader = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+
 /// Named registers' values, one per selection.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Registers {
     named: HashMap<char, Vec<String>>,
+    reader: Option<ClipboardReader>,
+}
+
+impl fmt::Debug for Registers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Registers")
+            .field("named", &self.named)
+            .field("reader", &self.reader.as_ref().map(|_| ".."))
+            .finish()
+    }
 }
 
 /// Why a register cannot be read or written.
@@ -35,14 +54,16 @@ pub struct Registers {
 pub enum RegisterError {
     /// `.`, `#`, `%` cannot be written.
     ReadOnly(char),
-    /// `+`, `*`: reading the system clipboard comes with 11c's runner.
+    /// `+`, `*`: this frontend gave no [`ClipboardReader`] (the terminal).
     ClipboardRead(char),
+    /// `+`, `*`: the frontend's reader failed, and why.
+    ClipboardFailed(char, String),
     /// Nothing is in it.
     Empty(char),
     /// `/` was given text that is not a valid pattern.
     BadPattern(String),
-    /// `+`, `*` written while plugin `.0` acts without a `clipboard` grant: plugins may not use the
-    /// system clipboard (Stage 12c final review).
+    /// `+`, `*` read or written while plugin `.0` acts without a `clipboard` grant: plugins may not
+    /// use the system clipboard (Stage 12c final review).
     PluginClipboard(String),
 }
 
@@ -52,8 +73,9 @@ impl fmt::Display for RegisterError {
             RegisterError::ReadOnly(c) => write!(f, "register [{c}] is read-only"),
             RegisterError::ClipboardRead(c) => write!(
                 f,
-                "register [{c}]: reading the system clipboard comes with 11c (it needs an external command)"
+                "register [{c}]: this frontend cannot read the system clipboard"
             ),
+            RegisterError::ClipboardFailed(c, e) => write!(f, "register [{c}]: {e}"),
             RegisterError::Empty(c) => write!(f, "register [{c}] is empty"),
             RegisterError::BadPattern(e) => write!(f, "register [/]: {e}"),
             RegisterError::PluginClipboard(p) => {
@@ -120,7 +142,7 @@ impl Editor {
                 "" => Err(RegisterError::Empty('/')),
                 p => Ok(vec![p.to_owned()]),
             },
-            '+' | '*' => Err(RegisterError::ClipboardRead(name)),
+            '+' | '*' => self.read_clipboard(name),
             _ => self
                 .registers
                 .named
@@ -129,6 +151,46 @@ impl Editor {
                 .cloned()
                 .ok_or(RegisterError::Empty(name)),
         }
+    }
+
+    /// Sets (or, with `None`, removes) how `+` and `*` read the system
+    /// clipboard: without one, reading them is an error.
+    pub fn set_clipboard_reader(&mut self, reader: Option<ClipboardReader>) {
+        self.registers.reader = reader;
+    }
+
+    /// `+` or `*` read through the frontend's reader: the pieces last
+    /// written to `name` while the clipboard still holds them joined,
+    /// else the clipboard's text as one piece (Helix's
+    /// `read_from_clipboard`). A plugin needs the `clipboard` grant, as
+    /// for writing.
+    fn read_clipboard(&self, name: char) -> Result<Vec<String>, RegisterError> {
+        self.check_plugin_clipboard()?;
+        let reader = self
+            .registers
+            .reader
+            .as_ref()
+            .ok_or(RegisterError::ClipboardRead(name))?;
+        let contents = reader().map_err(|e| RegisterError::ClipboardFailed(name, e))?;
+        if contents.is_empty() {
+            return Err(RegisterError::Empty(name));
+        }
+        match self.registers.named.get(&name) {
+            Some(saved) if contents_are_saved(saved, &contents) => Ok(saved.clone()),
+            _ => Ok(vec![contents]),
+        }
+    }
+
+    /// Refuses the acting plugin the system clipboard unless it has the
+    /// `clipboard` grant (Stage 13a-2).
+    fn check_plugin_clipboard(&self) -> Result<(), RegisterError> {
+        if let Some(plugin) = self.plugin_acting()
+            && !self.plugin_may(plugin, super::Capability::Clipboard)
+        {
+            let name = self.owner_name(plugin).unwrap_or("?").to_owned();
+            return Err(RegisterError::PluginClipboard(name));
+        }
+        Ok(())
     }
 
     /// Puts `text` on the system clipboard as `"+y` would, for the acting
@@ -158,13 +220,7 @@ impl Editor {
                 Ok(())
             }
             '+' | '*' => {
-                // Unless the plugin has a `clipboard` grant (Stage 13a-2).
-                if let Some(plugin) = self.plugin_acting()
-                    && !self.plugin_may(plugin, super::Capability::Clipboard)
-                {
-                    let name = self.owner_name(plugin).unwrap_or("?").to_owned();
-                    return Err(RegisterError::PluginClipboard(name));
-                }
+                self.check_plugin_clipboard()?;
                 self.request(Request::Clipboard {
                     text: values.join(NATIVE),
                 });
@@ -177,4 +233,24 @@ impl Editor {
             }
         }
     }
+}
+
+/// Whether `contents` is exactly `saved`'s pieces joined with [`NATIVE`]
+/// (Helix's `contents_are_saved`, with pieces in selection order; Helix
+/// also accepts trailing text after them, which would drop it on paste).
+fn contents_are_saved(saved: &[String], contents: &str) -> bool {
+    let mut rest = contents;
+    for (i, piece) in saved.iter().enumerate() {
+        if i > 0 {
+            let Some(after) = rest.strip_prefix(NATIVE) else {
+                return false;
+            };
+            rest = after;
+        }
+        let Some(after) = rest.strip_prefix(piece.as_str()) else {
+            return false;
+        };
+        rest = after;
+    }
+    rest.is_empty() && !saved.is_empty()
 }

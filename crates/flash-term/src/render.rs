@@ -37,6 +37,8 @@ mod cmdline;
 mod highlight;
 mod picker;
 
+pub use picker::preview_title;
+
 /// The most cells a frame composes. A hostile trace can resize to
 /// 65535×65535; beyond this, rows past it are not drawn.
 const MAX_CELLS: usize = 1 << 20;
@@ -913,8 +915,19 @@ fn draw_view(
                         grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
                     }
                     if let Some((t, style)) = d.text.as_ref().filter(|_| r.last) {
-                        let end = Layout::locate_from_start(layout.config(), text, r.end)
-                            .map_or(0, |l| l.visual_column());
+                        // Measure only the last wrapped row: O(row width) instead of O(line).
+                        let mut col = r.column;
+                        let mut pos = r.start;
+                        if let Ok(graphemes) = text.graphemes(r.start, Direction::Forward) {
+                            for g in graphemes {
+                                if pos >= r.end {
+                                    break;
+                                }
+                                col += grapheme_width(&g, col, tab);
+                                pos += g.len();
+                            }
+                        }
+                        let end = col.saturating_sub(r.column);
                         draw_eol_text(grid, rect.x, row_y, end, rect.x + rect.width, t, *style);
                     }
                 }
@@ -1394,24 +1407,28 @@ fn per_char_width(g: &str) -> usize {
 
 /// A document's name for the status and separator lines.
 fn document_name(editor: &Editor, doc: &Document) -> String {
-    // A path (relative to Flash's working directory when under it, as
-    // Helix shows it), else a document's own name (`*compilation*`), else
-    // scratch.
-    let name = doc
-        .path()
-        .map(|p| {
-            editor
-                .working_dir()
-                .and_then(|dir| p.strip_prefix(dir).ok())
-                .filter(|rel| !rel.as_os_str().is_empty())
-                .unwrap_or(p)
-                .display()
-                .to_string()
-        })
-        .or_else(|| doc.name().map(str::to_owned))
-        .unwrap_or_else(|| "[scratch]".to_owned());
     let modified = if doc.is_modified() { " [+]" } else { "" };
-    format!("{name}{modified}")
+    format!("{}{modified}", display_name(editor, doc))
+}
+
+/// A document's name as the status line shows it: its path (relative to
+/// Flash's working directory when under it, as Helix shows it), else its
+/// own name (`*compilation*`), else scratch. Shared with the GUI.
+pub fn display_name(editor: &Editor, doc: &Document) -> String {
+    doc.path()
+        .map(|p| display_path(editor, p).display().to_string())
+        .or_else(|| doc.name().map(str::to_owned))
+        .unwrap_or_else(|| "[scratch]".to_owned())
+}
+
+/// `path` relative to Flash's working directory when under it (and not
+/// the directory itself), else `path`.
+pub fn display_path<'a>(editor: &Editor, path: &'a std::path::Path) -> &'a std::path::Path {
+    editor
+        .working_dir()
+        .and_then(|dir| path.strip_prefix(dir).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .unwrap_or(path)
 }
 
 /// The status line (as before 2026-11-27, owner 2026-11-29): the mode

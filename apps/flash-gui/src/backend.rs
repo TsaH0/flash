@@ -20,8 +20,8 @@ use flash_app::searcher::Searcher;
 use flash_app::terminals::{TermMsg, Terminals};
 use flash_app::watch::Watcher;
 use flash_core::{
-    Context, Document, Editor, Effects, Event, IoAnswer, Owner, RUN_TAKE_MAX, Request, Timestamp,
-    file,
+    ClipboardReader, Context, Document, Editor, Effects, Event, IoAnswer, Owner, RUN_TAKE_MAX,
+    Request, Timestamp, file,
 };
 use flash_lsp::{Lsp, LspEvent};
 use flash_syntax::SyntaxWorker;
@@ -64,7 +64,11 @@ pub struct Backend {
     runner: Runner,
     plugins: Plugins,
     files: Files,
+    /// Writes `+` and `*`; reads go through `clipboard_read`.
     clipboard: Option<arboard::Clipboard>,
+    /// The reader the editor reads `+` and `*` through, also used for
+    /// `Ctrl+Shift+V` ([`crate::clipboard`]).
+    clipboard_read: ClipboardReader,
     /// The last runner (picker) take left output behind: take again
     /// without waiting for a wake (the workers send none until a take
     /// clears their flag).
@@ -91,6 +95,9 @@ impl Backend {
         };
 
         let mut editor = Editor::new(cols, rows);
+        // Before the config and plugins run: they may read `+`.
+        let clipboard_read = crate::clipboard::system();
+        editor.set_clipboard_reader(Some(clipboard_read.clone()));
         editor.set_home_dir(
             env::var_os("HOME")
                 .filter(|h| !h.is_empty())
@@ -197,6 +204,7 @@ impl Backend {
             plugins,
             files,
             clipboard: arboard::Clipboard::new().ok(),
+            clipboard_read,
             run_backlog: false,
             pick_backlog: false,
         };
@@ -226,17 +234,14 @@ impl Backend {
         self.dispatch_requests() | redraw
     }
 
-    /// Pastes the system clipboard's text.
+    /// Pastes the system clipboard's text; why not, when it cannot be
+    /// read.
     pub fn paste_clipboard(&mut self) -> bool {
-        let Some(text) = self
-            .clipboard
-            .as_mut()
-            .and_then(|cb| cb.get_text().ok())
-            .filter(|t| !t.is_empty())
-        else {
-            return false;
-        };
-        self.handle_event(&Event::Paste { text })
+        match (self.clipboard_read)() {
+            Ok(text) if text.is_empty() => false,
+            Ok(text) => self.handle_event(&Event::Paste { text }),
+            Err(e) => self.editor.notify(e).needs_redraw(),
+        }
     }
 
     /// Once a frame, before drawing: every worker message waiting, a

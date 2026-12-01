@@ -3138,3 +3138,86 @@ fn noice_command_line_scrolls_to_the_selected_suggestion() {
         s.row(marked[0])
     );
 }
+
+/// End-of-line text on a soft-wrapped line sits one cell after the last
+/// row's text, measured from that row's start: tabs expand at their
+/// logical column and wide characters take two cells.
+#[test]
+fn end_of_line_text_follows_the_last_wrapped_row() {
+    let mut ed = soft_wrapped("abcdefghij\t日z\n", 12, 4);
+    ed.set_option_text(flash_core::Scope::Global, "sign-column", "yes")
+        .unwrap();
+    let mut d = sign(&mut ed, '+');
+    d.text = Some(("n".into(), ed.scope("ui.virtual-text")));
+    decorate_lines(&mut ed, vec![(0, d)]);
+    let s = screen(&ed);
+    // Ten columns of text: the first row is `abcdefghij`; the tab (at
+    // logical column 10, to the stop at 12: two cells) starts the second.
+    assert_eq!(s.row(0), "+ abcdefghij", "{:?}", s.row(0));
+    assert_eq!(s.row(1), "    日z n", "{:?}", s.row(1));
+}
+
+/// The command line's suggestion descriptions start in one column for
+/// the rows shown, whatever each name's length.
+#[test]
+fn suggestion_descriptions_line_up() {
+    let mut ed = Editor::new(100, 24);
+    let doc = ed.open(Text::from("abc"), None);
+    ed.open_view(doc).unwrap();
+    ed.set_option_text(flash_core::Scope::Global, "cmdline-style", "noice")
+        .unwrap();
+    ed.handle(&plain(KeyCode::Char(':')));
+    ed.handle(&plain(KeyCode::Char('s')));
+    let (list, _) = ed.command_suggestions();
+    let s = screen(&ed);
+    let mut columns = Vec::new();
+    let mut lengths = Vec::new();
+    for sug in list.iter().filter(|s| !s.doc.is_empty()).take(4) {
+        let Some(row) = (0..23).map(|y| s.row(y)).find(|r| r.contains(&sug.label)) else {
+            continue;
+        };
+        let doc_head: String = sug.doc.chars().take(6).collect();
+        let at = row.find(&doc_head).unwrap_or_else(|| panic!("{row:?}"));
+        columns.push(row[..at].chars().count());
+        lengths.push(sug.label.chars().count());
+    }
+    assert!(columns.len() >= 2, "{list:?}");
+    assert!(
+        lengths.windows(2).any(|w| w[0] != w[1]),
+        "names of different lengths: {lengths:?}"
+    );
+    assert!(columns.windows(2).all(|w| w[0] == w[1]), "{columns:?}");
+}
+
+/// In a narrow command line a name longer than the shared column is cut
+/// (ending in `…`) so its description still starts in that column.
+#[test]
+fn a_long_suggestion_name_is_cut_to_the_description_column() {
+    let mut ed = Editor::new(44, 24);
+    let doc = ed.open(Text::from("abc"), None);
+    ed.open_view(doc).unwrap();
+    ed.set_option_text(flash_core::Scope::Global, "cmdline-style", "noice")
+        .unwrap();
+    for k in flash_core::parse_sequence(": s e t space c m d").unwrap() {
+        ed.handle(&Event::Key(k));
+    }
+    let (list, _) = ed.command_suggestions();
+    let s = screen(&ed);
+    let rows: Vec<String> = (0..23)
+        .map(|y| s.row(y))
+        .filter(|r| r.contains('▸') || r.contains("cmdline"))
+        .collect();
+    assert!(rows.iter().any(|r| r.contains('…')), "{rows:#?}\n{list:?}");
+    let mut columns = Vec::new();
+    for sug in list.iter().filter(|s| !s.doc.is_empty()) {
+        let head: String = sug.doc.chars().take(5).collect();
+        if let Some(row) = rows.iter().find(|r| r.contains(&head)) {
+            columns.push(row[..row.find(&head).unwrap()].chars().count());
+        }
+    }
+    assert!(columns.len() >= 2, "{rows:#?}");
+    assert!(
+        columns.windows(2).all(|w| w[0] == w[1]),
+        "{columns:?}\n{rows:#?}"
+    );
+}
