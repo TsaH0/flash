@@ -77,6 +77,13 @@ fn overlay_width(s: &str) -> usize {
     s.graphemes(true).map(overlay_cells).sum()
 }
 
+/// A yes/no prompt's question without its trailing `(y/n)`: the GUI shows
+/// the answer keys as pills instead.
+fn question_text(label: &str) -> &str {
+    let t = label.trim_end();
+    t.strip_suffix("(y/n)").unwrap_or(t).trim()
+}
+
 /// Reusable per-frame instance buffers (base canvas + floating overlay layer).
 pub struct SceneBuilder {
     pub base_quads: Vec<QuadInstance>,
@@ -750,6 +757,71 @@ impl SceneBuilder {
             true,
             false,
         );
+
+        // A yes/no question takes no typing: the whole question, in the
+        // text colour, with its answer keys as pills on the right and no
+        // input cursor.
+        if prompt.kind().is_question() {
+            let mut right = x + w - pad_x * 0.7;
+            for (key, word, color) in [
+                ("n", "no", muted),
+                ("y", "yes", rgba_from_srgb(badge_srgb, 1.0)),
+            ] {
+                let pw = (overlay_width(key) + 1 + overlay_width(word)) as f32 * cw + cw * 1.1;
+                let px = right - pw;
+                self.overlay_quads.push(QuadInstance::panel(
+                    px,
+                    badge_y,
+                    pw,
+                    badge_h,
+                    rgba_from_srgb(palette.elevated, 1.0),
+                    rgba_from_srgb(palette.border, 0.65),
+                    5.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                ));
+                let kx = draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    px + cw * 0.55,
+                    text_y,
+                    pw,
+                    key,
+                    color,
+                    true,
+                    false,
+                );
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    kx + cw,
+                    text_y,
+                    pw,
+                    word,
+                    muted,
+                    false,
+                    false,
+                );
+                right = px - cw * 0.6;
+            }
+            let qx = badge_x + badge_w + cw * 1.1;
+            draw_str_overlay(
+                &mut self.overlay_glyphs,
+                atlas,
+                queue,
+                qx,
+                text_y,
+                (right - cw * 0.5 - qx).max(cw),
+                question_text(prompt.label()),
+                fg,
+                false,
+                false,
+            );
+            return;
+        }
 
         // Right-side Tab hint pill when live suggestions are available.
         let right_edge = if suggestion_count > 0 && w > 40.0 * cw {
@@ -1998,7 +2070,7 @@ mod tests {
 
     use super::{
         gutter_digits, overlay_cells, overlay_fits, overlay_symbol, overlay_width, picker_hints,
-        preview_source,
+        preview_source, question_text,
     };
 
     fn press(ed: &mut Editor, keys: &str) {
@@ -2091,6 +2163,16 @@ mod tests {
             picker_hints(&ed)
         );
         assert!(picker_hints(&ed).contains("close"), "{}", picker_hints(&ed));
+    }
+
+    #[test]
+    fn a_question_drops_its_y_n_suffix_for_the_key_pills() {
+        assert_eq!(
+            question_text("1 document with unsaved changes; quit anyway? (y/n) "),
+            "1 document with unsaved changes; quit anyway?"
+        );
+        assert_eq!(question_text("Trash a?"), "Trash a?", "plugin questions");
+        assert_eq!(question_text("  (y/n) "), "");
     }
 
     #[test]
