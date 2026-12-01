@@ -781,8 +781,22 @@ esc = "prompt-no"
 "ui.sign.warning" = { fg = "yellow" }
 "ui.virtual-text" = { fg = "244", modifiers = ["italic"] }
 "ui.line.highlight" = { bg = "236" }
-# Toasts bottom-right above the status line (Stage 13c).
+# Visual guides (indent guides, color-column ruler, rendered whitespace).
+"ui.indent-guide" = { fg = "238" }
+"ui.ruler" = { bg = "235" }
+"ui.whitespace" = { fg = "238" }
+# Helix-style inline diagnostics next to lines.
+"ui.diagnostic.error" = { fg = "red", modifiers = ["italic"] }
+"ui.diagnostic.warning" = { fg = "yellow", modifiers = ["italic"] }
+"ui.diagnostic.info" = { fg = "blue", modifiers = ["italic"] }
+"ui.diagnostic.hint" = { fg = "cyan", modifiers = ["italic"] }
+# Toasts and leveled notifications (Stage 13c + rich levels).
 "ui.toast" = { bg = "238" }
+"ui.toast.info" = { fg = "blue", bg = "238" }
+"ui.toast.success" = { fg = "green", bg = "238" }
+"ui.toast.warning" = { fg = "yellow", bg = "238" }
+"ui.toast.error" = { fg = "red", bg = "238" }
+"ui.toast.border" = { fg = "244", bg = "238" }
 # The todo plugin's TODO, FIXME and NOTE (Stage 13c).
 "ui.todo" = { fg = "yellow", modifiers = ["bold"] }
 "ui.todo.fixme" = { fg = "red", modifiers = ["bold"] }
