@@ -556,7 +556,10 @@ fn build_palette(p: Palette) -> BTreeMap<String, Style> {
     put("syntax.attribute", fg(p.yellow));
     put("syntax.label", fg(p.cyan));
     put("syntax.variable", fg(p.fg));
-    put("syntax.variable.parameter", fg_attr(p.orange, Attributes::ITALIC));
+    put(
+        "syntax.variable.parameter",
+        fg_attr(p.orange, Attributes::ITALIC),
+    );
     put("syntax.property", fg(p.cyan));
     put("syntax.operator", fg(p.cyan));
     put("syntax.punctuation", fg(p.fg_muted));

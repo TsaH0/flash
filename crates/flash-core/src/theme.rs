@@ -667,10 +667,7 @@ mod tests {
         };
         theme.set_layer(false, [("ui.text".to_owned(), default_style)].into());
         assert_eq!(theme.ui().text, default_style);
-        theme.set_preset(
-            "tokyo-night",
-            [("ui.text".to_owned(), preset_style)].into(),
-        );
+        theme.set_preset("tokyo-night", [("ui.text".to_owned(), preset_style)].into());
         assert_eq!(theme.preset_name(), "tokyo-night");
         assert_eq!(theme.ui().text, preset_style);
         theme.set_layer(true, [("ui.text".to_owned(), user_style)].into());

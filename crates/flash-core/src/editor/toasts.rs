@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
+use super::Editor;
 use super::options::{
     NotificationMode, OptionId, OptionValue, ToastBorder, ToastIcons, ToastPosition,
 };
-use super::Editor;
 use crate::marker::ScopeId;
 use crate::{Effects, Owner, Timestamp};
 
@@ -102,7 +102,6 @@ pub struct Toast {
     pub text: Box<str>,
     pub scope: ScopeId,
     pub due: Timestamp,
-    pub created: Timestamp,
     pub owner: Owner,
     /// Semantic notification level, if created with one (or inferred).
     pub level: Option<ToastLevel>,
@@ -132,7 +131,7 @@ pub enum ToastError {
 }
 
 impl std::fmt::Display for ToastError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ToastError::Text => write!(f, "toast: one line of at most {MAX_TOAST_BYTES} bytes"),
             ToastError::Duration => write!(f, "toast: at most {} ms", TOAST_MAX.as_millis()),
@@ -178,15 +177,7 @@ impl Editor {
         ms: Option<Duration>,
         id: Option<u64>,
     ) -> Result<(u64, Effects), ToastError> {
-        self.push_toast(
-            owner,
-            text,
-            ms,
-            Some(level.scope()),
-            id,
-            Some(level),
-            title,
-        )
+        self.push_toast(owner, text, ms, Some(level.scope()), id, Some(level), title)
     }
 
     /// Emits a user-facing notification honoring the `notifications` option
@@ -208,23 +199,18 @@ impl Editor {
             end -= 1;
         }
         let clipped = &line[..end];
-        match self.notification_mode() {
-            NotificationMode::Off => Effects::default(),
-            NotificationMode::Statusline => self.notify(clipped),
-            NotificationMode::Toasts => {
-                let fx = self
-                    .toast_level(Owner::BUILTIN, level, title, clipped, None, None)
-                    .map_or_else(|_| Effects::default(), |(_, fx)| fx);
-                fx
-            }
-            NotificationMode::All => {
-                let status_fx = self.notify(clipped);
-                let toast_fx = self
-                    .toast_level(Owner::BUILTIN, level, title, clipped, None, None)
-                    .map_or_else(|_| Effects::default(), |(_, fx)| fx);
-                status_fx.or(toast_fx)
-            }
+        let mode = self.notification_mode();
+        let mut fx = Effects::default();
+        if matches!(mode, NotificationMode::Statusline | NotificationMode::All) {
+            fx = fx.or(self.notify(clipped));
         }
+        if matches!(mode, NotificationMode::Toasts | NotificationMode::All)
+            && let Ok((_, toast_fx)) =
+                self.toast_level(Owner::BUILTIN, level, title, clipped, None, None)
+        {
+            fx = fx.or(toast_fx);
+        }
+        fx
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -246,9 +232,7 @@ impl Editor {
             return Err(ToastError::Duration);
         }
         let scope_name = scope.unwrap_or(TOAST_SCOPE);
-        let scope = self
-            .plugin_scope(scope_name)
-            .map_err(ToastError::Scope)?;
+        let scope = self.plugin_scope(scope_name).map_err(ToastError::Scope)?;
         let created = self.now;
         let due = self.now.saturating_add(ms);
         let fx = Effects {
@@ -267,7 +251,6 @@ impl Editor {
         }) {
             t.text = text.into();
             t.scope = scope;
-            t.created = created;
             t.due = due;
             t.level = level;
             t.title = title_box;
@@ -284,7 +267,6 @@ impl Editor {
             text: text.into(),
             scope,
             due,
-            created,
             owner,
             level,
             title: title_box.clone(),
