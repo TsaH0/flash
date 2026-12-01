@@ -510,14 +510,33 @@ fn build_palette(p: Palette) -> BTreeMap<String, Style> {
         fg_bg_attr(p.cyan, p.diag_hint_bg, Attributes::ITALIC),
     );
 
-    // Inline diagnostic underlines / text tint
-    put("diagnostic.error", fg_attr(p.red, Attributes::UNDERLINE));
+    // Preserve token syntax colors under diagnostics (underline only; severity
+    // color is shown in the Helix-style inline diagnostic and gutter sign).
+    put(
+        "diagnostic.error",
+        Style {
+            fg: Color::Reset,
+            bg: Color::Reset,
+            attributes: Attributes::UNDERLINE,
+        },
+    );
     put(
         "diagnostic.warning",
-        fg_attr(p.yellow, Attributes::UNDERLINE),
+        Style {
+            fg: Color::Reset,
+            bg: Color::Reset,
+            attributes: Attributes::UNDERLINE,
+        },
     );
-    put("diagnostic.info", fg_attr(p.blue, Attributes::UNDERLINE));
-    put("diagnostic.hint", fg(p.cyan));
+    put(
+        "diagnostic.info",
+        Style {
+            fg: Color::Reset,
+            bg: Color::Reset,
+            attributes: Attributes::UNDERLINE,
+        },
+    );
+    put("diagnostic.hint", Style::default());
 
     // Compile & marks
     put("ui.mark", fg_attr(p.orange, Attributes::UNDERLINE));
@@ -540,22 +559,44 @@ fn build_palette(p: Palette) -> BTreeMap<String, Style> {
     put("ui.rainbow.5", fg(p.green));
     put("ui.rainbow.6", fg(p.cyan));
 
-    // Syntax highlighting
-    put("syntax.keyword", fg_attr(p.purple, Attributes::ITALIC));
+    // Syntax highlighting (full Tree-sitter capture coverage)
+    put("syntax.keyword", fg(p.purple));
+    put(
+        "syntax.keyword.control",
+        fg_attr(p.purple, Attributes::ITALIC),
+    );
+    put(
+        "syntax.keyword.return",
+        fg_attr(p.purple, Attributes::ITALIC),
+    );
+    put("syntax.keyword.operator", fg(p.purple));
     put("syntax.string", fg(p.green));
+    put("syntax.string.special", fg(p.cyan));
     put("syntax.string.special.key", fg(p.blue));
     put("syntax.escape", fg(p.cyan));
     put("syntax.comment", fg_attr(p.fg_muted, Attributes::ITALIC));
+    put(
+        "syntax.comment.documentation",
+        fg_attr(p.fg_muted, Attributes::ITALIC),
+    );
     put("syntax.function", fg(p.blue));
+    put("syntax.function.builtin", fg(p.cyan));
+    put("syntax.function.method", fg(p.blue));
     put("syntax.function.macro", fg(p.cyan));
     put("syntax.type", fg(p.yellow));
+    put("syntax.type.builtin", fg(p.cyan));
     put("syntax.constructor", fg(p.yellow));
     put("syntax.constant", fg(p.orange));
+    put("syntax.constant.builtin", fg(p.orange));
     put("syntax.number", fg(p.orange));
     put("syntax.boolean", fg(p.orange));
     put("syntax.attribute", fg(p.yellow));
     put("syntax.label", fg(p.cyan));
     put("syntax.variable", fg(p.fg));
+    put(
+        "syntax.variable.builtin",
+        fg_attr(p.red, Attributes::ITALIC),
+    );
     put(
         "syntax.variable.parameter",
         fg_attr(p.orange, Attributes::ITALIC),
@@ -563,6 +604,9 @@ fn build_palette(p: Palette) -> BTreeMap<String, Style> {
     put("syntax.property", fg(p.cyan));
     put("syntax.operator", fg(p.cyan));
     put("syntax.punctuation", fg(p.fg_muted));
+    put("syntax.punctuation.bracket", fg(p.fg_muted));
+    put("syntax.punctuation.delimiter", fg(p.fg_muted));
+    put("syntax.module", fg(p.yellow));
     put("syntax.namespace", fg(p.yellow));
 
     m
