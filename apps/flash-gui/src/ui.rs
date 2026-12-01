@@ -12,7 +12,8 @@ use flash_core::theme::{Attributes, Color, UiStyles};
 use flash_core::width::grapheme_width;
 use flash_core::{
     CmdlineBorder, CmdlinePosition, CmdlineStyle, CommandSuggestion, Direction, Document, Editor,
-    ModeId, OptionId, OptionValue, Prompt, PromptKind, SuggestionKind, Text,
+    ModeId, OptionId, OptionValue, Prompt, PromptKind, SuggestionKind, Text, ToastBorder,
+    ToastIcons, ToastLevel, ToastPosition,
 };
 use flash_term::emit::{CursorState, Shape};
 use flash_term::grid::Grid;
@@ -320,6 +321,7 @@ impl SceneBuilder {
                     5.0,
                 ),
             };
+            self.cursor.set_enabled(editor.gui_cursor_animation());
             self.cursor.set_target(target, (cw, ch));
             animating = self.cursor.step(now);
             let rect = self.cursor.rect();
@@ -1741,7 +1743,8 @@ impl SceneBuilder {
         }
     }
 
-    /// Renders bottom-right floating notification toast pills with left accent stripes.
+    /// Renders floating notification toast cards at the configured `toast-position`,
+    /// with severity icon badges, optional titles, and configurable borders.
     fn draw_floating_toasts(
         &mut self,
         editor: &Editor,
@@ -1756,59 +1759,149 @@ impl SceneBuilder {
         let pad_y = 8.0;
         let gap = 8.0;
         let stripe_w = 3.0;
-        let mut bottom = vh - m.height - 16.0;
+        let pos = editor.toast_position();
+        let icons_mode = editor.toast_icons();
+        let (radius, border_w, is_double) = match editor.toast_border() {
+            ToastBorder::Auto | ToastBorder::Rounded => (10.0, 1.15, false),
+            ToastBorder::Single => (3.0, 1.1, false),
+            ToastBorder::Double => (8.0, 1.35, true),
+            ToastBorder::Heavy => (6.0, 2.2, false),
+            ToastBorder::None => (10.0, 0.0, false),
+        };
+        let mut cursor_y = match pos {
+            ToastPosition::BottomRight | ToastPosition::BottomLeft => vh - m.height - 16.0,
+            ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => 14.0,
+        };
+
         for toast in editor.toasts().iter().rev() {
-            let text_w = (overlay_width(&toast.text) as f32 * m.width).min(vw * 0.5);
-            let card_w = text_w + pad_x * 2.0 + stripe_w + 4.0;
+            let level = toast.level.unwrap_or(ToastLevel::Info);
+            let show_icon = match icons_mode {
+                ToastIcons::On | ToastIcons::Auto => true,
+                ToastIcons::Off => false,
+            };
+            let title_text = toast.title.as_deref().unwrap_or("");
+            let has_title = !title_text.is_empty();
+            let icon_w = if show_icon { m.width * 2.2 } else { 0.0 };
+            let title_w = if has_title {
+                (overlay_width(title_text) as f32 + 1.5) * m.width
+            } else {
+                0.0
+            };
+            let max_body_w = (vw * 0.48).max(m.width * 16.0);
+            let text_w = (overlay_width(&toast.text) as f32 * m.width).min(max_body_w);
+            let card_w = (icon_w + title_w + text_w + pad_x * 2.0 + stripe_w + 6.0).min(vw - 24.0);
             let card_h = m.height + pad_y * 2.0;
-            let y = bottom - card_h;
-            if y < 12.0 {
-                break;
-            }
-            let x = vw - card_w - 16.0;
+
+            let y = match pos {
+                ToastPosition::BottomRight | ToastPosition::BottomLeft => {
+                    let top = cursor_y - card_h;
+                    if top < 12.0 {
+                        break;
+                    }
+                    cursor_y = top - gap;
+                    top
+                }
+                ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => {
+                    if cursor_y + card_h > vh - m.height - 12.0 {
+                        break;
+                    }
+                    let top = cursor_y;
+                    cursor_y = top + card_h + gap;
+                    top
+                }
+            };
+            let x = match pos {
+                ToastPosition::BottomRight | ToastPosition::TopRight => {
+                    (vw - card_w - 16.0).max(12.0)
+                }
+                ToastPosition::BottomLeft | ToastPosition::TopLeft => 16.0,
+                ToastPosition::TopCenter => ((vw - card_w) * 0.5).max(12.0),
+            };
+
             let style = editor.scope_style(toast.scope);
-            let accent_srgb = color_to_srgb(style.fg, ACCENT_SRGB);
-            let accent = rgba_from_srgb(accent_srgb, 0.72);
+            let fallback_accent = match level {
+                ToastLevel::Success => ACCENT_GREEN_SRGB,
+                ToastLevel::Warning => ACCENT_YELLOW_SRGB,
+                ToastLevel::Error => ACCENT_RED_SRGB,
+                ToastLevel::Info | ToastLevel::Progress => ACCENT_SRGB,
+            };
+            let accent_srgb = color_to_srgb(style.fg, fallback_accent);
+            let accent = rgba_from_srgb(accent_srgb, 0.80);
             // Opaque: in linear light a few percent of bright text behind a dark
             // card shows plainly once encoded to sRGB.
             let bg = with_alpha(
-                mix_rgba(rgba_from_srgb(palette.elevated, 1.0), accent, 0.07),
+                mix_rgba(rgba_from_srgb(palette.elevated, 1.0), accent, 0.08),
                 1.0,
             );
-            self.overlay_quads.push(QuadInstance::panel(
+            self.draw_bordered_card(
                 x,
                 y,
                 card_w,
                 card_h,
                 bg,
                 with_alpha(accent, 0.55),
-                9.0,
-                1.1,
+                accent,
+                radius,
+                border_w,
+                is_double,
                 18.0,
                 0.44,
-            ));
+            );
             // Crisp left accent stripe inside the toast card.
             self.overlay_quads.push(QuadInstance::rounded(
                 x + 4.0,
                 y + 5.0,
                 stripe_w,
                 card_h - 10.0,
-                rgba_from_srgb(accent_srgb, 0.95),
+                rgba_from_srgb(accent_srgb, 0.96),
                 1.5,
             ));
+
+            let mut tx = x + pad_x + stripe_w + 2.0;
+            let ty = y + pad_y;
+            if show_icon {
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    tx,
+                    ty,
+                    icon_w,
+                    level.icon(),
+                    rgba_from_srgb(accent_srgb, 1.0),
+                    true,
+                    false,
+                );
+                tx += icon_w;
+            }
+            if has_title {
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    tx,
+                    ty,
+                    title_w,
+                    title_text,
+                    rgba_from_srgb(accent_srgb, 1.0),
+                    true,
+                    false,
+                );
+                tx += title_w;
+            }
+            let body_avail = (x + card_w - pad_x - tx).max(m.width * 4.0);
             draw_str_overlay(
                 &mut self.overlay_glyphs,
                 atlas,
                 queue,
-                x + pad_x + stripe_w + 2.0,
-                y + pad_y,
-                text_w,
+                tx,
+                ty,
+                body_avail,
                 &toast.text,
                 rgba_from_srgb(default_fg, 1.0),
                 false,
                 false,
             );
-            bottom = y - gap;
         }
     }
 }

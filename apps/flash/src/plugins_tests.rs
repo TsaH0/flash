@@ -2442,8 +2442,19 @@ fn a_watch_calls_its_function_with_the_batch() {
     pump(&mut ed, &mut plugins);
     next_batch(&mut ed, &mut plugins, &rx, &t.join("w/a"));
     ed.run_named("out", &Context::default());
+    // A batch is what one read of the descriptor found: under load the
+    // create can be read before the write's change is queued, which then
+    // comes as the next batch.
+    if ed.message() == "create:a" {
+        let (o, id, events) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the write's change");
+        plugins.watch_event(o, id, events);
+        pump(&mut ed, &mut plugins);
+        ed.run_named("out", &Context::default());
+    }
     // The first write may come before the watch is added: a change at
-    // least, as one batch (create and change together when both are seen).
+    // least (create and change together when both are seen).
     let log = ed.message().to_owned();
     assert!(log == "change:a" || log == "create:a,change:a", "{log}");
 }

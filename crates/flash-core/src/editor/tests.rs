@@ -318,6 +318,40 @@ fn scroll_follows_primary_head() {
     assert_eq!(ed.view(view).unwrap().top(), 31);
 }
 
+/// `scrolloff` keeps lines of context above and below the cursor, with
+/// and without soft wrap (the zip review: it only applied unwrapped).
+#[test]
+fn scrolloff_keeps_context_lines_wrapped_or_not() {
+    for wrap in [false, true] {
+        let s: String = (0..40).map(|i| format!("line{i}\n")).collect();
+        let mut ed = Editor::new(80, 11);
+        legacy_keys(&mut ed);
+        ed.set_option(Scope::Global, OptionId::SOFT_WRAP, OptionValue::Bool(wrap))
+            .unwrap();
+        ed.set_option(Scope::Global, OptionId::SCROLLOFF, OptionValue::Int(3))
+            .unwrap();
+        let doc = ed.open(Text::from(s), None);
+        let view = ed.open_view(doc).unwrap();
+        // 10 rows: line 6 is the last that keeps 3 below it on screen.
+        for _ in 0..6 {
+            ed.handle(&plain(KeyCode::Down));
+        }
+        assert_eq!(ed.view(view).unwrap().top(), 0, "wrap {wrap}");
+        ed.handle(&plain(KeyCode::Down));
+        assert_eq!(ed.view(view).unwrap().top(), 1, "wrap {wrap}");
+        // Back up: line 4 is the first that needs 3 above it.
+        for _ in 0..3 {
+            ed.handle(&plain(KeyCode::Up));
+        }
+        assert_eq!(ed.view(view).unwrap().top(), 1, "wrap {wrap}");
+        ed.handle(&plain(KeyCode::Up));
+        assert_eq!(ed.view(view).unwrap().top(), 0, "wrap {wrap}");
+        // The end of the document is not scrolled past.
+        ed.handle(&ctrl(KeyCode::End));
+        assert_eq!(ed.view(view).unwrap().top(), 31, "wrap {wrap}");
+    }
+}
+
 /// Owner audit: on a long wrapped line, opening it and pressing `j` laid
 /// the whole line out (scrolling and the row motion each counted its
 /// rows). Both lay out only the rows near the screen.

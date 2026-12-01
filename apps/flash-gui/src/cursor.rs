@@ -49,6 +49,15 @@ impl SmoothCursor {
         }
     }
 
+    /// Enables or disables smooth spring animation at runtime (`gui-cursor-animation`).
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled && self.initialized {
+            self.cur = self.target;
+            self.vel = [0.0; 4];
+        }
+    }
+
     /// Moves the target to `rect`; `cell` is the cell size, which tells a
     /// short move from a jump.
     pub fn set_target(&mut self, rect: [f32; 4], cell: (f32, f32)) {

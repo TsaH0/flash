@@ -108,6 +108,54 @@ bordered popup with the list, placed by `cmdline-position`: `center`,
 `cmdline-border` is `rounded`, `single`, `double`, `heavy` or `none`, and
 `cmdline-suggestions = false` turns the list off.
 
+### Themes, inline diagnostics, notifications & customization
+
+Flash ships with **12 built-in themes** (`default`, `tokyo-night`,
+`catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark`, `gruvbox-light`,
+`kanagawa`, `rose-pine`, `nord`, `dracula`, `one-dark`, `everforest`). Switch
+live with `:theme <name>`, `:theme-next`, or `:theme-prev`, or set `theme`
+under `[options]` (any `[theme]` entries in your `config.toml` still override
+individual scopes on top of the active preset).
+
+**Helix-style inline diagnostics** appear right next to lines when LSP
+diagnostics are present, with automatic gutter signs (`diagnostic-signs = true`)
+and compact statusline counts (`statusline-diagnostics = true`). Toggle them
+live with `:toggle-diagnostics`, or tune `inline-diagnostics`
+(`off`, `cursor-line`, `all`), `inline-diagnostics-severity`,
+`inline-diagnostics-other-lines`, `inline-diagnostics-max-len`, and
+`inline-diagnostics-prefix` (`helix`, `icons`, `minimal`, `ascii`).
+
+**Notifications & toasts** support semantic levels (`info`, `success`, `warn`,
+`error`, `progress`), optional titles, and history (`:notifications`, `:toast-dismiss`,
+`:notify <level> <message>`). Customize placement (`toast-position`), borders
+(`toast-border`), icons (`toast-icons`), timeout (`toast-timeout-ms`), stack
+size (`toast-max`), and routing (`notifications`).
+
+```toml
+[options]
+theme = "tokyo-night"
+line-numbers = "relative"
+cursor-line = true
+scrolloff = 5
+color-column = 100
+indent-guides = true
+render-whitespace = "trailing"
+popup-border = "rounded"
+statusline-separator = "pipe"
+statusline-diagnostics = true
+lsp = true
+inline-diagnostics = "all"
+inline-diagnostics-severity = "hint"
+inline-diagnostics-other-lines = "warning"
+inline-diagnostics-prefix = "helix"
+toast-position = "top-right"
+toast-border = "rounded"
+toast-icons = "on"
+toast-timeout-ms = 4000
+toast-max = 4
+gui-cursor-animation = true
+```
+
 ### Plugins
 
 Flash runs Luau plugins. At startup it runs
