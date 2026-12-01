@@ -8,6 +8,7 @@
 
 mod atlas;
 mod backend;
+mod clipboard;
 mod color;
 mod cursor;
 mod gpu;
