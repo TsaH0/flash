@@ -165,6 +165,44 @@ impl Editor {
                     }
                 }
             }
+        } else if let Some(rest) = raw.strip_prefix("theme ") {
+            let query = rest.trim_start();
+            for preset in crate::themes::builtin_theme_presets() {
+                if let Some(rank) = match_rank(preset.name, query) {
+                    out.push((
+                        rank,
+                        CommandSuggestion {
+                            insert: format!("theme {}", preset.name),
+                            label: preset.name.to_owned(),
+                            doc: preset.description.to_owned(),
+                            kind: SuggestionKind::Value,
+                        },
+                    ));
+                }
+            }
+        } else if let Some(rest) = raw.strip_prefix("notify ") {
+            let query = rest.trim_start();
+            if !query.contains(' ') {
+                for (lvl, doc) in [
+                    ("info", "Informational notification toast."),
+                    ("success", "Success notification toast."),
+                    ("warn", "Warning notification toast."),
+                    ("error", "Error notification toast."),
+                    ("progress", "Progress notification toast."),
+                ] {
+                    if let Some(rank) = match_rank(lvl, query) {
+                        out.push((
+                            rank,
+                            CommandSuggestion {
+                                insert: format!("notify {lvl} "),
+                                label: lvl.to_owned(),
+                                doc: doc.to_owned(),
+                                kind: SuggestionKind::Value,
+                            },
+                        ));
+                    }
+                }
+            }
         } else if !raw.contains(' ') {
             for (name, doc, takes_arg) in LINE_NAMES {
                 if let Some(rank) = match_rank(name, raw) {

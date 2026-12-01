@@ -48,6 +48,40 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::CMDLINE_SUGGESTIONS, "cmdline-suggestions"),
             (OptionId::GUI_FONT, "gui-font"),
             (OptionId::GUI_FONT_SIZE, "gui-font-size"),
+            (OptionId::THEME, "theme"),
+            (OptionId::INLINE_DIAGNOSTICS, "inline-diagnostics"),
+            (
+                OptionId::INLINE_DIAGNOSTICS_SEVERITY,
+                "inline-diagnostics-severity",
+            ),
+            (
+                OptionId::INLINE_DIAGNOSTICS_OTHER_LINES,
+                "inline-diagnostics-other-lines",
+            ),
+            (
+                OptionId::INLINE_DIAGNOSTICS_MAX_LEN,
+                "inline-diagnostics-max-len",
+            ),
+            (
+                OptionId::INLINE_DIAGNOSTICS_PREFIX,
+                "inline-diagnostics-prefix",
+            ),
+            (OptionId::DIAGNOSTIC_SIGNS, "diagnostic-signs"),
+            (OptionId::TOAST_POSITION, "toast-position"),
+            (OptionId::TOAST_BORDER, "toast-border"),
+            (OptionId::TOAST_ICONS, "toast-icons"),
+            (OptionId::TOAST_TIMEOUT_MS, "toast-timeout-ms"),
+            (OptionId::TOAST_MAX, "toast-max"),
+            (OptionId::NOTIFICATIONS, "notifications"),
+            (OptionId::SCROLLOFF, "scrolloff"),
+            (OptionId::COLOR_COLUMN, "color-column"),
+            (OptionId::INDENT_GUIDES, "indent-guides"),
+            (OptionId::RENDER_WHITESPACE, "render-whitespace"),
+            (OptionId::POPUP_BORDER, "popup-border"),
+            (OptionId::STATUSLINE_DIAGNOSTICS, "statusline-diagnostics"),
+            (OptionId::STATUSLINE_SEPARATOR, "statusline-separator"),
+            (OptionId::GUI_CURSOR_ANIMATION, "gui-cursor-animation"),
+            (OptionId::GUI_LINE_HEIGHT, "gui-line-height"),
         ]
     );
     assert!(
