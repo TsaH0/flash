@@ -1743,21 +1743,50 @@ fn status_line(
     status
 }
 
-fn border_chars(
-    border: CmdlineBorder,
-) -> Option<(
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-)> {
+#[derive(Clone, Copy)]
+struct BorderGlyphs {
+    tl: &'static str,
+    tr: &'static str,
+    bl: &'static str,
+    br: &'static str,
+    h: &'static str,
+    v: &'static str,
+}
+
+fn border_chars(border: CmdlineBorder) -> Option<BorderGlyphs> {
     match border {
-        CmdlineBorder::Rounded => Some(("╭", "╮", "╰", "╯", "─", "│")),
-        CmdlineBorder::Single => Some(("┌", "┐", "└", "┘", "─", "│")),
-        CmdlineBorder::Double => Some(("╔", "╗", "╚", "╝", "═", "║")),
-        CmdlineBorder::Heavy => Some(("┏", "┓", "┗", "┛", "━", "┃")),
+        CmdlineBorder::Rounded => Some(BorderGlyphs {
+            tl: "╭",
+            tr: "╮",
+            bl: "╰",
+            br: "╯",
+            h: "─",
+            v: "│",
+        }),
+        CmdlineBorder::Single => Some(BorderGlyphs {
+            tl: "┌",
+            tr: "┐",
+            bl: "└",
+            br: "┘",
+            h: "─",
+            v: "│",
+        }),
+        CmdlineBorder::Double => Some(BorderGlyphs {
+            tl: "╔",
+            tr: "╗",
+            bl: "╚",
+            br: "╝",
+            h: "═",
+            v: "║",
+        }),
+        CmdlineBorder::Heavy => Some(BorderGlyphs {
+            tl: "┏",
+            tr: "┓",
+            bl: "┗",
+            br: "┛",
+            h: "━",
+            v: "┃",
+        }),
         CmdlineBorder::None => None,
     }
 }
@@ -1825,7 +1854,14 @@ fn draw_toasts(grid: &mut Grid, editor: &Editor, (width, rows): (u16, u16), ui: 
         let style = editor.scope_style(t.scope);
 
         if card_h == 3
-            && let Some((tl, tr, bl, br, hz, vt)) = box_chars
+            && let Some(BorderGlyphs {
+                tl,
+                tr,
+                bl,
+                br,
+                h: hz,
+                v: vt,
+            }) = box_chars
         {
             let inner = text_width(&body).min(usize::from(width.saturating_sub(2))) as u16;
             if inner == 0 {
@@ -1956,17 +1992,17 @@ fn draw_popup(
         };
         grid.fill(left, y, end, style);
         put_text(grid, x + pad as u16, y, w - 2 * pad as u16, line, 0, style);
-        if bordered && let Some((_, _, _, _, _, vt)) = popup_box {
-            grid.put(x, y, right, vt, 1, ui.popup_border, false);
-            grid.put(right - 1, y, right, vt, 1, ui.popup_border, false);
+        if bordered && let Some(b) = popup_box {
+            grid.put(x, y, right, b.v, 1, ui.popup_border, false);
+            grid.put(right - 1, y, right, b.v, 1, ui.popup_border, false);
         }
     }
-    if bordered && let Some((tl, tr, bl, br, hz, _)) = popup_box {
+    if bordered && let Some(b) = popup_box {
         let bottom = top + height as u16 - 1;
-        for (y, (l, r)) in [(top, (tl, tr)), (bottom, (bl, br))] {
+        for (y, (l, r)) in [(top, (b.tl, b.tr)), (bottom, (b.bl, b.br))] {
             grid.put(x, y, right, l, 1, ui.popup_border, false);
             for bx in x + 1..right - 1 {
-                grid.put(bx, y, right, hz, 1, ui.popup_border, false);
+                grid.put(bx, y, right, b.h, 1, ui.popup_border, false);
             }
             grid.put(right - 1, y, right, r, 1, ui.popup_border, false);
         }
