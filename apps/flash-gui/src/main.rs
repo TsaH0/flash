@@ -8,6 +8,7 @@
 
 mod atlas;
 mod backend;
+mod clipboard;
 mod color;
 mod cursor;
 mod gpu;
@@ -134,6 +135,8 @@ struct FlashGuiApp {
     cli: Cli,
     proxy: EventLoopProxy<GuiWake>,
     window: Option<Arc<Window>>,
+    window_title: String,
+    title_key: TitleKey,
     gpu: Option<GpuState>,
     backend: Option<Backend>,
     renderer: Renderer,
@@ -158,6 +161,43 @@ fn grid_size((pw, ph): (u32, u32), metrics: CellMetrics) -> (u16, u16) {
     (fit(pw, metrics.width, 20), fit(ph, metrics.height, 6))
 }
 
+/// Base logical font size before zoom (CLI flag, else `gui-font-size`, else default).
+fn base_font_size(cli: &Cli, backend: Option<&Backend>) -> f32 {
+    let editor = backend.map(|b| &b.editor);
+    cli.font_size.unwrap_or_else(|| {
+        match editor.and_then(|e| e.option(OptionId::GUI_FONT_SIZE, None)) {
+            Some(OptionValue::Int(n)) => n as f32,
+            _ => DEFAULT_FONT_SIZE,
+        }
+    })
+}
+
+/// The font family wanted (the command line's, else `gui-font`) and the
+/// logical size, zoom included and clamped.
+fn wanted_font(cli: &Cli, backend: Option<&Backend>, zoom: f32) -> (Option<String>, f32) {
+    let editor = backend.map(|b| &b.editor);
+    let family =
+        cli.font_family
+            .clone()
+            .or_else(|| match editor?.option(OptionId::GUI_FONT, None)? {
+                OptionValue::Str(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+                _ => None,
+            });
+    let size = (base_font_size(cli, backend) + zoom).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    (family, size)
+}
+
+/// What the window title was last built from (see `sync_title`).
+#[derive(Default)]
+struct TitleKey {
+    set: bool,
+    doc: Option<flash_core::DocumentId>,
+    cwd: Option<std::path::PathBuf>,
+    modified: bool,
+    path: Option<std::path::PathBuf>,
+    name: Option<String>,
+}
+
 impl FlashGuiApp {
     fn new(cli: Cli, proxy: EventLoopProxy<GuiWake>) -> Self {
         let animate = cli.animate_cursor;
@@ -165,6 +205,8 @@ impl FlashGuiApp {
             cli,
             proxy,
             window: None,
+            window_title: String::from("Flash"),
+            title_key: TitleKey::default(),
             gpu: None,
             backend: None,
             renderer: Renderer::new(),
@@ -202,33 +244,11 @@ impl FlashGuiApp {
         self.changed(true);
     }
 
-    /// The font family and logical size wanted: the command line's, else
-    /// the `gui-font` and `gui-font-size` options, plus the zoom.
-    fn wanted_font(&self) -> (Option<String>, f32) {
-        let editor = self.backend.as_ref().map(|b| &b.editor);
-        let family = self.cli.font_family.clone().or_else(|| {
-            match editor?.option(OptionId::GUI_FONT, None)? {
-                OptionValue::Str(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-                _ => None,
-            }
-        });
-        let size = self.cli.font_size.unwrap_or_else(|| {
-            match editor.and_then(|e| e.option(OptionId::GUI_FONT_SIZE, None)) {
-                Some(OptionValue::Int(n)) => n as f32,
-                _ => DEFAULT_FONT_SIZE,
-            }
-        });
-        (
-            family,
-            (size + self.zoom).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
-        )
-    }
-
-    /// The font follows [`wanted_font`](Self::wanted_font) at the window's
-    /// scale; the grid is resized if the cells changed. Cheap when nothing
-    /// did: it runs every loop, so `:set gui-font` applies at once.
+    /// The font follows [`wanted_font`] at the window's scale; the grid is
+    /// resized if the cells changed. Cheap when nothing did: it runs every
+    /// loop, so `:set gui-font` applies at once.
     fn sync_font(&mut self) {
-        let (family, size) = self.wanted_font();
+        let (family, size) = wanted_font(&self.cli, self.backend.as_ref(), self.zoom);
         let px = (size * self.scale_factor).round();
         if self
             .gpu
@@ -236,6 +256,48 @@ impl FlashGuiApp {
             .is_some_and(|gpu| gpu.set_font(family.as_deref(), px))
         {
             self.sync_grid_size();
+        }
+    }
+
+    /// The window title follows the focused document's name and whether it
+    /// is modified. What it depends on is compared first (no allocation),
+    /// so the frames of a cursor animation do not rebuild it.
+    fn sync_title(&mut self) {
+        let (Some(win), Some(backend)) = (&self.window, &self.backend) else {
+            return;
+        };
+        let editor = &backend.editor;
+        let focused = editor.focus().and_then(|v| editor.view_document(v));
+        let key = &self.title_key;
+        let unchanged = key.doc == focused.map(|(v, _)| v.doc())
+            && key.cwd.as_deref() == editor.working_dir()
+            && focused.is_none_or(|(_, doc)| {
+                key.modified == doc.is_modified()
+                    && key.path.as_deref() == doc.path()
+                    && key.name.as_deref() == doc.name()
+            });
+        if unchanged && key.set {
+            return;
+        }
+        let next = match focused {
+            Some((_, doc)) => {
+                let name = flash_term::render::display_name(editor, doc);
+                let mark = if doc.is_modified() { "•" } else { "—" };
+                format!("{name} {mark} Flash")
+            }
+            None => String::from("Flash"),
+        };
+        self.title_key = TitleKey {
+            set: true,
+            doc: focused.map(|(v, _)| v.doc()),
+            cwd: editor.working_dir().map(ToOwned::to_owned),
+            modified: focused.is_some_and(|(_, d)| d.is_modified()),
+            path: focused.and_then(|(_, d)| d.path().map(ToOwned::to_owned)),
+            name: focused.and_then(|(_, d)| d.name().map(str::to_owned)),
+        };
+        if next != self.window_title {
+            win.set_title(&next);
+            self.window_title = next;
         }
     }
 
@@ -257,7 +319,8 @@ impl FlashGuiApp {
         self.zoom = if delta == 0.0 {
             0.0
         } else {
-            (self.zoom + delta).clamp(-MAX_FONT_SIZE, MAX_FONT_SIZE)
+            let base = base_font_size(&self.cli, self.backend.as_ref());
+            (self.zoom + delta).clamp(MIN_FONT_SIZE - base, MAX_FONT_SIZE - base)
         };
         self.sync_font();
     }
@@ -274,6 +337,7 @@ impl FlashGuiApp {
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_title();
         let (Some(gpu), Some(backend)) = (&mut self.gpu, &mut self.backend) else {
             return;
         };
@@ -344,7 +408,7 @@ impl ApplicationHandler<GuiWake> for FlashGuiApp {
         window.set_ime_allowed(true);
         self.scale_factor = window.scale_factor() as f32;
         // The command line's font for now; the config's once it is read.
-        let (family, size) = self.wanted_font();
+        let (family, size) = wanted_font(&self.cli, self.backend.as_ref(), self.zoom);
         let font_px = (size * self.scale_factor).round();
         let gpu = match GpuState::new(Arc::clone(&window), family, font_px) {
             Ok(g) => g,
@@ -372,6 +436,7 @@ impl ApplicationHandler<GuiWake> for FlashGuiApp {
         self.gpu = Some(gpu);
         self.backend = Some(backend);
         self.sync_font();
+        self.sync_title();
         self.changed(true);
     }
 

@@ -147,6 +147,26 @@ fn a_plugin_cannot_use_the_system_clipboard() {
     assert_eq!(ed.message(), "plugin p may not use the system clipboard");
 }
 
+/// Reading is refused too: what another program copied is not a plugin's
+/// to see without the grant.
+#[test]
+fn a_plugin_cannot_read_the_system_clipboard() {
+    let (mut ed, _, v) = editor();
+    ed.set_clipboard_reader(Some(std::sync::Arc::new(|| Ok("secret".to_owned()))));
+    let p = ed.new_owner("p").unwrap();
+    let read = ed.acting_as(p, |ed| ed.read_register('+', v));
+    assert_eq!(read, Err(RegisterError::PluginClipboard("p".to_owned())));
+    assert_eq!(
+        ed.read_register('+', v),
+        Ok(vec!["secret".to_owned()]),
+        "the user can"
+    );
+    assert_eq!(grant(&mut ed, "q", "clipboard"), []);
+    let p = plugin(&mut ed, "q");
+    let read = ed.acting_as(p, |ed| ed.read_register('*', v));
+    assert_eq!(read, Ok(vec!["secret".to_owned()]), "a grant allows it");
+}
+
 #[test]
 fn the_user_still_can() {
     let (mut ed, _, _) = editor();

@@ -47,9 +47,9 @@ pub use document::{
     RevisionLog, Timestamp,
 };
 pub use editor::{
-    Action, Bind, BindError, Capability, CmdlineBorder, CmdlinePosition, CmdlineStyle,
-    CommandError, CommandId, CommandInfo, CommandSuggestion, Commands, ConfigError, Context,
-    Continuation, CursorShape, DEFAULT_CONFIG, DockLayout, DockSide, DocumentId, Editor,
+    Action, Bind, BindError, Capability, ClipboardReader, CmdlineBorder, CmdlinePosition,
+    CmdlineStyle, CommandError, CommandId, CommandInfo, CommandSuggestion, Commands, ConfigError,
+    Context, Continuation, CursorShape, DEFAULT_CONFIG, DockLayout, DockSide, DocumentId, Editor,
     EditorError, EditorEvent, Effects, Event, EventKinds, FloatLayout, FsOp, Geometry, GrantDir,
     GrantSet, Gutter, HookFilter, HookId, IoAnswer, KeyCode, KeyError, KeyEvent, KeySeq, Keymap,
     Label, LineCol, LineNumbers, LocalTarget, MAX_PANES, MAX_PICK_ITEMS, MAX_PLUGIN_EVENTS,
