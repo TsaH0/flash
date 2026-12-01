@@ -259,9 +259,9 @@ normal	space w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
 normal	space w n v	vsplit_new	S	vsplit-new	build	11b-1	-
 normal	space y	yank_to_clipboard	S	yank-to-clipboard	bound	11b-1	-
 normal	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboard	bound	11b-1	-
-normal	space p	paste_clipboard_after	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
-normal	space P	paste_clipboard_before	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
-normal	space R	replace_selections_with_clipboard	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
+normal	space p	paste_clipboard_after	S	paste-clipboard-after	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+normal	space P	paste_clipboard_before	S	paste-clipboard-before	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+normal	space R	replace_selections_with_clipboard	S	replace-selections-with-clipboard	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
 normal	space /	global_search	P	picker-global-search	bound	11c-2	no history register; Helix's %column filters and its config-dir and .helix ignore files are not read (DECISIONS 103, 111)
 normal	space k	hover	S	hover	bound	11b-1	-
 normal	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
@@ -581,9 +581,9 @@ select	space w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
 select	space w n v	vsplit_new	S	vsplit-new	build	11b-1	-
 select	space y	yank_to_clipboard	S	yank-to-clipboard	bound	11b-1	-
 select	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboard	bound	11b-1	-
-select	space p	paste_clipboard_after	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
-select	space P	paste_clipboard_before	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
-select	space R	replace_selections_with_clipboard	D	-	unbound	-	reading the system clipboard needs an external command: 11c's runner
+select	space p	paste_clipboard_after	S	paste-clipboard-after	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+select	space P	paste_clipboard_before	S	paste-clipboard-before	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+select	space R	replace_selections_with_clipboard	S	replace-selections-with-clipboard	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
 select	space /	global_search	P	picker-global-search	bound	11c-2	no history register; Helix's %column filters and its config-dir and .helix ignore files are not read (DECISIONS 103, 111)
 select	space k	hover	S	hover	build	11b-1	-
 select	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
