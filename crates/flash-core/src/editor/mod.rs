@@ -1358,14 +1358,6 @@ impl Editor {
         self.option(OptionId::GUI_CURSOR_ANIMATION, None) != Some(OptionValue::Bool(false))
     }
 
-    /// GUI line height percentage (`gui-line-height`, 100..=200).
-    pub fn gui_line_height(&self) -> u16 {
-        match self.option(OptionId::GUI_LINE_HEIGHT, None) {
-            Some(OptionValue::Int(n)) if (100..=200).contains(&n) => n as u16,
-            _ => 120,
-        }
-    }
-
     /// Cycles to the next (`forward = true`) or previous built-in theme preset.
     pub fn cycle_theme(&mut self, forward: bool) -> Effects {
         let themes = crate::themes::BUILTIN_THEMES;
@@ -1377,13 +1369,21 @@ impl Editor {
             (idx + themes.len() - 1) % themes.len()
         };
         let name = themes[next];
-        let _ = self.set_option(Scope::Global, OptionId::THEME, OptionValue::Choice(next as u16));
-        self.notify_toast(ToastLevel::Info, Some("Theme"), format!("Switched to {name}"))
-            .or(Effects {
-                markers: true,
-                syntax: true,
-                ..Effects::default()
-            })
+        let _ = self.set_option(
+            Scope::Global,
+            OptionId::THEME,
+            OptionValue::Choice(next as u16),
+        );
+        self.notify_toast(
+            ToastLevel::Info,
+            Some("Theme"),
+            format!("Switched to {name}"),
+        )
+        .or(Effects {
+            markers: true,
+            syntax: true,
+            ..Effects::default()
+        })
     }
 
     /// Sets the active built-in theme preset by name, or reports available themes if `None`.
@@ -1399,7 +1399,11 @@ impl Editor {
         };
         match self.set_option_text(Scope::Global, "theme", name) {
             Ok(()) => self
-                .notify_toast(ToastLevel::Success, Some("Theme"), format!("Applied {name}"))
+                .notify_toast(
+                    ToastLevel::Success,
+                    Some("Theme"),
+                    format!("Applied {name}"),
+                )
                 .or(Effects {
                     markers: true,
                     syntax: true,
@@ -1452,7 +1456,11 @@ impl Editor {
     pub fn notifications_command(&mut self) -> Effects {
         let count = self.toasts.history.len();
         if count == 0 {
-            return self.notify_toast(ToastLevel::Info, Some("Notifications"), "No recent notifications");
+            return self.notify_toast(
+                ToastLevel::Info,
+                Some("Notifications"),
+                "No recent notifications",
+            );
         }
         let last = &self.toasts.history[count - 1];
         let prefix = last
@@ -2193,7 +2201,8 @@ impl Editor {
         let (old_top, old_row, old_left) = (v.top, v.top_row, v.left);
         if v.options.soft_wrap {
             v.left = 0;
-            v.scroll_rows(text, (loc.line, loc.row), height);
+            let margin = usize::from(v.options.scrolloff).min(height.saturating_sub(1) / 2);
+            v.scroll_rows(text, (loc.line, loc.row), height, margin);
         } else {
             v.top_row = 0;
             let column = loc.column;
@@ -2210,7 +2219,7 @@ impl Editor {
                 }
             }
             if height > 0 {
-                let margin = usize::from(v.options.scrolloff).min((height.saturating_sub(1)) / 2);
+                let margin = usize::from(v.options.scrolloff).min(height.saturating_sub(1) / 2);
                 if loc.line < v.top + margin {
                     v.top = loc.line.saturating_sub(margin);
                 } else if loc.line + margin >= v.top + height {
@@ -2262,7 +2271,7 @@ impl View {
 
     /// Wrapped: scrolls by whole rows so row `cursor` (line, row) is one of
     /// the `height` rows from `(top, top_row)`.
-    fn scroll_rows(&mut self, text: &Text, cursor: (usize, usize), height: usize) {
+    fn scroll_rows(&mut self, text: &Text, cursor: (usize, usize), height: usize, margin: usize) {
         if height == 0 {
             return;
         }
@@ -2274,10 +2283,14 @@ impl View {
             .layout
             .row_at(text, self.top, self.top_row)
             .map_or(0, |r| r.index);
-        if cursor < (self.top, self.top_row) {
-            (self.top, self.top_row) = cursor;
+        // `scrolloff`: the rows `margin` above and below the cursor stay
+        // on screen too (cut at the document's ends).
+        let above = self.rows_back(text, cursor, margin);
+        if above < (self.top, self.top_row) {
+            (self.top, self.top_row) = above;
             return;
         }
+        let cursor = self.rows_forward(text, cursor, margin);
         // Rows from the top to the cursor, if fewer than `height`.
         let mut rows = 0;
         let mut visible = true;
@@ -2300,8 +2313,18 @@ impl View {
             return;
         }
         // The cursor's row becomes the last visible one.
-        let (mut line, mut row) = cursor;
-        let mut back = height - 1;
+        (self.top, self.top_row) = self.rows_back(text, cursor, height - 1);
+    }
+
+    /// The row `n` rows before `(line, row)`, or the document's first.
+    /// O(n) rows laid out.
+    fn rows_back(
+        &mut self,
+        text: &Text,
+        (mut line, mut row): (usize, usize),
+        n: usize,
+    ) -> (usize, usize) {
+        let mut back = n;
         while back > 0 {
             if row > 0 {
                 let step = row.min(back);
@@ -2315,7 +2338,33 @@ impl View {
                 break;
             }
         }
-        (self.top, self.top_row) = (line, row);
+        (line, row)
+    }
+
+    /// The row `n` rows after `(line, row)`, or the document's last.
+    /// O(n) rows laid out.
+    fn rows_forward(
+        &mut self,
+        text: &Text,
+        (mut line, mut row): (usize, usize),
+        n: usize,
+    ) -> (usize, usize) {
+        let last_line = text.line_count().saturating_sub(1);
+        for _ in 0..n {
+            if self
+                .layout
+                .rows_at_most(text, line, row + 2)
+                .is_some_and(|rows| row + 1 < rows)
+            {
+                row += 1;
+            } else if line < last_line {
+                line += 1;
+                row = 0;
+            } else {
+                break;
+            }
+        }
+        (line, row)
     }
 }
 

@@ -81,7 +81,6 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::STATUSLINE_DIAGNOSTICS, "statusline-diagnostics"),
             (OptionId::STATUSLINE_SEPARATOR, "statusline-separator"),
             (OptionId::GUI_CURSOR_ANIMATION, "gui-cursor-animation"),
-            (OptionId::GUI_LINE_HEIGHT, "gui-line-height"),
         ]
     );
     assert!(
@@ -123,6 +122,7 @@ fn values_parse_format_and_validate() {
 #[test]
 fn registering_removing_and_owners() {
     let mut o = Options::with_builtins();
+    let builtins = o.iter().count();
     let plugin = Owner(7);
     let kind = OptionKind::Int { min: 0, max: 3 };
     assert_eq!(
@@ -154,7 +154,7 @@ fn registering_removing_and_owners() {
     o.remove_owner(plugin);
     assert_eq!((o.id("a"), o.id("b")), (None, None));
     assert!(o.info(b).is_none());
-    assert_eq!(o.iter().count(), 31, "built-ins stay");
+    assert_eq!(o.iter().count(), builtins, "built-ins stay");
 }
 
 #[test]

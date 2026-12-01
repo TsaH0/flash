@@ -1451,7 +1451,7 @@ fn draw_span(
             let mut at = content.start;
             for chunk in slice.chunks() {
                 for (i, ch) in chunk.char_indices() {
-                    if ch != ' ' && ch != '	' {
+                    if ch != ' ' && ch != '\t' {
                         last_non_ws = at + i + ch.len_utf8();
                     }
                 }
@@ -1743,7 +1743,16 @@ fn status_line(
     status
 }
 
-fn border_chars(border: CmdlineBorder) -> Option<(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str)> {
+fn border_chars(
+    border: CmdlineBorder,
+) -> Option<(
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+)> {
     match border {
         CmdlineBorder::Rounded => Some(("╭", "╮", "╰", "╯", "─", "│")),
         CmdlineBorder::Single => Some(("┌", "┐", "└", "┘", "─", "│")),
@@ -1947,16 +1956,12 @@ fn draw_popup(
         };
         grid.fill(left, y, end, style);
         put_text(grid, x + pad as u16, y, w - 2 * pad as u16, line, 0, style);
-        if bordered
-            && let Some((_, _, _, _, _, vt)) = popup_box
-        {
+        if bordered && let Some((_, _, _, _, _, vt)) = popup_box {
             grid.put(x, y, right, vt, 1, ui.popup_border, false);
             grid.put(right - 1, y, right, vt, 1, ui.popup_border, false);
         }
     }
-    if bordered
-        && let Some((tl, tr, bl, br, hz, _)) = popup_box
-    {
+    if bordered && let Some((tl, tr, bl, br, hz, _)) = popup_box {
         let bottom = top + height as u16 - 1;
         for (y, (l, r)) in [(top, (tl, tr)), (bottom, (bl, br))] {
             grid.put(x, y, right, l, 1, ui.popup_border, false);

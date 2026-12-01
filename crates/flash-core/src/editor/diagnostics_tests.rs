@@ -131,13 +131,10 @@ fn diagnostics_changing_is_an_event_delivered_at_once() {
 
 #[test]
 fn line_diagnostics_picks_highest_severity_and_counts_per_line() {
-    let (mut ed, doc, _) = attached_editor("let x = 1;
-let y = 2;
-");
+    let (mut ed, doc, _) = attached_editor("let x = 1;\nlet y = 2;\n");
     let items = [
         (4, 5, Severity::Warning, "unused variable `x`"),
-        (8, 9, Severity::Error, "mismatched types
-expected u32"),
+        (8, 9, Severity::Error, "mismatched types\nexpected u32"),
         (15, 16, Severity::Info, "consider const"),
     ];
     let b = batch(&ed, doc, 7, &items);

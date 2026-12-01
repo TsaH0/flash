@@ -104,9 +104,7 @@ impl View {
     /// The gutter and text width for this view showing `doc`.
     pub fn geometry(&self, doc: &Document) -> Geometry {
         let has_diag_signs = self.options.diagnostic_signs
-            && doc
-                .lsp_state()
-                .is_some_and(|l| !l.messages.is_empty());
+            && doc.lsp_state().is_some_and(|l| !l.messages.is_empty());
         self.geometry_for(
             file_lines(doc.text()),
             doc.markers().signs() > 0 || has_diag_signs,
@@ -160,12 +158,9 @@ impl Editor {
     pub fn gutter(&self, view: ViewId) -> Option<Gutter> {
         let (v, doc) = self.view_document(view)?;
         let lines = file_lines(doc.text());
-        let has_diag_signs = v.options.diagnostic_signs
-            && doc
-                .lsp_state()
-                .is_some_and(|l| !l.messages.is_empty());
-        let (geometry, signs) =
-            v.geometry_for(lines, doc.markers().signs() > 0 || has_diag_signs);
+        let has_diag_signs =
+            v.options.diagnostic_signs && doc.lsp_state().is_some_and(|l| !l.messages.is_empty());
+        let (geometry, signs) = v.geometry_for(lines, doc.markers().signs() > 0 || has_diag_signs);
         let cursor_line = if geometry.gutter == signs {
             None
         } else {
