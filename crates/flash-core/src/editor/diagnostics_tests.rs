@@ -128,3 +128,26 @@ fn diagnostics_changing_is_an_event_delivered_at_once() {
     // Not part of `all`: asked for by name.
     assert!(!EventKinds::ALL.contains(EventKinds::DIAGNOSTICS));
 }
+
+#[test]
+fn line_diagnostics_picks_highest_severity_and_counts_per_line() {
+    let (mut ed, doc, _) = attached_editor("let x = 1;
+let y = 2;
+");
+    let items = [
+        (4, 5, Severity::Warning, "unused variable `x`"),
+        (8, 9, Severity::Error, "mismatched types
+expected u32"),
+        (15, 16, Severity::Info, "consider const"),
+    ];
+    let b = batch(&ed, doc, 7, &items);
+    ed.lsp_diagnostics(b);
+    let map = ed.line_diagnostics(doc, 0..2);
+    let line0 = map.get(&0).expect("line 0 diagnostic");
+    assert_eq!(line0.severity, Severity::Error);
+    assert_eq!(line0.message, "mismatched types");
+    assert_eq!(line0.count, 2);
+    let line1 = map.get(&1).expect("line 1 diagnostic");
+    assert_eq!(line1.severity, Severity::Info);
+    assert_eq!(line1.count, 1);
+}
