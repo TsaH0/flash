@@ -3236,12 +3236,8 @@ fn inline_diagnostics_render_next_to_lines_like_helix() {
         flash_core::Owner::BUILTIN,
     )
     .unwrap();
-    ed.load_config("test", Some("[options]
-lsp = true
-"));
-    let doc = ed.open(Text::from("let a = b;
-let c = 1;
-"), Some("a.rs".into()));
+    ed.load_config("test", Some("[options]\nlsp = true\n"));
+    let doc = ed.open(Text::from("let a = b;\nlet c = 1;\n"), Some("a.rs".into()));
     ed.open_view(doc).unwrap();
     ed.take_requests();
     ed.lsp_attached(doc, 1);

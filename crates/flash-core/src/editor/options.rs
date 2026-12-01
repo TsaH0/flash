@@ -126,8 +126,6 @@ impl OptionId {
     pub const STATUSLINE_SEPARATOR: OptionId = OptionId::at(50);
     /// Enable Neovide-style smooth cursor animation in the GUI.
     pub const GUI_CURSOR_ANIMATION: OptionId = OptionId::at(51);
-    /// GUI line height percentage (100 to 200).
-    pub const GUI_LINE_HEIGHT: OptionId = OptionId::at(52);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -421,7 +419,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 53] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 52] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -763,12 +761,6 @@ impl Options {
                 "Enable Neovide-style smooth cursor spring animation in flash-gui.",
                 OptionKind::Bool,
                 OptionValue::Bool(true),
-            ),
-            (
-                "gui-line-height",
-                "Line height percentage in flash-gui (100 to 200).",
-                OptionKind::Int { min: 100, max: 200 },
-                OptionValue::Int(120),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {

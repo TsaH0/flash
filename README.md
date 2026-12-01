@@ -126,8 +126,7 @@ live with `:toggle-diagnostics`, or tune `inline-diagnostics`
 `inline-diagnostics-prefix` (`helix`, `icons`, `minimal`, `ascii`).
 
 **Notifications & toasts** support semantic levels (`info`, `success`, `warn`,
-`error`, `progress`), optional titles, remaining-time progress bars in
-`flash-gui`, and history (`:notifications`, `:toast-dismiss`,
+`error`, `progress`), optional titles, and history (`:notifications`, `:toast-dismiss`,
 `:notify <level> <message>`). Customize placement (`toast-position`), borders
 (`toast-border`), icons (`toast-icons`), timeout (`toast-timeout-ms`), stack
 size (`toast-max`), and routing (`notifications`).

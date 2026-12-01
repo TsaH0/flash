@@ -1744,8 +1744,7 @@ impl SceneBuilder {
     }
 
     /// Renders floating notification toast cards at the configured `toast-position`,
-    /// with severity icon badges, optional titles, configurable borders, and a
-    /// remaining-time progress bar.
+    /// with severity icon badges, optional titles, and configurable borders.
     fn draw_floating_toasts(
         &mut self,
         editor: &Editor,
@@ -1773,7 +1772,6 @@ impl SceneBuilder {
             ToastPosition::BottomRight | ToastPosition::BottomLeft => vh - m.height - 16.0,
             ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => 14.0,
         };
-        let now_ns = editor.now().as_nanos();
 
         for toast in editor.toasts().iter().rev() {
             let level = toast.level.unwrap_or(ToastLevel::Info);
@@ -1792,7 +1790,7 @@ impl SceneBuilder {
             let max_body_w = (vw * 0.48).max(m.width * 16.0);
             let text_w = (overlay_width(&toast.text) as f32 * m.width).min(max_body_w);
             let card_w = (icon_w + title_w + text_w + pad_x * 2.0 + stripe_w + 6.0).min(vw - 24.0);
-            let card_h = m.height + pad_y * 2.0 + 3.0;
+            let card_h = m.height + pad_y * 2.0;
 
             let y = match pos {
                 ToastPosition::BottomRight | ToastPosition::BottomLeft => {
@@ -1813,7 +1811,9 @@ impl SceneBuilder {
                 }
             };
             let x = match pos {
-                ToastPosition::BottomRight | ToastPosition::TopRight => (vw - card_w - 16.0).max(12.0),
+                ToastPosition::BottomRight | ToastPosition::TopRight => {
+                    (vw - card_w - 16.0).max(12.0)
+                }
                 ToastPosition::BottomLeft | ToastPosition::TopLeft => 16.0,
                 ToastPosition::TopCenter => ((vw - card_w) * 0.5).max(12.0),
             };
@@ -1852,7 +1852,7 @@ impl SceneBuilder {
                 x + 4.0,
                 y + 5.0,
                 stripe_w,
-                card_h - 12.0,
+                card_h - 10.0,
                 rgba_from_srgb(accent_srgb, 0.96),
                 1.5,
             ));
@@ -1902,24 +1902,6 @@ impl SceneBuilder {
                 false,
                 false,
             );
-
-            // Remaining-time progress bar along the bottom edge of the card.
-            let total_ns = toast.due.as_nanos().saturating_sub(toast.created.as_nanos());
-            if total_ns > 0 {
-                let rem_ns = toast.due.as_nanos().saturating_sub(now_ns);
-                let frac = (rem_ns as f32 / total_ns as f32).clamp(0.0, 1.0);
-                let bar_w = ((card_w - 14.0) * frac).max(0.0);
-                if bar_w > 1.0 {
-                    self.overlay_quads.push(QuadInstance::rounded(
-                        x + 7.0,
-                        y + card_h - 3.5,
-                        bar_w,
-                        2.0,
-                        rgba_from_srgb(accent_srgb, 0.65),
-                        1.0,
-                    ));
-                }
-            }
         }
     }
 }
