@@ -5476,3 +5476,36 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   session with a probe program and `wl-paste`.
 - **Reopen if:** the terminal gets a reader (`wl-paste`, `xclip`,
   `pbpaste`), or a 500 ms stall is too long.
+
+## 167 — The second zip, reviewed: theme presets, inline diagnostics, rich toasts
+
+- **Date:** 2026-12-01 (owner: "look into the new zip ... review them and
+  merge them into our repo if you find them appropriate";
+  `flash-main-improved.zip`, based on `f83e537`).
+- **Decision:** merged through `review/zip-improved`: the zip as sent
+  (`da139f7`), then the review's fixes.
+  - **Kept:** 12 built-in theme presets (`theme` option, `:theme`,
+    `:theme-next`/`-prev`), a preset layer between the defaults and
+    plugins/user; Helix-style inline diagnostics (`inline-diagnostics*`,
+    `diagnostic-signs`, `:toggle-diagnostics`); leveled toasts with
+    titles, icons, positions, borders, history (`toast-*`,
+    `notifications`, `:notify`, `:toast-dismiss`, `:notifications`);
+    `scrolloff`, `color-column`, `indent-guides`, `render-whitespace`,
+    `popup-border`, `statusline-diagnostics`, `statusline-separator`,
+    `gui-cursor-animation`.
+  - **Fixed:** it did not build (an unimported `fmt`, a literal tab in a
+    char literal). `scrolloff` applied only without soft wrap; the
+    wrapped scroll now keeps the margin too.
+  - **Removed:** `gui-line-height` (nothing read it) and the GUI toast's
+    remaining-time bar (it read the editor's clock, which stands still
+    between events, so it stayed full).
+- **Known:** with the opt-in statusline plugin loaded, its `E2 W1` and
+  `statusline-diagnostics`' counts both show; set
+  `statusline-diagnostics = false` there. `color-column` is drawn only
+  without soft wrap. Inline diagnostics default to `all` (warnings and
+  up off the cursor line), a visible change from before.
+- **Evidence:** `editor::tests::scrolloff_keeps_context_lines_wrapped_or_not`
+  (fails on the zip as sent), `themes::tests`, `theme::tests::
+  preset_sits_between_defaults_and_user_overrides`, `toasts_tests`,
+  `diagnostics_tests::line_diagnostics_picks_highest_severity_and_counts_per_line`,
+  `render::tests::inline_diagnostics_render_next_to_lines_like_helix`.
