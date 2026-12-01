@@ -332,7 +332,7 @@ fn replay_reports_clipboard_read_errors() {
     press(&mut ed, "\" + q");
     assert!(
         ed.message()
-            .contains("reading the system clipboard comes with 11c")
+            .contains("this frontend cannot read the system clipboard")
     );
 }
 

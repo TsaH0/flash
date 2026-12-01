@@ -10,7 +10,9 @@ name = "flash-gui"
 path = "src/main.rs"
 
 [dependencies]
-arboard = "3.4"
+# `wayland-data-control`: without it arboard writes only the X11 (XWayland)
+# selection, which Wayland apps never see, so `space y` did nothing there.
+arboard = { version = "3.4", features = ["wayland-data-control"] }
 bytemuck = { version = "1.21", features = ["derive"] }
 compact_str.workspace = true
 cosmic-text = "0.13"
@@ -23,3 +25,6 @@ pollster = "0.4"
 unicode-segmentation.workspace = true
 wgpu = "24"
 winit = "0.30"
+
+[dev-dependencies]
+flash-pick.workspace = true
