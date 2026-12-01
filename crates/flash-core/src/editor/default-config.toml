@@ -856,6 +856,15 @@ esc = "prompt-no"
 "syntax.boolean" = { fg = "cyan" }
 "syntax.attribute" = { fg = "yellow" }
 "syntax.label" = { fg = "cyan" }
+"syntax.type.builtin" = { fg = "cyan" }
+"syntax.function.builtin" = { fg = "cyan" }
+"syntax.variable.builtin" = { fg = "red", modifiers = ["italic"] }
+"syntax.variable.parameter" = { fg = "bright-yellow" }
+"syntax.property" = { fg = "bright-blue" }
+"syntax.operator" = { fg = "cyan" }
+"syntax.punctuation" = { fg = "gray" }
+"syntax.module" = { fg = "yellow" }
+"syntax.namespace" = { fg = "yellow" }
 
 # Language servers (Stage 10, DECISIONS 061). Nothing starts unless the
 # user's config sets `lsp = true` in [options]. `roots`: files that mark
