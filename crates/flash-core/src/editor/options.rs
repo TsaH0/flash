@@ -84,6 +84,50 @@ impl OptionId {
     pub const GUI_FONT: OptionId = OptionId::at(29);
     /// The GUI's font size in logical pixels.
     pub const GUI_FONT_SIZE: OptionId = OptionId::at(30);
+    /// Built-in color theme preset name.
+    pub const THEME: OptionId = OptionId::at(31);
+    /// Helix-style inline diagnostics next to lines: off, cursor-line, or all.
+    pub const INLINE_DIAGNOSTICS: OptionId = OptionId::at(32);
+    /// Minimum severity shown inline on the cursor line: hint, info, warning, error.
+    pub const INLINE_DIAGNOSTICS_SEVERITY: OptionId = OptionId::at(33);
+    /// Minimum severity shown inline on non-cursor lines: disable, error, warning, info, hint.
+    pub const INLINE_DIAGNOSTICS_OTHER_LINES: OptionId = OptionId::at(34);
+    /// Maximum display width of an inline diagnostic message.
+    pub const INLINE_DIAGNOSTICS_MAX_LEN: OptionId = OptionId::at(35);
+    /// Prefix style for inline diagnostics: helix, icons, minimal, or ascii.
+    pub const INLINE_DIAGNOSTICS_PREFIX: OptionId = OptionId::at(36);
+    /// Show severity signs in the gutter for lines with LSP diagnostics.
+    pub const DIAGNOSTIC_SIGNS: OptionId = OptionId::at(37);
+    /// Toast notification screen placement.
+    pub const TOAST_POSITION: OptionId = OptionId::at(38);
+    /// Toast notification border style.
+    pub const TOAST_BORDER: OptionId = OptionId::at(39);
+    /// Show severity icons inside toast notifications: auto, on, or off.
+    pub const TOAST_ICONS: OptionId = OptionId::at(40);
+    /// Default toast lifetime in milliseconds.
+    pub const TOAST_TIMEOUT_MS: OptionId = OptionId::at(41);
+    /// Maximum simultaneous toasts shown at once.
+    pub const TOAST_MAX: OptionId = OptionId::at(42);
+    /// Notification routing mode: toasts, statusline, all, or off.
+    pub const NOTIFICATIONS: OptionId = OptionId::at(43);
+    /// Minimum context lines kept above and below the cursor when scrolling.
+    pub const SCROLLOFF: OptionId = OptionId::at(44);
+    /// Vertical ruler column (0 disables).
+    pub const COLOR_COLUMN: OptionId = OptionId::at(45);
+    /// Draw vertical indent guides in leading whitespace.
+    pub const INDENT_GUIDES: OptionId = OptionId::at(46);
+    /// Render visible whitespace characters: none, trailing, or all.
+    pub const RENDER_WHITESPACE: OptionId = OptionId::at(47);
+    /// Hover and completion popup border style.
+    pub const POPUP_BORDER: OptionId = OptionId::at(48);
+    /// Show compact LSP diagnostic error/warning counts on the status line.
+    pub const STATUSLINE_DIAGNOSTICS: OptionId = OptionId::at(49);
+    /// Separator glyph between status-line segments.
+    pub const STATUSLINE_SEPARATOR: OptionId = OptionId::at(50);
+    /// Enable Neovide-style smooth cursor animation in the GUI.
+    pub const GUI_CURSOR_ANIMATION: OptionId = OptionId::at(51);
+    /// GUI line height percentage (100 to 200).
+    pub const GUI_LINE_HEIGHT: OptionId = OptionId::at(52);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -154,7 +198,7 @@ pub enum CmdlinePosition {
     Bottom,
 }
 
-/// Command-line popup border style (`cmdline-border`).
+/// Popup / command-line border style (`cmdline-border`, `popup-border`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CmdlineBorder {
     #[default]
@@ -163,6 +207,97 @@ pub enum CmdlineBorder {
     Double,
     Heavy,
     None,
+}
+
+/// Helix-style inline diagnostics display mode (`inline-diagnostics`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum InlineDiagnosticsMode {
+    Off,
+    CursorLine,
+    #[default]
+    All,
+}
+
+/// Prefix decoration for inline diagnostic messages (`inline-diagnostics-prefix`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum InlineDiagnosticsPrefix {
+    #[default]
+    Helix,
+    Icons,
+    Minimal,
+    Ascii,
+}
+
+/// Toast notification placement (`toast-position`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ToastPosition {
+    #[default]
+    BottomRight,
+    TopRight,
+    TopLeft,
+    BottomLeft,
+    TopCenter,
+}
+
+/// Toast notification border style (`toast-border`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ToastBorder {
+    #[default]
+    Auto,
+    Rounded,
+    Single,
+    Double,
+    Heavy,
+    None,
+}
+
+/// Toast icon display mode (`toast-icons`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ToastIcons {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// Notification routing mode (`notifications`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NotificationMode {
+    #[default]
+    Toasts,
+    Statusline,
+    All,
+    Off,
+}
+
+/// Visible whitespace rendering mode (`render-whitespace`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RenderWhitespace {
+    #[default]
+    None,
+    Trailing,
+    All,
+}
+
+/// Statusline segment separator style (`statusline-separator`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StatuslineSeparator {
+    #[default]
+    Plain,
+    Pipe,
+    Dot,
+    Arrow,
+}
+
+impl StatuslineSeparator {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StatuslineSeparator::Plain => "  ",
+            StatuslineSeparator::Pipe => " │ ",
+            StatuslineSeparator::Dot => " · ",
+            StatuslineSeparator::Arrow => " › ",
+        }
+    }
 }
 
 /// Where a value is set.
@@ -184,6 +319,12 @@ pub struct ViewOptions {
     pub line_numbers: super::gutter::LineNumbers,
     pub cursor_line: bool,
     pub sign_column: super::gutter::SignColumn,
+    pub scrolloff: u8,
+    pub color_column: u16,
+    pub indent_guides: bool,
+    pub render_whitespace: RenderWhitespace,
+    pub inline_diagnostics: InlineDiagnosticsMode,
+    pub diagnostic_signs: bool,
 }
 
 impl Default for ViewOptions {
@@ -196,6 +337,12 @@ impl Default for ViewOptions {
             line_numbers: super::gutter::LineNumbers::Off,
             cursor_line: false,
             sign_column: super::gutter::SignColumn::Auto,
+            scrolloff: 0,
+            color_column: 0,
+            indent_guides: false,
+            render_whitespace: RenderWhitespace::None,
+            inline_diagnostics: InlineDiagnosticsMode::All,
+            diagnostic_signs: true,
         }
     }
 }
@@ -274,7 +421,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 31] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 53] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -481,6 +628,147 @@ impl Options {
                 "The GUI's font size in logical pixels; Ctrl + and Ctrl - zoom from it. flash-gui --font-size overrides it.",
                 OptionKind::Int { min: 8, max: 48 },
                 OptionValue::Int(15),
+            ),
+            (
+                "theme",
+                "Built-in color theme preset (user [theme] entries override individual scopes).",
+                OptionKind::choice(&crate::themes::BUILTIN_THEMES),
+                OptionValue::Choice(0),
+            ),
+            (
+                "inline-diagnostics",
+                "Show Helix-style inline diagnostic messages next to lines: off, cursor-line, or all.",
+                OptionKind::choice(&["off", "cursor-line", "all"]),
+                OptionValue::Choice(2),
+            ),
+            (
+                "inline-diagnostics-severity",
+                "Minimum severity for inline diagnostics on the cursor line: hint, info, warning, or error.",
+                OptionKind::choice(&["hint", "info", "warning", "error"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "inline-diagnostics-other-lines",
+                "Minimum severity for inline diagnostics on non-cursor lines: disable, error, warning, info, or hint.",
+                OptionKind::choice(&["disable", "error", "warning", "info", "hint"]),
+                OptionValue::Choice(2),
+            ),
+            (
+                "inline-diagnostics-max-len",
+                "Maximum display columns for an inline diagnostic message before truncation.",
+                OptionKind::Int { min: 20, max: 240 },
+                OptionValue::Int(80),
+            ),
+            (
+                "inline-diagnostics-prefix",
+                "Prefix decoration for inline diagnostics: helix (■/▲/●/◆), icons (✖/▲/ℹ/✦), minimal (│), or ascii (E:/W:/I:/H:).",
+                OptionKind::choice(&["helix", "icons", "minimal", "ascii"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "diagnostic-signs",
+                "Show severity signs in the gutter for lines with LSP diagnostics.",
+                OptionKind::Bool,
+                OptionValue::Bool(true),
+            ),
+            (
+                "toast-position",
+                "Screen placement for toast notifications: bottom-right, top-right, top-left, bottom-left, or top-center.",
+                OptionKind::choice(&[
+                    "bottom-right",
+                    "top-right",
+                    "top-left",
+                    "bottom-left",
+                    "top-center",
+                ]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "toast-border",
+                "Border style for toast notifications: auto, rounded, single, double, heavy, or none.",
+                OptionKind::choice(&["auto", "rounded", "single", "double", "heavy", "none"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "toast-icons",
+                "Show severity icons inside toast notifications: auto, on, or off.",
+                OptionKind::choice(&["auto", "on", "off"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "toast-timeout-ms",
+                "Default duration in milliseconds before a toast notification fades out.",
+                OptionKind::Int {
+                    min: 500,
+                    max: 60_000,
+                },
+                OptionValue::Int(3000),
+            ),
+            (
+                "toast-max",
+                "Maximum number of toast notifications displayed simultaneously.",
+                OptionKind::Int { min: 1, max: 10 },
+                OptionValue::Int(3),
+            ),
+            (
+                "notifications",
+                "Where built-in notifications appear: toasts, statusline, all, or off.",
+                OptionKind::choice(&["toasts", "statusline", "all", "off"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "scrolloff",
+                "Minimum lines kept visible above and below the cursor when scrolling.",
+                OptionKind::Int { min: 0, max: 50 },
+                OptionValue::Int(0),
+            ),
+            (
+                "color-column",
+                "Column at which to draw a vertical ruler guide in ui.ruler (0 disables).",
+                OptionKind::Int { min: 0, max: 300 },
+                OptionValue::Int(0),
+            ),
+            (
+                "indent-guides",
+                "Draw subtle vertical indent guides (│) in leading whitespace.",
+                OptionKind::Bool,
+                OptionValue::Bool(false),
+            ),
+            (
+                "render-whitespace",
+                "Render visible whitespace symbols (· for spaces, → for tabs): none, trailing, or all.",
+                OptionKind::choice(&["none", "trailing", "all"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "popup-border",
+                "Border style for hover and completion popups: rounded, single, double, heavy, or none.",
+                OptionKind::choice(&["rounded", "single", "double", "heavy", "none"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "statusline-diagnostics",
+                "Show compact LSP error and warning counts on the status line when non-zero.",
+                OptionKind::Bool,
+                OptionValue::Bool(true),
+            ),
+            (
+                "statusline-separator",
+                "Separator between status-line segments: plain, pipe (│), dot (·), or arrow (›).",
+                OptionKind::choice(&["plain", "pipe", "dot", "arrow"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "gui-cursor-animation",
+                "Enable Neovide-style smooth cursor spring animation in flash-gui.",
+                OptionKind::Bool,
+                OptionValue::Bool(true),
+            ),
+            (
+                "gui-line-height",
+                "Line height percentage in flash-gui (100 to 200).",
+                OptionKind::Int { min: 100, max: 200 },
+                OptionValue::Int(120),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
@@ -776,6 +1064,22 @@ impl Options {
                 Some(OptionValue::Choice(2)) => super::gutter::LineNumbers::Relative,
                 _ => super::gutter::LineNumbers::Off,
             },
+            scrolloff: u8::try_from(int(OptionId::SCROLLOFF)).unwrap_or(0),
+            color_column: u16::try_from(int(OptionId::COLOR_COLUMN)).unwrap_or(0),
+            indent_guides: self.get(OptionId::INDENT_GUIDES, view, doc)
+                == Some(OptionValue::Bool(true)),
+            render_whitespace: match self.get(OptionId::RENDER_WHITESPACE, view, doc) {
+                Some(OptionValue::Choice(1)) => RenderWhitespace::Trailing,
+                Some(OptionValue::Choice(2)) => RenderWhitespace::All,
+                _ => RenderWhitespace::None,
+            },
+            inline_diagnostics: match self.get(OptionId::INLINE_DIAGNOSTICS, view, doc) {
+                Some(OptionValue::Choice(0)) => InlineDiagnosticsMode::Off,
+                Some(OptionValue::Choice(1)) => InlineDiagnosticsMode::CursorLine,
+                _ => InlineDiagnosticsMode::All,
+            },
+            diagnostic_signs: self.get(OptionId::DIAGNOSTIC_SIGNS, view, doc)
+                != Some(OptionValue::Bool(false)),
         }
     }
 

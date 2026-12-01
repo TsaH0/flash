@@ -3221,3 +3221,53 @@ fn a_long_suggestion_name_is_cut_to_the_description_column() {
         "{columns:?}\n{rows:#?}"
     );
 }
+
+#[test]
+fn inline_diagnostics_render_next_to_lines_like_helix() {
+    use flash_core::lsp::{Diagnostic, Diagnostics, Severity};
+    use flash_core::syntax::LanguageInfo;
+    let mut ed = Editor::new(80, 4);
+    ed.register_language(
+        LanguageInfo {
+            name: "rust".into(),
+            extensions: vec!["rs".into()],
+            first_lines: vec![],
+        },
+        flash_core::Owner::BUILTIN,
+    )
+    .unwrap();
+    ed.load_config("test", Some("[options]
+lsp = true
+"));
+    let doc = ed.open(Text::from("let a = b;
+let c = 1;
+"), Some("a.rs".into()));
+    ed.open_view(doc).unwrap();
+    ed.take_requests();
+    ed.lsp_attached(doc, 1);
+    let revision = ed.document(doc).unwrap().revision();
+    ed.lsp_diagnostics(Diagnostics {
+        doc,
+        session: 1,
+        attachment: ed.document(doc).unwrap().lsp_attachment().unwrap(),
+        revision,
+        items: vec![Diagnostic {
+            start: 8,
+            end: 9,
+            severity: Severity::Error,
+            message: "cannot find value `b`".into(),
+        }],
+        dropped: 0,
+    });
+    let row0 = screen(&ed).row(0).to_owned();
+    assert!(
+        row0.contains("cannot find value `b`"),
+        "expected inline diagnostic next to line 0, got {row0:?}"
+    );
+    ed.toggle_inline_diagnostics();
+    let row0_off = screen(&ed).row(0).to_owned();
+    assert!(
+        !row0_off.contains("cannot find value `b`"),
+        "expected inline diagnostic hidden after toggle, got {row0_off:?}"
+    );
+}

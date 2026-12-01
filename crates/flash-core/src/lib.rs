@@ -28,6 +28,7 @@ pub mod term;
 pub mod text;
 pub mod textobject;
 pub mod theme;
+pub mod themes;
 pub mod trace;
 pub mod transaction;
 pub mod width;
@@ -53,15 +54,19 @@ pub use editor::{
     EditorError, EditorEvent, Effects, Event, EventKinds, FloatLayout, FsOp, Geometry, GrantDir,
     GrantSet, Gutter, HookFilter, HookId, IoAnswer, KeyCode, KeyError, KeyEvent, KeySeq, Keymap,
     Label, LineCol, LineNumbers, LocalTarget, MAX_PANES, MAX_PICK_ITEMS, MAX_PLUGIN_EVENTS,
-    MAX_PLUGIN_TIMERS, MAX_SEGMENT_CELLS, MAX_SEGMENTS, MAX_TOAST_BYTES, MAX_TOASTS, MAX_VIEW_KEYS,
+    InlineDiagnosticsMode, InlineDiagnosticsPrefix, LineDiagnostic, MAX_PLUGIN_TIMERS,
+    MAX_SEGMENT_CELLS, MAX_SEGMENTS, MAX_TOAST_BYTES, MAX_TOAST_HISTORY, MAX_TOASTS, MAX_VIEW_KEYS,
+    NotificationMode,
     MIN_TEXT_WIDTH, MarkerApiError, ModeError, ModeFlags, ModeId, ModeInfo, Modes, Modifiers,
     OpenTarget, OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options, Owner,
     OwnerError, PaneSpec, PanelId, PanelKind, PanelShown, PanelSpec, PendingKeys, PickSpec, Place,
     PluginIoOp, PluginLsp, PluginOp, Prompt, PromptKind, ProposeError, Rect, RegistrySlots,
     Request, Resolved, SEARCH_INLINE_MAX, SIGN_WIDTH, SUGGESTIONS_MAX, SaveSnapshot, Scope,
     ScratchSpec, SearchDone, SearchJob, SecretSource, SecretValue, SegmentError, SegmentFn,
-    Separator, ShellAction, SignColumn, Size, Step, SuggestionKind, TOAST_DEFAULT, TOAST_MAX,
-    Toast, ToastError, View, ViewId, ViewOptions, ViewStateError, bundled_source, file_lines,
+    RenderWhitespace, Separator, ShellAction, SignColumn, Size, StatuslineSeparator, Step,
+    SuggestionKind, TOAST_DEFAULT, TOAST_MAX, Toast, ToastBorder, ToastError, ToastHistoryEntry,
+    ToastIcons, ToastLevel, ToastPosition, View, ViewId, ViewOptions, ViewStateError,
+    bundled_source, file_lines,
     key_name, layout_docks, layout_float, parse_key, parse_sequence, valid_secret_name,
 };
 pub use layout::{Layout, LayoutConfig, Location, Row};
@@ -74,3 +79,4 @@ pub use run::{
 pub use selection::{Range, Selection, SelectionError};
 pub use text::{ByteChunks, Direction, Text, TextBuilder, TextError, TextSlice};
 pub use transaction::{Transaction, TransactionError};
+pub use themes::{BUILTIN_THEMES, ThemePreset, builtin_theme, builtin_theme_presets};
