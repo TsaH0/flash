@@ -5531,3 +5531,251 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
   - The TUI's border glyphs are a struct, not a 6-tuple.
 - **Evidence:** `flash-syntax` `tests::specific_captures_win_over_broad_ones`
   (fails before).
+
+## 169 — An attached server keeps the sign column; Esc no longer moves the text
+
+- **Date:** 2026-12-01 (owner: "diagnostics constantly displace screen
+  left and right when normal and insert mode change").
+- **Cause:** with `sign-column = auto`, DECISIONS 167's `diagnostic-signs`
+  showed the two-cell column only while the document had diagnostics.
+  Diagnostics arriving in insert mode are held until it is left
+  (2026-11-30), so the column appeared or went at `Esc`, shifting the text
+  two cells (and, with soft wrap, rewrapping it).
+- **Decision:** in `auto`, the column is also kept while a language server
+  is attached and has not given up, diagnostics or not (as Helix keeps its
+  diagnostics column). Documents without a server, `diagnostic-signs =
+  false`, and `sign-column = no` are as before.
+- **Evidence:** `lsp_tests::the_sign_column_does_not_come_and_go_with_diagnostics`
+  (fails before). The TUI popup tests pin `sign-column = "no"`: their
+  columns are the text's.
+
+## 170 — `:cd` and `:pwd`, with directory suggestions
+
+- **Date:** 2026-12-02 (owner: "add a :cd <dir> command to change Flash's
+  working directory, which space F, file opening and the terminal would
+  then use … like emacs c-x c-f but just for directories … with
+  suggestions").
+- **Decision:** `:cd <dir>` (`change-current-directory`) and `:pwd`
+  (`show-directory`), as Helix names them; `:cd` alone goes home, `:cd -`
+  back. The core reads no file system: it asks the frontend to change
+  directory (`Request::ChangeDir`, canonical, must be a directory; the
+  process's directory changes too) and to list one (`Request::ListDir`,
+  subdirectories and links to them, at most `DIR_LIST_MAX` = 4096). The
+  change runs on the I/O worker, so it runs after the saves and opens asked
+  before it. The listing runs on the main thread, before the next key: on
+  the worker, its answer came after keys already queued, so `:cd sr` Tab
+  Tab Enter typed in one burst (tmux, a fast typist) found no suggestions
+  and changed to `sr` (manual run). A hung mount can stall a listing; one
+  directory, bounded, is the cost taken.
+  - **Open documents stay where they are:** their relative paths are made
+    absolute against the old directory when `:cd` is asked and again when
+    it is done (an open asked before it completes before it). `:cd` is
+    refused while a save is still running.
+  - **What follows it:** `Space F`, `Space f`'s workspace root, global
+    search, relative `:o`/`:w`, a command run with no document directory,
+    and the plugins' start directory: `path.start()`, `.` grants and a
+    run's default `cwd` (`Plugins::sync_working_dir`, after each pass of
+    requests). So a terminal or lazygit started after `:cd` starts there;
+    one already running keeps its shell.
+  - **Plugins may not `:cd`:** their `.` grants would move with it.
+  - **Suggestions:** after `cd `, the names in the typed directory part
+    (`~/`, `/`, relative), ranked as command names (prefix, substring,
+    subsequence); hidden ones once a `.` is typed. Tab cycles as for
+    commands; Tab onto the only match takes it as typed, so the next Tab
+    goes on inside it (Emacs' `C-x C-f`). The listing is asked once per
+    directory, after the event that typed it; a late answer for another
+    directory is dropped.
+- **Evidence:** `workdir_tests` (15), `requests_tests::list_dirs_*`,
+  `change_dir_refuses_*`, `a_listing_answers_the_cd_line_it_was_asked_for`,
+  `plugins_tests::plugins_start_from_the_working_directory_after_a_cd`, pty
+  `cd_keeps_open_files_and_opens_new_ones_from_the_new_directory` (fails
+  with the paths left relative: the save asked right after `:cd` goes to
+  `sub/a.txt`) and `cd_completes_a_directory_typed_in_one_burst` (fails
+  3/3 with the listing on the I/O worker).
+
+## 171 — rustfmt formats for the crate's edition
+
+- **Date:** 2026-12-02 (owner: "shows rustfmt error let chains").
+- **Cause:** the format plugin gave rustfmt `--edition` from
+  `format-rust-edition`, default 2021; Flash's own crates are 2024
+  (`edition.workspace = true`), and rustfmt for 2021 refuses let chains:
+  every format and format-on-save of them failed.
+- **Decision:** the edition is what cargo fmt would give: the nearest
+  `Cargo.toml` with a `[package]`, up from the file within the start
+  directory (the plugin's `fs.read:.`); its `edition`, its workspace's
+  `[workspace.package]` one when inherited (`edition.workspace = true` or
+  `{ workspace = true }`), or 2015 when it names none. The option is now
+  only the fallback when no `Cargo.toml` says. A path the view keeps
+  relative (`flash src/a.rs`) is taken from the start directory. Read as
+  lines, not TOML: only these keys.
+- **Evidence:** `plugins_tests::rustfmt_takes_the_edition_a_workspace_member_inherits`,
+  `rustfmt_takes_the_package_edition_else_the_option`,
+  `rustfmt_finds_the_edition_of_a_file_opened_by_a_relative_path` (all
+  fail before), `F.cargo_edition` cases in
+  `format_edits_are_minimal_and_lsp_edits_count_utf16`; manual run:
+  `:format` on `crates/flash-core/src/editor/commands.rs` with the real
+  rustfmt, no error.
+
+## 172 — `cp-open` lists every problem, from any file
+
+- **Date:** 2026-12-02 (owner: "space m o is not working properly in
+  here", "it was not showing all problems").
+- **Decision:**
+  - **A problem does not end the workspace scan.** cptui had made `~/cp`
+    itself a problem (for `~/cp/main.cpp`), and `list_problems` stopped
+    descending at the first problem it found, so the picker listed one
+    problem of 30. A problem directory is recorded and its subdirectories
+    scanned as before (still skipping `tests`, `solutions` and hidden
+    ones, to depth 3).
+  - **The open file only orders the list.** `cp-open` looked up the
+    focused file's problem to list its contest first; from a file outside
+    the workspace (no `fs.read` grant there) that lookup raised "may not
+    read", and no picker opened. The lookup's failure now orders nothing.
+- **Evidence:** `cp_open_lists_the_problems_inside_a_workspace_that_is_one_too`
+  and `cp_open_picks_a_problem_from_a_file_outside_the_workspace`, each
+  failing before its fix; 1899 tests pass.
+
+## 173 — CP keys under `space c p`; toggle-comments on `space m`
+
+- **Date:** 2026-12-02 (owner: "change space m to space cp and change
+  space c to something else maybe space m").
+- **Decision:** the CP plugin's keys move from `space m <key>` to
+  `space c p <key>` (the owner's Neovim keys); `space t` stays.
+  `toggle-comments` moves from `space c` to `space m` in normal and select
+  mode, so `space c` is free to be a prefix; `space A-c` and `C-c` are
+  unchanged. Parity: Helix's `space c` rows are class R (owner moved
+  them), and `space m` has flash-only rows. `parity.tsv` is edited by
+  hand: `classify.py`'s output had already drifted from the committed
+  table (insert `C-a`/`C-b`/`C-e`, `g r` and others), so it was not
+  regenerated.
+- **Evidence:** the comment and CP tests press the new keys; 1899 tests
+  pass.
+
+## 174 — Terminal panes and tabs in zellij's keys on Alt; `C-\` leaves a terminal
+
+- **Date:** 2026-12-02 (owner: "add terminal multiplexer like tmux …
+  with zellij like shortcuts … a terminal in same tab and also a new tab
+  with terminal … change through tabs (using space b) … change from
+  insert to normal mode in terminal using c-\").
+- **Decision:**
+  - **A tab is a buffer.** Flash has no tab pages; `space b` lists
+    buffers, so a "terminal tab" is a listed terminal buffer shown in the
+    focused tile, and a "terminal in the same tab" is a terminal in a new
+    tile (split). The terminal plugin does both on the plugin API.
+  - **Keys, zellij's prefixes on Alt as one-shot sequences** (normal
+    and terminal modes; owner, the same day: "make all this terminal
+    shortcuts like alt p n alt t … instead of control … for normal mode
+    keep it c-\"): `A-p n/d/r/x/h/j/k/l` (pane: new, down, right,
+    close, focus), `A-t n/x/h/l` (tab: new, close, previous/next buffer),
+    `A-h/j/k/l` focus, `A-n` a new pane in terminal mode only. `A-p x`
+    closes the tile (a shell ends with its last pane); `A-t x` closes
+    the shell but keeps its tile, showing the previous buffer (found in
+    the manual run: closing a tab in a split collapsed the split) (in normal
+    mode it is Helix's unimplemented `select_next_sibling`). zellij's
+    modes are sticky; a sequence was chosen so nothing else changes, and
+    a lone `A-p`/`A-t` in a shell still reaches it (abandoned-sequence
+    rule, after the plugin's 200 ms timeout or with the next key) instead
+    of being swallowed as zellij does without lock mode *(call)*. On
+    Alt, shells keep their `C-p` (history) and `C-t` (fzf) at once, and
+    Flash runs inside zellij without clashing with its Ctrl modes; normal
+    mode's `A-p` is Helix's unimplemented `select_prev_sibling` (parity
+    row stays "unbound"; a user binding wins).
+  - **`C-\` leaves the terminal mode** (core `[keys.terminal]`, beside
+    `esc esc`), and `C-4`: crossterm reads the legacy byte 0x1c as `C-4`
+    (as 0x1f is `C-7`, DECISIONS 162).
+  - **A plugin's pane that takes the focus in normal mode enters the
+    terminal mode** (zellij's panes always take keys; Snacks' terminal
+    has `auto_insert`). `C-\` keeps normal mode until the focus leaves.
+  - **Core/API additions:** `ed:terminal{listed}`; `ed:show(buf,
+    {target = here|split|vsplit|auto})` (own buffers only; `auto` splits
+    beside when the tile is wider than twice its height, a cell being
+    about twice as tall as wide); the `view-focused` event (kind
+    `view-focus`, not in `all`, queued only when subscribed).
+  - **Fixes found on the way:** `g n` / `g p` showed a plugin's
+    unlisted buffers (a panel's, the dock terminal's) in a tile; they
+    now skip them, as the buffer picker does. A listed scratch buffer
+    with no view is in the buffer picker. Closing the only tile's buffer
+    while a panel had the focus left no tile at all (and a refocus could
+    pick a panel's pane to show as a tile): a hidden non-panel view
+    fills the screen again.
+  - **Per-plugin terminal cap 8 → 16** (32 in all unchanged): the dock,
+    lazygit and panes/tabs share one plugin.
+- **Why:** the owner's tmux/zellij workflow inside the editor, with the
+  least new surface: the terminals, the tiling and the buffer list all
+  existed; only showing a plugin buffer in a tile and hearing focus
+  changes were missing.
+- **Evidence:** core tests in `terminal_tests.rs` (`C-\`, show/split/
+  auto, buffer picker, `g n`, refocus, focus events; the `g n` and
+  refocus tests fail without their fixes), API tests for `ed:show` and
+  `view-focus`, and bundled-plugin tests with real shells (tabs, panes,
+  Alt focus, close, exit). A stress test opens and closes 150 shells
+  (tabs, panes, exits): views, buffers, live PTYs and tiles return to
+  the baseline, the plugin VM grows under 64 KiB, and no thread is left.
+- **Later the same day (owner: "alt p x not working" in the GUI; "also
+  alt t … check if everything works"; "switch … panes using c-{h,j,k,l}";
+  "even in insert mode … those shortcuts work"):**
+  - **Why `A-p x` failed from a shell:** the plugin set
+    `sequence-timeout-ms` = 200 on its panes for the lone `esc`, so a
+    person's pause between `A-p` and `x` sent `A-p` to the shell; and
+    with Alt still held the second key is `A-x`, which was unbound.
+    Now the core's new option **`terminal-esc-timeout-ms`** (200) times
+    only a pending `esc` in the terminal mode; every other sequence
+    there keeps `sequence-timeout-ms` (1000), and the plugin sets no
+    timeout. Each `A-p X` / `A-t X` is also bound as `A-p A-X`.
+  - **`C-h/j/k/l` move between panes** in normal and terminal modes
+    (vim-tmux-navigator's keys; free in Helix's normal mode). In a shell
+    they take `C-l`/`C-k` *(call; the owner asked for them there)*. Not in
+    insert mode, where `C-h/j/k` already edit.
+  - **The Alt keys in insert mode too** (all 41 of them).
+  - **Focus after a close:** the core focused the first tile; now the
+    tile before the closed one in tiling order, the last for the first
+    (Helix's `Tree::prev`), so closing a pane focuses its neighbour (the
+    manual run: after closing a lower-right pane the focus jumped to the
+    left file, and the next `A-t n` replaced the file).
+  - **Evidence:** core tests for the esc-only timeout, the option and
+    the focus order; plugin tests for held Alt, a 600 ms pause from a
+    shell, every `A-t` key, `C-h/j/k/l`, and insert mode.
+
+## 175 — A review of 169–174 before committing them
+
+The owner asked for a rigorous review, fixes, then a commit and push
+(2026-12-02). The review read the uncommitted diff (DECISIONS 169–174)
+and found five things. Each was checked against the code: four were
+real and are fixed test-first (each test failed first), one is a
+trade-off and is documented.
+
+- **A relative document's server got the wrong path around `:cd`
+  (170).** `apply_lsp` sent the document's path as typed (`src/a.rs`).
+  The LSP client made it absolute against the *process's* directory,
+  which a `:cd` finishing on the I/O worker may already have moved. Now
+  it sends `self.absolute(path)`, against the editor's own directory.
+  That also fixes the second finding: after `:cd` anchored the
+  document's path, the stored attachment path (relative) no longer
+  matched, so the next `:set` or an edit near the top reattached the
+  document. Diagnostics were cleared, a completion popup closed and its
+  call was dropped. Both paths are now the same absolute one. Test:
+  `a_relative_document_attaches_by_the_editors_directory_and_cd_keeps_it_attached`.
+- **rustfmt fell back to 2021 after `:cd` into a member crate (171).**
+  The edition walk stops at the start directory, which follows `:cd`,
+  so a member's `edition.workspace = true` never reached the root.
+  2021 then rejects let chains. An inherited edition that is out of
+  reach is now taken as the newest (2024), which parses older
+  editions' code. The prefix check also handles a start directory of
+  `/` (after `:cd /`), where `start .. "/"` was `//`. Test:
+  `rustfmt_after_cd_into_a_member_crate_does_not_fall_back_to_2021`.
+- **`A-t x` with nothing else for the tile to show (174).** The tab's
+  shell was closed under the last view, which left an editor with no
+  view and no quit. Now `A-t x` checks whether `goto-previous-buffer`
+  changed the focused tile's buffer. If it did not, it closes as `A-p x`
+  does (on the last view, Flash quits). The reviewer's exact case (no
+  file, `A-p r`, `A-t x`) did not reproduce: the `[scratch]` buffer is
+  shown and the split stays. Test:
+  `alt_t_x_on_the_only_buffer_closes_like_a_pane_and_never_leaves_no_view`.
+- **Kept, documented: Alt keys in insert mode vs a fast `esc`.**
+  Without the kitty keyboard protocol (and in tmux within
+  `escape-time`, 500 ms by default), `esc` followed quickly by `j` is
+  read as `A-j`. In insert mode that now moves to another pane instead
+  of going down a line in normal mode. The owner asked for these keys
+  in insert mode. The remedy is the terminal's: `set -sg escape-time
+  10` in tmux, or a terminal with the kitty protocol (the GUI has no
+  such ambiguity).

@@ -356,8 +356,11 @@ function M.list_problems(ed)
         local p = M.load_problem(ed, dir)
         if p then
             out[#out + 1] = p
-            return
         end
+        -- A problem does not end the scan: cptui can make the workspace
+        -- itself one (for ~/cp/main.cpp), with every other problem inside
+        -- it (owner's report, 2026-12-02). Its tests, solutions and hidden
+        -- directories are still skipped below.
         if depth == 0 then
             return
         end

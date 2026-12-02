@@ -5,16 +5,35 @@
 //! as [`Request::TerminalInput`]. Closing the buffer (its owner unloading
 //! included) asks the frontend to end the program
 //! ([`Request::TerminalClose`]).
+//!
+//! A plugin shows its buffers in tiles too ([`Editor::show_buffer`]): a
+//! terminal as a pane beside the others, or in the focused tile as a
+//! "tab" the buffer picker lists (DECISIONS 174).
 
+use super::commands::{OpenTarget, Place};
 use super::mode::ModeId;
 use super::scratch::ScratchSpec;
 use super::{DocumentId, Editor, EditorError, Effects, KeyEvent, Owner, Request, ViewId};
 use crate::term::{TermScreen, encode_key, encode_paste};
 use crate::text::Text;
 
-/// Terminals open at once, in all, and per plugin.
+/// Terminals open at once, in all, and per plugin (panes and tabs
+/// included: DECISIONS 174).
 pub const MAX_TERMINALS: usize = 32;
-pub const MAX_TERMINALS_PER_OWNER: usize = 8;
+pub const MAX_TERMINALS_PER_OWNER: usize = 16;
+
+/// Where [`Editor::show_buffer`] puts a buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowAt {
+    /// In the focused tile (the tile a focused panel took the focus
+    /// from), reusing a hidden view of the buffer if it has one.
+    Here,
+    /// A new tile beside (`vertical`) or below the focused one, focused.
+    Split { vertical: bool },
+    /// [`ShowAt::Split`] along the focused tile's longer side
+    /// ([`Editor::split_beside_is_squarer`]).
+    Auto,
+}
 
 impl Editor {
     /// A new terminal buffer for `owner`, named `title`, with a blank
@@ -24,6 +43,7 @@ impl Editor {
         owner: Owner,
         title: &str,
         (cols, rows): (u16, u16),
+        listed: bool,
     ) -> Result<DocumentId, EditorError> {
         if self.terminals.len() >= MAX_TERMINALS {
             return Err(EditorError::Plugin("at most 32 terminals"));
@@ -34,7 +54,7 @@ impl Editor {
             .filter(|&d| self.scratch_owner(d) == Some(owner))
             .count();
         if theirs >= MAX_TERMINALS_PER_OWNER {
-            return Err(EditorError::Plugin("at most 8 terminals per plugin"));
+            return Err(EditorError::Plugin("at most 16 terminals per plugin"));
         }
         let doc = self.open_scratch(
             owner,
@@ -43,12 +63,60 @@ impl Editor {
                 text: Text::from(""),
                 language: None,
                 read_only: true,
-                listed: false,
+                listed,
             },
         )?;
         self.terminals
             .insert(doc, TermScreen::blank(cols.max(1), rows.max(1)));
         Ok(doc)
+    }
+
+    /// Shows `owner`'s buffer `doc` in a tile ([`ShowAt`]), focused; the
+    /// view showing it.
+    pub fn show_buffer(
+        &mut self,
+        owner: Owner,
+        doc: DocumentId,
+        at: ShowAt,
+    ) -> Result<ViewId, EditorError> {
+        if self.scratch_owner(doc) != Some(owner) {
+            return Err(EditorError::Plugin("not a buffer of this plugin"));
+        }
+        let place = match at {
+            ShowAt::Here => Place::Focused,
+            ShowAt::Split { vertical } => Place::Split { vertical },
+            ShowAt::Auto => Place::Split {
+                vertical: self.split_beside_is_squarer(),
+            },
+        };
+        let view = self.place_document(
+            doc,
+            OpenTarget {
+                origin: self.focus,
+                place,
+                at: None,
+                visit: None,
+            },
+        )?;
+        // `place_document` leaves the focus where the user put it when
+        // the origin is elsewhere; a plugin showing a buffer wants it.
+        if self.focus != Some(view) {
+            self.set_focus(view)?;
+        }
+        Ok(view)
+    }
+
+    /// Whether splitting the focused tile beside it (rather than below)
+    /// leaves squarer panes: a cell is about twice as tall as it is wide,
+    /// so a tile wider than twice its height splits beside.
+    pub fn split_beside_is_squarer(&self) -> bool {
+        let Some(at) = self.tile_focus() else {
+            return true;
+        };
+        self.tiles
+            .iter()
+            .find(|&&(v, _)| v == at)
+            .is_none_or(|&(_, r)| u32::from(r.width) > 2 * u32::from(r.height))
     }
 
     /// Whether `doc` is a terminal.

@@ -226,4 +226,32 @@ function M.apply_lsp(text, edits)
     return table.concat(out)
 end
 
+-- What a Cargo.toml says of the edition (owner 2026-12-02: rustfmt told
+-- 2021 rejected a 2024 crate's let chains): `package` (it has one), its
+-- `edition`, whether it `inherits` the workspace's, and the
+-- `[workspace.package]` edition. Lines, not TOML: enough for these keys.
+function M.cargo_edition(text)
+    local out = { package = false }
+    local section = nil
+    for line in string.gmatch(text, "[^\n]+") do
+        line = string.gsub(line, "%s+#.*$", "")
+        local name = string.match(line, "^%s*%[%s*([^%]]-)%s*%]")
+        if name then
+            section = name
+            out.package = out.package or name == "package"
+        else
+            local value = string.match(line, "^%s*edition%s*=%s*[\"']([^\"']+)[\"']")
+            local inherits = string.match(line, "^%s*edition%.workspace%s*=%s*true")
+                or string.match(line, "^%s*edition%s*=%s*{%s*workspace%s*=%s*true")
+            if section == "package" then
+                out.edition = out.edition or value
+                out.inherits = out.inherits or inherits ~= nil
+            elseif section == "workspace.package" then
+                out.workspace_edition = out.workspace_edition or value
+            end
+        end
+    end
+    return out
+end
+
 return M

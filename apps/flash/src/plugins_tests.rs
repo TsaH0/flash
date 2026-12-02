@@ -1593,8 +1593,8 @@ fn cp_judges_a_problem_ac_wa_tle_re_and_q_closes_the_results() {
     assert!(pane(&ed, 1).contains("INPUT #2\n1 1"));
     keys(&mut ed, &mut plugins, "q");
     assert_eq!(ed.panels().count(), 0);
-    // space m v shows it again; esc closes it too.
-    keys(&mut ed, &mut plugins, "space m v");
+    // space c p v shows it again; esc closes it too.
+    keys(&mut ed, &mut plugins, "space c p v");
     assert_eq!(ed.panels().count(), 1);
     keys(&mut ed, &mut plugins, "esc");
     assert_eq!(ed.panels().count(), 0);
@@ -1744,6 +1744,12 @@ fn cp_compiles_cpp_and_reports_a_compile_error() {
         "#include <iostream>\nint main(){int n;std::cin>>n;std::cout<<n;}\n",
     )
     .unwrap();
+    // Run from the source itself: main.py beside it is not this problem's.
+    let cpp = p.join("main.cpp");
+    ed.open_document(flash_core::Document::from_loaded(
+        flash_core::file::load(&cpp).unwrap(),
+        cpp,
+    ));
     keys(&mut ed, &mut plugins, "space t");
     assert_eq!(
         cp_verdicts(&ed),
@@ -1762,7 +1768,7 @@ fn cp_compiles_cpp_and_reports_a_compile_error() {
 fn cp_testcases_are_added_edited_duplicated_and_deleted_in_cptuis_files() {
     let (_d, _home, p, mut ed, mut plugins) = cp_session(SUM, &[("2 3\n", "5\n")], None);
     // A new testcase in the editor: input, C-tab, expected, C-q.
-    keys(&mut ed, &mut plugins, "space m a");
+    keys(&mut ed, &mut plugins, "space c p a");
     assert_eq!(ed.panels().count(), 1, "{}", ed.message());
     keys(&mut ed, &mut plugins, "4 space 4 C-tab 8 C-q");
     assert_eq!(ed.panels().count(), 0, "{}", ed.message());
@@ -1786,6 +1792,114 @@ fn cp_testcases_are_added_edited_duplicated_and_deleted_in_cptuis_files() {
         pane(&ed, 1)
     );
     assert!(!p.join("tests/3.in").exists());
+}
+
+#[test]
+fn cp_convert_runs_the_original_file_without_moving_it() {
+    let (_d, home, _, mut ed, mut plugins) = cp_session(SUM, &[], None);
+    for (name, source) in [
+        ("solve.py", "print(int(input()) * 2)\n"),
+        (
+            "solve.cpp",
+            "#include <iostream>\nint main(){int x;std::cin>>x;std::cout<<2*x;}\n",
+        ),
+    ] {
+        let path = home.join(name);
+        fs::write(&path, source).unwrap();
+        ed.open_document(flash_core::Document::from_loaded(
+            flash_core::file::load(&path).unwrap(),
+            path.clone(),
+        ));
+        keys(&mut ed, &mut plugins, "space c p c space c p a");
+        assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+        keys(&mut ed, &mut plugins, "3 C-tab 6 C-q space c p c space t");
+        assert_eq!(cp_verdicts(&ed), ["AC"], "{}", pane(&ed, 1));
+        keys(&mut ed, &mut plugins, "q");
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
+    }
+    assert!(!home.join("tests").exists());
+}
+
+/// The owner's report (2026-12-02): `space c p o` from a file outside the
+/// workspace (Flash's own repository) failed: the open file was looked
+/// up for its problem to sort by, and `cp` may not read there.
+#[test]
+fn cp_open_picks_a_problem_from_a_file_outside_the_workspace() {
+    let (_d, home, p, mut ed, mut plugins) = cp_session(SUM, &[], None);
+    let elsewhere = home.join("proj/src/main.rs");
+    fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    fs::write(&elsewhere, "fn main() {}\n").unwrap();
+    ed.open_document(flash_core::Document::from_loaded(
+        flash_core::file::load(&elsewhere).unwrap(),
+        elsewhere.clone(),
+    ));
+    keys(&mut ed, &mut plugins, "space c p o");
+    assert_eq!(ed.picker_title(), "CP problems", "{}", ed.message());
+    let opened = keys(&mut ed, &mut plugins, "ret");
+    assert_eq!(opened, [p.join("main.py")], "{}", ed.message());
+}
+
+/// The owner's report (2026-12-02): `space c p o` listed one problem. cptui
+/// had made the workspace `~/cp` itself a problem (for `~/cp/main.cpp`),
+/// and the scan stopped at the first problem it found: the root.
+#[test]
+fn cp_open_lists_the_problems_inside_a_workspace_that_is_one_too() {
+    let (_d, home, _p, mut ed, mut plugins) = cp_session(SUM, &[], None);
+    let ws = home.join("cp");
+    fs::create_dir_all(ws.join(".cptui")).unwrap();
+    fs::write(
+        ws.join(".cptui/problem.toml"),
+        "id = \"CP\"\nname = \"cp\"\nsource = \"main.cpp\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(ws.join("B/.cptui")).unwrap();
+    fs::write(
+        ws.join("B/.cptui/problem.toml"),
+        "id = \"B\"\nname = \"B. Two\"\nsource = \"main.py\"\n",
+    )
+    .unwrap();
+    keys(&mut ed, &mut plugins, "space c p o");
+    assert_eq!(ed.picker_title(), "CP problems", "{}", ed.message());
+    let p = ed.picker().unwrap();
+    let mut rows: Vec<String> = (0..p.rows().len())
+        .map(|i| p.item(i).unwrap().label.clone())
+        .collect();
+    rows.sort();
+    assert_eq!(rows, ["B. Two", "Sum", "cp"]);
+}
+
+/// The owner's report: cptui had made `~/cp` itself a C++ problem
+/// (`source = "main.cpp"`), so converting and running `~/cp/main.py`
+/// compiled `~/cp/main.cpp` every time. A source file that is not its
+/// enclosing problem's source is its own, attached, problem.
+#[test]
+fn cp_convert_a_file_beside_another_problems_source_runs_that_file() {
+    let (_d, home, _, mut ed, mut plugins) = cp_session(SUM, &[], None);
+    let ws = home.join("cp");
+    fs::create_dir_all(ws.join(".cptui")).unwrap();
+    fs::write(
+        ws.join(".cptui/problem.toml"),
+        "id = \"main\"\nname = \"main\"\ngroup = \"Local\"\nurl = \"\"\ninteractive = false\nmemory_limit_mb = 0\ntime_limit_ms = 0\nstatus = \"Unopened\"\nsource = \"main.cpp\"\nbatch_id = \"\"\nlocal_problem = true\n",
+    )
+    .unwrap();
+    let cpp = "#include <iostream>\nint main(){std::cout<<\"wrong\";}\n";
+    fs::write(ws.join("main.cpp"), cpp).unwrap();
+    let path = ws.join("main.py");
+    fs::write(&path, "print(int(input()) * 2)\n").unwrap();
+    ed.open_document(flash_core::Document::from_loaded(
+        flash_core::file::load(&path).unwrap(),
+        path.clone(),
+    ));
+    // Unconverted, a run refuses rather than judging main.cpp.
+    keys(&mut ed, &mut plugins, "space t");
+    assert!(ed.message().contains("cp-convert"), "{}", ed.message());
+    keys(&mut ed, &mut plugins, "space c p c space c p a");
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    keys(&mut ed, &mut plugins, "3 C-tab 6 C-q space c p c space t");
+    assert_eq!(cp_verdicts(&ed), ["AC"], "{}", pane(&ed, 1));
+    // The C++ problem is left as it was.
+    assert!(!ws.join("tests").exists());
+    assert_eq!(fs::read_to_string(ws.join("main.cpp")).unwrap(), cpp);
 }
 
 #[test]
@@ -1956,12 +2070,12 @@ fn cp_receiver_imports_a_competitive_companion_task() {
         .local_addr()
         .unwrap()
         .port();
-    keys(&mut ed, &mut plugins, "space m h q");
+    keys(&mut ed, &mut plugins, "space c p h q");
     ed.set_option_text(Scope::Global, "cp-port", &port.to_string())
         .unwrap();
     ed.set_option_text(Scope::Global, "cp-open-on-receive", "false")
         .unwrap();
-    keys(&mut ed, &mut plugins, "space m i");
+    keys(&mut ed, &mut plugins, "space c p i");
     let started = std::time::Instant::now();
     while !ed.message().contains("receiving on") {
         assert!(
@@ -2111,9 +2225,9 @@ fn cp_receiver_imports_a_competitive_companion_task() {
     wait(&mut ed, &mut plugins, "stopped unexpectedly");
     // Started again; stopped and at once started again, the old bridge's
     // late exit does not take the new one's place.
-    keys(&mut ed, &mut plugins, "space m i");
+    keys(&mut ed, &mut plugins, "space c p i");
     wait(&mut ed, &mut plugins, "receiving on");
-    keys(&mut ed, &mut plugins, "space m x space m i");
+    keys(&mut ed, &mut plugins, "space c p x space c p i");
     wait(&mut ed, &mut plugins, "receiving on");
     for _ in 0..50 {
         while let Ok((o, id, e)) = jrx.try_recv() {
@@ -2122,15 +2236,15 @@ fn cp_receiver_imports_a_competitive_companion_task() {
         pump(&mut ed, &mut plugins);
         std::thread::sleep(Duration::from_millis(10));
     }
-    keys(&mut ed, &mut plugins, "space m ?");
+    keys(&mut ed, &mut plugins, "space c p ?");
     assert!(
         ed.message().contains("receiving on port"),
         "{}",
         ed.message()
     );
-    keys(&mut ed, &mut plugins, "space m x");
+    keys(&mut ed, &mut plugins, "space c p x");
     assert_eq!(ed.message(), "cp: receiver stopped");
-    keys(&mut ed, &mut plugins, "space m ?");
+    keys(&mut ed, &mut plugins, "space c p ?");
     assert_eq!(ed.message(), "cp: receiver stopped");
 }
 
@@ -2917,6 +3031,341 @@ fn space_g_opens_lazygit_float_whose_esc_goes_at_once_and_q_closes_it() {
     term_until(&mut ed, &mut plugins, &rx, |ed| panel_titles(ed).is_empty());
 }
 
+// ---- DECISIONS 174: terminal panes and tabs in zellij's keys ----
+
+/// The document the focused view shows.
+fn focused_doc(ed: &Editor) -> flash_core::DocumentId {
+    ed.view(ed.focus().unwrap()).unwrap().doc()
+}
+
+/// Pumps terminal messages until the shell in the focused pane printed
+/// `line` as a line of its own.
+fn shell_printed(
+    ed: &mut Editor,
+    plugins: &mut Plugins,
+    rx: &std::sync::mpsc::Receiver<crate::terminals::TermMsg>,
+    line: &str,
+) {
+    term_until(ed, plugins, rx, |ed| {
+        focused_terminal(ed).lines().any(|l| l.trim_end() == line)
+    });
+}
+
+#[test]
+fn alt_t_n_opens_a_shell_tab_that_the_buffer_list_and_tab_keys_come_back_to() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    let file_view = ed.focus().unwrap();
+    let file = focused_doc(&ed);
+    keys(&mut ed, &mut plugins, "A-t n");
+    assert_eq!(
+        ed.tiles().len(),
+        1,
+        "a tab takes the tile: {}",
+        ed.message()
+    );
+    let tab = focused_doc(&ed);
+    assert!(ed.is_terminal(tab));
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    keys(&mut ed, &mut plugins, "x = 4 2 ret e c h o space $ x ret");
+    shell_printed(&mut ed, &mut plugins, &rx, "42");
+    // C-\ leaves the terminal mode: keys act on the editor again.
+    keys(&mut ed, &mut plugins, "C-\\");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    // The previous buffer in the tile: the file, in its own view.
+    keys(&mut ed, &mut plugins, "A-t h");
+    assert_eq!(ed.focus(), Some(file_view));
+    assert_eq!(focused_doc(&ed), file);
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    // Back to the tab: the same shell, taking keys at once.
+    keys(&mut ed, &mut plugins, "A-t l");
+    assert_eq!(focused_doc(&ed), tab);
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    keys(&mut ed, &mut plugins, "e c h o space $ x $ x ret");
+    shell_printed(&mut ed, &mut plugins, &rx, "4242");
+    // The buffer picker lists it by name.
+    keys(&mut ed, &mut plugins, "C-\\ space b");
+    let picker = ed.picker().expect("the buffer picker");
+    let names: Vec<String> = (0..picker.total())
+        .filter_map(|i| picker.item(i).map(|it| it.label.clone()))
+        .collect();
+    assert!(names.iter().any(|n| n == "terminal 1"), "{names:?}");
+    keys(&mut ed, &mut plugins, "esc");
+}
+
+#[test]
+fn alt_p_n_opens_a_shell_pane_beside_and_alt_keys_move_between_panes() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    let file_view = ed.focus().unwrap();
+    // The Ctrl prefixes are not the multiplexer's (owner: Alt).
+    keys(&mut ed, &mut plugins, "C-p n C-t n");
+    assert_eq!(ed.tiles().len(), 1);
+    assert_eq!(ed.focus(), Some(file_view));
+    // 100 × 29: wider than twice its height, so beside.
+    keys(&mut ed, &mut plugins, "A-p n");
+    assert_eq!(ed.tiles().len(), 2, "{}", ed.message());
+    let pane = ed.focus().unwrap();
+    assert_ne!(pane, file_view);
+    let (f, p) = (ed.tiles()[0].1, ed.tiles()[1].1);
+    assert!(p.x > f.x && p.y == f.y, "beside: {f:?} {p:?}");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    keys(&mut ed, &mut plugins, "e c h o space p a n e ret");
+    shell_printed(&mut ed, &mut plugins, &rx, "pane");
+    // A-h from the terminal: to the file, in normal mode.
+    keys(&mut ed, &mut plugins, "A-h");
+    assert_eq!(ed.focus(), Some(file_view));
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    // A-l back: the pane takes keys again.
+    keys(&mut ed, &mut plugins, "A-l");
+    assert_eq!(ed.focus(), Some(pane));
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    // A-p h / A-p l do the same.
+    keys(&mut ed, &mut plugins, "A-p h");
+    assert_eq!(ed.focus(), Some(file_view));
+    keys(&mut ed, &mut plugins, "A-p l");
+    assert_eq!(ed.focus(), Some(pane));
+    // Another pane, from the terminal with A-n: about 50 × 29, so below.
+    keys(&mut ed, &mut plugins, "A-n");
+    assert_eq!(ed.tiles().len(), 3, "{}", ed.message());
+    let below = ed.focus().unwrap();
+    let r = ed.tiles().iter().find(|(v, _)| *v == pane).unwrap().1;
+    let b = ed.tiles().iter().find(|(v, _)| *v == below).unwrap().1;
+    assert!(b.y > r.y && b.x == r.x, "below: {r:?} {b:?}");
+    let owner = plugins.host().unwrap().owner("terminal").unwrap();
+    assert_eq!(plugins.terminals().unwrap().running(owner), 2);
+    // A-p x closes the focused pane, and its shell ends.
+    let below_doc = focused_doc(&ed);
+    keys(&mut ed, &mut plugins, "A-p x");
+    assert_eq!(ed.tiles().len(), 2);
+    assert!(ed.document(below_doc).is_none());
+    term_until(&mut ed, &mut plugins, &rx, |_| true);
+    let start = std::time::Instant::now();
+    while plugins.terminals().unwrap().running(owner) > 1 {
+        assert!(start.elapsed() < Duration::from_secs(5), "the shell ends");
+        if let Ok(crate::terminals::TermMsg::Exit(doc, code)) =
+            rx.recv_timeout(Duration::from_millis(20))
+        {
+            plugins.terminal_exit(&mut ed, doc, code);
+        }
+    }
+}
+
+#[test]
+fn a_tab_whose_shell_exits_gives_the_tile_back_and_alt_t_x_closes_one() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    let file_view = ed.focus().unwrap();
+    keys(&mut ed, &mut plugins, "A-t n");
+    let first = focused_doc(&ed);
+    keys(&mut ed, &mut plugins, "e x i t ret");
+    term_until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.document(first).is_none()
+    });
+    assert_eq!(ed.focus(), Some(file_view), "the file is shown again");
+    assert_eq!(ed.tiles().len(), 1);
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    // A-t x ends a tab from the terminal mode.
+    keys(&mut ed, &mut plugins, "A-t n");
+    let second = focused_doc(&ed);
+    assert_ne!(second, first);
+    keys(&mut ed, &mut plugins, "A-t x");
+    assert!(ed.document(second).is_none());
+    assert_eq!(ed.focus(), Some(file_view));
+    // A-t x on a tab in a split keeps the split: the tile shows the
+    // previous buffer, as closing a tab (not a pane) should.
+    keys(&mut ed, &mut plugins, "A-p r");
+    assert_eq!(ed.tiles().len(), 2);
+    let pane_shell = focused_doc(&ed);
+    keys(&mut ed, &mut plugins, "A-t n");
+    let third = focused_doc(&ed);
+    keys(&mut ed, &mut plugins, "A-t x");
+    assert!(ed.document(third).is_none());
+    assert_eq!(ed.tiles().len(), 2, "the tile stays");
+    assert_eq!(focused_doc(&ed), pane_shell, "showing the previous buffer");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    // A-p x closes the pane itself.
+    keys(&mut ed, &mut plugins, "A-p x");
+    assert_eq!(ed.tiles().len(), 1);
+    assert_eq!(ed.focus(), Some(file_view));
+    // The name is free again: the next tab is "terminal 1".
+    keys(&mut ed, &mut plugins, "A-t n");
+    assert_eq!(
+        ed.document(focused_doc(&ed)).unwrap().name(),
+        Some("terminal 1")
+    );
+}
+
+#[test]
+fn the_dock_still_toggles_and_c_backslash_leaves_it() {
+    let (_d, mut ed, mut plugins, _rx) = terminal_plugin_session();
+    keys(&mut ed, &mut plugins, "C-/");
+    assert_eq!(panel_titles(&ed), ["terminal"]);
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    keys(&mut ed, &mut plugins, "C-\\");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    // A-p x on the dock closes it and its shell.
+    keys(&mut ed, &mut plugins, "A-p x");
+    assert!(panel_titles(&ed).is_empty());
+}
+
+#[test]
+fn alt_keys_work_with_alt_held_or_typed_slowly_and_ctrl_hjkl_move_between_panes() {
+    let (_d, mut ed, mut plugins, _rx) = terminal_plugin_session();
+    let file_view = ed.focus().unwrap();
+    // Alt held for the second key too.
+    keys(&mut ed, &mut plugins, "A-p A-r");
+    assert_eq!(ed.tiles().len(), 2, "{}", ed.message());
+    let right = ed.focus().unwrap();
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    // C-h / C-l, from the terminal and from normal mode.
+    keys(&mut ed, &mut plugins, "C-h");
+    assert_eq!(ed.focus(), Some(file_view));
+    assert_eq!(ed.input_mode(), flash_core::ModeId::NORMAL);
+    keys(&mut ed, &mut plugins, "C-l");
+    assert_eq!(ed.focus(), Some(right));
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    // A pane below the right one: C-k up to it, C-j down again.
+    keys(&mut ed, &mut plugins, "A-p A-d");
+    assert_eq!(ed.tiles().len(), 3, "{}", ed.message());
+    let below = ed.focus().unwrap();
+    keys(&mut ed, &mut plugins, "C-k");
+    assert_eq!(ed.focus(), Some(right));
+    keys(&mut ed, &mut plugins, "C-j");
+    assert_eq!(ed.focus(), Some(below));
+    keys(&mut ed, &mut plugins, "A-p A-x");
+    assert_eq!(ed.tiles().len(), 2);
+    // Tabs with Alt held: new, previous, next, close.
+    keys(&mut ed, &mut plugins, "A-t A-n");
+    let tab = focused_doc(&ed);
+    assert_eq!(ed.tiles().len(), 2, "a tab takes the tile");
+    keys(&mut ed, &mut plugins, "A-t A-h");
+    assert_ne!(focused_doc(&ed), tab);
+    keys(&mut ed, &mut plugins, "A-t A-l");
+    assert_eq!(focused_doc(&ed), tab);
+    keys(&mut ed, &mut plugins, "A-t A-x");
+    assert!(ed.document(tab).is_none());
+    assert_eq!(ed.tiles().len(), 2, "the tile stays");
+    // From a terminal, a person's pause between `A-p` and `x` (600 ms,
+    // over the lone `esc`'s 200) still closes the pane.
+    keys(&mut ed, &mut plugins, "C-l");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    let t0 = ed.now();
+    let later = flash_core::Timestamp::from_nanos(t0.as_nanos() + 600_000_000);
+    ed.handle_at(
+        &flash_core::Event::Key(flash_core::parse_key("A-p").unwrap()),
+        t0,
+    );
+    pump(&mut ed, &mut plugins);
+    ed.tick_at(later);
+    ed.handle_at(
+        &flash_core::Event::Key(flash_core::parse_key("x").unwrap()),
+        later,
+    );
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.tiles().len(), 1, "{}", ed.message());
+    assert_eq!(ed.focus(), Some(file_view));
+}
+
+#[test]
+fn alt_t_x_on_the_only_buffer_closes_like_a_pane_and_never_leaves_no_view() {
+    // Review of DECISIONS 174: with nothing else for the tile to show,
+    // the tab's buffer was closed under its last view, leaving no view
+    // at all (and no quit).
+    let (_d, mut ed, mut plugins, _rx) = terminal_plugin_session();
+    let file = focused_doc(&ed);
+    keys(&mut ed, &mut plugins, "A-p r");
+    let shell = focused_doc(&ed);
+    ed.close_document(file).unwrap();
+    assert_eq!(ed.documents().count(), 1, "only the shell is left");
+    ed.run_named("terminal-tab-close", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(ed.document(shell).is_none(), "{}", ed.message());
+    // As `A-p x` (and `C-w q`) on the last view: Flash quits.
+    assert!(ed.should_quit(), "{}", ed.message());
+}
+
+#[test]
+fn the_alt_keys_work_from_insert_mode_in_a_file() {
+    let (_d, mut ed, mut plugins, _rx) = terminal_plugin_session();
+    let file_view = ed.focus().unwrap();
+    keys(&mut ed, &mut plugins, "i");
+    assert_eq!(ed.input_mode(), flash_core::ModeId::INSERT);
+    keys(&mut ed, &mut plugins, "A-p r");
+    assert_eq!(ed.tiles().len(), 2, "{}", ed.message());
+    assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
+    // Back to the file: it is still in insert mode, and typing edits it.
+    keys(&mut ed, &mut plugins, "A-h");
+    assert_eq!(ed.focus(), Some(file_view));
+    assert_eq!(ed.input_mode(), flash_core::ModeId::INSERT);
+    keys(&mut ed, &mut plugins, "z");
+    let text = ed.document(focused_doc(&ed)).unwrap().text().to_string();
+    assert!(text.starts_with('z'), "{text}");
+    // A tab from insert mode, held Alt.
+    keys(&mut ed, &mut plugins, "A-t A-n");
+    assert!(ed.is_terminal(focused_doc(&ed)));
+    assert_eq!(ed.tiles().len(), 2);
+}
+
+/// Threads of this process (Linux): printed by the leak test below, for
+/// a run of it alone (`--test-threads=1`); other tests' threads make it
+/// no assertion.
+fn thread_count() -> usize {
+    fs::read_dir("/proc/self/task").map_or(0, |d| d.count())
+}
+
+#[test]
+fn opening_and_closing_many_panes_and_tabs_leaves_nothing_behind() {
+    let (_d, mut ed, mut plugins, rx) = terminal_plugin_session();
+    // Load the plugin (and its hook) first: the baseline includes it.
+    keys(&mut ed, &mut plugins, "A-t n A-t x");
+    let owner = plugins.host().unwrap().owner("terminal").unwrap();
+    let drain = |ed: &mut Editor, plugins: &mut Plugins| {
+        let start = std::time::Instant::now();
+        while plugins.terminals().unwrap().running(owner) > 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "every shell ends"
+            );
+            if let Ok(crate::terminals::TermMsg::Exit(doc, code)) =
+                rx.recv_timeout(Duration::from_millis(20))
+            {
+                plugins.terminal_exit(ed, doc, code);
+            }
+            pump(ed, plugins);
+        }
+        // Exits reported after the last one was seen: none are left.
+        while let Ok(m) = rx.recv_timeout(Duration::from_millis(50)) {
+            if let crate::terminals::TermMsg::Exit(doc, code) = m {
+                plugins.terminal_exit(ed, doc, code);
+            }
+        }
+        pump(ed, plugins);
+    };
+    drain(&mut ed, &mut plugins);
+    let views = ed.views().count();
+    let docs = ed.documents().count();
+    plugins.host().unwrap().collect();
+    let heap = plugins.host().unwrap().used_memory();
+    let threads = thread_count();
+    for _ in 0..25 {
+        // A tab closed with A-t x, a pane with A-p x, a pane whose shell
+        // exits, and a tab left by A-t h then closed from the buffer.
+        keys(&mut ed, &mut plugins, "A-t n A-t x A-p n A-p x A-p r");
+        keys(&mut ed, &mut plugins, "e x i t ret");
+        keys(&mut ed, &mut plugins, "A-t n C-\\ A-t h A-t l A-t x");
+        drain(&mut ed, &mut plugins);
+    }
+    assert_eq!(plugins.terminals().unwrap().running(owner), 0);
+    assert_eq!(ed.views().count(), views, "no view is left behind");
+    assert_eq!(ed.documents().count(), docs, "no buffer is left behind");
+    assert!(ed.terminal_sizes().is_empty());
+    assert_eq!(ed.tiles().len(), 1);
+    plugins.host().unwrap().collect();
+    let grown = plugins.host().unwrap().used_memory().saturating_sub(heap);
+    assert!(grown < 64 * 1024, "the plugin VM grew {grown} bytes");
+    // Reader threads end with their programs; kill threads after 1 s.
+    std::thread::sleep(crate::terminals::KILL_GRACE + Duration::from_millis(200));
+    eprintln!("threads: {threads} before, {} after", thread_count());
+}
+
 // ---- Stage 13e T1: ed:language and the format plugin ----
 
 /// Writes an executable `sh` script `name` into `dir`.
@@ -3330,6 +3779,14 @@ fn format_edits_are_minimal_and_lsp_edits_count_utf16() {
             or not F.clang_disabled("DisableFormat: true\n") then
             error("clang disabled")
         end
+        -- Cargo.toml editions (owner 2026-12-02): the inline-table form,
+        -- a comment, and an `edition` key in another table ignored.
+        local c = F.cargo_edition('[package]\nedition = { workspace = true } # shared\n[dependencies]\nedition = "1"\n')
+        if not c.package or not c.inherits or c.edition ~= nil then error("inline inherit") end
+        c = F.cargo_edition("[workspace]\n[workspace.package]\nedition = '2024'\n")
+        if c.package or c.workspace_edition ~= "2024" then error("workspace") end
+        c = F.cargo_edition('[package]\nname = "x"\nedition="2021"\n')
+        if c.edition ~= "2021" or c.inherits then error("package") end
         ed:notify("ok")"#,
     )
     .unwrap();
@@ -4345,4 +4802,157 @@ fn cp_names_judging_and_base64_match_cptui() {
     let mut plugins = Plugins::default();
     plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
     assert_eq!(ed.message(), "ok");
+}
+
+#[test]
+fn plugins_start_from_the_working_directory_after_a_cd() {
+    // `path.start()`, `.` grants and a run's default `cwd` follow `:cd`
+    // (owner 2026-12-02): a terminal opened after it starts there.
+    let dir = tempfile::tempdir().unwrap();
+    let top = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir(top.join("sub")).unwrap();
+    fs::write(
+        top.join("init.luau"),
+        r#"local ed = ... ed:command("where", "", function(ed) ed:notify(path.start()) end)"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    ed.set_working_dir(Some(top.clone()));
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: top.clone(),
+        start: top.clone(),
+        trash: top.join(".trash"),
+    });
+    plugins.load_init(&mut ed, Some(&top.join("init.luau")));
+    ed.dir_changed(Ok(top.join("sub")));
+    plugins.sync_working_dir(&ed);
+    assert_eq!(plugins.places().start, top.join("sub"));
+    ed.run_named("where", &Context::default());
+    assert_eq!(ed.message(), top.join("sub").display().to_string());
+}
+
+/// rustfmt's arguments, as the buffer's text: a stub that prints them.
+const ARGS: &str = "cat >/dev/null; echo \"$@\"";
+
+#[test]
+fn rustfmt_takes_the_edition_a_workspace_member_inherits() {
+    // A crate with `edition.workspace = true` (Flash's own): rustfmt told
+    // 2021 rejected its let chains (owner 2026-12-02).
+    let (_d, path, mut ed, mut plugins) =
+        format_session("c/src/a.rs", "fn a() {}\n", None, &[("rustfmt", ARGS)]);
+    let top = path.parent().unwrap().parent().unwrap().parent().unwrap();
+    fs::create_dir_all(top.join("c/src")).unwrap();
+    fs::write(
+        top.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"c\"]\n\n[workspace.package]\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        top.join("c/Cargo.toml"),
+        "[package]\nname = \"c\"\nedition.workspace = true\n\n[dependencies]\nedition = \"9\"\n",
+    )
+    .unwrap();
+    ed.run_named("format", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        buffer_text(&ed),
+        "--emit stdout --edition 2024\n",
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn rustfmt_after_cd_into_a_member_crate_does_not_fall_back_to_2021() {
+    // Review of DECISIONS 171: after `:cd c`, the walk stops at the new
+    // start directory, so `edition.workspace = true` never reaches the
+    // root; 2021 then rejected the crate's let chains. An inherited
+    // edition out of reach is taken as the newest, which parses them.
+    let (_d, path, mut ed, mut plugins) =
+        format_session("c/src/a.rs", "fn a() {}\n", None, &[("rustfmt", ARGS)]);
+    let top = path.parent().unwrap().parent().unwrap().parent().unwrap();
+    fs::create_dir_all(top.join("c/src")).unwrap();
+    fs::write(
+        top.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"c\"]\n\n[workspace.package]\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(
+        top.join("c/Cargo.toml"),
+        "[package]\nname = \"c\"\nedition.workspace = true\n",
+    )
+    .unwrap();
+    ed.dir_changed(Ok(top.join("c")));
+    plugins.sync_working_dir(&ed);
+    ed.run_named("format", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        buffer_text(&ed),
+        "--emit stdout --edition 2024\n",
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn rustfmt_takes_the_package_edition_else_the_option() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("p/a.rs", "fn a() {}\n", None, &[("rustfmt", ARGS)]);
+    let p = path.parent().unwrap();
+    fs::create_dir_all(p).unwrap();
+    fs::write(
+        p.join("Cargo.toml"),
+        "[package]\nname = \"p\"\nedition = \"2018\"\n",
+    )
+    .unwrap();
+    ed.run_named("format", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        buffer_text(&ed),
+        "--emit stdout --edition 2018\n",
+        "{}",
+        ed.message()
+    );
+    // No Cargo.toml says: the option.
+    fs::remove_file(p.join("Cargo.toml")).unwrap();
+    ed.run_named("format", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        buffer_text(&ed),
+        "--emit stdout --edition 2021\n",
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn rustfmt_finds_the_edition_of_a_file_opened_by_a_relative_path() {
+    // `flash crates/x/src/a.rs`: the path the plugin gets is relative to
+    // the start directory.
+    let (_d, path, mut ed, mut plugins) =
+        format_session("p/a.rs", "fn a() {}\n", None, &[("rustfmt", ARGS)]);
+    let p = path.parent().unwrap();
+    fs::create_dir_all(p).unwrap();
+    fs::write(
+        p.join("Cargo.toml"),
+        "[package]\nname = \"p\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    let doc = ed.open(Text::from("fn b() {}\n"), Some("p/b.rs".into()));
+    ed.open_view(doc).unwrap();
+    assert_eq!(
+        ed.document(ed.view(ed.focus().unwrap()).unwrap().doc())
+            .unwrap()
+            .path(),
+        Some(Path::new("p/b.rs"))
+    );
+    ed.run_named("format", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        buffer_text(&ed),
+        "--emit stdout --edition 2024\n",
+        "{}",
+        ed.message()
+    );
 }

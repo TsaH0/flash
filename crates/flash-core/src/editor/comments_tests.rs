@@ -88,7 +88,7 @@ fn each_language_has_its_token_and_config_overrides_it() {
     press(&mut ed, "C-c");
     assert_eq!(text(&ed, v), "# a\n");
     let (mut ed, v) = editor("a = 1\n", Some("a.toml"));
-    press(&mut ed, "space c");
+    press(&mut ed, "space m");
     assert_eq!(text(&ed, v), "# a = 1\n");
     let (mut ed, v) = editor("a\n", Some("a.c"));
     press(&mut ed, "space A-c");
@@ -136,10 +136,10 @@ fn select_mode_ends_and_one_undo_restores() {
     assert_eq!(ed.view(v).unwrap().mode(), ModeId::NORMAL);
     press(&mut ed, "u");
     assert_eq!(text(&ed, v), "a\nb\n");
-    press(&mut ed, "v space c");
+    press(&mut ed, "v space m");
     press(&mut ed, "v space A-c");
     assert_eq!(text(&ed, v), "a\nb\n", "toggled on, then off");
-    press(&mut ed, "C-c space c space A-c");
+    press(&mut ed, "C-c space m space A-c");
     assert_eq!(
         text(&ed, v),
         "// a\n// b\n",
@@ -149,10 +149,10 @@ fn select_mode_ends_and_one_undo_restores() {
         &ed,
         &[
             "normal C-c",
-            "normal space c",
+            "normal space m",
             "normal space A-c",
             "select C-c",
-            "select space c",
+            "select space m",
             "select space A-c",
         ],
     );

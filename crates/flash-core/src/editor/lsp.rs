@@ -125,12 +125,17 @@ impl Editor {
             .language()
             .and_then(|l| self.language_info(l))
             .map(|i| i.name.clone());
+        // Absolute against the editor's own directory: the server would
+        // resolve a relative path against the process's, which a `:cd`
+        // finishing on the I/O worker may already have moved; and `:cd`
+        // anchors the document's path to this same absolute one, so the
+        // attachment is not seen as moved (review of DECISIONS 170).
         let wanted = match (&language, document.path(), self.lsp_enabled(doc)) {
             (Some(language), Some(path), true) => self
                 .lsp_servers_for(language)
                 .into_iter()
                 .next()
-                .map(|server| (server, path.to_path_buf())),
+                .map(|server| (server, self.absolute(path))),
             _ => None,
         };
         let current = document

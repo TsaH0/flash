@@ -83,6 +83,12 @@ impl Editor {
         self.scratch.get(doc).is_some_and(|e| !e.listed)
     }
 
+    /// Whether `doc` is a scratch buffer the buffer picker lists even
+    /// with no view (a terminal tab hidden before it was ever shown).
+    pub(super) fn scratch_listed(&self, doc: DocumentId) -> bool {
+        self.scratch.get(doc).is_some_and(|e| e.listed)
+    }
+
     /// The owner of scratch buffer `doc`, if it is one.
     pub fn scratch_owner(&self, doc: DocumentId) -> Option<Owner> {
         self.scratch.get(doc).map(|e| e.owner)

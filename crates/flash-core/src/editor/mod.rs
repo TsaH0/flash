@@ -88,12 +88,15 @@ pub(crate) mod slots;
 mod syntax;
 pub use segments::{MAX_SEGMENT_CELLS, MAX_SEGMENTS, SegmentError, SegmentFn};
 mod terminal;
+pub use terminal::ShowAt;
 mod tiles;
 mod toasts;
+mod workdir;
 pub use toasts::{
     MAX_TOAST_BYTES, MAX_TOAST_HISTORY, MAX_TOASTS, TOAST_DEFAULT, TOAST_MAX, TOAST_SCOPE, Toast,
     ToastError, ToastHistoryEntry, ToastLevel,
 };
+pub use workdir::DIR_LIST_MAX;
 
 pub use cmdline::SUGGESTIONS_MAX;
 pub use command::{BindError, CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
@@ -230,6 +233,8 @@ mod toasts_tests;
 mod windows_tests;
 #[cfg(test)]
 mod word_keys_tests;
+#[cfg(test)]
+mod workdir_tests;
 
 /// A window onto one document. Its selection lives in the document
 /// (DECISIONS 014).
@@ -529,6 +534,13 @@ pub struct Editor {
     /// when the focused document has none, and the next run's number.
     compilation: Option<compile::Compilation>,
     working_dir: Option<PathBuf>,
+    /// The tile before the focused one when that one closed: where
+    /// [`refocus`](Self::refocus) puts the focus (DECISIONS 174).
+    focus_after_close: Option<ViewId>,
+    /// The working directory before the last `:cd` (`:cd -` goes back).
+    previous_working_dir: Option<PathBuf>,
+    /// The directory listing behind `:cd`'s suggestions.
+    dir_listing: workdir::DirListing,
     next_run: u64,
     /// The view last focused that does not show `*compilation*`: where an
     /// error opens (decision 6 of Stage 11c-1).
@@ -649,6 +661,9 @@ impl Editor {
             completion_accepted: false,
             compilation: None,
             working_dir: None,
+            focus_after_close: None,
+            previous_working_dir: None,
+            dir_listing: workdir::DirListing::default(),
             next_run: 1,
             source_view: None,
             picker: None,
@@ -816,6 +831,7 @@ impl Editor {
             .views
             .remove(view)
             .ok_or(EditorError::NoSuchView(view))?;
+        self.note_focus_after_close(view);
         self.tiling.remove(view);
         self.drop_jumps(view);
         if let Some(doc) = self.documents.get_mut(removed.doc) {
@@ -863,6 +879,7 @@ impl Editor {
         for view in removed.views() {
             self.keymap.drop_local_target(LocalTarget::View(view));
             self.views.remove(view);
+            self.note_focus_after_close(view);
             self.tiling.remove(view);
             self.drop_jumps(view);
             self.options.forget_view(view);
@@ -1601,6 +1618,8 @@ impl Editor {
         fx.pending |= self.drop_stale_labels();
         // The search prompt's input changed: search again.
         fx = fx.or(self.search_incremental());
+        // A `cd` line's directory changed: list it for the suggestions.
+        self.request_dir_listing();
         if let Some(view) = self.focus {
             if self.prompt.is_none() {
                 fx = fx.or(self.enforce_min(view));
@@ -2120,14 +2139,28 @@ impl Editor {
         scrolled
     }
 
-    /// The focused view's sequence timeout, in nanoseconds.
+    /// The focused view's sequence timeout, in nanoseconds: its
+    /// `terminal-esc-timeout-ms` for a pending `esc` in the terminal mode
+    /// (a lone `esc` goes to the program soon), else its
+    /// `sequence-timeout-ms` (DECISIONS 174: a two-key prefix there needs
+    /// a person's time).
     fn sequence_timeout_ns(&self) -> u64 {
-        self.focus
+        let options = self
+            .focus
             .and_then(|v| self.views.get(v))
-            .map_or(ViewOptions::default().sequence_timeout_ms, |v| {
-                v.options.sequence_timeout_ms
-            })
-            .saturating_mul(1_000_000)
+            .map_or_else(ViewOptions::default, |v| v.options);
+        let esc_in_terminal = self.keymap.pending_mode() == Some(ModeId::TERMINAL)
+            && self
+                .keymap
+                .pending()
+                .first()
+                .is_some_and(|k| *k == KeyEvent::plain(KeyCode::Esc));
+        let ms = if esc_in_terminal {
+            options.terminal_esc_timeout_ms
+        } else {
+            options.sequence_timeout_ms
+        };
+        ms.saturating_mul(1_000_000)
     }
 
     /// The only writer of `self.focus` (Stage 11a). A real change of focus,
@@ -2136,7 +2169,8 @@ impl Editor {
     /// had focus. A view that does not show `*compilation*` becomes the
     /// source pane, where errors open (Stage 11c-1).
     fn focus_to(&mut self, view: Option<ViewId>) {
-        if self.focus != view {
+        let moved = self.focus != view;
+        if moved {
             self.keymap.cancel();
             self.count = None;
             self.selected_register = None;
@@ -2144,6 +2178,9 @@ impl Editor {
             self.note_panel_focus(self.focus, view);
         }
         self.focus = view;
+        if moved && let Some(v) = view {
+            self.emit(EditorEvent::ViewFocused { view: v });
+        }
         self.stamp_focus();
         if let Some(v) = view
             && self
@@ -2158,18 +2195,51 @@ impl Editor {
     /// Focus a remaining view if the focused one is gone: one on screen if
     /// any, else any view, shown.
     fn refocus(&mut self) {
+        let before = self
+            .focus_after_close
+            .take()
+            .filter(|&v| self.tiling.contains(v));
         if let Some(gone) = self.focus.filter(|&v| !self.views.contains_key(v)) {
             // A pane closed: back where its panel took the focus from.
+            // Else the tile before the closed one (Helix), else a tile,
+            // else a hidden view that can be a tile (a panel's pane
+            // cannot).
             let next = self
                 .focus_after_pane(gone)
+                .or(before)
                 .or_else(|| self.tiling.leaves().first().copied())
+                .or_else(|| self.hidden_tile_view())
                 .or_else(|| self.views.keys().next());
             self.focus_to(next);
             if let Some(view) = self.focus {
                 self.show(view);
             }
         }
+        // The last tile closed while a panel had the focus (a terminal
+        // tab's program ended under the dock): a hidden view fills the
+        // screen again, the focus staying in the panel (DECISIONS 174).
+        if self.tiling.leaves().is_empty()
+            && let Some(view) = self.hidden_tile_view()
+        {
+            self.tiling.set_only(view);
+        }
         self.relayout();
+    }
+
+    /// `view`'s tile is about to close: if it has the focus, the tile
+    /// before it takes it (Helix's `Tree::prev`), unless an earlier one
+    /// of the same close already chose (the views of a closed document).
+    fn note_focus_after_close(&mut self, view: ViewId) {
+        if self.focus == Some(view) || self.focus_after_close == Some(view) {
+            self.focus_after_close = self.tiling.before(view);
+        }
+    }
+
+    /// A view not on screen that is not a panel's pane, if any.
+    fn hidden_tile_view(&self) -> Option<ViewId> {
+        self.views
+            .keys()
+            .find(|&v| !self.tiling.contains(v) && !self.is_panel_view(v))
     }
 
     /// Scrolls `view` by the least amount that shows its primary cursor

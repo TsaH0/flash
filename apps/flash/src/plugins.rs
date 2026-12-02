@@ -985,6 +985,21 @@ impl Plugins {
         }
     }
 
+    /// Keeps plugins' start directory (`path.start()`, `.` in grants, a
+    /// run's default `cwd`) on the editor's working directory: after a
+    /// `:cd`, a terminal or a formatter starts there (owner 2026-12-02).
+    pub fn sync_working_dir(&mut self, editor: &Editor) {
+        let Some(dir) = editor.working_dir() else {
+            return;
+        };
+        if self.places().start == dir {
+            return;
+        }
+        let mut places = self.places().clone();
+        places.start = dir.to_owned();
+        self.set_places(places);
+    }
+
     /// The resumes of one frame together, at most (design §3).
     pub const FRAME_BUDGET: Duration = Duration::from_millis(2);
 

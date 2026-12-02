@@ -2,7 +2,7 @@
 -- plugin, on the same ~/cp workspace as cptui and its Neovim plugin):
 -- Competitive Companion receiver, compile and judge, a results view,
 -- editable testcases, problem navigation, fetched solutions with OCR.
--- Keys under space m (space c is toggle-comments in Flash's keymap).
+-- Keys under space c p (toggle-comments is space m in Flash's keymap).
 
 local ed = ...
 local config = require("./config")
@@ -18,15 +18,16 @@ local M = { cache = {}, last = nil, pending = nil }
 
 local HELP = [[Competitive programming (cptui's workspace, ~/cp by default)
 
-space m i  start the Competitive Companion receiver (127.0.0.1, cp-port 27121)
-space m x  stop it      space m ?  its status
-space m r  save, compile and run all tests (also space t)
-space m t  run one test (asks its number)
-space m v  show the results      space m k  stop the run
-space m a  add a test   space m e / d / y  edit / delete / duplicate one
-space m o  pick a problem        space m n / p  next / previous problem
-space m l  C++ or Python 3       space m u  the problem's page
-space m s  pick a fetched solution             space m h  this help
+space c p i  start the Competitive Companion receiver (127.0.0.1, cp-port 27121)
+space c p x  stop it      space c p ?  its status
+space c p r  save, compile and run all tests (also space t)
+space c p t  run one test (asks its number)
+space c p v  show the results      space c p k  stop the run
+space c p c  attach tests to the open .cpp or .py without moving it
+space c p a  add a test   space c p e / d / y  edit / delete / duplicate one
+space c p o  pick a problem        space c p n / p  next / previous problem
+space c p l  C++ or Python 3       space c p u  the problem's page
+space c p s  pick a fetched solution             space c p h  this help
 
 Results: r run the selected test, R run all, j/k select, a/e/d/y,
 o accept the output as expected, q or esc close.
@@ -57,19 +58,49 @@ local function task(fn)
     end
 end
 
+local normal -- defined below; normalize paths before hashing them
+local function linked_dir(ed, file)
+    return config.workspace(ed) .. "/.flash-files/" .. hash.sha256(normal(file))
+end
+
+-- The problem directory `file` belongs to, or nil. A C++/Python file is
+-- the problem's only when it is that problem's source: cptui can make a
+-- directory such as ~/cp itself a problem for main.cpp, and ~/cp/main.py
+-- beside it must not run main.cpp (owner's report, 2026-12-02).
+local function problem_dir_of(ed, file)
+    local dir = storage.find_problem_dir(ed, file)
+    if dir and config.language_labels[config.extension(file)] then
+        local raw = storage.read(ed, dir .. "/.cptui/problem.toml")
+        local source = raw and storage.decode_meta(raw).source
+        if not source or normal(dir .. "/" .. source) ~= normal(file) then
+            return nil
+        end
+    end
+    return dir
+end
+
 -- The problem the focused pane is in (or shows), else the last one used.
 -- In a task.
 local function current(ed)
     local v = ed:focus()
     local shown = v and ui.problem_of(ed, v)
     local dir = shown and shown.dir
-    if dir == nil and v ~= nil then
-        dir = storage.find_problem_dir(ed, ed:path(v))
+    local file = v and ed:path(v)
+    local linked = shown and shown.linked
+    if not dir and file then
+        local candidate = linked_dir(ed, file)
+        if storage.exists(ed, candidate .. "/.cptui/problem.toml") then
+            dir, linked = candidate, normal(file)
+        else
+            dir = problem_dir_of(ed, file)
+            assert(dir or not config.language_labels[config.extension(file)], "Use cp-convert on this file first")
+        end
     end
     dir = dir or M.last
     assert(dir, "Not inside a CP problem: cp-receive, cp-open or cp-new first")
     local fresh = assert(storage.load_problem(ed, dir), "Problem metadata is missing")
     local old = M.cache[dir] or shown
+    fresh.linked = linked or (old and old.linked)
     if old and old.meta.source == fresh.meta.source then
         for i, tc in ipairs(fresh.tests) do
             local previous = old.tests[i]
@@ -113,7 +144,7 @@ end
 
 -- `p` absolute, without `.` and `..` parts: a view's path is kept as it
 -- was opened (`main.cpp`, `./main.cpp`, `../A/main.cpp`; review of 13e).
-local function normal(p)
+normal = function(p)
     if string.sub(p, 1, 1) == "\0" then
         return p
     end
@@ -155,6 +186,28 @@ end
 
 local actions = {}
 
+function actions.convert(ed)
+    local v = ed:focus()
+    local file = v and ed:path(v)
+    local ext = file and config.extension(file)
+    assert(ext and config.language_labels[ext], "Open a named .cpp or .py file first")
+    -- Preserve ordinary cptui problems. External files need no filesystem
+    -- grant: conversion uses the editor path, and runs use its open buffer.
+    local dir = linked_dir(ed, file)
+    if not storage.exists(ed, dir .. "/.cptui/problem.toml") then
+        local ok, existing = pcall(problem_dir_of, ed, file)
+        if ok and existing then
+            M.last = existing
+            ed:notify("cp: already a CP problem; use cp-add")
+            return
+        end
+        local name = storage.basename(file)
+        storage.save_meta(ed, dir, { id = storage.problem_id(name), name = name, source = "main." .. ext, status = "Unopened" })
+    end
+    M.last = dir
+    ed:notify("cp: tests attached to " .. storage.basename(file) .. "; use cp-add")
+end
+
 function actions.receive(ed, arg)
     local action = arg or "start"
     if action == "stop" then
@@ -181,6 +234,14 @@ function actions.run(ed, arg)
     assert(#indices > 0, "No testcases; cp-add first")
     assert(p.meta.interactive ~= true, "Interactive problems need an interactor; sample stdin runs are not supported")
     assert(next(runner.running) == nil, "Tests are already running; cp-stop first")
+    if p.linked then
+        local original = assert(view_of(ed, p.linked), "Reopen the original file before running tests")
+        -- Stage precisely the current editor revision in the granted workspace;
+        -- never rewrite or relocate the user's original source.
+        storage.write(ed, p.dir .. "/main." .. config.extension(p.linked), ed:text(original, 0, ed:len(original)))
+        start_run(ed, p, indices)
+        return
+    end
     -- The source saved first; the run starts once it is (its `saved`).
     local v = view_of(ed, p.dir .. "/" .. p.meta.source)
     if v and ed:modified(v) then
@@ -258,8 +319,10 @@ end
 
 function actions.open(ed)
     local v = ed:focus()
-    local here = v and storage.find_problem_dir(ed, ed:path(v))
-    local parent = here and storage.dirname(here)
+    -- Only to list the open problem's contest first: a file outside the
+    -- workspace (no grant to look there) just sorts nothing first.
+    local ok, here = pcall(storage.find_problem_dir, ed, v and ed:path(v))
+    local parent = ok and here and storage.dirname(here)
     local items = {}
     for _, p in ipairs(storage.list_problems(ed)) do
         items[#items + 1] = { text = p.meta.name, detail = p.dir, dir = p.dir, source = p.meta.source }
@@ -294,7 +357,9 @@ end
 function actions.language(ed, arg)
     local v = ed:focus()
     local shown = v and ui.problem_of(ed, v)
-    local dir = shown and shown.dir or (v and storage.find_problem_dir(ed, ed:path(v)))
+    local file = v and ed:path(v)
+    assert(not (shown and shown.linked) and not (file and storage.exists(ed, linked_dir(ed, file) .. "/.cptui/problem.toml")), "An attached problem uses the original file's language")
+    local dir = shown and shown.dir or storage.find_problem_dir(ed, file)
     local ext = arg
     if ext == nil then
         local item = ed:pick({
@@ -399,6 +464,7 @@ local DOCS = {
     duplicate = "Duplicate a testcase",
     stop = "Stop the current compile/run",
     open = "Pick an imported problem",
+    convert = "Attach testcases to the current C++ or Python file in place",
     new = "Make a problem in the workspace by name (no receiver needed)",
     next = "Next problem of the contest",
     prev = "Previous problem of the contest",
@@ -412,7 +478,7 @@ for name, action in pairs(actions) do
     ed:command("cp-" .. name, DOCS[name], task(action))
 end
 
-ed:command("cp", "Competitive programming: cp <receive|run|show|add|edit|delete|duplicate|stop|open|new|next|prev|language|url|solutions|help> [argument]", function(ed, arg)
+ed:command("cp", "Competitive programming: cp <receive|run|show|add|edit|delete|duplicate|stop|open|new|convert|next|prev|language|url|solutions|help> [argument]", function(ed, arg)
     local words = string.split(arg or "help", " ")
     local name = words[1] ~= "" and words[1] or "help"
     local rest = #words > 1 and table.concat(words, " ", 2) or nil

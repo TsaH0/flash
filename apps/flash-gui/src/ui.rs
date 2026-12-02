@@ -6,7 +6,10 @@
 use std::num::NonZeroU8;
 use std::time::Instant;
 
-use flash_core::picker::{PickTarget, Picker, PickerItem, Preview};
+use flash_core::picker::{
+    PREVIEW_MIN_WIDTH, PickTarget, Picker, PickerFrame, PickerItem, PickerKind, PickerStyle,
+    Preview,
+};
 use flash_core::syntax::SyntaxSpan;
 use flash_core::theme::{Attributes, Color, UiStyles};
 use flash_core::width::grapheme_width;
@@ -346,7 +349,7 @@ impl SceneBuilder {
             self.draw_floating_toasts(editor, (vw, vh), &palette, default_fg, atlas, queue);
         }
 
-        // 4. Configurable Command Line (`noice`, `flow`, or `classic`) with live suggestions.
+        // 4. Configurable command line with live suggestions.
         if let Some(prompt) = editor.prompt() {
             self.draw_cmdline(editor, prompt, (vw, vh), &palette, default_fg, atlas, queue);
         }
@@ -393,16 +396,16 @@ impl SceneBuilder {
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
     ) {
-        let style = match editor.cmdline_style() {
+        let style = match editor.prompt_style(prompt.kind()) {
             CmdlineStyle::Auto | CmdlineStyle::Noice => CmdlineStyle::Noice,
             other => other,
         };
-        let (all, selected) = editor.command_suggestions();
+        let (all, selected_index) = editor.command_suggestions();
         let total_suggestions = all.len();
         // A window of the list that keeps the selected suggestion in view.
-        let first = selected.map_or(0, |i| (i + 1).saturating_sub(SUGGESTION_ROWS));
+        let first = selected_index.map_or(0, |i| (i + 1).saturating_sub(SUGGESTION_ROWS));
         let suggestions = &all[first.min(all.len())..all.len().min(first + SUGGESTION_ROWS)];
-        let selected = selected.map(|i| i.saturating_sub(first));
+        let selected = selected_index.map(|i| i.saturating_sub(first));
         let border_kind = editor.cmdline_border();
 
         let (badge_icon, badge_text, badge_srgb) = match prompt.kind() {
@@ -423,6 +426,19 @@ impl SceneBuilder {
         let (radius, border_w, is_double) = Self::border_metrics(border_kind);
 
         match style {
+            CmdlineStyle::Zed | CmdlineStyle::Minimal => {
+                self.draw_minimal_cmdline(
+                    prompt,
+                    (vw, vh),
+                    style,
+                    border_kind,
+                    (&all, selected_index),
+                    palette,
+                    default_fg,
+                    atlas,
+                    queue,
+                );
+            }
             CmdlineStyle::Flow => {
                 // Flow Control style: sleek wide top-anchored command palette + live drawer.
                 let pad_x = (cw * 1.8).round();
@@ -706,6 +722,256 @@ impl SceneBuilder {
                 0.0,
                 0.0,
             ));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_minimal_cmdline(
+        &mut self,
+        prompt: &Prompt,
+        (vw, vh): (f32, f32),
+        style: CmdlineStyle,
+        border_kind: CmdlineBorder,
+        (suggestions, selected): (&[CommandSuggestion], Option<usize>),
+        palette: &GuiPalette,
+        default_fg: [u8; 3],
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+    ) {
+        let m = atlas.metrics();
+        let (cw, ch) = (m.width, m.height);
+        let docked = style == CmdlineStyle::Minimal;
+        let w = ((if docked { 72.0 } else { 64.0 }) * cw).min(vw - 12.0);
+        let input_h = (ch * 1.6).round();
+        let row_h = (ch * 1.25).round();
+        let pad_y = 4.0;
+        let bottom = vh - ch;
+        if w < 4.0 * cw || bottom < input_h + 2.0 * pad_y {
+            return;
+        }
+        // Keep the command input usable first; omit the masthead on tiny views.
+        let heading_h = if !docked
+            && matches!(prompt.kind(), PromptKind::Command)
+            && w >= 28.0 * cw
+            && bottom >= input_h + 4.0 * row_h
+        {
+            ch * 1.45
+        } else {
+            0.0
+        };
+        let rows = (((bottom - heading_h - input_h - 2.0 * pad_y) / row_h).floor() as usize)
+            .min(SUGGESTION_ROWS)
+            .min(suggestions.len());
+        let list_h = rows as f32 * row_h;
+        let h = heading_h + input_h + list_h + 2.0 * pad_y;
+        let x = if docked {
+            0.0
+        } else {
+            ((vw - w) * 0.5).round()
+        };
+        let y = if docked {
+            bottom - h
+        } else {
+            (vh * 0.1).min(bottom - h).round()
+        };
+        let surface = rgba_from_srgb(palette.surface, 1.0);
+        let border = rgba_from_srgb(palette.border, 1.0);
+        let fg = rgba_from_srgb(default_fg, 1.0);
+        let muted = rgba_from_srgb(palette.muted, 1.0);
+        if docked {
+            self.overlay_quads
+                .push(QuadInstance::solid(x, y, w, h, surface));
+        } else {
+            let (radius, stroke, double) = Self::border_metrics(border_kind);
+            self.draw_bordered_card(
+                x,
+                y,
+                w,
+                h,
+                surface,
+                border,
+                border,
+                radius.min(8.0),
+                stroke,
+                double,
+                10.0,
+                0.22,
+            );
+        }
+
+        let accent = rgba_from_srgb(ACCENT_SRGB, 1.0);
+        if heading_h > 0.0 {
+            let ty = y + pad_y + (heading_h - ch) * 0.5;
+            self.overlay_quads.push(QuadInstance::rounded(
+                x + cw,
+                ty + ch * 0.18,
+                3.0,
+                ch * 0.64,
+                accent,
+                1.5,
+            ));
+            draw_str_overlay(
+                &mut self.overlay_glyphs,
+                atlas,
+                queue,
+                x + 2.0 * cw,
+                ty,
+                15.0 * cw,
+                "COMMAND PALETTE",
+                fg,
+                true,
+                false,
+            );
+            if !suggestions.is_empty() {
+                let badge = format!("{} matches", suggestions.len());
+                let bw = (overlay_width(&badge) as f32 + 1.0) * cw;
+                let bx = x + w - cw - bw;
+                if bx > x + 18.0 * cw {
+                    self.overlay_quads.push(QuadInstance::rounded(
+                        bx,
+                        ty,
+                        bw,
+                        ch,
+                        rgba_from_srgb(palette.hover, 1.0),
+                        ch * 0.45,
+                    ));
+                    draw_str_overlay(
+                        &mut self.overlay_glyphs,
+                        atlas,
+                        queue,
+                        bx + 0.5 * cw,
+                        ty,
+                        bw,
+                        &badge,
+                        muted,
+                        false,
+                        false,
+                    );
+                }
+            }
+        }
+        let input_y = y + heading_h + pad_y + if docked { list_h } else { 0.0 };
+        let list_y = y + heading_h + pad_y + if docked { 0.0 } else { input_h };
+        if !docked {
+            self.overlay_quads.push(QuadInstance::rounded(
+                x + 0.5 * cw,
+                input_y,
+                w - cw,
+                input_h - 2.0,
+                rgba_from_srgb(palette.elevated, 1.0),
+                6.0,
+            ));
+        }
+        if rows > 0 {
+            self.overlay_quads.push(QuadInstance::solid(
+                x + cw,
+                if docked { input_y } else { list_y } - 1.0,
+                w - 2.0 * cw,
+                1.0,
+                border,
+            ));
+        }
+        let text_y = input_y + (input_h - ch) * 0.5;
+        let line = format!("{}{}", prompt.label(), prompt.input());
+        let cursor_byte = prompt.label().len() + prompt.cursor();
+        let cursor_col = overlay_width(&line[..cursor_byte]);
+        let cols = ((w - 2.0 * cw) / cw).floor() as usize;
+        let skip = cursor_col.saturating_sub(cols - 1);
+        draw_str_overlay_skipped(
+            &mut self.overlay_glyphs,
+            atlas,
+            queue,
+            x + cw,
+            text_y,
+            cols,
+            skip,
+            &line,
+            fg,
+            false,
+            false,
+        );
+        self.overlay_quads.push(QuadInstance::solid(
+            x + cw * (1 + cursor_col - skip) as f32,
+            text_y + 2.0,
+            1.5,
+            ch - 4.0,
+            fg,
+        ));
+
+        if matches!(prompt.kind(), PromptKind::Command) && prompt.input().is_empty() {
+            let hint = "Type a command…";
+            let start = cursor_col + 1;
+            if start + overlay_width(hint) <= cols {
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    x + cw * (1 + start) as f32,
+                    text_y,
+                    cw * (cols - start) as f32,
+                    hint,
+                    muted,
+                    false,
+                    false,
+                );
+            }
+        }
+
+        let first = selected.map_or(0, |i| (i + 1).saturating_sub(rows));
+        let available = w - 2.0 * cw;
+        let name_cols = suggestions
+            .iter()
+            .skip(first)
+            .take(rows)
+            .map(|s| overlay_width(&s.label))
+            .max()
+            .unwrap_or(0)
+            .min(cols / 2);
+        for (slot, suggestion) in suggestions.iter().skip(first).take(rows).enumerate() {
+            let ry = list_y + slot as f32 * row_h;
+            let ty = ry + (row_h - ch) * 0.5;
+            if selected == Some(first + slot) {
+                self.overlay_quads.push(QuadInstance::rounded(
+                    x + cw * 0.5,
+                    ry,
+                    w - cw,
+                    row_h,
+                    rgba_from_srgb(palette.hover, 1.0),
+                    4.0,
+                ));
+            }
+            let show_doc = available >= 28.0 * cw && !suggestion.doc.is_empty();
+            let name_w = if show_doc {
+                name_cols as f32 * cw
+            } else {
+                available
+            };
+            draw_str_overlay(
+                &mut self.overlay_glyphs,
+                atlas,
+                queue,
+                x + cw,
+                ty,
+                name_w,
+                &suggestion.label,
+                fg,
+                selected == Some(first + slot),
+                false,
+            );
+            if show_doc {
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    x + 2.0 * cw + name_w,
+                    ty,
+                    available - name_w - cw,
+                    &suggestion.doc,
+                    muted,
+                    false,
+                    false,
+                );
+            }
         }
     }
 
@@ -1014,6 +1280,7 @@ impl SceneBuilder {
                 SuggestionKind::Value => ("val", ACCENT_GREEN_SRGB),
                 SuggestionKind::Alias => ("alias", ACCENT_ALT_SRGB),
                 SuggestionKind::Command => ("cmd", ACCENT_SRGB),
+                SuggestionKind::Directory => ("dir", ACCENT_GREEN_SRGB),
             };
             let tag_w = (tag.len() as f32 + 1.4) * cw;
             let tag_x = x + 10.0;
@@ -1165,23 +1432,35 @@ impl SceneBuilder {
         let cw = m.width;
         let ch = m.height;
 
-        // Subtle dark backdrop scrim.
-        self.overlay_quads.push(QuadInstance::solid(
-            0.0,
-            0.0,
-            vw,
-            vh,
-            [0.0, 0.0, 0.0, palette.scrim_alpha],
-        ));
-
-        let modal_w = (vw * 0.84)
-            .clamp((60.0 * cw).min(vw - 24.0), (180.0 * cw).min(vw - 24.0))
-            .round();
-        let modal_h = (vh * 0.78)
-            .clamp((14.0 * ch).min(vh - 32.0), (60.0 * ch).min(vh - 32.0))
-            .round();
+        let minimalist = editor.picker_style() == PickerStyle::Zed;
+        let commands = picker.kind() == PickerKind::Commands;
+        let (modal_w, modal_h, my) = if minimalist {
+            let (max_cols, max_rows) = PickerFrame::zed_max_size(commands);
+            let w = (f32::from(max_cols) * cw).min(vw - 16.0).round();
+            let h = (f32::from(max_rows) * ch).min(vh - 16.0).round();
+            (w, h, (vh * 0.12).min((vh - h) * 0.5).round())
+        } else {
+            let w = (vw * 0.84)
+                .clamp((60.0 * cw).min(vw - 24.0), (180.0 * cw).min(vw - 24.0))
+                .round();
+            let h = (vh * 0.78)
+                .clamp((14.0 * ch).min(vh - 32.0), (60.0 * ch).min(vh - 32.0))
+                .round();
+            (w, h, ((vh - h) * 0.44).max(16.0).round())
+        };
         let mx = ((vw - modal_w) * 0.5).round();
-        let my = ((vh - modal_h) * 0.44).max(16.0).round();
+
+        // Keep the editor visible around the compact picker.
+        let scrim = if minimalist { 0.0 } else { palette.scrim_alpha };
+        if scrim > 0.0 {
+            self.overlay_quads.push(QuadInstance::solid(
+                0.0,
+                0.0,
+                vw,
+                vh,
+                [0.0, 0.0, 0.0, scrim],
+            ));
+        }
 
         let surface = rgba_from_srgb(palette.surface, 1.0);
         let elevated = rgba_from_srgb(palette.elevated, 1.0);
@@ -1191,30 +1470,34 @@ impl SceneBuilder {
         let muted = rgba_from_srgb(palette.muted, 1.0);
         let match_fg = rgba_from_srgb(color_to_srgb(ui.picker_match.fg, ACCENT_YELLOW_SRGB), 1.0);
 
-        // Main modal container with rounded corners & deep soft shadow.
+        let (radius, stroke, shadow, opacity) = if minimalist {
+            (8.0, 1.0, 12.0, 0.30)
+        } else {
+            (14.0, 1.25, 34.0, 0.62)
+        };
         self.overlay_quads.push(QuadInstance::panel(
-            mx, my, modal_w, modal_h, surface, border, 14.0, 1.25, 34.0, 0.62,
-        ));
-        // Subtle specular top highlight.
-        self.overlay_quads.push(QuadInstance::rounded(
-            mx + 14.0,
-            my + 1.0,
-            modal_w - 28.0,
-            1.0,
-            rgba_from_srgb(palette.specular, 0.24),
-            0.5,
+            mx, my, modal_w, modal_h, surface, border, radius, stroke, shadow, opacity,
         ));
 
-        // Top search header bar.
-        let header_h = (ch * 2.1).round();
-        self.overlay_quads.push(QuadInstance::rounded(
-            mx + 1.0,
-            my + 1.0,
-            modal_w - 2.0,
-            header_h,
-            elevated,
-            13.0,
-        ));
+        let header_h = (ch * if minimalist { 1.8 } else { 2.1 }).round();
+        if !minimalist {
+            self.overlay_quads.push(QuadInstance::rounded(
+                mx + 14.0,
+                my + 1.0,
+                modal_w - 28.0,
+                1.0,
+                rgba_from_srgb(palette.specular, 0.24),
+                0.5,
+            ));
+            self.overlay_quads.push(QuadInstance::rounded(
+                mx + 1.0,
+                my + 1.0,
+                modal_w - 2.0,
+                header_h,
+                elevated,
+                13.0,
+            ));
+        }
         self.overlay_quads.push(QuadInstance::solid(
             mx + 1.0,
             my + header_h,
@@ -1228,18 +1511,20 @@ impl SceneBuilder {
         let title_pad = cw * 0.8;
         let title_w = (overlay_width(title) as f32 * cw + title_pad * 2.0).min(modal_w * 0.28);
         let title_x = mx + 14.0;
-        self.overlay_quads.push(QuadInstance::panel(
-            title_x,
-            my + (header_h - ch * 1.15) * 0.5,
-            title_w,
-            ch * 1.15,
-            with_alpha(accent, 0.16),
-            with_alpha(accent, 0.36),
-            7.0,
-            1.0,
-            0.0,
-            0.0,
-        ));
+        if !minimalist {
+            self.overlay_quads.push(QuadInstance::panel(
+                title_x,
+                my + (header_h - ch * 1.15) * 0.5,
+                title_w,
+                ch * 1.15,
+                with_alpha(accent, 0.16),
+                with_alpha(accent, 0.36),
+                7.0,
+                1.0,
+                0.0,
+                0.0,
+            ));
+        }
         draw_str_overlay(
             &mut self.overlay_glyphs,
             atlas,
@@ -1248,8 +1533,8 @@ impl SceneBuilder {
             header_ty,
             title_w - title_pad,
             title,
-            accent,
-            true,
+            if minimalist { muted } else { accent },
+            !minimalist,
             false,
         );
 
@@ -1263,18 +1548,20 @@ impl SceneBuilder {
         };
         let count_w = overlay_width(&count_str) as f32 * cw + cw * 1.4;
         let count_x = mx + modal_w - count_w - 14.0;
-        self.overlay_quads.push(QuadInstance::panel(
-            count_x,
-            my + (header_h - ch * 1.1) * 0.5,
-            count_w,
-            ch * 1.1,
-            rgba_from_srgb(default_bg, 0.85),
-            with_alpha(border, 0.65),
-            6.0,
-            1.0,
-            0.0,
-            0.0,
-        ));
+        if !minimalist {
+            self.overlay_quads.push(QuadInstance::panel(
+                count_x,
+                my + (header_h - ch * 1.1) * 0.5,
+                count_w,
+                ch * 1.1,
+                rgba_from_srgb(default_bg, 0.85),
+                with_alpha(border, 0.65),
+                6.0,
+                1.0,
+                0.0,
+                0.0,
+            ));
+        }
         draw_str_overlay(
             &mut self.overlay_glyphs,
             atlas,
@@ -1291,6 +1578,21 @@ impl SceneBuilder {
         // Query input + cursor.
         let q_x = title_x + title_w + cw * 1.3;
         let q_avail = (count_x - q_x - cw).max(cw * 4.0);
+        // An inset search well makes the editable region distinct from its title and count.
+        if count_x - q_x >= cw * 5.0 {
+            self.overlay_quads.push(QuadInstance::panel(
+                q_x - cw * 0.5,
+                header_ty - ch * 0.18,
+                count_x - q_x,
+                ch * 1.36,
+                rgba_from_srgb(default_bg, 0.85),
+                border,
+                6.0,
+                1.0,
+                0.0,
+                0.0,
+            ));
+        }
         let query = picker.query();
         let q_cur_byte = picker.query_cursor().min(query.len());
         let q_cur_cols = overlay_width(&query[..q_cur_byte]);
@@ -1304,8 +1606,12 @@ impl SceneBuilder {
                 q_x,
                 header_ty,
                 q_avail,
-                "Type to fuzzy-filter…",
-                with_alpha(muted, 0.62),
+                if minimalist {
+                    "Search…"
+                } else {
+                    "Type to fuzzy-filter…"
+                },
+                muted,
                 false,
                 true,
             );
@@ -1334,12 +1640,12 @@ impl SceneBuilder {
             [0.0; 4],
             1.0,
             0.0,
-            4.0,
-            0.38,
+            if minimalist { 0.0 } else { 4.0 },
+            if minimalist { 0.0 } else { 0.38 },
         ));
 
         // Optional compact footer hint bar when the modal is tall enough.
-        let show_footer = modal_h >= ch * 16.0;
+        let show_footer = !minimalist && modal_h >= ch * 16.0;
         let footer_h = if show_footer {
             (ch * 1.45).round()
         } else {
@@ -1349,15 +1655,20 @@ impl SceneBuilder {
         // Body area: left results list + optional right preview pane.
         let body_y = my + header_h + 1.0;
         let body_h = (modal_h - header_h - footer_h - 2.0).max(ch);
-        let show_preview = picker.preview_shown() && modal_w >= 90.0 * cw;
+        let preview_cols = if minimalist {
+            f32::from(PREVIEW_MIN_WIDTH)
+        } else {
+            90.0
+        };
+        let show_preview = picker.preview_shown() && modal_w >= preview_cols * cw;
         let list_w = if show_preview {
             (modal_w * 0.44).round()
         } else {
             modal_w
         };
 
-        let row_h = (ch * 1.36).round();
-        let list_pad = 10.0;
+        let row_h = (ch * if minimalist { 1.2 } else { 1.36 }).round();
+        let list_pad = if minimalist { 6.0 } else { 10.0 };
         let visible_rows = ((body_h - list_pad * 2.0) / row_h).floor().max(1.0) as usize;
         let rows = picker.rows();
         let cur = picker.cursor();
@@ -1388,7 +1699,16 @@ impl SceneBuilder {
                 let ry = body_y + list_pad + slot as f32 * row_h;
                 let ty = ry + (row_h - ch) * 0.5;
                 let selected = row_idx == cur;
-                if selected {
+                if selected && minimalist {
+                    self.overlay_quads.push(QuadInstance::rounded(
+                        mx + 10.0,
+                        ry + 1.0,
+                        list_w - 24.0,
+                        row_h - 2.0,
+                        rgba_from_srgb(palette.hover, 0.94),
+                        4.0,
+                    ));
+                } else if selected {
                     self.overlay_quads.push(QuadInstance::panel(
                         mx + 10.0,
                         ry + 1.0,
@@ -1434,8 +1754,12 @@ impl SceneBuilder {
                         .is_some_and(|&b| (b as usize) < end_byte);
                     let color = if matched { match_fg } else { fg };
                     if let Some(sym) = overlay_symbol(g)
-                        && let Some(entry) =
-                            atlas.get_or_rasterize(queue, sym, matched || selected, false)
+                        && let Some(entry) = atlas.get_or_rasterize(
+                            queue,
+                            sym,
+                            matched || (selected && !minimalist),
+                            false,
+                        )
                     {
                         self.overlay_glyphs.push(GlyphInstance::new(
                             [
@@ -1496,6 +1820,13 @@ impl SceneBuilder {
         if show_preview {
             let px = mx + list_w;
             let pw = modal_w - list_w;
+            self.overlay_quads.push(QuadInstance::solid(
+                px + 1.0,
+                body_y,
+                pw - 2.0,
+                body_h,
+                rgba_from_srgb(default_bg, 0.70),
+            ));
             self.overlay_quads
                 .push(QuadInstance::solid(px, body_y, 1.0, body_h, border));
 
@@ -1525,8 +1856,12 @@ impl SceneBuilder {
                     body_y + (sub_h - ch) * 0.5,
                     pw - 28.0,
                     &preview_name,
-                    rgba_from_srgb(ACCENT_CYAN_SRGB, 0.94),
-                    true,
+                    if minimalist {
+                        muted
+                    } else {
+                        rgba_from_srgb(ACCENT_CYAN_SRGB, 0.94)
+                    },
+                    !minimalist,
                     false,
                 );
                 self.draw_picker_preview(

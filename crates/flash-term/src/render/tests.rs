@@ -1688,7 +1688,12 @@ fn lsp_editor(text: &str, width: u16, height: u16, at: usize) -> (Editor, flash_
         flash_core::Owner::BUILTIN,
     )
     .unwrap();
-    ed.load_config("test", Some("[options]\nlsp = true\n"));
+    // No sign column (an attached server keeps one): the columns below
+    // are the text's.
+    ed.load_config(
+        "test",
+        Some("[options]\nlsp = true\nsign-column = \"no\"\n"),
+    );
     let doc = ed.open(Text::from(text), Some("a.rs".into()));
     let view = ed.open_view(doc).unwrap();
     ed.take_requests();
@@ -2245,6 +2250,7 @@ fn the_picker_draws_query_count_rows_and_preview() {
     assert_eq!(s.cursor, Some((5, 2)), "after the typed query");
     // The picker's name in the top border; the previewed item's on the
     // rule over the preview (relative to the working directory).
+    assert!(s.row(3).contains(" RESULTS "));
     let top: String = s.cells[1][1..].iter().collect();
     assert!(top.starts_with("╭─ Buffers ──"), "{top:?}");
     assert!(s.row(3).contains("┬─ a.rs ──"), "{:?}", s.row(3));
@@ -2262,6 +2268,40 @@ fn the_picker_draws_query_count_rows_and_preview() {
     assert_eq!(s.cells[4][39], '│');
     let right: String = s.cells[4][41..60].iter().collect();
     assert!(right.starts_with("a text"), "{right:?}");
+}
+
+#[test]
+fn zed_style_renders_a_compact_picker_and_command_palette() {
+    let mut ed = picker_editor(120, 32);
+    ed.load_config("test", Some("[options]\npicker-style = \"zed\""));
+    assert_eq!(ed.config_errors(), []);
+    keys(&mut ed, "x");
+    answer_picker(&mut ed);
+
+    let s = screen(&ed);
+    assert_eq!(s.cells[1][18], '╭');
+    assert_eq!(s.cursor, Some((22, 2)));
+    assert!(s.row(2).contains("x"), "{:?}", s.row(2));
+    assert!(s.row(3).contains("a.rs"));
+    assert!(s.row(4).contains("a text"));
+    assert!(s.reversed[4][22]);
+    assert!(!s.row(4).contains('▸'));
+
+    keys(&mut ed, "esc space ?");
+    answer_picker(&mut ed);
+    let s = screen(&ed);
+    assert_eq!(s.cells[1][28], '╭');
+    assert!(s.row(1).contains("Commands"), "{:?}", s.row(1));
+    assert!(!s.row(3).contains('┬'), "no empty preview pane");
+
+    ed.handle(&flash_core::Event::Resize {
+        width: 20,
+        height: 3,
+    });
+    keys(&mut ed, "x");
+    let s = screen(&ed);
+    assert_eq!(s.cursor, Some((3, 0)));
+    assert!(s.row(0).contains("x"));
 }
 
 #[test]
@@ -3055,7 +3095,7 @@ fn terminal_editor(width: u16, height: u16) -> (Editor, flash_core::DocumentId) 
     let mut ed = Editor::new(width, height);
     let owner = ed.new_owner("t").unwrap();
     let doc = ed
-        .open_terminal(owner, "term", (width, height - 1))
+        .open_terminal(owner, "term", (width, height - 1), false)
         .unwrap();
     let view = ed.open_view(doc).unwrap();
     ed.terminal_enter(view);
@@ -3107,14 +3147,16 @@ fn render_terminal_clips_to_the_pane() {
 
 /// The `noice` command line: a bordered popup over the views with its
 /// suggestions; Tab past the rows shown scrolls the list so the selected
-/// one stays in view. The default (`auto`) keeps the bottom line.
+/// one stays in view. The classic style keeps the bottom line.
 #[test]
 fn noice_command_line_scrolls_to_the_selected_suggestion() {
     let mut ed = Editor::new(80, 24);
     let doc = ed.open(Text::from("abc"), None);
     ed.open_view(doc).unwrap();
+    ed.set_option_text(flash_core::Scope::Global, "cmdline-style", "classic")
+        .unwrap();
     ed.handle(&plain(KeyCode::Char(':')));
-    assert!(screen(&ed).row(23).starts_with(':'), "classic by default");
+    assert!(screen(&ed).row(23).starts_with(':'), "classic bottom line");
     ed.handle(&plain(KeyCode::Esc));
     ed.set_option_text(flash_core::Scope::Global, "cmdline-style", "noice")
         .unwrap();
@@ -3137,6 +3179,59 @@ fn noice_command_line_scrolls_to_the_selected_suggestion() {
         "{}",
         s.row(marked[0])
     );
+}
+
+#[test]
+fn empty_palette_hint_disappears_as_soon_as_you_type() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from(""), None);
+    ed.open_view(doc).unwrap();
+    keys(&mut ed, ":");
+    assert!(screen(&ed).row(1).contains("COMMAND PALETTE"));
+    assert!(screen(&ed).row(2).contains("Type a command…"));
+    keys(&mut ed, "s");
+    assert!(!screen(&ed).row(2).contains("Type a command…"));
+}
+
+#[test]
+fn minimalist_command_line_styles_keep_suggestions_and_cursor() {
+    let mut ed = Editor::new(100, 24);
+    let doc = ed.open(Text::from("abc"), None);
+    ed.open_view(doc).unwrap();
+    keys(&mut ed, ": s");
+    let s = screen(&ed);
+    assert_eq!(s.cells[1][18], '╭', "auto uses the Zed panel for :");
+    assert!(s.row(2).contains(":s"));
+    assert_eq!(s.cursor, Some((22, 2)));
+    keys(&mut ed, "tab");
+    let (list, selected) = ed.command_suggestions();
+    let s = screen(&ed);
+    assert!(s.row(4).contains(&list[selected.unwrap()].label));
+    assert!(!s.row(4).contains('▸'));
+
+    keys(
+        &mut ed,
+        "esc : s e t space c m d l i n e - s t y l e space m i n i m a l ret : s",
+    );
+    let s = screen(&ed);
+    assert!(s.row(22).contains(":s"), "minimal docks at the bottom");
+    assert_eq!(s.cursor, Some((3, 22)));
+    assert!((0..23).all(|y| !s.row(y).contains('╭')));
+    keys(&mut ed, "tab");
+    let (list, selected) = ed.command_suggestions();
+    assert!(
+        screen(&ed)
+            .row(22 - list.len().min(8))
+            .contains(&list[selected.unwrap()].label)
+    );
+
+    keys(&mut ed, "esc / s");
+    assert!(screen(&ed).row(23).starts_with("/s"), "search is unchanged");
+    keys(&mut ed, "esc : s");
+    ed.set_option_text(flash_core::Scope::Global, "cmdline-suggestions", "false")
+        .unwrap();
+    assert!(ed.command_suggestions().0.is_empty());
+    assert_eq!(screen(&ed).cursor, Some((3, 22)));
 }
 
 /// End-of-line text on a soft-wrapped line sits one cell after the last

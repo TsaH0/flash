@@ -19,7 +19,8 @@ pub enum LineNumbers {
 /// The `sign-column` option (Stage 13c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SignColumn {
-    /// Shown while the document has a marker with a sign.
+    /// Shown while the document has a marker with a sign, or a language
+    /// server attached (with `diagnostic-signs`).
     #[default]
     Auto,
     Yes,
@@ -103,13 +104,20 @@ impl Gutter {
 impl View {
     /// The gutter and text width for this view showing `doc`.
     pub fn geometry(&self, doc: &Document) -> Geometry {
-        let has_diag_signs = self.options.diagnostic_signs
-            && doc.lsp_state().is_some_and(|l| !l.messages.is_empty());
-        self.geometry_for(
-            file_lines(doc.text()),
-            doc.markers().signs() > 0 || has_diag_signs,
-        )
-        .0
+        self.geometry_for(file_lines(doc.text()), self.has_signs(doc))
+            .0
+    }
+
+    /// Whether the automatic sign column is shown for `doc`: while it has
+    /// a marker with a sign, or (with `diagnostic-signs`) while a server
+    /// that has not given up is attached, diagnostics or not. Diagnostics
+    /// come and go, mostly on leaving insert mode, where they are held:
+    /// the column with them moved the text at each `Esc` (owner,
+    /// 2026-12-01; Helix keeps its diagnostics column too).
+    fn has_signs(&self, doc: &Document) -> bool {
+        doc.markers().signs() > 0
+            || (self.options.diagnostic_signs
+                && doc.lsp_state().is_some_and(|l| l.failed.is_none()))
     }
 
     /// The gutter and text width for a document of `lines` file lines
@@ -158,9 +166,7 @@ impl Editor {
     pub fn gutter(&self, view: ViewId) -> Option<Gutter> {
         let (v, doc) = self.view_document(view)?;
         let lines = file_lines(doc.text());
-        let has_diag_signs =
-            v.options.diagnostic_signs && doc.lsp_state().is_some_and(|l| !l.messages.is_empty());
-        let (geometry, signs) = v.geometry_for(lines, doc.markers().signs() > 0 || has_diag_signs);
+        let (geometry, signs) = v.geometry_for(lines, v.has_signs(doc));
         let cursor_line = if geometry.gutter == signs {
             None
         } else {
