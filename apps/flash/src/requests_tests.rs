@@ -127,3 +127,55 @@ fn clipboard_writes_osc52_or_reports_size() {
         Outcome::Suspend
     );
 }
+
+#[test]
+fn list_dirs_names_subdirectories_and_links_to_them_sorted() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    fs::create_dir(d.join("b")).unwrap();
+    fs::create_dir(d.join("a")).unwrap();
+    fs::create_dir(d.join(".hidden")).unwrap();
+    fs::write(d.join("file"), "").unwrap();
+    std::os::unix::fs::symlink(d.join("a"), d.join("to-a")).unwrap();
+    std::os::unix::fs::symlink(d.join("file"), d.join("to-file")).unwrap();
+    std::os::unix::fs::symlink(d.join("gone"), d.join("dangling")).unwrap();
+    // Hidden ones too: the editor shows them once a `.` is typed.
+    assert_eq!(list_dirs(d), [".hidden", "a", "b", "to-a"]);
+    assert_eq!(list_dirs(&d.join("missing")), Vec::<String>::new());
+    assert_eq!(list_dirs(&d.join("file")), Vec::<String>::new());
+}
+
+#[test]
+fn change_dir_refuses_what_is_not_a_directory() {
+    // Only failures here: a success would move every test's directory.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("file"), "").unwrap();
+    let before = env::current_dir().unwrap();
+    let e = change_dir(&dir.path().join("file")).unwrap_err();
+    assert!(e.ends_with("file: not a directory"), "{e}");
+    let e = change_dir(&dir.path().join("missing")).unwrap_err();
+    assert!(e.contains("missing: "), "{e}");
+    assert_eq!(env::current_dir().unwrap(), before);
+}
+
+#[test]
+fn a_listing_answers_the_cd_line_it_was_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir(top.join("src")).unwrap();
+    let mut ed = Editor::new(80, 24);
+    ed.set_working_dir(Some(top.clone()));
+    let doc = ed.open(Text::from(""), None);
+    ed.open_view(doc).unwrap();
+    for c in ":cd ".chars() {
+        ed.handle(&key(c, Modifiers::NONE));
+    }
+    run_requests(&mut ed);
+    let labels: Vec<String> = ed
+        .command_suggestions()
+        .0
+        .into_iter()
+        .map(|s| s.label)
+        .collect();
+    assert_eq!(labels, ["src/"]);
+}

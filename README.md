@@ -60,6 +60,7 @@ at once.
 | `g d` / `g r` | Go to definition / find references (LSP) |
 | `Space x` | Run a compile command |
 | `:w` / `:q` | Save / quit |
+| `:cd <dir>` / `:pwd` | Change / show the working directory |
 
 See the [default configuration](crates/flash-core/src/editor/default-config.toml)
 for the full keymap.
@@ -98,15 +99,33 @@ word's other whole-word occurrences on screen a gray background. Moving or
 editing clears them. Restyle them with `"ui.cursor-word"` under `[theme]`, or
 set `cursor-word = false` under `[options]` to turn this off.
 
+Set `picker-style = "zed"` under `[options]` for compact, top-centered
+pickers and a minimalist command palette (`Space ?`) in the terminal and GUI.
+Try it live with `:set picker-style zed`; switch back with
+`:set picker-style classic` (the default).
+
+In Insert mode, `Ctrl-F` / `Ctrl-B` move forward / backward by one character,
+and `Ctrl-A` / `Ctrl-E` go to the start / end of the current line.
+
 The command line (`:`) suggests commands, and after `set` or `setlocal` option
 names, then a bool's or a choice's values. Tab and Shift-Tab (or Down and Up)
 cycle through the suggestions for what you typed; typing again ends the cycle.
-`cmdline-style` chooses how it looks: `classic` (the bottom line), `noice` (a
-bordered popup with the list, placed by `cmdline-position`: `center`,
-`top-right`, `top` or `bottom`), or `flow` (a wide palette at the top).
-`auto`, the default, is `classic` in a terminal and `noice` in the GUI.
-`cmdline-border` is `rounded`, `single`, `double`, `heavy` or `none`, and
-`cmdline-suggestions = false` turns the list off.
+After `cd`, it suggests the directories of what you typed (`~/`, `/`, `../`
+work; hidden ones once you type a `.`); Tab on the only match goes on inside
+it, as Emacs' `C-x C-f` does. `:cd` alone goes home and `:cd -` goes back.
+After it, `Space F`, files opened by a relative path, global search and new
+terminals use the new directory; files already open stay where they are.
+Use `:set cmdline-style minimal` for a borderless bottom bar with suggestions
+above it, or `:set cmdline-style zed` for a compact top-centered panel.
+Both work in the terminal and GUI. The older looks are `classic` (bottom
+line), `noice` (floating popup with `cmdline-position`), and `flow` (wide
+top palette). Save your choice as `cmdline-style = "minimal"` (or the style
+you prefer) under `[options]`.
+
+The default, `auto`, uses `zed` for `:` and leaves other prompts in the
+frontend's original style. `cmdline-border` is `rounded`, `single`,
+`double`, `heavy` or `none`; `cmdline-suggestions = false` turns off the
+suggestion list.
 
 ### Themes, inline diagnostics, notifications & customization
 
@@ -203,6 +222,24 @@ untracked) beside the selected file's diff:
 - `l` shows the log with each commit's diff.
 
 It runs `git` itself (its default grant `run:git`), never a shell.
+
+#### Terminals
+
+`C-/` toggles a shell in a bottom dock, and `Space G` opens lazygit in a
+float. Shells also work like zellij panes and tabs (on Alt), in normal
+and insert mode and inside a terminal (Alt may stay held for the second
+key):
+- `A-p n` opens a shell in a new pane (beside, or below in a narrow tile;
+  `A-p d` below, `A-p r` right; `A-n` from a terminal), and `A-p x`
+  closes the focused pane (its shell ends);
+- `A-p h/j/k/l`, `A-h/j/k/l` or `C-h/j/k/l` move between panes (closing
+  a pane focuses its neighbour);
+- `A-t n` opens a shell as a new tab in the current tile, `A-t x` closes
+  it (the tile stays and shows the previous buffer), and `A-t h` / `A-t l` show the previous / next buffer. Each shell
+  is listed in `Space b` as `terminal N`, so you can switch to it there.
+
+Focusing a shell pane sends your keys to it; `C-\` (or `Esc Esc`)
+returns to normal mode, and `i` goes back in.
 
 #### Competitive programming
 

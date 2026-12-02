@@ -36,6 +36,8 @@ enum Job {
         /// Where the file goes once loaded (Stage 11b-1).
         target: OpenTarget,
     },
+    /// `:cd`: after the saves and opens asked before it.
+    ChangeDir { path: PathBuf },
 }
 
 /// A finished job, to pass to [`Io::complete`] on the main thread.
@@ -51,6 +53,9 @@ pub enum Done {
         path: PathBuf,
         target: OpenTarget,
         result: Result<Loaded, LoadError>,
+    },
+    DirChanged {
+        result: Result<PathBuf, String>,
     },
 }
 
@@ -94,8 +99,9 @@ impl Io {
         })
     }
 
-    /// Takes a [`Request::Save`] or [`Request::Open`] and starts it on the
-    /// worker; gives any other request back. A save of a document already
+    /// Takes a [`Request::Save`], [`Request::Open`] or
+    /// [`Request::ChangeDir`] and starts it on the worker; gives any other
+    /// request back. A save of a document already
     /// being saved waits for that save to complete.
     pub fn submit(&mut self, editor: &mut Editor, request: Request) -> Result<Effects, Request> {
         match request {
@@ -120,6 +126,7 @@ impl Io {
                 )))
             }
             Request::Open { path, target } => Ok(self.send(editor, Job::Open { path, target })),
+            Request::ChangeDir { path } => Ok(self.send(editor, Job::ChangeDir { path })),
             other => Err(other),
         }
     }
@@ -149,6 +156,7 @@ impl Io {
                 target,
                 result,
             } => editor.opened_at(path, target, result),
+            Done::DirChanged { result } => editor.dir_changed(result),
             Done::Saved {
                 doc,
                 path,
@@ -248,6 +256,9 @@ fn run(job: Job) -> Done {
                 result,
             }
         }
+        Job::ChangeDir { path } => Done::DirChanged {
+            result: crate::requests::change_dir(&path),
+        },
     }
 }
 

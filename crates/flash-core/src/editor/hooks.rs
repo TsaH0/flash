@@ -103,6 +103,11 @@ pub enum EditorEvent {
     DiagnosticsChanged {
         doc: DocumentId,
     },
+    /// The focus moved to `view` (DECISIONS 174): a pane chosen, shown
+    /// from the buffer picker, opened, or focused again after a close.
+    ViewFocused {
+        view: ViewId,
+    },
 }
 
 impl EditorEvent {
@@ -122,6 +127,7 @@ impl EditorEvent {
             EditorEvent::Pending { .. } => EventKinds::PENDING,
             EditorEvent::Plugin { .. } => EventKinds::PLUGIN,
             EditorEvent::DiagnosticsChanged { .. } => EventKinds::DIAGNOSTICS,
+            EditorEvent::ViewFocused { .. } => EventKinds::VIEW_FOCUS,
         }
     }
 }
@@ -157,6 +163,9 @@ impl EventKinds {
     /// A document's diagnostics changed (Stage 13e review). Not in
     /// [`ALL`](EventKinds::ALL): asked for by name.
     pub const DIAGNOSTICS: EventKinds = EventKinds(2048);
+    /// The focus moved to another view (DECISIONS 174). Not in
+    /// [`ALL`](EventKinds::ALL): asked for by name.
+    pub const VIEW_FOCUS: EventKinds = EventKinds(4096);
     /// Every kind but [`VISIBLE`](EventKinds::VISIBLE).
     pub const ALL: EventKinds = EventKinds(255);
     pub const NONE: EventKinds = EventKinds(0);
@@ -487,6 +496,7 @@ impl Editor {
             | EditorEvent::ModeChanged { view, .. }
             | EditorEvent::ViewOpened { view }
             | EditorEvent::ViewClosed { view }
+            | EditorEvent::ViewFocused { view }
             | EditorEvent::Visible { view, .. } => Some(view),
             _ => None,
         };
