@@ -126,6 +126,12 @@ impl OptionId {
     pub const STATUSLINE_SEPARATOR: OptionId = OptionId::at(50);
     /// Enable Neovide-style smooth cursor animation in the GUI.
     pub const GUI_CURSOR_ANIMATION: OptionId = OptionId::at(51);
+    /// Look of the picker overlay, including the command palette.
+    pub const PICKER_STYLE: OptionId = OptionId::at(52);
+    /// How long a lone `esc` waits in the terminal mode before it is
+    /// sent (it may be `esc esc`); other sequences there keep
+    /// `sequence-timeout-ms` (DECISIONS 174).
+    pub const TERMINAL_ESC_TIMEOUT_MS: OptionId = OptionId::at(53);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -175,7 +181,7 @@ pub enum OptionValue {
 /// Command-line presentation style (`cmdline-style`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CmdlineStyle {
-    /// Noice-style floating popup in GUI, classic bottom bar in TUI.
+    /// Zed for `:`, frontend default for other prompts.
     #[default]
     Auto,
     /// Floating Noice.nvim-style popup card with border and attached suggestions.
@@ -184,6 +190,10 @@ pub enum CmdlineStyle {
     Flow,
     /// Classic one-line bottom command bar.
     Classic,
+    /// Compact top-centered command palette.
+    Zed,
+    /// Borderless bottom-docked input with suggestions above.
+    Minimal,
 }
 
 /// Floating command-line position (`cmdline-position`).
@@ -312,6 +322,8 @@ pub enum Scope {
 pub struct ViewOptions {
     pub tab_width: NonZeroU8,
     pub sequence_timeout_ms: u64,
+    /// A pending `esc` in the terminal mode (DECISIONS 174).
+    pub terminal_esc_timeout_ms: u64,
     pub normal_min_grapheme: bool,
     pub soft_wrap: bool,
     pub line_numbers: super::gutter::LineNumbers,
@@ -330,6 +342,7 @@ impl Default for ViewOptions {
         ViewOptions {
             tab_width: NonZeroU8::new(4).unwrap(),
             sequence_timeout_ms: 1000,
+            terminal_esc_timeout_ms: 200,
             normal_min_grapheme: true,
             soft_wrap: false,
             line_numbers: super::gutter::LineNumbers::Off,
@@ -419,7 +432,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 52] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 54] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -572,7 +585,7 @@ impl Options {
             ),
             (
                 "sign-column",
-                "The two-cell sign column left of the line numbers: auto (while the document has signs, from plugins such as git), yes, or no.",
+                "The two-cell sign column left of the line numbers: auto (while the document has signs, from plugins such as git, or a language server attached with diagnostic-signs on), yes, or no.",
                 OptionKind::choice(&["auto", "yes", "no"]),
                 OptionValue::Choice(0),
             ),
@@ -593,8 +606,8 @@ impl Options {
             ),
             (
                 "cmdline-style",
-                "Command-line look: auto, noice (floating popup), flow (top command palette), or classic (bottom line).",
-                OptionKind::choice(&["auto", "noice", "flow", "classic"]),
+                "Command-line look: auto, zed (compact top panel), minimal (borderless bottom), noice, flow, or classic.",
+                OptionKind::choice(&["auto", "noice", "flow", "classic", "zed", "minimal"]),
                 OptionValue::Choice(0),
             ),
             (
@@ -761,6 +774,21 @@ impl Options {
                 "Enable Neovide-style smooth cursor spring animation in flash-gui.",
                 OptionKind::Bool,
                 OptionValue::Bool(true),
+            ),
+            (
+                "picker-style",
+                "Look of pickers and the command palette: classic or zed.",
+                OptionKind::choice(&["classic", "zed"]),
+                OptionValue::Choice(0),
+            ),
+            (
+                "terminal-esc-timeout-ms",
+                "In a terminal pane, a lone esc reaches the program after this long (esc esc leaves).",
+                OptionKind::Int {
+                    min: 0,
+                    max: 60_000,
+                },
+                OptionValue::Int(200),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
@@ -1041,6 +1069,8 @@ impl Options {
                 .and_then(NonZeroU8::new)
                 .unwrap_or(ViewOptions::default().tab_width),
             sequence_timeout_ms: u64::try_from(int(OptionId::SEQUENCE_TIMEOUT_MS)).unwrap_or(0),
+            terminal_esc_timeout_ms: u64::try_from(int(OptionId::TERMINAL_ESC_TIMEOUT_MS))
+                .unwrap_or(0),
             normal_min_grapheme: self.get(OptionId::NORMAL_MIN_GRAPHEME, view, doc)
                 != Some(OptionValue::Bool(false)),
             soft_wrap: self.get(OptionId::SOFT_WRAP, view, doc) == Some(OptionValue::Bool(true)),

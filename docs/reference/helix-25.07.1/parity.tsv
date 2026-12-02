@@ -266,7 +266,7 @@ normal	space /	global_search	P	picker-global-search	bound	11c-2	no history regis
 normal	space k	hover	S	hover	bound	11b-1	-
 normal	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 normal	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-normal	space c	toggle_comments	P	toggle-comments	build	11b-2	line comments only; Helix can choose block comments where a language has them
+normal	space c	toggle_comments	R	-	unbound	11b-2	owner 2026-12-02: moved to space m; space c p is the CP plugin's prefix
 normal	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
 normal	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
 normal	space ?	command_palette	P	picker-commands	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
@@ -588,7 +588,7 @@ select	space /	global_search	P	picker-global-search	bound	11c-2	no history regis
 select	space k	hover	S	hover	build	11b-1	-
 select	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 select	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
-select	space c	toggle_comments	P	toggle-comments	build	11b-2	line comments only; Helix can choose block comments where a language has them
+select	space c	toggle_comments	R	-	unbound	11b-2	owner 2026-12-02: moved to space m; space c p is the CP plugin's prefix
 select	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
 select	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
 select	space ?	command_palette	P	picker-commands	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
@@ -693,6 +693,10 @@ select	7	-	F	count 7	bound	11b-1	-
 select	8	-	F	count 8	bound	11b-1	-
 select	9	-	F	count 9	bound	11b-1	-
 select	0	-	F	count 0	bound	11b-1	-
+insert	C-a	-	F	move-line-start	bound	11b-1	Emacs-style movement
+insert	C-b	-	F	move-left	bound	11b-1	Emacs-style movement
+insert	C-e	-	F	goto-line-end-newline	bound	11b-1	Emacs-style movement
+insert	C-f	-	F	move-right	bound	11b-1	Emacs-style movement, not the old search action
 insert	C-space	-	F	complete	bound	11b-1	-
 insert	C-c	-	F	normal-mode	bound	11b-1	-
 insert	C-left	-	F	move-word-left	bound	11b-1	-
@@ -721,6 +725,8 @@ normal	] q	-	F	next-error	bound	11c-1	-
 normal	[ q	-	F	previous-error	bound	11c-1	-
 select	] q	-	F	next-error	bound	11c-1	-
 select	[ q	-	F	previous-error	bound	11c-1	-
+normal	space m	-	F	toggle-comments	bound	11b-2	owner 2026-12-02: Helix's space c (moved)
+select	space m	-	F	toggle-comments	bound	11b-2	owner 2026-12-02: Helix's space c (moved)
 # removed (Flash default bindings today with no Helix row)
 normal	C-left	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 normal	C-right	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
@@ -743,7 +749,6 @@ select	space o	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kep
 select	space W	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 select	space q	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 select	C-q	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
-insert	C-f	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 insert	A-up	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 insert	A-down	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 insert	A-z	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept

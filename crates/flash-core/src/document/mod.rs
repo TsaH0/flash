@@ -296,6 +296,15 @@ impl Document {
         self.path.as_deref()
     }
 
+    /// Makes a relative path absolute against `base` (`.` parts dropped):
+    /// the same file, named so it stays that file when the working
+    /// directory changes (`:cd`).
+    pub fn anchor_path(&mut self, base: &Path) {
+        if let Some(p) = self.path.as_mut().filter(|p| p.is_relative()) {
+            *p = base.join(&*p).components().collect();
+        }
+    }
+
     pub fn line_ending(&self) -> LineEnding {
         self.line_ending
     }

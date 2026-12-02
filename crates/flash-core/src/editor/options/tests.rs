@@ -81,6 +81,8 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::STATUSLINE_DIAGNOSTICS, "statusline-diagnostics"),
             (OptionId::STATUSLINE_SEPARATOR, "statusline-separator"),
             (OptionId::GUI_CURSOR_ANIMATION, "gui-cursor-animation"),
+            (OptionId::PICKER_STYLE, "picker-style"),
+            (OptionId::TERMINAL_ESC_TIMEOUT_MS, "terminal-esc-timeout-ms"),
         ]
     );
     assert!(

@@ -786,7 +786,7 @@ impl Editor {
     }
 
     /// `dir` as the first line shows it: the home directory as `~`.
-    fn shown_dir(&self, dir: &Path) -> String {
+    pub(super) fn shown_dir(&self, dir: &Path) -> String {
         match self.home_dir.as_deref().map(|home| dir.strip_prefix(home)) {
             Some(Ok(rest)) if rest.as_os_str().is_empty() => "~".to_owned(),
             Some(Ok(rest)) => format!("~/{}", rest.display()),

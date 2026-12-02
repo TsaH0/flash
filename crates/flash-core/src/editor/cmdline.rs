@@ -12,13 +12,19 @@ pub const SUGGESTIONS_MAX: usize = 32;
 
 /// The names [`Editor::command_line`] handles itself, with what they do.
 /// Each is suggested as itself; those that take an argument with a space.
-const LINE_NAMES: [(&str, &str, bool); 12] = [
+const LINE_NAMES: [(&str, &str, bool); 14] = [
     ("w", "Save the current document (w <path>: save as).", true),
     ("q", "Quit; refused while a document is modified.", false),
     ("q!", "Quit without saving.", false),
     ("wq", "Save, then quit.", false),
     ("o", "Open a file.", true),
     ("e", "Open a file.", true),
+    (
+        "cd",
+        "Change the working directory (none: home; -: the previous one).",
+        true,
+    ),
+    ("pwd", "Show the working directory.", false),
     ("noh", "Clear the search highlight.", false),
     ("sp", "Split the view.", false),
     ("vs", "Split the view vertically.", false),
@@ -38,7 +44,19 @@ impl Editor {
             Some(OptionValue::Choice(1)) => CmdlineStyle::Noice,
             Some(OptionValue::Choice(2)) => CmdlineStyle::Flow,
             Some(OptionValue::Choice(3)) => CmdlineStyle::Classic,
+            Some(OptionValue::Choice(4)) => CmdlineStyle::Zed,
+            Some(OptionValue::Choice(5)) => CmdlineStyle::Minimal,
             _ => CmdlineStyle::Auto,
+        }
+    }
+
+    /// Resolves the default for `:` while leaving other prompts to the frontend.
+    pub fn prompt_style(&self, kind: &PromptKind) -> CmdlineStyle {
+        match (self.cmdline_style(), kind) {
+            (CmdlineStyle::Auto, PromptKind::Command) => CmdlineStyle::Zed,
+            (style, PromptKind::Command) => style,
+            (CmdlineStyle::Zed | CmdlineStyle::Minimal, _) => CmdlineStyle::Auto,
+            (style, _) => style,
         }
     }
 
@@ -105,7 +123,13 @@ impl Editor {
         let Some(chosen) = list.into_iter().nth(next) else {
             return Effects::default();
         };
+        let lone_dir = len == 1 && chosen.kind == SuggestionKind::Directory;
         prompt.complete_to(query, next, chosen.insert);
+        // A lone directory is taken as typed: the next Tab goes on inside
+        // it, as Emacs' C-x C-f does.
+        if lone_dir {
+            prompt.accept_completion();
+        }
         Effects {
             prompt: true,
             ..Effects::default()
@@ -165,6 +189,8 @@ impl Editor {
                     }
                 }
             }
+        } else if let Some(dirs) = self.cd_suggestions(raw, match_rank) {
+            out = dirs;
         } else if let Some(rest) = raw.strip_prefix("theme ") {
             let query = rest.trim_start();
             for preset in crate::themes::builtin_theme_presets() {

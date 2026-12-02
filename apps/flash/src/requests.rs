@@ -5,7 +5,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroU8;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use flash_core::{Editor, Effects, OptionId, OptionValue, Request, Text, file, trace};
 use flash_term::{osc52, terminal as term};
@@ -110,6 +110,14 @@ pub fn execute(
             let result = file::load(&path);
             Outcome::Done(editor.opened_at(path, target, result))
         }
+        // Without the I/O worker (it runs it in order with saves).
+        Request::ChangeDir { path } => Outcome::Done(editor.dir_changed(change_dir(&path))),
+        // Here, before the next key: a Tab typed straight after `cd sr`
+        // finds its suggestions (one directory, a bounded read).
+        Request::ListDir { dir } => {
+            let names = list_dirs(&dir);
+            Outcome::Done(editor.dir_listed(dir, names))
+        }
         Request::Clipboard { text } => match osc52::sequence(&text, osc52::MAX_TEXT) {
             Some(seq) => {
                 out.write_all(&seq)?;
@@ -124,6 +132,40 @@ pub fn execute(
         Request::LoadConfig => Outcome::Done(load_config(editor, settings).0),
         _ => Outcome::Done(Effects::default()),
     })
+}
+
+/// `:cd` (owner 2026-12-02): makes `path` the process's working directory
+/// (so a relative path opened next is found from it); the directory, `..`
+/// and links resolved.
+pub fn change_dir(path: &Path) -> Result<PathBuf, String> {
+    let dir = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !dir.is_dir() {
+        return Err(format!("{}: not a directory", path.display()));
+    }
+    env::set_current_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// The names of `dir`'s subdirectories (links to directories included),
+/// sorted; at most [`DIR_LIST_MAX`](flash_core::DIR_LIST_MAX), from at most
+/// eight times as many entries. None if it cannot be read.
+pub fn list_dirs(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .take(flash_core::DIR_LIST_MAX * 8)
+        .filter_map(Result::ok)
+        .filter(|e| match e.file_type() {
+            Ok(t) if t.is_symlink() => e.path().is_dir(),
+            Ok(t) => t.is_dir(),
+            Err(_) => false,
+        })
+        .filter_map(|e| e.file_name().into_string().ok())
+        .take(flash_core::DIR_LIST_MAX)
+        .collect();
+    names.sort();
+    names
 }
 
 #[cfg(test)]

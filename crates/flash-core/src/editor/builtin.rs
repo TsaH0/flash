@@ -354,6 +354,16 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         },
     ),
     (
+        "change-current-directory",
+        "Change Flash's working directory: cd <dir> (none: home; -: the previous one).",
+        |ed, cx| ed.cd_command(cx.arg.filter(|a| !a.is_empty())),
+    ),
+    (
+        "show-directory",
+        "Show Flash's working directory.",
+        |ed, _| ed.pwd_command(),
+    ),
+    (
         "close-view",
         "Close the view (asks if it holds the last copy of unsaved changes).",
         |ed, cx| on_view(ed, cx, |ed, v| ed.close_view_command(v)),

@@ -416,6 +416,24 @@ fn insert_mode_deletes() {
 }
 
 #[test]
+fn insert_mode_emacs_movement_stays_in_insert_and_moves_by_grapheme() {
+    let (mut ed, v) = editor("  e\u{301}x\r\nnext");
+    press(&mut ed, "i C-e");
+    assert_eq!(head(&ed, v), 6, "before CRLF");
+    press(&mut ed, "C-b C-b");
+    assert_eq!(head(&ed, v), 2, "back over the combining grapheme");
+    press(&mut ed, "C-f");
+    assert_eq!(head(&ed, v), 5);
+    press(&mut ed, "C-a !");
+    assert_eq!(mode(&ed, v), ModeId::INSERT);
+    assert_eq!(text(&ed, v), "!  e\u{301}x\r\nnext");
+    covers(
+        &ed,
+        &["insert C-a", "insert C-b", "insert C-e", "insert C-f"],
+    );
+}
+
+#[test]
 fn insert_mode_keys() {
     let (mut ed, v) = editor("ab");
     press(&mut ed, "A C-h");

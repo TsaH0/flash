@@ -895,6 +895,7 @@ fn handle_requests(
     // A `:set` or a config reload of a limit option applies before the
     // next plugin entry.
     workers.plugins.sync_limits(editor);
+    workers.plugins.sync_working_dir(editor);
     Ok(handled)
 }
 

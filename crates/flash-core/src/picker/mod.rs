@@ -60,7 +60,31 @@ pub struct PickerFrame {
     pub bordered: bool,
 }
 
+/// Visual presentation of pickers, including the command palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PickerStyle {
+    #[default]
+    Classic,
+    Zed,
+}
+
 impl PickerFrame {
+    /// Compact, centered horizontally, with the editor visible around it.
+    pub fn zed(width: u16, rows: u16, commands: bool) -> Option<Self> {
+        let mut frame = Self::of(width, rows)?;
+        let (max_width, max_height) = Self::zed_max_size(commands);
+        let w = (frame.right - frame.x).min(max_width);
+        frame.x = (width - w) / 2;
+        frame.right = frame.x + w;
+        frame.bottom = frame.bottom.min(frame.y + max_height);
+        Some(frame)
+    }
+
+    /// Maximum Zed-style panel size in character cells.
+    pub fn zed_max_size(commands: bool) -> (u16, u16) {
+        if commands { (64, 16) } else { (84, 22) }
+    }
+
     pub fn of(width: u16, rows: u16) -> Option<PickerFrame> {
         if width == 0 || rows == 0 {
             return None;

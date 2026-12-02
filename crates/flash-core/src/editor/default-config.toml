@@ -159,7 +159,7 @@ q = "replay-macro"
 # Helix 25.07.1: comments and diagnostic jumps (Stage 11b-2 T5;
 # DECISIONS 083). Normal C-c was copy (Flash); y copies.
 "C-c" = "toggle-comments"
-"space c" = "toggle-comments"
+"space m" = "toggle-comments"
 "space A-c" = "toggle-line-comments"
 "] d" = "goto-next-diag"
 "[ d" = "goto-prev-diag"
@@ -430,7 +430,7 @@ q = "replay-macro"
 # Helix 25.07.1: comments and diagnostic jumps (Stage 11b-2 T5;
 # DECISIONS 083). Normal C-c was copy (Flash); y copies.
 "C-c" = "toggle-comments"
-"space c" = "toggle-comments"
+"space m" = "toggle-comments"
 # Pickers (Stage 11c-2, DECISIONS 103).
 "space f" = "picker-files"
 "space F" = "picker-files-here"
@@ -629,6 +629,11 @@ U = "redo"
 
 # Insert mode: unbound printable keys are typed. These are the Stage 6 keys.
 [keys.insert]
+# Emacs-style cursor movement without leaving Insert mode.
+"C-b" = "move-left"
+"C-f" = "move-right"
+"C-a" = "move-line-start"
+"C-e" = "goto-line-end-newline"
 # Helix 25.07.1 (Stage 11b-1 T2): insert a register.
 "C-r" = "insert-register"
 esc = "normal-mode"
@@ -730,6 +735,11 @@ right = "picker-right"
 # the sequence times out (the terminal plugin sets 200 ms).
 [keys.terminal]
 "esc esc" = "terminal-leave"
+# Neovim's `C-\ C-n` in one key (DECISIONS 174). A terminal without the
+# kitty keyboard protocol (tmux among them) sends 0x1c, which crossterm
+# reads as `C-4`.
+"C-\\" = "terminal-leave"
+"C-4" = "terminal-leave"
 
 [keys.prompt]
 ret = "prompt-accept"

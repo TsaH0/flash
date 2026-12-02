@@ -550,6 +550,7 @@ impl Backend {
         // A `:set` or a config reload of a limit option applies before the
         // next plugin entry.
         self.plugins.sync_limits(&self.editor);
+        self.plugins.sync_working_dir(&self.editor);
         redraw
     }
 }

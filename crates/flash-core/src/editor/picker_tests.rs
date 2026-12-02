@@ -47,7 +47,7 @@ fn jobs(ed: &mut Editor) -> (Vec<MatchJob>, Vec<Request>) {
 }
 
 /// Answers every match job until none is asked for; the other requests.
-fn settle(ed: &mut Editor) -> Vec<Request> {
+pub(super) fn settle(ed: &mut Editor) -> Vec<Request> {
     let mut other = Vec::new();
     for _ in 0..8 {
         let (js, rest) = jobs(ed);
@@ -199,6 +199,19 @@ fn a_page_is_the_rows_drawn() {
     assert_eq!(current(&ed), "i017");
     key(&mut ed, "C-d");
     assert_eq!(current(&ed), "i034", "C-d pages as Helix's picker does");
+}
+
+#[test]
+fn the_zed_palette_pages_by_its_compact_height() {
+    let mut ed = Editor::new(120, 32);
+    ed.load_config("test", Some("[options]\npicker-style = \"zed\""));
+    let items = (0..100).map(|i| item(&format!("i{i:03}"))).collect();
+    ed.open_picker(crate::picker::PickerKind::Commands, items);
+    settle(&mut ed);
+    key(&mut ed, "pagedown");
+    assert_eq!(current(&ed), "i012");
+    key(&mut ed, "pageup");
+    assert_eq!(current(&ed), "i000");
 }
 
 #[test]
