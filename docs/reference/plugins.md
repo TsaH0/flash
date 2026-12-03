@@ -261,6 +261,9 @@ keys = [["normal", "space e", "explorer"]]
   package (a bad manifest, a name that is not its directory's) is
   reported and the compiled-in plugin is used. A package there that is
   not a bundled name is not loaded by itself: load it from `init.luau`.
+  `flash --export-plugins` writes every built-in plugin there, exactly as
+  compiled in (modules shared between plugins included), and keeps any
+  plugin already there; delete a copy to go back to the built-in one.
 - **`events = ["pending"]`** (Stage 13c) loads a package on the first
   event of that kind, and **`overrides = [["save", "what it does"]]`**
   (Stage 13e) on the first run of a command it overrides. Its stub

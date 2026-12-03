@@ -51,11 +51,42 @@ fn usage_and_help() {
         &["--config"],
         &["--replay", "t.jsonl", "file.txt"],
         &["--replay", "t.jsonl", "--tab-width", "4"],
+        &["--export-plugins", "file.txt"],
     ] {
         let out = flash().args(bad).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{bad:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("usage"));
     }
+}
+
+/// `--export-plugins` writes the built-in plugins to the plugin folder,
+/// and keeps one already there (DECISIONS 178).
+#[test]
+fn export_plugins_writes_the_plugin_folder_and_keeps_copies() {
+    let dir = scratch("export_plugins");
+    let root = dir.join("flash/plugins");
+    fs::create_dir_all(root.join("git")).unwrap();
+    fs::write(root.join("git/init.luau"), "-- mine\n").unwrap();
+    let out = flash()
+        .arg("--export-plugins")
+        .env("XDG_CONFIG_HOME", &dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("kept") && stdout.contains("/git"),
+        "{stdout}"
+    );
+    assert!(root.join("explorer/plugin.toml").is_file());
+    assert!(
+        root.join("trouble/scan.luau").is_file(),
+        "shared modules too"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("git/init.luau")).unwrap(),
+        "-- mine\n"
+    );
 }
 
 /// Without a terminal the editor refuses to start (it must never grab
