@@ -859,8 +859,8 @@ impl Host {
 
     /// The home directory and the directory Flash started in, for
     /// `path.home()` and `path.start()`.
-    pub fn set_places(&self, home: &Path, start: &Path) {
-        *self.shared.places.borrow_mut() = (home.to_owned(), start.to_owned());
+    pub fn set_places(&self, home: &Path, start: &Path, data: &Path) {
+        *self.shared.places.borrow_mut() = (home.to_owned(), start.to_owned(), data.to_owned());
     }
 
     /// Live tasks of `owner`.

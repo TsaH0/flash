@@ -15,6 +15,7 @@ slotmap.workspace = true
 # `json.encode` / `json.decode` for plugins (Stage 13b; already
 # flash-core's, for traces).
 serde_json.workspace = true
+jiff.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

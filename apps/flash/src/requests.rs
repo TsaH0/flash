@@ -110,6 +110,10 @@ pub fn execute(
             let result = file::load(&path);
             Outcome::Done(editor.opened_at(path, target, result))
         }
+        Request::Reload { doc, path, force } => {
+            let result = file::load(&path);
+            Outcome::Done(editor.reloaded(doc, path, force, result))
+        }
         Request::Clipboard { text } => match osc52::sequence(&text, osc52::MAX_TEXT) {
             Some(seq) => {
                 out.write_all(&seq)?;

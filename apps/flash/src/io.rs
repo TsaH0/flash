@@ -36,6 +36,12 @@ enum Job {
         /// Where the file goes once loaded (Stage 11b-1).
         target: OpenTarget,
     },
+    /// An open document's file read again (Stage 14a).
+    Reload {
+        doc: DocumentId,
+        path: PathBuf,
+        force: bool,
+    },
 }
 
 /// A finished job, to pass to [`Io::complete`] on the main thread.
@@ -50,6 +56,12 @@ pub enum Done {
     Opened {
         path: PathBuf,
         target: OpenTarget,
+        result: Result<Loaded, LoadError>,
+    },
+    Reloaded {
+        doc: DocumentId,
+        path: PathBuf,
+        force: bool,
         result: Result<Loaded, LoadError>,
     },
 }
@@ -120,6 +132,9 @@ impl Io {
                 )))
             }
             Request::Open { path, target } => Ok(self.send(editor, Job::Open { path, target })),
+            Request::Reload { doc, path, force } => {
+                Ok(self.send(editor, Job::Reload { doc, path, force }))
+            }
             other => Err(other),
         }
     }
@@ -149,6 +164,12 @@ impl Io {
                 target,
                 result,
             } => editor.opened_at(path, target, result),
+            Done::Reloaded {
+                doc,
+                path,
+                force,
+                result,
+            } => editor.reloaded(doc, path, force, result),
             Done::Saved {
                 doc,
                 path,
@@ -237,6 +258,15 @@ fn run(job: Job) -> Done {
                 doc,
                 path,
                 node: snapshot.node,
+                result,
+            }
+        }
+        Job::Reload { doc, path, force } => {
+            let result = file::load(&path);
+            Done::Reloaded {
+                doc,
+                path,
+                force,
                 result,
             }
         }

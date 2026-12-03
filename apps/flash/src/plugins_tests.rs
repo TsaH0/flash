@@ -1323,6 +1323,55 @@ fn a_task_reads_the_syntax_node_with_its_parents() {
     );
 }
 
+// ---- Stage 14a: a plugin's own data directory ----
+
+#[test]
+fn a_plugin_keeps_files_in_its_own_data_directory_without_a_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let plugin = t.join("p.luau");
+    fs::write(
+        &plugin,
+        r#"local ed = ...
+        ed:command("go", "", function(ed)
+            ed:task(function(ed)
+                local own = ed:data_dir()
+                local file = path.join(own, "state.json")
+                local wrote = ed:fs_write(file, json.encode({ n = 1 }))
+                local back = json.decode(ed:fs_read(file))
+                local other = path.join(path.parent(own), "q", "x")
+                local _, refused = ed:fs_write(other, "x")
+                ed:notify(tostring(wrote) .. " " .. back.n .. " " .. tostring(refused))
+            end)
+        end)"#,
+    )
+    .unwrap();
+    let mut ed = editor();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.p]\npath = \"{}\"\nallow = []\n",
+            plugin.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("share/Trash"),
+    });
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: plugin });
+    ed.run_named("go", &Context::default());
+    pump(&mut ed, &mut plugins);
+    let msg = ed.message().to_owned();
+    assert!(msg.starts_with("true 1 plugin p may not"), "{msg}");
+    assert_eq!(
+        fs::read_to_string(t.join("share/flash/plugins/p/state.json")).unwrap(),
+        r#"{"n":1}"#
+    );
+}
+
 // ---- Stage 13b T4: ed:spawn jobs ----
 
 /// A session whose plugin `p` (granted `run:sh` and reads of its
