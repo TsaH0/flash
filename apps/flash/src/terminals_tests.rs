@@ -3,8 +3,8 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::VoidListener;
-use alacritty_terminal::vte::ansi::Processor;
+use rio_vt::event::VoidListener;
+use rio_vt::performer::handler::Processor;
 
 use super::*;
 
@@ -113,8 +113,15 @@ fn echo_reaches_screen() {
 #[test]
 fn colors_map_to_theme() {
     // The emulator alone, no PTY.
-    let mut term = Term::new(Config::default(), &Size { cols: 10, rows: 2 }, VoidListener);
-    let mut parser: Processor = Processor::new();
+    let mut term = Crosswords::new(
+        CrosswordsSize::new(10, 2),
+        CursorShape::Block,
+        VoidListener,
+        WindowId::from(0),
+        0,
+        0,
+    );
+    let mut parser: Processor = Processor::default();
     parser.advance(
         &mut term,
         b"\x1b[31mR\x1b[0;1;4;7mB\x1b[0;38;5;200;48;2;1;2;3mX\x1b[0;91mb\x1b[0m\xe4\xb8\x80.",

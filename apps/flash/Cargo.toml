@@ -13,7 +13,10 @@ path = "src/lib.rs"
 
 [dependencies]
 # The terminal pane (Stage 13d-2).
-alacritty_terminal.workspace = true
+rio-vt.workspace = true
+mimalloc.workspace = true
+rustc-hash.workspace = true
+memchr.workspace = true
 compact_str.workspace = true
 flash-core.workspace = true
 flash-term.workspace = true

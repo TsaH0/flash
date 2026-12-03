@@ -241,7 +241,7 @@ pub(crate) struct Hooks {
     /// Delivery rounds so far: a round's subscribers see the same batch.
     rounds: u64,
     /// What each view showed when its last `Visible` was sent (Stage 13c).
-    visible: std::collections::HashMap<ViewId, (usize, usize, crate::document::Revision)>,
+    visible: rustc_hash::FxHashMap<ViewId, (usize, usize, crate::document::Revision)>,
 }
 
 impl fmt::Debug for Hooks {

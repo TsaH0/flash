@@ -17,7 +17,10 @@
 //! the next key does not continue it, or when that key comes after the
 //! sequence timeout (input time, so replay is exact).
 
-use std::collections::{BTreeMap, HashMap};
+use rustc_hash::FxHashMap;
+#[cfg(test)]
+use rustc_hash::FxHashSet;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -389,7 +392,7 @@ pub struct Keymap {
     layers: Vec<Layer>,
     /// Owners that rank where another did (a reloaded plugin's new owner
     /// takes its predecessor's place).
-    ranks: HashMap<Owner, u64>,
+    ranks: FxHashMap<Owner, u64>,
     /// Indexed by mode slot, with the mode's generation; `None` for a mode
     /// without bindings.
     tries: Vec<Option<(u32, Trie)>>,
@@ -398,7 +401,7 @@ pub struct Keymap {
     /// Merged tries (global, then the buffer's, then the pane's layers)
     /// by pane, buffer and mode, built on first use and dropped on any
     /// change; `None` for no bindings.
-    local_tries: HashMap<(ViewId, DocumentId, ModeId), Option<Trie>>,
+    local_tries: FxHashMap<(ViewId, DocumentId, ModeId), Option<Trie>>,
     /// The pane and buffer of the key being fed, when they have local
     /// layers.
     active: Option<(ViewId, DocumentId)>,
@@ -414,7 +417,7 @@ pub struct Keymap {
     /// behaviour test can prove it pressed the keys it claims
     /// (`test_keys::covers`, Stage 11b-1).
     #[cfg(test)]
-    resolved: std::collections::HashSet<(ModeId, KeySeq)>,
+    resolved: FxHashSet<(ModeId, KeySeq)>,
 }
 
 /// What a local layer is local to (Stage 13a-1).
@@ -538,7 +541,7 @@ fn build_trie(bindings: &[(KeySeq, Action)], sticky: &[Vec<u64>]) -> Option<Trie
 /// they have local layers, else the mode's own.
 fn pick<'a>(
     tries: &'a [Option<(u32, Trie)>],
-    local_tries: &'a HashMap<(ViewId, DocumentId, ModeId), Option<Trie>>,
+    local_tries: &'a FxHashMap<(ViewId, DocumentId, ModeId), Option<Trie>>,
     local: Option<(ViewId, DocumentId)>,
     mode: ModeId,
 ) -> Option<&'a Trie> {
@@ -789,7 +792,7 @@ impl Keymap {
 
     /// Test builds: the sequences that ran a binding, by mode.
     #[cfg(test)]
-    pub(crate) fn resolved(&self) -> &std::collections::HashSet<(ModeId, KeySeq)> {
+    pub(crate) fn resolved(&self) -> &FxHashSet<(ModeId, KeySeq)> {
         &self.resolved
     }
 

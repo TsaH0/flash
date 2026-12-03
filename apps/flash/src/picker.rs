@@ -338,7 +338,7 @@ pub fn read_preview(path: &Path) -> Preview {
 struct Walking {
     job: WalkJob,
     root: PathBuf,
-    entries: ignore::Walk,
+    entries: walk::ParallelWalk,
     /// Items listed so far, and the most it lists.
     listed: usize,
     limit: usize,
@@ -352,7 +352,7 @@ impl Walking {
             walk::workspace_root(&job.root)
         };
         Walking {
-            entries: walk::walker(&root),
+            entries: walk::parallel_walker(&root, Arc::clone(&job.cancel)),
             root,
             job,
             listed: 0,
@@ -371,11 +371,11 @@ impl Walking {
             if self.job.cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            let Some(entry) = self.entries.next() else {
+            let Some(path) = self.entries.next() else {
                 done = true;
                 break;
             };
-            if let Some(path) = walk::file_of(entry) {
+            {
                 let label = path
                     .strip_prefix(&self.root)
                     .unwrap_or(&path)
@@ -787,7 +787,8 @@ mod tests {
         fs::write(&odd, "").unwrap();
         let worker = quiet();
         worker.submit_walk(walk_job(dir.path()));
-        let items = collect(&worker);
+        let mut items = collect(&worker);
+        items.sort_by(|a, b| a.label.cmp(&b.label));
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].label, "caf\u{fffd}");
         assert_eq!(items[0].target, PickTarget::Path(odd));
