@@ -138,7 +138,7 @@ pub fn check(
         lookup(&first).ok_or_else(|| format!("run: {first}: not found on PATH"))?
     };
     let cwd = job.cwd.clone().unwrap_or_else(|| places.start.clone());
-    let reads: Vec<PathBuf> = grants
+    let mut reads: Vec<PathBuf> = grants
         .iter()
         .filter_map(|c| match c {
             Capability::Fs {
@@ -148,6 +148,13 @@ pub fn check(
             _ => None,
         })
         .collect();
+    // Its own data directory too, ungranted (Stage 14a): a program that
+    // needs no files of the user's (notmuch, sendmail) runs there.
+    let own = places.plugin_data(&name);
+    if cwd.starts_with(&own) {
+        let _ = std::fs::create_dir_all(&own);
+    }
+    reads.push(std::fs::canonicalize(&own).unwrap_or(own));
     let dirs: Vec<&Path> = reads.iter().map(PathBuf::as_path).collect();
     let cwd = crate::files::check_in(&cwd, &dirs, true, |p| {
         format!(

@@ -810,6 +810,9 @@ esc = "prompt-no"
 "ui.notes.tag" = { fg = "magenta" }
 "ui.notes.quote" = { fg = "244", modifiers = ["italic"] }
 "ui.notes.done" = { fg = "244", modifiers = ["strike"] }
+# Mail (Stage 14): unread threads bold, a message's headers dimmed.
+"ui.mail.unread" = { modifiers = ["bold"] }
+"ui.mail.header" = { fg = "244" }
 "ui.mark" = "underline"
 # The compile output's error lines, and the current error: bold as well,
 # so it does not look like a selection (Stage 11c-1).
