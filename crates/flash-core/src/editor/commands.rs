@@ -112,6 +112,14 @@ pub enum Request {
     /// conflict check (the user said to overwrite). Saves of one document
     /// must be reported in the order they were asked for: `:wq` counts on
     /// it to tell its own save from earlier ones.
+    /// Read `doc`'s file at `path` again, then call
+    /// [`Editor::reloaded`] (Stage 14a). `force` reloads over unsaved
+    /// changes.
+    Reload {
+        doc: DocumentId,
+        path: PathBuf,
+        force: bool,
+    },
     Save {
         doc: DocumentId,
         path: PathBuf,

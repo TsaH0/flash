@@ -79,6 +79,7 @@ mod plugin_state;
 mod prompt;
 mod propose;
 mod registers;
+mod reload;
 pub use plugin_pick::{MAX_PICK_ITEMS, PickSpec};
 mod segments;
 mod select;

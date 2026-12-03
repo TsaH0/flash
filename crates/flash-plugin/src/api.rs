@@ -1281,6 +1281,31 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         noted(lua, fx);
         Ok(())
     });
+    // `ed:append(buffer, text)` -> the buffer's new length (Stage 14a):
+    // the plugin's own buffer, at its end; O(text) for a read-only one.
+    reg.add_method_mut("append", |lua, ed, (b, text): (AnyUserData, String)| {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(err(format!("append: text over {MAX_TEXT_BYTES} bytes")));
+        }
+        let doc = buffer_of(&b)?;
+        let fx = ed
+            .append_scratch_text(ed.acting(), doc, &text)
+            .map_err(|_| err("append: not a buffer of this plugin"))?;
+        noted(lua, fx);
+        Ok(ed.document(doc).map_or(0, |d| d.text().byte_len()))
+    });
+    // `ed:data_dir()` -> the plugin's own directory (Stage 14a):
+    // `$XDG_DATA_HOME/flash/plugins/<name>`, readable and writable by it
+    // without a grant (made on its first file operation).
+    reg.add_method("data_dir", |lua, ed, ()| {
+        let name = ed
+            .owner_name(ed.acting())
+            .map(str::to_owned)
+            .ok_or_else(|| err("data_dir: no plugin is acting"))?;
+        let data = shared_of(lua)?.places.borrow().2.clone();
+        let dir = data.join("flash/plugins").join(name);
+        Ok(crate::boundary::encode_path(&dir))
+    });
     // `ed:panel{kind, side?, size?, collapse_below?, title?, header?,
     // footer?, panes = {{buffer, width?, primary?}, …}, focus?}` -> Panel
     // (Stage 13a-1; laid out in Rust).

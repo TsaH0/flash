@@ -78,6 +78,40 @@ impl Editor {
         })
     }
 
+    /// Appends `piece` to `owner`'s scratch buffer `doc` (Stage 14a; an
+    /// output buffer, as Emacs's comint): O(piece) for a read-only buffer,
+    /// whose selections stay where they were; a writable one is rewritten
+    /// whole. The history starts over either way, as `set_text`'s does.
+    pub fn append_scratch_text(
+        &mut self,
+        owner: Owner,
+        doc: DocumentId,
+        piece: &str,
+    ) -> Result<Effects, EditorError> {
+        if self.scratch.get(doc).is_none_or(|e| e.owner != owner) {
+            return Err(EditorError::NoSuchDocument(doc));
+        }
+        let d = self
+            .documents
+            .get_mut(doc)
+            .ok_or(EditorError::NoSuchDocument(doc))?;
+        let from = d.revision();
+        let to = if d.is_read_only() {
+            d.append_untracked(piece)
+        } else {
+            let whole = format!("{}{piece}", d.text());
+            d.reset_untracked(&whole)
+        };
+        if from != to {
+            self.emit(EditorEvent::DocumentChanged { doc, from, to });
+        }
+        Ok(Effects {
+            text: true,
+            scroll: true,
+            ..Effects::default()
+        })
+    }
+
     /// Whether `doc` is a scratch buffer the buffer picker leaves out.
     pub(super) fn scratch_unlisted(&self, doc: DocumentId) -> bool {
         self.scratch.get(doc).is_some_and(|e| !e.listed)

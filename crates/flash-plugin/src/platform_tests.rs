@@ -683,7 +683,11 @@ fn an_exact_path_goes_back_exactly() {
 fn path_helpers() {
     let (mut ed, _) = editor("abc");
     let mut h = Host::new(Limits::default()).unwrap();
-    h.set_places(Path::new("/home/u"), Path::new("/work"));
+    h.set_places(
+        Path::new("/home/u"),
+        Path::new("/work"),
+        Path::new("/home/u/.local/share"),
+    );
     h.load(
         &mut ed,
         "p",
@@ -1192,4 +1196,55 @@ fn a_read_only_mark_refuses_edits_inside_it() {
         .unwrap();
     press(&mut ed, "d");
     assert_eq!(text(&ed), "> yabc");
+}
+
+// ---- Stage 14a: time, append, data_dir ----
+
+#[test]
+fn time_formats_and_splits_a_moment() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("t", "", function(ed)
+            -- 2026-12-03 14:05:09 UTC, a Thursday.
+            local t = 1796306709
+            local p = time.parts(t, { utc = true })
+            local ok, e = pcall(time.date, "%Y", 0 / 0)
+            ed:notify(time.date("%Y-%m-%d %H:%M:%S %a", t, { utc = true }) .. " "
+                .. p.wday .. " " .. p.yday .. " " .. p.offset .. " "
+                .. tostring(time.now() > t - 400 * 86400) .. " " .. tostring(ok)
+                .. " " .. #time.date("%Y-%m-%d"))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut ed, "t"),
+        "2026-12-03 14:05:09 Thu 4 337 0 true false 10"
+    );
+}
+
+#[test]
+fn append_grows_a_plugins_own_buffer() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        local out = ed:buffer({ name = "out", text = "a", read_only = true })
+        local notes = ed:buffer({ name = "notes", text = "x" })
+        ed:command("go", "", function(ed)
+            local n = ed:append(out, "bc")
+            ed:append(out, "\nd")
+            ed:append(notes, "y")
+            local p = ed:panel({ panes = { { buffer = out }, { buffer = notes } } })
+            ed:notify(n .. " " .. ed:text(ed:panel_pane(p, 1), 0, 5) .. "|"
+                .. ed:text(ed:panel_pane(p, 2), 0, 2))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "go"), "3 abc\nd|xy");
 }

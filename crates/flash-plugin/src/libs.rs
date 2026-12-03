@@ -225,6 +225,83 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// The `time` table (Stage 14a; Emacs's `current-time` and
+/// `format-time-string`): the wall clock, not the editor's (a replay
+/// sees today's date).
+/// - `time.now()`: seconds since the Unix epoch, with fractions.
+/// - `time.date(format?, t?, {utc?})`: `t` (default now) formatted with
+///   strftime's directives (default `"%Y-%m-%d %H:%M:%S"`), in the system's
+///   time zone unless `utc`.
+/// - `time.parts(t?, {utc?})`: `{year, month, day, hour, min, sec, wday,
+///   yday, offset}` (`wday` 1 = Monday; `offset` in seconds east of UTC).
+pub(crate) fn time_library(lua: &Lua) -> mlua::Result<Table> {
+    fn zoned(t: Option<f64>, opts: &Option<Table>) -> mlua::Result<jiff::Zoned> {
+        let ts = match t {
+            None => jiff::Timestamp::now(),
+            Some(t) if t.is_finite() => {
+                let secs = t.floor();
+                let nanos = ((t - secs) * 1e9) as i32;
+                jiff::Timestamp::new(secs as i64, nanos).map_err(|e| err(format!("time: {e}")))?
+            }
+            Some(_) => return Err(err("time: not a finite number of seconds")),
+        };
+        let utc = match opts {
+            Some(o) => o.get::<Option<bool>>("utc")?.unwrap_or(false),
+            None => false,
+        };
+        let tz = if utc {
+            jiff::tz::TimeZone::UTC
+        } else {
+            jiff::tz::TimeZone::system()
+        };
+        Ok(ts.to_zoned(tz))
+    }
+    let t = lua.create_table()?;
+    t.raw_set(
+        "now",
+        lua.create_function(|_, ()| {
+            let ts = jiff::Timestamp::now();
+            Ok(ts.as_second() as f64 + f64::from(ts.subsec_nanosecond()) / 1e9)
+        })?,
+    )?;
+    t.raw_set(
+        "date",
+        lua.create_function(
+            |_, (fmt, when, opts): (Option<String>, Option<f64>, Option<Table>)| {
+                let fmt = fmt.unwrap_or_else(|| "%Y-%m-%d %H:%M:%S".to_owned());
+                if fmt.len() > 256 {
+                    return Err(err("time.date: a format of at most 256 bytes"));
+                }
+                let z = zoned(when, &opts)?;
+                let mut out = String::new();
+                jiff::fmt::strtime::BrokenDownTime::from(&z)
+                    .format(&fmt, &mut out)
+                    .map_err(|e| err(format!("time.date: {e}")))?;
+                Ok(out)
+            },
+        )?,
+    )?;
+    t.raw_set(
+        "parts",
+        lua.create_function(|lua, (when, opts): (Option<f64>, Option<Table>)| {
+            let z = zoned(when, &opts)?;
+            let p = lua.create_table_with_capacity(0, 9)?;
+            p.raw_set("year", i64::from(z.year()))?;
+            p.raw_set("month", i64::from(z.month()))?;
+            p.raw_set("day", i64::from(z.day()))?;
+            p.raw_set("hour", i64::from(z.hour()))?;
+            p.raw_set("min", i64::from(z.minute()))?;
+            p.raw_set("sec", i64::from(z.second()))?;
+            p.raw_set("wday", i64::from(z.weekday().to_monday_one_offset()))?;
+            p.raw_set("yday", i64::from(z.day_of_year()))?;
+            p.raw_set("offset", i64::from(z.offset().seconds()))?;
+            Ok(p)
+        })?,
+    )?;
+    t.set_readonly(true);
+    Ok(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

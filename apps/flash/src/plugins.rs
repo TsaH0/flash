@@ -528,7 +528,7 @@ impl Plugins {
     /// Sets where plugin paths resolve (tests; a frontend with its own).
     pub fn set_places(&mut self, places: crate::files::Places) {
         if let Some(host) = &self.host {
-            host.set_places(&places.home, &places.start);
+            host.set_places(&places.home, &places.start, &places.data());
         }
         self.places = Some(places);
     }
@@ -735,7 +735,7 @@ impl Plugins {
                     let places = self
                         .places
                         .get_or_insert_with(crate::files::Places::from_env);
-                    host.set_places(&places.home, &places.start);
+                    host.set_places(&places.home, &places.start, &places.data());
                     self.host = Some(host);
                     self.applied = Some(limits);
                 }

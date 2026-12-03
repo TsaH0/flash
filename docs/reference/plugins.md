@@ -420,6 +420,37 @@ long-lived program and returns a `Job` at once (it is not a task call).
   goes through the JSON value model (as `json.encode`). At most 1,024
   events per operation.
 
+## Output buffers, time, a plugin's own files, reloading (Stage 14a)
+
+- **`ed:append(buffer, text)`** adds `text` at the end of the plugin's own
+  buffer and returns its new length: O(text) for a read-only buffer (an
+  output or chat log, as Emacs's comint), whose cursors stay where they
+  are. A writable one is rewritten whole. Its history starts over, as
+  with `set_text`.
+- **`time`**, a global (the wall clock, not the editor's, so a replay
+  sees today's date):
+  - `time.now()`: seconds since the Unix epoch, with fractions;
+  - `time.date(format?, t?, {utc?})`: `t` (default now) formatted with
+    strftime directives (default `"%Y-%m-%d %H:%M:%S"`), in the system's
+    time zone unless `utc`;
+  - `time.parts(t?, {utc?})`: `{year, month, day, hour, min, sec, wday,
+    yday, offset}`, `wday` 1 for Monday, `offset` in seconds east of UTC.
+- **`ed:data_dir()`** is the plugin's own directory,
+  `$XDG_DATA_HOME/flash/plugins/<name>` (else
+  `~/.local/share/flash/plugins/<name>`). The plugin reads and writes
+  under it with no grant (it is made on the first file operation), and
+  no other plugin's is reachable that way.
+- **`reload`**, **`reload-force`** and **`reload-all`** (commands, so
+  `ed:run("reload", path)` from a plugin) read a document's file again,
+  as Emacs's `revert-buffer`: the focused document, or the open one at
+  the argument's path.
+  - The new text goes in as one undoable edit of the part that differs,
+    so cursors and marks outside it stay, and the document is then
+    unmodified at the file's state.
+  - With unsaved changes, `reload` refuses and `reload-force` discards
+    them (undo brings them back).
+  - `reload-all` reloads every unmodified file document.
+
 ## Timers and the rest (Stage 13a)
 
 | Method | Returns | Notes |

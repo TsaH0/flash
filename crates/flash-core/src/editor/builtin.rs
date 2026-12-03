@@ -323,6 +323,28 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         |ed, cx| on_view(ed, cx, |ed, v| ed.collapse_to_primary(v)),
     ),
     (
+        "reload",
+        "Read the document's file again (the one at the argument's path, if given); \
+         refused with unsaved changes (Emacs's revert-buffer).",
+        |ed, cx| match ed.reload_target(cx.arg) {
+            Ok(doc) => ed.request_reload(doc, false),
+            Err(why) => ed.notify(why),
+        },
+    ),
+    (
+        "reload-force",
+        "Read the document's file again, discarding unsaved changes (undo brings them back).",
+        |ed, cx| match ed.reload_target(cx.arg) {
+            Ok(doc) => ed.request_reload(doc, true),
+            Err(why) => ed.notify(why),
+        },
+    ),
+    (
+        "reload-all",
+        "Read every unmodified file document's file again.",
+        |ed, _| ed.reload_all(),
+    ),
+    (
         "save",
         "Save the document (to the argument's path, if given).",
         |ed, cx| {
