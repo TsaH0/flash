@@ -5831,3 +5831,44 @@ trade-off and is documented.
       notes' grants, and was refused ("plugin notes may not open files");
       its test had expected nothing to open. 13e's review (`c362506`)
       made `run_beneath` run as the caller.
+
+## 177 — The performance patch, reviewed: parallel but in walk order; rio-vt kept; no native builds
+
+- **Date:** 2026-12-03 (owner: "resolve these issues", after the cloud
+  session applied the patch as `2ba5254`; report: `docs/stages/stage-14.md`,
+  "Review round 5").
+- **Decision:**
+  - **Global search and the file picker run in parallel but list in the
+    sequential walk's order** (each directory by name, depth first), as
+    before the patch.
+    - Search: `ignore`'s parallel walk, sorted (`walk::sort_as_walked`),
+      then searched four files at a time on up to 12 threads; each
+      chunk's results are handed over only after every earlier chunk's.
+      The same results come in the same order every time, and the
+      100,000 cut keeps the first. At most 65,536 results wait.
+    - File picker: the walk is gathered for up to 200 ms, sorted, then
+      listed. A longer walk (some 250,000 files here) lists its first
+      part sorted and the rest as found.
+  - **rio-vt replaces alacritty_terminal**, reversing DECISIONS 162's
+    choice now that it is measured: the same 64 MB of coloured output
+    drawn 13% faster with 2.6× fewer refreshes, and no feature lost
+    (Flash never kept scrollback).
+  - **No `target-cpu=native`:** builds are portable again; the native
+    build measured no faster.
+- **Alternatives considered:**
+  - The patch as it was (unordered): fastest (search 194 ms against
+    315 ms on 84,000 files), but a list that reorders itself and an
+    arbitrary cut are not worth 120 ms.
+  - A sequential sorted walk feeding the search threads: in order and
+    streaming from the first file, but the walk slowed to 400+ ms with
+    eleven threads reading beside it.
+  - Re-sorting the picker's items in the core as they come: items are
+    referred to by index (rows, selection, matches), so it would touch
+    the picker's core.
+- **Cost:** the first search result waits for the walk (84 ms for
+  84,000 files, against 7 ms before the patch; the whole search is still
+  5× faster than before it). The file list's first part comes after up
+  to 200 ms on a very large tree.
+- **Reopen if:** a search's first result is felt to come late in a large
+  tree (then stream the sorted walk's files as they are sorted per
+  directory), or the 200 ms gathering shows as a blank picker.
