@@ -377,7 +377,7 @@ end
 -- A backend plugin's events.
 ed:on("plugin", function(ed, events)
     for _, e in ipairs(events) do
-        if S.backend and not proto[S.backend] and string.match(e.name, ":agent%-event$") and type(e.data) == "table" then
+        if S.backend and not proto[S.backend] and type(e.name) == "string" and string.match(e.name, ":agent%-event$") and type(e.data) == "table" then
             on_event(ed, e.data)
         end
     end
@@ -583,3 +583,6 @@ ed:provide("agent", {
         return S.busy
     end,
 })
+
+-- agent-files (if present) is loaded now, so it hears the first edit.
+pcall(ed.run, ed, "agent-files-do", "load")

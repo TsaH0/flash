@@ -1,0 +1,12 @@
+# agent-files (Stage 14): which files agents edited, their diffs against
+# the content before, and a way back, on `space A`. No grants by default;
+# it uses: fs.read:. (diffs), fs.write:. (revert), open:. (open), and
+# run:git (the content before, for files not open when first edited).
+name = "agent-files"
+api = 1
+capabilities = ["fs.read:.", "fs.write:.", "open:.", "run:git"]
+commands = [
+    ["agent-files", "Toggle the files agents edited, with their diffs"],
+    ["agent-files-do", "An agent-files key's action (bound in its panel)"],
+]
+keys = [["normal", "space A", "agent-files"]]

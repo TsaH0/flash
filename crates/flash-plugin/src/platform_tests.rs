@@ -1330,3 +1330,26 @@ fn append_grows_a_plugins_own_buffer() {
     .unwrap();
     assert_eq!(run(&mut ed, "go"), "3 abc\nd|xy");
 }
+
+/// Stage 14: a script's hook gets only the kinds it named, though the
+/// round holds others (the core hands whole batches, DECISIONS 031).
+#[test]
+fn a_hook_gets_only_the_kinds_it_named() {
+    let (mut ed, view) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        SEEN = {}
+        ed:on("document", function(ed, events)
+            for _, e in ipairs(events) do SEEN[#SEEN + 1] = e.kind end
+        end)
+        ed:on("selection", function(ed, events) end)
+        ed:command("seen", "", function(ed) ed:notify(table.concat(SEEN, ",")) end)"#,
+    )
+    .unwrap();
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    press(&mut ed, "i x esc");
+    assert_eq!(run(&mut ed, "seen"), "document");
+}
