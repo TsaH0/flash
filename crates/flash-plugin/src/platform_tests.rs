@@ -808,6 +808,31 @@ fn json_round_trips_and_refuses_what_has_no_json() {
     );
 }
 
+/// Deep nesting in decoded text is refused, not followed down the stack:
+/// a plugin decodes what a server sent (review of the performance patch,
+/// which moved decoding to sonic-rs).
+#[test]
+fn json_decode_refuses_deep_nesting() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("t", "", function(ed)
+            local r = {}
+            for _, n in ipairs({ 100, 200, 100000, 1000000 }) do
+                local text = string.rep("[", n) .. string.rep("]", n)
+                local ok = pcall(json.decode, text)
+                r[#r + 1] = ok and "decoded" or "refused"
+            end
+            ed:notify(table.concat(r, " "))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "t"), "decoded refused refused refused");
+}
+
 // ---- Stage 13c-1: decorations ----
 
 #[test]
