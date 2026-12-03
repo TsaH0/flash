@@ -5238,3 +5238,40 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     to skip bytes on its hot path. The design (a per-line query of the
     marker store, guarded by an O(1) count, used by motion too) is in
     the report, with the benchmark it has to pass.
+
+## 161 — Stage 14 as built: Emacs-class plugins and the gaps they closed
+
+- **Date:** 2026-12-03 (owner request; report `docs/stages/stage-14.md`;
+  the audit `docs/reference/emacs-parity.md`).
+- **Decision:**
+  - **Four bundled plugins on the existing API,** each with no default
+    grants (the owner's rule):
+    - agent (`space a`);
+    - agent-files (`space A`);
+    - notes (`space n`);
+    - mail (`space m`).
+  - **External programs stand in for the network.**
+    - The agent drives Claude Code's stream-json and pi's RPC mode, and
+      accepts any plugin as a backend through a service and events.
+    - Mail goes through notmuch and a sendmail-compatible program, as
+      Emacs's notmuch.el does.
+    - Native HTTP waits for 13d.
+  - **What the plugins needed went into the platform:**
+    - `reload` (revert-buffer), and `ed:append`;
+    - the `time` and `base64` libraries (time through `jiff` 0.2, as
+      the local time zone cannot be read without unsafe);
+    - `ed:data_dir` (no grant needed; made only when used; programs may
+      run there);
+    - `ed:off`, `ed:refresh_segments`, `ed:input(prompt, default)`;
+    - `:lua` (the user's only).
+  - **Events reach hooks at the end of each resume, not at the next key.**
+    `Host::resume_due` (timers, job callbacks, tasks) now flushes them.
+  - **A script's hook gets only the kinds it named.** The Luau adapter
+    filters; the core's whole-batch delivery (DECISIONS 031) stays for
+    native subscribers.
+  - **Process output is handled in two steps.** Job callbacks stay under
+    the hook budget, so a plugin queues output there and handles it in
+    `ed:after(0, fn)` (the agent does).
+  - **Not built, and listed with where each would come from:**
+    conceal and inline text, completion sources, network, file watching,
+    a terminal, runtime themes, idle timers, a debugger.

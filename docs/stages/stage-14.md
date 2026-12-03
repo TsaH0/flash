@@ -1,0 +1,152 @@
+# Stage 14 — Emacs-class plugins: an agent harness, agent files, notes, mail
+
+Status: **done** (2026-12-03). The owner asked for plugins "which emacs
+has": Obsidian-like markdown, an email client, a pi or Claude Code agent
+harness, and a view of the files an agent edited. They also asked for
+the plugin system to be "as extensible as emacs", and for the work to go
+on without stopping for approval. This report is for review afterwards.
+Branch `stage-14` (from `stage-13c`). How it was built: DECISIONS 161.
+
+## Commits
+
+| Commit | What |
+|---|---|
+| `8c02b7d`, `090680e` | 14a: `reload`, `ed:append`, `time`, `ed:data_dir` |
+| `53487e0` | The agent harness (`space a`), `resume_due` flushing events, `ed:refresh_segments` |
+| `be1cc67` | agent-files (`space A`); script hooks get only their kinds |
+| `94438e7` | notes (`space n`); `ed:off` |
+| `ee32e18` | mail (`space m`); `ed:input(prompt, default)`; programs in the data directory |
+| `5e1eb77` | `:lua`, `base64` |
+| `d9b5dd5` | The agent in a real terminal; dock key hints |
+| this commit | The Emacs audit, README, this report |
+
+## What was built
+
+### Platform (the Emacs gaps the plugins hit)
+
+- **`reload`, `reload-force`, `reload-all`** (`revert-buffer`). The
+  file's text goes in as one undoable edit of what differs, and the
+  document is then saved at the file's state.
+- **`ed:append(buffer, text)`** (comint). O(text) for a read-only
+  buffer.
+- **`time`** (`format-time-string`), in the system time zone, through
+  the new `jiff` dependency.
+- **`base64`.**
+- **`ed:data_dir()`** (`user-emacs-directory`). A plugin's own files
+  need no grant, and its programs may run there.
+- **`ed:off(hook)`** (`remove-hook`).
+- **`ed:refresh_segments()`** (`force-mode-line-update`).
+- **`ed:input(prompt, default)`**, beside the table form.
+- **`:lua <code>`** (`M-:`), the user's only.
+- **Two fixes to event delivery:**
+  - What timers, job callbacks and tasks emit reaches hooks at once,
+    not at the next key.
+  - A script's hook gets only the event kinds it named.
+
+### Plugins
+
+- **agent** (`space a`): a dock with the conversation.
+  - The reply streams in, with one line per tool call and the turn's
+    cost; `⚙ agent` shows in the status line while it works.
+  - **Backends:** Claude Code (`claude -p` in stream-json), pi
+    (`--mode rpc`, checked against pi 1.7.0's published docs), or
+    another plugin's backend (a service plus events).
+  - A stop and the next prompt resume Claude Code's session.
+  - Files the agent edited are announced (`agent:edited`,
+    `agent:done`), and their open buffers reload.
+- **agent-files** (`space A`): the files agents edited, with diffs
+  against their content before.
+  - Signs in their buffers, `✎ agent` on the status line, and revert.
+  - Fed by the agent's events, and by a log that a Claude Code hook
+    outside Flash can append to.
+- **notes** (`space n`): Obsidian-style markdown.
+  - Styling on screen; `g f` follows `[[links]]` and makes missing
+    notes.
+  - Backlinks, tags, daily notes, link insertion and task toggling.
+  - A rendered reading view that follows edits.
+- **mail** (`space m`): notmuch.
+  - Search, threads, and tags for unread, archive, flagged and deleted.
+  - Compose, reply and reply-all in a draft with a read-only separator,
+    sent through `sendmail` or `msmtp`.
+
+## Where it differs from what was asked, or from earlier decisions
+
+- **Mail goes through notmuch, not IMAP.** Emacs's own mail readers
+  (notmuch.el, mu4e) work this way. There is no network capability
+  before 13d, and notmuch with `mbsync` is the setup those users have.
+  The backend is one module, so another (himalaya) is one more file.
+- **The agent harness drives the agents' CLIs**, as Emacs's
+  agent-shell and claude-code.el do. It does not call a model API
+  itself, which would need 13d's network.
+- **No default grants for the four plugins** (the owner's rule: only the
+  explorer and git have defaults). Each refusal says which line to add,
+  and the README and reference give them.
+- **Hidden ranges (conceal) are still not built.** notes dims markup
+  instead of hiding it, and the rendered reading view stands in for
+  Obsidian's live preview. Plugin completion sources are not built
+  either; notes inserts links through a picker.
+- **The core's whole-batch hook delivery (DECISIONS 031) is unchanged.**
+  The per-kind filtering is in the Luau adapter only.
+- **Docks have no footer** (13a). The three new docks put their key
+  hints in the header.
+
+## Verification
+
+- `cargo test --workspace --locked --no-fail-fast` (with
+  `rust_analyzer_diagnostics_hover_and_definition` skipped: no
+  rust-analyzer here): 1,685 passed, 2 failed, 5 ignored. Both failures
+  (`save_…_read_only_directory…`) fail before this stage too: the tests
+  run as root.
+- clippy (`-D warnings`) and fmt: clean.
+- **The agent:**
+  - A fake Claude Code end to end: the reply streamed once, tool lines,
+    a failed tool, the edit reloaded, a stop mid-turn, `--resume` on the
+    restart, and the exact stdin record.
+  - Its prompt; a plugin backend; both protocols' decoding.
+  - A real terminal (pty): the dock, the prompt, the turn, the reload
+    and agent-files' sign.
+  - Checked by hand: the real `claude` 2.1.334 prints the init,
+    assistant and result records the decoder reads.
+- **agent-files:** the agent's edit listed with counts, signed, diffed
+  against the buffer's earlier text, and reverted; logged edits read.
+- **notes:** the markdown module; styling, `g f` (existing note,
+  missing note, beneath), backlinks; tasks, tags, the reading view
+  following edits, the daily note.
+- **mail** (fake notmuch with canned JSON, fake sendmail): the list, the
+  thread (HTML-only and attachment), read, reply-all addresses, the
+  read-only separator, the sent message's headers, the tags; no
+  recipient refused, a non-ASCII subject encoded.
+- **Platform:** reload (one undoable edit, unsaved changes kept unless
+  forced, `reload-all`, by path); `time`; `append`; the data directory
+  (and that nothing is made until used: a bug in its first commit,
+  found by the explorer's tests); `ed:off`; hooks get their kinds;
+  `:lua`; `base64` (against Python's).
+- **Bugs found and fixed by these tests:**
+  - **Hooks:** a `plugin` hook was handed selection events.
+  - **Input:** `ed:input` was called with a string by three plugins.
+  - **notes:** a link inside a code fence counted as a link.
+  - **notes:** links were styled before the vault was indexed.
+  - **agent:** a stopped process's late exit looked like a crash of the
+    next turn.
+  - **agent:** the output callbacks ran past the 1 ms hook budget.
+  - **Data directory:** it was made eagerly, littering
+    `~/.local/share`.
+  - **Docks:** key hints in the footer never showed.
+
+## Deferred minors
+
+- notes reads every note for backlinks and tags, one file read per note
+  (a cache keyed by mtime would help large vaults).
+- mail shows the newest 200 threads (`mail-limit`) and does not page;
+  sent mail is not stored (notmuch's `insert` would).
+- agent-files learns a file's content before from git's index only
+  for files not open when first edited. An edit to a file neither open
+  nor tracked has no diff.
+- pi's backend is checked against its docs, not a running pi (none
+  here).
+- A service cannot wait. External mail backends are modules, and the
+  agent's external backends answer through events.
+- The rest of the Emacs gaps are listed in
+  `docs/reference/emacs-parity.md`: conceal and inline text, completion
+  sources, network, file watching, a terminal, runtime themes, idle
+  timers, a debugger, saved state, and registers.
