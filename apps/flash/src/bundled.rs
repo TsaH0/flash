@@ -157,6 +157,23 @@ const SHIPPED: &[Bundled] = &[
         defaults: &[],
     },
     Bundled {
+        name: "agent",
+        files: &[
+            (MANIFEST, include_str!("../../../plugins/agent/plugin.toml")),
+            (
+                "init.luau",
+                include_str!("../../../plugins/agent/init.luau"),
+            ),
+            (
+                "protocol.luau",
+                include_str!("../../../plugins/agent/protocol.luau"),
+            ),
+        ],
+        // None (the owner's rule): it runs the agent's program, granted by
+        // the user ([plugins.agent] allow = ["run:claude"]).
+        defaults: &[],
+    },
+    Bundled {
         name: "todo",
         files: &[
             (MANIFEST, include_str!("../../../plugins/todo/plugin.toml")),

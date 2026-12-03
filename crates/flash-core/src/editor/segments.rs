@@ -204,6 +204,15 @@ impl Editor {
         }
     }
 
+    /// Makes `owner`'s segments again at the end of this operation, though
+    /// nothing they are kept by changed (Stage 14a: a plugin's own state
+    /// did, as Emacs's `force-mode-line-update`).
+    pub fn refresh_segments_of(&mut self, owner: Owner) {
+        for s in self.segments.list.iter_mut().filter(|s| s.owner == owner) {
+            s.made_for = None;
+        }
+    }
+
     /// Drops `owner`'s segments (an unload).
     pub(crate) fn remove_segments(&mut self, owner: Owner) {
         self.segments.list.retain(|s| s.owner != owner);
