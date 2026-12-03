@@ -47,6 +47,9 @@ ed:option({
     default = "acceptEdits",
 })
 
+-- How long a stopped pi or plugin backend has to end its turn.
+local ABORT_WAIT_MS = 10000
+
 local S = {
     log = ed:buffer({ name = "agent://chat", text = "", read_only = true }),
     panel = nil,
@@ -154,7 +157,12 @@ end
 
 local function on_event(ed, e)
     if e.kind == "init" then
-        S.session = e.session or S.session
+        if e.session then
+            -- A session belongs to its backend: Claude Code resumes only
+            -- its own.
+            S.session = e.session
+            S.session_of = S.backend
+        end
         S.model = e.model or S.model
     elseif e.kind == "text" then
         if S.tail ~= "text" then
@@ -187,6 +195,8 @@ local function on_event(ed, e)
         line_start(ed)
         put(ed, "  ! " .. tostring(e.text) .. "\n", "ui.sign.error")
     elseif e.kind == "done" then
+        S.aborting = false
+        S.sent, S.resent = nil, false
         line_start(ed)
         local bits = {}
         if e.turns then
@@ -253,10 +263,23 @@ local function drop_job()
     end
     S.gen = (S.gen or 0) + 1
     S.inbox = {}
+    S.aborting = false
+    S.sent = nil
 end
 
 local function exited(ed, code, signal, err)
     S.job = nil
+    S.aborting = false
+    -- A prompt written as the process was ending (the turn before ended
+    -- in an error, and the process with it): it never read it. Sent
+    -- again, to a new process, once.
+    local unread = S.sent
+    if unread and not S.heard and not S.resent and err == nil then
+        S.resent = true
+        S.send(ed, unread)
+        return
+    end
+    S.sent, S.resent = nil, false
     local was = S.busy
     set_busy(ed, false)
     line_start(ed)
@@ -278,10 +301,19 @@ local function drain(ed)
     S.draining = false
     local inbox = S.inbox
     S.inbox = {}
+    local gen = S.gen
     for _, item in ipairs(inbox) do
+        -- An event in this batch started another process (the next
+        -- queued prompt): the rest is the old one's, its exit included.
+        if S.gen ~= gen then
+            break
+        end
         if type(item) == "string" then
             for _, line in ipairs(S.split(item)) do
                 for _, e in ipairs(S.decode(line)) do
+                    -- The process answered the prompt in flight (a `done`
+                    -- may send the next, which waits for its own).
+                    S.heard = true
                     on_event(ed, e)
                 end
             end
@@ -302,7 +334,7 @@ local function start(ed, name)
     local kind = proto[name]
     local o = options(ed)
     local cmd = kind.command(o)
-    if name == "claude" and S.session then
+    if name == "claude" and S.session and S.session_of == "claude" then
         cmd[#cmd + 1] = "--resume"
         cmd[#cmd + 1] = S.session
     end
@@ -356,6 +388,7 @@ function S.send(ed, text)
             S.backend = name
         end
         S.job:write(proto[name].prompt(text))
+        S.sent, S.heard = text, false
     else
         local svc = ed:service("agent.backend." .. name)
         if svc == nil then
@@ -405,21 +438,40 @@ local function stop(ed)
         return
     end
     local name = S.backend
-    if name == "pi" and S.job then
-        S.job:write(proto.pi.abort())
-    elseif name and not proto[name] then
-        local svc = ed:service("agent.backend." .. name)
+    S.queue = {}
+    line_start(ed)
+    local svc = name and not proto[name] and ed:service("agent.backend." .. name)
+    if (name == "pi" and S.job) or svc then
+        if S.aborting then
+            return
+        end
+        -- The backend ends the turn itself, with a `done`: until then a
+        -- prompt waits, so that `done` is not taken for the next turn's.
         if svc then
             svc.stop(ed)
+        else
+            S.job:write(proto.pi.abort())
         end
-    elseif S.job then
+        S.aborting = true
+        put(ed, "  — stopping\n", "ui.panel.footer")
+        -- A backend that never answers does not hold the dock forever.
+        local gen = S.gen
+        ed:after(ABORT_WAIT_MS, function(ed)
+            if S.aborting and S.gen == gen then
+                S.aborting = false
+                set_busy(ed, false)
+                line_start(ed)
+                put(ed, "  — stopped (no answer)\n\n", "ui.panel.footer")
+            end
+        end)
+        return
+    end
+    if S.job then
         -- Claude Code reads no abort: the process goes, and the next
         -- prompt resumes its session.
         drop_job()
     end
-    S.queue = {}
     set_busy(ed, false)
-    line_start(ed)
     put(ed, "  — stopped\n\n", "ui.panel.footer")
 end
 
@@ -484,15 +536,16 @@ ed:command("agent-ask-selection", "Ask the agent about the selection, with its f
     if v == nil then
         return
     end
+    -- The primary range, half-open; a cursor covers one character, of
+    -- however many bytes.
     local r = ed:ranges(v)
-    local a, b = math.min(r[1], r[2]), math.max(r[1], r[2])
-    if b - a <= 1 then
+    local p = (ed:primary(v) - 1) * 2 + 1
+    local a, b = math.min(r[p], r[p + 1]), math.max(r[p], r[p + 1])
+    if b - a <= 4 and (utf8.len(ed:text(v, a, b)) or 2) <= 1 then
         -- A cursor: its whole line.
         local line = ed:lines(v, { a })[1]
         local spans = ed:line_spans(v, { line })
         a, b = spans[1], spans[2]
-    else
-        b = b + 1
     end
     b = math.min(b, ed:len(v))
     local text = ed:text(v, a, b)
@@ -523,7 +576,10 @@ ed:command("agent-stop", "Stop the agent's turn", stop)
 ed:command("agent-new", "Start a new agent session", function(ed)
     stop(ed)
     drop_job()
+    S.queue = {}
+    set_busy(ed, false)
     S.session = nil
+    S.session_of = nil
     S.backend = nil
     S.edited = {}
     line_start(ed)
