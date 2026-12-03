@@ -455,6 +455,22 @@ fn reads(reg: &mut mlua::UserDataRegistry<Editor>) {
             .collect::<mlua::Result<Vec<_>>>()?;
         sequence(lua, lines.into_iter())
     });
+    // `move_graphemes(v, offset, count)` (Stage 14 review): the offset
+    // `count` grapheme clusters on (back if negative), stopping at either
+    // end: a block cursor's cluster is `move_graphemes(v, head, -1)`.
+    reg.add_method(
+        "move_graphemes",
+        |_, ed, (view, offset, count): (AnyUserData, usize, i64)| {
+            let text = document(ed, view_of(&view)?)?.text();
+            let direction = if count < 0 {
+                flash_core::Direction::Backward
+            } else {
+                flash_core::Direction::Forward
+            };
+            let steps = usize::try_from(count.unsigned_abs()).unwrap_or(usize::MAX);
+            text.move_graphemes(offset, steps, direction).map_err(ext)
+        },
+    );
     // Each line's start and end (past its terminator): 2 entries a line.
     reg.add_method(
         "line_spans",

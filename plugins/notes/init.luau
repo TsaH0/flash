@@ -225,9 +225,6 @@ local function view_note(ed, v)
     return nil
 end
 
--- The offsets of `v`'s fence lines (``` or ~~~ at a line's start), in
--- order, worked out once per revision: found with `string.find`, not a
--- block parse of every line. The first MiB only, as the styling.
 -- The end of view `v`'s first MiB, at a character's start (an offset
 -- inside a character is no position).
 local function first_mib(ed, v)
@@ -240,6 +237,9 @@ local function first_mib(ed, v)
     return cut
 end
 
+-- The offsets of `v`'s fence lines (``` or ~~~ at a line's start), in
+-- order, worked out once per revision: found with `string.find`, not a
+-- block parse of every line. The first MiB only, as the styling.
 local function fence_lines(ed, v)
     local p = view_note(ed, v)
     local rev = ed:revision(v)
@@ -402,8 +402,8 @@ local function restyle_pending(ed)
     S.restyling = false
     for _, v in ipairs(pending) do
         -- A view closed since is skipped, not the rest with it.
-        if S.shown[v] then
-            pcall(restyle, ed, v)
+        if S.shown[v] and pcall(ed.buffer_of, ed, v) then
+            restyle(ed, v)
         end
     end
 end
@@ -484,14 +484,9 @@ local function cursor_at(ed, v, i)
     i = i or ed:primary(v)
     local a, h = r[i * 2 - 1], r[i * 2]
     if h > a then
-        -- The block cursor's character: the last one before the head, at
-        -- the first offset before it that is a character's start.
-        for k = 1, math.min(4, h - a) do
-            if pcall(ed.text, ed, v, h - k, h) then
-                return h - k
-            end
-        end
-        return a
+        -- The block cursor's cluster: the last one before the head (an
+        -- emoji with a skin tone is one, of two characters).
+        return math.max(a, ed:move_graphemes(v, h, -1))
     end
     return h
 end
@@ -789,8 +784,7 @@ local function render_preview(ed)
     if P == nil or not (pcall(ed.panel_pane, ed, P.panel, 1)) then
         return
     end
-    local ok, n = pcall(ed.len, ed, P.note)
-    if not ok then
+    if not pcall(ed.len, ed, P.note) then
         return
     end
     local text = ed:text(P.note, 0, first_mib(ed, P.note))
