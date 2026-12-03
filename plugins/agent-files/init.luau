@@ -420,6 +420,8 @@ function actions.open(ed)
     end)
 end
 
+local BOM = "\239\187\191"
+
 function actions.revert(ed)
     local f = selected(ed)
     if f == nil then
@@ -430,10 +432,22 @@ function actions.revert(ed)
         return
     end
     ed:task(function(ed)
-        if not ed:confirm("Revert " .. relative(f.path) .. " to before the agent? Its edits are lost.") then
+        -- Git's index is not what the file held before the agent if it had
+        -- changes not staged: say what the revert writes.
+        local question = f.how == "git"
+                and ("Revert " .. relative(f.path) .. " to git's index? The agent's edits, and any changes not staged before it, are lost.")
+            or ("Revert " .. relative(f.path) .. " to before the agent? Its edits are lost.")
+        if not ed:confirm(question) then
             return
         end
-        local ok, why = ed:fs_write(f.path, f.base)
+        -- A buffer's text has no BOM (the document keeps it apart): the
+        -- file keeps the one it has.
+        local base = f.base
+        local now = ed:fs_read(f.path)
+        if f.how == "buffer" and now and string.sub(now, 1, 3) == BOM and string.sub(base, 1, 3) ~= BOM then
+            base = BOM .. base
+        end
+        local ok, why = ed:fs_write(f.path, base)
         if not ok then
             ed:notify("agent-files: " .. tostring(why))
             return
@@ -519,13 +533,26 @@ ed:bind_local(S.list, "normal", {
 
 -- The diff follows the cursor.
 ed:on("selection", { buffer = S.list }, function(ed)
-    if alive(ed) and not S.showing then
-        S.showing = true
-        ed:task(function(ed)
-            show_diff(ed)
-            S.showing = false
-        end)
+    if not alive(ed) then
+        return
     end
+    -- A move while a diff is being made (its files read) shows the row
+    -- the cursor ends on: the loop goes again until the cursor stays.
+    if S.showing then
+        S.again = true
+        return
+    end
+    S.showing = true
+    ed:task(function(ed)
+        repeat
+            S.again = false
+            local ok, err = pcall(show_diff, ed)
+            if not ok and alive(ed) then
+                ed:set_text(S.diff, "(" .. tostring(err) .. ")")
+            end
+        until not S.again or not alive(ed)
+        S.showing = false
+    end)
 end)
 
 -- An edited file says so on the status line.

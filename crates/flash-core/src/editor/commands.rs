@@ -797,8 +797,14 @@ impl Editor {
             (!self.plugin_may(plugin, capability.clone())).then(|| self.refusal(plugin, capability))
         };
         match request {
+            // Its own path however spelled: `ed:path` gives it absolute
+            // though the file was opened by a relative one (Stage 14).
             Request::Save { doc, path, .. }
-                if self.documents.get(*doc).and_then(|d| d.path()) != Some(path.as_path()) =>
+                if self
+                    .documents
+                    .get(*doc)
+                    .and_then(|d| d.path())
+                    .is_none_or(|own| self.absolute(own) != self.absolute(path)) =>
             {
                 never("write other files")
             }

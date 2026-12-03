@@ -1465,6 +1465,40 @@ fn agent_session() -> (
 }
 
 #[test]
+fn asking_about_a_selection_sends_exactly_its_text_and_lines() {
+    let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
+    let b = t.join("b.txt");
+    fs::write(&b, "l1\nl2\nl3\n").unwrap();
+    ed.opened(b.clone(), flash_core::file::load(&b));
+    let v = ed.focus().unwrap();
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    ed.set_focus(v).unwrap();
+    // Line 2 selected whole: [3, 6) is "l2\n" (ranges are half-open).
+    ed.set_selection(
+        v,
+        flash_core::Selection::single(flash_core::Range::new(3, 6)),
+    )
+    .unwrap();
+    ed.run_named("agent-ask-selection", &Context::default());
+    pump(&mut ed, &mut plugins);
+    keys(&mut ed, &mut plugins, "w h y ret");
+    until(&mut ed, &mut plugins, &rx, |_| {
+        fs::read_to_string(t.join("stdin.txt")).is_ok_and(|s| s.contains("why"))
+    });
+    let stdin = fs::read_to_string(t.join("stdin.txt")).unwrap();
+    // The fake's `echo` turns the JSON's escaped line breaks into real ones.
+    let want = format!("In `{}`, lines 2-2:\n```\nl2\n```\nwhy", b.display());
+    assert!(stdin.contains(&want), "{stdin}");
+}
+
+#[test]
 fn what_the_agent_wrote_while_its_dock_was_closed_is_styled_when_it_opens() {
     let (_d, _t, fake, mut ed, mut plugins, rx) = agent_session();
     let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
@@ -1761,6 +1795,196 @@ fn a_plugin_can_be_the_agents_backend() {
     );
 }
 
+/// A session belongs to its backend: Claude Code does not resume another
+/// backend's.
+#[test]
+fn claude_code_resumes_only_its_own_session() {
+    let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
+    let other = t.join("other.luau");
+    fs::write(
+        &other,
+        r#"local ed = ...
+        ed:provide("agent.backend.other", {
+            start = function(ed, opts) end,
+            send = function(ed, text)
+                ed:emit("agent-event", { kind = "init", session = "not-claudes" })
+                ed:emit("agent-event", { kind = "done", turns = 1 })
+            end,
+            stop = function(ed) end,
+        })"#,
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: other });
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    let ask = |ed: &mut Editor, text: &str| {
+        ed.run_named(
+            "agent-ask",
+            &Context {
+                arg: Some(text),
+                ..Context::default()
+            },
+        );
+    };
+    ed.set_option_text(flash_core::Scope::Global, "agent-backend", "other")
+        .unwrap();
+    ask(&mut ed, "hi");
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("— 1 turn")
+    });
+    ed.set_option_text(flash_core::Scope::Global, "agent-backend", "claude")
+        .unwrap();
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    ask(&mut ed, "hello");
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("3 turns")
+    });
+    let args = fs::read_to_string(t.join("args.txt")).unwrap();
+    assert!(!args.contains("--resume"), "{args}");
+}
+
+/// A turn that fails and exits, with a prompt queued: the queued prompt
+/// starts a new process, and the old one's exit, in the same batch, is
+/// not taken for the new one's.
+#[test]
+fn an_exit_after_the_next_prompt_started_a_process_is_ignored() {
+    queued_prompt_after_a_failed_turn("");
+}
+
+/// The same, but the process ends after the queued prompt was written to
+/// it (it was still running): the prompt it never read goes to a new one.
+#[test]
+fn a_prompt_written_to_a_process_that_then_exits_is_sent_again() {
+    queued_prompt_after_a_failed_turn("sleep 0.3; ");
+}
+
+fn queued_prompt_after_a_failed_turn(delay: &str) {
+    let (_d, t, _fake, mut ed, mut plugins, rx) = agent_session();
+    let fake = t.join("fake-claude");
+    fs::write(
+        &fake,
+        format!(
+            r#"#!/bin/sh
+echo "$@" >> "{dir}/args.txt"
+while IFS= read -r line; do
+  echo "$line" >> "{dir}/stdin.txt"
+  case "$line" in
+    *first*) echo '{{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}}'; {delay}exit 1 ;;
+  esac
+  echo '{{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1}}'
+done
+"#,
+            dir = t.display()
+        ),
+    )
+    .unwrap();
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    for text in ["first", "second"] {
+        ed.run_named(
+            "agent-ask",
+            &Context {
+                arg: Some(text),
+                ..Context::default()
+            },
+        );
+    }
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("— 1 turn")
+    });
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("third"),
+            ..Context::default()
+        },
+    );
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).matches("— 1 turn").count() == 2
+    });
+    let starts = fs::read_to_string(t.join("args.txt"))
+        .unwrap()
+        .lines()
+        .count();
+    assert_eq!(
+        starts,
+        2,
+        "the third prompt went to the second process: {}",
+        pane(&ed, 1)
+    );
+    assert!(
+        !pane(&ed, 1).contains("the agent stopped (code 1)\n  — 1 turn"),
+        "{}",
+        pane(&ed, 1)
+    );
+}
+
+/// A backend that ends a stopped turn itself (pi, a plugin): the next
+/// prompt waits for that turn's `done`, so it is not taken for its own.
+#[test]
+fn a_stopped_backend_turn_ends_before_the_next_prompt_goes() {
+    let (_d, t, _fake, mut ed, mut plugins, rx) = agent_session();
+    let slow = t.join("slow.luau");
+    fs::write(
+        &slow,
+        r#"local ed = ...
+        local sent = {}
+        ed:provide("agent.backend.slow", {
+            start = function(ed, opts) end,
+            send = function(ed, text) sent[#sent + 1] = text end,
+            stop = function(ed) end,
+        })
+        ed:command("slow-sent", "", function(ed) ed:notify(table.concat(sent, ",")) end)
+        ed:command("slow-finish", "", function(ed)
+            ed:emit("agent-event", { kind = "done", error = "aborted" })
+        end)"#,
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: slow });
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(flash_core::Scope::Global, "agent-backend", "slow")
+        .unwrap();
+    let ask = |ed: &mut Editor, plugins: &mut Plugins, text: &str| {
+        ed.run_named(
+            "agent-ask",
+            &Context {
+                arg: Some(text),
+                ..Context::default()
+            },
+        );
+        pump(ed, plugins);
+    };
+    let sent = |ed: &mut Editor, plugins: &mut Plugins| {
+        ed.run_named("slow-sent", &Context::default());
+        pump(ed, plugins);
+        ed.message().to_owned()
+    };
+    ask(&mut ed, &mut plugins, "a");
+    ed.run_named("agent-stop", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(pane(&ed, 1).contains("— stopping"), "{}", pane(&ed, 1));
+    ask(&mut ed, &mut plugins, "b");
+    assert_eq!(sent(&mut ed, &mut plugins), "a", "b waits for a's end");
+    ed.run_named("slow-finish", &Context::default());
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("error: aborted")
+    });
+    pump(&mut ed, &mut plugins);
+    assert_eq!(sent(&mut ed, &mut plugins), "a,b");
+}
+
 #[test]
 fn agent_files_lists_the_agents_edit_signs_it_and_reverts_it() {
     let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
@@ -1852,6 +2076,62 @@ fn agent_files_lists_the_agents_edit_signs_it_and_reverts_it() {
 }
 
 #[test]
+fn agent_files_revert_keeps_the_files_bom() {
+    let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
+    let config = format!(
+        "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{t}\"]\n\
+         [plugins.agent-files]\nallow = [\"fs.read:{t}\", \"fs.write:{t}\", \"open:{t}\"]\n",
+        fake.display(),
+        t = t.display()
+    );
+    ed.load_config("config.toml", Some(&config));
+    let file = t.join("a.txt");
+    // The file has a BOM, and the agent's edit keeps it.
+    fs::write(&file, "\u{feff}one\n").unwrap();
+    let script = fs::read_to_string(&fake).unwrap();
+    fs::write(
+        &fake,
+        script.replace("printf 'two\\n'", "printf '\\357\\273\\277two\\n'"),
+    )
+    .unwrap();
+    let view = ed.focus().unwrap();
+    let doc = ed.view(view).unwrap().doc();
+    ed.run_named("reload-force", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.document(doc).unwrap().text(), "one\n");
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("fix it"),
+            ..Context::default()
+        },
+    );
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.document(doc).unwrap().text() == "two\n"
+    });
+    let later = ed.now().saturating_add(Duration::from_millis(600));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    ed.set_focus(view).unwrap();
+    keys(&mut ed, &mut plugins, "q space A");
+    keys(&mut ed, &mut plugins, "r y");
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        "\u{feff}one\n".as_bytes(),
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
 fn agent_files_reads_edits_other_agents_logged() {
     let (_d, t, _fake, mut ed, mut plugins, _rx) = agent_session();
     fs::write(t.join("b.txt"), "x\n").unwrap();
@@ -1911,6 +2191,11 @@ fn mail_message_pads_parses_and_encodes_headers() {
             r[#r + 1] = message.pad("abcdefghij", 5) .. "|" .. message.pad("Zoë Ångström", 4) .. "|" .. message.pad("ab", 4) .. "|"
             local d = message.parse(message.SEPARATOR .. "\nTo: x@y\nhi\n")
             r[#r + 1] = tostring(d.headers.To) .. ":" .. d.body
+            -- The separator joined to a header line (J): no separator.
+            local none, why = message.parse("Subject: x" .. message.SEPARATOR .. "\nhi\n")
+            -- The separator as the last line: an empty body.
+            local last = message.parse("To: a@b\n" .. message.SEPARATOR)
+            r[#r + 1] = tostring(none) .. "/" .. tostring(why) .. "/" .. last.headers.To .. "[" .. last.body .. "]"
             local long = string.rep("é", 40)
             local out = message.compose({
                 headers = { From = "Me <me@x>", To = '"Müller, José" <j@x>, b@y', Subject = long },
@@ -1941,14 +2226,15 @@ fn mail_message_pads_parses_and_encodes_headers() {
     assert_eq!(got[0], "abcd…|Zoë…|ab  |", "{}", ed.message());
     // A draft that starts with the separator has no headers.
     assert_eq!(got[1], "nil:To: x@y\nhi\n");
-    let sent = &got[2];
+    assert_eq!(got[2], "nil/no '--text follows this line--' line/a@b[]");
+    let sent = &got[3];
     assert!(sent.starts_with("From: Me <me@x>\r\n"), "{sent}");
     assert!(
         sent.contains("\r\nTo: =?UTF-8?B?TcO8bGxlciwgSm9zw6k=?= <j@x>, b@y\r\n"),
         "{sent}"
     );
     // 80 bytes of é: two words of whole characters, each within 75.
-    assert_eq!(got[3..], ["true", "true", "2 72 true"], "{sent}");
+    assert_eq!(got[4..], ["true", "true", "2 72 true"], "{sent}");
 }
 
 /// notes' markdown module: inline pieces, blocks, links, tags, rendering.
@@ -2148,6 +2434,81 @@ fn notes_style_links_follow_them_and_find_backlinks() {
     assert_eq!(keys(&mut ed, &mut plugins, "g f"), [t.join("#")]);
 }
 
+/// Two views of one note, the second starting inside a fenced block that
+/// the first also shows: the lines after the fence are not code in
+/// either (a fence line styled for one view still closes the block).
+#[test]
+fn notes_fences_close_across_two_views_of_a_note() {
+    let (_d, t, mut ed, mut plugins) = notes_session();
+    // Loaded by its first command.
+    keys(&mut ed, &mut plugins, "space n f esc");
+    let mut text = String::new();
+    for i in 0..60 {
+        text.push_str(match i {
+            12 | 14 => "```",
+            13 => "code",
+            _ => "prose",
+        });
+        text.push('\n');
+    }
+    let long = t.join("Long.md");
+    fs::write(&long, &text).unwrap();
+    ed.opened(long.clone(), flash_core::file::load(&long));
+    pump(&mut ed, &mut plugins);
+    ed.run_named("split", &Context::default());
+    pump(&mut ed, &mut plugins);
+    let v = ed.focus().unwrap();
+    let line_at = |n: usize| text.lines().take(n).map(|l| l.len() + 1).sum::<usize>();
+    // View 2 down, then up until its first line is 13, in the block.
+    ed.set_selection(v, flash_core::Selection::point(line_at(55)))
+        .unwrap();
+    let mut n = 55;
+    while ed.view(v).unwrap().top() != 13 && n > 0 {
+        n -= 1;
+        ed.set_selection(v, flash_core::Selection::point(line_at(n)))
+            .unwrap();
+    }
+    assert_eq!(ed.view(v).unwrap().top(), 13);
+    pump(&mut ed, &mut plugins);
+    let later = ed.now().saturating_add(Duration::from_millis(50));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    let d = ed.document(ed.view(v).unwrap().doc()).unwrap();
+    let mut code: Vec<usize> = d
+        .markers()
+        .iter()
+        .filter(|m| {
+            d.markers()
+                .decor(m.id)
+                .and_then(|x| x.line_scope)
+                .and_then(|s| ed.scope_name(s))
+                == Some("ui.notes.code")
+        })
+        .map(|m| text[..m.start].matches('\n').count())
+        .collect();
+    code.sort_unstable();
+    assert_eq!(code, [13], "only the fenced line is code");
+}
+
+/// A task made on an empty line: the block cursor on its line break
+/// (a forward range's head is past it) is that line, and its indent is
+/// none.
+#[test]
+fn notes_task_on_an_empty_line_makes_that_line_a_task() {
+    let (_d, t, mut ed, mut plugins) = notes_session();
+    let p = t.join("Empty.md");
+    fs::write(&p, "a\n\nb\n").unwrap();
+    ed.opened(p.clone(), flash_core::file::load(&p));
+    let v = ed.focus().unwrap();
+    ed.set_selection(
+        v,
+        flash_core::Selection::single(flash_core::Range::new(2, 3)),
+    )
+    .unwrap();
+    keys(&mut ed, &mut plugins, "space n x");
+    assert_eq!(focused_text(&ed), "a\n- [ ] \nb\n", "{}", ed.message());
+}
+
 #[test]
 fn notes_tasks_daily_tags_and_the_reading_view() {
     let (_d, t, mut ed, mut plugins) = notes_session();
@@ -2230,7 +2591,7 @@ fn mail_session() -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
     script(
         &sendmail,
         &format!(
-            "#!/bin/sh\necho \"$@\" > {t}/sendargs\ncat > {t}/sent.eml\n",
+            "#!/bin/sh\necho \"$@\" >> {t}/sendargs\ncat > {t}/sent.eml\n",
             t = t.display()
         ),
     );
@@ -2285,6 +2646,36 @@ fn panel_text(ed: &Editor, panes: usize, i: usize) -> String {
         .unwrap()
         .text()
         .to_string()
+}
+
+/// Another plugin's draft through the `mail` service, with an empty
+/// body: it opens, the cursor at the body (its end).
+#[test]
+fn mail_composes_for_another_plugin_with_an_empty_body() {
+    let (_d, t, mut ed, mut plugins) = mail_session();
+    let other = t.join("other.luau");
+    fs::write(
+        &other,
+        r#"local ed = ...
+        ed:command("other-mail", "", function(ed)
+            ed:run("mail-compose")
+            ed:service("mail").compose(ed, "a@b", "s", "")
+        end)"#,
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: other });
+    ed.run_named("other-mail", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.run_named("other-mail", &Context::default());
+    pump(&mut ed, &mut plugins);
+    let v = ed.focus().unwrap();
+    let text = focused_text(&ed);
+    assert!(
+        text.ends_with("--text follows this line--\n"),
+        "{text:?} {}",
+        ed.message()
+    );
+    assert_eq!(ed.cursor_position(v), Some(text.len()), "{}", ed.message());
 }
 
 #[test]
@@ -2345,8 +2736,20 @@ fn mail_lists_threads_reads_one_tags_and_replies() {
     keys(
         &mut ed,
         &mut plugins,
-        "i N o o n space i s space g o o d . esc C-c C-c",
+        "i N o o n space i s space g o o d . esc",
     );
+    // Sent twice before the program has run (a slow sendmail, C-c C-c
+    // pressed again): it goes once.
+    for _ in 0..2 {
+        ed.run_named(
+            "mail-do",
+            &Context {
+                arg: Some("send"),
+                ..Context::default()
+            },
+        );
+    }
+    pump(&mut ed, &mut plugins);
     let sent = fs::read_to_string(t.join("sent.eml")).unwrap();
     assert_eq!(fs::read_to_string(t.join("sendargs")).unwrap(), "-t -i\n");
     for want in [
@@ -5493,4 +5896,136 @@ fn cp_names_judging_and_base64_match_cptui() {
     let mut plugins = Plugins::default();
     plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
     assert_eq!(ed.message(), "ok");
+}
+
+// ---- Stage 14 review: soak tests (no growth from repeated use) ----
+
+/// What a leak would grow: the VM's memory after a collection, the
+/// editor's views, documents and registry slots, and a document's marks.
+fn footprint(ed: &Editor, plugins: &Plugins, doc: flash_core::DocumentId) -> (usize, String) {
+    let marks = ed.document(doc).map_or(0, |d| d.markers().iter().count());
+    (
+        plugins.collected_memory(),
+        format!(
+            "views {} documents {} marks {} slots {:?}",
+            ed.views().count(),
+            ed.documents().count(),
+            marks,
+            ed.registry_slots()
+        ),
+    )
+}
+
+/// Runs `cycle` 20 times to warm up, then 200 more: the VM may not grow
+/// past slack, and the editor's counts not at all.
+fn soak(
+    ed: &mut Editor,
+    plugins: &mut Plugins,
+    doc: flash_core::DocumentId,
+    mut cycle: impl FnMut(&mut Editor, &mut Plugins),
+) {
+    for _ in 0..20 {
+        cycle(ed, plugins);
+    }
+    let (m0, counts0) = footprint(ed, plugins, doc);
+    for _ in 0..200 {
+        cycle(ed, plugins);
+    }
+    let (m1, counts1) = footprint(ed, plugins, doc);
+    assert_eq!(counts1, counts0, "{}", ed.message());
+    assert!(
+        m1 <= m0 + 64 * 1024,
+        "the VM grew from {m0} to {m1} bytes over 200 cycles"
+    );
+}
+
+#[test]
+fn notes_soak_editing_styling_preview_and_splits() {
+    let (_d, _t, mut ed, mut plugins) = notes_session();
+    keys(&mut ed, &mut plugins, "space n f esc");
+    let v = ed.focus().unwrap();
+    let doc = ed.view(v).unwrap().doc();
+    soak(&mut ed, &mut plugins, doc, |ed, plugins| {
+        ed.set_focus(v).unwrap();
+        ed.set_selection(v, flash_core::Selection::point(0))
+            .unwrap();
+        keys(ed, plugins, "space n p");
+        ed.set_focus(v).unwrap();
+        keys(ed, plugins, "O [ [ I d e a ] ] esc");
+        let later = ed.now().saturating_add(Duration::from_millis(200));
+        ed.tick_at(later);
+        pump(ed, plugins);
+        keys(ed, plugins, "x d");
+        ed.run_named("split", &Context::default());
+        pump(ed, plugins);
+        let later = ed.now().saturating_add(Duration::from_millis(50));
+        ed.tick_at(later);
+        pump(ed, plugins);
+        ed.run_named("close-view", &Context::default());
+        pump(ed, plugins);
+        ed.set_focus(v).unwrap();
+        keys(ed, plugins, "space n p");
+    });
+    assert_eq!(
+        ed.document(doc).unwrap().text().to_string().lines().next(),
+        Some("# Home")
+    );
+}
+
+#[test]
+fn agent_and_agent_files_soak_opening_and_closing() {
+    let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
+    let config = format!(
+        "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{t}\"]\n\
+         [plugins.agent-files]\nallow = [\"fs.read:{t}\", \"fs.write:{t}\", \"open:{t}\"]\n",
+        fake.display(),
+        t = t.display()
+    );
+    ed.load_config("config.toml", Some(&config));
+    let v = ed.focus().unwrap();
+    let doc = ed.view(v).unwrap().doc();
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("fix it"),
+            ..Context::default()
+        },
+    );
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.document(doc).unwrap().text() == "two\n"
+    });
+    ed.set_focus(v).unwrap();
+    keys(&mut ed, &mut plugins, "q");
+    soak(&mut ed, &mut plugins, doc, |ed, plugins| {
+        ed.set_focus(v).unwrap();
+        keys(ed, plugins, "space a");
+        keys(ed, plugins, "q");
+        ed.set_focus(v).unwrap();
+        keys(ed, plugins, "space A");
+        keys(ed, plugins, "j k q");
+        let later = ed.now().saturating_add(Duration::from_millis(1100));
+        ed.tick_at(later);
+        pump(ed, plugins);
+    });
+}
+
+#[test]
+fn mail_soak_opening_threads_and_closing() {
+    let (_d, _t, mut ed, mut plugins) = mail_session();
+    let v = ed.focus().unwrap();
+    let doc = ed.view(v).unwrap().doc();
+    soak(&mut ed, &mut plugins, doc, |ed, plugins| {
+        ed.set_focus(v).unwrap();
+        keys(ed, plugins, "space i");
+        keys(ed, plugins, "ret");
+        keys(ed, plugins, "q q");
+    });
 }

@@ -1031,6 +1031,15 @@ impl Plugins {
         }
     }
 
+    /// The VM's memory after a full collection (soak tests).
+    #[cfg(test)]
+    pub(crate) fn collected_memory(&self) -> usize {
+        self.host.as_ref().map_or(0, |h| {
+            h.collect();
+            h.used_memory()
+        })
+    }
+
     fn ensure(&mut self, editor: &mut Editor) -> Option<&mut Host> {
         if self.host.is_none() {
             let limits = limits_from(editor);

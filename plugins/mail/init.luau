@@ -265,7 +265,9 @@ local function compose(ed, text, extra)
     end
     -- The cursor on the first empty header (To), else the body.
     local to = string.find(text, "\nTo: \n", 1, true)
-    local cursor = to and (to + 4) or ((at or 0) + #message.SEPARATOR + 1)
+    -- (`at` is 1-based: the body starts at `at + #SEPARATOR`, 0-based.)
+    local cursor = to and (to + 4) or (at and (at + #message.SEPARATOR) or #text)
+    cursor = math.min(cursor, #text)
     ed:set_ranges(v, { cursor, cursor })
 end
 
@@ -288,6 +290,12 @@ local function send(ed)
     if S.compose == nil then
         return
     end
+    -- One send at a time: a second C-c C-c while the program runs would
+    -- send the mail twice.
+    if S.sending then
+        ed:notify("mail: sending…")
+        return
+    end
     local v = ed:panel_pane(S.compose, 1)
     local text = ed:text(v, 0, ed:len(v))
     local d, why = message.parse(text)
@@ -304,8 +312,13 @@ local function send(ed)
     if b == nil then
         return
     end
+    S.sending = true
     ed:task(function(ed)
-        local ok, err = b.send(ed, opts(ed), raw)
+        local sent, ok, err = pcall(b.send, ed, opts(ed), raw)
+        S.sending = false
+        if not sent then
+            error(ok, 0)
+        end
         if not ok then
             ed:notify("mail: not sent: " .. tostring(err))
             return
