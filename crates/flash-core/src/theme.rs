@@ -250,7 +250,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 48] = [
+pub const UI_SCOPES: [&str; 50] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -307,6 +307,9 @@ pub const UI_SCOPES: [&str; 48] = [
     "ui.notes.tag",
     "ui.notes.quote",
     "ui.notes.done",
+    // Mail (Stage 14, the mail plugin).
+    "ui.mail.unread",
+    "ui.mail.header",
 ];
 
 impl Theme {

@@ -302,7 +302,7 @@ the editor; outside a task they raise `only in a task`:
 
 | Call | Returns |
 |---|---|
-| `input{prompt, default?}` | the line, or nil if cancelled (also if a prompt was already open) |
+| `input{prompt, default?}` or `input(prompt, default?)` | the line, or nil if cancelled (also if a prompt was already open) |
 | `confirm(text)` | true for `y`, false for `n` or `esc` |
 | `fs_list(dir, {hidden?})` | entries `{name, path, kind, size, mtime, link_target?}` (directories first, then by name), and whether it was cut at 100,000 |
 | `fs_stat(path)` | an entry, or nil |
@@ -372,8 +372,9 @@ why.
 - **No shell runs.** `cmd[1]` is the program: a name granted by
   `run:<name>` and found on `PATH`, or an absolute path granted by
   `run:<path>` (or naming a granted name's program).
-- **`cwd`** must be a directory under an `fs.read` grant; it defaults to
-  where Flash started.
+- **`cwd`** must be a directory under an `fs.read` grant, or the plugin's
+  own `ed:data_dir()` (Stage 14; made when needed); it defaults to where
+  Flash started.
 - **Caps:**
   - stdout and stderr are kept up to `max_output` bytes each (16 MiB by
     default, at most 64), the rest dropped (`truncated`);
@@ -611,6 +612,31 @@ org-roam and markdown-mode.
 - **Grants:** none by default: `[plugins.notes] allow = ["fs.read:.",
   "fs.write:.", "open:."]` (the vault's directory).
 - **Its service** `notes`: `vault(ed)`, `render(ed, text)`.
+
+**Mail** (`space m`; `space M` writes one): email through notmuch, as
+Emacs's notmuch.el. Fetching is notmuch's (`notmuch new` after
+`mbsync`, `offlineimap`, ...), not the plugin's.
+- **The float:** the threads a search finds (`mail-query`, default
+  `tag:inbox`; unread ones bold) beside the selected thread: each
+  message's headers and text (HTML-only mail as text), attachments
+  named.
+- **Keys:** `ret` reads (removes `unread`, focuses the thread); `s`
+  searches (notmuch's query syntax); `c` composes; `r` replies; `R`
+  replies to all; `a` archives (`-inbox -unread`); `u` toggles unread;
+  `f` toggles `flagged`; `d` deletes (`+deleted -inbox -unread`); `g`
+  refreshes; `q` closes.
+- **Writing:** a draft in a bottom dock, headers above the `--text
+  follows this line--` separator (a read-only mark), the body below;
+  `C-c C-c` sends, `C-c C-k` abandons. A reply quotes the message and
+  carries `In-Reply-To` and `References`; it is tagged `replied` once
+  sent. The message is sent as UTF-8 text through `mail-send` (default
+  `sendmail`, run with `-t`; `msmtp` works the same), from `mail-from`.
+- **Options:** `mail-backend` (`notmuch`), `mail-program`, `mail-send`,
+  `mail-from`, `mail-query`, `mail-limit`.
+- **Grants:** none by default: `[plugins.mail] allow = ["run:notmuch",
+  "run:sendmail"]`. Its programs run in its own data directory, so it
+  needs no file grant.
+- **Its service** `mail`: `compose(ed, to, subject, body)`.
 
 **CP** (`space t`): competitive programming.
 - **Layout:** a problem is `./problems/<name>/` with `main.cpp` or

@@ -713,17 +713,31 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         );
     }
     // `__start_input{prompt, default?}` -> ticket (the task handle's).
-    reg.add_method_mut("__start_input", |lua, ed, t: Table| {
-        let ticket = task_ticket(lua)?;
-        let prompt: String = t.get::<Option<String>>("prompt")?.unwrap_or_default();
-        let default: String = t.get::<Option<String>>("default")?.unwrap_or_default();
-        if prompt.len() + default.len() > MAX_TEXT_BYTES {
-            return Err(err(format!("input: over {MAX_TEXT_BYTES} bytes")));
-        }
-        let fx = ed.ask_plugin_input(ed.acting(), ticket, &prompt, &default);
-        noted(lua, fx);
-        Ok(ticket)
-    });
+    // Also `ed:input(prompt, default?)` (Stage 14; Emacs's read-string).
+    reg.add_method_mut(
+        "__start_input",
+        |lua, ed, (spec, second): (Value, Option<String>)| {
+            let ticket = task_ticket(lua)?;
+            let (prompt, default) = match spec {
+                Value::Table(t) => (
+                    t.get::<Option<String>>("prompt")?.unwrap_or_default(),
+                    t.get::<Option<String>>("default")?.unwrap_or_default(),
+                ),
+                Value::String(s) => (s.to_str()?.to_owned(), second.unwrap_or_default()),
+                _ => {
+                    return Err(err(
+                        "input: expected (prompt, default?) or {prompt, default?}",
+                    ));
+                }
+            };
+            if prompt.len() + default.len() > MAX_TEXT_BYTES {
+                return Err(err(format!("input: over {MAX_TEXT_BYTES} bytes")));
+            }
+            let fx = ed.ask_plugin_input(ed.acting(), ticket, &prompt, &default);
+            noted(lua, fx);
+            Ok(ticket)
+        },
+    );
     // `__start_pick{title?, items = {{text, detail?, preview?}, ...}}` ->
     // ticket (Stage 13c D5): the editor's picker over the items; the
     // handle turns the answered index into the chosen item.

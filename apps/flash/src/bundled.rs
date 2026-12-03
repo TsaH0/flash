@@ -185,6 +185,23 @@ const SHIPPED: &[Bundled] = &[
         defaults: &[],
     },
     Bundled {
+        name: "mail",
+        files: &[
+            (MANIFEST, include_str!("../../../plugins/mail/plugin.toml")),
+            ("init.luau", include_str!("../../../plugins/mail/init.luau")),
+            (
+                "message.luau",
+                include_str!("../../../plugins/mail/message.luau"),
+            ),
+            (
+                "notmuch.luau",
+                include_str!("../../../plugins/mail/notmuch.luau"),
+            ),
+        ],
+        // None (the owner's rule): it runs notmuch and the send program.
+        defaults: &[],
+    },
+    Bundled {
         name: "todo",
         files: &[
             (MANIFEST, include_str!("../../../plugins/todo/plugin.toml")),
