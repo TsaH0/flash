@@ -1465,6 +1465,47 @@ fn agent_session() -> (
 }
 
 #[test]
+fn what_the_agent_wrote_while_its_dock_was_closed_is_styled_when_it_opens() {
+    let (_d, _t, fake, mut ed, mut plugins, rx) = agent_session();
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("fix it"),
+            ..Context::default()
+        },
+    );
+    // Closed before any output; the turn goes on to its end (the reload).
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.panels().count(), 0);
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.document(doc).unwrap().text() == "two\n"
+    });
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    let styled = styled(&ed);
+    for want in [
+        ("  ▸ Edit a.txt\n", "ui.virtual-text"),
+        ("    ✗ exit 1\n", "ui.sign.error"),
+        ("  — 3 turns · $0.0123\n\n", "ui.panel.footer"),
+    ] {
+        assert!(
+            styled.contains(&(want.0.to_owned(), want.1.to_owned())),
+            "{want:?} in {styled:?}"
+        );
+    }
+}
+
+#[test]
 fn the_agent_streams_a_turn_notes_its_edits_and_reloads_the_file() {
     let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
     let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
@@ -1802,6 +1843,12 @@ fn agent_files_lists_the_agents_edit_signs_it_and_reverts_it() {
         ed.message()
     );
     assert_eq!(ed.document(doc).unwrap().text(), "one\n");
+    // No longer the agent's: its sign is gone, and stays gone.
+    let later = ed.now().saturating_add(Duration::from_millis(600));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    let d = ed.document(doc).unwrap();
+    assert_eq!(d.markers().iter().count(), 0, "signs left after a revert");
 }
 
 #[test]
@@ -1841,6 +1888,68 @@ fn agent_files_reads_edits_other_agents_logged() {
 }
 
 // ---- Stage 14: the notes plugin ----
+
+/// mail's message module: padding, a draft without headers, and the
+/// encoded words of names and long subjects.
+#[test]
+fn mail_message_pads_parses_and_encodes_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("m");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"m\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("message.luau"),
+        include_str!("../../../plugins/mail/message.luau"),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r###"local ed = ...
+        local message = require("./message")
+        ed:command("go", "", function(ed)
+            local r = {}
+            r[#r + 1] = message.pad("abcdefghij", 5) .. "|" .. message.pad("Zoë Ångström", 4) .. "|" .. message.pad("ab", 4) .. "|"
+            local d = message.parse(message.SEPARATOR .. "\nTo: x@y\nhi\n")
+            r[#r + 1] = tostring(d.headers.To) .. ":" .. d.body
+            local long = string.rep("é", 40)
+            local out = message.compose({
+                headers = { From = "Me <me@x>", To = '"Müller, José" <j@x>, b@y', Subject = long },
+                order = { "From", "To", "Subject" },
+                body = "hi",
+            }, nil, 0, "h")
+            r[#r + 1] = out
+            -- The subject's words: how many, the longest, and their text.
+            local words, longest, text = 0, 0, ""
+            local subject = string.match(out, "\r\nSubject: (.-)\r\n%S")
+            for w in string.gmatch(subject, "=%?UTF%-8%?B%?([^?]*)%?=") do
+                words += 1
+                longest = math.max(longest, #w + 12)
+                local piece = base64.decode(w)
+                text ..= piece
+                r[#r + 1] = tostring(utf8.len(piece) ~= nil)
+            end
+            r[#r + 1] = words .. " " .. longest .. " " .. tostring(text == long)
+            ed:notify(table.concat(r, "¦"))
+        end)"###,
+    )
+    .unwrap();
+    let (mut ed, mut plugins) = started(None);
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    ed.run_named("go", &Context::default());
+    let got: Vec<String> = ed.message().split('¦').map(str::to_owned).collect();
+    // n columns: n - 1 whole characters and the ellipsis.
+    assert_eq!(got[0], "abcd…|Zoë…|ab  |", "{}", ed.message());
+    // A draft that starts with the separator has no headers.
+    assert_eq!(got[1], "nil:To: x@y\nhi\n");
+    let sent = &got[2];
+    assert!(sent.starts_with("From: Me <me@x>\r\n"), "{sent}");
+    assert!(
+        sent.contains("\r\nTo: =?UTF-8?B?TcO8bGxlciwgSm9zw6k=?= <j@x>, b@y\r\n"),
+        "{sent}"
+    );
+    // 80 bytes of é: two words of whole characters, each within 75.
+    assert_eq!(got[3..], ["true", "true", "2 72 true"], "{sent}");
+}
 
 /// notes' markdown module: inline pieces, blocks, links, tags, rendering.
 #[test]
@@ -2239,7 +2348,7 @@ fn mail_lists_threads_reads_one_tags_and_replies() {
         "i N o o n space i s space g o o d . esc C-c C-c",
     );
     let sent = fs::read_to_string(t.join("sent.eml")).unwrap();
-    assert_eq!(fs::read_to_string(t.join("sendargs")).unwrap(), "-t\n");
+    assert_eq!(fs::read_to_string(t.join("sendargs")).unwrap(), "-t -i\n");
     for want in [
         "From: Me <me@here>\r\n",
         "To: Bob <bob@x>\r\n",

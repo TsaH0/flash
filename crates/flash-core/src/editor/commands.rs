@@ -147,11 +147,6 @@ pub enum Request {
     /// Terminal `doc`'s buffer closed, or a plugin killed its program:
     /// the program goes (Stage 13d-2).
     TerminalClose { doc: DocumentId },
-    /// Save `doc` to `path` (`file::save` with the document's text, BOM,
-    /// and disk state), then call [`Editor::saved`]. `force` skips the
-    /// conflict check (the user said to overwrite). Saves of one document
-    /// must be reported in the order they were asked for: `:wq` counts on
-    /// it to tell its own save from earlier ones.
     /// Read `doc`'s file at `path` again, then call
     /// [`Editor::reloaded`] (Stage 14a). `force` reloads over unsaved
     /// changes.
@@ -160,6 +155,11 @@ pub enum Request {
         path: PathBuf,
         force: bool,
     },
+    /// Save `doc` to `path` (`file::save` with the document's text, BOM,
+    /// and disk state), then call [`Editor::saved`]. `force` skips the
+    /// conflict check (the user said to overwrite). Saves of one document
+    /// must be reported in the order they were asked for: `:wq` counts on
+    /// it to tell its own save from earlier ones.
     Save {
         doc: DocumentId,
         path: PathBuf,

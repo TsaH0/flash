@@ -5,7 +5,7 @@
 --
 -- The backend is notmuch (`mail-backend`), its program `mail-program`;
 -- mail goes out through a sendmail-compatible program (`mail-send`,
--- default `sendmail`, run with `-t`). Fetching mail is notmuch's
+-- default `sendmail`, run with `-t -i`). Fetching mail is notmuch's
 -- (`notmuch new` after mbsync, offlineimap, ...), not this plugin's.
 --
 -- Grants: `[plugins.mail] allow = ["run:notmuch", "run:sendmail"]` (the
@@ -70,14 +70,7 @@ local function selected(ed)
     return S.threads[line], line
 end
 
-local function pad(s, n)
-    local w = utf8.len(s) or #s
-    if w > n then
-        local cut = utf8.offset(s, n) or (n + 1)
-        return string.sub(s, 1, cut - 2) .. "…"
-    end
-    return s .. string.rep(" ", n - w)
-end
+local pad = message.pad
 
 -- The list pane: one line a thread.
 local function draw_list(ed, at)

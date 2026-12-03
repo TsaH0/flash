@@ -199,6 +199,44 @@ for what follows.
 - **The GUI:** `apps/flash-gui` uses the same plugin host, bundled
   plugins, I/O worker (so `reload`) and cell grid, so the four plugins
   work in it as in the terminal.
-- **Tests on main:** see the merge commit. The failures that remain
-  (CP's failed save, the `C-/` shell, two read-only directories) fail on
-  `main` before the replay too.
+- **Tests on main** (after the review's fixes): 1,876 passed, 5 failed,
+  5 ignored (rust-analyzer's test skipped: not installed here). All five
+  are main's own:
+  - CP's failed save and the `C-/` shell fail on `main` before the
+    replay too;
+  - two read-only-directory saves fail because tests run as root;
+  - `a_watch_calls_its_function_with_the_batch` is timing-dependent
+    under a full run (it passes alone). The unmerged stage-13e branch
+    fixes it (`cac98c3`).
+
+## Code review on main (2026-12-03)
+
+A review of everything this brings to `main` (`origin/main..HEAD`, at
+high effort) found ten issues. Eight are fixed, each with a test that
+fails without its fix where a test could show it:
+
+- **reload** kept the buffer's old BOM and line ending, so the next save
+  wrote back what the file no longer had. It now takes the file's.
+- **mail:**
+  - sendmail ran without `-i`, so a line of only `.` ended the message
+    early (now `-t -i`; msmtp ignores `-i`);
+  - a draft starting with its separator read its whole text as headers;
+  - the thread list cut long names one byte short, splitting a
+    multibyte character;
+  - non-ASCII display names in From, To and Cc went out as raw 8-bit,
+    and a long subject as one encoded word over 75 characters. Names
+    are now encoded words, and words are split at 45 bytes of whole
+    characters.
+- **agent:** what came while the dock was closed lost its styling when
+  the dock opened.
+- **agent-files:**
+  - a revert left the file's signs;
+  - closing the float while a poll read files stopped polling for the
+    rest of the session. `draw` now checks the float after its reads,
+    and the poll's flag is cleared even if it fails.
+- **Doc comments:** three new items had been put under another item's
+  comment (`Request::Reload`, `unsubscribe_as`, `Host::eval`).
+
+Not changed: "a document no view shows is not reloaded". Every file
+document is opened into a view, and views are only dropped with their
+document, so a file document always has one.

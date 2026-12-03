@@ -44,7 +44,8 @@ function M.parse(text)
             return nil, "no '" .. M.SEPARATOR .. "' line"
         end
     end
-    local head = string.sub(text, 1, sep - 1)
+    -- A draft that starts with the separator has no headers.
+    local head = sep > 0 and string.sub(text, 1, sep - 1) or ""
     local body = string.sub(text, sep + #M.SEPARATOR + 2)
     local headers, order = {}, {}
     local last = nil
@@ -61,14 +62,75 @@ function M.parse(text)
     return { headers = headers, order = order, body = body }
 end
 
--- `s` with non-ASCII as an RFC 2047 encoded word (UTF-8, base64), else as
--- it is.
+-- `s` with non-ASCII as RFC 2047 encoded words (UTF-8, base64), else as
+-- it is. Each word holds at most 45 bytes of whole characters, so it
+-- stays within 75 characters; words are folded onto lines of their own
+-- (the whitespace between encoded words is not part of the text).
 local function encode_word(s)
     if not string.find(s, "[\128-\255]") then
         return s
     end
-    return "=?UTF-8?B?" .. base64.encode(s) .. "?="
+    local words = {}
+    local from = 1
+    while from <= #s do
+        local to = math.min(from + 44, #s)
+        -- Back up to the end of a whole character.
+        while to < #s and to > from do
+            local next_byte = string.byte(s, to + 1)
+            if next_byte < 0x80 or next_byte >= 0xC0 then
+                break
+            end
+            to -= 1
+        end
+        words[#words + 1] = "=?UTF-8?B?" .. base64.encode(string.sub(s, from, to)) .. "?="
+        from = to + 1
+    end
+    return table.concat(words, "\r\n ")
 end
+
+-- An address list's parts: split at commas outside quotes and <>.
+local function address_parts(value)
+    local parts, start, quoted, angle = {}, 1, false, false
+    for i = 1, #value do
+        local c = string.sub(value, i, i)
+        if c == '"' and string.sub(value, i - 1, i - 1) ~= "\\" then
+            quoted = not quoted
+        elseif c == "<" and not quoted then
+            angle = true
+        elseif c == ">" and not quoted then
+            angle = false
+        elseif c == "," and not quoted and not angle then
+            parts[#parts + 1] = string.sub(value, start, i - 1)
+            start = i + 1
+        end
+    end
+    parts[#parts + 1] = string.sub(value, start)
+    return parts
+end
+
+-- An address header's value with each non-ASCII display name encoded
+-- ("José <j@x>" -> "=?UTF-8?B?...?= <j@x>"); addresses stay as they are.
+local function encode_addresses(value)
+    local out = {}
+    for _, part in ipairs(address_parts(value)) do
+        local name, addr = string.match(part, "^%s*(.-)%s*(<[^>]*>)%s*$")
+        if name and string.find(name, "[\128-\255]") then
+            local bare = string.match(name, '^"(.*)"$')
+            if bare then
+                name = string.gsub(bare, '\\(.)', "%1")
+            end
+            part = encode_word(name) .. " " .. addr
+        else
+            part = string.match(part, "^%s*(.-)%s*$")
+        end
+        if part ~= "" then
+            out[#out + 1] = part
+        end
+    end
+    return table.concat(out, ", ")
+end
+
+M.ADDRESS_HEADERS = { from = true, to = true, cc = true, bcc = true, ["reply-to"] = true }
 
 -- The message to send for draft `d` (from `parse`): headers in order,
 -- then Date, Message-ID, MIME; `extra` ({name = value}) adds headers the
@@ -82,6 +144,8 @@ function M.compose(d, extra, now, host)
             seen[string.lower(name)] = true
             if name == "Subject" then
                 value = encode_word(value)
+            elseif M.ADDRESS_HEADERS[string.lower(name)] then
+                value = encode_addresses(value)
             end
             lines[#lines + 1] = name .. ": " .. value
         end
@@ -106,6 +170,17 @@ function M.compose(d, extra, now, host)
     lines[#lines + 1] = "Content-Transfer-Encoding: 8bit"
     local body = string.gsub(d.body or "", "\r?\n", "\r\n")
     return table.concat(lines, "\r\n") .. "\r\n\r\n" .. body
+end
+
+-- `s` in `n` columns: padded with spaces, or cut to n - 1 whole
+-- characters and an ellipsis.
+function M.pad(s, n)
+    local w = utf8.len(s) or #s
+    if w > n then
+        local cut = utf8.offset(s, n) or n
+        return string.sub(s, 1, cut - 1) .. "…"
+    end
+    return s .. string.rep(" ", n - w)
 end
 
 -- The addresses of a header value, without names: "a@x, B <b@y>" ->

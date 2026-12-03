@@ -440,11 +440,6 @@ impl Host {
         self.plugins.iter().map(|p| p.name.as_str())
     }
 
-    /// Serves a [`flash_core::Request::Plugin`]: `op`, asked for while
-    /// `by` acted, reading files with `read`. Only the user
-    /// ([`Owner::BUILTIN`]) and the init script may load, unload or
-    /// reload; a plugin may unload itself (DECISIONS 142). The outcome is
-    /// the editor's message.
     /// Evaluates `code` as the user (`:lua`): as an expression if it is
     /// one, else as statements, in the init script's globals if it is
     /// loaded, else in plugin `user`'s (loaded empty on first use, with no
@@ -471,6 +466,11 @@ impl Host {
         boundary::eval(&self.lua, &self.shared, editor, owner, &env, code)
     }
 
+    /// Serves a [`flash_core::Request::Plugin`]: `op`, asked for while
+    /// `by` acted, reading files with `read`. Only the user
+    /// ([`Owner::BUILTIN`]) and the init script may load, unload or
+    /// reload; a plugin may unload itself (DECISIONS 142). The outcome is
+    /// the editor's message.
     pub fn serve(
         &mut self,
         editor: &mut Editor,

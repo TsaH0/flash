@@ -334,6 +334,13 @@ impl Document {
         self.bom
     }
 
+    /// Takes the file's BOM and line ending as they are on disk now (a
+    /// reload: the next save writes what the file has, not what it had).
+    pub(crate) fn set_file_format(&mut self, bom: bool, line_ending: LineEnding) {
+        self.bom = bom;
+        self.line_ending = line_ending;
+    }
+
     /// Whether the text differs from the saved (or opened) state: the
     /// history head and the saved node, each walked up past nodes whose
     /// change is the identity (a typing group that cancelled out: `x`, then

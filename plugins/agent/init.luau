@@ -437,9 +437,9 @@ local function open_panel(ed)
     })
     local v = ed:panel_pane(S.panel, 1)
     ed:set("soft-wrap", true, v)
-    S.unmarked = {}
-    -- The whole log restyled: markers stay with the document, but a
-    -- range appended while nothing showed it was never marked.
+    -- Markers stay with the document; the ranges appended while nothing
+    -- showed the log are marked now.
+    flush_marks(ed)
     S.length = ed:len(v)
     pcall(ed.set_ranges, ed, v, { math.max(S.length - 1, 0), math.max(S.length - 1, 0) })
 end

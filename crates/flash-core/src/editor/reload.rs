@@ -159,6 +159,7 @@ impl Editor {
         }
         if let Some(d) = self.documents.get_mut(doc) {
             d.mark_saved(path, loaded.disk);
+            d.set_file_format(loaded.bom, loaded.line_ending);
         }
         fx.or(self.notify(format_args!("reloaded {name}")))
     }
@@ -229,6 +230,27 @@ mod tests {
             ed.document(doc).unwrap().text().to_string(),
             "one\ntwo\nthree\n"
         );
+    }
+
+    #[test]
+    fn reload_takes_the_files_bom_and_line_ending() {
+        let mut ed = Editor::new(80, 24);
+        ed.opened("a.txt".into(), Ok(loaded("a\n", 1)));
+        let view = ed.focus().unwrap();
+        let doc = ed.view(view).unwrap().doc();
+        ed.run_named("reload", &Context::default());
+        let Ok::<[_; 1], _>([(_, path, _)]) = reloads(&mut ed).try_into() else {
+            panic!("one reload");
+        };
+        let mut l = loaded("a\r\n", 2);
+        l.bom = true;
+        l.crs = 1;
+        l.line_ending = LineEnding::Crlf;
+        ed.reloaded(doc, path, false, Ok(l));
+        let d = ed.document(doc).unwrap();
+        assert!(d.bom(), "the next save writes the BOM the file has now");
+        assert_eq!(d.line_ending(), LineEnding::Crlf);
+        assert!(!d.is_modified());
     }
 
     #[test]
