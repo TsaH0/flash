@@ -248,6 +248,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     globals.raw_set("json", crate::libs::json_library(&lua)?)?;
     globals.raw_set("hash", crate::libs::hash_library(&lua)?)?;
     globals.raw_set("time", crate::libs::time_library(&lua)?)?;
+    globals.raw_set("base64", crate::libs::base64_library(&lua)?)?;
     lua.sandbox(true)?;
     lua.set_memory_limit(limits.memory)?;
     let shared = Rc::new(Shared {
@@ -501,6 +502,67 @@ pub(crate) fn run_chunk(
     // Taken either way: a failed load's effects are not the next entry's.
     let fx = changed(editor, before).or(shared.fx.take());
     result.map(|()| (env, fx))
+}
+
+/// Runs `code` (an expression, else statements) in `env` as `owner`
+/// under the command budget; its results as text (strings as they are,
+/// tables through JSON when they can be).
+pub(crate) fn eval(
+    lua: &Lua,
+    shared: &Shared,
+    editor: &mut Editor,
+    owner: Owner,
+    env: &Table,
+    code: &str,
+) -> Result<(String, Effects), PluginError> {
+    let compile = |src: &str| {
+        lua.load(src)
+            .set_name("=lua")
+            .set_environment(env.clone())
+            .into_function()
+    };
+    // `ed` is the handle, as in a plugin's `local ed = ...`.
+    let chunk = match compile(&format!("local ed = ...; return {code}")) {
+        Ok(f) => f,
+        Err(_) => compile(&format!("local ed = ...; {code}"))
+            .map_err(|e| PluginError::Load(innermost(&e)))?,
+    };
+    let due = Instant::now() + shared.limits.get().command_budget;
+    let before = seen(editor);
+    let out = std::cell::RefCell::new(Vec::new());
+    let result = enter(lua, shared, owner, due, editor, |handle| {
+        let values = chunk.call::<mlua::MultiValue>(handle)?;
+        let json = lua.globals().get::<Table>("json").ok();
+        for v in values {
+            let text = match &v {
+                Value::String(s) => s.to_string_lossy(),
+                Value::Table(_) => json
+                    .as_ref()
+                    .and_then(|j| j.get::<Function>("encode").ok())
+                    .and_then(|f| f.call::<String>(v.clone()).ok())
+                    .unwrap_or_else(|| "table".into()),
+                other => lua
+                    .globals()
+                    .get::<Function>("tostring")
+                    .and_then(|f| f.call::<String>(other.clone()))
+                    .unwrap_or_else(|_| other.type_name().into()),
+            };
+            out.borrow_mut().push(text);
+        }
+        Ok(())
+    });
+    let fx = changed(editor, before).or(shared.fx.take());
+    result.map(|()| {
+        let shown = out.into_inner().join("\t");
+        (
+            if shown.is_empty() {
+                "ok".to_owned()
+            } else {
+                shown
+            },
+            fx,
+        )
+    })
 }
 
 /// The module a `require` names: `"./x"`, `"x"` or `"./lib/x"` (an

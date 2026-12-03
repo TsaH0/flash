@@ -445,6 +445,32 @@ impl Host {
     /// ([`Owner::BUILTIN`]) and the init script may load, unload or
     /// reload; a plugin may unload itself (DECISIONS 142). The outcome is
     /// the editor's message.
+    /// Evaluates `code` as the user (`:lua`): as an expression if it is
+    /// one, else as statements, in the init script's globals if it is
+    /// loaded, else in plugin `user`'s (loaded empty on first use, with no
+    /// grants unless the config names it). Returns what it gave back, as
+    /// text.
+    pub fn eval(
+        &mut self,
+        editor: &mut Editor,
+        code: &str,
+    ) -> Result<(String, Effects), PluginError> {
+        if code.len() > 64 * 1024 {
+            return Err(PluginError::Load("over 64 KiB".into()));
+        }
+        if !self.plugins.iter().any(|p| p.init) && self.index("user").is_none() {
+            self.load(editor, "user", "")?;
+        }
+        let target = self
+            .plugins
+            .iter()
+            .find(|p| p.init)
+            .or_else(|| self.plugins.iter().find(|p| p.name == "user"))
+            .ok_or_else(|| PluginError::Load("no user context".into()))?;
+        let (owner, env) = (target.owner, target._env.clone());
+        boundary::eval(&self.lua, &self.shared, editor, owner, &env, code)
+    }
+
     pub fn serve(
         &mut self,
         editor: &mut Editor,
@@ -457,6 +483,11 @@ impl Host {
             .iter()
             .find(|p| p.owner == by)
             .is_some_and(|p| p.init);
+        // Evaluating code is the user's alone (Stage 14).
+        if matches!(op, PluginOp::Eval { .. }) && by != Owner::BUILTIN {
+            let who = editor.owner_name(by).unwrap_or("?").to_owned();
+            return editor.notify(format_args!("plugin {who} may not evaluate code"));
+        }
         let allowed = by == Owner::BUILTIN
             || by_init
             // `:plugin-panel`'s keys (Stage 13a-2).
@@ -468,11 +499,18 @@ impl Host {
             let verb = match op {
                 PluginOp::Load { .. } => "load",
                 PluginOp::Unload { .. } => "unload",
-                PluginOp::Reload { .. } | PluginOp::List | PluginOp::Activate { .. } => "reload",
+                PluginOp::Reload { .. }
+                | PluginOp::List
+                | PluginOp::Activate { .. }
+                | PluginOp::Eval { .. } => "reload",
             };
             return editor.notify(format_args!("plugin {who} may not {verb} plugins"));
         }
         match op {
+            PluginOp::Eval { code } => match self.eval(editor, &code) {
+                Ok((shown, fx)) => fx.or(editor.notify(shown)),
+                Err(e) => editor.notify(format_args!("lua: {e}")),
+            },
             PluginOp::Load { path } => {
                 let path = match self.init_dir() {
                     Some(dir) if by_init && path.is_relative() => dir.join(path),

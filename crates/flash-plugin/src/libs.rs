@@ -315,6 +315,80 @@ pub(crate) fn time_library(lua: &Lua) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// The `base64` table (Stage 14; Emacs's base64-encode-string):
+/// `encode(text)` and `decode(text)` (standard alphabet, `=` padding;
+/// decoding ignores whitespace and returns nil and why on bad input).
+pub(crate) fn base64_library(lua: &Lua) -> mlua::Result<Table> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let t = lua.create_table()?;
+    t.raw_set(
+        "encode",
+        lua.create_function(|lua, text: mlua::LuaString| {
+            let bytes = text.as_bytes();
+            if bytes.len() > MAX_JSON {
+                return Err(err(format!("base64.encode: over {MAX_JSON} bytes")));
+            }
+            let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+            for chunk in bytes.chunks(3) {
+                let n = chunk
+                    .iter()
+                    .enumerate()
+                    .fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
+                for i in 0..4 {
+                    if i <= chunk.len() {
+                        out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]);
+                    } else {
+                        out.push(b'=');
+                    }
+                }
+            }
+            lua.create_string(&out)
+        })?,
+    )?;
+    t.raw_set(
+        "decode",
+        lua.create_function(|lua, text: mlua::LuaString| {
+            let bytes = text.as_bytes();
+            if bytes.len() > MAX_JSON {
+                return Err(err(format!("base64.decode: over {MAX_JSON} bytes")));
+            }
+            let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+            let (mut acc, mut bits) = (0u32, 0u32);
+            let mut ended = false;
+            for &c in bytes.iter() {
+                let v = match c {
+                    b'A'..=b'Z' => c - b'A',
+                    b'a'..=b'z' => c - b'a' + 26,
+                    b'0'..=b'9' => c - b'0' + 52,
+                    b'+' => 62,
+                    b'/' => 63,
+                    b'=' => {
+                        ended = true;
+                        continue;
+                    }
+                    b' ' | b'\n' | b'\r' | b'\t' => continue,
+                    _ => {
+                        return Ok((Value::Nil, Some("not base64".to_owned())));
+                    }
+                };
+                if ended {
+                    return Ok((Value::Nil, Some("text after padding".to_owned())));
+                }
+                acc = (acc << 6) | u32::from(v);
+                bits += 6;
+                if bits >= 8 {
+                    bits -= 8;
+                    out.push((acc >> bits) as u8);
+                    acc &= (1 << bits) - 1;
+                }
+            }
+            Ok((Value::String(lua.create_string(&out)?), None))
+        })?,
+    )?;
+    t.set_readonly(true);
+    Ok(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
