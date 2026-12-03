@@ -458,7 +458,7 @@ pub struct Editor {
     /// The number of the next syntax job (editor-wide, from 1).
     next_syntax_job: u64,
     /// Each language's capture scopes, by language name.
-    capture_scopes: std::collections::HashMap<String, syntax::CaptureScopes>,
+    capture_scopes: rustc_hash::FxHashMap<String, syntax::CaptureScopes>,
     /// The theme's style for each interned scope (prefix fallback), by
     /// [`ScopeId`]: rebuilt when the theme changes or a scope is added.
     scope_styles: Vec<crate::theme::Style>,
@@ -520,7 +520,7 @@ pub struct Editor {
     panel_panes: Vec<(ViewId, Rect)>,
     /// Terminal buffers' screens (Stage 13d-2).
     terminals: slotmap::SecondaryMap<DocumentId, crate::term::TermScreen>,
-    panel_shown: std::collections::HashMap<PanelId, Vec<(ViewId, Option<Rect>)>>,
+    panel_shown: rustc_hash::FxHashMap<PanelId, Vec<(ViewId, Option<Rect>)>>,
     /// A completion was accepted during this event: it starts no pause.
     completion_accepted: bool,
     /// The last compile (Stage 11c-1), the directory a command runs in
@@ -611,7 +611,7 @@ impl Editor {
             lsp_servers: Default::default(),
             lsp_languages: Default::default(),
             comment_tokens: Default::default(),
-            capture_scopes: std::collections::HashMap::new(),
+            capture_scopes: rustc_hash::FxHashMap::default(),
             scope_styles: Vec::new(),
             next_lsp_call: 1,
             next_lsp_attachment: 1,
@@ -643,7 +643,7 @@ impl Editor {
             panel_order: Vec::new(),
             panel_panes: Vec::new(),
             terminals: slotmap::SecondaryMap::new(),
-            panel_shown: std::collections::HashMap::new(),
+            panel_shown: rustc_hash::FxHashMap::default(),
             completion_accepted: false,
             compilation: None,
             working_dir: None,

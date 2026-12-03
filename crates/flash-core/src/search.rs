@@ -316,6 +316,64 @@ impl Matcher {
         found
     }
 
+    /// Like [`Self::matching_lines`], but scans a contiguous UTF-8 byte slice
+    /// directly without building a [`Text`] rope. Uses `memchr` SIMD newline
+    /// scanning and `regex-cursor`'s slice input.
+    pub fn matching_lines_bytes(
+        &self,
+        bytes: &[u8],
+        limit: usize,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Vec<(usize, Range<usize>)> {
+        let mut found = Vec::new();
+        if bytes.is_empty() || limit == 0 {
+            return found;
+        }
+        let mut pos = 0usize;
+        let mut line_no = 0usize;
+        let mut counted_to = 0usize;
+        let mut first = true;
+        while pos < bytes.len() && found.len() < limit {
+            if !first && stop() {
+                break;
+            }
+            first = false;
+            let mut input = Input::new(bytes);
+            input.set_range(pos..bytes.len());
+            let Some(m) = self.regex.find(input) else {
+                break;
+            };
+            let start = m.start();
+            // Advance line counter from `counted_to` to `start` via SIMD memchr.
+            line_no += memchr::memchr_iter(b'\n', &bytes[counted_to..start]).count();
+            // Find the start of the matched line.
+            let line_start = memchr::memrchr(b'\n', &bytes[..start]).map_or(0, |i| i + 1);
+            // Find the end of the matched line.
+            let (content_end, next_pos) = match memchr::memchr(b'\n', &bytes[start..]) {
+                Some(rel) => {
+                    let nl = start + rel;
+                    let ce = if nl > line_start && bytes[nl - 1] == b'\r' {
+                        nl - 1
+                    } else {
+                        nl
+                    };
+                    (ce, nl + 1)
+                }
+                None => (bytes.len(), bytes.len()),
+            };
+            found.push((line_no, line_start..content_end));
+            counted_to = next_pos;
+            if next_pos <= pos {
+                break;
+            }
+            if next_pos <= bytes.len() && next_pos > line_start && bytes[next_pos - 1] == b'\n' {
+                line_no += 1;
+            }
+            pos = next_pos;
+        }
+        found
+    }
+
     /// The first match starting at or after `from`, else (wrapping) the
     /// first in the text. The flag says whether it wrapped.
     pub fn next_after(&self, text: &Text, from: usize) -> Option<(Range<usize>, bool)> {

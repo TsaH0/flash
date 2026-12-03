@@ -6,6 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod atlas;
 mod backend;
 mod clipboard;

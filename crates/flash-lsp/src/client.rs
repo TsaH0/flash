@@ -1847,7 +1847,7 @@ fn version(revision: Revision) -> i64 {
 }
 
 fn to_bytes(v: &Value) -> Vec<u8> {
-    serde_json::to_vec(v).unwrap_or_default()
+    sonic_rs::to_vec(v).unwrap_or_default()
 }
 
 fn request_body(id: i64, method: &str, params: Value) -> Vec<u8> {
@@ -1948,7 +1948,7 @@ fn spawn_process(
         .spawn(move || {
             let mut r = BufReader::with_capacity(64 << 10, stdout);
             while let Ok(Some(body)) = read_message(&mut r, MAX_MESSAGE) {
-                let Ok(mut m) = serde_json::from_slice::<Value>(&body) else {
+                let Ok(mut m) = sonic_rs::from_slice::<Value>(&body) else {
                     continue;
                 };
                 answered.read(&m);

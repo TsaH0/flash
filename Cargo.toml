@@ -74,7 +74,11 @@ mlua = { version = "=0.12.1", default-features = false, features = ["luau"] }
 # in the app. Pinned to the cached version (Rust 1.85); its dependencies
 # were all in the cache. Alacritty's own crate: the emulator most
 # terminal-in-editor projects use (Zed, Lapce).
-alacritty_terminal = { version = "=0.26.0", default-features = false }
+rio-vt = { version = "0.5.32", default-features = false, features = ["pty"] }
+sonic-rs = "0.5"
+rustc-hash = "2"
+mimalloc = "0.1"
+memchr = "2"
 
 [patch.crates-io]
 # crop 0.4.3 plus `Rope::line_breaks` (O(1)) and `Rope::chunk_at_byte` (O(log n), no allocation),

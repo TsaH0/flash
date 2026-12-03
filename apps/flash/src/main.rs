@@ -37,6 +37,9 @@
 //!   everything typed or pasted; the document is referenced by path,
 //!   length, and hash, not copied.
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
