@@ -102,6 +102,8 @@ pub enum SuggestionKind {
     Option,
     /// A value of the option named after `set`/`setlocal`.
     Value,
+    /// A directory, after `cd`.
+    Directory,
 }
 
 /// An open prompt: a label, the input typed so far, and a cursor in it.
@@ -161,6 +163,12 @@ impl Prompt {
     /// while cycling, else the input.
     pub fn completion_query(&self) -> &str {
         self.completion.as_ref().map_or(&self.input, |(q, _)| q)
+    }
+
+    /// Keeps what Tab put in as if typed: the next suggestions are for
+    /// it (a lone directory, to go on inside it).
+    pub(crate) fn accept_completion(&mut self) {
+        self.completion = None;
     }
 
     /// Puts suggestion `index` (`text`) in the input, with the cursor at

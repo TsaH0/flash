@@ -89,11 +89,15 @@ pub(crate) mod slots;
 mod syntax;
 pub use segments::{MAX_SEGMENT_CELLS, MAX_SEGMENTS, SegmentError, SegmentFn};
 mod terminal;
+pub use terminal::ShowAt;
 mod tiles;
 mod toasts;
+mod workdir;
 pub use toasts::{
-    MAX_TOAST_BYTES, MAX_TOASTS, TOAST_DEFAULT, TOAST_MAX, TOAST_SCOPE, Toast, ToastError,
+    MAX_TOAST_BYTES, MAX_TOAST_HISTORY, MAX_TOASTS, TOAST_DEFAULT, TOAST_MAX, TOAST_SCOPE, Toast,
+    ToastError, ToastHistoryEntry, ToastLevel,
 };
+pub use workdir::DIR_LIST_MAX;
 
 pub use cmdline::SUGGESTIONS_MAX;
 pub use command::{BindError, CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
@@ -113,12 +117,14 @@ pub use keymap::{
     parse_key, parse_sequence,
 };
 pub use labels::{JUMP_LABEL_ALPHABET, JumpLabels};
-pub use lsp::LSP_NAMESPACE;
+pub use lsp::{LSP_NAMESPACE, LineDiagnostic};
 pub use markers::{MARK_NAMESPACE, MARK_SCOPE, MarkerApiError};
 pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};
 pub use options::{
-    CmdlineBorder, CmdlinePosition, CmdlineStyle, OptionError, OptionId, OptionInfo, OptionKind,
-    OptionValue, Options, Scope, ViewOptions,
+    CmdlineBorder, CmdlinePosition, CmdlineStyle, InlineDiagnosticsMode, InlineDiagnosticsPrefix,
+    NotificationMode, OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options,
+    RenderWhitespace, Scope, StatuslineSeparator, ToastBorder, ToastIcons, ToastPosition,
+    ViewOptions,
 };
 pub use owner::{Owner, OwnerError, RegistrySlots};
 pub use plugin_state::{
@@ -228,6 +234,8 @@ mod toasts_tests;
 mod windows_tests;
 #[cfg(test)]
 mod word_keys_tests;
+#[cfg(test)]
+mod workdir_tests;
 
 /// A window onto one document. Its selection lives in the document
 /// (DECISIONS 014).
@@ -527,6 +535,13 @@ pub struct Editor {
     /// when the focused document has none, and the next run's number.
     compilation: Option<compile::Compilation>,
     working_dir: Option<PathBuf>,
+    /// The tile before the focused one when that one closed: where
+    /// [`refocus`](Self::refocus) puts the focus (DECISIONS 174).
+    focus_after_close: Option<ViewId>,
+    /// The working directory before the last `:cd` (`:cd -` goes back).
+    previous_working_dir: Option<PathBuf>,
+    /// The directory listing behind `:cd`'s suggestions.
+    dir_listing: workdir::DirListing,
     next_run: u64,
     /// The view last focused that does not show `*compilation*`: where an
     /// error opens (decision 6 of Stage 11c-1).
@@ -647,6 +662,9 @@ impl Editor {
             completion_accepted: false,
             compilation: None,
             working_dir: None,
+            focus_after_close: None,
+            previous_working_dir: None,
+            dir_listing: workdir::DirListing::default(),
             next_run: 1,
             source_view: None,
             picker: None,
@@ -814,6 +832,7 @@ impl Editor {
             .views
             .remove(view)
             .ok_or(EditorError::NoSuchView(view))?;
+        self.note_focus_after_close(view);
         self.tiling.remove(view);
         self.drop_jumps(view);
         if let Some(doc) = self.documents.get_mut(removed.doc) {
@@ -861,6 +880,7 @@ impl Editor {
         for view in removed.views() {
             self.keymap.drop_local_target(LocalTarget::View(view));
             self.views.remove(view);
+            self.note_focus_after_close(view);
             self.tiling.remove(view);
             self.drop_jumps(view);
             self.options.forget_view(view);
@@ -1242,6 +1262,19 @@ impl Editor {
     /// layout follows the tab width and wrapping). A view off screen is
     /// re-scrolled when shown.
     pub(crate) fn refresh_options(&mut self) {
+        let theme_name = match self.options.get(OptionId::THEME, None, None) {
+            Some(OptionValue::Choice(i)) => crate::themes::BUILTIN_THEMES
+                .get(usize::from(i))
+                .copied()
+                .unwrap_or("default"),
+            _ => "default",
+        };
+        if self.theme.preset_name() != theme_name
+            && let Some(styles) = crate::themes::builtin_theme(theme_name)
+        {
+            self.theme.set_preset(theme_name, styles);
+            self.refresh_scope_styles();
+        }
         self.recovery_key = match self.options.get(OptionId::PLUGIN_RECOVERY_KEY, None, None) {
             Some(OptionValue::Str(key)) => parse_key(&key).ok().map(keymap::normalize),
             _ => None,
@@ -1270,6 +1303,193 @@ impl Editor {
         if let Some(view) = self.focus.filter(|f| !self.tiling.contains(*f)) {
             self.scroll(view);
         }
+    }
+
+    /// Minimum severity for inline diagnostics on the cursor line (`inline-diagnostics-severity`).
+    pub fn inline_diagnostics_severity(&self) -> crate::lsp::Severity {
+        match self.option(OptionId::INLINE_DIAGNOSTICS_SEVERITY, self.focus) {
+            Some(OptionValue::Choice(1)) => crate::lsp::Severity::Info,
+            Some(OptionValue::Choice(2)) => crate::lsp::Severity::Warning,
+            Some(OptionValue::Choice(3)) => crate::lsp::Severity::Error,
+            _ => crate::lsp::Severity::Hint,
+        }
+    }
+
+    /// Minimum severity for inline diagnostics on non-cursor lines (`inline-diagnostics-other-lines`).
+    /// `None` when disabled.
+    pub fn inline_diagnostics_other_lines(&self) -> Option<crate::lsp::Severity> {
+        match self.option(OptionId::INLINE_DIAGNOSTICS_OTHER_LINES, self.focus) {
+            Some(OptionValue::Choice(0)) => None,
+            Some(OptionValue::Choice(1)) => Some(crate::lsp::Severity::Error),
+            Some(OptionValue::Choice(3)) => Some(crate::lsp::Severity::Info),
+            Some(OptionValue::Choice(4)) => Some(crate::lsp::Severity::Hint),
+            _ => Some(crate::lsp::Severity::Warning),
+        }
+    }
+
+    /// Maximum display columns for an inline diagnostic message (`inline-diagnostics-max-len`).
+    pub fn inline_diagnostics_max_len(&self) -> usize {
+        match self.option(OptionId::INLINE_DIAGNOSTICS_MAX_LEN, self.focus) {
+            Some(OptionValue::Int(n)) if n >= 20 => n as usize,
+            _ => 80,
+        }
+    }
+
+    /// Prefix decoration style for inline diagnostics (`inline-diagnostics-prefix`).
+    pub fn inline_diagnostics_prefix(&self) -> InlineDiagnosticsPrefix {
+        match self.option(OptionId::INLINE_DIAGNOSTICS_PREFIX, self.focus) {
+            Some(OptionValue::Choice(1)) => InlineDiagnosticsPrefix::Icons,
+            Some(OptionValue::Choice(2)) => InlineDiagnosticsPrefix::Minimal,
+            Some(OptionValue::Choice(3)) => InlineDiagnosticsPrefix::Ascii,
+            _ => InlineDiagnosticsPrefix::Helix,
+        }
+    }
+
+    /// Hover and completion popup border style (`popup-border`).
+    pub fn popup_border(&self) -> CmdlineBorder {
+        match self.option(OptionId::POPUP_BORDER, None) {
+            Some(OptionValue::Choice(1)) => CmdlineBorder::Single,
+            Some(OptionValue::Choice(2)) => CmdlineBorder::Double,
+            Some(OptionValue::Choice(3)) => CmdlineBorder::Heavy,
+            Some(OptionValue::Choice(4)) => CmdlineBorder::None,
+            _ => CmdlineBorder::Rounded,
+        }
+    }
+
+    /// Whether to show compact LSP error/warning counts on the status line (`statusline-diagnostics`).
+    pub fn statusline_diagnostics(&self) -> bool {
+        self.option(OptionId::STATUSLINE_DIAGNOSTICS, None) != Some(OptionValue::Bool(false))
+    }
+
+    /// Separator between statusline segments (`statusline-separator`).
+    pub fn statusline_separator(&self) -> StatuslineSeparator {
+        match self.option(OptionId::STATUSLINE_SEPARATOR, None) {
+            Some(OptionValue::Choice(1)) => StatuslineSeparator::Pipe,
+            Some(OptionValue::Choice(2)) => StatuslineSeparator::Dot,
+            Some(OptionValue::Choice(3)) => StatuslineSeparator::Arrow,
+            _ => StatuslineSeparator::Plain,
+        }
+    }
+
+    /// Whether Neovide-style smooth cursor animation is enabled (`gui-cursor-animation`).
+    pub fn gui_cursor_animation(&self) -> bool {
+        self.option(OptionId::GUI_CURSOR_ANIMATION, None) != Some(OptionValue::Bool(false))
+    }
+
+    /// Cycles to the next (`forward = true`) or previous built-in theme preset.
+    pub fn cycle_theme(&mut self, forward: bool) -> Effects {
+        let themes = crate::themes::BUILTIN_THEMES;
+        let current = self.theme.preset_name();
+        let idx = themes.iter().position(|&n| n == current).unwrap_or(0);
+        let next = if forward {
+            (idx + 1) % themes.len()
+        } else {
+            (idx + themes.len() - 1) % themes.len()
+        };
+        let name = themes[next];
+        let _ = self.set_option(
+            Scope::Global,
+            OptionId::THEME,
+            OptionValue::Choice(next as u16),
+        );
+        self.notify_toast(
+            ToastLevel::Info,
+            Some("Theme"),
+            format!("Switched to {name}"),
+        )
+        .or(Effects {
+            markers: true,
+            syntax: true,
+            ..Effects::default()
+        })
+    }
+
+    /// Sets the active built-in theme preset by name, or reports available themes if `None`.
+    pub fn theme_command(&mut self, name: Option<&str>) -> Effects {
+        let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+            let current = self.theme.preset_name().to_owned();
+            let list = crate::themes::BUILTIN_THEMES.join(", ");
+            return self.notify_toast(
+                ToastLevel::Info,
+                Some("Theme"),
+                format!("Active: {current} ({list})"),
+            );
+        };
+        match self.set_option_text(Scope::Global, "theme", name) {
+            Ok(()) => self
+                .notify_toast(
+                    ToastLevel::Success,
+                    Some("Theme"),
+                    format!("Applied {name}"),
+                )
+                .or(Effects {
+                    markers: true,
+                    syntax: true,
+                    ..Effects::default()
+                }),
+            Err(e) => self.notify_toast(ToastLevel::Error, Some("Theme"), e),
+        }
+    }
+
+    /// Toggles Helix-style inline diagnostics (`all` <-> `off`).
+    pub fn toggle_inline_diagnostics(&mut self) -> Effects {
+        let scope = self.focus.map_or(Scope::Global, Scope::View);
+        let current = self.option(OptionId::INLINE_DIAGNOSTICS, self.focus);
+        let (next, label) = if current == Some(OptionValue::Choice(0)) {
+            (OptionValue::Choice(2), "Inline diagnostics: all")
+        } else {
+            (OptionValue::Choice(0), "Inline diagnostics: off")
+        };
+        let _ = self.set_option(scope, OptionId::INLINE_DIAGNOSTICS, next);
+        self.notify_toast(ToastLevel::Info, Some("Diagnostics"), label)
+            .or(Effects {
+                markers: true,
+                ..Effects::default()
+            })
+    }
+
+    /// Runs `:notify [info|success|warn|error] <message>`.
+    pub fn notify_command(&mut self, arg: Option<&str>) -> Effects {
+        let raw = arg.unwrap_or("").trim();
+        if raw.is_empty() {
+            return self.notify("usage: notify [info|success|warn|error] <message>");
+        }
+        let (level, text) = match raw.split_once(char::is_whitespace) {
+            Some((first, rest)) => match ToastLevel::from_name(first) {
+                Some(lvl) => (lvl, rest.trim()),
+                None => (ToastLevel::Info, raw),
+            },
+            None => (ToastLevel::Info, raw),
+        };
+        if text.is_empty() {
+            return self.notify("usage: notify [info|success|warn|error] <message>");
+        }
+        match self.toast_level(Owner::BUILTIN, level, Some(level.label()), text, None, None) {
+            Ok((_, fx)) => fx,
+            Err(e) => self.notify(e),
+        }
+    }
+
+    /// Shows a summary of recent notifications.
+    pub fn notifications_command(&mut self) -> Effects {
+        let count = self.toasts.history.len();
+        if count == 0 {
+            return self.notify_toast(
+                ToastLevel::Info,
+                Some("Notifications"),
+                "No recent notifications",
+            );
+        }
+        let last = &self.toasts.history[count - 1];
+        let prefix = last
+            .title
+            .as_deref()
+            .map_or_else(String::new, |t| format!("{t}: "));
+        self.notify_toast(
+            last.level,
+            Some("History"),
+            format!("[{count}] {prefix}{}", last.text),
+        )
     }
 
     /// Nanoseconds the last key-driven commit took (instrumentation; not
@@ -1399,6 +1619,8 @@ impl Editor {
         fx.pending |= self.drop_stale_labels();
         // The search prompt's input changed: search again.
         fx = fx.or(self.search_incremental());
+        // A `cd` line's directory changed: list it for the suggestions.
+        self.request_dir_listing();
         if let Some(view) = self.focus {
             if self.prompt.is_none() {
                 fx = fx.or(self.enforce_min(view));
@@ -1918,14 +2140,28 @@ impl Editor {
         scrolled
     }
 
-    /// The focused view's sequence timeout, in nanoseconds.
+    /// The focused view's sequence timeout, in nanoseconds: its
+    /// `terminal-esc-timeout-ms` for a pending `esc` in the terminal mode
+    /// (a lone `esc` goes to the program soon), else its
+    /// `sequence-timeout-ms` (DECISIONS 174: a two-key prefix there needs
+    /// a person's time).
     fn sequence_timeout_ns(&self) -> u64 {
-        self.focus
+        let options = self
+            .focus
             .and_then(|v| self.views.get(v))
-            .map_or(ViewOptions::default().sequence_timeout_ms, |v| {
-                v.options.sequence_timeout_ms
-            })
-            .saturating_mul(1_000_000)
+            .map_or_else(ViewOptions::default, |v| v.options);
+        let esc_in_terminal = self.keymap.pending_mode() == Some(ModeId::TERMINAL)
+            && self
+                .keymap
+                .pending()
+                .first()
+                .is_some_and(|k| *k == KeyEvent::plain(KeyCode::Esc));
+        let ms = if esc_in_terminal {
+            options.terminal_esc_timeout_ms
+        } else {
+            options.sequence_timeout_ms
+        };
+        ms.saturating_mul(1_000_000)
     }
 
     /// The only writer of `self.focus` (Stage 11a). A real change of focus,
@@ -1934,7 +2170,8 @@ impl Editor {
     /// had focus. A view that does not show `*compilation*` becomes the
     /// source pane, where errors open (Stage 11c-1).
     fn focus_to(&mut self, view: Option<ViewId>) {
-        if self.focus != view {
+        let moved = self.focus != view;
+        if moved {
             self.keymap.cancel();
             self.count = None;
             self.selected_register = None;
@@ -1942,6 +2179,9 @@ impl Editor {
             self.note_panel_focus(self.focus, view);
         }
         self.focus = view;
+        if moved && let Some(v) = view {
+            self.emit(EditorEvent::ViewFocused { view: v });
+        }
         self.stamp_focus();
         if let Some(v) = view
             && self
@@ -1956,18 +2196,51 @@ impl Editor {
     /// Focus a remaining view if the focused one is gone: one on screen if
     /// any, else any view, shown.
     fn refocus(&mut self) {
+        let before = self
+            .focus_after_close
+            .take()
+            .filter(|&v| self.tiling.contains(v));
         if let Some(gone) = self.focus.filter(|&v| !self.views.contains_key(v)) {
             // A pane closed: back where its panel took the focus from.
+            // Else the tile before the closed one (Helix), else a tile,
+            // else a hidden view that can be a tile (a panel's pane
+            // cannot).
             let next = self
                 .focus_after_pane(gone)
+                .or(before)
                 .or_else(|| self.tiling.leaves().first().copied())
+                .or_else(|| self.hidden_tile_view())
                 .or_else(|| self.views.keys().next());
             self.focus_to(next);
             if let Some(view) = self.focus {
                 self.show(view);
             }
         }
+        // The last tile closed while a panel had the focus (a terminal
+        // tab's program ended under the dock): a hidden view fills the
+        // screen again, the focus staying in the panel (DECISIONS 174).
+        if self.tiling.leaves().is_empty()
+            && let Some(view) = self.hidden_tile_view()
+        {
+            self.tiling.set_only(view);
+        }
         self.relayout();
+    }
+
+    /// `view`'s tile is about to close: if it has the focus, the tile
+    /// before it takes it (Helix's `Tree::prev`), unless an earlier one
+    /// of the same close already chose (the views of a closed document).
+    fn note_focus_after_close(&mut self, view: ViewId) {
+        if self.focus == Some(view) || self.focus_after_close == Some(view) {
+            self.focus_after_close = self.tiling.before(view);
+        }
+    }
+
+    /// A view not on screen that is not a panel's pane, if any.
+    fn hidden_tile_view(&self) -> Option<ViewId> {
+        self.views
+            .keys()
+            .find(|&v| !self.tiling.contains(v) && !self.is_panel_view(v))
     }
 
     /// Scrolls `view` by the least amount that shows its primary cursor
@@ -1999,7 +2272,8 @@ impl Editor {
         let (old_top, old_row, old_left) = (v.top, v.top_row, v.left);
         if v.options.soft_wrap {
             v.left = 0;
-            v.scroll_rows(text, (loc.line, loc.row), height);
+            let margin = usize::from(v.options.scrolloff).min(height.saturating_sub(1) / 2);
+            v.scroll_rows(text, (loc.line, loc.row), height, margin);
         } else {
             v.top_row = 0;
             let column = loc.column;
@@ -2016,10 +2290,12 @@ impl Editor {
                 }
             }
             if height > 0 {
-                if loc.line < v.top {
-                    v.top = loc.line;
-                } else if loc.line >= v.top + height {
-                    v.top = loc.line + 1 - height;
+                let margin = usize::from(v.options.scrolloff).min(height.saturating_sub(1) / 2);
+                if loc.line < v.top + margin {
+                    v.top = loc.line.saturating_sub(margin);
+                } else if loc.line + margin >= v.top + height {
+                    let max_top = text.line_count().saturating_sub(height);
+                    v.top = (loc.line + margin + 1).saturating_sub(height).min(max_top);
                 }
             }
             // Visible long lines get marks up to the left column, so a
@@ -2066,7 +2342,7 @@ impl View {
 
     /// Wrapped: scrolls by whole rows so row `cursor` (line, row) is one of
     /// the `height` rows from `(top, top_row)`.
-    fn scroll_rows(&mut self, text: &Text, cursor: (usize, usize), height: usize) {
+    fn scroll_rows(&mut self, text: &Text, cursor: (usize, usize), height: usize, margin: usize) {
         if height == 0 {
             return;
         }
@@ -2078,10 +2354,14 @@ impl View {
             .layout
             .row_at(text, self.top, self.top_row)
             .map_or(0, |r| r.index);
-        if cursor < (self.top, self.top_row) {
-            (self.top, self.top_row) = cursor;
+        // `scrolloff`: the rows `margin` above and below the cursor stay
+        // on screen too (cut at the document's ends).
+        let above = self.rows_back(text, cursor, margin);
+        if above < (self.top, self.top_row) {
+            (self.top, self.top_row) = above;
             return;
         }
+        let cursor = self.rows_forward(text, cursor, margin);
         // Rows from the top to the cursor, if fewer than `height`.
         let mut rows = 0;
         let mut visible = true;
@@ -2104,8 +2384,18 @@ impl View {
             return;
         }
         // The cursor's row becomes the last visible one.
-        let (mut line, mut row) = cursor;
-        let mut back = height - 1;
+        (self.top, self.top_row) = self.rows_back(text, cursor, height - 1);
+    }
+
+    /// The row `n` rows before `(line, row)`, or the document's first.
+    /// O(n) rows laid out.
+    fn rows_back(
+        &mut self,
+        text: &Text,
+        (mut line, mut row): (usize, usize),
+        n: usize,
+    ) -> (usize, usize) {
+        let mut back = n;
         while back > 0 {
             if row > 0 {
                 let step = row.min(back);
@@ -2119,7 +2409,33 @@ impl View {
                 break;
             }
         }
-        (self.top, self.top_row) = (line, row);
+        (line, row)
+    }
+
+    /// The row `n` rows after `(line, row)`, or the document's last.
+    /// O(n) rows laid out.
+    fn rows_forward(
+        &mut self,
+        text: &Text,
+        (mut line, mut row): (usize, usize),
+        n: usize,
+    ) -> (usize, usize) {
+        let last_line = text.line_count().saturating_sub(1);
+        for _ in 0..n {
+            if self
+                .layout
+                .rows_at_most(text, line, row + 2)
+                .is_some_and(|rows| row + 1 < rows)
+            {
+                row += 1;
+            } else if line < last_line {
+                line += 1;
+                row = 0;
+            } else {
+                break;
+            }
+        }
+        (line, row)
     }
 }
 

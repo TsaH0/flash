@@ -75,3 +75,56 @@ fn a_toast_is_one_short_line_for_at_most_a_minute() {
     );
     assert!(ed.toasts().is_empty());
 }
+
+#[test]
+fn leveled_toasts_record_history_and_respect_custom_limits() {
+    let mut ed = Editor::new(80, 24);
+    ed.set_option_text(Scope::Global, "toast-max", "2").unwrap();
+    ed.set_option_text(Scope::Global, "toast-timeout-ms", "1500")
+        .unwrap();
+    ed.toast_level(
+        Owner::BUILTIN,
+        ToastLevel::Success,
+        Some("Build"),
+        "compiled cleanly",
+        None,
+        None,
+    )
+    .unwrap();
+    ed.toast_level(
+        Owner::BUILTIN,
+        ToastLevel::Warning,
+        Some("LSP"),
+        "2 warnings",
+        None,
+        None,
+    )
+    .unwrap();
+    ed.toast_level(
+        Owner::BUILTIN,
+        ToastLevel::Error,
+        Some("LSP"),
+        "1 error",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(texts(&ed), ["2 warnings", "1 error"]);
+    assert_eq!(ed.toast_history().len(), 3);
+    assert_eq!(ed.toast_history()[0].level, ToastLevel::Success);
+    assert_eq!(ed.deadline(), Some(ms(1_500)));
+    ed.dismiss_toasts();
+    assert!(ed.toasts().is_empty());
+}
+
+#[test]
+fn theme_presets_switch_live_and_emit_notification() {
+    let mut ed = Editor::new(80, 24);
+    assert_eq!(ed.theme().preset_name(), "default");
+    ed.theme_command(Some("tokyo-night"));
+    assert_eq!(ed.theme().preset_name(), "tokyo-night");
+    assert_eq!(ed.toasts().len(), 1);
+    assert!(ed.toasts()[0].text.contains("tokyo-night"));
+    ed.cycle_theme(true);
+    assert_eq!(ed.theme().preset_name(), "catppuccin-mocha");
+}

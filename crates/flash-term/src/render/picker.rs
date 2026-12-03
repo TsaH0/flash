@@ -14,7 +14,7 @@
 //! drops them, so even a 20 × 4 terminal shows the query.
 
 use flash_core::Text;
-use flash_core::picker::{PickTarget, Picker, PickerFrame, PickerItem, Preview};
+use flash_core::picker::{PickTarget, Picker, PickerFrame, PickerItem, PickerStyle, Preview};
 use flash_core::syntax::SyntaxSpan;
 use flash_core::theme::{Attributes, Color, Style, UiStyles};
 use flash_core::{Direction, Editor};
@@ -32,7 +32,8 @@ pub(super) fn draw_picker(
     ui: &UiStyles,
 ) -> Option<(u16, u16)> {
     let picker = editor.picker()?;
-    let frame = PickerFrame::of(width, rows)?;
+    let frame = editor.picker_frame_for_grid(width, rows)?;
+    let minimalist = editor.picker_style() == PickerStyle::Zed;
     let (left, right, top, bottom) = frame.inner();
     for y in frame.y..frame.bottom {
         grid.fill(frame.x, y, frame.right, ui.popup);
@@ -42,7 +43,7 @@ pub(super) fn draw_picker(
     let split = preview.then(|| left + (right - left) / 2 - 1);
     if frame.bordered {
         draw_border(grid, &frame, split, ui.popup_border);
-        let title = ui.popup.patch(BOLD);
+        let title = ui.popup.patch(if minimalist { DIM } else { BOLD });
         draw_title(
             grid,
             frame.x + 1,
@@ -53,7 +54,7 @@ pub(super) fn draw_picker(
             ui,
         );
     }
-    let cursor = draw_query(grid, picker, (left, right, top), ui);
+    let cursor = draw_query(grid, picker, (left, right, top), ui, minimalist);
     // The rule under the query, then the rows.
     let mut body = top + 1;
     if body < bottom && frame.bordered {
@@ -72,6 +73,16 @@ pub(super) fn draw_picker(
             ui.popup_border,
             false,
         );
+        // Section captions live in the divider so they never cost a result row.
+        draw_title(
+            grid,
+            left,
+            split.unwrap_or(right),
+            body,
+            "RESULTS",
+            ui.popup.patch(DIM),
+            ui,
+        );
         // The previewed item's name on the rule, over the preview.
         if let Some((sep, item)) = split.zip(picker.item(picker.cursor())) {
             let name = preview_title(editor, item);
@@ -80,7 +91,13 @@ pub(super) fn draw_picker(
         body += 1;
     }
     let list_right = split.unwrap_or(right);
-    draw_rows(grid, picker, (left, list_right, body, bottom), ui);
+    draw_rows(
+        grid,
+        picker,
+        (left, list_right, body, bottom),
+        ui,
+        minimalist,
+    );
     if let Some(sep) = split {
         for y in body..bottom {
             grid.put(sep, y, right, "│", 1, ui.popup_border, false);
@@ -217,18 +234,26 @@ fn draw_query(
     picker: &Picker,
     (left, right, y): (u16, u16, u16),
     ui: &UiStyles,
+    minimalist: bool,
 ) -> Option<(u16, u16)> {
     let cols = usize::from(right.saturating_sub(left));
     if cols == 0 {
         return None;
     }
     let query = picker.query();
-    let line = format!("> {query}");
-    let at = text_width(&format!("> {}", &query[..picker.query_cursor()]));
+    let prefix = if minimalist && cols > 2 {
+        "  "
+    } else if minimalist {
+        ""
+    } else {
+        "> "
+    };
+    let line = format!("{prefix}{query}");
+    let at = prefix.len() + text_width(&query[..picker.query_cursor()]);
     let skip = if at >= cols { at + 1 - cols } else { 0 };
     put_text(grid, left, y, cols as u16, &line, skip, ui.popup);
     // The `> ` glyph in the match accent, while it is in view.
-    if skip == 0 && cols >= 1 {
+    if !minimalist && skip == 0 {
         put_text(grid, left, y, 1, ">", 0, ui.popup.patch(ui.picker_match));
     }
     let count = format!(
@@ -258,6 +283,7 @@ fn draw_rows(
     picker: &Picker,
     (left, right, top, bottom): (u16, u16, u16, u16),
     ui: &UiStyles,
+    minimalist: bool,
 ) {
     let height = usize::from(bottom.saturating_sub(top));
     if height == 0 || right <= left {
@@ -283,8 +309,8 @@ fn draw_rows(
             ui.popup
         };
         grid.fill(left, y, right, style);
-        // The current row's marker, in the match accent.
-        if i == cursor {
+        // The classic look also marks the current row in the match accent.
+        if !minimalist && i == cursor {
             put_text(grid, left, y, 1, "▸", 0, style.patch(ui.picker_match));
         }
         let label_x = (left + MARKER).min(right);

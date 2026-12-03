@@ -239,8 +239,12 @@ impl Editor {
         let Some(current) = self.views.get(view).map(|v| v.doc) else {
             return Effects::default();
         };
-        // Opening order, not slot order (backlog B06).
-        let docs = self.documents_in_open_order();
+        // Opening order, not slot order (backlog B06). A plugin's
+        // unlisted buffers (a panel's, the terminal dock's) are not the
+        // tile's to show, as the buffer picker leaves them out
+        // (DECISIONS 174).
+        let mut docs = self.documents_in_open_order();
+        docs.retain(|&d| d == current || !self.scratch_unlisted(d));
         let Some(i) = docs.iter().position(|&d| d == current) else {
             return Effects::default();
         };

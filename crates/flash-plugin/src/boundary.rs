@@ -119,6 +119,8 @@ pub(crate) struct Names {
     data: LuaString,
     // Stage 13e review.
     diagnostics: LuaString,
+    // DECISIONS 174.
+    view_focused: LuaString,
 }
 
 impl Names {
@@ -151,6 +153,7 @@ impl Names {
             from: lua.create_string("from")?,
             data: lua.create_string("data")?,
             diagnostics: lua.create_string("diagnostics")?,
+            view_focused: lua.create_string("view-focused")?,
         })
     }
 }
@@ -1034,7 +1037,7 @@ fn round_tables(
 
 /// `{kind = "document", revision = n}`, `{kind = "selection", view = v}`,
 /// `{kind = "mode", view = v, mode = name}`, `{kind = "view-opened" |
-/// "view-closed", view = v}`, in order.
+/// "view-closed" | "view-focused", view = v}`, in order.
 fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<Table> {
     let shared = lua
         .app_data_ref::<Rc<Shared>>()
@@ -1068,6 +1071,10 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
             }
             EditorEvent::ViewClosed { view: v } => {
                 t.raw_set(&n.kind, &n.view_closed)?;
+                t.raw_set(&n.view, view(v)?)?;
+            }
+            EditorEvent::ViewFocused { view: v } => {
+                t.raw_set(&n.kind, &n.view_focused)?;
                 t.raw_set(&n.view, view(v)?)?;
             }
             EditorEvent::BufferOpened { doc }
@@ -1143,6 +1150,7 @@ pub(crate) fn kinds_of(names: &str) -> mlua::Result<EventKinds> {
                 "pending" => EventKinds::PENDING,
                 "plugin" => EventKinds::PLUGIN,
                 "diagnostics" => EventKinds::DIAGNOSTICS,
+                "view-focus" => EventKinds::VIEW_FOCUS,
                 "all" => EventKinds::ALL,
                 other => {
                     return Err(mlua::Error::runtime(format!(

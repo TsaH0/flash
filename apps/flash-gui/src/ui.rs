@@ -6,13 +6,17 @@
 use std::num::NonZeroU8;
 use std::time::Instant;
 
-use flash_core::picker::{PickTarget, Picker, PickerItem, Preview};
+use flash_core::picker::{
+    PREVIEW_MIN_WIDTH, PickTarget, Picker, PickerFrame, PickerItem, PickerKind, PickerStyle,
+    Preview,
+};
 use flash_core::syntax::SyntaxSpan;
 use flash_core::theme::{Attributes, Color, UiStyles};
 use flash_core::width::grapheme_width;
 use flash_core::{
     CmdlineBorder, CmdlinePosition, CmdlineStyle, CommandSuggestion, Direction, Document, Editor,
-    ModeId, OptionId, OptionValue, Prompt, PromptKind, SuggestionKind, Text,
+    ModeId, OptionId, OptionValue, Prompt, PromptKind, SuggestionKind, Text, ToastBorder,
+    ToastIcons, ToastLevel, ToastPosition,
 };
 use flash_term::emit::{CursorState, Shape};
 use flash_term::grid::Grid;
@@ -75,6 +79,13 @@ fn overlay_fits(s: &str, max_cols: usize) -> bool {
 /// Total display column width of `s` for UI overlays.
 fn overlay_width(s: &str) -> usize {
     s.graphemes(true).map(overlay_cells).sum()
+}
+
+/// A yes/no prompt's question without its trailing `(y/n)`: the GUI shows
+/// the answer keys as pills instead.
+fn question_text(label: &str) -> &str {
+    let t = label.trim_end();
+    t.strip_suffix("(y/n)").unwrap_or(t).trim()
 }
 
 /// Reusable per-frame instance buffers (base canvas + floating overlay layer).
@@ -313,6 +324,7 @@ impl SceneBuilder {
                     5.0,
                 ),
             };
+            self.cursor.set_enabled(editor.gui_cursor_animation());
             self.cursor.set_target(target, (cw, ch));
             animating = self.cursor.step(now);
             let rect = self.cursor.rect();
@@ -337,7 +349,7 @@ impl SceneBuilder {
             self.draw_floating_toasts(editor, (vw, vh), &palette, default_fg, atlas, queue);
         }
 
-        // 4. Configurable Command Line (`noice`, `flow`, or `classic`) with live suggestions.
+        // 4. Configurable command line with live suggestions.
         if let Some(prompt) = editor.prompt() {
             self.draw_cmdline(editor, prompt, (vw, vh), &palette, default_fg, atlas, queue);
         }
@@ -384,16 +396,16 @@ impl SceneBuilder {
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
     ) {
-        let style = match editor.cmdline_style() {
+        let style = match editor.prompt_style(prompt.kind()) {
             CmdlineStyle::Auto | CmdlineStyle::Noice => CmdlineStyle::Noice,
             other => other,
         };
-        let (all, selected) = editor.command_suggestions();
+        let (all, selected_index) = editor.command_suggestions();
         let total_suggestions = all.len();
         // A window of the list that keeps the selected suggestion in view.
-        let first = selected.map_or(0, |i| (i + 1).saturating_sub(SUGGESTION_ROWS));
+        let first = selected_index.map_or(0, |i| (i + 1).saturating_sub(SUGGESTION_ROWS));
         let suggestions = &all[first.min(all.len())..all.len().min(first + SUGGESTION_ROWS)];
-        let selected = selected.map(|i| i.saturating_sub(first));
+        let selected = selected_index.map(|i| i.saturating_sub(first));
         let border_kind = editor.cmdline_border();
 
         let (badge_icon, badge_text, badge_srgb) = match prompt.kind() {
@@ -414,6 +426,19 @@ impl SceneBuilder {
         let (radius, border_w, is_double) = Self::border_metrics(border_kind);
 
         match style {
+            CmdlineStyle::Zed | CmdlineStyle::Minimal => {
+                self.draw_minimal_cmdline(
+                    prompt,
+                    (vw, vh),
+                    style,
+                    border_kind,
+                    (&all, selected_index),
+                    palette,
+                    default_fg,
+                    atlas,
+                    queue,
+                );
+            }
             CmdlineStyle::Flow => {
                 // Flow Control style: sleek wide top-anchored command palette + live drawer.
                 let pad_x = (cw * 1.8).round();
@@ -701,6 +726,256 @@ impl SceneBuilder {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn draw_minimal_cmdline(
+        &mut self,
+        prompt: &Prompt,
+        (vw, vh): (f32, f32),
+        style: CmdlineStyle,
+        border_kind: CmdlineBorder,
+        (suggestions, selected): (&[CommandSuggestion], Option<usize>),
+        palette: &GuiPalette,
+        default_fg: [u8; 3],
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+    ) {
+        let m = atlas.metrics();
+        let (cw, ch) = (m.width, m.height);
+        let docked = style == CmdlineStyle::Minimal;
+        let w = ((if docked { 72.0 } else { 64.0 }) * cw).min(vw - 12.0);
+        let input_h = (ch * 1.6).round();
+        let row_h = (ch * 1.25).round();
+        let pad_y = 4.0;
+        let bottom = vh - ch;
+        if w < 4.0 * cw || bottom < input_h + 2.0 * pad_y {
+            return;
+        }
+        // Keep the command input usable first; omit the masthead on tiny views.
+        let heading_h = if !docked
+            && matches!(prompt.kind(), PromptKind::Command)
+            && w >= 28.0 * cw
+            && bottom >= input_h + 4.0 * row_h
+        {
+            ch * 1.45
+        } else {
+            0.0
+        };
+        let rows = (((bottom - heading_h - input_h - 2.0 * pad_y) / row_h).floor() as usize)
+            .min(SUGGESTION_ROWS)
+            .min(suggestions.len());
+        let list_h = rows as f32 * row_h;
+        let h = heading_h + input_h + list_h + 2.0 * pad_y;
+        let x = if docked {
+            0.0
+        } else {
+            ((vw - w) * 0.5).round()
+        };
+        let y = if docked {
+            bottom - h
+        } else {
+            (vh * 0.1).min(bottom - h).round()
+        };
+        let surface = rgba_from_srgb(palette.surface, 1.0);
+        let border = rgba_from_srgb(palette.border, 1.0);
+        let fg = rgba_from_srgb(default_fg, 1.0);
+        let muted = rgba_from_srgb(palette.muted, 1.0);
+        if docked {
+            self.overlay_quads
+                .push(QuadInstance::solid(x, y, w, h, surface));
+        } else {
+            let (radius, stroke, double) = Self::border_metrics(border_kind);
+            self.draw_bordered_card(
+                x,
+                y,
+                w,
+                h,
+                surface,
+                border,
+                border,
+                radius.min(8.0),
+                stroke,
+                double,
+                10.0,
+                0.22,
+            );
+        }
+
+        let accent = rgba_from_srgb(ACCENT_SRGB, 1.0);
+        if heading_h > 0.0 {
+            let ty = y + pad_y + (heading_h - ch) * 0.5;
+            self.overlay_quads.push(QuadInstance::rounded(
+                x + cw,
+                ty + ch * 0.18,
+                3.0,
+                ch * 0.64,
+                accent,
+                1.5,
+            ));
+            draw_str_overlay(
+                &mut self.overlay_glyphs,
+                atlas,
+                queue,
+                x + 2.0 * cw,
+                ty,
+                15.0 * cw,
+                "COMMAND PALETTE",
+                fg,
+                true,
+                false,
+            );
+            if !suggestions.is_empty() {
+                let badge = format!("{} matches", suggestions.len());
+                let bw = (overlay_width(&badge) as f32 + 1.0) * cw;
+                let bx = x + w - cw - bw;
+                if bx > x + 18.0 * cw {
+                    self.overlay_quads.push(QuadInstance::rounded(
+                        bx,
+                        ty,
+                        bw,
+                        ch,
+                        rgba_from_srgb(palette.hover, 1.0),
+                        ch * 0.45,
+                    ));
+                    draw_str_overlay(
+                        &mut self.overlay_glyphs,
+                        atlas,
+                        queue,
+                        bx + 0.5 * cw,
+                        ty,
+                        bw,
+                        &badge,
+                        muted,
+                        false,
+                        false,
+                    );
+                }
+            }
+        }
+        let input_y = y + heading_h + pad_y + if docked { list_h } else { 0.0 };
+        let list_y = y + heading_h + pad_y + if docked { 0.0 } else { input_h };
+        if !docked {
+            self.overlay_quads.push(QuadInstance::rounded(
+                x + 0.5 * cw,
+                input_y,
+                w - cw,
+                input_h - 2.0,
+                rgba_from_srgb(palette.elevated, 1.0),
+                6.0,
+            ));
+        }
+        if rows > 0 {
+            self.overlay_quads.push(QuadInstance::solid(
+                x + cw,
+                if docked { input_y } else { list_y } - 1.0,
+                w - 2.0 * cw,
+                1.0,
+                border,
+            ));
+        }
+        let text_y = input_y + (input_h - ch) * 0.5;
+        let line = format!("{}{}", prompt.label(), prompt.input());
+        let cursor_byte = prompt.label().len() + prompt.cursor();
+        let cursor_col = overlay_width(&line[..cursor_byte]);
+        let cols = ((w - 2.0 * cw) / cw).floor() as usize;
+        let skip = cursor_col.saturating_sub(cols - 1);
+        draw_str_overlay_skipped(
+            &mut self.overlay_glyphs,
+            atlas,
+            queue,
+            x + cw,
+            text_y,
+            cols,
+            skip,
+            &line,
+            fg,
+            false,
+            false,
+        );
+        self.overlay_quads.push(QuadInstance::solid(
+            x + cw * (1 + cursor_col - skip) as f32,
+            text_y + 2.0,
+            1.5,
+            ch - 4.0,
+            fg,
+        ));
+
+        if matches!(prompt.kind(), PromptKind::Command) && prompt.input().is_empty() {
+            let hint = "Type a command…";
+            let start = cursor_col + 1;
+            if start + overlay_width(hint) <= cols {
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    x + cw * (1 + start) as f32,
+                    text_y,
+                    cw * (cols - start) as f32,
+                    hint,
+                    muted,
+                    false,
+                    false,
+                );
+            }
+        }
+
+        let first = selected.map_or(0, |i| (i + 1).saturating_sub(rows));
+        let available = w - 2.0 * cw;
+        let name_cols = suggestions
+            .iter()
+            .skip(first)
+            .take(rows)
+            .map(|s| overlay_width(&s.label))
+            .max()
+            .unwrap_or(0)
+            .min(cols / 2);
+        for (slot, suggestion) in suggestions.iter().skip(first).take(rows).enumerate() {
+            let ry = list_y + slot as f32 * row_h;
+            let ty = ry + (row_h - ch) * 0.5;
+            if selected == Some(first + slot) {
+                self.overlay_quads.push(QuadInstance::rounded(
+                    x + cw * 0.5,
+                    ry,
+                    w - cw,
+                    row_h,
+                    rgba_from_srgb(palette.hover, 1.0),
+                    4.0,
+                ));
+            }
+            let show_doc = available >= 28.0 * cw && !suggestion.doc.is_empty();
+            let name_w = if show_doc {
+                name_cols as f32 * cw
+            } else {
+                available
+            };
+            draw_str_overlay(
+                &mut self.overlay_glyphs,
+                atlas,
+                queue,
+                x + cw,
+                ty,
+                name_w,
+                &suggestion.label,
+                fg,
+                selected == Some(first + slot),
+                false,
+            );
+            if show_doc {
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    x + 2.0 * cw + name_w,
+                    ty,
+                    available - name_w - cw,
+                    &suggestion.doc,
+                    muted,
+                    false,
+                    false,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_cmdline_input_row(
         &mut self,
         prompt: &Prompt,
@@ -750,6 +1025,71 @@ impl SceneBuilder {
             true,
             false,
         );
+
+        // A yes/no question takes no typing: the whole question, in the
+        // text colour, with its answer keys as pills on the right and no
+        // input cursor.
+        if prompt.kind().is_question() {
+            let mut right = x + w - pad_x * 0.7;
+            for (key, word, color) in [
+                ("n", "no", muted),
+                ("y", "yes", rgba_from_srgb(badge_srgb, 1.0)),
+            ] {
+                let pw = (overlay_width(key) + 1 + overlay_width(word)) as f32 * cw + cw * 1.1;
+                let px = right - pw;
+                self.overlay_quads.push(QuadInstance::panel(
+                    px,
+                    badge_y,
+                    pw,
+                    badge_h,
+                    rgba_from_srgb(palette.elevated, 1.0),
+                    rgba_from_srgb(palette.border, 0.65),
+                    5.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                ));
+                let kx = draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    px + cw * 0.55,
+                    text_y,
+                    pw,
+                    key,
+                    color,
+                    true,
+                    false,
+                );
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    kx + cw,
+                    text_y,
+                    pw,
+                    word,
+                    muted,
+                    false,
+                    false,
+                );
+                right = px - cw * 0.6;
+            }
+            let qx = badge_x + badge_w + cw * 1.1;
+            draw_str_overlay(
+                &mut self.overlay_glyphs,
+                atlas,
+                queue,
+                qx,
+                text_y,
+                (right - cw * 0.5 - qx).max(cw),
+                question_text(prompt.label()),
+                fg,
+                false,
+                false,
+            );
+            return;
+        }
 
         // Right-side Tab hint pill when live suggestions are available.
         let right_edge = if suggestion_count > 0 && w > 40.0 * cw {
@@ -940,6 +1280,7 @@ impl SceneBuilder {
                 SuggestionKind::Value => ("val", ACCENT_GREEN_SRGB),
                 SuggestionKind::Alias => ("alias", ACCENT_ALT_SRGB),
                 SuggestionKind::Command => ("cmd", ACCENT_SRGB),
+                SuggestionKind::Directory => ("dir", ACCENT_GREEN_SRGB),
             };
             let tag_w = (tag.len() as f32 + 1.4) * cw;
             let tag_x = x + 10.0;
@@ -1091,23 +1432,35 @@ impl SceneBuilder {
         let cw = m.width;
         let ch = m.height;
 
-        // Subtle dark backdrop scrim.
-        self.overlay_quads.push(QuadInstance::solid(
-            0.0,
-            0.0,
-            vw,
-            vh,
-            [0.0, 0.0, 0.0, palette.scrim_alpha],
-        ));
-
-        let modal_w = (vw * 0.84)
-            .clamp((60.0 * cw).min(vw - 24.0), (180.0 * cw).min(vw - 24.0))
-            .round();
-        let modal_h = (vh * 0.78)
-            .clamp((14.0 * ch).min(vh - 32.0), (60.0 * ch).min(vh - 32.0))
-            .round();
+        let minimalist = editor.picker_style() == PickerStyle::Zed;
+        let commands = picker.kind() == PickerKind::Commands;
+        let (modal_w, modal_h, my) = if minimalist {
+            let (max_cols, max_rows) = PickerFrame::zed_max_size(commands);
+            let w = (f32::from(max_cols) * cw).min(vw - 16.0).round();
+            let h = (f32::from(max_rows) * ch).min(vh - 16.0).round();
+            (w, h, (vh * 0.12).min((vh - h) * 0.5).round())
+        } else {
+            let w = (vw * 0.84)
+                .clamp((60.0 * cw).min(vw - 24.0), (180.0 * cw).min(vw - 24.0))
+                .round();
+            let h = (vh * 0.78)
+                .clamp((14.0 * ch).min(vh - 32.0), (60.0 * ch).min(vh - 32.0))
+                .round();
+            (w, h, ((vh - h) * 0.44).max(16.0).round())
+        };
         let mx = ((vw - modal_w) * 0.5).round();
-        let my = ((vh - modal_h) * 0.44).max(16.0).round();
+
+        // Keep the editor visible around the compact picker.
+        let scrim = if minimalist { 0.0 } else { palette.scrim_alpha };
+        if scrim > 0.0 {
+            self.overlay_quads.push(QuadInstance::solid(
+                0.0,
+                0.0,
+                vw,
+                vh,
+                [0.0, 0.0, 0.0, scrim],
+            ));
+        }
 
         let surface = rgba_from_srgb(palette.surface, 1.0);
         let elevated = rgba_from_srgb(palette.elevated, 1.0);
@@ -1117,30 +1470,34 @@ impl SceneBuilder {
         let muted = rgba_from_srgb(palette.muted, 1.0);
         let match_fg = rgba_from_srgb(color_to_srgb(ui.picker_match.fg, ACCENT_YELLOW_SRGB), 1.0);
 
-        // Main modal container with rounded corners & deep soft shadow.
+        let (radius, stroke, shadow, opacity) = if minimalist {
+            (8.0, 1.0, 12.0, 0.30)
+        } else {
+            (14.0, 1.25, 34.0, 0.62)
+        };
         self.overlay_quads.push(QuadInstance::panel(
-            mx, my, modal_w, modal_h, surface, border, 14.0, 1.25, 34.0, 0.62,
-        ));
-        // Subtle specular top highlight.
-        self.overlay_quads.push(QuadInstance::rounded(
-            mx + 14.0,
-            my + 1.0,
-            modal_w - 28.0,
-            1.0,
-            rgba_from_srgb(palette.specular, 0.24),
-            0.5,
+            mx, my, modal_w, modal_h, surface, border, radius, stroke, shadow, opacity,
         ));
 
-        // Top search header bar.
-        let header_h = (ch * 2.1).round();
-        self.overlay_quads.push(QuadInstance::rounded(
-            mx + 1.0,
-            my + 1.0,
-            modal_w - 2.0,
-            header_h,
-            elevated,
-            13.0,
-        ));
+        let header_h = (ch * if minimalist { 1.8 } else { 2.1 }).round();
+        if !minimalist {
+            self.overlay_quads.push(QuadInstance::rounded(
+                mx + 14.0,
+                my + 1.0,
+                modal_w - 28.0,
+                1.0,
+                rgba_from_srgb(palette.specular, 0.24),
+                0.5,
+            ));
+            self.overlay_quads.push(QuadInstance::rounded(
+                mx + 1.0,
+                my + 1.0,
+                modal_w - 2.0,
+                header_h,
+                elevated,
+                13.0,
+            ));
+        }
         self.overlay_quads.push(QuadInstance::solid(
             mx + 1.0,
             my + header_h,
@@ -1154,18 +1511,20 @@ impl SceneBuilder {
         let title_pad = cw * 0.8;
         let title_w = (overlay_width(title) as f32 * cw + title_pad * 2.0).min(modal_w * 0.28);
         let title_x = mx + 14.0;
-        self.overlay_quads.push(QuadInstance::panel(
-            title_x,
-            my + (header_h - ch * 1.15) * 0.5,
-            title_w,
-            ch * 1.15,
-            with_alpha(accent, 0.16),
-            with_alpha(accent, 0.36),
-            7.0,
-            1.0,
-            0.0,
-            0.0,
-        ));
+        if !minimalist {
+            self.overlay_quads.push(QuadInstance::panel(
+                title_x,
+                my + (header_h - ch * 1.15) * 0.5,
+                title_w,
+                ch * 1.15,
+                with_alpha(accent, 0.16),
+                with_alpha(accent, 0.36),
+                7.0,
+                1.0,
+                0.0,
+                0.0,
+            ));
+        }
         draw_str_overlay(
             &mut self.overlay_glyphs,
             atlas,
@@ -1174,8 +1533,8 @@ impl SceneBuilder {
             header_ty,
             title_w - title_pad,
             title,
-            accent,
-            true,
+            if minimalist { muted } else { accent },
+            !minimalist,
             false,
         );
 
@@ -1189,18 +1548,20 @@ impl SceneBuilder {
         };
         let count_w = overlay_width(&count_str) as f32 * cw + cw * 1.4;
         let count_x = mx + modal_w - count_w - 14.0;
-        self.overlay_quads.push(QuadInstance::panel(
-            count_x,
-            my + (header_h - ch * 1.1) * 0.5,
-            count_w,
-            ch * 1.1,
-            rgba_from_srgb(default_bg, 0.85),
-            with_alpha(border, 0.65),
-            6.0,
-            1.0,
-            0.0,
-            0.0,
-        ));
+        if !minimalist {
+            self.overlay_quads.push(QuadInstance::panel(
+                count_x,
+                my + (header_h - ch * 1.1) * 0.5,
+                count_w,
+                ch * 1.1,
+                rgba_from_srgb(default_bg, 0.85),
+                with_alpha(border, 0.65),
+                6.0,
+                1.0,
+                0.0,
+                0.0,
+            ));
+        }
         draw_str_overlay(
             &mut self.overlay_glyphs,
             atlas,
@@ -1217,6 +1578,21 @@ impl SceneBuilder {
         // Query input + cursor.
         let q_x = title_x + title_w + cw * 1.3;
         let q_avail = (count_x - q_x - cw).max(cw * 4.0);
+        // An inset search well makes the editable region distinct from its title and count.
+        if count_x - q_x >= cw * 5.0 {
+            self.overlay_quads.push(QuadInstance::panel(
+                q_x - cw * 0.5,
+                header_ty - ch * 0.18,
+                count_x - q_x,
+                ch * 1.36,
+                rgba_from_srgb(default_bg, 0.85),
+                border,
+                6.0,
+                1.0,
+                0.0,
+                0.0,
+            ));
+        }
         let query = picker.query();
         let q_cur_byte = picker.query_cursor().min(query.len());
         let q_cur_cols = overlay_width(&query[..q_cur_byte]);
@@ -1230,8 +1606,12 @@ impl SceneBuilder {
                 q_x,
                 header_ty,
                 q_avail,
-                "Type to fuzzy-filter…",
-                with_alpha(muted, 0.62),
+                if minimalist {
+                    "Search…"
+                } else {
+                    "Type to fuzzy-filter…"
+                },
+                muted,
                 false,
                 true,
             );
@@ -1260,12 +1640,12 @@ impl SceneBuilder {
             [0.0; 4],
             1.0,
             0.0,
-            4.0,
-            0.38,
+            if minimalist { 0.0 } else { 4.0 },
+            if minimalist { 0.0 } else { 0.38 },
         ));
 
         // Optional compact footer hint bar when the modal is tall enough.
-        let show_footer = modal_h >= ch * 16.0;
+        let show_footer = !minimalist && modal_h >= ch * 16.0;
         let footer_h = if show_footer {
             (ch * 1.45).round()
         } else {
@@ -1275,15 +1655,20 @@ impl SceneBuilder {
         // Body area: left results list + optional right preview pane.
         let body_y = my + header_h + 1.0;
         let body_h = (modal_h - header_h - footer_h - 2.0).max(ch);
-        let show_preview = picker.preview_shown() && modal_w >= 90.0 * cw;
+        let preview_cols = if minimalist {
+            f32::from(PREVIEW_MIN_WIDTH)
+        } else {
+            90.0
+        };
+        let show_preview = picker.preview_shown() && modal_w >= preview_cols * cw;
         let list_w = if show_preview {
             (modal_w * 0.44).round()
         } else {
             modal_w
         };
 
-        let row_h = (ch * 1.36).round();
-        let list_pad = 10.0;
+        let row_h = (ch * if minimalist { 1.2 } else { 1.36 }).round();
+        let list_pad = if minimalist { 6.0 } else { 10.0 };
         let visible_rows = ((body_h - list_pad * 2.0) / row_h).floor().max(1.0) as usize;
         let rows = picker.rows();
         let cur = picker.cursor();
@@ -1314,7 +1699,16 @@ impl SceneBuilder {
                 let ry = body_y + list_pad + slot as f32 * row_h;
                 let ty = ry + (row_h - ch) * 0.5;
                 let selected = row_idx == cur;
-                if selected {
+                if selected && minimalist {
+                    self.overlay_quads.push(QuadInstance::rounded(
+                        mx + 10.0,
+                        ry + 1.0,
+                        list_w - 24.0,
+                        row_h - 2.0,
+                        rgba_from_srgb(palette.hover, 0.94),
+                        4.0,
+                    ));
+                } else if selected {
                     self.overlay_quads.push(QuadInstance::panel(
                         mx + 10.0,
                         ry + 1.0,
@@ -1360,8 +1754,12 @@ impl SceneBuilder {
                         .is_some_and(|&b| (b as usize) < end_byte);
                     let color = if matched { match_fg } else { fg };
                     if let Some(sym) = overlay_symbol(g)
-                        && let Some(entry) =
-                            atlas.get_or_rasterize(queue, sym, matched || selected, false)
+                        && let Some(entry) = atlas.get_or_rasterize(
+                            queue,
+                            sym,
+                            matched || (selected && !minimalist),
+                            false,
+                        )
                     {
                         self.overlay_glyphs.push(GlyphInstance::new(
                             [
@@ -1422,6 +1820,13 @@ impl SceneBuilder {
         if show_preview {
             let px = mx + list_w;
             let pw = modal_w - list_w;
+            self.overlay_quads.push(QuadInstance::solid(
+                px + 1.0,
+                body_y,
+                pw - 2.0,
+                body_h,
+                rgba_from_srgb(default_bg, 0.70),
+            ));
             self.overlay_quads
                 .push(QuadInstance::solid(px, body_y, 1.0, body_h, border));
 
@@ -1451,8 +1856,12 @@ impl SceneBuilder {
                     body_y + (sub_h - ch) * 0.5,
                     pw - 28.0,
                     &preview_name,
-                    rgba_from_srgb(ACCENT_CYAN_SRGB, 0.94),
-                    true,
+                    if minimalist {
+                        muted
+                    } else {
+                        rgba_from_srgb(ACCENT_CYAN_SRGB, 0.94)
+                    },
+                    !minimalist,
                     false,
                 );
                 self.draw_picker_preview(
@@ -1669,7 +2078,8 @@ impl SceneBuilder {
         }
     }
 
-    /// Renders bottom-right floating notification toast pills with left accent stripes.
+    /// Renders floating notification toast cards at the configured `toast-position`,
+    /// with severity icon badges, optional titles, and configurable borders.
     fn draw_floating_toasts(
         &mut self,
         editor: &Editor,
@@ -1684,59 +2094,149 @@ impl SceneBuilder {
         let pad_y = 8.0;
         let gap = 8.0;
         let stripe_w = 3.0;
-        let mut bottom = vh - m.height - 16.0;
+        let pos = editor.toast_position();
+        let icons_mode = editor.toast_icons();
+        let (radius, border_w, is_double) = match editor.toast_border() {
+            ToastBorder::Auto | ToastBorder::Rounded => (10.0, 1.15, false),
+            ToastBorder::Single => (3.0, 1.1, false),
+            ToastBorder::Double => (8.0, 1.35, true),
+            ToastBorder::Heavy => (6.0, 2.2, false),
+            ToastBorder::None => (10.0, 0.0, false),
+        };
+        let mut cursor_y = match pos {
+            ToastPosition::BottomRight | ToastPosition::BottomLeft => vh - m.height - 16.0,
+            ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => 14.0,
+        };
+
         for toast in editor.toasts().iter().rev() {
-            let text_w = (overlay_width(&toast.text) as f32 * m.width).min(vw * 0.5);
-            let card_w = text_w + pad_x * 2.0 + stripe_w + 4.0;
+            let level = toast.level.unwrap_or(ToastLevel::Info);
+            let show_icon = match icons_mode {
+                ToastIcons::On | ToastIcons::Auto => true,
+                ToastIcons::Off => false,
+            };
+            let title_text = toast.title.as_deref().unwrap_or("");
+            let has_title = !title_text.is_empty();
+            let icon_w = if show_icon { m.width * 2.2 } else { 0.0 };
+            let title_w = if has_title {
+                (overlay_width(title_text) as f32 + 1.5) * m.width
+            } else {
+                0.0
+            };
+            let max_body_w = (vw * 0.48).max(m.width * 16.0);
+            let text_w = (overlay_width(&toast.text) as f32 * m.width).min(max_body_w);
+            let card_w = (icon_w + title_w + text_w + pad_x * 2.0 + stripe_w + 6.0).min(vw - 24.0);
             let card_h = m.height + pad_y * 2.0;
-            let y = bottom - card_h;
-            if y < 12.0 {
-                break;
-            }
-            let x = vw - card_w - 16.0;
+
+            let y = match pos {
+                ToastPosition::BottomRight | ToastPosition::BottomLeft => {
+                    let top = cursor_y - card_h;
+                    if top < 12.0 {
+                        break;
+                    }
+                    cursor_y = top - gap;
+                    top
+                }
+                ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => {
+                    if cursor_y + card_h > vh - m.height - 12.0 {
+                        break;
+                    }
+                    let top = cursor_y;
+                    cursor_y = top + card_h + gap;
+                    top
+                }
+            };
+            let x = match pos {
+                ToastPosition::BottomRight | ToastPosition::TopRight => {
+                    (vw - card_w - 16.0).max(12.0)
+                }
+                ToastPosition::BottomLeft | ToastPosition::TopLeft => 16.0,
+                ToastPosition::TopCenter => ((vw - card_w) * 0.5).max(12.0),
+            };
+
             let style = editor.scope_style(toast.scope);
-            let accent_srgb = color_to_srgb(style.fg, ACCENT_SRGB);
-            let accent = rgba_from_srgb(accent_srgb, 0.72);
+            let fallback_accent = match level {
+                ToastLevel::Success => ACCENT_GREEN_SRGB,
+                ToastLevel::Warning => ACCENT_YELLOW_SRGB,
+                ToastLevel::Error => ACCENT_RED_SRGB,
+                ToastLevel::Info | ToastLevel::Progress => ACCENT_SRGB,
+            };
+            let accent_srgb = color_to_srgb(style.fg, fallback_accent);
+            let accent = rgba_from_srgb(accent_srgb, 0.80);
             // Opaque: in linear light a few percent of bright text behind a dark
             // card shows plainly once encoded to sRGB.
             let bg = with_alpha(
-                mix_rgba(rgba_from_srgb(palette.elevated, 1.0), accent, 0.07),
+                mix_rgba(rgba_from_srgb(palette.elevated, 1.0), accent, 0.08),
                 1.0,
             );
-            self.overlay_quads.push(QuadInstance::panel(
+            self.draw_bordered_card(
                 x,
                 y,
                 card_w,
                 card_h,
                 bg,
                 with_alpha(accent, 0.55),
-                9.0,
-                1.1,
+                accent,
+                radius,
+                border_w,
+                is_double,
                 18.0,
                 0.44,
-            ));
+            );
             // Crisp left accent stripe inside the toast card.
             self.overlay_quads.push(QuadInstance::rounded(
                 x + 4.0,
                 y + 5.0,
                 stripe_w,
                 card_h - 10.0,
-                rgba_from_srgb(accent_srgb, 0.95),
+                rgba_from_srgb(accent_srgb, 0.96),
                 1.5,
             ));
+
+            let mut tx = x + pad_x + stripe_w + 2.0;
+            let ty = y + pad_y;
+            if show_icon {
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    tx,
+                    ty,
+                    icon_w,
+                    level.icon(),
+                    rgba_from_srgb(accent_srgb, 1.0),
+                    true,
+                    false,
+                );
+                tx += icon_w;
+            }
+            if has_title {
+                draw_str_overlay(
+                    &mut self.overlay_glyphs,
+                    atlas,
+                    queue,
+                    tx,
+                    ty,
+                    title_w,
+                    title_text,
+                    rgba_from_srgb(accent_srgb, 1.0),
+                    true,
+                    false,
+                );
+                tx += title_w;
+            }
+            let body_avail = (x + card_w - pad_x - tx).max(m.width * 4.0);
             draw_str_overlay(
                 &mut self.overlay_glyphs,
                 atlas,
                 queue,
-                x + pad_x + stripe_w + 2.0,
-                y + pad_y,
-                text_w,
+                tx,
+                ty,
+                body_avail,
                 &toast.text,
                 rgba_from_srgb(default_fg, 1.0),
                 false,
                 false,
             );
-            bottom = y - gap;
         }
     }
 }
@@ -1998,7 +2498,7 @@ mod tests {
 
     use super::{
         gutter_digits, overlay_cells, overlay_fits, overlay_symbol, overlay_width, picker_hints,
-        preview_source,
+        preview_source, question_text,
     };
 
     fn press(ed: &mut Editor, keys: &str) {
@@ -2091,6 +2591,16 @@ mod tests {
             picker_hints(&ed)
         );
         assert!(picker_hints(&ed).contains("close"), "{}", picker_hints(&ed));
+    }
+
+    #[test]
+    fn a_question_drops_its_y_n_suffix_for_the_key_pills() {
+        assert_eq!(
+            question_text("1 document with unsaved changes; quit anyway? (y/n) "),
+            "1 document with unsaved changes; quit anyway?"
+        );
+        assert_eq!(question_text("Trash a?"), "Trash a?", "plugin questions");
+        assert_eq!(question_text("  (y/n) "), "");
     }
 
     #[test]

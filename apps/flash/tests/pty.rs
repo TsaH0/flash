@@ -2886,3 +2886,51 @@ done
     s.send(b"\x1b:q!\r:q!\r");
     assert!(s.wait_exit().success());
 }
+
+/// `:cd` (owner 2026-12-02): a file opened before keeps its place, a
+/// relative path opened after is found in the new directory.
+#[test]
+fn cd_keeps_open_files_and_opens_new_ones_from_the_new_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir(top.join("sub")).unwrap();
+    fs::write(top.join("a.txt"), "abc\n").unwrap();
+    let mut s = Session::start_in(&top, &[Path::new("a.txt")], &[]);
+    s.wait_ready();
+    // The save is asked right after the change, before it is done.
+    s.send(b":cd sub\rix\x03:w\r");
+    s.wait_until("the save", |s| s.text().matches("saved").count() >= 1);
+    s.send(b":o new.txt\r");
+    s.wait_until("the new file", |s| s.text().contains("new file"));
+    s.send(b"in\x03:w\r");
+    s.wait_until("the second save", |s| {
+        s.text().matches("saved").count() >= 2
+    });
+    s.send(b":q\r");
+    let status = s.wait_exit();
+    assert!(status.success(), "{status:?}: {}", s.stderr());
+    assert_eq!(fs::read_to_string(top.join("a.txt")).unwrap(), "xabc\n");
+    assert!(!top.join("sub/a.txt").exists());
+    assert_eq!(fs::read_to_string(top.join("sub/new.txt")).unwrap(), "n");
+    assert!(!top.join("new.txt").exists());
+    s.assert_restored();
+}
+
+/// `:cd` suggestions are there for a Tab typed straight after the name
+/// (keys in one burst, as a fast typist or a paste sends them).
+#[test]
+fn cd_completes_a_directory_typed_in_one_burst() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(top.join("src/deep")).unwrap();
+    fs::create_dir(top.join("docs")).unwrap();
+    fs::write(top.join("a.txt"), "abc\n").unwrap();
+    let mut s = Session::start_in(&top, &[Path::new("a.txt")], &[]);
+    s.wait_ready();
+    s.send(b":cd sr\t\t\r:o n.txt\r");
+    s.wait_until("the new file", |s| s.text().contains("new file"));
+    s.send(b"in\x03:w\r");
+    s.wait_until("the save", |s| s.text().contains("saved"));
+    assert!(!s.text().contains("No such file"), "{:?}", s.text());
+    assert_eq!(fs::read_to_string(top.join("src/deep/n.txt")).unwrap(), "n");
+}

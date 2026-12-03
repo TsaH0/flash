@@ -32,7 +32,10 @@ fn session() -> Session {
 impl Session {
     /// Starts `sh -c script` at `cols × rows`.
     fn start(&mut self, script: &str, size: (u16, u16)) -> DocumentId {
-        let doc = self.ed.open_terminal(self.owner, "sh", size).unwrap();
+        let doc = self
+            .ed
+            .open_terminal(self.owner, "sh", size, false)
+            .unwrap();
         // Shown in a pane: only those are copied.
         self.ed.open_view(doc).unwrap();
         self.terminals

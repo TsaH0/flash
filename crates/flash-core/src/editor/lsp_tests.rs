@@ -533,6 +533,44 @@ fn diagnostics_wait_while_a_view_of_the_document_is_inserting() {
     assert!(!ed.set_mode(view, ModeId::NORMAL).markers);
 }
 
+/// Owner, 2026-12-01: "diagnostics constantly displace the screen left and
+/// right when normal and insert mode change". The automatic sign column
+/// came and went with the diagnostics, which are shown on leaving insert
+/// mode; like Helix, it stays while a server is attached.
+#[test]
+fn the_sign_column_does_not_come_and_go_with_diagnostics() {
+    let (mut ed, doc, view) = attached_editor("abc\n");
+    let width = |ed: &Editor| ed.geometry(view).unwrap();
+    let before = width(&ed);
+    assert_eq!(before.gutter, crate::editor::gutter::SIGN_WIDTH);
+    ed.set_mode(view, ModeId::INSERT);
+    ed.lsp_diagnostics(batch(&ed, doc, 7, &[(0, 1, Severity::Error, "e")]));
+    ed.set_mode(view, ModeId::NORMAL);
+    assert_eq!(diagnostic_ranges(&ed, doc).len(), 1, "shown");
+    assert_eq!(width(&ed), before, "shown: the text does not move");
+    ed.set_mode(view, ModeId::INSERT);
+    ed.lsp_diagnostics(batch(&ed, doc, 7, &[]));
+    ed.set_mode(view, ModeId::NORMAL);
+    assert!(diagnostic_ranges(&ed, doc).is_empty(), "cleared");
+    assert_eq!(width(&ed), before, "cleared: the text does not move");
+
+    // A server that gave up shows none, so keeps no column.
+    ed.lsp_failed(doc, "gone".into());
+    assert_eq!(width(&ed).gutter, 0);
+    // Nor does a document without a server, or with the signs off.
+    let plain = ed.open(Text::from("abc\n"), None);
+    let pv = ed.open_view(plain).unwrap();
+    assert_eq!(ed.geometry(pv).unwrap().gutter, 0);
+    let (mut ed, _, view) = attached_editor("abc\n");
+    ed.set_option(
+        Scope::Global,
+        OptionId::DIAGNOSTIC_SIGNS,
+        OptionValue::Bool(false),
+    )
+    .unwrap();
+    assert_eq!(ed.geometry(view).unwrap().gutter, 0);
+}
+
 #[test]
 fn a_held_batch_is_dropped_when_stale_or_detached_and_shown_when_its_view_closes() {
     let (mut ed, doc, view) = attached_editor("abc\n");

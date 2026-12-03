@@ -3,12 +3,16 @@
 //!
 //! A theme maps *scope names* to [`Style`]s. The names a renderer uses are
 //! the fields of [`UiStyles`] (`ui.text`, `ui.selection`, …); Stage 9 adds
-//! syntax scopes. Two layers: the default config's `[theme]` and the
-//! user's; a user entry replaces the default entry of the same name. The
-//! layers are resolved into a [`UiStyles`] when either changes, so drawing
+//! syntax scopes. Layers resolve from highest to lowest precedence:
+//! user (`[theme]` in `config.toml`), plugins (`ed:theme`), active built-in
+//! preset (`theme = "..."` / `:theme`), and defaults (`default-config.toml`).
+//! The layers are resolved into a [`UiStyles`] when any changes, so drawing
 //! reads fields, not a map.
 //!
 //! ```toml
+//! [options]
+//! theme = "tokyo-night"
+//!
 //! [theme]
 //! "ui.selection" = { bg = "#264f78" }
 //! "ui.statusline" = { fg = "black", bg = "white", modifiers = ["bold"] }
@@ -182,8 +186,6 @@ impl Style {
         }
     }
 
-    /// A style from config: a table `{ fg, bg, modifiers = [...] }`, or a
-    /// string of space-separated modifiers.
     /// A style from its parts, as `[theme]` spells them (Stage 13d D4: a
     /// plugin's `ed:theme`): `fg` and `bg` colors, and modifiers. Through
     /// the config's own parser, so both accept the same.
@@ -290,12 +292,30 @@ pub struct UiStyles {
     /// A picker row's characters that match the query (`ui.picker.match`;
     /// Stage 11c-2), drawn over the row's style.
     pub picker_match: Style,
+    /// Helix-style inline diagnostic text next to lines (`ui.diagnostic.*`).
+    pub diag_error: Style,
+    pub diag_warning: Style,
+    pub diag_info: Style,
+    pub diag_hint: Style,
+    /// Toast notification styles (`ui.toast`, `ui.toast.*`).
+    pub toast: Style,
+    pub toast_info: Style,
+    pub toast_success: Style,
+    pub toast_warning: Style,
+    pub toast_error: Style,
+    pub toast_border: Style,
+    /// Visual guides (`ui.indent-guide`, `ui.ruler`, `ui.whitespace`).
+    pub indent_guide: Style,
+    pub ruler: Style,
+    pub whitespace: Style,
 }
 
-/// The theme: the default and user layers, resolved.
+/// The theme: default, built-in preset, plugin, and user layers, resolved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Theme {
     defaults: BTreeMap<String, Style>,
+    preset_name: String,
+    preset: BTreeMap<String, Style>,
     user: BTreeMap<String, Style>,
     /// Plugins' layers (Stage 13d D4), in the order first set: a later
     /// one wins over an earlier one, the user's over all.
@@ -306,7 +326,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 56] = [
+pub const UI_SCOPES: [&str; 68] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -319,6 +339,10 @@ pub const UI_SCOPES: [&str; 56] = [
     "ui.panel.title",
     "ui.panel.footer",
     "ui.cursor-line",
+    // Visual guides.
+    "ui.indent-guide",
+    "ui.ruler",
+    "ui.whitespace",
     // The `mark` command's default decoration (Stage 8).
     "ui.mark",
     // The output's error lines, and the current error (Stage 11c-1).
@@ -342,8 +366,18 @@ pub const UI_SCOPES: [&str; 56] = [
     "ui.sign.warning",
     "ui.virtual-text",
     "ui.line.highlight",
-    // Toasts (Stage 13c D3).
+    // Helix-style inline diagnostics next to lines.
+    "ui.diagnostic.error",
+    "ui.diagnostic.warning",
+    "ui.diagnostic.info",
+    "ui.diagnostic.hint",
+    // Toasts and notifications (Stage 13c D3 + rich levels).
     "ui.toast",
+    "ui.toast.info",
+    "ui.toast.success",
+    "ui.toast.warning",
+    "ui.toast.error",
+    "ui.toast.border",
     // The todo plugin's words (Stage 13c).
     "ui.todo",
     "ui.todo.fixme",
@@ -381,14 +415,31 @@ impl Theme {
         &self.ui
     }
 
+    /// Name of the active built-in theme preset (empty or `"default"` for default).
+    pub fn preset_name(&self) -> &str {
+        if self.preset_name.is_empty() {
+            "default"
+        } else {
+            &self.preset_name
+        }
+    }
+
     /// The style of `scope`: the user's entry, else the latest plugin
-    /// layer's, else the default's.
+    /// layer's, else the active preset's, else the default's.
     pub fn get(&self, scope: &str) -> Option<Style> {
         self.user
             .get(scope)
             .or_else(|| self.plugins.iter().rev().find_map(|(_, l)| l.get(scope)))
+            .or_else(|| self.preset.get(scope))
             .or_else(|| self.defaults.get(scope))
             .copied()
+    }
+
+    /// Sets the active built-in theme preset layer.
+    pub(crate) fn set_preset(&mut self, name: &str, styles: BTreeMap<String, Style>) {
+        self.preset_name = name.to_owned();
+        self.preset = styles;
+        self.resolve();
     }
 
     /// Replaces `owner`'s layer (Stage 13d D4); an empty one removes it.
@@ -422,7 +473,16 @@ impl Theme {
 
     fn resolve(&mut self) {
         let get = |name| self.get(name).unwrap_or_default();
+        let italic = Style {
+            attributes: Attributes::ITALIC,
+            ..Style::default()
+        };
         let selection = get("ui.selection");
+        let toast = get("ui.toast");
+        let diag_fallback = |ui_scope, diag_scope| {
+            self.get(ui_scope)
+                .unwrap_or_else(|| get(diag_scope).patch(italic))
+        };
         self.ui = UiStyles {
             text: get("ui.text"),
             selection,
@@ -451,6 +511,27 @@ impl Theme {
                 .unwrap_or_else(|| get("ui.linenr")),
             jump_label: get("ui.virtual.jump-label"),
             picker_match: get("ui.picker.match"),
+            diag_error: diag_fallback("ui.diagnostic.error", "diagnostic.error"),
+            diag_warning: diag_fallback("ui.diagnostic.warning", "diagnostic.warning"),
+            diag_info: diag_fallback("ui.diagnostic.info", "diagnostic.info"),
+            diag_hint: diag_fallback("ui.diagnostic.hint", "diagnostic.hint"),
+            toast,
+            toast_info: self.get("ui.toast.info").unwrap_or(toast),
+            toast_success: self.get("ui.toast.success").unwrap_or(toast),
+            toast_warning: self.get("ui.toast.warning").unwrap_or(toast),
+            toast_error: self.get("ui.toast.error").unwrap_or(toast),
+            toast_border: self
+                .get("ui.toast.border")
+                .unwrap_or_else(|| get("ui.popup.border")),
+            indent_guide: self
+                .get("ui.indent-guide")
+                .unwrap_or_else(|| get("ui.linenr")),
+            ruler: self
+                .get("ui.ruler")
+                .unwrap_or_else(|| get("ui.cursor-line")),
+            whitespace: self
+                .get("ui.whitespace")
+                .unwrap_or_else(|| get("ui.linenr")),
         };
     }
 }
@@ -585,5 +666,29 @@ mod tests {
         assert_eq!(theme.ui().primary_selection, blue);
         theme.set_layer(true, BTreeMap::new());
         assert_eq!(theme.ui().selection, reverse);
+    }
+
+    #[test]
+    fn preset_sits_between_defaults_and_user_overrides() {
+        let mut theme = Theme::default();
+        let default_style = Style {
+            fg: Color::Ansi(7),
+            ..Style::default()
+        };
+        let preset_style = Style {
+            fg: Color::Rgb(0x7a, 0xa2, 0xf7),
+            ..Style::default()
+        };
+        let user_style = Style {
+            fg: Color::Rgb(0xff, 0x00, 0x80),
+            ..Style::default()
+        };
+        theme.set_layer(false, [("ui.text".to_owned(), default_style)].into());
+        assert_eq!(theme.ui().text, default_style);
+        theme.set_preset("tokyo-night", [("ui.text".to_owned(), preset_style)].into());
+        assert_eq!(theme.preset_name(), "tokyo-night");
+        assert_eq!(theme.ui().text, preset_style);
+        theme.set_layer(true, [("ui.text".to_owned(), user_style)].into());
+        assert_eq!(theme.ui().text, user_style);
     }
 }

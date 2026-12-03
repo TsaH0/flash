@@ -9,7 +9,7 @@ local F = require("./formatters")
 
 ed:option({ name = "format-on-save", doc = "Format a file before saving it (the format plugin)", kind = "bool", default = true })
 ed:option({ name = "format-json-on-save", doc = "Also format JSON and JSONC on save", kind = "bool", default = false })
-ed:option({ name = "format-rust-edition", doc = "The Rust edition rustfmt formats for", kind = "string", default = "2021", max_len = 8 })
+ed:option({ name = "format-rust-edition", doc = "The Rust edition rustfmt formats for when no Cargo.toml says", kind = "string", default = "2021", max_len = 8 })
 
 -- A formatter's time, as conform's on save.
 local TIMEOUT_MS = 1000
@@ -125,6 +125,64 @@ local function lsp_format(ed, v, text)
     return F.apply_lsp(text, r)
 end
 
+-- The edition of the crate `file` is in, as cargo fmt gives rustfmt: the
+-- nearest Cargo.toml with a [package] (its workspace's edition if it
+-- inherits it; 2015 if it says none), within the start directory (the
+-- plugin's `fs.read:.`). nil when none says. In a task.
+-- Whether `dir` is `start` or inside it (`start` may be `/`, after
+-- `:cd /`: its prefix is not `//`).
+local function under(dir, start)
+    if start == "/" then
+        return string.sub(dir, 1, 1) == "/"
+    end
+    return dir == start or string.sub(dir, 1, #start + 1) == start .. "/"
+end
+
+-- The newest edition: taken when a crate inherits its workspace's but the
+-- workspace's Cargo.toml is out of reach (above the start directory, as
+-- after `:cd` into a member). It parses every older edition's code, where
+-- 2021 rejects 2024's let chains (review of DECISIONS 171).
+local NEWEST_EDITION = "2024"
+
+local function rust_edition(ed, file)
+    local start = path.start()
+    -- `flash src/a.rs`: a view's path is kept as it was opened.
+    if file and string.sub(file, 1, 1) ~= "/" then
+        file = path.join(start, file)
+    end
+    local dir = file and path.parent(file)
+    local inherit = false
+    while dir and under(dir, start) do
+        local text = ed:fs_read(path.join(dir, "Cargo.toml"), { max_bytes = 256 * 1024 })
+        if text then
+            local c = F.cargo_edition(text)
+            if inherit or not c.package then
+                if inherit and c.workspace_edition then
+                    return c.workspace_edition
+                end
+            elseif c.edition then
+                return c.edition
+            elseif c.inherits then
+                if c.workspace_edition then
+                    return c.workspace_edition
+                end
+                inherit = true
+            else
+                return "2015"
+            end
+        end
+        local up = path.parent(dir)
+        if up == nil or up == dir then
+            break
+        end
+        dir = up
+    end
+    if inherit then
+        return NEWEST_EDITION
+    end
+    return nil
+end
+
 -- Formats view `v`'s buffer, in a task. Returns true, or false and why
 -- (nil why: nothing formats it, said only when asked).
 local function format_view(ed, v)
@@ -146,11 +204,14 @@ local function format_view(ed, v)
         indent_tabs = tabs,
     }
     local start = path.start()
-    if file and string.sub(file, 1, #start + 1) == start .. "/" then
+    if file and under(file, start) and file ~= start then
         opts.cwd = path.parent(file)
     end
     local new, why
     local name = file or ("stdin." .. (lang or "txt"))
+    if lang == "rust" then
+        opts.rust_edition = rust_edition(ed, file) or opts.rust_edition
+    end
     if lang == "c" or lang == "cpp" then
         opts.clang_config = clang_config(ed, name, opts)
     end

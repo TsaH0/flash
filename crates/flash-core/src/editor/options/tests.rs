@@ -48,6 +48,41 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::CMDLINE_SUGGESTIONS, "cmdline-suggestions"),
             (OptionId::GUI_FONT, "gui-font"),
             (OptionId::GUI_FONT_SIZE, "gui-font-size"),
+            (OptionId::THEME, "theme"),
+            (OptionId::INLINE_DIAGNOSTICS, "inline-diagnostics"),
+            (
+                OptionId::INLINE_DIAGNOSTICS_SEVERITY,
+                "inline-diagnostics-severity",
+            ),
+            (
+                OptionId::INLINE_DIAGNOSTICS_OTHER_LINES,
+                "inline-diagnostics-other-lines",
+            ),
+            (
+                OptionId::INLINE_DIAGNOSTICS_MAX_LEN,
+                "inline-diagnostics-max-len",
+            ),
+            (
+                OptionId::INLINE_DIAGNOSTICS_PREFIX,
+                "inline-diagnostics-prefix",
+            ),
+            (OptionId::DIAGNOSTIC_SIGNS, "diagnostic-signs"),
+            (OptionId::TOAST_POSITION, "toast-position"),
+            (OptionId::TOAST_BORDER, "toast-border"),
+            (OptionId::TOAST_ICONS, "toast-icons"),
+            (OptionId::TOAST_TIMEOUT_MS, "toast-timeout-ms"),
+            (OptionId::TOAST_MAX, "toast-max"),
+            (OptionId::NOTIFICATIONS, "notifications"),
+            (OptionId::SCROLLOFF, "scrolloff"),
+            (OptionId::COLOR_COLUMN, "color-column"),
+            (OptionId::INDENT_GUIDES, "indent-guides"),
+            (OptionId::RENDER_WHITESPACE, "render-whitespace"),
+            (OptionId::POPUP_BORDER, "popup-border"),
+            (OptionId::STATUSLINE_DIAGNOSTICS, "statusline-diagnostics"),
+            (OptionId::STATUSLINE_SEPARATOR, "statusline-separator"),
+            (OptionId::GUI_CURSOR_ANIMATION, "gui-cursor-animation"),
+            (OptionId::PICKER_STYLE, "picker-style"),
+            (OptionId::TERMINAL_ESC_TIMEOUT_MS, "terminal-esc-timeout-ms"),
         ]
     );
     assert!(
@@ -89,6 +124,7 @@ fn values_parse_format_and_validate() {
 #[test]
 fn registering_removing_and_owners() {
     let mut o = Options::with_builtins();
+    let builtins = o.iter().count();
     let plugin = Owner(7);
     let kind = OptionKind::Int { min: 0, max: 3 };
     assert_eq!(
@@ -120,7 +156,7 @@ fn registering_removing_and_owners() {
     o.remove_owner(plugin);
     assert_eq!((o.id("a"), o.id("b")), (None, None));
     assert!(o.info(b).is_none());
-    assert_eq!(o.iter().count(), 31, "built-ins stay");
+    assert_eq!(o.iter().count(), builtins, "built-ins stay");
 }
 
 #[test]
