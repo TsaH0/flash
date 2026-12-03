@@ -410,6 +410,12 @@ fn pump(ed: &mut Editor, plugins: &mut Plugins) -> Vec<PathBuf> {
                     plugins.serve(ed, by, op);
                 }
                 flash_core::Request::Open { path, .. } => opened.push(path),
+                // The I/O worker's reload, played here (Stage 14a).
+                flash_core::Request::Reload { doc, path, force } => {
+                    any = true;
+                    let loaded = flash_core::file::load(&path);
+                    ed.reloaded(doc, path, force, loaded);
+                }
                 // The picker worker, played here (Stage 13c D5).
                 flash_core::Request::PickerMatch(job) => {
                     any = true;
@@ -1356,6 +1362,352 @@ fn a_plugin_keeps_files_in_its_own_data_directory_without_a_grant() {
     );
 }
 
+// ---- Stage 14: the agent harness, with a fake Claude Code ----
+
+/// A fake `claude -p --input-format stream-json ...`: for each prompt it
+/// streams a reply, "edits" `file` (writes "two"), reports a failed Bash
+/// call and ends the turn; a prompt saying "slow" waits 10 s before its
+/// end (to be stopped). Its arguments go to `args.txt`.
+fn fake_claude(dir: &Path, file: &Path) -> PathBuf {
+    let script = dir.join("fake-claude");
+    let f = file.display();
+    fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+echo "$@" >> "{dir}/args.txt"
+while IFS= read -r line; do
+  echo "$line" >> "{dir}/stdin.txt"
+  echo '{{"type":"system","subtype":"init","session_id":"s-1","model":"fake-model"}}'
+  echo '{{"type":"stream_event","event":{{"type":"message_start","message":{{"id":"m1"}}}}}}'
+  echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"I will "}}}}}}'
+  echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"edit it."}}}}}}'
+  echo '{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"text","text":"I will edit it."}}]}}}}'
+  printf 'two\n' > "{f}"
+  echo '{{"type":"assistant","message":{{"id":"m2","content":[{{"type":"tool_use","id":"t1","name":"Edit","input":{{"file_path":"{f}","old_string":"one","new_string":"two"}}}}]}}}}'
+  echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"ok"}}]}}}}'
+  echo '{{"type":"assistant","message":{{"id":"m3","content":[{{"type":"tool_use","id":"t2","name":"Bash","input":{{"command":"false"}}}}]}}}}'
+  echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t2","content":"exit 1","is_error":true}}]}}}}'
+  echo '{{"type":"assistant","message":{{"id":"m4","content":[{{"type":"text","text":"Done."}}]}}}}'
+  case "$line" in *slow*) sleep 10 ;; esac
+  echo '{{"type":"result","subtype":"success","is_error":false,"result":"Done.","total_cost_usd":0.0123,"num_turns":3,"session_id":"s-1"}}'
+done
+"#,
+            dir = dir.display()
+        ),
+    )
+    .unwrap();
+    std::process::Command::new("chmod")
+        .args(["+x", &script.display().to_string()])
+        .status()
+        .unwrap();
+    script
+}
+
+/// Job events as the test runner forwards them.
+type JobEvents = std::sync::mpsc::Receiver<(Owner, u64, flash_core::procjob::JobEvent)>;
+
+/// An editor with `a.txt` ("one\n") open and the bundled plugins, the
+/// agent granted `run:<fake>`, a real job runner; and its job events.
+fn agent_session() -> (
+    tempfile::TempDir,
+    PathBuf,
+    PathBuf,
+    Editor,
+    Plugins,
+    JobEvents,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let file = t.join("a.txt");
+    fs::write(&file, "one\n").unwrap();
+    let fake = fake_claude(&t, &file);
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{}\"]\n",
+            fake.display(),
+            t.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    ed.opened(file.clone(), flash_core::file::load(&file));
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join("trash"),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    plugins.set_jobs(crate::procs::Jobs::new(move |o, id, e| {
+        tx.send((o, id, e)).is_ok()
+    }));
+    plugins.load_init(&mut ed, None);
+    (dir, t, fake, ed, plugins, rx)
+}
+
+#[test]
+fn the_agent_streams_a_turn_notes_its_edits_and_reloads_the_file() {
+    let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
+    let file = t.join("a.txt");
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    // Its dock opens (loading it), then the program is pointed at the fake.
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("fix it"),
+            ..Context::default()
+        },
+    );
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.panels()
+            .next()
+            .is_some_and(|_| pane(ed, 1).contains("turns"))
+    });
+    let log = pane(&ed, 1);
+    assert!(log.contains("▶ You") && log.contains("fix it\n"), "{log}");
+    assert_eq!(
+        log.matches("I will edit it.").count(),
+        1,
+        "streamed once: {log}"
+    );
+    assert!(
+        log.contains(&format!("  ⚙ Edit {}\n", file.display())),
+        "{log}"
+    );
+    assert!(log.contains("  ⚙ Bash false\n    ✗ exit 1\n"), "{log}");
+    assert!(log.contains("Done.\n  — 3 turns · $0.0123\n"), "{log}");
+    // The prompt as Claude Code reads it.
+    let stdin = fs::read_to_string(t.join("stdin.txt")).unwrap();
+    assert_eq!(
+        stdin.lines().next().map(|l| format!("{l}\n")).unwrap(),
+        "{\"message\":{\"content\":\"fix it\",\"role\":\"user\"},\"type\":\"user\"}\n"
+    );
+    let args = fs::read_to_string(t.join("args.txt")).unwrap();
+    assert!(
+        args.starts_with("-p --input-format stream-json --output-format stream-json --verbose")
+            && args.contains("--permission-mode acceptEdits"),
+        "{args}"
+    );
+    // The open buffer took the file's new text.
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.document(doc).unwrap().text() == "two\n"
+    });
+    // Stopped mid-turn, the next prompt starts it again on the session.
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("slow"),
+            ..Context::default()
+        },
+    );
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).matches("Done.").count() == 2
+    });
+    ed.run_named("agent-stop", &Context::default());
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("— stopped")
+    });
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("again"),
+            ..Context::default()
+        },
+    );
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).matches("turns").count() == 2
+    });
+    assert!(
+        !pane(&ed, 1).contains("the agent stopped"),
+        "{}",
+        pane(&ed, 1)
+    );
+    let args = fs::read_to_string(t.join("args.txt")).unwrap();
+    assert!(
+        args.lines().nth(1).unwrap().ends_with("--resume s-1"),
+        "{args}"
+    );
+}
+
+#[test]
+fn the_agent_without_its_grant_says_what_to_allow() {
+    let (_d, _t, fake, mut ed, mut plugins, rx) = agent_session();
+    ed.load_config("config.toml", Some("[plugins.agent]\nallow = []\n"));
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("hi"),
+            ..Context::default()
+        },
+    );
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("  ! ")
+    });
+    let log = pane(&ed, 1);
+    assert!(
+        log.contains("may not run") && log.contains("[plugins.agent] allow"),
+        "{log}"
+    );
+}
+
+/// The agent's protocol module: line splitting, and Claude Code's and pi's
+/// events normalized.
+#[test]
+fn the_agent_protocols_decode_to_one_event_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("m");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"m\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("protocol.luau"),
+        include_str!("../../../plugins/agent/protocol.luau"),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r#"local ed = ...
+        local proto = require("./protocol")
+        local function show(events)
+            local out = {}
+            for _, e in ipairs(events) do
+                local bits = { e.kind }
+                for _, k in ipairs({ "text", "name", "path", "id", "cost", "turns", "error", "session" }) do
+                    if e[k] ~= nil then
+                        bits[#bits + 1] = k .. "=" .. tostring(e[k])
+                    end
+                end
+                out[#out + 1] = table.concat(bits, ",")
+            end
+            return table.concat(out, ";")
+        end
+        ed:command("go", "", function(ed)
+            local r = {}
+            -- Lines split across chunks, CRLF, blank lines.
+            local split = proto.lines()
+            local a = split('{"a":1}\n{"b"')
+            local b = split(':2}\r\n\n')
+            r[#r + 1] = #a .. #b .. a[1] .. b[1]
+            -- pi: deltas, an edit's path, its result, the cost, the end.
+            local pi = proto.pi.decoder()
+            local ev = {}
+            for _, line in ipairs({
+                '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}',
+                '{"type":"message_update","usage":{"cost":{"total":0.002}},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Hi"}}',
+                '{"type":"message_end","message":{"role":"assistant"}}',
+                '{"type":"tool_execution_start","toolCallId":"c1","toolName":"edit","args":{"path":"src/a.rs","oldText":"x"}}',
+                '{"type":"tool_execution_end","toolCallId":"c1","toolName":"edit","result":{"content":[{"type":"text","text":"bad"}]},"isError":true}',
+                '{"type":"agent_end","messages":[]}',
+                '{"type":"agent_settled","aborted":false}',
+                '{"type":"response","command":"set_model","success":false,"error":"no such model"}',
+                'not json',
+            }) do
+                for _, e in ipairs(pi(line)) do
+                    ev[#ev + 1] = e
+                end
+            end
+            r[#r + 1] = show(ev)
+            -- Claude: a tool result given as blocks; an error result.
+            local c = proto.claude.decoder()
+            ev = {}
+            for _, line in ipairs({
+                '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}],"is_error":false}]}}',
+                '{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t8","name":"Write","input":{"file_path":"/x/y.md","content":"z"}}]}}',
+                '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":9}',
+            }) do
+                for _, e in ipairs(c(line)) do
+                    ev[#ev + 1] = e
+                end
+            end
+            r[#r + 1] = show(ev)
+            r[#r + 1] = proto.summary({ name = "Bash", input = { command = "ls  -la\n/tmp" } })
+            r[#r + 1] = table.concat(proto.claude.command({ program = "c", model = "m", allowed_tools = { "Read" } }), " ")
+            r[#r + 1] = table.concat(proto.pi.command({}), " ")
+            ed:notify(table.concat(r, "|"))
+        end)"#,
+    )
+    .unwrap();
+    let (mut ed, mut plugins) = started(None);
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    ed.run_named("go", &Context::default());
+    assert_eq!(
+        ed.message(),
+        [
+            "11{\"a\":1}{\"b\":2}",
+            "text,text=Hi;tool,name=edit,path=src/a.rs,id=c1;tool_result,text=bad,id=c1,error=true;\
+             done,cost=0.002;error,text=no such model",
+            "tool_result,text=a\nb,id=t9,error=false;tool,name=Write,path=/x/y.md,id=t8;\
+             done,turns=9,error=error_max_turns",
+            "Bash ls -la /tmp",
+            "c -p --input-format stream-json --output-format stream-json --verbose \
+             --include-partial-messages --model m --allowedTools Read",
+            "pi --mode rpc --no-session",
+        ]
+        .join("|")
+    );
+}
+
+/// Another plugin is an agent backend: it provides `agent.backend.echo`
+/// and emits `echo:agent-event`s, and the agent's dock shows its turn.
+#[test]
+fn a_plugin_can_be_the_agents_backend() {
+    let (_d, t, _fake, mut ed, mut plugins, rx) = agent_session();
+    let echo = t.join("echo.luau");
+    fs::write(
+        &echo,
+        r#"local ed = ...
+        ed:provide("agent.backend.echo", {
+            start = function(ed, opts) STARTED = true end,
+            send = function(ed, text)
+                ed:emit("agent-event", { kind = "text", text = "echo: " .. text })
+                ed:emit("agent-event", { kind = "tool", name = "Write", path = "/tmp/x", input = {} })
+                ed:emit("agent-event", { kind = "done", turns = 1 })
+            end,
+            stop = function(ed) end,
+        })"#,
+    )
+    .unwrap();
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: echo });
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(flash_core::Scope::Global, "agent-backend", "echo")
+        .unwrap();
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("hello"),
+            ..Context::default()
+        },
+    );
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("— 1 turn")
+    });
+    let log = pane(&ed, 1);
+    assert!(
+        log.contains("◆ echo\necho: hello\n  ⚙ Write /tmp/x\n  — 1 turn\n"),
+        "{log}"
+    );
+}
+
 // ---- Stage 13b T4: ed:spawn jobs ----
 
 /// A session whose plugin `p` (granted `run:sh` and reads of its
@@ -1406,11 +1758,18 @@ fn until(
 ) {
     let start = std::time::Instant::now();
     while !done(ed) {
-        assert!(start.elapsed() < Duration::from_secs(5), "{}", ed.message());
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{} / {:?}",
+            ed.message(),
+            ed.panels().next().map(|_| pane(ed, 1))
+        );
         pump(ed, plugins);
         while let Ok((o, id, e)) = rx.try_recv() {
             plugins.job_event(o, id, e);
         }
+        // Timers due now (a plugin's `ed:after(0, ...)`).
+        ed.tick_at(ed.now());
         pump(ed, plugins);
         std::thread::sleep(Duration::from_millis(2));
     }

@@ -653,7 +653,10 @@ impl Host {
             first = false;
             fx = fx.or(self.resume(editor, id, answer));
         }
-        fx
+        // What timers, job callbacks and tasks queued (a plugin's event, a
+        // buffer it changed) reaches the hooks now, not at the next key
+        // (Stage 14a).
+        fx.or(editor.flush_events())
     }
 
     /// Queues the answer for `owner`'s `ticket` (an answer the frontend

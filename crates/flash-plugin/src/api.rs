@@ -671,6 +671,19 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             Ok(true)
         },
     );
+    // `ed:refresh_segments()` (Stage 14a): the plugin's segments are made
+    // again at the end of this operation (its own state changed).
+    reg.add_method_mut("refresh_segments", |lua, ed, ()| {
+        ed.refresh_segments_of(ed.acting());
+        noted(
+            lua,
+            flash_core::Effects {
+                message: true,
+                ..flash_core::Effects::default()
+            },
+        );
+        Ok(())
+    });
     // ---- Tasks, asking the user, timers (Stage 13a-2 T5) ----
     // `ed:task(fn)`: `fn(ed)` as a coroutine, started at the next resume.
     reg.add_method_mut("task", |lua, ed, f: Function| {

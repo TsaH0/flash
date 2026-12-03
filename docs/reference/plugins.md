@@ -85,6 +85,7 @@ refused with `offsets are whole numbers`.
 | `on(kinds, fn)` | | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
 | `notify(text)` | | The status line message. |
 | `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
+| `refresh_segments()` | | The plugin's segments are made again at the end of this operation, though their view, revision and mode did not change (Stage 14a; its own state did, as Emacs's `force-mode-line-update`). |
 | `segment(name, fn)` | true | A status-line segment (Stage 13c): `fn(ed, view)` returns its text (cut to 64 cells) or nil, drawn after the position and before the message, in the order added. It runs again only when the focused view, its document's revision or its mode changed, under the hook budget; it should only read. When the message needs the room, segments are dropped from the right. `segment(name, nil)` removes it; a name belongs to the plugin that added it. |
 | `pending()` | table or nil | The unfinished key sequence (Stage 13c): `{keys = {"space", ...}, next = {{key, command?, doc?, prefix}, ...}}`, each key that may follow it in key order with the command it runs (none for a prefix only) and whether more keys may follow. |
 | `diagnostics(v)` | list | The document's diagnostics as they stand now (Stage 13c), by start: `{line, col, end_line, end_col, start, end, severity, message}`, lines and byte columns from 0, `severity` one of `"error"`, `"warning"`, `"info"`, `"hint"`. At most 10,000. |
@@ -387,6 +388,10 @@ long-lived program and returns a `Job` at once (it is not a task call).
   output in chunks, in order per stream.
 - **Exit:** `on_exit(ed, code, signal, error)` comes after both streams
   end; `error` says why a job never started.
+- **Budget:** each callback runs under the hook budget (1 ms), as an
+  Emacs process filter should be quick: queue the chunk and do the work
+  in `ed:after(0, fn)`, which runs under the command budget (the agent
+  does this).
 - **The `Job`:** `job:write(text)` (written on the job's own thread),
   `job:close_stdin()`, `job:kill()` and `job:running()`.
 - **Limits:** at most 8 jobs per plugin; a job past 64 MiB of output is
@@ -514,6 +519,42 @@ grants and loads on the first pending sequence (its manifest's
 after them) are drawn in `ui.todo`, `ui.todo.fixme` and `ui.todo.note`
 in the lines on screen, and `space T` picks one of the buffer's and goes
 to it. No grants; it loads on first use, so the highlights start then.
+
+**Agent** (`space a`): a coding-agent harness, as Emacs's gptel and
+agent-shell. A dock on the right holds the conversation.
+- **Keys in the dock:** `i` (or `a`, `ret`) asks; `C-c` stops the turn;
+  `n` starts a new session; `F` opens the agent's edited files
+  (`agent-files`); `q` closes the dock (the session goes on).
+- **Commands:** `agent-ask [text]`, `agent-ask-selection` (the selection,
+  or the cursor's line, with its file and line numbers, then a
+  question), `agent-stop`, `agent-new`.
+- **The transcript:** your prompt, the reply streamed as it comes, one
+  `⚙` line per tool call (`✗` and the first line of a failed one), and
+  each turn's count and cost. While it works, the status line shows
+  `⚙ agent`.
+- **Edits:** a file-editing tool's file (Claude Code's `Edit`,
+  `MultiEdit`, `Write`, `NotebookEdit`; pi's `edit`, `write`) is sent to
+  other plugins as `agent:edited` `{path, tool}`. At the end of the turn,
+  `agent:done` `{files, cost?, error?}` is sent, and open, unmodified
+  buffers of those files are reloaded.
+- **Backends** (option `agent-backend`):
+  - `claude` (the default) runs `claude -p --input-format stream-json
+    --output-format stream-json --verbose --include-partial-messages`
+    with `--permission-mode` from `agent-permission-mode` (default
+    `acceptEdits`) and `--model` from `agent-model`. A stop kills it,
+    and the next prompt starts it again with `--resume <session>`.
+  - `pi` runs `pi --mode rpc --no-session`; a stop sends `abort`.
+  - Any other name `x` uses another plugin's service `agent.backend.x`
+    (`start(ed, opts)`, `send(ed, text)`, `stop(ed)`), whose events come
+    as plugin events named `<its name>:agent-event`, each a table
+    `{kind = "init" | "text" | "thinking" | "tool" | "tool_result" |
+    "done" | "error", ...}` (see `plugins/agent/protocol.luau`).
+  - `agent-program` names the program, if not `claude` or `pi`.
+- **Its service** `agent`: `ask(ed, text)`, `edited(ed)` (`{{path,
+  edits}}` this session), `busy(ed)`.
+- **Grants:** none by default. Add the program and a read grant for
+  where it runs (Flash's start directory):
+  `[plugins.agent] allow = ["run:claude", "fs.read:."]`.
 
 **CP** (`space t`): competitive programming.
 - **Layout:** a problem is `./problems/<name>/` with `main.cpp` or
