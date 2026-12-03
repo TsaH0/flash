@@ -100,7 +100,8 @@ editor; `plugins/lines.luau` is a complete example.
 ## Events
 
 `ed:on(kinds, fn)` calls `fn(ed, events)` after each batch of editor
-events. Each event is a table:
+events, with only the events of the kinds it named (Stage 14). Each
+event is a table:
 
 | `kind` | Other fields |
 |---|---|
@@ -555,6 +556,35 @@ agent-shell. A dock on the right holds the conversation.
 - **Grants:** none by default. Add the program and a read grant for
   where it runs (Flash's start directory):
   `[plugins.agent] allow = ["run:claude", "fs.read:."]`.
+
+**Agent files** (`space A`): which files agents edited, what changed,
+and a way back.
+- **The float:** each file with its edits and lines added and removed,
+  newest first, beside the selected file's diff against its content
+  before the agent. `ret` opens it; `r` reverts it to that content
+  (asks first); `x` forgets it; `c` forgets them all (and empties the
+  log); `R` refreshes; `q` closes.
+- **In the files' buffers,** changed lines carry a `▎` (`▁` above removed
+  lines) in `ui.sign.agent`, and the status line says `✎ agent`.
+- **Where edits come from:** the agent plugin's `agent:edited` events
+  (it loads agent-files when it loads), and `edits.jsonl` in
+  agent-files' own directory (`~/.local/share/flash/plugins/agent-files/`),
+  one `{"path": ..., "tool": ...}` per line, polled each second (option
+  `agent-files-log`). Claude Code run outside Flash can feed it with a
+  `PostToolUse` hook in its `settings.json`:
+
+  ```json
+  {"hooks": {"PostToolUse": [{"matcher": "Edit|MultiEdit|Write",
+    "hooks": [{"type": "command", "command":
+      "jq -c '{path: .tool_input.file_path, tool: .tool_name}' >> ~/.local/share/flash/plugins/agent-files/edits.jsonl"}]}]}}
+  ```
+- **The content before** is the open buffer's text when the first edit
+  is reported (an open buffer keeps it until the agent's turn ends),
+  else the file in git's index (with `run:git`), else unknown (no diff,
+  no revert).
+- **Grants:** none by default. It uses `fs.read:.` (diffs), `fs.write:.`
+  (revert), `open:.` and `run:git`.
+- **Its service** `agent-files`: `files(ed)` (`{{path, edits, known}}`).
 
 **CP** (`space t`): competitive programming.
 - **Layout:** a problem is `./problems/<name>/` with `main.cpp` or
