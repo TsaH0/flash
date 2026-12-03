@@ -160,10 +160,14 @@ pub fn job_for(editor: &Editor, owner: Owner, op: FsOpKind, places: &Places) -> 
             _ => None,
         })
         .collect();
-    // Its own data directory, always (Stage 14a); made on first use.
+    // Its own data directory, always (Stage 14a); made when an operation
+    // reaches into it, never otherwise (a plugin that does not use it
+    // leaves no directory behind).
     if let Some(name) = editor.owner_name(owner) {
         let own = places.plugin_data(name);
-        let _ = fs::create_dir_all(&own);
+        if op.paths().iter().any(|(_, p)| p.starts_with(&own)) {
+            let _ = fs::create_dir_all(&own);
+        }
         let own = fs::canonicalize(&own).unwrap_or(own);
         grants.push((flash_core::FsOp::Read, own.clone()));
         grants.push((flash_core::FsOp::Write, own));
