@@ -313,6 +313,8 @@ local function send(ed)
         return
     end
     S.sending = true
+    -- This draft's: another may be open by the time the send ends.
+    local compose, extra = S.compose, S.extra
     ed:task(function(ed)
         local sent, ok, err = pcall(b.send, ed, opts(ed), raw)
         S.sending = false
@@ -323,17 +325,19 @@ local function send(ed)
             ed:notify("mail: not sent: " .. tostring(err))
             return
         end
-        close_compose(ed)
+        if S.compose == compose and S.extra == extra then
+            close_compose(ed)
+            S.extra = {}
+            reopen(ed)
+        end
         ed:toast("mail: sent to " .. (d.headers.To ~= "" and d.headers.To or d.headers.Cc))
-        reopen(ed)
         -- A reply marks what it answered.
-        if S.extra["In-Reply-To"] and S.extra["In-Reply-To"] ~= "" then
-            local id = string.match(S.extra["In-Reply-To"], "^<(.*)>$")
+        if extra["In-Reply-To"] and extra["In-Reply-To"] ~= "" then
+            local id = string.match(extra["In-Reply-To"], "^<(.*)>$")
             if id then
                 b.tag(ed, opts(ed), { "id:" .. id }, { "replied" }, {})
             end
         end
-        S.extra = {}
     end)
 end
 
