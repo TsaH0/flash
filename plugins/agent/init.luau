@@ -167,7 +167,7 @@ local function on_event(ed, e)
         S.think = ed:toast("agent: thinking…", { ms = 1500, id = S.think })
     elseif e.kind == "tool" then
         line_start(ed)
-        put(ed, "  ⚙ " .. proto.summary(e) .. "\n", "ui.virtual-text")
+        put(ed, "  ▸ " .. proto.summary(e, path.start()) .. "\n", "ui.virtual-text")
         local p = absolute(e.path)
         if p then
             S.edited[p] = (S.edited[p] or 0) + 1
@@ -436,6 +436,7 @@ local function open_panel(ed)
         focus = 1,
     })
     local v = ed:panel_pane(S.panel, 1)
+    ed:set("soft-wrap", true, v)
     S.unmarked = {}
     -- The whole log restyled: markers stay with the document, but a
     -- range appended while nothing showed it was never marked.
@@ -555,7 +556,7 @@ ed:bind_local(S.log, "normal", {
 
 ed:segment("agent", function(ed, v)
     if S.busy then
-        return "⚙ agent"
+        return "● agent"
     end
     return nil
 end)
