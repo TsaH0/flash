@@ -233,9 +233,26 @@ local function close_compose(ed)
     S.compose = nil
 end
 
+-- After a draft is sent or abandoned: the mail float again, if writing
+-- closed it.
+local function reopen(ed)
+    if S.reopen then
+        S.reopen = false
+        open_panel(ed)
+        ed:task(function(ed)
+            search(ed, S.query or ed:get("mail-query"), 1)
+        end)
+    end
+end
+
 -- Opens the draft `text` (with `extra` headers kept aside) for writing.
+-- The mail float closes (a float covers a dock), and comes back after.
 local function compose(ed, text, extra)
     close_compose(ed)
+    if alive(ed) then
+        S.reopen = true
+        close_panel(ed)
+    end
     ed:set_text(S.draft, text)
     S.extra = extra or {}
     S.compose = ed:panel({
@@ -302,6 +319,7 @@ local function send(ed)
         end
         close_compose(ed)
         ed:toast("mail: sent to " .. (d.headers.To ~= "" and d.headers.To or d.headers.Cc))
+        reopen(ed)
         -- A reply marks what it answered.
         if S.extra["In-Reply-To"] and S.extra["In-Reply-To"] ~= "" then
             local id = string.match(S.extra["In-Reply-To"], "^<(.*)>$")
@@ -416,6 +434,7 @@ end
 function actions.abandon(ed)
     close_compose(ed)
     S.extra = {}
+    reopen(ed)
 end
 
 ed:command("mail", "Toggle the mail float (space m)", function(ed, arg)

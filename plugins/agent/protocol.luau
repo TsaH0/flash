@@ -287,8 +287,9 @@ function M.pi.decoder()
     end
 end
 
--- A one-line summary of a tool call, for the transcript.
-function M.summary(e)
+-- A one-line summary of a tool call, for the transcript; a path under
+-- `base` is shown relative to it.
+function M.summary(e, base)
     local input = e.input or {}
     local what = e.path
         or input.command
@@ -300,6 +301,9 @@ function M.summary(e)
         or input.description
         or ""
     what = string.gsub(tostring(what), "%s+", " ")
+    if base and string.sub(what, 1, #base + 1) == base .. "/" then
+        what = string.sub(what, #base + 2)
+    end
     if #what > 80 then
         what = string.sub(what, 1, 77) .. "..."
     end

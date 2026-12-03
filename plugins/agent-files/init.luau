@@ -178,7 +178,7 @@ local function show_diff(ed)
         text = "(no files edited by an agent yet)"
     else
         local c, why = compare(ed, f)
-        local head = f.path .. "\n" .. f.edits .. (f.edits == 1 and " edit" or " edits")
+        local head = relative(f.path) .. "\n" .. f.edits .. (f.edits == 1 and " edit" or " edits")
             .. (f.how and (", before: " .. (f.how == "git" and "git's index" or "its buffer")) or "")
             .. "\n\n"
         if c == nil then
