@@ -78,7 +78,10 @@ pub(crate) struct Shared {
     pub(crate) errors: std::cell::RefCell<std::collections::HashMap<Owner, String>>,
     /// The home directory and the one Flash started in, for `path.home()`
     /// and `path.start()` (set by the frontend; the environment's until).
-    pub(crate) places: std::cell::RefCell<(std::path::PathBuf, std::path::PathBuf)>,
+    /// Home, the start directory, and the data directory ($XDG_DATA_HOME):
+    /// plugins' own data lives under `<data>/flash/plugins/<name>`.
+    pub(crate) places:
+        std::cell::RefCell<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)>,
     /// The user's shell, for `path.shell()` (Stage 13d-2): `$SHELL`, else
     /// `sh`.
     pub(crate) shell: std::cell::RefCell<String>,
@@ -241,6 +244,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     // Stage 13b: no grant, no I/O.
     globals.raw_set("json", crate::libs::json_library(&lua)?)?;
     globals.raw_set("hash", crate::libs::hash_library(&lua)?)?;
+    globals.raw_set("time", crate::libs::time_library(&lua)?)?;
     lua.sandbox(true)?;
     lua.set_memory_limit(limits.memory)?;
     let shared = Rc::new(Shared {
@@ -264,12 +268,19 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
         loaded: std::cell::RefCell::new(Vec::new()),
         costs: std::cell::RefCell::new(std::collections::HashMap::new()),
         errors: std::cell::RefCell::new(std::collections::HashMap::new()),
-        places: std::cell::RefCell::new((
-            std::env::var_os("HOME")
+        places: std::cell::RefCell::new({
+            let home = std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
-                .map_or_else(|| "/".into(), std::path::PathBuf::from),
-            std::env::current_dir().unwrap_or_else(|_| "/".into()),
-        )),
+                .map_or_else(|| "/".into(), std::path::PathBuf::from);
+            let data = std::env::var_os("XDG_DATA_HOME")
+                .filter(|d| !d.is_empty())
+                .map_or_else(|| home.join(".local/share"), std::path::PathBuf::from);
+            (
+                home,
+                std::env::current_dir().unwrap_or_else(|_| "/".into()),
+                data,
+            )
+        }),
         shell: std::cell::RefCell::new(
             std::env::var("SHELL")
                 .ok()
@@ -366,6 +377,19 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     })?;
     crate::api::register_editor(&lua)?;
     Ok((lua, shared))
+}
+
+/// `p` as the exact path string plugins use (a non-UTF-8 name's form).
+pub(crate) fn encode_path(p: &std::path::Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        flash_core::fsjob::encode_path(p.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        p.to_string_lossy().into_owned()
+    }
 }
 
 /// `path` (Stage 13a-2, design §10): string helpers, no I/O, no grant:

@@ -123,6 +123,20 @@ impl Places {
         }
     }
 
+    /// The data directory: `$XDG_DATA_HOME` (else `~/.local/share`), the
+    /// trash's parent.
+    pub fn data(&self) -> PathBuf {
+        self.trash
+            .parent()
+            .map_or_else(|| self.home.join(".local/share"), Path::to_path_buf)
+    }
+
+    /// Plugin `name`'s own directory (Stage 14a): `<data>/flash/plugins/
+    /// <name>`. Every plugin may read and write its own, ungranted.
+    pub fn plugin_data(&self, name: &str) -> PathBuf {
+        self.data().join("flash/plugins").join(name)
+    }
+
     /// A grant's directory, absolute (resolved through links when it
     /// exists, as checked paths are).
     pub fn resolve(&self, dir: &GrantDir) -> PathBuf {
@@ -137,7 +151,7 @@ impl Places {
 
 /// The job for plugin `owner`'s `op`: its `fs` grants resolved.
 pub fn job_for(editor: &Editor, owner: Owner, op: FsOpKind, places: &Places) -> FsJob {
-    let grants = editor
+    let mut grants: Vec<(flash_core::FsOp, PathBuf)> = editor
         .plugin_grants(owner)
         .caps
         .iter()
@@ -146,6 +160,14 @@ pub fn job_for(editor: &Editor, owner: Owner, op: FsOpKind, places: &Places) -> 
             _ => None,
         })
         .collect();
+    // Its own data directory, always (Stage 14a); made on first use.
+    if let Some(name) = editor.owner_name(owner) {
+        let own = places.plugin_data(name);
+        let _ = fs::create_dir_all(&own);
+        let own = fs::canonicalize(&own).unwrap_or(own);
+        grants.push((flash_core::FsOp::Read, own.clone()));
+        grants.push((flash_core::FsOp::Write, own));
+    }
     FsJob {
         op,
         grants,
