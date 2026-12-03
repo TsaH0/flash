@@ -1271,3 +1271,27 @@ fn a_hook_gets_only_the_kinds_it_named() {
     press(&mut ed, "i x esc");
     assert_eq!(run(&mut ed, "seen"), "document");
 }
+
+/// Stage 14: `ed:off` removes the plugin's own hook (remove-hook).
+#[test]
+fn a_hook_is_removed_with_off_by_its_plugin_only() {
+    let (mut ed, view) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        N = 0
+        HOOK = ed:on("document", function(ed, events) N = N + 1 end)
+        ed:command("off", "", function(ed) ed:notify(tostring(ed:off(HOOK)) .. tostring(ed:off(HOOK))) end)
+        ed:command("n", "", function(ed) ed:notify(tostring(N)) end)
+        ed:provide("leak", { hook = function(ed) return 1 end })"#,
+    )
+    .unwrap();
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    press(&mut ed, "i x esc");
+    assert_eq!(run(&mut ed, "n"), "1");
+    assert_eq!(run(&mut ed, "off"), "truefalse");
+    press(&mut ed, "i y esc");
+    assert_eq!(run(&mut ed, "n"), "1", "removed");
+}

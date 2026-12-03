@@ -82,7 +82,8 @@ refused with `offsets are whole numbers`.
 | `mark(v, ranges, scope, {read_only?})` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. With `read_only = true` (Stage 13c), an edit that changes text inside a range is refused whole ("that text is read-only"): typing at either end goes in, a delete or replace across it does not. Undo is refused the same way. The plugin's own `set_text` still replaces its buffer. |
 | `decorate(v, items)` | count | Line decorations (Stage 13c), each item `{line, sign?, sign_scope?, line_scope?, text?, text_scope?}`: a one-character sign in the sign column (default scope `ui.sign.changed`), the whole row in `line_scope`, and end-of-line text (one line, at most 256 bytes; default `ui.virtual-text`). Markers in the plugin's namespace: they follow their lines through edits, and `unmark` removes them. The `sign-column` option (`auto`, `yes`, `no`) shows the column; `auto` while the document has a sign. |
 | `unmark(v)` | count | Removes the plugin's markers from the view's document. |
-| `on(kinds, fn)` | | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
+| `on(kinds, fn)` | Hook | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
+| `off(hook)` | boolean | Removes the plugin's own hook (Stage 14; Emacs's `remove-hook`). |
 | `notify(text)` | | The status line message. |
 | `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
 | `refresh_segments()` | | The plugin's segments are made again at the end of this operation, though their view, revision and mode did not change (Stage 14a; its own state did, as Emacs's `force-mode-line-update`). |
@@ -585,6 +586,31 @@ and a way back.
 - **Grants:** none by default. It uses `fs.read:.` (diffs), `fs.write:.`
   (revert), `open:.` and `run:git`.
 - **Its service** `agent-files`: `files(ed)` (`{{path, edits, known}}`).
+
+**Notes** (`space n`): Obsidian-style markdown notes, as Emacs's
+org-roam and markdown-mode.
+- **In a note** (a `.md` file), the lines on screen are styled: headings,
+  `**bold**`, `*italic*`, `~~struck~~`, `==highlighted==`, `` `code` ``,
+  `[[wikilinks]]` (a missing note's in `ui.notes.link.missing`), `#tags`,
+  quotes, done tasks and code blocks, with the markup dimmed
+  (`ui.notes.*` scopes).
+- **`g f`** on a link opens its note (made, with a heading, if missing):
+  `[[note]]`, `[[note#heading|alias]]`, `[[folder/note]]`, or a relative
+  `[text](other.md)`. Elsewhere `g f` does what it did (the plugin
+  overrides `goto-file` and runs it beneath).
+- **`space n`** then: `f` find a note; `n` new note; `d` today's daily
+  note (in `notes-daily-dir`, default `daily`); `b` the notes linking to
+  this one; `t` a tag, then a note with it; `l` insert a link; `x` toggle
+  the task on each cursor's line (a bullet or a line becomes a task);
+  `p` the reading view: the note rendered in a dock (headings
+  underlined, `☐`/`☑` tasks, `•` bullets, aligned tables, quotes, code),
+  following its edits; `ret` there follows a link, `q` closes it.
+- **The vault** is `notes-dir` (`~` allowed; default where Flash
+  started), indexed when the plugin loads (hidden directories skipped).
+  Option `notes-style` turns the styling off.
+- **Grants:** none by default: `[plugins.notes] allow = ["fs.read:.",
+  "fs.write:.", "open:."]` (the vault's directory).
+- **Its service** `notes`: `vault(ed)`, `render(ed, text)`.
 
 **CP** (`space t`): competitive programming.
 - **Layout:** a problem is `./problems/<name>/` with `main.cpp` or

@@ -645,9 +645,16 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
         };
         let owner = ed.acting();
         let body = hook_body(lua, owner, lua.create_registry_value(f)?, kinds)?;
-        ed.subscribe_filtered(kinds, filter, owner, body)
-            .map(drop)
-            .map_err(ext)
+        let id = ed
+            .subscribe_filtered(kinds, filter, owner, body)
+            .map_err(ext)?;
+        lua.create_any_userdata(crate::boundary::Hook(id))
+    });
+    // `ed:off(hook)` (Stage 14; Emacs's remove-hook): whether the
+    // plugin's hook was removed.
+    reg.add_method_mut("off", |_, ed, hook: AnyUserData| {
+        let id = hook.borrow::<crate::boundary::Hook>()?.0;
+        Ok(ed.unsubscribe_as(ed.acting(), id))
     });
     // `ed:segment(name, fn(ed, view) -> text?)` (Stage 13c D4): a
     // status-line segment, made again only when the focused view, its

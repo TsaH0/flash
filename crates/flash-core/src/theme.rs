@@ -250,7 +250,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 36] = [
+pub const UI_SCOPES: [&str; 48] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -294,6 +294,19 @@ pub const UI_SCOPES: [&str; 36] = [
     "ui.todo.note",
     // Lines an agent changed (Stage 14, agent-files).
     "ui.sign.agent",
+    // Markdown in notes (Stage 14, the notes plugin).
+    "ui.notes.heading",
+    "ui.notes.markup",
+    "ui.notes.code",
+    "ui.notes.bold",
+    "ui.notes.italic",
+    "ui.notes.strike",
+    "ui.notes.highlight",
+    "ui.notes.link",
+    "ui.notes.link.missing",
+    "ui.notes.tag",
+    "ui.notes.quote",
+    "ui.notes.done",
 ];
 
 impl Theme {

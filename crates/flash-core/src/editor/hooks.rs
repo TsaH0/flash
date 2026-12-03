@@ -322,6 +322,15 @@ impl Editor {
     }
 
     /// Ends a subscription. `false` if it was not live. O(live).
+    /// [`unsubscribe`](Self::unsubscribe) if `owner` subscribed `id`
+    /// (Stage 14: a plugin's `ed:off`, Emacs's `remove-hook`).
+    pub fn unsubscribe_as(&mut self, owner: Owner, id: HookId) -> bool {
+        if self.hooks.subs.get(id.0).is_none_or(|s| s.owner != owner) {
+            return false;
+        }
+        self.unsubscribe(id)
+    }
+
     pub fn unsubscribe(&mut self, id: HookId) -> bool {
         if self.hooks.subs.remove(id.0).is_none() {
             return false;

@@ -1165,7 +1165,7 @@ fn a_task_picks_an_item_and_gets_its_own_table_back() {
 
 #[test]
 fn which_key_loads_on_the_first_pending_sequence_and_follows_it() {
-    let mut ed = Editor::new(100, 30);
+    let mut ed = Editor::new(200, 30);
     crate::bundled::register(&mut ed);
     ed.load_config("config.toml", None);
     let doc = ed.open(Text::from("abc\n"), None);
@@ -1826,6 +1826,253 @@ fn agent_files_reads_edits_other_agents_logged() {
         "{}",
         ed.message()
     );
+}
+
+// ---- Stage 14: the notes plugin ----
+
+/// notes' markdown module: inline pieces, blocks, links, tags, rendering.
+#[test]
+fn notes_markdown_reads_obsidian_syntax() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("m");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"m\"\napi = 1\n").unwrap();
+    fs::write(
+        pkg.join("md.luau"),
+        include_str!("../../../plugins/notes/md.luau"),
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        r###"local ed = ...
+        local md = require("./md")
+        local function pieces(line)
+            local out = {}
+            for _, p in ipairs(md.inline(line)) do
+                out[#out + 1] = p.kind .. ":" .. string.sub(line, p.s, p.e)
+                    .. (p.target and ("->" .. p.target) or "") .. (p.url and ("@" .. p.url) or "")
+            end
+            return table.concat(out, " ")
+        end
+        ed:command("go", "", function(ed)
+            local r = {}
+            r[#r + 1] = pieces("see [[Big Idea#part|the idea]] and **bold** _it_ `x` #tag ==hi== [w](http://x) ~~s~~")
+            r[#r + 1] = pieces("snake_case_word and 2*3*4 #123 a#b")
+            local kinds = {}
+            for _, l in ipairs({ "## H", "- [x] done", "  - item", "3. three", "> [!note] Hey", "---", "| a | b |", "|---|:-:|", "```lua", "" }) do
+                local b = md.block(l)
+                kinds[#kinds + 1] = b.kind .. (b.level or "") .. (b.done and "+" or "") .. (b.callout or "") .. (b.separator and "s" or "") .. (b.lang or "")
+            end
+            r[#r + 1] = table.concat(kinds, ",")
+            local note = "---\ntags: x\n---\n# Title\nText [[A]] and [[b|B]] [[A#x]] #one\n```\n#notatag [[NotALink]]\n```\n- [ ] task #two\n"
+            r[#r + 1] = table.concat(md.links(note), ",") .. ";" .. table.concat(md.tags(note), ",")
+            local out = md.render("# Title\n\nSome **bold** and [[Note|alias]].\n- [x] done\n  - sub\n> quote\n| a | bb |\n|---|---|\n| ccc | d |\n```\ncode\n```")
+            r[#r + 1] = out.text
+            local l = out.links[1]
+            r[#r + 1] = string.sub(out.text, l[1] + 1, l[2]) .. "->" .. l.target
+            ed:notify(table.concat(r, "¦"))
+        end)"###,
+    )
+    .unwrap();
+    let (mut ed, mut plugins) = started(None);
+    plugins.serve(&mut ed, Owner::BUILTIN, PluginOp::Load { path: pkg });
+    ed.run_named("go", &Context::default());
+    let got: Vec<String> = ed.message().split('¦').map(str::to_owned).collect();
+    assert_eq!(
+        got[0],
+        "text:see  markup:[[ markup:Big Idea#part| link:the idea->Big Idea#part markup:]] \
+         text: and  markup:** bold:bold markup:** text:  markup:_ italic:it markup:_ text:  \
+         markup:` code:x markup:` text:  tag:#tag text:  markup:== mark:hi markup:== text:  \
+         markup:[ link:w@http://x markup:](http://x) text:  markup:~~ strike:s markup:~~"
+    );
+    // `*` emphasizes inside a word, `_` does not (CommonMark).
+    assert_eq!(
+        got[1],
+        "text:snake_case_word and 2 markup:* italic:3 markup:* text:4 #123 a#b"
+    );
+    assert_eq!(
+        got[2],
+        "heading2,task+,bullet,ordered,quotenote,hr,table,tables,fencelua,blank"
+    );
+    assert_eq!(got[3], "A,b;one,two");
+    assert_eq!(
+        got[4],
+        "Title\n═════\n\nSome bold and alias.\n☑ done\n  ◦ sub\n│ quote\n│ a   │ bb │\n├─────┼────┤\n│ ccc │ d  │\n  code"
+    );
+    assert_eq!(got[5], "alias->Note");
+}
+
+/// A vault with Home.md and Idea.md, Home open, notes granted the vault.
+fn notes_session() -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    fs::write(
+        t.join("Home.md"),
+        "# Home\nSee [[Idea]] and [[Missing]] #proj\n- [ ] a task\n",
+    )
+    .unwrap();
+    fs::write(
+        t.join("Idea.md"),
+        "# Idea\nback to [[Home|home]] #proj #other\n",
+    )
+    .unwrap();
+    fs::create_dir_all(t.join(".obsidian")).unwrap();
+    fs::write(t.join(".obsidian/Hidden.md"), "[[Home]]").unwrap();
+    let mut ed = Editor::new(120, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.notes]\nallow = [\"fs.read:{t}\", \"fs.write:{t}\", \"open:{t}\"]\n",
+            t = t.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    ed.opened(
+        t.join("Home.md"),
+        flash_core::file::load(&t.join("Home.md")),
+    );
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    (dir, t, ed, plugins)
+}
+
+/// The focused document's text.
+fn focused_text(ed: &Editor) -> String {
+    ed.view_document(ed.focus().unwrap())
+        .unwrap()
+        .1
+        .text()
+        .to_string()
+}
+
+/// The focused document's styled ranges: (text, scope), sorted.
+fn styled(ed: &Editor) -> Vec<(String, String)> {
+    let (_, d) = ed.view_document(ed.focus().unwrap()).unwrap();
+    let text = d.text().to_string();
+    let mut out: Vec<(String, String)> = d
+        .markers()
+        .iter()
+        .filter_map(|m| {
+            let scope = ed.scope_name(m.decoration?)?.to_owned();
+            Some((text[m.start..m.end].to_owned(), scope))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn notes_style_links_follow_them_and_find_backlinks() {
+    let (_d, t, mut ed, mut plugins) = notes_session();
+    // Loaded by its first command; the lines on screen are styled.
+    keys(&mut ed, &mut plugins, "space n f esc");
+    let marks = styled(&ed);
+    for want in [
+        ("# ", "ui.notes.markup"),
+        ("Home", "ui.notes.heading"),
+        ("Idea", "ui.notes.link"),
+        ("Missing", "ui.notes.link.missing"),
+        ("#proj", "ui.notes.tag"),
+        ("[[", "ui.notes.markup"),
+    ] {
+        assert!(
+            marks.contains(&(want.0.to_owned(), want.1.to_owned())),
+            "{want:?} in {marks:?}"
+        );
+    }
+    // g f on [[Idea]] opens it.
+    let at = focused_text(&ed).find("Idea").unwrap();
+    let v = ed.focus().unwrap();
+    ed.set_selection(v, flash_core::Selection::point(at))
+        .unwrap();
+    let opened = keys(&mut ed, &mut plugins, "g f");
+    assert_eq!(opened, [t.join("Idea.md")], "{}", ed.message());
+    ed.opened(
+        t.join("Idea.md"),
+        flash_core::file::load(&t.join("Idea.md")),
+    );
+    // Its backlinks: Home (not the hidden directory's note).
+    keys(&mut ed, &mut plugins, "space n b");
+    assert_eq!(ed.picker_title(), "Backlinks to Idea", "{}", ed.message());
+    let p = ed.picker().unwrap();
+    assert_eq!(p.rows().len(), 1);
+    assert_eq!(p.item(0).unwrap().label, "Home");
+    keys(&mut ed, &mut plugins, "esc");
+    // g f on a missing note makes it.
+    ed.opened(
+        t.join("Home.md"),
+        flash_core::file::load(&t.join("Home.md")),
+    );
+    let at = focused_text(&ed).find("Missing").unwrap();
+    let v = ed.focus().unwrap();
+    ed.set_selection(v, flash_core::Selection::point(at))
+        .unwrap();
+    let opened = keys(&mut ed, &mut plugins, "g f");
+    assert_eq!(opened, [t.join("Missing.md")]);
+    assert_eq!(
+        fs::read_to_string(t.join("Missing.md")).unwrap(),
+        "# Missing\n\n"
+    );
+    // g f off a link does what it did (here: no file under the cursor).
+    let v = ed.focus().unwrap();
+    ed.set_selection(v, flash_core::Selection::point(0))
+        .unwrap();
+    assert!(keys(&mut ed, &mut plugins, "g f").is_empty());
+}
+
+#[test]
+fn notes_tasks_daily_tags_and_the_reading_view() {
+    let (_d, t, mut ed, mut plugins) = notes_session();
+    // A task toggled on the cursor's line, and back.
+    let v = ed.focus().unwrap();
+    let at = focused_text(&ed).find("a task").unwrap();
+    ed.set_selection(v, flash_core::Selection::point(at))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "space n x");
+    assert!(
+        focused_text(&ed).contains("- [x] a task"),
+        "{}",
+        focused_text(&ed)
+    );
+    keys(&mut ed, &mut plugins, "space n x");
+    assert!(focused_text(&ed).contains("- [ ] a task"));
+    // Tags: both, with their counts.
+    keys(&mut ed, &mut plugins, "space n t");
+    let p = ed.picker().unwrap();
+    let rows: Vec<String> = (0..p.rows().len())
+        .map(|i| p.item(i).unwrap().label.clone())
+        .collect();
+    assert_eq!(rows, ["#other", "#proj"], "{}", ed.message());
+    keys(&mut ed, &mut plugins, "esc");
+    // The reading view: rendered, and following an edit.
+    keys(&mut ed, &mut plugins, "space n p");
+    assert_eq!(
+        pane(&ed, 1),
+        "Home\n════\nSee Idea and Missing #proj\n☐ a task"
+    );
+    let v = ed.focus().unwrap();
+    ed.set_selection(v, flash_core::Selection::point(0))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "O");
+    keys(&mut ed, &mut plugins, "t o p esc");
+    let later = ed.now().saturating_add(Duration::from_millis(200));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    assert!(pane(&ed, 1).starts_with("top\nHome\n"), "{}", pane(&ed, 1));
+    keys(&mut ed, &mut plugins, "space n p");
+    assert_eq!(ed.panels().count(), 0);
+    // Today's daily note, made in daily/.
+    let opened = keys(&mut ed, &mut plugins, "space n d");
+    assert_eq!(opened.len(), 1, "{}", ed.message());
+    assert!(opened[0].starts_with(t.join("daily")), "{opened:?}");
+    let made = fs::read_to_string(&opened[0]).unwrap();
+    assert!(made.starts_with("# ") && made.ends_with("\n\n"), "{made:?}");
 }
 
 // ---- Stage 13b T4: ed:spawn jobs ----
