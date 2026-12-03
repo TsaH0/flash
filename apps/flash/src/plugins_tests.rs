@@ -1496,6 +1496,30 @@ fn asking_about_a_selection_sends_exactly_its_text_and_lines() {
     // The fake's `echo` turns the JSON's escaped line breaks into real ones.
     let want = format!("In `{}`, lines 2-2:\n```\nl2\n```\nwhy", b.display());
     assert!(stdin.contains(&want), "{stdin}");
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("3 turns")
+    });
+    // A selection ending in a multibyte character: "café" on line 3.
+    ed.set_focus(v).unwrap();
+    ed.set_selection(v, flash_core::Selection::point(6))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "i c a f é esc");
+    let text = focused_text(&ed);
+    let at = text.find("café").unwrap();
+    ed.set_selection(
+        v,
+        flash_core::Selection::single(flash_core::Range::new(at, at + "café".len())),
+    )
+    .unwrap();
+    ed.run_named("agent-ask-selection", &Context::default());
+    pump(&mut ed, &mut plugins);
+    keys(&mut ed, &mut plugins, "w h a t ret");
+    until(&mut ed, &mut plugins, &rx, |_| {
+        fs::read_to_string(t.join("stdin.txt")).is_ok_and(|s| s.contains("what"))
+    });
+    let stdin = fs::read_to_string(t.join("stdin.txt")).unwrap();
+    let want = format!("In `{}`, lines 3-3:\n```\ncafé\n```\nwhat", b.display());
+    assert!(stdin.contains(&want), "{stdin}\n{}", ed.message());
 }
 
 #[test]
@@ -1846,6 +1870,27 @@ fn claude_code_resumes_only_its_own_session() {
     });
     let args = fs::read_to_string(t.join("args.txt")).unwrap();
     assert!(!args.contains("--resume"), "{args}");
+    // A turn on the other backend, then Claude Code again: its own
+    // session (s-1) is resumed.
+    ed.set_option_text(flash_core::Scope::Global, "agent-backend", "other")
+        .unwrap();
+    ask(&mut ed, "aside");
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).matches("— 1 turn").count() == 2
+    });
+    ed.set_option_text(flash_core::Scope::Global, "agent-backend", "claude")
+        .unwrap();
+    ask(&mut ed, "back");
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).matches("3 turns").count() == 2
+    });
+    let args = fs::read_to_string(t.join("args.txt")).unwrap();
+    assert!(
+        args.lines()
+            .nth(1)
+            .is_some_and(|l| l.ends_with("--resume s-1")),
+        "{args}"
+    );
 }
 
 /// A turn that fails and exits, with a prompt queued: the queued prompt
@@ -1940,11 +1985,14 @@ fn a_stopped_backend_turn_ends_before_the_next_prompt_goes() {
         &slow,
         r#"local ed = ...
         local sent = {}
+        local waits = true
         ed:provide("agent.backend.slow", {
             start = function(ed, opts) end,
             send = function(ed, text) sent[#sent + 1] = text end,
-            stop = function(ed) end,
+            -- true: it ends the turn itself, with a done.
+            stop = function(ed) return waits end,
         })
+        ed:command("slow-nowait", "", function(ed) waits = false end)
         ed:command("slow-sent", "", function(ed) ed:notify(table.concat(sent, ",")) end)
         ed:command("slow-finish", "", function(ed)
             ed:emit("agent-event", { kind = "done", error = "aborted" })
@@ -1983,6 +2031,34 @@ fn a_stopped_backend_turn_ends_before_the_next_prompt_goes() {
     });
     pump(&mut ed, &mut plugins);
     assert_eq!(sent(&mut ed, &mut plugins), "a,b");
+    // A stop with no answer: the first stop's timer (due at 10 s) does not
+    // end the second's wait (due at 15 s); the wait's end sends what was
+    // asked meanwhile.
+    let t0 = ed.now();
+    ed.tick_at(t0.saturating_add(Duration::from_secs(5)));
+    pump(&mut ed, &mut plugins);
+    ed.run_named("agent-stop", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ask(&mut ed, &mut plugins, "c");
+    ed.tick_at(t0.saturating_add(Duration::from_millis(10_100)));
+    pump(&mut ed, &mut plugins);
+    assert!(!pane(&ed, 1).contains("no answer"), "{}", pane(&ed, 1));
+    assert_eq!(sent(&mut ed, &mut plugins), "a,b");
+    ed.tick_at(t0.saturating_add(Duration::from_millis(15_100)));
+    pump(&mut ed, &mut plugins);
+    assert!(
+        pane(&ed, 1).contains("— stopped (no answer)"),
+        "{}",
+        pane(&ed, 1)
+    );
+    assert_eq!(sent(&mut ed, &mut plugins), "a,b,c");
+    // A backend whose stop returns nothing: the turn ends at once.
+    ed.run_named("slow-nowait", &Context::default());
+    ed.run_named("agent-stop", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(pane(&ed, 1).ends_with("— stopped\n\n"), "{}", pane(&ed, 1));
+    ask(&mut ed, &mut plugins, "d");
+    assert_eq!(sent(&mut ed, &mut plugins), "a,b,c,d");
 }
 
 #[test]
@@ -2439,13 +2515,24 @@ fn notes_style_links_follow_them_and_find_backlinks() {
 /// either (a fence line styled for one view still closes the block).
 #[test]
 fn notes_fences_close_across_two_views_of_a_note() {
+    fences_close_across_two_views("```");
+}
+
+/// The same with a fence indented by a tab (as in a list item): counted
+/// above the screen as on it.
+#[test]
+fn notes_tab_indented_fences_count_above_the_screen() {
+    fences_close_across_two_views("\t```");
+}
+
+fn fences_close_across_two_views(fence: &str) {
     let (_d, t, mut ed, mut plugins) = notes_session();
     // Loaded by its first command.
     keys(&mut ed, &mut plugins, "space n f esc");
     let mut text = String::new();
     for i in 0..60 {
         text.push_str(match i {
-            12 | 14 => "```",
+            12 | 14 => fence,
             13 => "code",
             _ => "prose",
         });
@@ -6028,4 +6115,35 @@ fn mail_soak_opening_threads_and_closing() {
         keys(ed, plugins, "ret");
         keys(ed, plugins, "q q");
     });
+}
+
+/// The block cursor on a multibyte character: its line and link are the
+/// character's (an offset inside it is no position).
+#[test]
+fn notes_commands_work_with_the_cursor_on_a_multibyte_character() {
+    let (_d, t, mut ed, mut plugins) = notes_session();
+    keys(&mut ed, &mut plugins, "space n f esc");
+    let note = t.join("Multi.md");
+    fs::write(&note, "See [[Café]]\n- [ ] Überweisung\n").unwrap();
+    ed.opened(note.clone(), flash_core::file::load(&note));
+    pump(&mut ed, &mut plugins);
+    let v = ed.focus().unwrap();
+    let at = focused_text(&ed).find('é').unwrap();
+    ed.set_selection(v, flash_core::Selection::point(at))
+        .unwrap();
+    let opened = keys(&mut ed, &mut plugins, "g f");
+    assert_eq!(opened, [t.join("Café.md")], "{}", ed.message());
+    ed.opened(note.clone(), flash_core::file::load(&note));
+    pump(&mut ed, &mut plugins);
+    let v = ed.focus().unwrap();
+    let at = focused_text(&ed).find('Ü').unwrap();
+    ed.set_selection(v, flash_core::Selection::point(at))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "space n x");
+    assert!(
+        focused_text(&ed).contains("- [x] Überweisung"),
+        "{} / {}",
+        focused_text(&ed),
+        ed.message()
+    );
 }

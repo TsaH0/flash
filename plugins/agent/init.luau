@@ -10,7 +10,9 @@
 -- - `pi`: `pi --mode rpc`; a stop sends `abort`.
 -- - any other name: a plugin providing the service
 --   `agent.backend.<name>` ({start, send, stop}) and emitting
---   `<its name>:agent-event` events in protocol.luau's shape.
+--   `<its name>:agent-event` events in protocol.luau's shape. A `stop`
+--   that returns true ends the turn later with a `done`; the next prompt
+--   waits for it (at most 10 s).
 --
 -- It needs `run:<program>` and a read grant for where it runs (Flash's
 -- start directory): `[plugins.agent] allow = ["run:claude", "fs.read:."]`.
@@ -59,7 +61,8 @@ local S = {
     decode = nil,
     busy = false,
     queue = {},
-    session = nil,
+    -- backend name -> its session id.
+    sessions = {},
     model = nil,
     -- What the transcript ends with: "text", "tool" or nil (a line start).
     tail = nil,
@@ -160,8 +163,8 @@ local function on_event(ed, e)
         if e.session then
             -- A session belongs to its backend: Claude Code resumes only
             -- its own.
-            S.session = e.session
-            S.session_of = S.backend
+            -- Each backend's own: a turn on another does not lose it.
+            S.sessions[S.backend or ""] = e.session
         end
         S.model = e.model or S.model
     elseif e.kind == "text" then
@@ -277,7 +280,10 @@ local function exited(ed, code, signal, err)
     if unread and not S.heard and not S.resent and err == nil then
         S.resent = true
         S.send(ed, unread)
-        return
+        if S.job or not proto[S.backend or ""] then
+            return
+        end
+        -- It could not start again (said so): the turn is over.
     end
     S.sent, S.resent = nil, false
     local was = S.busy
@@ -311,10 +317,16 @@ local function drain(ed)
         if type(item) == "string" then
             for _, line in ipairs(S.split(item)) do
                 for _, e in ipairs(S.decode(line)) do
+                    if S.gen ~= gen then
+                        break
+                    end
                     -- The process answered the prompt in flight (a `done`
                     -- may send the next, which waits for its own).
                     S.heard = true
                     on_event(ed, e)
+                end
+                if S.gen ~= gen then
+                    break
                 end
             end
         else
@@ -334,9 +346,9 @@ local function start(ed, name)
     local kind = proto[name]
     local o = options(ed)
     local cmd = kind.command(o)
-    if name == "claude" and S.session and S.session_of == "claude" then
+    if name == "claude" and S.sessions.claude then
         cmd[#cmd + 1] = "--resume"
-        cmd[#cmd + 1] = S.session
+        cmd[#cmd + 1] = S.sessions.claude
     end
     S.split = proto.lines()
     S.decode = kind.decoder()
@@ -441,27 +453,41 @@ local function stop(ed)
     S.queue = {}
     line_start(ed)
     local svc = name and not proto[name] and ed:service("agent.backend." .. name)
-    if (name == "pi" and S.job) or svc then
-        if S.aborting then
-            return
-        end
-        -- The backend ends the turn itself, with a `done`: until then a
-        -- prompt waits, so that `done` is not taken for the next turn's.
-        if svc then
-            svc.stop(ed)
-        else
-            S.job:write(proto.pi.abort())
-        end
+    if S.aborting then
+        return
+    end
+    -- The prompt in flight is no longer wanted, even if its process ends.
+    S.sent, S.resent = nil, false
+    -- pi, and a plugin backend whose `stop` returns true, end the turn
+    -- themselves, with a `done`: until then a prompt waits, so that
+    -- `done` is not taken for the next turn's.
+    local waits = false
+    if svc then
+        waits = svc.stop(ed) == true
+    elseif name == "pi" and S.job then
+        S.job:write(proto.pi.abort())
+        waits = true
+    end
+    if waits then
         S.aborting = true
+        S.abort_id = (S.abort_id or 0) + 1
+        local id = S.abort_id
         put(ed, "  — stopping\n", "ui.panel.footer")
-        -- A backend that never answers does not hold the dock forever.
-        local gen = S.gen
+        -- A backend that never answers does not hold the dock forever:
+        -- pi's process goes; the prompts asked meanwhile go on.
         ed:after(ABORT_WAIT_MS, function(ed)
-            if S.aborting and S.gen == gen then
+            if S.aborting and S.abort_id == id then
+                if S.backend == "pi" then
+                    drop_job()
+                end
                 S.aborting = false
                 set_busy(ed, false)
                 line_start(ed)
                 put(ed, "  — stopped (no answer)\n\n", "ui.panel.footer")
+                local nxt = table.remove(S.queue, 1)
+                if nxt then
+                    S.send(ed, nxt)
+                end
             end
         end)
         return
@@ -541,15 +567,19 @@ ed:command("agent-ask-selection", "Ask the agent about the selection, with its f
     local r = ed:ranges(v)
     local p = (ed:primary(v) - 1) * 2 + 1
     local a, b = math.min(r[p], r[p + 1]), math.max(r[p], r[p + 1])
-    if b - a <= 4 and (utf8.len(ed:text(v, a, b)) or 2) <= 1 then
-        -- A cursor: its whole line.
+    local under = b - a <= 4 and ed:text(v, a, b) or nil
+    if under and ((utf8.len(under) or 2) <= 1 or under == "\r\n") then
+        -- A cursor (one character, or a CRLF line break): its whole line.
         local line = ed:lines(v, { a })[1]
         local spans = ed:line_spans(v, { line })
         a, b = spans[1], spans[2]
     end
     b = math.min(b, ed:len(v))
     local text = ed:text(v, a, b)
-    local lines = ed:lines(v, { a, math.max(b - 1, a) })
+    -- The last line is the last character's (its start: an offset inside
+    -- a character is no position).
+    local last = a + math.max((utf8.offset(text, -1) or 1) - 1, 0)
+    local lines = ed:lines(v, { a, last })
     local file = ed:path(v) or "(buffer)"
     ed:task(function(ed)
         local q = ed:input("ask about " .. (path.name(file) or file) .. ": ")
@@ -578,8 +608,7 @@ ed:command("agent-new", "Start a new agent session", function(ed)
     drop_job()
     S.queue = {}
     set_busy(ed, false)
-    S.session = nil
-    S.session_of = nil
+    S.sessions = {}
     S.backend = nil
     S.edited = {}
     line_start(ed)

@@ -228,6 +228,18 @@ end
 -- The offsets of `v`'s fence lines (``` or ~~~ at a line's start), in
 -- order, worked out once per revision: found with `string.find`, not a
 -- block parse of every line. The first MiB only, as the styling.
+-- The end of view `v`'s first MiB, at a character's start (an offset
+-- inside a character is no position).
+local function first_mib(ed, v)
+    local cut = math.min(ed:len(v), 1024 * 1024)
+    for k = 0, 3 do
+        if pcall(ed.lines, ed, v, { cut - k }) then
+            return cut - k
+        end
+    end
+    return cut
+end
+
 local function fence_lines(ed, v)
     local p = view_note(ed, v)
     local rev = ed:revision(v)
@@ -235,7 +247,7 @@ local function fence_lines(ed, v)
     if c and c.rev == rev then
         return c.list
     end
-    local text = ed:text(v, 0, math.min(ed:len(v), 1024 * 1024))
+    local text = ed:text(v, 0, first_mib(ed, v))
     local list = {}
     for _, mark in ipairs({ "```", "~~~" }) do
         local from = 1
@@ -244,9 +256,9 @@ local function fence_lines(ed, v)
             if i == nil then
                 break
             end
-            -- At a line's start, after spaces only.
+            -- At a line's start, after white space only (as md.block).
             local start = i
-            while start > 1 and string.sub(text, start - 1, start - 1) == " " do
+            while start > 1 and string.find(string.sub(text, start - 1, start - 1), "^[ \t\r\v\f]$") do
                 start -= 1
             end
             if start == 1 or string.sub(text, start - 1, start - 1) == "\n" then
@@ -389,8 +401,9 @@ local function restyle_pending(ed)
     S.pending = {}
     S.restyling = false
     for _, v in ipairs(pending) do
+        -- A view closed since is skipped, not the rest with it.
         if S.shown[v] then
-            restyle(ed, v)
+            pcall(restyle, ed, v)
         end
     end
 end
@@ -442,6 +455,9 @@ ed:on("view, save", function(ed, events)
     for _, e in ipairs(events) do
         if e.kind == "view-closed" then
             S.shown[e.view] = nil
+            -- A note opened again starts again at revision 0: its cached
+            -- fences would match a different text.
+            S.fences, S.fence_count = {}, 0
             if S.preview and S.preview.note == e.view then
                 S.close_preview(ed)
             end
@@ -468,7 +484,14 @@ local function cursor_at(ed, v, i)
     i = i or ed:primary(v)
     local a, h = r[i * 2 - 1], r[i * 2]
     if h > a then
-        return h - 1
+        -- The block cursor's character: the last one before the head, at
+        -- the first offset before it that is a character's start.
+        for k = 1, math.min(4, h - a) do
+            if pcall(ed.text, ed, v, h - k, h) then
+                return h - k
+            end
+        end
+        return a
     end
     return h
 end
@@ -770,7 +793,7 @@ local function render_preview(ed)
     if not ok then
         return
     end
-    local text = ed:text(P.note, 0, math.min(n, 1024 * 1024))
+    local text = ed:text(P.note, 0, first_mib(ed, P.note))
     local out = md.render(text)
     ed:set_text(S.pbuf, out.text)
     P.links = out.links
