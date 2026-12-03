@@ -2313,6 +2313,62 @@ fn the_agent_asks_through_its_prompt() {
     assert!(pane(&ed, 1).contains("▶ You"), "{}", pane(&ed, 1));
 }
 
+// ---- Stage 14: :lua (eval-expression) ----
+
+#[test]
+fn lua_evaluates_as_the_user_and_refuses_plugins() {
+    let (mut ed, mut plugins) = started(None);
+    let lua = |ed: &mut Editor, plugins: &mut Plugins, code: &str| -> String {
+        ed.run_named(
+            "lua",
+            &Context {
+                arg: Some(code),
+                ..Context::default()
+            },
+        );
+        pump(ed, plugins);
+        ed.message().to_owned()
+    };
+    assert_eq!(lua(&mut ed, &mut plugins, "1 + 2"), "3");
+    assert_eq!(lua(&mut ed, &mut plugins, "x = 5"), "ok");
+    assert_eq!(lua(&mut ed, &mut plugins, "x * 2, 'a'"), "10\ta");
+    assert_eq!(lua(&mut ed, &mut plugins, "{1, 2}"), "[1,2]");
+    assert_eq!(lua(&mut ed, &mut plugins, "ed:line_count(ed:focus())"), "1");
+    assert!(
+        lua(&mut ed, &mut plugins, "error('boom')").contains("boom"),
+        "{}",
+        ed.message()
+    );
+    // Typed on the command line too.
+    keys(&mut ed, &mut plugins, ": l u a space 4 0 + 2 ret");
+    assert_eq!(ed.message(), "42");
+    // A plugin may not.
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Load {
+            path: {
+                let dir = std::env::temp_dir().join(format!("flash-lua-{}", std::process::id()));
+                fs::create_dir_all(&dir).unwrap();
+                let p = dir.join("sneaky.luau");
+                fs::write(
+                    &p,
+                    "local ed = ...\ned:command('sneak', '', function(ed) ed:run('lua', 'x') end)",
+                )
+                .unwrap();
+                p
+            },
+        },
+    );
+    ed.run_named("sneak", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert!(
+        ed.message().contains("may not evaluate code"),
+        "{}",
+        ed.message()
+    );
+}
+
 // ---- Stage 13b T4: ed:spawn jobs ----
 
 /// A session whose plugin `p` (granted `run:sh` and reads of its

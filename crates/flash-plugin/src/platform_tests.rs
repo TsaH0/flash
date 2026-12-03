@@ -1377,3 +1377,29 @@ fn a_hook_is_removed_with_off_by_its_plugin_only() {
     press(&mut ed, "i y esc");
     assert_eq!(run(&mut ed, "n"), "1", "removed");
 }
+
+#[test]
+fn base64_round_trips_and_refuses_junk() {
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("b", "", function(ed)
+            local r = {}
+            for _, s in ipairs({ "", "f", "fo", "foo", "foob", "é\0x" }) do
+                local e = base64.encode(s)
+                r[#r + 1] = e .. "=" .. tostring(base64.decode(e) == s)
+            end
+            local bad, why = base64.decode("ab$c")
+            r[#r + 1] = tostring(bad) .. " " .. why .. " " .. base64.decode("Zm9v\nYg==")
+            ed:notify(table.concat(r, ","))
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut ed, "b"),
+        "=true,Zg===true,Zm8==true,Zm9v=true,Zm9vYg===true,w6kAeA===true,nil not base64 foob"
+    );
+}

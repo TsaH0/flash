@@ -27,6 +27,7 @@ pub const RESERVED: &[&str] = &[
     "plugin-reload",
     "plugin-list",
     "plugin-recover",
+    "lua",
     "config-reload",
     "command-line",
     "quit",
