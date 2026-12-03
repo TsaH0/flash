@@ -205,6 +205,9 @@ pub(crate) struct Timer(pub(crate) u64);
 #[derive(Clone, Copy)]
 pub(crate) struct Panel(pub(crate) flash_core::PanelId);
 
+/// A hook a script subscribed (Stage 14): `ed:off(hook)` removes it.
+pub(crate) struct Hook(pub(crate) flash_core::HookId);
+
 /// A Lua value a script keeps in view state.
 pub(crate) struct Kept(pub(crate) RegistryKey);
 

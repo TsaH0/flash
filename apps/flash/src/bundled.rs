@@ -193,6 +193,19 @@ const SHIPPED: &[Bundled] = &[
         defaults: &[],
     },
     Bundled {
+        name: "notes",
+        files: &[
+            (MANIFEST, include_str!("../../../plugins/notes/plugin.toml")),
+            (
+                "init.luau",
+                include_str!("../../../plugins/notes/init.luau"),
+            ),
+            ("md.luau", include_str!("../../../plugins/notes/md.luau")),
+        ],
+        // None (the owner's rule): it reads and writes the vault.
+        defaults: &[],
+    },
+    Bundled {
         name: "todo",
         files: &[
             (MANIFEST, include_str!("../../../plugins/todo/plugin.toml")),
