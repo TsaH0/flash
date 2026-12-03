@@ -35,6 +35,9 @@ smallvec = "1.15"
 slotmap = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Stage 14a: the plugins' `time` library (dates in the local time zone,
+# read from the system's tz database; no unsafe).
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 unicode-width = "0.2"
 crossterm = "0.29"
 arbitrary = "1"
