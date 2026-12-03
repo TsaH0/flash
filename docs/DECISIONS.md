@@ -5872,3 +5872,29 @@ trade-off and is documented.
 - **Reopen if:** a search's first result is felt to come late in a large
   tree (then stream the sorted walk's files as they are sorted per
   directory), or the 200 ms gathering shows as a blank picker.
+
+## 178 — Editable copies of the bundled plugins in the plugin folder
+
+- **Date:** 2026-12-03 (owner: "add all plugins to a folder so i can
+  later change them as i want"; the owner chose this option, with the
+  default grants kept).
+- **Decision:** `$XDG_CONFIG_HOME/flash/plugins/<name>/` (else
+  `~/.config/flash/plugins/<name>/`) replaces bundled plugin `<name>`:
+  - **lazy as before:** its manifest's commands, keys, events and
+    overrides make the stub; no VM until it is used;
+  - **its default grants kept:** it is loaded as the bundled plugin
+    (source `bundled:<name>`). This changes design §1/§2's rule that only
+    compiled-in code gets defaults: the owner edits these files and
+    chose to keep them; `allow = []` in `config.toml` still revokes;
+  - **files read at load:** an edit shows on the next start or
+    `:plugin-reload <name>` (which reads the folder again);
+  - **a broken copy** is reported and the compiled-in plugin is used;
+  - tests and the pty tests see no folder (none is set; the pty tests
+    point `XDG_CONFIG_HOME` nowhere).
+- **Alternatives:** loading copies from `init.luau` with
+  `ed:load_plugin` (works today, but loads every one at start and drops
+  the defaults); copies without defaults (the grants then written into
+  `config.toml`). The owner chose the first option offered.
+- **Reopen if:** the folder copies should be fingerprinted apart from
+  the compiled-in ones in traces (today both record `bundled:<name>`
+  with the files' hash, so a replay with other files warns).

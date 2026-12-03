@@ -119,6 +119,8 @@ impl Backend {
         editor.open_document(document);
 
         let mut plugins = Plugins::default();
+        // Bundled plugins' editable copies (owner 2026-12-03).
+        plugins.set_plugin_dir(flash_app::plugins::plugin_dir());
         plugins.load_init(&mut editor, settings.init.as_deref());
         plugins.serve_startup(&mut editor);
 

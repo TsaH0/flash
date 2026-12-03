@@ -45,6 +45,22 @@ pub fn init_path_from(
         .or_else(|| nonempty(home).map(|h| h.join(".config/flash/init.luau")))
 }
 
+/// The plugin folder: `$XDG_CONFIG_HOME/flash/plugins`, else
+/// `$HOME/.config/flash/plugins`. A bundled plugin's package there,
+/// `<folder>/<name>/`, is run instead of the compiled-in one (owner
+/// 2026-12-03, DECISIONS 178).
+pub fn plugin_dir() -> Option<PathBuf> {
+    plugin_dir_from(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))
+}
+
+/// [`plugin_dir`] with the environment given (an empty variable is unset).
+pub fn plugin_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    nonempty(xdg)
+        .map(|d| d.join("flash/plugins"))
+        .or_else(|| nonempty(home).map(|h| h.join(".config/flash/plugins")))
+}
+
 /// The plugin limits the options set (DECISIONS 143).
 pub fn limits_from(editor: &Editor) -> Limits {
     let int = |id: OptionId, default: i64| match editor.option(id, None) {
@@ -92,11 +108,16 @@ pub struct Plugins {
     terminals: Option<crate::terminals::Terminals>,
     /// `path.shell()`, if not `$SHELL` (tests).
     shell: Option<String>,
+    /// The plugin folder ([`plugin_dir`]); none: only compiled-in
+    /// plugins (tests, unless they set one).
+    plugin_dir: Option<PathBuf>,
 }
 
 /// A bundled plugin, and what stands in for it until it loads.
 struct Lazy {
     bundle: &'static Bundled,
+    /// Its copy in the plugin folder, run instead of the compiled-in one.
+    dir: Option<PathBuf>,
     manifest: Manifest,
     /// Its stub commands' owner, while it is not loaded.
     stub: Option<Owner>,
@@ -209,6 +230,10 @@ impl Plugins {
                 view,
             } => return self.activate(editor, by, &name, &command, arg, count, view),
             PluginOp::List => return self.list(editor),
+            // A bundled plugin run from its folder copy: read again.
+            PluginOp::Reload { ref name } if self.folder_loaded(name).is_some() => {
+                return self.reload_from_folder(editor, name);
+            }
             _ => {}
         }
         if self.host.is_none() {
@@ -285,18 +310,22 @@ impl Plugins {
             if editor.plugin_disabled(bundle.name) {
                 continue;
             }
-            let manifest = match bundle.manifest() {
-                Ok(m) => m,
-                Err(e) => {
-                    fx = fx.or(editor.notify(e));
-                    continue;
-                }
+            let (dir, manifest) = match self.folder_copy(editor, bundle.name, &mut fx) {
+                Some((dir, m)) => (Some(dir), m),
+                None => match bundle.manifest() {
+                    Ok(m) => (None, m),
+                    Err(e) => {
+                        fx = fx.or(editor.notify(e));
+                        continue;
+                    }
+                },
             };
             let eager = manifest.commands.is_empty()
                 && manifest.events.is_empty()
                 && manifest.overrides.is_empty();
             self.lazy.push(Lazy {
                 bundle,
+                dir,
                 manifest,
                 stub: None,
                 keys: None,
@@ -310,6 +339,82 @@ impl Plugins {
             });
         }
         fx
+    }
+
+    /// Sets the plugin folder ([`plugin_dir`]); before [`Self::load_init`].
+    pub fn set_plugin_dir(&mut self, dir: Option<PathBuf>) {
+        self.plugin_dir = dir;
+    }
+
+    /// Bundled plugin `name`'s copy in the plugin folder, if there is one
+    /// that reads as a package: its directory and manifest. One that does
+    /// not is reported, and the compiled-in plugin is used.
+    fn folder_copy(
+        &self,
+        editor: &mut Editor,
+        name: &str,
+        fx: &mut Effects,
+    ) -> Option<(PathBuf, Manifest)> {
+        let dir = self.plugin_dir.as_ref()?.join(name);
+        if !dir.join(MANIFEST).is_file() {
+            return None;
+        }
+        let dir = fs::canonicalize(&dir).unwrap_or(dir);
+        match read_package(&dir) {
+            Ok((manifest, _)) => Some((dir, manifest)),
+            Err(e) => {
+                *fx = fx.or(editor.notify(format_args!(
+                    "{}: {e}; the built-in {name} is used",
+                    dir.display()
+                )));
+                None
+            }
+        }
+    }
+
+    /// The files bundled plugin `i` runs: its folder copy's, read now (so
+    /// an edit shows at the next load), else the compiled-in ones.
+    fn bundled_files(&self, i: usize) -> Result<PackageFiles, String> {
+        let l = &self.lazy[i];
+        match &l.dir {
+            Some(dir) => read_package(dir)
+                .map(|(_, files)| files)
+                .map_err(|e| format!("{}: {e}", dir.display())),
+            None => Ok(l.bundle.package()),
+        }
+    }
+
+    /// The lazy entry of `name` if it is loaded from its folder copy.
+    fn folder_loaded(&self, name: &str) -> Option<usize> {
+        let i = self.lazy_index(name)?;
+        let loaded = self.host.as_ref().is_some_and(|h| h.owner(name).is_some());
+        (loaded && self.lazy[i].dir.is_some()).then_some(i)
+    }
+
+    /// `:plugin-reload` of a plugin run from its folder copy: its files
+    /// read again and run in place of the loaded ones.
+    fn reload_from_folder(&mut self, editor: &mut Editor, name: &str) -> Effects {
+        let Some(i) = self.folder_loaded(name) else {
+            return Effects::default();
+        };
+        let files = match self.bundled_files(i) {
+            Ok(files) => files,
+            Err(e) => return editor.notify(e),
+        };
+        let Some(host) = self.host.as_mut() else {
+            return Effects::default();
+        };
+        let fx = match host.reload_package(editor, name, &files) {
+            Ok(fx) if fx.message => fx,
+            Ok(fx) => fx.or(editor.notify(format_args!("reloaded {name}"))),
+            Err(e) if host.owner(name).is_none() => {
+                editor.notify(format_args!("{name}: {e}; unloaded"))
+            }
+            Err(e) => editor.notify(format_args!("{name}: {e}")),
+        };
+        self.loaded
+            .push((flash_core::bundled_source(name), package_hash(&files)));
+        fx.or(self.settle(editor, name))
     }
 
     /// The live lazy entry for `name`, not replaced.
@@ -419,10 +524,13 @@ impl Plugins {
     /// is back and the message says why (`Err`).
     fn load_bundled(&mut self, editor: &mut Editor, i: usize) -> Result<Effects, Effects> {
         let bundle = self.lazy[i].bundle;
+        let files = match self.bundled_files(i) {
+            Ok(files) => files,
+            Err(e) => return Err(editor.notify(e)),
+        };
         if let Some(stub) = self.lazy[i].stub.take() {
             editor.remove_owner(stub);
         }
-        let files = bundle.package();
         let loaded = match self.ensure(editor) {
             Some(host) => host.load_package(editor, bundle.name, &files, PackageSource::Bundled),
             None => return Err(self.settle(editor, bundle.name)),
