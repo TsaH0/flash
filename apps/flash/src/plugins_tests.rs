@@ -2091,6 +2091,228 @@ fn notes_tasks_daily_tags_and_the_reading_view() {
     assert!(made.starts_with("# ") && made.ends_with("\n\n"), "{made:?}");
 }
 
+// ---- Stage 14: mail, with a fake notmuch and sendmail ----
+
+/// An executable shell script at `path`.
+fn script(path: &Path, body: &str) {
+    fs::write(path, body).unwrap();
+    std::process::Command::new("chmod")
+        .args(["+x", &path.display().to_string()])
+        .status()
+        .unwrap();
+}
+
+/// The bundled plugins, mail granted a fake notmuch (canned JSON; its
+/// calls logged) and a fake sendmail (keeps what it is given), and
+/// loaded with its options pointed at them.
+fn mail_session() -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/mail");
+    let notmuch = t.join("notmuch");
+    script(
+        &notmuch,
+        &format!(
+            "#!/bin/sh\necho \"$@\" >> {t}/notmuch.log\ncase \"$1\" in\n\
+             search) cat {d}/search.json ;;\nshow) cat {d}/show.json ;;\ntag) ;;\n\
+             *) echo \"no $1\" >&2; exit 1 ;;\nesac\n",
+            t = t.display(),
+            d = data.display()
+        ),
+    );
+    let sendmail = t.join("sendmail");
+    script(
+        &sendmail,
+        &format!(
+            "#!/bin/sh\necho \"$@\" > {t}/sendargs\ncat > {t}/sent.eml\n",
+            t = t.display()
+        ),
+    );
+    let mut ed = Editor::new(160, 40);
+    crate::bundled::register(&mut ed);
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.mail]\nallow = [\"run:{}\", \"run:{}\"]\n",
+            notmuch.display(),
+            sendmail.display()
+        )),
+    );
+    assert_eq!(ed.config_errors(), []);
+    let doc = ed.open(Text::from(""), None);
+    ed.open_view(doc).unwrap();
+    let mut plugins = Plugins::default();
+    plugins.set_places(crate::files::Places {
+        home: t.clone(),
+        start: t.clone(),
+        trash: t.join(".trash"),
+    });
+    plugins.load_init(&mut ed, None);
+    // Loaded (a key with no action), then pointed at the fakes.
+    ed.run_named(
+        "mail-do",
+        &Context {
+            arg: Some("none"),
+            ..Context::default()
+        },
+    );
+    pump(&mut ed, &mut plugins);
+    for (name, value) in [
+        ("mail-program", notmuch.display().to_string()),
+        ("mail-send", sendmail.display().to_string()),
+        ("mail-from", "Me <me@here>".to_owned()),
+    ] {
+        ed.set_option_text(flash_core::Scope::Global, name, &value)
+            .unwrap();
+    }
+    (dir, t, ed, plugins)
+}
+
+/// The text of pane `i` of the panel with `panes` panes.
+fn panel_text(ed: &Editor, panes: usize, i: usize) -> String {
+    let p = ed
+        .panels()
+        .find(|p| p.panes.len() == panes)
+        .expect("the panel");
+    let v = p.panes[i - 1].0;
+    ed.document(ed.view(v).unwrap().doc())
+        .unwrap()
+        .text()
+        .to_string()
+}
+
+#[test]
+fn mail_lists_threads_reads_one_tags_and_replies() {
+    let (_d, t, mut ed, mut plugins) = mail_session();
+    keys(&mut ed, &mut plugins, "space m");
+    let list = panel_text(&ed, 2, 1);
+    assert_eq!(
+        list,
+        "Today 10:00  Alice, Bob           (2) Plans\nYest. 09:00  Carol                Old news  (flagged)",
+        "{}",
+        ed.message()
+    );
+    // The thread: both messages, the HTML one as text, its attachment.
+    let thread = panel_text(&ed, 2, 2);
+    assert!(
+        thread.starts_with("From: Alice <alice@x>\nTo: Me <me@here>\n")
+            && thread.contains("\nLunch?\n")
+            && thread.contains("Yes & noon")
+            && thread.ends_with("[attachment: menu.pdf (application/pdf)]"),
+        "{thread}"
+    );
+    let log = || fs::read_to_string(t.join("notmuch.log")).unwrap();
+    assert!(
+        log().contains(
+            "search --format=json --output=summary --sort=newest-first --limit=200 tag:inbox"
+        ),
+        "{}",
+        log()
+    );
+    // Read: the unread tag goes.
+    keys(&mut ed, &mut plugins, "ret");
+    assert!(log().contains("tag -unread -- thread:0001"), "{}", log());
+    // Reply all from the thread pane: to Bob, Alice and Dan copied, me not.
+    keys(&mut ed, &mut plugins, "R");
+    let draft = panel_text(&ed, 1, 1);
+    assert!(
+        draft.starts_with(
+            "From: Me <me@here>\nTo: Bob <bob@x>\nCc: alice@x, dan@x\nSubject: Re: Plans\n--text follows this line--\n"
+        ),
+        "{draft}"
+    );
+    assert!(
+        draft.contains("Bob <bob@x> wrote:\n> Yes & noon"),
+        "{draft}"
+    );
+    // The separator cannot be edited.
+    let sep = draft.find("--text").unwrap();
+    let v = ed.focus().unwrap();
+    ed.set_selection(v, flash_core::Selection::point(sep + 2))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "i x esc");
+    assert!(ed.message().contains("read-only"), "{}", ed.message());
+    // Written and sent.
+    let body = draft.find("\n\nOn ").unwrap() + 1;
+    ed.set_selection(v, flash_core::Selection::point(body))
+        .unwrap();
+    keys(
+        &mut ed,
+        &mut plugins,
+        "i N o o n space i s space g o o d . esc C-c C-c",
+    );
+    let sent = fs::read_to_string(t.join("sent.eml")).unwrap();
+    assert_eq!(fs::read_to_string(t.join("sendargs")).unwrap(), "-t\n");
+    for want in [
+        "From: Me <me@here>\r\n",
+        "To: Bob <bob@x>\r\n",
+        "Cc: alice@x, dan@x\r\n",
+        "Subject: Re: Plans\r\n",
+        "In-Reply-To: <m2@x>\r\n",
+        "References: <m1@x> <m2@x>\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n",
+        "\r\n\r\nNoon is good.\r\nOn Tue",
+    ] {
+        assert!(sent.contains(want), "{want:?} in {sent}");
+    }
+    assert!(sent.contains("\r\nMessage-ID: <") && sent.contains("\r\nDate: "));
+    assert!(log().contains("tag +replied -- id:m2@x"), "{}", log());
+    assert_eq!(ed.panels().count(), 1, "the draft closed");
+    // Archive the thread from the list.
+    let list_view = ed.panels().next().unwrap().panes[0].0;
+    ed.set_focus(list_view).unwrap();
+    keys(&mut ed, &mut plugins, "a");
+    assert!(
+        log().contains("tag -inbox -unread -- thread:0001"),
+        "{}",
+        log()
+    );
+}
+
+#[test]
+fn a_mail_without_a_recipient_is_not_sent() {
+    let (_d, t, mut ed, mut plugins) = mail_session();
+    keys(&mut ed, &mut plugins, "space M");
+    keys(&mut ed, &mut plugins, "C-c C-c");
+    assert_eq!(ed.message(), "mail: no To");
+    assert!(!t.join("sent.eml").exists());
+    // A subject with non-ASCII is an encoded word.
+    let v = ed.focus().unwrap();
+    let text = panel_text(&ed, 1, 1);
+    let to = text.find("To: ").unwrap() + 4;
+    ed.set_selection(v, flash_core::Selection::point(to))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "i a @ b esc");
+    let text = panel_text(&ed, 1, 1);
+    let subject = text.find("Subject: ").unwrap() + 9;
+    ed.set_selection(v, flash_core::Selection::point(subject))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "i é esc C-c C-c");
+    let sent = fs::read_to_string(t.join("sent.eml")).unwrap();
+    assert!(sent.contains("To: a@b\r\n"), "{sent}");
+    assert!(sent.contains("Subject: =?UTF-8?B?w6k=?=\r\n"), "{sent}");
+}
+
+#[test]
+fn the_agent_asks_through_its_prompt() {
+    let (_d, _t, fake, mut ed, mut plugins, rx) = agent_session();
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    keys(&mut ed, &mut plugins, "i");
+    assert!(ed.prompt().is_some(), "{}", ed.message());
+    keys(&mut ed, &mut plugins, "h i ret");
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("turns")
+    });
+    assert!(pane(&ed, 1).contains("▶ You"), "{}", pane(&ed, 1));
+}
+
 // ---- Stage 13b T4: ed:spawn jobs ----
 
 /// A session whose plugin `p` (granted `run:sh` and reads of its
