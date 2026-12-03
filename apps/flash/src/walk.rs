@@ -99,13 +99,35 @@ pub fn walk(root: &Path, cancel: &AtomicBool, mut sink: impl FnMut(PathBuf) -> b
     }
 }
 
+/// Sorts `paths` (as a walker lists them: no `.` or doubled `/`) into
+/// [`walk`]'s order, each directory by name, depth first. That is `Path`'s
+/// component order, but compared as bytes with `/` below every other byte
+/// (no file name holds a NUL), which sorts some three times faster.
+pub fn sort_as_walked(paths: &mut [PathBuf]) {
+    use std::os::unix::ffi::OsStrExt;
+    paths.sort_by_cached_key(|p| {
+        let mut key = p.as_os_str().as_bytes().to_vec();
+        for b in &mut key {
+            if *b == b'/' {
+                *b = 0;
+            }
+        }
+        key
+    });
+}
+
 /// A streaming multi-threaded file walker backed by `ignore::WalkBuilder::build_parallel`.
 ///
 /// Worker threads push matching file paths into a bounded channel and stop
-/// immediately when `cancel` is set or this handle is dropped.
+/// soon after the caller's `cancel` is set or this handle is dropped (which
+/// does not set `cancel`). Files come in no fixed order: see
+/// [`sort_as_walked`].
 pub struct ParallelWalk {
     rx: std::sync::mpsc::Receiver<PathBuf>,
+    /// The caller's flag: read, never set.
     cancel: std::sync::Arc<AtomicBool>,
+    /// Its own, set when it is dropped.
+    stop: std::sync::Arc<AtomicBool>,
 }
 
 impl Iterator for ParallelWalk {
@@ -113,15 +135,42 @@ impl Iterator for ParallelWalk {
 
     fn next(&mut self) -> Option<PathBuf> {
         if self.cancel.load(Ordering::Relaxed) {
+            self.stop.store(true, Ordering::Relaxed);
             return None;
         }
         self.rx.recv().ok()
     }
 }
 
+/// What [`ParallelWalk::next_until`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Next {
+    File(PathBuf),
+    /// The walk is over (or cancelled).
+    Over,
+    /// The deadline came first.
+    Later,
+}
+
+impl ParallelWalk {
+    /// The next file, waiting no later than `deadline`.
+    pub fn next_until(&mut self, deadline: std::time::Instant) -> Next {
+        if self.cancel.load(Ordering::Relaxed) {
+            self.stop.store(true, Ordering::Relaxed);
+            return Next::Over;
+        }
+        let wait = deadline.saturating_duration_since(std::time::Instant::now());
+        match self.rx.recv_timeout(wait) {
+            Ok(path) => Next::File(path),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Next::Later,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Next::Over,
+        }
+    }
+}
+
 impl Drop for ParallelWalk {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -131,7 +180,8 @@ pub fn parallel_walker(root: &Path, cancel: std::sync::Arc<AtomicBool>) -> Paral
     let root_owned = root.to_owned();
     let absolute = root.canonicalize().unwrap_or_else(|_| root.to_owned());
     let (tx, rx) = std::sync::mpsc::sync_channel::<PathBuf>(1_024);
-    let stop = std::sync::Arc::clone(&cancel);
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let (walk_stop, walk_cancel) = (std::sync::Arc::clone(&stop), std::sync::Arc::clone(&cancel));
     let _ = std::thread::Builder::new()
         .name("flash-walk".into())
         .spawn(move || {
@@ -154,9 +204,10 @@ pub fn parallel_walker(root: &Path, cancel: std::sync::Arc<AtomicBool>) -> Paral
                 .build_parallel();
             walker.run(|| {
                 let tx = tx.clone();
-                let stop = std::sync::Arc::clone(&stop);
+                let stop = std::sync::Arc::clone(&walk_stop);
+                let cancel = std::sync::Arc::clone(&walk_cancel);
                 Box::new(move |entry| {
-                    if stop.load(Ordering::Relaxed) {
+                    if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                         return ignore::WalkState::Quit;
                     }
                     if let Some(path) = file_of(entry)
@@ -168,7 +219,7 @@ pub fn parallel_walker(root: &Path, cancel: std::sync::Arc<AtomicBool>) -> Paral
                 })
             });
         });
-    ParallelWalk { rx, cancel }
+    ParallelWalk { rx, cancel, stop }
 }
 
 #[cfg(test)]
@@ -222,6 +273,42 @@ mod tests {
             fs::write(path, "").unwrap();
         }
         assert_eq!(files(dir.path()), ["B", "a", "b", "c/a", "c/z"]);
+    }
+
+    #[test]
+    fn sort_as_walked_is_paths_component_order() {
+        let mut paths: Vec<PathBuf> = [
+            "r/a.txt", "r/a/b", "r/a-b", "r/a", "r/B", "r/b/c", "r/b.c/d", "r/é", "r/z",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        let mut want = paths.clone();
+        want.sort();
+        sort_as_walked(&mut paths);
+        assert_eq!(paths, want);
+    }
+
+    /// A parallel walk stops its threads when dropped, and only reads the
+    /// caller's flag: a search sharing it went on being cancelled by its
+    /// finished walk (review of the performance patch).
+    #[test]
+    fn a_parallel_walk_reads_the_callers_flag_and_never_sets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(dir.path().join(name), "").unwrap();
+        }
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let mut all: Vec<PathBuf> =
+            parallel_walker(dir.path(), std::sync::Arc::clone(&cancel)).collect();
+        all.sort();
+        assert_eq!(all.len(), 3);
+        let mut walk = parallel_walker(dir.path(), std::sync::Arc::clone(&cancel));
+        assert!(walk.next().is_some());
+        drop(walk);
+        assert!(!cancel.load(Ordering::Relaxed), "the caller's flag was set");
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(parallel_walker(dir.path(), cancel).count(), 0);
     }
 
     #[test]

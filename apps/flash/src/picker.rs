@@ -17,6 +17,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use flash_core::Text;
 use flash_core::picker::{
@@ -334,11 +335,19 @@ pub fn read_preview(path: &Path) -> Preview {
     }
 }
 
+/// How long a walk's files are gathered and sorted before the first are
+/// listed. A walk that ends within it (some 250,000 files at the measured
+/// rate) lists in the sequential walk's order; a longer one lists its
+/// first part so, and the rest as the threads find it (DECISIONS 177).
+const SORT_BUDGET: Duration = Duration::from_millis(200);
+
 /// A walk under way on the thread.
 struct Walking {
     job: WalkJob,
     root: PathBuf,
     entries: walk::ParallelWalk,
+    /// The files gathered before the first batch, sorted; `None` before.
+    sorted: Option<VecDeque<PathBuf>>,
     /// Items listed so far, and the most it lists.
     listed: usize,
     limit: usize,
@@ -353,11 +362,27 @@ impl Walking {
         };
         Walking {
             entries: walk::parallel_walker(&root, Arc::clone(&job.cancel)),
+            sorted: None,
             root,
             job,
             listed: 0,
             limit,
         }
+    }
+
+    /// The files found within [`SORT_BUDGET`] (at most the limit), in the
+    /// sequential walk's order: each directory by name, depth first.
+    fn gather(&mut self) -> VecDeque<PathBuf> {
+        let deadline = Instant::now() + SORT_BUDGET;
+        let mut first = Vec::new();
+        while first.len() < self.limit && !self.stopped() {
+            match self.entries.next_until(deadline) {
+                walk::Next::File(path) => first.push(path),
+                walk::Next::Over | walk::Next::Later => break,
+            }
+        }
+        walk::sort_as_walked(&mut first);
+        first.into()
     }
 
     /// The next at most `max` files as items, `done` if they are the
@@ -367,11 +392,18 @@ impl Walking {
         let max = max.min(self.limit - self.listed);
         let mut batch = Vec::with_capacity(max);
         let mut done = false;
+        if self.sorted.is_none() {
+            self.sorted = Some(self.gather());
+        }
         while batch.len() < max {
             if self.job.cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            let Some(path) = self.entries.next() else {
+            let next = match self.sorted.as_mut().and_then(VecDeque::pop_front) {
+                Some(path) => Some(path),
+                None => self.entries.next(),
+            };
+            let Some(path) = next else {
                 done = true;
                 break;
             };
@@ -787,12 +819,39 @@ mod tests {
         fs::write(&odd, "").unwrap();
         let worker = quiet();
         worker.submit_walk(walk_job(dir.path()));
-        let mut items = collect(&worker);
-        items.sort_by(|a, b| a.label.cmp(&b.label));
+        let items = collect(&worker);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].label, "caf\u{fffd}");
         assert_eq!(items[0].target, PickTarget::Path(odd));
         assert_eq!(items[1].label, "sub/b.rs");
+    }
+
+    /// The walk runs on several threads, but lists in the sequential
+    /// walk's order (each directory by name, depth first) every time
+    /// (review of the performance patch, 2026-12-03).
+    #[test]
+    fn a_parallel_walk_lists_in_the_sequential_walks_order() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["a", "a.d", "b", "B", "c/d/e"] {
+            for f in 0..40 {
+                let path = dir.path().join(d).join(format!("f{f}"));
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "").unwrap();
+            }
+        }
+        fs::write(dir.path().join("a.txt"), "").unwrap();
+        let mut want = Vec::new();
+        walk::walk(dir.path(), &AtomicBool::new(false), |p| {
+            want.push(PickTarget::Path(p));
+            true
+        });
+        assert_eq!(want.len(), 201);
+        for _ in 0..5 {
+            let worker = quiet();
+            worker.submit_walk(walk_job(dir.path()));
+            let got: Vec<_> = collect(&worker).into_iter().map(|i| i.target).collect();
+            assert!(got == want, "order differs");
+        }
     }
 
     #[test]
