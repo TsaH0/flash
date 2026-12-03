@@ -447,6 +447,7 @@ fn build_palette(p: Palette) -> BTreeMap<String, Style> {
     put("ui.search", fg_bg_attr(p.bg, p.yellow, Attributes::BOLD));
     put("ui.yank", fg_bg_attr(p.bg, p.orange, Attributes::BOLD));
     put("ui.cursor-word", bg(p.surface));
+    put("ui.find-char", fg_bg_attr(p.bg, p.cyan, Attributes::BOLD));
     put("ui.cursor-line", bg(p.cursor_line));
     put("ui.indent-guide", fg(p.fg_subtle));
     put("ui.ruler", bg(p.cursor_line));

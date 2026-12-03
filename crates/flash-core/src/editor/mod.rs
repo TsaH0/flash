@@ -39,6 +39,7 @@ use crate::transaction::{Transaction, TransactionError};
 
 mod auto_completion;
 mod builtin;
+mod char_flash;
 mod cmdline;
 mod command;
 mod commands;
@@ -99,6 +100,7 @@ pub use toasts::{
 };
 pub use workdir::DIR_LIST_MAX;
 
+pub use char_flash::FIND_CHAR_NAMESPACE;
 pub use cmdline::SUGGESTIONS_MAX;
 pub use command::{BindError, CommandError, CommandFn, CommandId, CommandInfo, Commands, Context};
 pub use commands::{LineCol, OpenTarget, Place, PluginIoOp, PluginOp, Request, SaveSnapshot};
@@ -141,6 +143,8 @@ pub use tiles::{Rect, Separator};
 mod auto_completion_tests;
 #[cfg(test)]
 mod backlog_tests;
+#[cfg(test)]
+mod char_flash_tests;
 #[cfg(test)]
 mod cmdline_tests;
 #[cfg(test)]
@@ -504,6 +508,8 @@ pub struct Editor {
     lsp_asks: Vec<plugin_data::LspAsk>,
     /// Jump labels waiting for their letters (Stage 11b-2).
     labels: Option<labels::JumpLabels>,
+    /// A find whose key goes on finding, its occurrences highlighted.
+    char_flash: Option<char_flash::CharFlash>,
     /// The completion `auto-completion` will ask for after a pause.
     auto_completion: Option<auto_completion::AutoCompletion>,
     yank_flash: Option<commands::YankFlash>,
@@ -645,6 +651,7 @@ impl Editor {
             node_asks: Vec::new(),
             lsp_asks: Vec::new(),
             labels: None,
+            char_flash: None,
             auto_completion: None,
             yank_flash: None,
             toasts: toasts::Toasts::default(),
@@ -692,6 +699,8 @@ impl Editor {
         debug_assert!(jumps.is_ok());
         let compile = editor.register_namespace(compile::COMPILE_NAMESPACE, Owner::BUILTIN);
         debug_assert!(compile.is_ok());
+        let find_char = editor.register_namespace(FIND_CHAR_NAMESPACE, Owner::BUILTIN);
+        debug_assert!(find_char.is_ok());
         // The native hook consumer: when a view closes, a key sequence or
         // count typed for it does not carry over to the next view.
         let hook = editor.subscribe(EventKinds::VIEW, Owner::BUILTIN, |ed, events| {
@@ -1628,6 +1637,9 @@ impl Editor {
             fx.scroll |= self.scroll(view);
         }
         fx.scroll |= self.sync_visible();
+        // A find's highlights: remade where the view now is, or ended by
+        // any other event.
+        fx.markers |= self.settle_char_flash();
         // A popup whose cursor, text, or view changed is gone.
         fx.popup |= self.drop_stale_popup();
         // A key awaited since an earlier event, whose document or
@@ -1658,6 +1670,10 @@ impl Editor {
         }
         // A command waiting for the next key takes it first (Stage 11b-1).
         if let Some(fx) = self.feed_input(key) {
+            return fx;
+        }
+        // After a find, its key goes on finding (`char_flash`).
+        if let Some(fx) = self.char_flash_key(key) {
             return fx;
         }
         // The keys so far, to label an argument this key may ask for.

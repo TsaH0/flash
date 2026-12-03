@@ -776,6 +776,8 @@ esc = "prompt-no"
 # The cursor word's other occurrences (`cursor-word`): a gray (256-color
 # 238) background, which keeps the syntax colors.
 "ui.cursor-word" = { bg = "238" }
+# A find's other occurrences on screen, while `f t F T` find again.
+"ui.find-char" = { fg = "black", bg = "cyan", modifiers = ["bold"] }
 # Panels (Stage 13a-1): a gray frame, a bold title, gray key hints; the
 # cursor's row of a list pane on a gray background.
 "ui.panel.border" = { fg = "244" }

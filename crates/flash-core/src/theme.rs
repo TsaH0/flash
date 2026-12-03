@@ -326,7 +326,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 68] = [
+pub const UI_SCOPES: [&str; 69] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -334,6 +334,8 @@ pub const UI_SCOPES: [&str; 68] = [
     "ui.search",
     "ui.yank",
     "ui.cursor-word",
+    // A find's other occurrences (`f t F T`), drawn as decorations.
+    "ui.find-char",
     // Panels and list panes (Stage 13a-1).
     "ui.panel.border",
     "ui.panel.title",

@@ -280,7 +280,10 @@ impl Editor {
                     count,
                 };
                 self.last_motion = Some(motion);
-                self.apply_motion(p.view, motion)
+                let fx = self.apply_motion(p.view, motion);
+                // Its other occurrences show, and its key finds again.
+                self.start_char_flash(p.view, &p.keys, ch, till, extend);
+                fx
             }
             (
                 InputKind::FindChar {
@@ -360,7 +363,7 @@ impl Editor {
         fx
     }
 
-    fn apply_motion(&mut self, view: ViewId, motion: LastMotion) -> Effects {
+    pub(super) fn apply_motion(&mut self, view: ViewId, motion: LastMotion) -> Effects {
         let LastMotion::FindChar {
             till,
             backward,

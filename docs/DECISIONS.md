@@ -5903,3 +5903,35 @@ trade-off and is documented.
 - **Reopen if:** the folder copies should be fingerprinted apart from
   the compiled-in ones in traces (today both record `bundled:<name>`
   with the files' hash, so a replay with other files warns).
+
+## 179 — `f t F T` go on finding, their char lit (flash.nvim char mode, selection first)
+
+- **Date:** 2026-12-03 (owner: "start changing f F t T to flash style
+  with selection first instead").
+- **Decision:** after a find takes its char (DECISIONS 072, unchanged),
+  the editor keeps it going (`editor/char_flash.rs`):
+  - **lit:** every occurrence of the char on the lines on screen is a
+    marker in the built-in `find-char` namespace, drawn in
+    `ui.find-char`, so the terminal and the GUI draw it as any
+    decoration. The marks are remade when the view scrolls;
+  - **its key finds again:** the find's own letter, lower case, goes to
+    the next occurrence and upper case to the one before (so after
+    `F x`, `F` goes on backward and `f` turns forward; the same for
+    `t`/`T`). Each hop is the find itself with count 1, so it selects
+    from the cursor to the char (Helix's selection first), or extends in
+    select mode, and `A-.` repeats the last hop;
+  - **anything else ends it:** any other key (it then acts as usual, so
+    `;` still collapses), an edit, a new selection, a mode or focus
+    change, or a prompt. Its marks go at the end of that event;
+  - **owned as a pending key is:** the same pane, document, mode,
+    revision and selection version as after the last hop; a key in the
+    middle of a sequence (`g f`) is the keymap's.
+  - A find bound to a key that is not a letter (`A-f` is one, by its
+    modifier) has no key to go on with: it lights nothing.
+- **Alternatives:** flash.nvim's jump labels on each occurrence (labels
+  already exist as `g w`, Stage 11b-2, and Helix-style finds count the
+  whole document, not the screen); taking `;` and `,` to repeat, as Vim
+  does (they collapse and flip the selection in Helix).
+- **Reopen if:** a find should light the whole document, or label its
+  occurrences, or the hop should skip an occurrence the cursor already
+  sits against in a way Helix's find does not.
