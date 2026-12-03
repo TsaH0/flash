@@ -359,6 +359,8 @@ fn run(path: Option<&Path>, settings: &Settings) -> Result<Exit, String> {
     // only a weak handle to it. The plugins it asks for load now, before
     // the first key.
     let mut plugins = Plugins::default();
+    // Bundled plugins' editable copies (owner 2026-12-03).
+    plugins.set_plugin_dir(flash_app::plugins::plugin_dir());
     plugins.load_init(&mut editor, settings.init.as_deref());
     plugins.serve_startup(&mut editor);
 
@@ -1419,6 +1421,8 @@ fn replay(trace_path: &Path, config: Option<PathBuf>, init: Option<&Path>) -> Re
     // The init script given, as the session ran it: its plugin requests
     // are served here, synchronously (Stage 12c).
     let mut plugins = Plugins::default();
+    // Bundled plugins' editable copies (owner 2026-12-03).
+    plugins.set_plugin_dir(flash_app::plugins::plugin_dir());
     plugins.load_init(&mut editor, init);
     plugins.serve_startup(&mut editor);
     let given = plugins.fingerprint();

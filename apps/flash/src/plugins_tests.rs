@@ -272,6 +272,97 @@ fn a_lazy_package_loads_on_its_first_command() {
     assert_eq!(ed.message(), "hi");
 }
 
+/// Bundled plugins under the plugin folder `dir` (owner 2026-12-03).
+fn started_with_folder(dir: &Path) -> (Editor, Plugins) {
+    let mut ed = editor();
+    crate::bundled::register(&mut ed);
+    ed.load_config("config.toml", None);
+    let mut plugins = Plugins::default();
+    plugins.set_plugin_dir(Some(dir.to_owned()));
+    plugins.load_init(&mut ed, None);
+    plugins.serve_startup(&mut ed);
+    (ed, plugins)
+}
+
+fn write_hello(dir: &Path, greeting: &str) {
+    let pkg = dir.join("hello");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(
+        pkg.join("plugin.toml"),
+        "name = \"hello\"\napi = 1\ncommands = [[\"hello\", \"Say hi\"]]\nkeys = [[\"normal\", \"F8\", \"hello\"]]\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("init.luau"),
+        format!(
+            "local ed = ...\ned:command(\"hello\", \"Say hi\", function(ed) ed:notify(\"{greeting}\") end)\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// A bundled plugin's copy in the plugin folder is run instead of the
+/// compiled-in one: still lazy, with its manifest's keys and its default
+/// grants; `:plugin-reload` reads the folder again (owner 2026-12-03:
+/// "add all plugins to a folder so I can change them").
+#[test]
+fn a_bundled_plugins_folder_copy_replaces_it_lazily_and_reloads() {
+    let dir = tempfile::tempdir().unwrap();
+    write_hello(dir.path(), "hello from the folder");
+    let (mut ed, mut plugins) = started_with_folder(dir.path());
+    assert!(plugins.host().is_none(), "no VM until it is used");
+    assert_eq!(owner_of(&ed, "hello").as_deref(), Some("hello-stub"));
+    for k in flash_core::parse_sequence("F8").unwrap() {
+        ed.handle(&flash_core::Event::Key(k));
+    }
+    plugins.serve_startup(&mut ed);
+    assert_eq!(ed.message(), "hello from the folder");
+    let owner = plugins.host().unwrap().owner("hello").unwrap();
+    assert!(ed.plugin_grants(owner).default, "its default grants apply");
+    write_hello(dir.path(), "edited");
+    plugins.serve(
+        &mut ed,
+        Owner::BUILTIN,
+        PluginOp::Reload {
+            name: "hello".into(),
+        },
+    );
+    ed.run_named("hello", &Context::default());
+    plugins.serve_startup(&mut ed);
+    assert_eq!(ed.message(), "edited");
+    // Plugins with no copy there are the compiled-in ones.
+    assert_eq!(owner_of(&ed, "broken").as_deref(), Some("broken-stub"));
+}
+
+/// A copy that does not load as a package leaves the compiled-in plugin,
+/// and says why.
+#[test]
+fn a_broken_folder_copy_falls_back_to_the_compiled_in_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("hello");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("plugin.toml"), "name = \"other\"\napi = 1\n").unwrap();
+    let (mut ed, mut plugins) = started_with_folder(dir.path());
+    assert!(ed.message().contains("hello"), "{}", ed.message());
+    ed.run_named("hello", &Context::default());
+    plugins.serve_startup(&mut ed);
+    assert_eq!(ed.message(), "hi");
+}
+
+#[test]
+fn the_plugin_folder_is_under_the_config_directory() {
+    use std::ffi::OsString;
+    assert_eq!(
+        crate::plugins::plugin_dir_from(Some(OsString::from("/x")), Some(OsString::from("/h"))),
+        Some(PathBuf::from("/x/flash/plugins"))
+    );
+    assert_eq!(
+        crate::plugins::plugin_dir_from(Some(OsString::new()), Some(OsString::from("/h"))),
+        Some(PathBuf::from("/h/.config/flash/plugins"))
+    );
+    assert_eq!(crate::plugins::plugin_dir_from(None, None), None);
+}
+
 #[test]
 fn a_lazy_packages_key_loads_it() {
     let (mut ed, mut plugins) = started(None);

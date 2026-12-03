@@ -250,6 +250,17 @@ keys = [["normal", "space e", "explorer"]]
   `:plugin-list` shows them as `(lazy)`. `[plugins] disabled = ["explorer"]`
   in `config.toml` leaves one off. A plugin you load under a bundled
   name replaces it, without its default grants.
+- **Editable copies of the bundled plugins** (owner 2026-12-03,
+  DECISIONS 178): a package at `<plugin folder>/<name>/` runs instead of
+  the compiled-in plugin `<name>`. The folder is
+  `$XDG_CONFIG_HOME/flash/plugins`, else `~/.config/flash/plugins`. The
+  copy's manifest gives its commands and keys; it stays lazy and keeps
+  the bundled plugin's default grants. Its files are read when it loads,
+  so an edit shows on the next start or `:plugin-reload <name>`; a
+  manifest change needs a restart. A copy that does not read as a
+  package (a bad manifest, a name that is not its directory's) is
+  reported and the compiled-in plugin is used. A package there that is
+  not a bundled name is not loaded by itself: load it from `init.luau`.
 - **`events = ["pending"]`** (Stage 13c) loads a package on the first
   event of that kind, and **`overrides = [["save", "what it does"]]`**
   (Stage 13e) on the first run of a command it overrides. Its stub
