@@ -5481,9 +5481,9 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
 
 - **Date:** 2026-12-01 (owner: "look into the new zip ... review them and
   merge them into our repo if you find them appropriate";
-  `flash-main-improved.zip`, based on `f83e537`).
+  `flash-main-improved.zip`, based on `797ed89`).
 - **Decision:** merged through `review/zip-improved`: the zip as sent
-  (`da139f7`), then the review's fixes.
+  (`a5158cc`), then the review's fixes.
   - **Kept:** 12 built-in theme presets (`theme` option, `:theme`,
     `:theme-next`/`-prev`), a preset layer between the defaults and
     plugins/user; Helix-style inline diagnostics (`inline-diagnostics*`,
@@ -5835,7 +5835,7 @@ trade-off and is documented.
 ## 177 — The performance patch, reviewed: parallel but in walk order; rio-vt kept; no native builds
 
 - **Date:** 2026-12-03 (owner: "resolve these issues", after the cloud
-  session applied the patch as `2ba5254`; report: `docs/stages/stage-14.md`,
+  session applied the patch as `fb3e43f`; report: `docs/stages/stage-14.md`,
   "Review round 5").
 - **Decision:**
   - **Global search and the file picker run in parallel but list in the
