@@ -35,7 +35,9 @@ end
 -- or nil and why.
 function M.parse(text)
     local sep = string.find(text, "\n" .. M.SEPARATOR .. "\n", 1, true)
-        or (string.sub(text, 1, #M.SEPARATOR + 1) == M.SEPARATOR .. "\n" and 0)
+    if sep == nil and string.sub(text, 1, #M.SEPARATOR + 1) == M.SEPARATOR .. "\n" then
+        sep = 0
+    end
     if sep == nil then
         local at_end = string.find(text, "\n" .. M.SEPARATOR, 1, true)
         if at_end and at_end + #M.SEPARATOR == #text then

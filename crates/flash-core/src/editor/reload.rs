@@ -127,8 +127,14 @@ impl Editor {
             .map(|(id, _)| id);
         let mut fx = Effects::default();
         if old != new {
-            let Some(view) = view else {
-                return self.notify(format_args!("{name}: not shown, not reloaded"));
+            // A document opened with no view (`Editor::open`) gets one, not
+            // shown, to commit through: the edit needs a view's history.
+            let view = match view {
+                Some(v) => v,
+                None => match self.new_view(doc) {
+                    Ok(v) => v,
+                    Err(e) => return self.notify(format_args!("{name}: {e}")),
+                },
             };
             let (pre, suf) = common_ends(&old, &new);
             let changes = ChangeSet::from_edits(
@@ -230,6 +236,38 @@ mod tests {
             ed.document(doc).unwrap().text().to_string(),
             "one\ntwo\nthree\n"
         );
+    }
+
+    #[test]
+    fn a_document_replaced_in_its_window_still_reloads() {
+        let mut ed = Editor::new(80, 24);
+        ed.opened("a.txt".into(), Ok(loaded("a\n", 1)));
+        let a = ed.view(ed.focus().unwrap()).unwrap().doc();
+        // b.txt opens in the same window: a.txt is no longer on screen.
+        ed.opened("b.txt".into(), Ok(loaded("b\n", 1)));
+        assert_ne!(ed.view(ed.focus().unwrap()).unwrap().doc(), a);
+        ed.run_named("reload-all", &Context::default());
+        let a_reload = reloads(&mut ed)
+            .into_iter()
+            .find(|(d, _, _)| *d == a)
+            .expect("a.txt asked for");
+        ed.reloaded(a, a_reload.1, false, Ok(loaded("A\n", 2)));
+        assert_eq!(
+            ed.document(a).unwrap().text().to_string(),
+            "A\n",
+            "{}",
+            ed.message()
+        );
+        assert!(!ed.document(a).unwrap().is_modified());
+    }
+
+    #[test]
+    fn a_document_with_no_view_reloads() {
+        let mut ed = Editor::new(80, 24);
+        let doc = ed.open(Text::from("a\n"), Some("a.txt".into()));
+        let fx = ed.reloaded(doc, "a.txt".into(), false, Ok(loaded("A\n", 2)));
+        assert!(fx.text, "{}", ed.message());
+        assert_eq!(ed.document(doc).unwrap().text().to_string(), "A\n");
     }
 
     #[test]

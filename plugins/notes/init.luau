@@ -48,6 +48,10 @@ local S = {
     indexed = false,
     -- view -> {first, last}, for styling.
     shown = {},
+    -- note path -> {rev, list}: its fence lines' offsets at revision rev.
+    fences = {},
+    -- views to style at the next turn of the loop (out of the hook).
+    pending = {},
     preview = nil,
     pbuf = ed:buffer({ name = "notes://reading", text = "", read_only = true }),
 }
@@ -221,6 +225,55 @@ local function view_note(ed, v)
     return nil
 end
 
+-- The offsets of `v`'s fence lines (``` or ~~~ at a line's start), in
+-- order, worked out once per revision: found with `string.find`, not a
+-- block parse of every line. The first MiB only, as the styling.
+local function fence_lines(ed, v)
+    local p = view_note(ed, v)
+    local rev = ed:revision(v)
+    local c = p and S.fences[p]
+    if c and c.rev == rev then
+        return c.list
+    end
+    local text = ed:text(v, 0, math.min(ed:len(v), 1024 * 1024))
+    local list = {}
+    for _, mark in ipairs({ "```", "~~~" }) do
+        local from = 1
+        while true do
+            local i = string.find(text, mark, from, true)
+            if i == nil then
+                break
+            end
+            -- At a line's start, after spaces only.
+            local start = i
+            while start > 1 and string.sub(text, start - 1, start - 1) == " " do
+                start -= 1
+            end
+            if start == 1 or string.sub(text, start - 1, start - 1) == "\n" then
+                list[#list + 1] = start - 1
+            end
+            -- The rest of the line is not another fence.
+            local nl = string.find(text, "\n", i, true)
+            if nl == nil then
+                break
+            end
+            from = nl + 1
+        end
+    end
+    table.sort(list)
+    if p then
+        -- Kept for the notes on screen: a long session opens many.
+        if S.fences[p] == nil then
+            S.fence_count = (S.fence_count or 0) + 1
+            if S.fence_count > 64 then
+                S.fences, S.fence_count = {}, 1
+            end
+        end
+        S.fences[p] = { rev = rev, list = list }
+    end
+    return list
+end
+
 -- Styles lines `first..last` of view `v` into `by` (scope -> flat
 -- ranges) and `deco` (decorate items).
 local function style_lines(ed, v, first, last, by, deco, done)
@@ -229,15 +282,13 @@ local function style_lines(ed, v, first, last, by, deco, done)
     if to - from > 1024 * 1024 then
         return
     end
-    -- Inside a fence? Count the fences above, if not too far.
+    -- Inside a fence? The fence lines above, counted.
     local fence = false
-    if from > 0 and from <= 1024 * 1024 then
-        local above = ed:text(v, 0, from)
-        for line in string.gmatch(above, "([^\n]*)\n") do
-            if md.block(line).kind == "fence" then
-                fence = not fence
-            end
+    for _, at in ipairs(fence_lines(ed, v)) do
+        if at >= from then
+            break
         end
+        fence = not fence
     end
     local function mark(scope, a, b)
         if b > a then
@@ -254,7 +305,12 @@ local function style_lines(ed, v, first, last, by, deco, done)
         if n > last then
             break
         end
-        if not done[at] then
+        if done[at] then
+            -- Styled for another view; a fence still opens or closes.
+            if md.block(line).kind == "fence" then
+                fence = not fence
+            end
+        else
             done[at] = true
             local b = md.block(line)
             if b.kind == "fence" then
@@ -326,16 +382,31 @@ local function restyle(ed, v)
     end
 end
 
-ed:on("visible", function(ed, events)
-    local seen = {}
-    for _, e in ipairs(events) do
-        if view_note(ed, e.view) then
-            S.shown[e.view] = { e.first, e.last }
-            seen[#seen + 1] = e.view
+-- The views waiting, styled under the command budget: a hook has 1 ms,
+-- too little for a screen of a long note.
+local function restyle_pending(ed)
+    local pending = S.pending
+    S.pending = {}
+    S.restyling = false
+    for _, v in ipairs(pending) do
+        if S.shown[v] then
+            restyle(ed, v)
         end
     end
-    for _, v in ipairs(seen) do
-        restyle(ed, v)
+end
+
+ed:on("visible", function(ed, events)
+    for _, e in ipairs(events) do
+        if view_note(ed, e.view) then
+            if not table.find(S.pending, e.view) then
+                S.pending[#S.pending + 1] = e.view
+            end
+            S.shown[e.view] = { e.first, e.last }
+        end
+    end
+    if #S.pending > 0 and not S.restyling then
+        S.restyling = true
+        ed:after(0, restyle_pending)
     end
 end)
 
@@ -390,6 +461,18 @@ end)
 -- ---- Links under the cursor ----
 
 -- The link at byte `at` of view `v` (or the line's first): {target?, url?}.
+-- The offset of the cursor of range `i` (default: the primary): a
+-- forward range's head is past its last character, the block cursor.
+local function cursor_at(ed, v, i)
+    local r = ed:ranges(v)
+    i = i or ed:primary(v)
+    local a, h = r[i * 2 - 1], r[i * 2]
+    if h > a then
+        return h - 1
+    end
+    return h
+end
+
 local function link_at(ed, v, at)
     local line = ed:lines(v, { at })[1]
     local spans = ed:line_spans(v, { line })
@@ -446,7 +529,7 @@ ed:override("goto-file", "Open the file or note link under the cursor (g f)", fu
     local v = ed:focus()
     local p = v and view_note(ed, v)
     if p then
-        local l = link_at(ed, v, ed:ranges(v)[2])
+        local l = link_at(ed, v, cursor_at(ed, v))
         if l and (l.target or l.url) then
             ed:task(function(ed)
                 ensure_index(ed)
@@ -627,7 +710,7 @@ ed:command("notes-link", "Insert a link to a note at the cursor (space n l)", fu
         if item == nil then
             return
         end
-        local at = ed:ranges(v)[2]
+        local at = cursor_at(ed, v)
         local link = "[[" .. stem(item.path) .. "]]"
         local rev = ed:revision(v)
         ed:propose(v, rev, { at, at, link })
@@ -639,10 +722,9 @@ ed:command("notes-task", "Toggle the task on each cursor's line (space n x)", fu
     if v == nil then
         return
     end
-    local r = ed:ranges(v)
     local heads = {}
-    for i = 2, #r, 2 do
-        heads[#heads + 1] = r[i]
+    for i = 1, #ed:ranges(v) / 2 do
+        heads[#heads + 1] = cursor_at(ed, v, i)
     end
     local lines = ed:lines(v, heads)
     local seen, edits = {}, {}
@@ -651,7 +733,8 @@ ed:command("notes-task", "Toggle the task on each cursor's line (space n x)", fu
         if not seen[line] then
             seen[line] = true
             local spans = ed:line_spans(v, { line })
-            local text = ed:text(v, spans[1], spans[2])
+            -- The line without its break: an empty line's indent is "".
+            local text = string.gsub(ed:text(v, spans[1], spans[2]), "\r?\n$", "")
             local b = md.block(text)
             if b.kind == "task" then
                 local box = string.find(text, "[", 1, true)
@@ -782,7 +865,7 @@ ed:command("notes-do", "A notes reading-view key's action (bound there)", functi
         S.close_preview(ed)
     elseif arg == "follow" then
         local v = ed:panel_pane(P.panel, 1)
-        local at = ed:ranges(v)[2]
+        local at = cursor_at(ed, v)
         local line = ed:lines(v, { at })[1]
         local spans = ed:line_spans(v, { line })
         local pick = nil

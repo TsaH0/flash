@@ -1406,6 +1406,32 @@ fn base64_round_trips_and_refuses_junk() {
 
 /// Stage 14: `ed:path` is absolute for a file opened by a relative path,
 /// so plugins can compare it with an agent's absolute paths.
+/// A plugin that may save, saving the document at the path `ed:path`
+/// gives (absolute, though it was opened relatively): its own path.
+#[test]
+fn a_save_at_the_documents_absolute_path_is_its_own() {
+    let mut ed = Editor::new(80, 24);
+    ed.set_working_dir(Some(std::path::PathBuf::from("/work")));
+    ed.set_bundled_defaults("p", vec![flash_core::Capability::Save]);
+    let doc = ed.open(Text::from("x"), Some("src/a.rs".into()));
+    ed.open_view(doc).unwrap();
+    let mut h = Host::new(Limits::default()).unwrap();
+    let pkg = files(&[(
+        "init.luau",
+        r#"local ed = ...
+        ed:command("s", "", function(ed) ed:run("save", ed:path(ed:focus())) end)"#,
+    )]);
+    h.load_package(&mut ed, "p", &pkg, PackageSource::Bundled)
+        .unwrap();
+    run(&mut ed, "s");
+    let saves = ed
+        .take_requests()
+        .into_iter()
+        .filter(|r| matches!(r, flash_core::Request::Save { .. }))
+        .count();
+    assert_eq!(saves, 1, "{}", ed.message());
+}
+
 #[test]
 fn a_path_is_absolute_though_the_file_was_opened_relatively() {
     let mut ed = Editor::new(80, 24);
