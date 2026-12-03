@@ -47,8 +47,6 @@ ed:option({
     default = "acceptEdits",
 })
 
-local FOOTER = "[i] Ask  [C-c] Stop  [n] New  [F] Files  [q] Close"
-
 local S = {
     log = ed:buffer({ name = "agent://chat", text = "", read_only = true }),
     panel = nil,
@@ -431,7 +429,9 @@ local function open_panel(ed)
         side = "right",
         size = "40%",
         title = "Agent",
-        footer = FOOTER,
+        -- A dock draws its title and header, not a footer: the keys go
+        -- in the header.
+        header = "i ask  C-c stop  n new  F files  q close",
         panes = { { buffer = S.log } },
         focus = 1,
     })

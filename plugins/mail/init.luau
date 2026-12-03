@@ -243,7 +243,7 @@ local function compose(ed, text, extra)
         side = "bottom",
         size = "50%",
         title = "Compose",
-        footer = "[C-c C-c] Send  [C-c C-k] Abandon",
+        header = "C-c C-c send  C-c C-k abandon",
         panes = { { buffer = S.draft } },
         focus = 1,
     })

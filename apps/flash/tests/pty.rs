@@ -2821,3 +2821,68 @@ fn which(name: &str) -> Result<std::path::PathBuf, ()> {
         .find(|p| p.is_file())
         .ok_or(())
 }
+
+/// Stage 14: the agent plugin through the real main loop: its dock, its
+/// prompt, a fake Claude Code's streamed turn, and the edited file's
+/// buffer reloaded.
+#[test]
+fn the_agent_runs_a_turn_in_the_real_editor() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = fs::canonicalize(dir.path()).unwrap();
+    let doc = t.join("a.txt");
+    fs::write(&doc, "one\n").unwrap();
+    let fake = t.join("fake-claude");
+    fs::write(
+        &fake,
+        format!(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  echo '{{"type":"system","subtype":"init","session_id":"s-1","model":"fake"}}'
+  echo '{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"text","text":"Editing now."}}]}}}}'
+  printf 'two\n' > "{doc}"
+  echo '{{"type":"assistant","message":{{"id":"m2","content":[{{"type":"tool_use","id":"t1","name":"Edit","input":{{"file_path":"{doc}"}}}}]}}}}'
+  echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"ok"}}]}}}}'
+  echo '{{"type":"result","subtype":"success","is_error":false,"result":"x","total_cost_usd":0.5,"num_turns":3}}'
+done
+"#,
+            doc = doc.display()
+        ),
+    )
+    .unwrap();
+    Command::new("chmod")
+        .args(["+x", &fake.display().to_string()])
+        .status()
+        .unwrap();
+    let config = write_files(
+        &t,
+        &[(
+            "config.toml",
+            &format!(
+                "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{}\"]\n",
+                fake.display(),
+                t.display()
+            ),
+        )],
+    );
+    let mut s = Session::start_in(&t, &[Path::new("--config"), &config, &doc], &[]);
+    s.wait_ready();
+    s.send(b" a");
+    s.wait_until("the dock", |s| s.text().contains("agent://chat"));
+    s.send(format!(":set agent-program {}\r", fake.display()).as_bytes());
+    s.send(b"i");
+    s.wait_until("the prompt", |s| s.text().contains("ask:"));
+    s.send(b"fix it\r");
+    s.wait_until("the turn", |s| s.text().contains("3 turns"));
+    s.wait_until("the reload", |s| s.text().contains("reloaded"));
+    let out = s.text();
+    assert!(
+        out.contains("Editing now.") && out.contains("Edit "),
+        "{out:?}"
+    );
+    // agent-files signed the changed line (its status segment shows when
+    // the file's view has the focus).
+    s.wait_until("the sign", |s| s.text().contains("▎"));
+    // The first :q! closes the focused dock, the second the editor.
+    s.send(b"\x1b:q!\r:q!\r");
+    assert!(s.wait_exit().success());
+}
