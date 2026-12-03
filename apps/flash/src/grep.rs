@@ -1,39 +1,118 @@
 //! The global search's file search (Stage 11c-2, DECISIONS 103 decision
-//! 5, after Helix 25.07.1's `global_search`): walks and searches files in
-//! parallel across `ignore`'s worker threads directly on reusable raw byte
-//! buffers (no rope construction per file), while searching open documents
-//! from memory so unsaved edits are found; a file holding a NUL is binary
-//! and skipped. Each matching line is one result, `path:line` with the
-//! line's text.
+//! 5, after Helix 25.07.1's `global_search`): every file the file walk
+//! lists under the root, in its order; open documents searched from
+//! memory, so unsaved edits are found; other files read as raw bytes
+//! (UTF-8, else skipped), with no rope built. A file holding a NUL is
+//! binary and skipped. Each matching line is one result, `path:line` with
+//! the line's text.
+//!
+//! The walk and the search run on several threads (the performance
+//! patch), but the results are handed over in the sequential walk's order:
+//! the parallel walk's files are sorted into it first, and each chunk's
+//! results wait until every earlier chunk's are in. A search so lists the
+//! same results in the same order every time, and a cut at the limit keeps
+//! the first ones (DECISIONS 177). The first result comes once the walk is
+//! done (some 100 ms for 84,000 files).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::time::Duration;
 
 use flash_core::picker::{OpenText, PickTarget, PickerItem, SearchFilesJob};
+use flash_core::search::Matcher;
 use flash_core::{LineCol, Text};
-use ignore::types::TypesBuilder;
-use ignore::{WalkBuilder, WalkState};
 
 use crate::walk;
 
 /// A result's line text shown at most this long (bytes, cut at a char).
 const DETAIL_MAX: usize = 256;
 
-/// Directories that mark a workspace root, and are never listed.
-const VCS_DIRS: [&str; 5] = [".git", ".pijul", ".jj", ".hg", ".svn"];
+/// Files a searching thread takes at once: small, so one large file holds
+/// back few others.
+const CHUNK: usize = 4;
 
-/// Archives the editor does not open (Helix's `compressed` type).
-const COMPRESSED: &str = "*.{zip,gz,bz2,zst,lzo,sz,tgz,tbz2,lz,lz4,lzma,lzo,z,Z,xz,7z,rar,cab}";
+/// Results found but waiting for an earlier chunk's, at most: past it no
+/// new chunk is handed out until some are handed over.
+const MAX_WAITING: usize = 65_536;
 
-/// A global search under way: parallel worker threads stream matching
-/// [`PickerItem`]s over a bounded channel.
+/// Searching threads at most.
+const MAX_THREADS: usize = 12;
+
+/// What the walk, the searching threads and [`Searching`] share.
+struct Shared {
+    /// Set when [`Searching`] is dropped or reached its limit.
+    stop: AtomicBool,
+    /// The job's own flag (a newer query, the picker closed).
+    cancel: Arc<AtomicBool>,
+    /// Results sent but not handed over yet.
+    waiting: Mutex<usize>,
+    moved: Condvar,
+}
+
+impl Shared {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Waits until fewer than [`MAX_WAITING`] results wait; `false` if
+    /// stopped.
+    fn wait_for_room(&self) -> bool {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        while *waiting >= MAX_WAITING {
+            if self.stopped() {
+                return false;
+            }
+            // A timeout too: the job's cancel flag is set without a notify.
+            waiting = self
+                .moved
+                .wait_timeout(waiting, Duration::from_millis(20))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        !self.stopped()
+    }
+
+    fn sent(&self, n: usize) {
+        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) += n;
+    }
+
+    fn handed(&self, n: usize) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        *waiting = waiting.saturating_sub(n);
+        self.moved.notify_all();
+    }
+
+    fn halt(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.moved.notify_all();
+    }
+}
+
+/// What every searching thread reads.
+struct Context {
+    root: PathBuf,
+    matcher: Matcher,
+    open: Vec<OpenText>,
+    /// Each open document's file (device, inode), by index into `open`: a
+    /// file reached through a link to it is still searched from memory.
+    open_ids: Vec<Option<(u64, u64)>>,
+    limit: usize,
+}
+
+/// A global search under way: the walk numbers chunks of files, threads
+/// search them, and the results wait here until every earlier chunk's are
+/// in.
 pub struct Searching {
     pub job: SearchFilesJob,
-    rx: mpsc::Receiver<PickerItem>,
-    stop: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    rx: mpsc::Receiver<(usize, Vec<PickerItem>)>,
+    /// Chunks' results that came before an earlier chunk's, by number.
+    early: BTreeMap<usize, Vec<PickerItem>>,
+    /// The number of the next chunk to hand over.
+    next: usize,
     pending: VecDeque<PickerItem>,
     found: usize,
     done: bool,
@@ -41,175 +120,71 @@ pub struct Searching {
 
 impl Drop for Searching {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.shared.halt();
     }
 }
 
 impl Searching {
     pub fn start(job: SearchFilesJob) -> Searching {
-        let open_ids: Arc<Vec<Option<(u64, u64)>>> =
-            Arc::new(job.open.iter().map(|o| file_id(&o.path)).collect());
-        let open_docs: Arc<Vec<OpenText>> = Arc::new(job.open.clone());
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            cancel: Arc::clone(&job.cancel),
+            waiting: Mutex::new(0),
+            moved: Condvar::new(),
+        });
+        let ctx = Arc::new(Context {
+            root: job.root.clone(),
+            matcher: job.matcher.clone(),
+            open_ids: job.open.iter().map(|o| file_id(&o.path)).collect(),
+            open: job.open.clone(),
+            limit: job.limit,
+        });
+        let threads = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .clamp(1, MAX_THREADS);
+        let (files_tx, files_rx) = mpsc::sync_channel::<(usize, Vec<PathBuf>)>(threads * 2);
+        let files_rx = Arc::new(Mutex::new(files_rx));
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..threads {
+            let files_rx = Arc::clone(&files_rx);
+            let tx = tx.clone();
+            let ctx = Arc::clone(&ctx);
+            let shared = Arc::clone(&shared);
+            let _ = std::thread::Builder::new()
+                .name("flash-grep".into())
+                .spawn(move || search_files(&files_rx, &tx, &ctx, &shared));
+        }
+        drop(tx);
+        let feed = Arc::clone(&shared);
         let root = job.root.clone();
-        let absolute = root.canonicalize().unwrap_or_else(|_| root.clone());
-        let matcher = job.matcher.clone();
-        let cancel = Arc::clone(&job.cancel);
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
-        let limit = job.limit;
-        let total_found = Arc::new(AtomicUsize::new(0));
-        let (tx, rx) = mpsc::sync_channel::<PickerItem>(1_024);
-
         let _ = std::thread::Builder::new()
-            .name("flash-grep".into())
+            .name("flash-grep-walk".into())
             .spawn(move || {
-                let mut types = TypesBuilder::new();
-                types
-                    .add("compressed", COMPRESSED)
-                    .expect("the compressed type is valid");
-                types.negate("all");
-                let types = types.build().expect("the excluded types build");
-                let walker = WalkBuilder::new(&root)
-                    .hidden(true)
-                    .parents(true)
-                    .ignore(true)
-                    .follow_links(true)
-                    .git_ignore(true)
-                    .git_global(true)
-                    .git_exclude(true)
-                    .filter_entry(move |entry| {
-                        if entry.depth() == 0 {
-                            return true;
-                        }
-                        if entry
-                            .file_name()
-                            .to_str()
-                            .is_some_and(|name| VCS_DIRS.contains(&name))
-                        {
-                            return false;
-                        }
-                        if entry.path_is_symlink() {
-                            return entry
-                                .path()
-                                .canonicalize()
-                                .is_ok_and(|path| !path.starts_with(&absolute));
-                        }
-                        true
-                    })
-                    .types(types)
-                    .build_parallel();
-
-                walker.run(|| {
-                    let tx = tx.clone();
-                    let root = root.clone();
-                    let open_docs = Arc::clone(&open_docs);
-                    let open_ids = Arc::clone(&open_ids);
-                    let matcher = matcher.clone();
-                    let cancel = Arc::clone(&cancel);
-                    let stop = Arc::clone(&stop_bg);
-                    let total_found = Arc::clone(&total_found);
-                    let mut buf: Vec<u8> = Vec::with_capacity(64 << 10);
-
-                    Box::new(move |entry| {
-                        if cancel.load(Ordering::Relaxed)
-                            || stop.load(Ordering::Relaxed)
-                            || total_found.load(Ordering::Relaxed) >= limit
-                        {
-                            return WalkState::Quit;
-                        }
-                        let Some(path) = walk::file_of(entry) else {
-                            return WalkState::Continue;
-                        };
-                        let remaining = limit.saturating_sub(total_found.load(Ordering::Relaxed));
-                        if remaining == 0 {
-                            return WalkState::Quit;
-                        }
-                        let is_stopped =
-                            || cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed);
-                        let open_idx =
-                            open_docs.iter().position(|o| o.path == path).or_else(|| {
-                                if open_ids.iter().all(Option::is_none) {
-                                    return None;
-                                }
-                                let id = file_id(&path)?;
-                                open_ids.iter().position(|o| *o == Some(id))
-                            });
-                        let shown = path
-                            .strip_prefix(&root)
-                            .unwrap_or(&path)
-                            .to_string_lossy()
-                            .into_owned();
-
-                        if let Some(i) = open_idx {
-                            let o = &open_docs[i];
-                            if is_binary(&o.text) {
-                                return WalkState::Continue;
-                            }
-                            let lines =
-                                matcher.matching_lines(&o.text, remaining, &mut || is_stopped());
-                            for (line, content) in lines {
-                                if total_found.fetch_add(1, Ordering::Relaxed) >= limit {
-                                    return WalkState::Quit;
-                                }
-                                let item = result(&path, &shown, &o.text, Some(o), line, content);
-                                if tx.send(item).is_err() {
-                                    return WalkState::Quit;
-                                }
-                            }
-                            return WalkState::Continue;
-                        }
-
-                        // Non-open file: read directly into reusable thread-local byte
-                        // buffer (checking for NUL bytes via SIMD memchr) and scan
-                        // without building a Text rope.
-                        buf.clear();
-                        let Ok((mut file, _)) = flash_core::file::open_regular(&path) else {
-                            return WalkState::Continue;
-                        };
-                        let mut chunk = [0u8; 64 << 10];
-                        loop {
-                            if is_stopped() {
-                                return WalkState::Quit;
-                            }
-                            match file.read(&mut chunk) {
-                                Ok(0) => break,
-                                Ok(n) => {
-                                    if memchr::memchr(0, &chunk[..n]).is_some() {
-                                        return WalkState::Continue;
-                                    }
-                                    buf.extend_from_slice(&chunk[..n]);
-                                }
-                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                                Err(_) => return WalkState::Continue,
-                            }
-                        }
-                        if std::str::from_utf8(&buf).is_err() {
-                            return WalkState::Continue;
-                        }
-                        // A loaded document's text has no BOM: neither
-                        // does what is searched (`^` matches line 1).
-                        let body = buf.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&buf);
-                        let lines =
-                            matcher.matching_lines_bytes(body, remaining, &mut || is_stopped());
-                        for (line, content) in lines {
-                            if total_found.fetch_add(1, Ordering::Relaxed) >= limit {
-                                return WalkState::Quit;
-                            }
-                            let line_str = std::str::from_utf8(&body[content]).unwrap_or("");
-                            let item = result_str(&path, &shown, line, line_str);
-                            if tx.send(item).is_err() {
-                                return WalkState::Quit;
-                            }
-                        }
-                        WalkState::Continue
-                    })
-                });
+                let mut files = Vec::new();
+                for path in walk::parallel_walker(&root, Arc::clone(&feed.cancel)) {
+                    if feed.stopped() {
+                        return;
+                    }
+                    files.push(path);
+                }
+                walk::sort_as_walked(&mut files);
+                let mut files = files.into_iter().peekable();
+                let mut index = 0;
+                while files.peek().is_some() {
+                    let chunk: Vec<PathBuf> = files.by_ref().take(CHUNK).collect();
+                    if !feed.wait_for_room() || files_tx.send((index, chunk)).is_err() {
+                        return;
+                    }
+                    index += 1;
+                }
+                // Dropping `files_tx` ends the threads once they are done.
             });
-
         Searching {
             job,
+            shared,
             rx,
-            stop,
+            early: BTreeMap::new(),
+            next: 0,
             pending: VecDeque::new(),
             found: 0,
             done: false,
@@ -227,7 +202,7 @@ impl Searching {
         let mut out = Vec::with_capacity(max.min(1_024));
         while out.len() < max {
             if self.stopped() {
-                self.stop.store(true, Ordering::Relaxed);
+                self.shared.halt();
                 return None;
             }
             if let Some(item) = self.pending.pop_front() {
@@ -237,24 +212,135 @@ impl Searching {
             if self.done || self.found >= self.job.limit {
                 break;
             }
+            if let Some(items) = self.early.remove(&self.next) {
+                self.hand_over(items);
+                continue;
+            }
             match self.rx.recv() {
-                Ok(item) => {
-                    self.found += 1;
-                    out.push(item);
+                Ok((index, items)) => {
+                    self.early.insert(index, items);
                 }
+                // Every thread ended: what is left (a chunk missing only if
+                // a thread died) goes in order.
                 Err(_) => {
+                    for items in std::mem::take(&mut self.early).into_values() {
+                        self.hand_over(items);
+                    }
                     self.done = true;
-                    break;
                 }
             }
         }
         let cut = self.found >= self.job.limit;
         if cut {
-            self.stop.store(true, Ordering::Relaxed);
+            self.shared.halt();
         }
         let last = self.pending.is_empty() && (self.done || cut);
         Some((out, last, cut && last))
     }
+
+    /// The next chunk's results, up to the limit.
+    fn hand_over(&mut self, mut items: Vec<PickerItem>) {
+        self.next += 1;
+        self.shared.handed(items.len());
+        items.truncate(self.job.limit.saturating_sub(self.found));
+        self.found += items.len();
+        self.pending.extend(items);
+    }
+}
+
+/// A searching thread: takes numbered chunks until there are none, and
+/// sends each one's results, in its files' order (none too, so no number
+/// is missing).
+fn search_files(
+    files: &Mutex<mpsc::Receiver<(usize, Vec<PathBuf>)>>,
+    tx: &mpsc::Sender<(usize, Vec<PickerItem>)>,
+    ctx: &Context,
+    shared: &Shared,
+) {
+    let mut buf: Vec<u8> = Vec::with_capacity(64 << 10);
+    loop {
+        let next = files.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        let Ok((index, paths)) = next else {
+            return;
+        };
+        let mut items = Vec::new();
+        for path in paths {
+            if shared.stopped() {
+                return;
+            }
+            items.extend(search_file(&path, ctx, shared, &mut buf));
+        }
+        shared.sent(items.len());
+        if tx.send((index, items)).is_err() {
+            return;
+        }
+    }
+}
+
+/// One file's results: from memory if it is open, else from disk.
+fn search_file(path: &Path, ctx: &Context, shared: &Shared, buf: &mut Vec<u8>) -> Vec<PickerItem> {
+    let mut stopped = || shared.stopped();
+    let shown = path
+        .strip_prefix(&ctx.root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned();
+    let open = ctx.open.iter().position(|o| o.path == path).or_else(|| {
+        if ctx.open_ids.iter().all(Option::is_none) {
+            return None;
+        }
+        let id = file_id(path)?;
+        ctx.open_ids.iter().position(|o| *o == Some(id))
+    });
+    if let Some(i) = open {
+        let o = &ctx.open[i];
+        if is_binary(&o.text) {
+            return Vec::new();
+        }
+        return ctx
+            .matcher
+            .matching_lines(&o.text, ctx.limit, &mut stopped)
+            .into_iter()
+            .map(|(line, content)| result(path, &shown, &o.text, Some(o), line, content))
+            .collect();
+    }
+    // Read into the thread's buffer (a NUL found with memchr makes it
+    // binary) and searched as bytes, with no rope built.
+    buf.clear();
+    let Ok((mut file, _)) = flash_core::file::open_regular(path) else {
+        return Vec::new();
+    };
+    let mut chunk = [0u8; 64 << 10];
+    loop {
+        if stopped() {
+            return Vec::new();
+        }
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if memchr::memchr(0, &chunk[..n]).is_some() {
+                    return Vec::new();
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Vec::new(),
+        }
+    }
+    if std::str::from_utf8(buf).is_err() {
+        return Vec::new();
+    }
+    // A loaded document's text has no BOM: neither does what is searched
+    // (`^` matches line 1).
+    let body = buf.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(buf);
+    ctx.matcher
+        .matching_lines_bytes(body, ctx.limit, &mut stopped)
+        .into_iter()
+        .map(|(line, content)| {
+            let text = std::str::from_utf8(&body[content]).unwrap_or("");
+            result_str(path, &shown, line, text)
+        })
+        .collect()
 }
 
 /// A result's line text from a UTF-8 slice: trimmed, at most [`DETAIL_MAX`]
@@ -423,7 +509,7 @@ mod tests {
         .unwrap();
         fs::create_dir(dir.path().join("a")).unwrap();
         fs::write(dir.path().join("a/x.txt"), "needle\n").unwrap();
-        let (mut found, cut) = run(job(dir.path(), "needle", vec![], 100));
+        let (found, cut) = run(job(dir.path(), "needle", vec![], 100));
         let b_lines: Vec<_> = found
             .iter()
             .filter(|(k, _)| k.starts_with("b.txt:"))
@@ -436,7 +522,6 @@ mod tests {
                 ("b.txt:3", "needle twice needle")
             ])
         );
-        found.sort();
         assert_eq!(
             found,
             pairs(&[
@@ -552,13 +637,65 @@ mod tests {
         }
     }
 
+    /// Files are searched in parallel, but results come in the walk's
+    /// order (path, then line) every time, and a cut keeps the first ones
+    /// in that order (review of the performance patch, 2026-12-03).
+    #[test]
+    fn many_files_come_in_walk_order_and_the_cut_keeps_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut want = Vec::new();
+        for d in 0..10 {
+            let sub = dir.path().join(format!("d{d}"));
+            fs::create_dir(&sub).unwrap();
+            for f in 0..20 {
+                // Uneven sizes, so threads finish files out of order.
+                let lines = 1 + (d * 7 + f * 13) % 40;
+                let text: String = (1..=lines).map(|l| format!("x {l}\n")).collect();
+                fs::write(sub.join(format!("f{f:02}.txt")), text).unwrap();
+                for l in 1..=lines {
+                    want.push((format!("d{d}/f{f:02}.txt:{l}"), format!("x {l}")));
+                }
+            }
+        }
+        for _ in 0..5 {
+            let (found, cut) = run(job(dir.path(), "x", vec![], 100_000));
+            assert!(!cut);
+            assert!(found == want, "order differs");
+            let (found, cut) = run(job(dir.path(), "x", vec![], 500));
+            assert!(cut);
+            assert!(found[..] == want[..500], "the cut kept other results");
+        }
+    }
+
+    /// More results than may wait for an earlier chunk's: the feed waits
+    /// for room, and nothing is lost or reordered.
+    #[test]
+    fn more_results_than_may_wait_are_neither_lost_nor_reordered() {
+        let dir = tempfile::tempdir().unwrap();
+        let per_file = 2_000;
+        let files = MAX_WAITING / per_file + 8;
+        let text: String = (1..=per_file).map(|l| format!("x{l}\n")).collect();
+        for f in 0..files {
+            fs::write(dir.path().join(format!("f{f:03}")), &text).unwrap();
+        }
+        let (found, cut) = run(job(dir.path(), "x", vec![], usize::MAX));
+        assert!(!cut);
+        assert_eq!(found.len(), files * per_file);
+        let want = (0..files).flat_map(|f| (1..=per_file).map(move |l| format!("f{f:03}:{l}")));
+        assert!(
+            found.iter().map(|(l, _)| l.clone()).eq(want),
+            "order differs"
+        );
+    }
+
     #[test]
     fn the_search_stops_at_its_limit_and_when_cancelled() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a"), "x\nx\nx\n").unwrap();
         fs::write(dir.path().join("b"), "x\nx\n").unwrap();
         let (found, cut) = run(job(dir.path(), "x", vec![], 4));
-        assert_eq!(found.len(), 4);
+        let labels: Vec<&str> = found.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, ["a:1", "a:2", "a:3", "b:1"]);
         assert!(cut);
         let j = job(dir.path(), "x", vec![], 100);
         j.cancel.store(true, Ordering::Relaxed);
