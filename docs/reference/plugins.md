@@ -825,7 +825,9 @@ agent-shell. A dock on the right holds the conversation.
     and the next prompt starts it again with `--resume <session>`.
   - `pi` runs `pi --mode rpc --no-session`; a stop sends `abort`.
   - Any other name `x` uses another plugin's service `agent.backend.x`
-    (`start(ed, opts)`, `send(ed, text)`, `stop(ed)`), whose events come
+    (`start(ed, opts)`, `send(ed, text)`, `stop(ed)`; a `stop` that
+    returns `true` ends the turn later with a `done`, which the next
+    prompt waits for, at most 10 s), whose events come
     as plugin events named `<its name>:agent-event`, each a table
     `{kind = "init" | "text" | "thinking" | "tool" | "tool_result" |
     "done" | "error", ...}` (see `plugins/agent/protocol.luau`).
