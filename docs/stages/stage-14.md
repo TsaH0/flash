@@ -208,7 +208,7 @@ for what follows.
   - two read-only-directory saves fail because tests run as root;
   - `a_watch_calls_its_function_with_the_batch` is timing-dependent
     under a full run (it passes alone). The unmerged stage-13e branch
-    fixes it (`cac98c3`).
+    fixes it (`a695741`).
 
 ## Code review on main (2026-12-03)
 
@@ -244,7 +244,7 @@ document, so a file document always has one.
 
 ## Review rounds 2–4 (cloud session, 2026-12-03)
 
-Three more review rounds on main (`3441e5e`, `fb93cc3`, `f45f6d5`). Each
+Three more review rounds on main (`b5b8e05`, `96ea8c3`, `03e6734`). Each
 fix has a test that fails without it, except one mail fix, whose test
 came in round 5.
 
@@ -280,7 +280,7 @@ came in round 5.
   leaves the VM's memory and the editor's views, documents, marks and
   slots flat. A planted leak was caught.
 
-## The performance patch (`2ba5254`)
+## The performance patch (`fb3e43f`)
 
 The owner's "fastest counterparts" patch, applied (its HTML-escaped and
 stripped generics repaired) with two fixes: width's fast paths cover
@@ -299,13 +299,13 @@ search skips a file's BOM. It brought:
 The fifth round, cut off in the cloud session, done here: the
 performance patch and the stage-13e merge.
 
-- **stage-13e merged** (`2587a26`): its 9 commits (DECISIONS 167–175)
+- **stage-13e merged** (`164244f`): its 9 commits (DECISIONS 167–175)
   were not on main. The conflicts were additions on both sides; Stage
   14's DECISIONS entry became 176. One bug existed only in the merge:
   a reload asked before a `:cd` was dropped when it came back (the
   document's path had been anchored meanwhile); fixed, with a test.
 - **Search and the file picker list in a fixed order again**
-  (`8fa0045`, DECISIONS 177): the patch made both list in whatever
+  (`c3c7d94`, DECISIONS 177): the patch made both list in whatever
   order their threads found things, so the picker's list and fuzzy ties
   changed between openings, results of different files interleaved, and
   a search cut at 100,000 kept an arbitrary set. Both still run in
@@ -314,7 +314,7 @@ performance patch and the stage-13e merge.
   set the caller's cancel flag. Harmless in the picker as it was, but
   it would have cancelled any search sharing the flag; the walk has its
   own flag now (with a test).
-- **Portable builds** (`20a4c8b`): `.cargo/config.toml` with
+- **Portable builds** (`ec143a4`): `.cargo/config.toml` with
   `target-cpu=native` is gone; measured, it made nothing faster.
 - **Tests added where the cloud rounds had none:** the late mail send
   (fails with the fix reverted); deeply nested JSON (sonic-rs refuses
@@ -336,7 +336,7 @@ performance patch and the stage-13e merge.
 
 ### Measurements
 
-Release builds, `2ba5254^` against `2ba5254`, both without stage-13e,
+Release builds, `fb3e43f^` against `fb3e43f`, both without stage-13e,
 through the same public API; medians of 5 interleaved runs (ms) on an
 i7-1355U (12 threads). The large tree is the cargo registry's sources
 (84,382 files, 2.2 GB); the small one is this repository (583 files).
