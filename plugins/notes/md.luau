@@ -404,7 +404,7 @@ function M.render(text)
                     for c = 1, #widths do
                         parts[c] = string.rep("─", widths[c] + 2)
                     end
-                    emit("├" .. table.concat(parts, "┼") .. "┤", nil, nil, M.SCOPE.markup)
+                    emit("├" .. table.concat(parts, "┼") .. "┤")
                 else
                     local parts, st_all, ln_all = {}, {}, {}
                     local at = #"│ "

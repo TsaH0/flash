@@ -1403,3 +1403,22 @@ fn base64_round_trips_and_refuses_junk() {
         "=true,Zg===true,Zm8==true,Zm9v=true,Zm9vYg===true,w6kAeA===true,nil not base64 foob"
     );
 }
+
+/// Stage 14: `ed:path` is absolute for a file opened by a relative path,
+/// so plugins can compare it with an agent's absolute paths.
+#[test]
+fn a_path_is_absolute_though_the_file_was_opened_relatively() {
+    let mut ed = Editor::new(80, 24);
+    ed.set_working_dir(Some(std::path::PathBuf::from("/work")));
+    let doc = ed.open(Text::from("x"), Some("src/../src/a.rs".into()));
+    ed.open_view(doc).unwrap();
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("p", "", function(ed) ed:notify(ed:path(ed:focus())) end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut ed, "p"), "/work/src/../src/a.rs");
+}

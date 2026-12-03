@@ -46,7 +46,6 @@ local S = {
     names = {},
     notes = {},
     indexed = false,
-    indexing = false,
     -- view -> {first, last}, for styling.
     shown = {},
     preview = nil,
@@ -97,15 +96,13 @@ local function add_note(p)
     end
 end
 
--- Walks the vault for notes (hidden directories skipped). In a task.
+-- Walks the vault for notes (hidden directories skipped). In a task. Two
+-- walks at once (the load's and a command's) each finish: the index is
+-- replaced whole at the end, never seen half built.
 local function index(ed)
-    if S.indexing then
-        return
-    end
-    S.indexing = true
-    S.names, S.notes = {}, {}
+    local names, notes = {}, {}
     local function walk(dir, depth)
-        if depth > MAX_DEPTH or #S.notes >= MAX_NOTES then
+        if depth > MAX_DEPTH or #notes >= MAX_NOTES then
             return
         end
         local entries = ed:fs_list(dir)
@@ -118,15 +115,27 @@ local function index(ed)
                 if e.kind == "dir" then
                     walk(e.path, depth + 1)
                 elseif is_note(e.path) then
-                    add_note(e.path)
+                    local key = string.lower(stem(e.path))
+                    if names[key] == nil then
+                        names[key] = e.path
+                        notes[#notes + 1] = e.path
+                    end
                 end
             end
         end
     end
     walk(vault(ed), 0)
-    table.sort(S.notes)
+    table.sort(notes)
+    -- Notes made meanwhile (a save) are kept.
+    for _, p in ipairs(S.notes) do
+        local key = string.lower(stem(p))
+        if names[key] == nil then
+            names[key] = p
+            notes[#notes + 1] = p
+        end
+    end
+    S.names, S.notes = names, notes
     S.indexed = true
-    S.indexing = false
 end
 
 local function ensure_index(ed)
@@ -451,11 +460,22 @@ end)
 
 -- ---- Commands ----
 
+-- Notes the picker previews, at most (each preview is a file read).
+local MAX_PREVIEWS = 2000
+
 local function pick_note(ed, title)
     ensure_index(ed)
     local items = {}
+    local previews = #S.notes <= MAX_PREVIEWS
     for _, p in ipairs(S.notes) do
-        items[#items + 1] = { text = string.sub(relative(ed, p), 1, -4), path = p }
+        local item = { text = string.sub(relative(ed, p), 1, -4), path = p }
+        if previews then
+            local text = ed:fs_read(p)
+            if type(text) == "string" then
+                item.preview = string.sub(text, 1, 4000)
+            end
+        end
+        items[#items + 1] = item
     end
     if #items == 0 then
         ed:notify("notes: no notes in " .. vault(ed))
@@ -673,8 +693,21 @@ local function render_preview(ed)
     P.links = out.links
     local v = ed:panel_pane(P.panel, 1)
     ed:unmark(v)
+    -- A link to a missing note in its own scope, as in the note.
+    local missing = {}
+    for _, l in ipairs(out.links) do
+        if l.target then
+            local _, exists = resolve(ed, l.target)
+            if not exists then
+                missing[l[1] .. ":" .. l[2]] = true
+            end
+        end
+    end
     local by = {}
     for _, s in ipairs(out.styles) do
+        if s[1] == "ui.notes.link" and missing[s[2] .. ":" .. s[3]] then
+            s = { "ui.notes.link.missing", s[2], s[3] }
+        end
         if s[3] > s[2] then
             local list = by[s[1]] or {}
             by[s[1]] = list

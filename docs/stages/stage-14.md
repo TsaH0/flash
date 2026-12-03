@@ -47,7 +47,7 @@ Branch `stage-14` (from `stage-13c`). How it was built: DECISIONS 161.
 
 - **agent** (`space a`): a dock with the conversation.
   - The reply streams in, with one line per tool call and the turn's
-    cost; `⚙ agent` shows in the status line while it works.
+    cost; `● agent` shows in the status line while it works.
   - **Backends:** Claude Code (`claude -p` in stream-json), pi
     (`--mode rpc`, checked against pi 1.7.0's published docs), or
     another plugin's backend (a service plus events).
@@ -132,6 +132,29 @@ Branch `stage-14` (from `stage-13c`). How it was built: DECISIONS 161.
   - **Data directory:** it was made eagerly, littering
     `~/.local/share`.
   - **Docks:** key hints in the footer never showed.
+
+## Visual review (after the first report)
+
+The real binary ran in a pty with a fake Claude Code, notmuch and
+sendmail and a sample vault. Each screen was captured with a terminal
+emulator (pyte) and looked at. That found, and these fixes address:
+
+- **`ed:path` was relative** for a file opened by a relative path, so
+  the agent's absolute paths matched no buffer: no reload, no sign. It
+  is now always absolute (resolved from the working directory).
+- **A reply's draft opened under the mail float** (a float covers a
+  dock). The float now closes while a draft is open and comes back
+  after.
+- **`space n f` said "no notes"** while the load's index was still
+  walking (a second walk returned early). Each walk now finishes and
+  replaces the index whole. The picker also previews each note.
+- **Readability:**
+  - tool lines show paths relative to the project, with a `▸` (the gear
+    glyph fell back to another character);
+  - the dock wraps long replies;
+  - agent-files' diff header is relative;
+  - the reading view shows a missing note's link in red, and the table
+    separator in the table's colour.
 
 ## Deferred minors
 

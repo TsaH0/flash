@@ -1457,11 +1457,23 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
     });
     // ---- What the explorer and `:plugin-panel` read (Stage 13a-2 T7) ----
     // `ed:path(v)`: the file view `v` shows (its exact form), or nil.
-    reg.add_method("path", |_, ed, v: AnyUserData| {
+    // Absolute (Stage 14): a file opened by a relative path is named
+    // from where Flash started, so plugins can compare paths (an agent's
+    // edits name absolute ones).
+    reg.add_method("path", |lua, ed, v: AnyUserData| {
         let (_, doc) = ed
             .view_document(view_of(&v)?)
             .ok_or_else(|| err("no such view"))?;
-        Ok(doc.path().map(|p| {
+        let start = shared_of(lua)?.places.borrow().1.clone();
+        let base = ed.working_dir().map_or(start, std::path::Path::to_path_buf);
+        let absolute = doc.path().map(|p| {
+            if p.is_relative() {
+                base.join(p).components().collect::<std::path::PathBuf>()
+            } else {
+                p.to_path_buf()
+            }
+        });
+        Ok(absolute.as_deref().map(|p| {
             #[cfg(unix)]
             {
                 use std::os::unix::ffi::OsStrExt;
