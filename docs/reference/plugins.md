@@ -907,7 +907,9 @@ Emacs's notmuch.el. Fetching is notmuch's (`notmuch new` after
   `C-c C-c` sends, `C-c C-k` abandons. A reply quotes the message and
   carries `In-Reply-To` and `References`; it is tagged `replied` once
   sent. The message is sent as UTF-8 text through `mail-send` (default
-  `sendmail`, run with `-t`; `msmtp` works the same), from `mail-from`.
+  `sendmail`, run with `-t -i`, so a line of only `.` is text; `msmtp`
+  works the same), from `mail-from`. Non-ASCII names and subjects go
+  out as RFC 2047 encoded words.
 - **Options:** `mail-backend` (`notmuch`), `mail-program`, `mail-send`,
   `mail-from`, `mail-query`, `mail-limit`.
 - **Grants:** none by default: `[plugins.mail] allow = ["run:notmuch",
