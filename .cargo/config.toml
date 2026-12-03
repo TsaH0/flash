@@ -1,5 +1,0 @@
-# Enable host SIMD instruction sets (AVX2/AVX-512 on x86_64, NEON on aarch64)
-# for frizbee, sonic-rs, memchr, and rio-vt's simdutf.
-# Remove or override RUSTFLAGS when building portable release binaries.
-[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))']
-rustflags = ["-C", "target-cpu=native"]
