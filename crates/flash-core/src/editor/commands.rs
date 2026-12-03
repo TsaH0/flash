@@ -240,6 +240,10 @@ pub enum PluginOp {
     Reload { name: String },
     /// Say which plugins are loaded.
     List,
+    /// Evaluate Luau `code` as the user (Stage 14, `:lua`; Emacs's
+    /// eval-expression): in the init script's globals if one is loaded,
+    /// else as plugin `user`. Only the user may ask.
+    Eval { code: String },
     /// Load lazy plugin `name` (a stub of its command `command` ran), then
     /// run `command` with the stub's context (Stage 13a-2, design §1).
     /// Anyone may ask: it does what running the command would.

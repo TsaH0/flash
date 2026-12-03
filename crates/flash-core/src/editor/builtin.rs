@@ -423,6 +423,15 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         "Unload every plugin at once, whatever their keys and modes (also the plugin-recovery-key).",
         |ed, _| ed.recover_plugins(),
     ),
+    (
+        "lua",
+        "Evaluate Luau and show the result (:lua ed:line_count(ed:focus())), as Emacs's M-:.",
+        |ed, cx| {
+            plugin_op(ed, "lua", "some Luau", cx, |a| PluginOp::Eval {
+                code: a.into(),
+            })
+        },
+    ),
     ("plugin-list", "Show the loaded plugins.", |ed, _| {
         let by = ed.acting();
         ed.request(Request::Plugin {

@@ -63,33 +63,11 @@ end
 
 -- `s` with non-ASCII as an RFC 2047 encoded word (UTF-8, base64), else as
 -- it is.
-local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-function M.base64(s)
-    local out = {}
-    for i = 1, #s, 3 do
-        local a, b, c = string.byte(s, i, i + 2)
-        local n = a * 65536 + (b or 0) * 256 + (c or 0)
-        local chars = {}
-        for k = 3, 0, -1 do
-            local idx = (n // (64 ^ k)) % 64
-            chars[#chars + 1] = string.sub(B64, idx + 1, idx + 1)
-        end
-        if c == nil then
-            chars[4] = "="
-        end
-        if b == nil then
-            chars[3] = "="
-        end
-        out[#out + 1] = table.concat(chars)
-    end
-    return table.concat(out)
-end
-
 local function encode_word(s)
     if not string.find(s, "[\128-\255]") then
         return s
     end
-    return "=?UTF-8?B?" .. M.base64(s) .. "?="
+    return "=?UTF-8?B?" .. base64.encode(s) .. "?="
 end
 
 -- The message to send for draft `d` (from `parse`): headers in order,
