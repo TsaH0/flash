@@ -1393,7 +1393,7 @@ fn fake_claude(dir: &Path, file: &Path) -> PathBuf {
             r#"#!/bin/sh
 echo "$@" >> "{dir}/args.txt"
 while IFS= read -r line; do
-  echo "$line" >> "{dir}/stdin.txt"
+  printf '%s\n' "$line" >> "{dir}/stdin.txt"
   echo '{{"type":"system","subtype":"init","session_id":"s-1","model":"fake-model"}}'
   echo '{{"type":"stream_event","event":{{"type":"message_start","message":{{"id":"m1"}}}}}}'
   echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"I will "}}}}}}'
@@ -1493,9 +1493,10 @@ fn asking_about_a_selection_sends_exactly_its_text_and_lines() {
         fs::read_to_string(t.join("stdin.txt")).is_ok_and(|s| s.contains("why"))
     });
     let stdin = fs::read_to_string(t.join("stdin.txt")).unwrap();
-    // The fake's `echo` turns the JSON's escaped line breaks into real ones.
+    // The fake keeps each line as sent (`printf '%s'`, which no shell's
+    // `echo` does for `\n`), so line breaks are JSON's `\n`.
     let want = format!("In `{}`, lines 2-2:\n```\nl2\n```\nwhy", b.display());
-    assert!(stdin.contains(&want), "{stdin}");
+    assert!(stdin.contains(&want.replace('\n', "\\n")), "{stdin}");
     until(&mut ed, &mut plugins, &rx, |ed| {
         pane(ed, 1).contains("3 turns")
     });
@@ -1519,7 +1520,11 @@ fn asking_about_a_selection_sends_exactly_its_text_and_lines() {
     });
     let stdin = fs::read_to_string(t.join("stdin.txt")).unwrap();
     let want = format!("In `{}`, lines 3-3:\n```\ncafé\n```\nwhat", b.display());
-    assert!(stdin.contains(&want), "{stdin}\n{}", ed.message());
+    assert!(
+        stdin.contains(&want.replace('\n', "\\n")),
+        "{stdin}\n{}",
+        ed.message()
+    );
 }
 
 #[test]
@@ -1917,7 +1922,7 @@ fn queued_prompt_after_a_failed_turn(delay: &str) {
             r#"#!/bin/sh
 echo "$@" >> "{dir}/args.txt"
 while IFS= read -r line; do
-  echo "$line" >> "{dir}/stdin.txt"
+  printf '%s\n' "$line" >> "{dir}/stdin.txt"
   case "$line" in
     *first*) echo '{{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}}'; {delay}exit 1 ;;
   esac
