@@ -837,16 +837,35 @@ pub(crate) fn segment_body(
 
 /// A hook whose body is the script function `key`; it gets the batch as
 /// one table per event (DECISIONS 145).
+///
+/// The core hands a subscriber the round's whole batch when it holds a
+/// kind it wants (DECISIONS 031); a script gets only the kinds it named
+/// (Stage 14: an agent's `plugin` hook was handed selection events).
 pub(crate) fn hook_body(
     lua: &Lua,
     owner: Owner,
     key: RegistryKey,
+    kinds: EventKinds,
 ) -> mlua::Result<impl Fn(&mut Editor, &[EditorEvent]) -> Effects + 'static> {
     let weak = lua.weak();
     let shared = shared_of(lua)?;
     Ok(move |ed: &mut Editor, events: &[EditorEvent]| {
         let Some(lua) = weak.try_upgrade() else {
             return Effects::default();
+        };
+        let mine: Vec<EditorEvent>;
+        let events = if events.iter().all(|e| kinds.contains(e.kind())) {
+            events
+        } else {
+            mine = events
+                .iter()
+                .filter(|e| kinds.contains(e.kind()))
+                .copied()
+                .collect();
+            if mine.is_empty() {
+                return Effects::default();
+            }
+            &mine
         };
         // One budget for every hook on this dispatch, counting from the
         // first, before its event tables are built (owner review of 12c).

@@ -656,7 +656,7 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             _ => return Err(err("on: expected (kinds, fn) or (kinds, filter, fn)")),
         };
         let owner = ed.acting();
-        let body = hook_body(lua, owner, lua.create_registry_value(f)?)?;
+        let body = hook_body(lua, owner, lua.create_registry_value(f)?, kinds)?;
         ed.subscribe_filtered(kinds, filter, owner, body)
             .map(drop)
             .map_err(ext)
