@@ -1451,7 +1451,6 @@ fn agent_session() -> (
 #[test]
 fn the_agent_streams_a_turn_notes_its_edits_and_reloads_the_file() {
     let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
-    let file = t.join("a.txt");
     let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
     // Its dock opens (loading it), then the program is pointed at the fake.
     ed.run_named("agent", &Context::default());
@@ -1482,11 +1481,8 @@ fn the_agent_streams_a_turn_notes_its_edits_and_reloads_the_file() {
         1,
         "streamed once: {log}"
     );
-    assert!(
-        log.contains(&format!("  ⚙ Edit {}\n", file.display())),
-        "{log}"
-    );
-    assert!(log.contains("  ⚙ Bash false\n    ✗ exit 1\n"), "{log}");
+    assert!(log.contains("  ▸ Edit a.txt\n"), "{log}");
+    assert!(log.contains("  ▸ Bash false\n    ✗ exit 1\n"), "{log}");
     assert!(log.contains("Done.\n  — 3 turns · $0.0123\n"), "{log}");
     // The prompt as Claude Code reads it.
     let stdin = fs::read_to_string(t.join("stdin.txt")).unwrap();
@@ -1703,7 +1699,7 @@ fn a_plugin_can_be_the_agents_backend() {
     });
     let log = pane(&ed, 1);
     assert!(
-        log.contains("◆ echo\necho: hello\n  ⚙ Write /tmp/x\n  — 1 turn\n"),
+        log.contains("◆ echo\necho: hello\n  ▸ Write /tmp/x\n  — 1 turn\n"),
         "{log}"
     );
 }

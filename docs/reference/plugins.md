@@ -532,9 +532,9 @@ agent-shell. A dock on the right holds the conversation.
   or the cursor's line, with its file and line numbers, then a
   question), `agent-stop`, `agent-new`.
 - **The transcript:** your prompt, the reply streamed as it comes, one
-  `⚙` line per tool call (`✗` and the first line of a failed one), and
+  `▸` line per tool call (`✗` and the first line of a failed one), and
   each turn's count and cost. While it works, the status line shows
-  `⚙ agent`.
+  `● agent`.
 - **Edits:** a file-editing tool's file (Claude Code's `Edit`,
   `MultiEdit`, `Write`, `NotebookEdit`; pi's `edit`, `write`) is sent to
   other plugins as `agent:edited` `{path, tool}`. At the end of the turn,
