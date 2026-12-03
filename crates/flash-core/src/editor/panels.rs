@@ -633,7 +633,7 @@ impl Editor {
             .filter_map(|id| self.panels.get(id.0).map(|e| &e.spec))
             .collect();
         let (tiles, laid) = layout_docks(area, &specs);
-        let mut shown = std::collections::HashMap::new();
+        let mut shown = rustc_hash::FxHashMap::default();
         for (id, l) in docks.iter().zip(laid) {
             if let Some(e) = self.panels.get_mut(id.0) {
                 let fits = !l.panes.is_empty();

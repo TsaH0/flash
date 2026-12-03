@@ -31,8 +31,7 @@ pub(crate) fn json_library(lua: &Lua) -> mlua::Result<Table> {
         "encode",
         lua.create_function(move |_, v: Value| {
             let json = to_json(&v, &null_enc, 0)?;
-            let text =
-                serde_json::to_string(&json).map_err(|e| err(format!("json.encode: {e}")))?;
+            let text = sonic_rs::to_string(&json).map_err(|e| err(format!("json.encode: {e}")))?;
             if text.len() > MAX_JSON {
                 return Err(err(format!("json.encode: over {MAX_JSON} bytes")));
             }
@@ -47,7 +46,7 @@ pub(crate) fn json_library(lua: &Lua) -> mlua::Result<Table> {
                 return Err(err(format!("json.decode: over {MAX_JSON} bytes")));
             }
             let json: serde_json::Value =
-                serde_json::from_slice(&bytes).map_err(|e| err(format!("json.decode: {e}")))?;
+                sonic_rs::from_slice(&bytes).map_err(|e| err(format!("json.decode: {e}")))?;
             from_json(lua, &json, &null, 0)
         })?,
     )?;

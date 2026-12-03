@@ -1,45 +1,218 @@
 //! The global search's file search (Stage 11c-2, DECISIONS 103 decision
-//! 5, after Helix 25.07.1's `global_search`): every file the file walk
-//! lists under the root, read as a document is loaded (UTF-8, else
-//! skipped), or an open document's text from memory, so unsaved edits are
-//! found; a file holding a NUL is binary and skipped. Each matching line
-//! is one result, `path:line` with the line's text.
+//! 5, after Helix 25.07.1's `global_search`): walks and searches files in
+//! parallel across `ignore`'s worker threads directly on reusable raw byte
+//! buffers (no rope construction per file), while searching open documents
+//! from memory so unsaved edits are found; a file holding a NUL is binary
+//! and skipped. Each matching line is one result, `path:line` with the
+//! line's text.
 
 use std::collections::VecDeque;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 
 use flash_core::picker::{OpenText, PickTarget, PickerItem, SearchFilesJob};
 use flash_core::{LineCol, Text};
+use ignore::types::TypesBuilder;
+use ignore::{WalkBuilder, WalkState};
 
 use crate::walk;
 
 /// A result's line text shown at most this long (bytes, cut at a char).
 const DETAIL_MAX: usize = 256;
 
-/// A global search under way: the walk, the results found but not handed
-/// over, and how many were found.
+/// Directories that mark a workspace root, and are never listed.
+const VCS_DIRS: [&str; 5] = [".git", ".pijul", ".jj", ".hg", ".svn"];
+
+/// Archives the editor does not open (Helix's `compressed` type).
+const COMPRESSED: &str = "*.{zip,gz,bz2,zst,lzo,sz,tgz,tbz2,lz,lz4,lzma,lzo,z,Z,xz,7z,rar,cab}";
+
+/// A global search under way: parallel worker threads stream matching
+/// [`PickerItem`]s over a bounded channel.
 pub struct Searching {
     pub job: SearchFilesJob,
-    /// Each open document's file (device, inode), by index into
-    /// `job.open`: a file reached through a link to it is still searched
-    /// from memory.
-    open_ids: Vec<Option<(u64, u64)>>,
-    entries: ignore::Walk,
+    rx: mpsc::Receiver<PickerItem>,
+    stop: Arc<AtomicBool>,
     pending: VecDeque<PickerItem>,
     found: usize,
     done: bool,
 }
 
+impl Drop for Searching {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Searching {
     pub fn start(job: SearchFilesJob) -> Searching {
+        let open_ids: Arc<Vec<Option<(u64, u64)>>> =
+            Arc::new(job.open.iter().map(|o| file_id(&o.path)).collect());
+        let open_docs: Arc<Vec<OpenText>> = Arc::new(job.open.clone());
+        let root = job.root.clone();
+        let absolute = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let matcher = job.matcher.clone();
+        let cancel = Arc::clone(&job.cancel);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let limit = job.limit;
+        let total_found = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::sync_channel::<PickerItem>(1_024);
+
+        let _ = std::thread::Builder::new()
+            .name("flash-grep".into())
+            .spawn(move || {
+                let mut types = TypesBuilder::new();
+                types
+                    .add("compressed", COMPRESSED)
+                    .expect("the compressed type is valid");
+                types.negate("all");
+                let types = types.build().expect("the excluded types build");
+                let walker = WalkBuilder::new(&root)
+                    .hidden(true)
+                    .parents(true)
+                    .ignore(true)
+                    .follow_links(true)
+                    .git_ignore(true)
+                    .git_global(true)
+                    .git_exclude(true)
+                    .filter_entry(move |entry| {
+                        if entry.depth() == 0 {
+                            return true;
+                        }
+                        if entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| VCS_DIRS.contains(&name))
+                        {
+                            return false;
+                        }
+                        if entry.path_is_symlink() {
+                            return entry
+                                .path()
+                                .canonicalize()
+                                .is_ok_and(|path| !path.starts_with(&absolute));
+                        }
+                        true
+                    })
+                    .types(types)
+                    .build_parallel();
+
+                walker.run(|| {
+                    let tx = tx.clone();
+                    let root = root.clone();
+                    let open_docs = Arc::clone(&open_docs);
+                    let open_ids = Arc::clone(&open_ids);
+                    let matcher = matcher.clone();
+                    let cancel = Arc::clone(&cancel);
+                    let stop = Arc::clone(&stop_bg);
+                    let total_found = Arc::clone(&total_found);
+                    let mut buf: Vec<u8> = Vec::with_capacity(64 << 10);
+
+                    Box::new(move |entry| {
+                        if cancel.load(Ordering::Relaxed)
+                            || stop.load(Ordering::Relaxed)
+                            || total_found.load(Ordering::Relaxed) >= limit
+                        {
+                            return WalkState::Quit;
+                        }
+                        let Some(path) = walk::file_of(entry) else {
+                            return WalkState::Continue;
+                        };
+                        let remaining = limit.saturating_sub(total_found.load(Ordering::Relaxed));
+                        if remaining == 0 {
+                            return WalkState::Quit;
+                        }
+                        let is_stopped =
+                            || cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed);
+                        let open_idx =
+                            open_docs.iter().position(|o| o.path == path).or_else(|| {
+                                if open_ids.iter().all(Option::is_none) {
+                                    return None;
+                                }
+                                let id = file_id(&path)?;
+                                open_ids.iter().position(|o| *o == Some(id))
+                            });
+                        let shown = path
+                            .strip_prefix(&root)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .into_owned();
+
+                        if let Some(i) = open_idx {
+                            let o = &open_docs[i];
+                            if is_binary(&o.text) {
+                                return WalkState::Continue;
+                            }
+                            let lines =
+                                matcher.matching_lines(&o.text, remaining, &mut || is_stopped());
+                            for (line, content) in lines {
+                                if total_found.fetch_add(1, Ordering::Relaxed) >= limit {
+                                    return WalkState::Quit;
+                                }
+                                let item = result(&path, &shown, &o.text, Some(o), line, content);
+                                if tx.send(item).is_err() {
+                                    return WalkState::Quit;
+                                }
+                            }
+                            return WalkState::Continue;
+                        }
+
+                        // Non-open file: read directly into reusable thread-local byte
+                        // buffer (checking for NUL bytes via SIMD memchr) and scan
+                        // without building a Text rope.
+                        buf.clear();
+                        let Ok((mut file, _)) = flash_core::file::open_regular(&path) else {
+                            return WalkState::Continue;
+                        };
+                        let mut chunk = [0u8; 64 << 10];
+                        loop {
+                            if is_stopped() {
+                                return WalkState::Quit;
+                            }
+                            match file.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    if memchr::memchr(0, &chunk[..n]).is_some() {
+                                        return WalkState::Continue;
+                                    }
+                                    buf.extend_from_slice(&chunk[..n]);
+                                }
+                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                                Err(_) => return WalkState::Continue,
+                            }
+                        }
+                        if std::str::from_utf8(&buf).is_err() {
+                            return WalkState::Continue;
+                        }
+                        // A loaded document's text has no BOM: neither
+                        // does what is searched (`^` matches line 1).
+                        let body = buf.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&buf);
+                        let lines =
+                            matcher.matching_lines_bytes(body, remaining, &mut || is_stopped());
+                        for (line, content) in lines {
+                            if total_found.fetch_add(1, Ordering::Relaxed) >= limit {
+                                return WalkState::Quit;
+                            }
+                            let line_str = std::str::from_utf8(&body[content]).unwrap_or("");
+                            let item = result_str(&path, &shown, line, line_str);
+                            if tx.send(item).is_err() {
+                                return WalkState::Quit;
+                            }
+                        }
+                        WalkState::Continue
+                    })
+                });
+            });
+
         Searching {
-            open_ids: job.open.iter().map(|o| file_id(&o.path)).collect(),
-            entries: walk::walker(&job.root),
+            job,
+            rx,
+            stop,
             pending: VecDeque::new(),
             found: 0,
             done: false,
-            job,
         }
     }
 
@@ -54,6 +227,7 @@ impl Searching {
         let mut out = Vec::with_capacity(max.min(1_024));
         while out.len() < max {
             if self.stopped() {
+                self.stop.store(true, Ordering::Relaxed);
                 return None;
             }
             if let Some(item) = self.pending.pop_front() {
@@ -63,74 +237,40 @@ impl Searching {
             if self.done || self.found >= self.job.limit {
                 break;
             }
-            let Some(entry) = self.entries.next() else {
-                self.done = true;
-                break;
-            };
-            if let Some(path) = walk::file_of(entry) {
-                self.search_file(&path);
+            match self.rx.recv() {
+                Ok(item) => {
+                    self.found += 1;
+                    out.push(item);
+                }
+                Err(_) => {
+                    self.done = true;
+                    break;
+                }
             }
         }
         let cut = self.found >= self.job.limit;
+        if cut {
+            self.stop.store(true, Ordering::Relaxed);
+        }
         let last = self.pending.is_empty() && (self.done || cut);
         Some((out, last, cut && last))
     }
+}
 
-    /// Searches `path` (from memory if it is open), queueing its results.
-    fn search_file(&mut self, path: &Path) {
-        // By path, else by the file a link names (one stat, only while
-        // documents are open).
-        let open = self
-            .job
-            .open
-            .iter()
-            .position(|o| o.path == path)
-            .or_else(|| {
-                if self.open_ids.iter().all(Option::is_none) {
-                    return None;
-                }
-                let id = file_id(path)?;
-                self.open_ids.iter().position(|o| *o == Some(id))
-            });
-        let open = open.map(|i| &self.job.open[i]);
-        let cancel = &self.job.cancel;
-        let loaded;
-        let text = match open {
-            Some(o) => {
-                if is_binary(&o.text) {
-                    return;
-                }
-                &o.text
-            }
-            // Read in chunks: a stop ends a large file's read, and a NUL
-            // (binary) ends it early.
-            None => match flash_core::file::read_text(path, &mut |chunk| {
-                !cancel.load(Ordering::Relaxed) && !chunk.contains(&0)
-            }) {
-                Ok(t) => {
-                    loaded = t;
-                    &loaded
-                }
-                Err(_) => return,
-            },
-        };
-        let lines = self
-            .job
-            .matcher
-            .matching_lines(text, self.job.limit - self.found, &mut || {
-                cancel.load(Ordering::Relaxed)
-            });
-        self.found += lines.len();
-        let shown = path
-            .strip_prefix(&self.job.root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned();
-        for (line, content) in lines {
-            self.pending
-                .push_back(result(path, &shown, text, open, line, content));
+/// A result's line text from a UTF-8 slice: trimmed, at most [`DETAIL_MAX`]
+/// bytes (cut at a char).
+fn detail_str(line: &str) -> String {
+    let trimmed = line.trim_start();
+    let capped = if trimmed.len() > DETAIL_MAX {
+        let mut end = DETAIL_MAX;
+        while !trimmed.is_char_boundary(end) {
+            end -= 1;
         }
-    }
+        &trimmed[..end]
+    } else {
+        trimmed
+    };
+    capped.trim_end().to_owned()
 }
 
 /// A result's line text: `content` trimmed, at most [`DETAIL_MAX`] bytes
@@ -174,7 +314,23 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 /// Whether `text` holds a NUL (Helix's `BinaryDetection::quit(b'\0')`).
 fn is_binary(text: &Text) -> bool {
     text.byte_chunks(0..text.byte_len())
-        .any(|chunk| chunk.contains(&0))
+        .any(|chunk| memchr::memchr(0, chunk).is_some())
+}
+
+fn result_str(path: &Path, shown: &str, line: usize, content: &str) -> PickerItem {
+    PickerItem {
+        label: format!("{shown}:{}", line + 1),
+        detail: detail_str(content),
+        target: PickTarget::Place {
+            path: PathBuf::from(path),
+            open: None,
+            range: 0..0,
+            line_col: Some(LineCol {
+                line: u32::try_from(line + 1).unwrap_or(u32::MAX),
+                col: None,
+            }),
+        },
+    }
 }
 
 /// The result for line `line` (its content `content`) of `path`: in an
@@ -267,7 +423,20 @@ mod tests {
         .unwrap();
         fs::create_dir(dir.path().join("a")).unwrap();
         fs::write(dir.path().join("a/x.txt"), "needle\n").unwrap();
-        let (found, cut) = run(job(dir.path(), "needle", vec![], 100));
+        let (mut found, cut) = run(job(dir.path(), "needle", vec![], 100));
+        let b_lines: Vec<_> = found
+            .iter()
+            .filter(|(k, _)| k.starts_with("b.txt:"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            b_lines,
+            pairs(&[
+                ("b.txt:1", "Needle here"),
+                ("b.txt:3", "needle twice needle")
+            ])
+        );
+        found.sort();
         assert_eq!(
             found,
             pairs(&[

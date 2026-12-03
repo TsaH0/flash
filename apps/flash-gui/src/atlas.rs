@@ -3,7 +3,7 @@
 //! Each unique `(grapheme, bold, italic)` is shaped and rasterized once on CPU,
 //! uploaded to a single `Rgba8UnormSrgb` GPU texture, and drawn via instanced quads.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 /// Printable ASCII, cached in a table: no key to build or hash for the
 /// glyphs nearly every cell holds.
@@ -69,7 +69,7 @@ pub struct GlyphAtlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     sampler: wgpu::Sampler,
-    entries: HashMap<GlyphKey, Option<AtlasEntry>>,
+    entries: FxHashMap<GlyphKey, Option<AtlasEntry>>,
     /// `[bold * 2 + italic][byte - '!']`: `None` not rasterized yet,
     /// `Some(None)` nothing to draw.
     ascii: Box<[[Option<Option<AtlasEntry>>; ASCII_COUNT]; 4]>,
@@ -134,7 +134,7 @@ impl GlyphAtlas {
             texture,
             view,
             sampler,
-            entries: HashMap::with_capacity(512),
+            entries: FxHashMap::with_capacity_and_hasher(512, Default::default()),
             ascii: Box::new([[None; ASCII_COUNT]; 4]),
             generation: 0,
             empty_entries: 0,

@@ -99,6 +99,78 @@ pub fn walk(root: &Path, cancel: &AtomicBool, mut sink: impl FnMut(PathBuf) -> b
     }
 }
 
+/// A streaming multi-threaded file walker backed by `ignore::WalkBuilder::build_parallel`.
+///
+/// Worker threads push matching file paths into a bounded channel and stop
+/// immediately when `cancel` is set or this handle is dropped.
+pub struct ParallelWalk {
+    rx: std::sync::mpsc::Receiver<PathBuf>,
+    cancel: std::sync::Arc<AtomicBool>,
+}
+
+impl Iterator for ParallelWalk {
+    type Item = PathBuf;
+
+    fn next(&mut self) -> Option<PathBuf> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.rx.recv().ok()
+    }
+}
+
+impl Drop for ParallelWalk {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Starts a parallel walk over `root` using `ignore`'s multi-threaded walker,
+/// honouring the same `.gitignore`, hidden, VCS, and symlink rules as [`walker`].
+pub fn parallel_walker(root: &Path, cancel: std::sync::Arc<AtomicBool>) -> ParallelWalk {
+    let root_owned = root.to_owned();
+    let absolute = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    let (tx, rx) = std::sync::mpsc::sync_channel::<PathBuf>(1_024);
+    let stop = std::sync::Arc::clone(&cancel);
+    let _ = std::thread::Builder::new()
+        .name("flash-walk".into())
+        .spawn(move || {
+            let mut types = TypesBuilder::new();
+            types
+                .add("compressed", COMPRESSED)
+                .expect("the compressed type is valid");
+            types.negate("all");
+            let types = types.build().expect("the excluded types build");
+            let walker = WalkBuilder::new(&root_owned)
+                .hidden(true)
+                .parents(true)
+                .ignore(true)
+                .follow_links(true)
+                .git_ignore(true)
+                .git_global(true)
+                .git_exclude(true)
+                .filter_entry(move |entry| keep(entry, &absolute))
+                .types(types)
+                .build_parallel();
+            walker.run(|| {
+                let tx = tx.clone();
+                let stop = std::sync::Arc::clone(&stop);
+                Box::new(move |entry| {
+                    if stop.load(Ordering::Relaxed) {
+                        return ignore::WalkState::Quit;
+                    }
+                    if let Some(path) = file_of(entry)
+                        && tx.send(path).is_err()
+                    {
+                        return ignore::WalkState::Quit;
+                    }
+                    ignore::WalkState::Continue
+                })
+            });
+        });
+    ParallelWalk { rx, cancel }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

@@ -369,7 +369,7 @@ impl WakeCount {
 /// forgotten past 1,024.
 #[derive(Debug, Default)]
 pub struct LspTimes {
-    sent: std::collections::HashMap<u64, Instant>,
+    sent: rustc_hash::FxHashMap<u64, Instant>,
     /// The editor waits for one call at a time: the newest.
     outstanding: Option<u64>,
     calls: u64,

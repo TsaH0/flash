@@ -7,7 +7,7 @@
 //! command's slot is reused under a new generation, so a stale ID fails
 //! cleanly and never reaches the new occupant (DECISIONS 123).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -132,7 +132,7 @@ pub struct CommandInfo<'a> {
 #[derive(Clone, Default)]
 pub struct Commands {
     entries: Slots<Entry>,
-    by_name: HashMap<String, CommandId>,
+    by_name: FxHashMap<String, CommandId>,
 }
 
 impl fmt::Debug for Commands {

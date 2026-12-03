@@ -110,6 +110,7 @@ pub struct GpuState {
     glyph_buf: wgpu::Buffer,
     glyph_cap: usize,
     layer_ranges: Vec<(Range<u32>, Range<u32>)>,
+    last_upload_digest: Option<(u64, usize, usize)>,
     pub atlas: GlyphAtlas,
 }
 
@@ -365,6 +366,7 @@ impl GpuState {
             glyph_buf,
             glyph_cap,
             layer_ranges: Vec::with_capacity(4),
+            last_upload_digest: None,
             atlas,
         };
         state.write_globals();
@@ -437,17 +439,36 @@ impl GpuState {
 
         let mut q_off = 0usize;
         let mut g_off = 0usize;
+        // Skip GPU instance-buffer uploads when the frame's quads and glyphs
+        // are identical to the previous upload (e.g. idle vsync repaints).
+        let digest = {
+            use std::hash::Hasher;
+            let mut h = rustc_hash::FxHasher::default();
+            for &(quads, glyphs) in layers {
+                h.write_usize(quads.len());
+                h.write(bytemuck::cast_slice(quads));
+                h.write_usize(glyphs.len());
+                h.write(bytemuck::cast_slice(glyphs));
+            }
+            (h.finish(), total_quads, total_glyphs)
+        };
+        let needs_upload = self.last_upload_digest != Some(digest);
         self.layer_ranges.clear();
         for &(quads, glyphs) in layers {
-            if !quads.is_empty() {
-                let byte_off = (q_off * std::mem::size_of::<QuadInstance>()) as u64;
-                self.queue
-                    .write_buffer(&self.quad_buf, byte_off, bytemuck::cast_slice(quads));
-            }
-            if !glyphs.is_empty() {
-                let byte_off = (g_off * std::mem::size_of::<GlyphInstance>()) as u64;
-                self.queue
-                    .write_buffer(&self.glyph_buf, byte_off, bytemuck::cast_slice(glyphs));
+            if needs_upload {
+                if !quads.is_empty() {
+                    let byte_off = (q_off * std::mem::size_of::<QuadInstance>()) as u64;
+                    self.queue
+                        .write_buffer(&self.quad_buf, byte_off, bytemuck::cast_slice(quads));
+                }
+                if !glyphs.is_empty() {
+                    let byte_off = (g_off * std::mem::size_of::<GlyphInstance>()) as u64;
+                    self.queue.write_buffer(
+                        &self.glyph_buf,
+                        byte_off,
+                        bytemuck::cast_slice(glyphs),
+                    );
+                }
             }
             self.layer_ranges.push((
                 q_off as u32..(q_off + quads.len()) as u32,
@@ -456,6 +477,7 @@ impl GpuState {
             q_off += quads.len();
             g_off += glyphs.len();
         }
+        self.last_upload_digest = Some(digest);
 
         let frame = self.surface.get_current_texture()?;
         let view = frame
