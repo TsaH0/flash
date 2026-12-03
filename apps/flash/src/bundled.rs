@@ -57,6 +57,29 @@ impl Bundled {
     }
 }
 
+/// Writes each shipped plugin's files to `root/<name>/` (DECISIONS 178),
+/// skipping a plugin whose directory exists: its name and whether it was
+/// written, in order.
+pub fn export(root: &std::path::Path) -> std::io::Result<Vec<(String, bool)>> {
+    let mut done = Vec::new();
+    for b in SHIPPED {
+        let dir = root.join(b.name);
+        if dir.exists() {
+            done.push((b.name.to_owned(), false));
+            continue;
+        }
+        for (path, text) in b.files {
+            let file = dir.join(path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(file, text)?;
+        }
+        done.push((b.name.to_owned(), true));
+    }
+    Ok(done)
+}
+
 /// The packages shipped, from `plugins/<name>/`.
 const SHIPPED: &[Bundled] = &[
     Bundled {
@@ -405,6 +428,32 @@ pub fn register(editor: &mut Editor) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exported, each shipped plugin reads back as the package compiled
+    /// in (DECISIONS 178); a copy already there is kept as it is.
+    #[test]
+    fn exported_plugins_read_back_as_compiled_and_copies_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins");
+        std::fs::create_dir_all(root.join("git")).unwrap();
+        std::fs::write(root.join("git/init.luau"), "-- mine\n").unwrap();
+        let done = export(&root).unwrap();
+        assert_eq!(done.len(), SHIPPED.len());
+        for (name, wrote) in &done {
+            assert_eq!(*wrote, name != "git", "{name}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("git/init.luau")).unwrap(),
+            "-- mine\n"
+        );
+        for b in SHIPPED.iter().filter(|b| b.name != "git") {
+            let pkg = std::fs::canonicalize(root.join(b.name)).unwrap();
+            let (manifest, files) =
+                crate::plugins::read_package(&pkg).unwrap_or_else(|e| panic!("{}: {e}", b.name));
+            assert_eq!(manifest, b.manifest().unwrap(), "{}", b.name);
+            assert_eq!(files, b.package(), "{}", b.name);
+        }
+    }
 
     #[test]
     fn every_bundled_manifest_parses_and_every_default_is_a_capability() {

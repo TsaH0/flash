@@ -86,8 +86,11 @@ macro_rules! warn {
 }
 
 const USAGE: &str = "usage: flash [--config <file>] [--init <file>] [--tab-width N] [file]\n       \
-                     flash --replay <trace> [--config <file>] [--init <file>]\n       flash --help\n\n\
-                     --init <file>  the Luau init script (default: init.luau beside config.toml)";
+                     flash --replay <trace> [--config <file>] [--init <file>]\n       \
+                     flash --export-plugins\n       flash --help\n\n\
+                     --init <file>     the Luau init script (default: init.luau beside config.toml)\n\
+                     --export-plugins  write the built-in plugins to ~/.config/flash/plugins\n                  \
+                     to edit (a plugin already there is kept); they run from there";
 
 /// How long one batch may keep draining queued events before rendering.
 const DRAIN_BUDGET: Duration = Duration::from_millis(8);
@@ -105,6 +108,7 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        Ok(Command::ExportPlugins) => return export_plugins(),
         Ok(Command::Replay {
             trace,
             config,
@@ -140,6 +144,7 @@ fn main() -> ExitCode {
 
 enum Command {
     Help,
+    ExportPlugins,
     Replay {
         trace: PathBuf,
         config: Option<PathBuf>,
@@ -163,6 +168,10 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     while let Some(arg) = it.next() {
         match arg.to_str() {
             Some("--help" | "-h") => return Ok(Command::Help),
+            Some("--export-plugins") if args.len() == 1 => return Ok(Command::ExportPlugins),
+            Some("--export-plugins") => {
+                return Err("--export-plugins takes nothing else".to_owned());
+            }
             Some("--replay") => {
                 let trace = it.next().ok_or("--replay needs a trace file")?;
                 replay = Some(PathBuf::from(trace));
@@ -202,6 +211,32 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             config,
             init,
         }),
+    }
+}
+
+/// `--export-plugins`: the built-in plugins written to the plugin folder
+/// for editing (DECISIONS 178).
+fn export_plugins() -> ExitCode {
+    let Some(root) = flash_app::plugins::plugin_dir() else {
+        warn!("flash: no plugin folder: neither XDG_CONFIG_HOME nor HOME is set");
+        return ExitCode::FAILURE;
+    };
+    match flash_app::bundled::export(&root) {
+        Ok(done) => {
+            for (name, wrote) in done {
+                let dir = root.join(&name);
+                if wrote {
+                    println!("wrote {}", dir.display());
+                } else {
+                    println!("kept  {} (already there)", dir.display());
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            warn!("flash: {}: {e}", root.display());
+            ExitCode::FAILURE
+        }
     }
 }
 

@@ -5889,6 +5889,11 @@ trade-off and is documented.
   - **files read at load:** an edit shows on the next start or
     `:plugin-reload <name>` (which reads the folder again);
   - **a broken copy** is reported and the compiled-in plugin is used;
+  - **`flash --export-plugins`** writes the copies from the compiled-in
+    packages, not from `plugins/` in the repository: `trouble` shares
+    `todo`'s `scan.luau`, which its directory does not hold. A plugin
+    with a directory there already is kept, so edits are never
+    overwritten;
   - tests and the pty tests see no folder (none is set; the pty tests
     point `XDG_CONFIG_HOME` nowhere).
 - **Alternatives:** loading copies from `init.luau` with
