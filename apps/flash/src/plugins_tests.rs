@@ -2052,6 +2052,17 @@ fn a_stopped_backend_turn_ends_before_the_next_prompt_goes() {
         pane(&ed, 1)
     );
     assert_eq!(sent(&mut ed, &mut plugins), "a,b,c");
+    // The stopped turn's done, late: dropped, not taken for c's end.
+    ed.run_named("slow-finish", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        pane(&ed, 1).matches("error: aborted").count(),
+        1,
+        "{}",
+        pane(&ed, 1)
+    );
+    ask(&mut ed, &mut plugins, "c2");
+    assert_eq!(sent(&mut ed, &mut plugins), "a,b,c", "c2 waits for c's end");
     // A backend whose stop returns nothing: the turn ends at once.
     ed.run_named("slow-nowait", &Context::default());
     ed.run_named("agent-stop", &Context::default());
@@ -6124,7 +6135,11 @@ fn notes_commands_work_with_the_cursor_on_a_multibyte_character() {
     let (_d, t, mut ed, mut plugins) = notes_session();
     keys(&mut ed, &mut plugins, "space n f esc");
     let note = t.join("Multi.md");
-    fs::write(&note, "See [[Café]]\n- [ ] Überweisung\n").unwrap();
+    fs::write(
+        &note,
+        "See [[Café]]\n- [ ] Überweisung\nI \u{1F44D}\u{1F3FD} it\n",
+    )
+    .unwrap();
     ed.opened(note.clone(), flash_core::file::load(&note));
     pump(&mut ed, &mut plugins);
     let v = ed.focus().unwrap();
@@ -6144,6 +6159,101 @@ fn notes_commands_work_with_the_cursor_on_a_multibyte_character() {
         focused_text(&ed).contains("- [x] Überweisung"),
         "{} / {}",
         focused_text(&ed),
+        ed.message()
+    );
+    // A link inserted on an emoji with a skin tone (one cluster, two
+    // characters) goes before it, not between its characters.
+    let v = ed.focus().unwrap();
+    let at = focused_text(&ed).find('\u{1F44D}').unwrap();
+    ed.set_selection(v, flash_core::Selection::point(at))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "space n l");
+    keys(&mut ed, &mut plugins, "I d e a ret");
+    let text = focused_text(&ed);
+    assert!(
+        text.contains("[[Idea]]\u{1F44D}\u{1F3FD}"),
+        "{text:?} / {}",
+        ed.message()
+    );
+}
+
+/// A process that dies mid-turn (no result): what was asked meanwhile
+/// goes on, to a new process.
+#[test]
+fn a_prompt_queued_when_the_process_dies_goes_to_the_next() {
+    let (_d, t, _fake, mut ed, mut plugins, rx) = agent_session();
+    // The granted program's path, made to die.
+    let fake = t.join("fake-claude");
+    fs::write(
+        &fake,
+        format!(
+            r#"#!/bin/sh
+echo "$@" >> "{dir}/args.txt"
+while IFS= read -r line; do
+  case "$line" in
+    *first*) echo '{{"type":"system","subtype":"init","session_id":"s-9"}}'; sleep 0.3; exit 3 ;;
+  esac
+  echo '{{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1}}'
+done
+"#,
+            dir = t.display()
+        ),
+    )
+    .unwrap();
+    script(&fake, &fs::read_to_string(&fake).unwrap());
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    for text in ["first", "second"] {
+        ed.run_named(
+            "agent-ask",
+            &Context {
+                arg: Some(text),
+                ..Context::default()
+            },
+        );
+        pump(&mut ed, &mut plugins);
+    }
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        pane(ed, 1).contains("— 1 turn")
+    });
+    let p = pane(&ed, 1);
+    assert!(p.contains("the agent stopped (code 3)"), "{p}");
+    assert_eq!(
+        fs::read_to_string(t.join("args.txt"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+}
+
+/// A protocol helper's name (`summary`, `lines`) is no backend: asking
+/// says there is none, not a Luau error.
+#[test]
+fn a_protocol_helpers_name_is_no_backend() {
+    let (_d, _t, _fake, mut ed, mut plugins, _rx) = agent_session();
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(flash_core::Scope::Global, "agent-backend", "summary")
+        .unwrap();
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("hi"),
+            ..Context::default()
+        },
+    );
+    pump(&mut ed, &mut plugins);
+    assert!(
+        pane(&ed, 1).contains("! no agent backend summary"),
+        "{} / {}",
+        pane(&ed, 1),
         ed.message()
     );
 }

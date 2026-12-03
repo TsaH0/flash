@@ -129,7 +129,8 @@ local function put(ed, text, scope)
     end
     flush_marks(ed)
     if v ~= nil and follow then
-        local at = math.max(after - 1, 0)
+        -- On the last character (its start: a reply may end in "…").
+        local at = ed:move_graphemes(v, after, -1)
         pcall(ed.set_ranges, ed, v, { at, at })
     end
 end
@@ -198,6 +199,11 @@ local function on_event(ed, e)
         line_start(ed)
         put(ed, "  ! " .. tostring(e.text) .. "\n", "ui.sign.error")
     elseif e.kind == "done" then
+        if (S.stale or 0) > 0 then
+            -- A turn stopped earlier, ended late: not this turn's end.
+            S.stale -= 1
+            return
+        end
         S.aborting = false
         S.sent, S.resent = nil, false
         line_start(ed)
@@ -246,6 +252,13 @@ end
 
 -- ---- Backends ----
 
+-- A backend Flash runs itself (claude, pi): protocol.luau's tables with a
+-- command, not its helper functions.
+local function builtin(name)
+    local kind = name and proto[name]
+    return type(kind) == "table" and kind.command ~= nil
+end
+
 local function options(ed)
     local o = {
         program = ed:get("agent-program"),
@@ -268,11 +281,14 @@ local function drop_job()
     S.inbox = {}
     S.aborting = false
     S.sent = nil
+    -- Its late `done`s go with it.
+    S.stale = 0
 end
 
 local function exited(ed, code, signal, err)
     S.job = nil
     S.aborting = false
+    S.stale = 0
     -- A prompt written as the process was ending (the turn before ended
     -- in an error, and the process with it): it never read it. Sent
     -- again, to a new process, once.
@@ -280,7 +296,7 @@ local function exited(ed, code, signal, err)
     if unread and not S.heard and not S.resent and err == nil then
         S.resent = true
         S.send(ed, unread)
-        if S.job or not proto[S.backend or ""] then
+        if S.job or not builtin(S.backend) then
             return
         end
         -- It could not start again (said so): the turn is over.
@@ -297,6 +313,16 @@ local function exited(ed, code, signal, err)
         put(ed, "  ! the agent stopped (" .. why .. ")" .. (tail and (": " .. tail) or "") .. "\n", "ui.sign.error")
     end
     S.stderr = ""
+    -- What was asked meanwhile goes on, to a new process; not if the
+    -- program cannot start (said so).
+    if err then
+        S.queue = {}
+    elseif was then
+        local nxt = table.remove(S.queue, 1)
+        if nxt then
+            S.send(ed, nxt)
+        end
+    end
 end
 
 S.inbox = {}
@@ -387,7 +413,7 @@ end
 -- Sends `text` to the backend, starting it if needed.
 function S.send(ed, text)
     local name = ed:get("agent-backend")
-    if proto[name] and proto[name].command then
+    if builtin(name) then
         if S.job == nil or S.backend ~= name or not S.job:running() then
             drop_job()
             local job, why = start(ed, name)
@@ -409,6 +435,9 @@ function S.send(ed, text)
             return
         end
         if S.backend ~= name then
+            -- A process of the backend before would end this turn when
+            -- it exits.
+            drop_job()
             svc.start(ed, options(ed))
             S.backend = name
         end
@@ -420,7 +449,7 @@ end
 -- A backend plugin's events.
 ed:on("plugin", function(ed, events)
     for _, e in ipairs(events) do
-        if S.backend and not proto[S.backend] and type(e.name) == "string" and string.match(e.name, ":agent%-event$") and type(e.data) == "table" then
+        if S.backend and not builtin(S.backend) and type(e.name) == "string" and string.match(e.name, ":agent%-event$") and type(e.data) == "table" then
             on_event(ed, e.data)
         end
     end
@@ -452,10 +481,11 @@ local function stop(ed)
     local name = S.backend
     S.queue = {}
     line_start(ed)
-    local svc = name and not proto[name] and ed:service("agent.backend." .. name)
-    if S.aborting then
+    local svc = name and not builtin(name) and ed:service("agent.backend." .. name)
+    if S.aborting and (svc or S.job) then
         return
     end
+    S.aborting = false
     -- The prompt in flight is no longer wanted, even if its process ends.
     S.sent, S.resent = nil, false
     -- pi, and a plugin backend whose `stop` returns true, end the turn
@@ -463,7 +493,13 @@ local function stop(ed)
     -- `done` is not taken for the next turn's.
     local waits = false
     if svc then
-        waits = svc.stop(ed) == true
+        -- A stop that fails does not hold the dock: the turn ends here.
+        local ok, w = pcall(svc.stop, ed)
+        waits = ok and w == true
+        if not ok then
+            line_start(ed)
+            put(ed, "  ! " .. tostring(w) .. "\n", "ui.sign.error")
+        end
     elseif name == "pi" and S.job then
         S.job:write(proto.pi.abort())
         waits = true
@@ -473,13 +509,12 @@ local function stop(ed)
         S.abort_id = (S.abort_id or 0) + 1
         local id = S.abort_id
         put(ed, "  — stopping\n", "ui.panel.footer")
-        -- A backend that never answers does not hold the dock forever:
-        -- pi's process goes; the prompts asked meanwhile go on.
+        -- A backend slow to answer does not hold the dock forever: the
+        -- prompts asked meanwhile go on, and the stopped turn's `done`,
+        -- when it comes, is dropped (pi keeps its conversation).
         ed:after(ABORT_WAIT_MS, function(ed)
             if S.aborting and S.abort_id == id then
-                if S.backend == "pi" then
-                    drop_job()
-                end
+                S.stale = (S.stale or 0) + 1
                 S.aborting = false
                 set_busy(ed, false)
                 line_start(ed)
@@ -519,7 +554,8 @@ local function open_panel(ed)
     -- showed the log are marked now.
     flush_marks(ed)
     S.length = ed:len(v)
-    pcall(ed.set_ranges, ed, v, { math.max(S.length - 1, 0), math.max(S.length - 1, 0) })
+    local last = ed:move_graphemes(v, ed:len(v), -1)
+    pcall(ed.set_ranges, ed, v, { last, last })
 end
 
 local function close_panel(ed)
@@ -567,19 +603,17 @@ ed:command("agent-ask-selection", "Ask the agent about the selection, with its f
     local r = ed:ranges(v)
     local p = (ed:primary(v) - 1) * 2 + 1
     local a, b = math.min(r[p], r[p + 1]), math.max(r[p], r[p + 1])
-    local under = b - a <= 4 and ed:text(v, a, b) or nil
-    if under and ((utf8.len(under) or 2) <= 1 or under == "\r\n") then
-        -- A cursor (one character, or a CRLF line break): its whole line.
+    if b == a or ed:move_graphemes(v, a, 1) == b then
+        -- A cursor (one grapheme cluster: a CRLF break, an emoji with its
+        -- modifiers): its whole line.
         local line = ed:lines(v, { a })[1]
         local spans = ed:line_spans(v, { line })
         a, b = spans[1], spans[2]
     end
     b = math.min(b, ed:len(v))
     local text = ed:text(v, a, b)
-    -- The last line is the last character's (its start: an offset inside
-    -- a character is no position).
-    local last = a + math.max((utf8.offset(text, -1) or 1) - 1, 0)
-    local lines = ed:lines(v, { a, last })
+    -- The last line is the last cluster's.
+    local lines = ed:lines(v, { a, math.max(a, ed:move_graphemes(v, b, -1)) })
     local file = ed:path(v) or "(buffer)"
     ed:task(function(ed)
         local q = ed:input("ask about " .. (path.name(file) or file) .. ": ")
@@ -591,7 +625,7 @@ ed:command("agent-ask-selection", "Ask the agent about the selection, with its f
             file,
             lines[1] + 1,
             lines[2] + 1,
-            (string.gsub(text, "\n$", "")),
+            (string.gsub(text, "\r?\n$", "")),
             q
         )
         if not alive(ed) then
