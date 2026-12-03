@@ -2,10 +2,12 @@
 
 What an Emacs user reaches for when extending the editor, and what
 Flash's Luau plugin API offers in its place, as of Stage 14
-(2026-12-03). Each row names the API (see [plugins.md](plugins.md)), and
-says what is missing where something is. "Stage 14" marks what this
-stage added while building the agent, agent-files, notes and mail
-plugins.
+(2026-12-03, on main after Stages 13d and 13e). Each row names the API
+(see [plugins.md](plugins.md)), and says what is missing where
+something is. "Stage 14" marks what this stage added while building the
+agent, agent-files, notes and mail plugins. Plugins draw the same in the
+terminal and in the GPU window (`apps/flash-gui`): both render through
+the same cell grid.
 
 ## Covered
 
@@ -45,6 +47,12 @@ plugins.
 | `xref`, `eglot` requests | `ed:symbols(v)`, `ed:lsp_request(v, method, params, {at})`, `ed:diagnostics(v)` | Stage 13c. |
 | `treesit-node-at` | `ed:syntax_node(v, offset)` in a task | Stage 13c. |
 | Autoloads | a package's manifest `commands`, `keys`, `events = ["pending"]` | Lazy: loaded on first use. |
+| `url-retrieve`, `plz` | `ed:http{url, ...}` in a task, by `net:<host>` grant | Stage 13d, through the system `curl`. |
+| `auth-source` | `ed:secret(name)` in a task, by `secret:<name>` grant | Stage 13d. `[secrets]` names an environment variable or a file. |
+| `file-notify-add-watch` | `ed:watch(path, fn)` | Stage 13d. With `reload` it makes `auto-revert-mode`; agent-files still polls its log once a second. |
+| `vterm`, `eshell` | `ed:terminal{cmd, ...}`; the bundled terminal plugin (`C-/`, lazygit on `space G`) | Stage 13d-2. |
+| `load-theme`, `custom-set-faces` at runtime | `ed:theme(styles)`, a layer per plugin | Stage 13d. The user's `[theme]` still wins. |
+| `this-command`, the caller of advice | `ed:caller()` in an override | Stage 13e. |
 | `package.el` | packages on disk (`plugin.toml`); bundled plugins | Downloading is a non-goal. |
 
 ## Not covered yet
@@ -53,10 +61,6 @@ plugins.
 |---|---|---|
 | Overlays: `invisible`, `display`, `before-string` (folding, conceal, inline hints) | Hidden ranges and inline virtual text | Designed in `docs/stages/stage-13c-3.md`; for the performance stage, since it changes the layout's hot path. notes dims markup instead of hiding it. |
 | `completion-at-point-functions` | Plugin sources for the completion popup | A new stage: the popup takes items from the language server only. notes inserts links through a picker instead. |
-| `url-retrieve`, `plz` | `net:<host>` HTTP | Stage 13d. Until then `curl` through `run:curl` (as plz runs curl). |
-| `auto-revert-mode`, `file-notify` | File watching | Stage 13d. Until then `reload-all`, polling with `fs_stat` (agent-files does), or the agent's events. |
-| `vterm`, `eshell` | A terminal pane | Stage 13d. |
-| `load-theme` at runtime | Setting theme scopes from a plugin | Stage 13d. |
 | `run-with-idle-timer` | Idle timers | A debounce (`after` re-armed by a hook) serves (git signs, notes). |
 | `edebug`, the debugger | Stepping through Luau | Errors carry a traceback; `:plugin-panel` shows each plugin's cost and last error. |
 | Persistent variables (`savehist`, `desktop`) | Saving `ed:state` | `ed:data_dir()` with `json` does it by hand. |

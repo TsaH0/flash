@@ -5492,7 +5492,8 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
       accepts any plugin as a backend through a service and events.
     - Mail goes through notmuch and a sendmail-compatible program, as
       Emacs's notmuch.el does.
-    - Native HTTP waits for 13d.
+    - Stage 14 was built on 13c, before 13d's `ed:http`; the plugins do
+      not use it yet.
   - **What the plugins needed went into the platform:**
     - `reload` (revert-buffer), and `ed:append`;
     - the `time` and `base64` libraries (time through `jiff` 0.2, as
@@ -5502,7 +5503,8 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     - `ed:off`, `ed:refresh_segments`, `ed:input(prompt, default)`;
     - `:lua` (the user's only).
   - **Events reach hooks at the end of each resume, not at the next key.**
-    `Host::resume_due` (timers, job callbacks, tasks) now flushes them.
+    Stage 13e made the same change on main (`resume_due` flushes when a
+    timer, job callback, watch or task ran); the merge keeps 13e's.
   - **A script's hook gets only the kinds it named.** The Luau adapter
     filters; the core's whole-batch delivery (DECISIONS 031) stays for
     native subscribers.
@@ -5510,5 +5512,17 @@ product decisions (D1–D4) are recorded in [PLAN.md section 8](PLAN.md#8-decisi
     the hook budget, so a plugin queues output there and handles it in
     `ed:after(0, fn)` (the agent does).
   - **Not built, and listed with where each would come from:**
-    conceal and inline text, completion sources, network, file watching,
-    a terminal, runtime themes, idle timers, a debugger.
+    conceal and inline text, completion sources, idle timers, a
+    debugger. (Network, watching, a terminal and runtime themes came in
+    13d.)
+  - **Merged onto main by replaying its own commits** (2026-12-03), not
+    by merging the branch: main already held 13c as rewritten commits.
+    - **Mail moved to `space i`** (inbox; `space I` composes): main's CP
+      plugin holds `space m` as a prefix.
+    - **This entry is 168:** main's last is 166, and the unmerged
+      stage-13e branch already uses 167.
+    - **notes' `g f` off a link** now does the editor's own `goto-file`
+      as the user. On the 13c base the pass-through ran as notes, with
+      notes' grants, and was refused ("plugin notes may not open files");
+      its test had expected nothing to open. 13e's review (`c362506`)
+      made `run_beneath` run as the caller.
