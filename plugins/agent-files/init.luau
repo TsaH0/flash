@@ -240,6 +240,10 @@ local function draw(ed, keep)
     if #lines == 0 then
         lines[1] = "  (none yet)"
     end
+    -- `compare` read files: the float may have closed meanwhile.
+    if not alive(ed) then
+        return
+    end
     ed:set_text(S.list, table.concat(lines, "\n"))
     local v = ed:panel_pane(S.panel, 1)
     at = math.max(1, math.min(at, ed:line_count(v)))
@@ -327,39 +331,48 @@ ed:on("view", function(ed, events)
 end)
 
 -- The log other agents append to, polled each second.
+-- One look at the log: its new whole lines recorded.
+local function poll_once(ed)
+    local file = log_path(ed)
+    local st = ed:fs_stat(file)
+    if st and st.size ~= S.log_at then
+        local text = ed:fs_read(file)
+        if text then
+            if #text < S.log_at then
+                -- Cleared or replaced: read it from the start.
+                S.log_at = 0
+            end
+            local fresh = string.sub(text, S.log_at + 1)
+            -- Only whole lines; a line being written waits.
+            local upto = 0
+            for line, stop in string.gmatch(fresh, "([^\n]*)\n()") do
+                upto = stop - 1
+                local ok, e = pcall(json.decode, line)
+                if ok and type(e) == "table" then
+                    record(ed, e.path or e.file_path, e.tool)
+                end
+            end
+            if upto > 0 then
+                S.log_at += upto
+                draw(ed, true)
+                refresh_signs(ed)
+            end
+        end
+    end
+end
+
 local function poll(ed)
     if S.polling or not ed:get("agent-files-log") then
         return
     end
     S.polling = true
     ed:task(function(ed)
-        local file = log_path(ed)
-        local st = ed:fs_stat(file)
-        if st and st.size ~= S.log_at then
-            local text = ed:fs_read(file)
-            if text then
-                if #text < S.log_at then
-                    -- Cleared or replaced: read it from the start.
-                    S.log_at = 0
-                end
-                local fresh = string.sub(text, S.log_at + 1)
-                -- Only whole lines; a line being written waits.
-                local upto = 0
-                for line, stop in string.gmatch(fresh, "([^\n]*)\n()") do
-                    upto = stop - 1
-                    local ok, e = pcall(json.decode, line)
-                    if ok and type(e) == "table" then
-                        record(ed, e.path or e.file_path, e.tool)
-                    end
-                end
-                if upto > 0 then
-                    S.log_at += upto
-                    draw(ed, true)
-                    refresh_signs(ed)
-                end
-            end
-        end
+        -- The flag is cleared even if this fails, or polling would stop.
+        local ok, err = pcall(poll_once, ed)
         S.polling = false
+        if not ok then
+            error(err, 0)
+        end
     end)
 end
 
@@ -425,8 +438,11 @@ function actions.revert(ed)
             ed:notify("agent-files: " .. tostring(why))
             return
         end
-        if view_of(ed, f.path) then
+        local v = view_of(ed, f.path)
+        if v then
             ed:run("reload-force", f.path)
+            -- No longer the agent's: its signs go, as with `x`.
+            pcall(ed.unmark, ed, v)
         end
         S.files[f.path] = nil
         ed:notify("agent-files: reverted " .. relative(f.path))

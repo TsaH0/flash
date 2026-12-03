@@ -1,7 +1,7 @@
 -- The mail plugin's notmuch backend: notmuch's JSON (`search
 -- --format=json`, `show --format=json`) read into plain tables, tags
 -- changed with `notmuch tag`, mail sent through a sendmail-compatible
--- program (`sendmail -t`, `msmtp -t`). Every call runs a program, so
+-- program (`sendmail -t -i`, `msmtp -t -i`). Every call runs a program, so
 -- each is in a task. Another backend is a module with the same functions.
 
 local M = {}
@@ -187,10 +187,11 @@ function M.tag(ed, o, terms, add, remove)
     return out ~= nil, why
 end
 
--- Sends `message` (RFC 5322 text) through the send program.
+-- Sends `message` (RFC 5322 text) through the send program. `-i`: a line
+-- holding only "." is text, not the end of the message.
 function M.send(ed, o, message)
     local cmd = { o.send or "sendmail" }
-    for _, a in ipairs(o.send_args or { "-t" }) do
+    for _, a in ipairs(o.send_args or { "-t", "-i" }) do
         cmd[#cmd + 1] = a
     end
     local out, why = run(ed, cmd, message, o.cwd)
