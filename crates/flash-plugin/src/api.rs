@@ -1326,7 +1326,10 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .transpose()?;
         let owner = ed.acting();
         let shared = shared_of(lua)?;
-        let doc = ed.open_terminal(owner, &title, (80, 24)).map_err(ext)?;
+        let listed = t.get::<Option<bool>>("listed")?.unwrap_or(false);
+        let doc = ed
+            .open_terminal(owner, &title, (80, 24), listed)
+            .map_err(ext)?;
         let id = {
             let mut tasks = shared.tasks.borrow_mut();
             tasks.next_job += 1;
@@ -1835,6 +1838,39 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             },
         );
         Ok(())
+    });
+    // `ed:show(buffer, {target = "here" | "split" | "vsplit" | "auto"})`
+    // -> View (DECISIONS 174): the plugin's own buffer in the focused
+    // tile (a hidden view of it reused), or in a new tile below, beside,
+    // or along the focused tile's longer side; focused.
+    reg.add_method_mut("show", |lua, ed, (b, o): (AnyUserData, Option<Table>)| {
+        let doc = buffer_of(&b)?;
+        let target = match &o {
+            Some(t) => t.get::<Option<String>>("target")?,
+            None => None,
+        };
+        let at = match target.as_deref().unwrap_or("here") {
+            "here" => flash_core::ShowAt::Here,
+            "split" => flash_core::ShowAt::Split { vertical: false },
+            "vsplit" => flash_core::ShowAt::Split { vertical: true },
+            "auto" => flash_core::ShowAt::Auto,
+            other => {
+                return Err(err(format!(
+                    "show: target {other:?}: here, split, vsplit or auto"
+                )));
+            }
+        };
+        let view = ed.show_buffer(ed.acting(), doc, at).map_err(ext)?;
+        noted(
+            lua,
+            flash_core::Effects {
+                resize: true,
+                selection: true,
+                scroll: true,
+                ..flash_core::Effects::default()
+            },
+        );
+        view_object(lua, ed, view)
     });
     // `ed:buffer_of(view)`: the buffer a view shows.
     reg.add_method("buffer_of", |lua, ed, v: AnyUserData| {

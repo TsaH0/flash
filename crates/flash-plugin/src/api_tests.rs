@@ -509,3 +509,72 @@ fn indent_is_the_editors_level() {
         assert_eq!(h.take_error(), None);
     }
 }
+
+// ---- Terminal panes and tabs (DECISIONS 174): ed:show, view-focus ----
+
+#[test]
+fn show_puts_the_plugins_buffer_in_a_tile_or_a_split() {
+    let (mut ed, file) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"local ed = ...
+        ed:command("t", "", function(ed)
+            local b = ed:buffer({ name = "mine", text = "m", listed = true })
+            local here = ed:show(b)
+            local right = ed:show(b, { target = "vsplit" })
+            local below = ed:show(b, { target = "split" })
+            local auto = ed:show(b, { target = "auto" })
+            local ok, e = pcall(ed.show, ed, b, { target = "nowhere" })
+            ed:notify(tostring(here ~= right and right ~= below and below ~= auto)
+                .. " " .. tostring(ed:focus() == auto) .. " " .. tostring(e))
+        end)
+        ed:command("u", "", function(ed)
+            local ok, e = pcall(ed.show, ed, ed:buffer_of(ed:views()[1]))
+            ed:notify(tostring(e))
+        end)"#,
+    );
+    let msg = t(&mut ed);
+    assert!(
+        msg.starts_with("true true ") && msg.contains("target \"nowhere\""),
+        "{msg}"
+    );
+    assert_eq!(ed.tiles().len(), 4, "here + three splits");
+    assert!(
+        ed.tiles().iter().all(|&(v, _)| v != file),
+        "here replaced the file's tile"
+    );
+    // Not its buffer: the user's file.
+    ed.set_focus(file).unwrap();
+    ed.run_named("u", &Context::default());
+    assert!(
+        ed.message().contains("not a buffer of this plugin"),
+        "{}",
+        ed.message()
+    );
+}
+
+#[test]
+fn view_focus_hooks_hear_each_focus_change() {
+    let (mut ed, file) = editor("abc");
+    let _h = plugin(
+        &mut ed,
+        r#"local ed = ...
+        N = 0
+        ed:on("view-focus", function(ed, events)
+            for _, e in ipairs(events) do
+                if e.kind == "view-focused" and e.view == ed:focus() then
+                    N = N + 1
+                end
+            end
+        end)
+        ed:command("t", "", function(ed)
+            ed:show(ed:buffer({ name = "mine", text = "m" }), { target = "vsplit" })
+        end)
+        ed:command("n", "", function(ed) ed:notify(tostring(N)) end)"#,
+    );
+    ed.run_named("t", &Context::default());
+    ed.set_focus(file).unwrap();
+    ed.flush_events();
+    ed.run_named("n", &Context::default());
+    assert_eq!(ed.message(), "2");
+}

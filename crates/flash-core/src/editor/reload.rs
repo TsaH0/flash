@@ -110,7 +110,15 @@ impl Editor {
             Ok(l) => l,
             Err(e) => return self.notify(format_args!("{name}: {e}")),
         };
-        if d.path() != Some(path.as_path()) {
+        // A `:cd` asked after the reload anchored the document's path; the
+        // reply still names it relative to the directory it was read from,
+        // which is still `working_dir` (the worker runs jobs in order).
+        let same_file = d.path() == Some(path.as_path())
+            || (path.is_relative()
+                && self.working_dir.as_deref().is_some_and(|base| {
+                    d.path() == Some(base.join(&path).components().collect::<PathBuf>().as_path())
+                }));
+        if !same_file {
             return Effects::default();
         }
         if d.is_modified() && !force {

@@ -20,12 +20,15 @@ use std::io::{self, Write};
 use std::num::NonZeroU8;
 use std::ops::Range as Span;
 
+use flash_core::lsp::Severity;
 use flash_core::syntax::SyntaxSpan;
 use flash_core::theme::{Style, UiStyles};
 use flash_core::width::grapheme_width;
 use flash_core::{
-    CursorShape, Direction, Document, Editor, Label, Layout, OptionId, OptionValue, Prompt, Rect,
-    Row, Selection, Text, ViewId, key_name,
+    CmdlineBorder, CursorShape, Direction, Document, Editor, InlineDiagnosticsMode,
+    InlineDiagnosticsPrefix, Label, Layout, LineDiagnostic, OptionId, OptionValue, Prompt, Rect,
+    RenderWhitespace, Row, Selection, Text, ToastBorder, ToastIcons, ToastPosition, ViewId,
+    key_name,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -288,7 +291,7 @@ fn compose(
     }
     if !skip_overlays {
         // Toasts above the status line, newest lowest (Stage 13c D3).
-        draw_toasts(grid, editor, (width, height.saturating_sub(1)));
+        draw_toasts(grid, editor, (width, height.saturating_sub(1)), &ui);
         // The picker over the views (Stage 11c-2); the cursor on its query.
         let text_rows = height.saturating_sub(1);
         if let Some((x, y)) = picker::draw_picker(grid, editor, (width, text_rows), &ui) {
@@ -506,6 +509,126 @@ fn draw_eol_text(
     if cells > 0 {
         put_text(grid, x, y, cells as u16, text, 0, style);
     }
+}
+
+fn diag_rank(s: Severity) -> u8 {
+    match s {
+        Severity::Error => 3,
+        Severity::Warning => 2,
+        Severity::Info => 1,
+        Severity::Hint => 0,
+    }
+}
+
+/// Truncates `text` to at most `max_cols` display columns, adding `…` if cut.
+fn clip_display(text: &str, max_cols: usize) -> String {
+    if text_width(text) <= max_cols {
+        return text.to_owned();
+    }
+    let limit = max_cols.saturating_sub(1);
+    let mut out = String::new();
+    let mut cols = 0usize;
+    for g in text.graphemes(true) {
+        let w = text_cells(g);
+        if cols + w > limit {
+            break;
+        }
+        out.push_str(g);
+        cols += w;
+    }
+    out.push('…');
+    out
+}
+
+/// Helix-style inline diagnostic message and style for `line`, respecting
+/// `inline-diagnostics`, cursor-line vs other-lines severity filters, prefix
+/// style, and max width.
+fn inline_diag_for_line(
+    editor: &Editor,
+    diags: &std::collections::BTreeMap<usize, LineDiagnostic>,
+    line: usize,
+    cursor_line: Option<usize>,
+    mode: InlineDiagnosticsMode,
+    ui: &UiStyles,
+) -> Option<(String, Style)> {
+    if mode == InlineDiagnosticsMode::Off {
+        return None;
+    }
+    let diag = diags.get(&line)?;
+    if diag.message.is_empty() {
+        return None;
+    }
+    let on_cursor = cursor_line == Some(line);
+    let min_sev = match mode {
+        InlineDiagnosticsMode::Off => return None,
+        InlineDiagnosticsMode::CursorLine => {
+            if !on_cursor {
+                return None;
+            }
+            editor.inline_diagnostics_severity()
+        }
+        InlineDiagnosticsMode::All => {
+            if on_cursor {
+                editor.inline_diagnostics_severity()
+            } else {
+                editor.inline_diagnostics_other_lines()?
+            }
+        }
+    };
+    if diag_rank(diag.severity) < diag_rank(min_sev) {
+        return None;
+    }
+    let prefix = match (editor.inline_diagnostics_prefix(), diag.severity) {
+        (InlineDiagnosticsPrefix::Helix, Severity::Error) => "■ ",
+        (InlineDiagnosticsPrefix::Helix, Severity::Warning) => "▲ ",
+        (InlineDiagnosticsPrefix::Helix, Severity::Info) => "● ",
+        (InlineDiagnosticsPrefix::Helix, Severity::Hint) => "◆ ",
+        (InlineDiagnosticsPrefix::Icons, Severity::Error) => "✖ ",
+        (InlineDiagnosticsPrefix::Icons, Severity::Warning) => "▲ ",
+        (InlineDiagnosticsPrefix::Icons, Severity::Info) => "ℹ ",
+        (InlineDiagnosticsPrefix::Icons, Severity::Hint) => "✦ ",
+        (InlineDiagnosticsPrefix::Minimal, _) => "│ ",
+        (InlineDiagnosticsPrefix::Ascii, Severity::Error) => "E: ",
+        (InlineDiagnosticsPrefix::Ascii, Severity::Warning) => "W: ",
+        (InlineDiagnosticsPrefix::Ascii, Severity::Info) => "I: ",
+        (InlineDiagnosticsPrefix::Ascii, Severity::Hint) => "H: ",
+    };
+    let style = match diag.severity {
+        Severity::Error => ui.diag_error,
+        Severity::Warning => ui.diag_warning,
+        Severity::Info => ui.diag_info,
+        Severity::Hint => ui.diag_hint,
+    };
+    let suffix = if diag.count > 1 {
+        format!(" (+{})", diag.count - 1)
+    } else {
+        String::new()
+    };
+    let max_len = editor.inline_diagnostics_max_len();
+    let msg_budget = max_len
+        .saturating_sub(text_width(prefix) + text_width(&suffix) + 1)
+        .max(8);
+    let body = clip_display(&diag.message, msg_budget);
+    Some((format!(" {prefix}{body}{suffix} "), style))
+}
+
+/// Gutter sign for a line's LSP diagnostic when `diagnostic-signs` is on.
+fn diag_sign_for_line(
+    diags: &std::collections::BTreeMap<usize, LineDiagnostic>,
+    line: usize,
+    enabled: bool,
+    ui: &UiStyles,
+) -> Option<(char, Style)> {
+    if !enabled {
+        return None;
+    }
+    let diag = diags.get(&line)?;
+    Some(match diag.severity {
+        Severity::Error => ('●', ui.diag_error),
+        Severity::Warning => ('▲', ui.diag_warning),
+        Severity::Info => ('ℹ', ui.diag_info),
+        Severity::Hint => ('◆', ui.diag_hint),
+    })
 }
 
 fn draw_label(grid: &mut Grid, x: u16, y: u16, gutter: u16, label: Option<Label>, ui: &UiStyles) {
@@ -855,6 +978,10 @@ fn draw_view(
     // Decorated lines on screen (Stage 13c): each line takes at least a
     // row, so the screen's height in lines bounds them.
     let decor = line_decor(editor, doc, view.top()..view.top() + height);
+    // Helix-style inline diagnostics and gutter signs for visible lines.
+    let line_diags = editor.line_diagnostics(view.doc(), view.top()..view.top() + height);
+    let cursor_line = cursor_at.map(|c| c.line);
+    let view_opts = *view.options();
     let mut cell = None;
     if view.options().soft_wrap {
         let mut y = 0;
@@ -888,7 +1015,12 @@ fn draw_view(
                     }
                 }
                 let d = decor.get(&line);
-                let sign = d.and_then(|d| d.sign).filter(|_| r.index == 0);
+                let sign = d
+                    .and_then(|d| d.sign)
+                    .or_else(|| {
+                        diag_sign_for_line(&line_diags, line, view_opts.diagnostic_signs, ui)
+                    })
+                    .filter(|_| r.index == 0);
                 draw_sign(grid, sign_x, rect.y + y as u16, signs, sign, ui);
                 if gutter > 0 {
                     let label = labels.label(line, r.index);
@@ -907,14 +1039,31 @@ fn draw_view(
                     yanked,
                     yank_strength,
                     labels: &label_cells,
+                    indent_guides: view_opts.indent_guides && r.index == 0,
+                    render_whitespace: view_opts.render_whitespace,
                 };
                 draw_span(grid, text, selection, &paint, &s, ui);
-                if let Some(d) = d {
-                    let row_y = rect.y + y as u16;
-                    if let Some(bg) = d.background {
-                        grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
-                    }
-                    if let Some((t, style)) = d.text.as_ref().filter(|_| r.last) {
+                let row_y = rect.y + y as u16;
+                if let Some(bg) = d.and_then(|d| d.background) {
+                    grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
+                }
+                if r.last {
+                    let eol_diag = if d.and_then(|d| d.text.as_ref()).is_none() {
+                        inline_diag_for_line(
+                            editor,
+                            &line_diags,
+                            line,
+                            cursor_line,
+                            view_opts.inline_diagnostics,
+                            ui,
+                        )
+                    } else {
+                        None
+                    };
+                    let eol_text: Option<(&str, Style)> = d
+                        .and_then(|d| d.text.as_ref().map(|(t, st)| (t.as_str(), *st)))
+                        .or_else(|| eol_diag.as_ref().map(|(t, st)| (t.as_str(), *st)));
+                    if let Some((t, style)) = eol_text {
                         // Measure only the last wrapped row: O(row width) instead of O(line).
                         let mut col = r.column;
                         let mut pos = r.start;
@@ -928,7 +1077,7 @@ fn draw_view(
                             }
                         }
                         let end = col.saturating_sub(r.column);
-                        draw_eol_text(grid, rect.x, row_y, end, rect.x + rect.width, t, *style);
+                        draw_eol_text(grid, rect.x, row_y, end, rect.x + rect.width, t, style);
                     }
                 }
                 y += 1;
@@ -943,14 +1092,10 @@ fn draw_view(
                 break;
             };
             let d = decor.get(&line);
-            draw_sign(
-                grid,
-                sign_x,
-                rect.y + row as u16,
-                signs,
-                d.and_then(|d| d.sign),
-                ui,
-            );
+            let sign = d
+                .and_then(|d| d.sign)
+                .or_else(|| diag_sign_for_line(&line_diags, line, view_opts.diagnostic_signs, ui));
+            draw_sign(grid, sign_x, rect.y + row as u16, signs, sign, ui);
             if gutter > 0 {
                 let label = labels.label(line, 0);
                 draw_label(grid, gutter_x, rect.y + row as u16, gutter, label, ui);
@@ -997,20 +1142,44 @@ fn draw_view(
                 yanked,
                 yank_strength,
                 labels: &label_cells,
+                indent_guides: view_opts.indent_guides,
+                render_whitespace: view_opts.render_whitespace,
             };
             draw_span(grid, text, selection, &paint, &s, ui);
-            if let Some(d) = d {
-                let row_y = rect.y + row as u16;
-                if let Some(bg) = d.background {
-                    grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
-                }
-                // Only for a decorated line: O(its length) to find its end.
-                if let Some((t, style)) = &d.text
-                    && let Some(end) = Layout::locate_from_start(layout.config(), text, line_end)
-                    && let Some(x) = end.column.checked_sub(view.left())
+            let row_y = rect.y + row as u16;
+            if let Some(bg) = d.and_then(|d| d.background) {
+                grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
+            }
+            if view_opts.color_column > 0 {
+                let target_col = usize::from(view_opts.color_column).saturating_sub(1);
+                if let Some(rx) = target_col.checked_sub(view.left())
+                    && rx < cols
                 {
-                    draw_eol_text(grid, rect.x, row_y, x, rect.x + rect.width, t, *style);
+                    let gx = rect.x + rx as u16;
+                    grid.underlay(gx, row_y, gx + 1, ui.ruler.bg);
                 }
+            }
+            let eol_diag = if d.and_then(|d| d.text.as_ref()).is_none() {
+                inline_diag_for_line(
+                    editor,
+                    &line_diags,
+                    line,
+                    cursor_line,
+                    view_opts.inline_diagnostics,
+                    ui,
+                )
+            } else {
+                None
+            };
+            let eol_text: Option<(&str, Style)> = d
+                .and_then(|d| d.text.as_ref().map(|(t, st)| (t.as_str(), *st)))
+                .or_else(|| eol_diag.as_ref().map(|(t, st)| (t.as_str(), *st)));
+            // Only for a decorated or diagnosed line: O(its length) to find its end.
+            if let Some((t, style)) = eol_text
+                && let Some(end) = Layout::locate_from_start(layout.config(), text, line_end)
+                && let Some(x) = end.column.checked_sub(view.left())
+            {
+                draw_eol_text(grid, rect.x, row_y, x, rect.x + rect.width, t, style);
             }
         }
         if let Some(c) = cursor_at {
@@ -1110,6 +1279,10 @@ struct Paint<'a> {
     /// Jump-label letters by offset, sorted (Stage 11b-2): drawn over the
     /// grapheme starting there.
     labels: &'a [(usize, char)],
+    /// Draw vertical indent guides (`│`) in leading whitespace.
+    indent_guides: bool,
+    /// Visible whitespace mode (`none`, `trailing`, `all`).
+    render_whitespace: RenderWhitespace,
 }
 
 /// Draws `s`: the cells from logical column `s.left`, `s.width` wide.
@@ -1270,6 +1443,25 @@ fn draw_span(
     let (mut column, mut pos) = (from_column, from);
     let labels = paint.labels;
     let mut next_label = 0;
+    let tab_cols = usize::from(tab.get());
+    let mut in_leading_ws = paint.indent_guides && from == content.start;
+    let trailing_ws_start = if paint.render_whitespace == RenderWhitespace::Trailing {
+        let mut last_non_ws = content.start;
+        if let Ok(slice) = text.slice(content.clone()) {
+            let mut at = content.start;
+            for chunk in slice.chunks() {
+                for (i, ch) in chunk.char_indices() {
+                    if ch != ' ' && ch != '\t' {
+                        last_non_ws = at + i + ch.len_utf8();
+                    }
+                }
+                at += chunk.len();
+            }
+        }
+        last_non_ws
+    } else {
+        content.end
+    };
     for g in graphemes {
         if pos >= content.end || column >= right {
             break;
@@ -1305,10 +1497,34 @@ fn draw_span(
             grid.fill(x + 1, y, x + visible as u16, style);
         } else if g == "\t" || column < left || end > right {
             // A tab, or a grapheme cut by an edge: its visible cells as
-            // blanks.
+            // blanks (or indent guide / visible tab arrow when enabled).
             grid.fill(x, y, x + visible as u16, style);
+            if g == "\t" && column >= left && visible > 0 {
+                let show_ws = paint.render_whitespace == RenderWhitespace::All
+                    || (paint.render_whitespace == RenderWhitespace::Trailing
+                        && pos >= trailing_ws_start);
+                if show_ws {
+                    grid.put(x, y, x_right, "→", 1, style.patch(ui.whitespace), false);
+                } else if in_leading_ws && column > 0 && column % tab_cols == 0 {
+                    grid.put(x, y, x_right, "│", 1, style.patch(ui.indent_guide), false);
+                }
+            }
         } else if cells > 0 {
-            put_grapheme(grid, x, y, x_right, &g, cells, style);
+            if g == " " {
+                let show_ws = paint.render_whitespace == RenderWhitespace::All
+                    || (paint.render_whitespace == RenderWhitespace::Trailing
+                        && pos >= trailing_ws_start);
+                if show_ws {
+                    grid.put(x, y, x_right, "·", 1, style.patch(ui.whitespace), false);
+                } else if in_leading_ws && column > 0 && column % tab_cols == 0 {
+                    grid.put(x, y, x_right, "│", 1, style.patch(ui.indent_guide), false);
+                } else {
+                    put_grapheme(grid, x, y, x_right, &g, cells, style);
+                }
+            } else {
+                in_leading_ws = false;
+                put_grapheme(grid, x, y, x_right, &g, cells, style);
+            }
         }
         column = end;
         pos += g.len();
@@ -1483,8 +1699,24 @@ fn status_line(
             }),
         message => message.to_owned(),
     };
+    let sep = editor.statusline_separator().as_str();
+    let sep_w = text_width(sep);
+    let diag_badge = if editor.statusline_diagnostics() {
+        let (errs, warns) = editor
+            .view(view)
+            .map(|v| editor.diagnostic_counts(v.doc()))
+            .unwrap_or((0, 0));
+        match (errs, warns) {
+            (0, 0) => String::new(),
+            (e, 0) => format!("{sep}✖ {e}"),
+            (0, w) => format!("{sep}▲ {w}"),
+            (e, w) => format!("{sep}✖ {e} ▲ {w}"),
+        }
+    } else {
+        String::new()
+    };
     let mut status = format!(
-        "{mode}{pending}  {}{cursors}  {}:{}{latency}",
+        "{mode}{pending}{sep}{}{cursors}{sep}{}:{}{latency}{diag_badge}",
         document_name(editor, doc),
         line + 1,
         column + 1,
@@ -1494,39 +1726,190 @@ fn status_line(
     let reserved = if message.is_empty() {
         0
     } else {
-        2 + text_width(&message)
+        sep_w + text_width(&message)
     };
     let mut used = text_width(&status);
     for segment in editor.segment_texts() {
-        let w = 2 + text_width(segment);
+        let w = sep_w + text_width(segment);
         if used + w + reserved > width {
             break;
         }
-        status.push_str("  ");
+        status.push_str(sep);
         status.push_str(segment);
         used += w;
     }
-    status.push_str("  ");
+    status.push_str(sep);
     status.push_str(&message);
     status
 }
 
-/// Draws [`Editor::toasts`] right-aligned on the rows above `rows` (the
-/// status line's), the newest on the lowest, each with a space either
-/// side, cut to the width.
-fn draw_toasts(grid: &mut Grid, editor: &Editor, (width, rows): (u16, u16)) {
-    for (i, t) in editor.toasts().iter().rev().enumerate() {
-        let Some(y) = rows.checked_sub(1 + i as u16) else {
-            break;
+#[derive(Clone, Copy)]
+struct BorderGlyphs {
+    tl: &'static str,
+    tr: &'static str,
+    bl: &'static str,
+    br: &'static str,
+    h: &'static str,
+    v: &'static str,
+}
+
+fn border_chars(border: CmdlineBorder) -> Option<BorderGlyphs> {
+    match border {
+        CmdlineBorder::Rounded => Some(BorderGlyphs {
+            tl: "╭",
+            tr: "╮",
+            bl: "╰",
+            br: "╯",
+            h: "─",
+            v: "│",
+        }),
+        CmdlineBorder::Single => Some(BorderGlyphs {
+            tl: "┌",
+            tr: "┐",
+            bl: "└",
+            br: "┘",
+            h: "─",
+            v: "│",
+        }),
+        CmdlineBorder::Double => Some(BorderGlyphs {
+            tl: "╔",
+            tr: "╗",
+            bl: "╚",
+            br: "╝",
+            h: "═",
+            v: "║",
+        }),
+        CmdlineBorder::Heavy => Some(BorderGlyphs {
+            tl: "┏",
+            tr: "┓",
+            bl: "┗",
+            br: "┛",
+            h: "━",
+            v: "┃",
+        }),
+        CmdlineBorder::None => None,
+    }
+}
+
+/// Draws [`Editor::toasts`] at the configured `toast-position`, honoring
+/// `toast-icons` and `toast-border`. With default `toast-border = "auto"` and
+/// plain legacy toasts (`level == None`), draws single-row pills bottom-right.
+fn draw_toasts(grid: &mut Grid, editor: &Editor, (width, rows): (u16, u16), ui: &UiStyles) {
+    if width == 0 || rows == 0 {
+        return;
+    }
+    let pos = editor.toast_position();
+    let icons = editor.toast_icons();
+    let box_chars = match editor.toast_border() {
+        ToastBorder::Auto | ToastBorder::None => None,
+        ToastBorder::Rounded => border_chars(CmdlineBorder::Rounded),
+        ToastBorder::Single => border_chars(CmdlineBorder::Single),
+        ToastBorder::Double => border_chars(CmdlineBorder::Double),
+        ToastBorder::Heavy => border_chars(CmdlineBorder::Heavy),
+    };
+    let card_h: u16 = if box_chars.is_some() && rows >= 3 && width >= 6 {
+        3
+    } else {
+        1
+    };
+    let mut cursor_y: u16 = match pos {
+        ToastPosition::BottomRight | ToastPosition::BottomLeft => rows,
+        ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => 0,
+    };
+
+    for t in editor.toasts().iter().rev() {
+        let y_top = match pos {
+            ToastPosition::BottomRight | ToastPosition::BottomLeft => {
+                let Some(next) = cursor_y.checked_sub(card_h) else {
+                    break;
+                };
+                cursor_y = next;
+                next
+            }
+            ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => {
+                if cursor_y.saturating_add(card_h) > rows {
+                    break;
+                }
+                let y = cursor_y;
+                cursor_y = cursor_y.saturating_add(card_h);
+                y
+            }
         };
-        let line = format!(" {} ", t.text);
-        let cells = text_width(&line).min(usize::from(width)) as u16;
-        if cells == 0 {
-            continue;
-        }
+        let show_icon = match icons {
+            ToastIcons::On => true,
+            ToastIcons::Off => false,
+            ToastIcons::Auto => t.level.is_some() || t.title.is_some(),
+        };
+        let icon_prefix = if show_icon {
+            let lvl = t.level.unwrap_or(flash_core::ToastLevel::Info);
+            format!("{} ", lvl.icon())
+        } else {
+            String::new()
+        };
+        let title_prefix = match &t.title {
+            Some(title) if !title.is_empty() => format!("{title}: "),
+            _ => String::new(),
+        };
+        let body = format!(" {icon_prefix}{title_prefix}{} ", t.text);
         let style = editor.scope_style(t.scope);
-        grid.fill(width - cells, y, width, style);
-        put_text(grid, width - cells, y, cells, &line, 0, style);
+
+        if card_h == 3
+            && let Some(BorderGlyphs {
+                tl,
+                tr,
+                bl,
+                br,
+                h: hz,
+                v: vt,
+            }) = box_chars
+        {
+            let inner = text_width(&body).min(usize::from(width.saturating_sub(2))) as u16;
+            if inner == 0 {
+                continue;
+            }
+            let total_w = inner + 2;
+            let x = match pos {
+                ToastPosition::BottomRight | ToastPosition::TopRight => width - total_w,
+                ToastPosition::BottomLeft | ToastPosition::TopLeft => 0,
+                ToastPosition::TopCenter => (width - total_w) / 2,
+            };
+            let right = x + total_w;
+            let bstyle = ui.toast_border.patch(Style {
+                fg: style.fg,
+                bg: style.bg,
+                attributes: flash_core::theme::Attributes::NONE,
+            });
+            grid.put(x, y_top, right, tl, 1, bstyle, false);
+            for bx in x + 1..right - 1 {
+                grid.put(bx, y_top, right, hz, 1, bstyle, false);
+            }
+            grid.put(right - 1, y_top, right, tr, 1, bstyle, false);
+
+            let mid = y_top + 1;
+            grid.put(x, mid, right, vt, 1, bstyle, false);
+            grid.fill(x + 1, mid, right - 1, style);
+            put_text(grid, x + 1, mid, inner, &body, 0, style);
+            grid.put(right - 1, mid, right, vt, 1, bstyle, false);
+
+            let bot = y_top + 2;
+            grid.put(x, bot, right, bl, 1, bstyle, false);
+            for bx in x + 1..right - 1 {
+                grid.put(bx, bot, right, hz, 1, bstyle, false);
+            }
+            grid.put(right - 1, bot, right, br, 1, bstyle, false);
+        } else {
+            let cells = text_width(&body).min(usize::from(width)) as u16;
+            if cells == 0 {
+                continue;
+            }
+            let x = match pos {
+                ToastPosition::BottomRight | ToastPosition::TopRight => width - cells,
+                ToastPosition::BottomLeft | ToastPosition::TopLeft => 0,
+                ToastPosition::TopCenter => (width - cells) / 2,
+            };
+            grid.fill(x, y_top, x + cells, style);
+            put_text(grid, x, y_top, cells, &body, 0, style);
+        }
     }
 }
 
@@ -1568,7 +1951,8 @@ fn draw_popup(
     }
     let below = usize::from(rows - cy - 1);
     let above = usize::from(cy);
-    let bordered = width >= 5 && below.max(above) >= 3;
+    let popup_box = border_chars(editor.popup_border());
+    let bordered = popup_box.is_some() && width >= 5 && below.max(above) >= 3;
     // Rows and columns the frame takes: the border, and a space each side.
     let (frame_rows, pad) = if bordered { (2, 2) } else { (0, 1) };
     let want = lines.len().min(POPUP_ROWS) + frame_rows;
@@ -1608,17 +1992,17 @@ fn draw_popup(
         };
         grid.fill(left, y, end, style);
         put_text(grid, x + pad as u16, y, w - 2 * pad as u16, line, 0, style);
-        if bordered {
-            grid.put(x, y, right, "│", 1, ui.popup_border, false);
-            grid.put(right - 1, y, right, "│", 1, ui.popup_border, false);
+        if bordered && let Some(b) = popup_box {
+            grid.put(x, y, right, b.v, 1, ui.popup_border, false);
+            grid.put(right - 1, y, right, b.v, 1, ui.popup_border, false);
         }
     }
-    if bordered {
+    if bordered && let Some(b) = popup_box {
         let bottom = top + height as u16 - 1;
-        for (y, (l, r)) in [(top, ("╭", "╮")), (bottom, ("╰", "╯"))] {
+        for (y, (l, r)) in [(top, (b.tl, b.tr)), (bottom, (b.bl, b.br))] {
             grid.put(x, y, right, l, 1, ui.popup_border, false);
             for bx in x + 1..right - 1 {
-                grid.put(bx, y, right, "─", 1, ui.popup_border, false);
+                grid.put(bx, y, right, b.h, 1, ui.popup_border, false);
             }
             grid.put(right - 1, y, right, r, 1, ui.popup_border, false);
         }

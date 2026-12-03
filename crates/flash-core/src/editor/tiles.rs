@@ -131,6 +131,17 @@ impl Tiling {
             .is_some_and(|r| walk(r, at, new, vertical, before))
     }
 
+    /// The shown view before `view` in [`leaves`](Self::leaves) order,
+    /// the last one for the first (Helix's `Tree::prev`): where the focus
+    /// goes when `view` closes (DECISIONS 174). `None` if `view` is not
+    /// shown or is alone.
+    pub(crate) fn before(&self, view: ViewId) -> Option<ViewId> {
+        let leaves = self.leaves();
+        let i = leaves.iter().position(|&v| v == view)?;
+        let j = if i == 0 { leaves.len() - 1 } else { i - 1 };
+        (j != i).then(|| leaves[j])
+    }
+
     /// Stops showing `view`: its sibling takes the split's place. `false`
     /// if it was not shown.
     pub(crate) fn remove(&mut self, view: ViewId) -> bool {

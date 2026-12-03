@@ -10,7 +10,9 @@ use super::commands::{OpenTarget, Place};
 use super::lsp::LSP_NAMESPACE;
 use super::{Context, DocumentId, Editor, Effects, ModeId, Request, Timestamp, ViewId, key_name};
 use crate::lsp::{CallKind, Location, Severity, Symbol};
-use crate::picker::{MatchDone, PickTarget, Picker, PickerId, PickerItem, PickerKind};
+use crate::picker::{
+    MatchDone, PickTarget, Picker, PickerFrame, PickerId, PickerItem, PickerKind, PickerStyle,
+};
 use crate::selection::{Range, Selection};
 
 /// What `space j` and the rest say during a macro replay (DECISIONS 103).
@@ -442,9 +444,30 @@ impl Editor {
         }
     }
 
-    /// The picker's box on this screen (above the status line), as drawn.
-    pub(super) fn picker_frame(&self) -> Option<crate::picker::PickerFrame> {
-        crate::picker::PickerFrame::of(self.screen.0, self.screen.1.saturating_sub(1))
+    /// The configured look for pickers and the command palette.
+    pub fn picker_style(&self) -> PickerStyle {
+        match self.option(super::OptionId::PICKER_STYLE, None) {
+            Some(super::OptionValue::Choice(1)) => PickerStyle::Zed,
+            _ => PickerStyle::Classic,
+        }
+    }
+
+    /// Picker geometry for a terminal grid with the status line excluded.
+    pub fn picker_frame_for_grid(&self, width: u16, rows: u16) -> Option<PickerFrame> {
+        match self.picker_style() {
+            PickerStyle::Classic => PickerFrame::of(width, rows),
+            PickerStyle::Zed => PickerFrame::zed(
+                width,
+                rows,
+                self.picker
+                    .as_ref()
+                    .is_some_and(|p| p.kind() == PickerKind::Commands),
+            ),
+        }
+    }
+
+    pub(super) fn picker_frame(&self) -> Option<PickerFrame> {
+        self.picker_frame_for_grid(self.screen.0, self.screen.1.saturating_sub(1))
     }
 
     fn picker_page(&self) -> isize {
@@ -987,7 +1010,11 @@ impl Editor {
         let mut docs: Vec<DocumentId> = self
             .documents
             .iter()
-            .filter(|&(id, d)| d.path().is_some() || self.views.values().any(|v| v.doc == id))
+            .filter(|&(id, d)| {
+                d.path().is_some()
+                    || self.scratch_listed(id)
+                    || self.views.values().any(|v| v.doc == id)
+            })
             .filter(|&(id, _)| !self.scratch_unlisted(id))
             .map(|(id, _)| id)
             .collect();

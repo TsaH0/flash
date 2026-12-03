@@ -6,7 +6,7 @@ harness, and a view of the files an agent edited. They also asked for
 the plugin system to be "as extensible as emacs", and for the work to go
 on without stopping for approval. This report is for review afterwards.
 Built on branch `stage-14` (from `stage-13c`), then replayed onto `main`
-(see "On main" below). How it was built: DECISIONS 168.
+(see "On main" below). How it was built: DECISIONS 176.
 
 ## Commits
 
@@ -193,7 +193,7 @@ for what follows.
     expects the file under the cursor.
 - **Mail moved to `space i`** (`space I` composes): CP holds `space m`
   as a prefix.
-- **DECISIONS 168** (main's last is 166; stage-13e's branch uses 167).
+- **DECISIONS 176** (was 168; renumbered after stage-13e's 167–175 when that branch was merged, 2026-12-03).
 - **Theme scopes:** the agent, notes and mail scopes follow 13e's
   rainbow ones.
 - **The GUI:** `apps/flash-gui` uses the same plugin host, bundled

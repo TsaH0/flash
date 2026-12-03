@@ -376,6 +376,16 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         },
     ),
     (
+        "change-current-directory",
+        "Change Flash's working directory: cd <dir> (none: home; -: the previous one).",
+        |ed, cx| ed.cd_command(cx.arg.filter(|a| !a.is_empty())),
+    ),
+    (
+        "show-directory",
+        "Show Flash's working directory.",
+        |ed, _| ed.pwd_command(),
+    ),
+    (
         "close-view",
         "Close the view (asks if it holds the last copy of unsaved changes).",
         |ed, cx| on_view(ed, cx, |ed, v| ed.close_view_command(v)),
@@ -396,6 +406,41 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         ed.request(Request::LoadConfig);
         Effects::default()
     }),
+    (
+        "theme",
+        "Switch to a built-in color theme preset (or show the active theme and available presets).",
+        |ed, cx| ed.theme_command(cx.arg),
+    ),
+    (
+        "theme-next",
+        "Switch to the next built-in color theme preset.",
+        |ed, _| ed.cycle_theme(true),
+    ),
+    (
+        "theme-prev",
+        "Switch to the previous built-in color theme preset.",
+        |ed, _| ed.cycle_theme(false),
+    ),
+    (
+        "toggle-diagnostics",
+        "Toggle Helix-style inline diagnostic messages next to lines.",
+        |ed, _| ed.toggle_inline_diagnostics(),
+    ),
+    (
+        "notify",
+        "Show a styled toast notification: notify [info|success|warn|error] <message>.",
+        |ed, cx| ed.notify_command(cx.arg),
+    ),
+    (
+        "toast-dismiss",
+        "Dismiss all active toast notifications.",
+        |ed, _| ed.dismiss_toasts(),
+    ),
+    (
+        "notifications",
+        "Show the latest entry from the notification history.",
+        |ed, _| ed.notifications_command(),
+    ),
     // Terminal panes (Stage 13d-2 D7).
     (
         "terminal-leave",

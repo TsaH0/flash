@@ -159,7 +159,7 @@ q = "replay-macro"
 # Helix 25.07.1: comments and diagnostic jumps (Stage 11b-2 T5;
 # DECISIONS 083). Normal C-c was copy (Flash); y copies.
 "C-c" = "toggle-comments"
-"space c" = "toggle-comments"
+"space m" = "toggle-comments"
 "space A-c" = "toggle-line-comments"
 "] d" = "goto-next-diag"
 "[ d" = "goto-prev-diag"
@@ -430,7 +430,7 @@ q = "replay-macro"
 # Helix 25.07.1: comments and diagnostic jumps (Stage 11b-2 T5;
 # DECISIONS 083). Normal C-c was copy (Flash); y copies.
 "C-c" = "toggle-comments"
-"space c" = "toggle-comments"
+"space m" = "toggle-comments"
 # Pickers (Stage 11c-2, DECISIONS 103).
 "space f" = "picker-files"
 "space F" = "picker-files-here"
@@ -629,6 +629,11 @@ U = "redo"
 
 # Insert mode: unbound printable keys are typed. These are the Stage 6 keys.
 [keys.insert]
+# Emacs-style cursor movement without leaving Insert mode.
+"C-b" = "move-left"
+"C-f" = "move-right"
+"C-a" = "move-line-start"
+"C-e" = "goto-line-end-newline"
 # Helix 25.07.1 (Stage 11b-1 T2): insert a register.
 "C-r" = "insert-register"
 esc = "normal-mode"
@@ -730,6 +735,11 @@ right = "picker-right"
 # the sequence times out (the terminal plugin sets 200 ms).
 [keys.terminal]
 "esc esc" = "terminal-leave"
+# Neovim's `C-\ C-n` in one key (DECISIONS 174). A terminal without the
+# kitty keyboard protocol (tmux among them) sends 0x1c, which crossterm
+# reads as `C-4`.
+"C-\\" = "terminal-leave"
+"C-4" = "terminal-leave"
 
 [keys.prompt]
 ret = "prompt-accept"
@@ -783,8 +793,22 @@ esc = "prompt-no"
 "ui.sign.agent" = { fg = "magenta" }
 "ui.virtual-text" = { fg = "244", modifiers = ["italic"] }
 "ui.line.highlight" = { bg = "236" }
-# Toasts bottom-right above the status line (Stage 13c).
+# Visual guides (indent guides, color-column ruler, rendered whitespace).
+"ui.indent-guide" = { fg = "238" }
+"ui.ruler" = { bg = "235" }
+"ui.whitespace" = { fg = "238" }
+# Helix-style inline diagnostics next to lines.
+"ui.diagnostic.error" = { fg = "red", modifiers = ["italic"] }
+"ui.diagnostic.warning" = { fg = "yellow", modifiers = ["italic"] }
+"ui.diagnostic.info" = { fg = "blue", modifiers = ["italic"] }
+"ui.diagnostic.hint" = { fg = "cyan", modifiers = ["italic"] }
+# Toasts and leveled notifications (Stage 13c + rich levels).
 "ui.toast" = { bg = "238" }
+"ui.toast.info" = { fg = "blue", bg = "238" }
+"ui.toast.success" = { fg = "green", bg = "238" }
+"ui.toast.warning" = { fg = "yellow", bg = "238" }
+"ui.toast.error" = { fg = "red", bg = "238" }
+"ui.toast.border" = { fg = "244", bg = "238" }
 # The todo plugin's TODO, FIXME and NOTE (Stage 13c).
 "ui.todo" = { fg = "yellow", modifiers = ["bold"] }
 "ui.todo.fixme" = { fg = "red", modifiers = ["bold"] }
@@ -861,6 +885,15 @@ esc = "prompt-no"
 "syntax.boolean" = { fg = "cyan" }
 "syntax.attribute" = { fg = "yellow" }
 "syntax.label" = { fg = "cyan" }
+"syntax.type.builtin" = { fg = "cyan" }
+"syntax.function.builtin" = { fg = "cyan" }
+"syntax.variable.builtin" = { fg = "red", modifiers = ["italic"] }
+"syntax.variable.parameter" = { fg = "bright-yellow" }
+"syntax.property" = { fg = "bright-blue" }
+"syntax.operator" = { fg = "cyan" }
+"syntax.punctuation" = { fg = "gray" }
+"syntax.module" = { fg = "yellow" }
+"syntax.namespace" = { fg = "yellow" }
 
 # Language servers (Stage 10, DECISIONS 061). Nothing starts unless the
 # user's config sets `lsp = true` in [options]. `roots`: files that mark

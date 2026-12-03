@@ -168,6 +168,16 @@ pub enum Request {
     /// Load `path` (`file::load`), then call [`Editor::opened_at`] with
     /// `target`, which says where the file goes (Stage 11b-1).
     Open { path: PathBuf, target: OpenTarget },
+    /// `:cd` (owner 2026-12-02): make `path` (`..` and links resolved; a
+    /// directory) the process's working directory, then call
+    /// [`Editor::dir_changed`]. In order with saves and opens: one asked
+    /// before it names its file from the old directory.
+    ChangeDir { path: PathBuf },
+    /// List the subdirectories of `dir` (names, at most
+    /// [`DIR_LIST_MAX`](super::DIR_LIST_MAX); links to directories count)
+    /// for `:cd`'s suggestions, then call [`Editor::dir_listed`]. Before
+    /// the next key, so a Tab typed at once finds them.
+    ListDir { dir: PathBuf },
     /// Put `text` on the system clipboard (OSC 52).
     Clipboard { text: String },
     /// Suspend the process (restore the terminal, stop, resume).
@@ -810,6 +820,7 @@ impl Editor {
             }
             Request::Save { .. } => unless(Capability::Save),
             Request::Open { .. } => never("open files"),
+            Request::ChangeDir { .. } => never("change the working directory"),
             // A `clipboard` grant (Stage 13a-2; the explorer's `Y`).
             Request::Clipboard { .. } => unless(Capability::Clipboard),
             Request::Compile(_) | Request::Filter(_) => unless(Capability::Shell),
@@ -1391,6 +1402,8 @@ impl Editor {
                 self.run_named("save", &cx(arg))
             }
             "o" | "e" => self.run_named("open", &cx(arg)),
+            "cd" => self.run_named("change-current-directory", &cx(arg)),
+            "pwd" => self.run_named("show-directory", &cx(None)),
             "noh" | "nohlsearch" => self.run_named("search-clear", &cx(None)),
             "sp" => self.run_named("split", &cx(None)),
             "vs" => self.run_named("vsplit", &cx(None)),

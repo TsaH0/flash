@@ -70,6 +70,25 @@ pub(crate) struct PendingGoto {
 /// from startup, like `mark`).
 pub const LSP_NAMESPACE: &str = "lsp";
 
+/// Summary of the most severe LSP diagnostic on a single line, for
+/// Helix-style inline diagnostics next to lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineDiagnostic {
+    pub severity: Severity,
+    pub message: String,
+    /// Total diagnostics on this line (when > 1, renderers can show `(+N)`).
+    pub count: usize,
+}
+
+fn severity_rank(s: Severity) -> u8 {
+    match s {
+        Severity::Error => 3,
+        Severity::Warning => 2,
+        Severity::Info => 1,
+        Severity::Hint => 0,
+    }
+}
+
 impl Editor {
     /// The servers configured for `language`, in order: the user's
     /// `[languages.<language>]` if it has one, else the defaults'; each
@@ -106,12 +125,17 @@ impl Editor {
             .language()
             .and_then(|l| self.language_info(l))
             .map(|i| i.name.clone());
+        // Absolute against the editor's own directory: the server would
+        // resolve a relative path against the process's, which a `:cd`
+        // finishing on the I/O worker may already have moved; and `:cd`
+        // anchors the document's path to this same absolute one, so the
+        // attachment is not seen as moved (review of DECISIONS 170).
         let wanted = match (&language, document.path(), self.lsp_enabled(doc)) {
             (Some(language), Some(path), true) => self
                 .lsp_servers_for(language)
                 .into_iter()
                 .next()
-                .map(|server| (server, path.to_path_buf())),
+                .map(|server| (server, self.absolute(path))),
             _ => None,
         };
         let current = document
@@ -421,6 +445,80 @@ impl Editor {
         lsp.messages
             .get(found?)
             .map(|(severity, message)| (*severity, message.as_str()))
+    }
+
+    /// The most severe diagnostic on each visible line in `lines` of `doc`,
+    /// along with the total diagnostic count on that line (for Helix-style
+    /// inline diagnostics and gutter signs). O(log markers + visible hits).
+    pub fn line_diagnostics(
+        &self,
+        doc: DocumentId,
+        lines: std::ops::Range<usize>,
+    ) -> std::collections::BTreeMap<usize, LineDiagnostic> {
+        let mut out: std::collections::BTreeMap<usize, LineDiagnostic> =
+            std::collections::BTreeMap::new();
+        if lines.is_empty() {
+            return out;
+        }
+        let (Some(ns), Some(document)) = (self.namespace(LSP_NAMESPACE), self.documents.get(doc))
+        else {
+            return out;
+        };
+        let Some(lsp) = document.lsp_state() else {
+            return out;
+        };
+        if lsp.messages.is_empty() {
+            return out;
+        }
+        let text = document.text();
+        let line_count = text.line_count();
+        if lines.start >= line_count {
+            return out;
+        }
+        let last = lines.end.min(line_count).saturating_sub(1);
+        let (Ok(a), Ok(b)) = (text.line_range(lines.start), text.line_range(last)) else {
+            return out;
+        };
+        document.markers().for_each_in(a.start..=b.end, |m| {
+            if m.namespace != ns {
+                return;
+            }
+            let Some((severity, message)) = lsp.messages.get(m.data as usize) else {
+                return;
+            };
+            let Ok(line) = text.line_of_offset(m.start) else {
+                return;
+            };
+            if line < lines.start || line >= lines.end {
+                return;
+            }
+            let first = message
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .to_owned();
+            match out.get_mut(&line) {
+                Some(entry) => {
+                    entry.count += 1;
+                    if severity_rank(*severity) > severity_rank(entry.severity) {
+                        entry.severity = *severity;
+                        entry.message = first;
+                    }
+                }
+                None => {
+                    out.insert(
+                        line,
+                        LineDiagnostic {
+                            severity: *severity,
+                            message: first,
+                            count: 1,
+                        },
+                    );
+                }
+            }
+        });
+        out
     }
 
     /// How many of `doc`'s diagnostics are errors and how many warnings,

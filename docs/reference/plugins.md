@@ -126,6 +126,7 @@ event is a table:
 | `"pending"` | `active`: a key sequence has been pending for `which-key-ms` (default 500), or grew while shown (true), or ended (false); `ed:pending()` says what it is (Stage 13c; asked for by name, not part of `all`) |
 | `"plugin"` | `name` (`"<plugin>:<name>"`), `from`, `data`: a plugin's `ed:emit` (Stage 13c; asked for by name, filter `{name = ...}`) |
 | `"diagnostics"` | `buffer`: its diagnostics changed (a server's new batch, or cleared); delivered at once, with no key (Stage 13e; asked for by name, not part of `all`) |
+| `"view-focused"` | `view`: the focus moved to it (a pane chosen, shown from the buffer picker, opened, or focused again after a close); kind `view-focus` (DECISIONS 174; asked for by name, not part of `all`) |
 
 `ed:on(kinds, filter, fn)` takes a filter table matched in Rust before
 the hook is called: `buffer` (a Buffer), `pane` (a View), `mode` (a mode's
@@ -306,6 +307,7 @@ grant as `(default)`.
 | `set_text(buf, text)` | | Replaces its text as one change, outside undo; the owner only. |
 | `buffer_close(buf)` | | Closes the plugin's own buffer and its views (a terminal's program goes too; Stage 13d-2). |
 | `buffer_of(v)` | Buffer | The buffer a view shows. |
+| `show(buf, {target?})` | View | Shows the plugin's own buffer in a tile, focused (DECISIONS 174). `target`: `"here"` (default; the focused tile, or the tile a focused panel came from, reusing a hidden view of it), `"split"` (below), `"vsplit"` (beside) or `"auto"` (along the focused tile's longer side: beside when it is wider than twice its height). |
 | `path(v)` | string or nil | The file a view shows (its exact form, below). |
 | `bind_local(buf_or_view, mode, {keys = command})` | | A key layer only in that buffer's views, or that pane. A pane's layer wins over its buffer's, which wins over the global ones; a local key hides the global sequences that start with it (a local `space` runs at once). |
 | `panel{kind = "float" \| "dock", side?, size?, collapse_below?, title?, header?, footer?, panes = {{buffer, width?, primary?}, …}, focus?}` | Panel | Laid out by Flash: a float is one frame over the tiles (its panes side by side, widths `n` cells or `"n%"`), only the primary pane under `collapse_below` columns (default 85); a dock takes rows (`bottom`) or columns (`left`, `right`) from the tiles. At most 16 panes. |
@@ -521,7 +523,7 @@ The option `noctalia-palette` names the file
 
 ## Terminals (Stage 13d-2)
 
-`ed:terminal{cmd, cwd?, env?, title?, on_exit?}` returns a Buffer at once
+`ed:terminal{cmd, cwd?, env?, title?, listed?, on_exit?}` returns a Buffer at once
 (not a task call) and starts `cmd` in a pseudo-terminal. The buffer shows
 the program's screen in any pane, as its emulator draws it.
 - **Grants:** `cmd` is checked as `ed:run`'s (a `run:` grant, `cwd` under
@@ -533,7 +535,10 @@ the program's screen in any pane, as its emulator draws it.
   until one does.
 - **Exit:** `on_exit(ed, code, signal, error)` after the program ended
   and its last output was drawn. The buffer stays, with the last screen.
-- **Limits:** at most 8 terminals per plugin and 32 in all.
+- **Listed:** `listed = true` shows it in the buffer picker (`space b`)
+  and to `g n` / `g p`, even before a pane shows it; `ed:show` puts it
+  in a tile (DECISIONS 174).
+- **Limits:** at most 16 terminals per plugin and 32 in all.
 
 | Method | Notes |
 |---|---|
@@ -546,10 +551,12 @@ Closing the buffer, or unloading the plugin, ends its programs too.
 
 **The `terminal` mode** (status `TERMINAL`): a key it does not bind is
 sent to the focused terminal's program (xterm's encoding), and so is a
-paste (bracketed if the program asked). `esc esc` leaves it, to normal
-mode in the same pane: the screen stays, and normal keys act on the
-editor. A lone `esc` reaches the program once the sequence times out
-(`sequence-timeout-ms`; the terminal plugin sets 200 ms on its panes).
+paste (bracketed if the program asked). `esc esc` or `C-\` leaves it
+(`C-4` too: what a terminal without the kitty protocol sends for `C-\`),
+to normal mode in the same pane: the screen stays, and normal keys act
+on the editor. A lone `esc` reaches the program once the sequence times out
+(`terminal-esc-timeout-ms`, default 200; other sequences in the terminal
+mode keep `sequence-timeout-ms`, default 1000).
 Bind more under `[keys.terminal]`. A local `esc` binding (as lazygit's
 pane has) hides `esc esc` and sends at once.
 
@@ -678,17 +685,17 @@ plugin, ported). It shares cptui's workspace (`~/cp`, option
 `cp-workspace`): `[<contest>/]<full title>/` with the source,
 `tests/{N.in,N.out,tests.json}` and `.cptui/problem.toml`, so cptui, its
 Neovim plugin and Flash read each other's problems.
-- **Receiver:** `space m i` starts the Competitive Companion and
-  browser-extension receiver on `127.0.0.1:27121` (`cp-port`); `space m x`
-  stops it, `space m ?` says its state. It is cptui's Python bridge
+- **Receiver:** `space c p i` starts the Competitive Companion and
+  browser-extension receiver on `127.0.0.1:27121` (`cp-port`); `space c p x`
+  stops it, `space c p ?` says its state. It is cptui's Python bridge
   (`python3`, standard library), never started by itself. Only one
   receiver can hold a port: stop cptui's or Neovim's first.
-- **Running:** `space m r` (or `space t`) saves the source, compiles it
+- **Running:** `space c p r` (or `space t`) saves the source, compiles it
   (C++ `g++ -std=c++23 -O2 -Wall -Wextra -Wshadow -DLOCAL`, binaries in
   `~/.cache/cptui/bin`; also C, Rust, Python 3, Java) and runs every test;
-  `space m t` asks for one. The time limit is the problem's, times
-  `cp-timeout-percent` (150). `space m k` stops the run.
-- **Results** (`space m v`): a float listing each test's verdict (AC, WA,
+  `space c p t` asks for one. The time limit is the problem's, times
+  `cp-timeout-percent` (150). `space c p k` stops the run.
+- **Results** (`space c p v`): a float listing each test's verdict (AC, WA,
   TLE, RE, CE, DONE with no expected output, CANCELLED), and the selected
   test's input, expected output, output and stderr.
 
@@ -700,17 +707,17 @@ Neovim plugin and Flash read each other's problems.
   | `o` | take the output as the expected output |
   | `q` or `esc` | close the results |
 
-- **Testcase editor** (`a`, `e`, or `space m a` / `space m e`): a float
+- **Testcase editor** (`a`, `e`, or `space c p a` / `space c p e`): a float
   with the input and expected output side by side. `C-s` saves, `C-q` (or
   `q` in normal mode) saves and closes, `C-tab` (`tab` in normal mode)
   switches fields, `:cp-cancel` closes without saving. A save is refused
   if the tests changed on disk meanwhile.
-- **Problems:** `space m o` picks one, `space m n` / `space m p` go to the
-  next or previous problem of the contest, `space m l` picks C++ or
-  Python 3, `space m u` the problem's page (with `run:xdg-open`), and
+- **Problems:** `space c p o` picks one, `space c p n` / `space c p p` go to the
+  next or previous problem of the contest, `space c p l` picks C++ or
+  Python 3, `space c p u` the problem's page (with `run:xdg-open`), and
   `cp-new <name>` makes one without the receiver.
 - **Solutions:** the browser extension's "Fetch top solutions" saves them
-  into the problem's `solutions/`. `space m s` picks one, its preview
+  into the problem's `solutions/`. `space c p s` picks one, its preview
   highlighted. An image-only source (VJudge) is read with Mistral OCR when
   the `mistral` secret is set.
 - **It has no default grants.** Allow it in `config.toml`:
@@ -736,8 +743,37 @@ Neovim plugin and Flash read each other's problems.
   the dock and its buffer go. A terminal without the kitty keyboard
   protocol (tmux among them) sends `C-/` as `C-7` or `C-_`; both are
   bound too.
-- In its pane, `esc esc` leaves the terminal mode; `i`, `a` or `ret` go
-  back in.
+- In its pane, `esc esc` or `C-\` leaves the terminal mode; `i`, `a`
+  or `ret` go back in.
+- **Panes and tabs, in zellij's keys on Alt** (DECISIONS 174; in
+  normal, insert and terminal modes; `C-\` back to normal mode). Each
+  pane or tab is a shell of its own, named `terminal N` and listed in the
+  buffer picker (`space b`). The second key may have Alt held too
+  (`A-p A-x` is `A-p x`).
+
+  | Keys | Does |
+  |---|---|
+  | `A-p n`, `A-n` (terminal and insert modes) | A shell in a new pane beside, or below when the tile is narrow |
+  | `A-p d` / `A-p r` | A shell in a new pane below / to the right |
+  | `A-p x` | Close the focused pane (its shell ends with its last pane; the dock and lazygit close too) |
+  | `A-p h/j/k/l` (or arrows), `A-h/j/k/l`, `C-h/j/k/l` | Focus the pane left / below / above / right (`C-h/j/k/l` in normal and terminal modes only: insert mode keeps its own) |
+  | `A-t n` | A shell in this tile as a new tab (the file stays in `space b`) |
+  | `A-t x` | Close the focused shell and every pane of it; its tile stays, showing the previous buffer (on a file: close the pane) |
+  | `A-t h` / `A-t l` (or arrows) | Previous / next buffer in this tile (`g p` / `g n`) |
+
+  A shell pane that takes the focus in normal mode (from `space b`, a
+  focus key, or a closed neighbour) goes back into the terminal mode, as
+  zellij's panes take keys. Closing the focused pane focuses the one
+  before it (Helix's order), so its neighbour. In a terminal a lone
+  `A-p` or `A-t` still reaches the program, when the next key comes or
+  after `sequence-timeout-ms` (1 s). `C-h/j/k/l` there move the focus,
+  so a shell's `C-l` (clear) and `C-k` (kill line) need `C-\` first, or
+  unbinding them under `[keys.terminal]`. `A-n` is not bound in normal
+  mode (Helix's `select_next_sibling`). `A-t x` on a tile with no other
+  buffer closes the pane as `A-p x` does. Without the kitty keyboard
+  protocol (tmux within its `escape-time`), `esc` then `j` typed fast
+  arrives as `A-j`, so in insert mode it moves the focus: lower tmux's
+  `escape-time` (`set -sg escape-time 10`) (DECISIONS 175).
 - **`space G`** opens lazygit in a float. `esc` goes to lazygit at once
   (its back key); `q` in lazygit quits it and the float closes. A
   non-zero exit is reported.
