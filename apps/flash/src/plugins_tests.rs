@@ -2881,6 +2881,51 @@ fn mail_lists_threads_reads_one_tags_and_replies() {
     );
 }
 
+/// A send that ends after another draft was opened leaves that draft
+/// open (Stage 14 review round 3; the send's program is held here until
+/// the second draft is open, which a fast fake sendmail never allowed).
+#[test]
+fn a_send_ending_after_another_draft_opened_leaves_it_open() {
+    let (_d, t, mut ed, mut plugins) = mail_session();
+    keys(&mut ed, &mut plugins, "space I");
+    let v = ed.focus().unwrap();
+    let to = panel_text(&ed, 1, 1).find("To: ").unwrap() + 4;
+    ed.set_selection(v, flash_core::Selection::point(to))
+        .unwrap();
+    keys(&mut ed, &mut plugins, "i a @ b esc");
+    ed.run_named(
+        "mail-do",
+        &Context {
+            arg: Some("send"),
+            ..Context::default()
+        },
+    );
+    plugins.resume_due(&mut ed);
+    // The send's program, not run yet.
+    let held = ed.take_requests();
+    assert!(
+        held.iter()
+            .any(|r| matches!(r, flash_core::Request::PluginIo { .. })),
+        "{held:?}"
+    );
+    keys(&mut ed, &mut plugins, "space I");
+    let draft = panel_text(&ed, 1, 1);
+    assert!(draft.contains("To: \n"), "a new, empty draft: {draft}");
+    for r in held {
+        if let flash_core::Request::PluginIo { by, ticket, op } = r {
+            plugins.serve_io(&mut ed, by, ticket, op, None);
+        }
+    }
+    pump(&mut ed, &mut plugins);
+    assert!(
+        fs::read_to_string(t.join("sent.eml"))
+            .unwrap()
+            .contains("To: a@b\r\n")
+    );
+    assert_eq!(ed.panels().count(), 1, "{}", ed.message());
+    assert_eq!(panel_text(&ed, 1, 1), draft, "the new draft stayed");
+}
+
 #[test]
 fn a_mail_without_a_recipient_is_not_sent() {
     let (_d, t, mut ed, mut plugins) = mail_session();
