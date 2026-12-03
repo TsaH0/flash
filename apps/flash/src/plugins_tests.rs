@@ -1724,6 +1724,126 @@ fn a_plugin_can_be_the_agents_backend() {
     );
 }
 
+#[test]
+fn agent_files_lists_the_agents_edit_signs_it_and_reverts_it() {
+    let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
+    let config = format!(
+        "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{t}\"]\n\
+         [plugins.agent-files]\nallow = [\"fs.read:{t}\", \"fs.write:{t}\", \"open:{t}\"]\n",
+        fake.display(),
+        t = t.display()
+    );
+    ed.load_config("config.toml", Some(&config));
+    assert_eq!(ed.config_errors(), []);
+    let file = t.join("a.txt");
+    let view = ed.focus().unwrap();
+    let doc = ed.view(view).unwrap().doc();
+    ed.run_named("agent", &Context::default());
+    pump(&mut ed, &mut plugins);
+    ed.set_option_text(
+        flash_core::Scope::Global,
+        "agent-program",
+        &fake.display().to_string(),
+    )
+    .unwrap();
+    ed.run_named(
+        "agent-ask",
+        &Context {
+            arg: Some("fix it"),
+            ..Context::default()
+        },
+    );
+    until(&mut ed, &mut plugins, &rx, |ed| {
+        ed.document(doc).unwrap().text() == "two\n"
+    });
+    // Its signs come a moment after the turn's end.
+    let later = ed.now().saturating_add(Duration::from_millis(600));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    let d = ed.document(doc).unwrap();
+    let signs: Vec<char> = d
+        .markers()
+        .iter()
+        .filter_map(|m| Some(d.markers().decor(m.id)?.sign?.ch))
+        .collect();
+    assert_eq!(signs, ['▎'], "the changed line");
+    // The panel: the file, its counts, its diff against the buffer's text.
+    ed.set_focus(view).unwrap();
+    keys(&mut ed, &mut plugins, "q space A");
+    let list = ed
+        .panels()
+        .find(|p| p.panes.len() == 2)
+        .map(|p| {
+            let v = p.panes[0].0;
+            ed.document(ed.view(v).unwrap().doc())
+                .unwrap()
+                .text()
+                .to_string()
+        })
+        .unwrap_or_default();
+    assert_eq!(list, "  1  a.txt  +1 -1", "{}", ed.message());
+    let diff_text = ed
+        .panels()
+        .find(|p| p.panes.len() == 2)
+        .map(|p| {
+            let v = p.panes[1].0;
+            ed.document(ed.view(v).unwrap().doc())
+                .unwrap()
+                .text()
+                .to_string()
+        })
+        .unwrap();
+    assert!(
+        diff_text.ends_with("@@ -1,1 +1,1 @@\n-one\n+two"),
+        "{diff_text}"
+    );
+    // Revert, after asking: the file and its buffer go back.
+    keys(&mut ed, &mut plugins, "r y");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "one\n",
+        "{}",
+        ed.message()
+    );
+    assert_eq!(ed.document(doc).unwrap().text(), "one\n");
+}
+
+#[test]
+fn agent_files_reads_edits_other_agents_logged() {
+    let (_d, t, _fake, mut ed, mut plugins, _rx) = agent_session();
+    fs::write(t.join("b.txt"), "x\n").unwrap();
+    let log = t.join("flash/plugins/agent-files");
+    fs::create_dir_all(&log).unwrap();
+    fs::write(
+        log.join("edits.jsonl"),
+        format!(
+            "{{\"path\":\"{}\",\"tool\":\"Write\"}}\n{{\"path\":\"b.txt\",\"tool\":\"Edit\"}}\n{{\"path\":\"partial",
+            t.join("a.txt").display()
+        ),
+    )
+    .unwrap();
+    ed.load_config(
+        "config.toml",
+        Some(&format!(
+            "[plugins.agent-files]\nallow = [\"fs.read:{}\"]\n",
+            t.display()
+        )),
+    );
+    keys(&mut ed, &mut plugins, "space A");
+    let later = ed.now().saturating_add(Duration::from_millis(1100));
+    ed.tick_at(later);
+    pump(&mut ed, &mut plugins);
+    // Newest first; a.txt's buffer is its content before (unchanged here),
+    // b.txt's is unknown (not open, no git): no counts. The partial line
+    // waits.
+    assert_eq!(
+        pane(&ed, 1),
+        "  1  b.txt\n  1  a.txt  +0 -0",
+        "{}",
+        ed.message()
+    );
+}
+
 // ---- Stage 13b T4: ed:spawn jobs ----
 
 /// A session whose plugin `p` (granted `run:sh` and reads of its

@@ -779,6 +779,8 @@ esc = "prompt-no"
 "ui.sign.removed" = { fg = "red" }
 "ui.sign.error" = { fg = "red" }
 "ui.sign.warning" = { fg = "yellow" }
+# Lines an agent changed (the agent-files plugin, Stage 14).
+"ui.sign.agent" = { fg = "magenta" }
 "ui.virtual-text" = { fg = "244", modifiers = ["italic"] }
 "ui.line.highlight" = { bg = "236" }
 # Toasts bottom-right above the status line (Stage 13c).

@@ -306,7 +306,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 41] = [
+pub const UI_SCOPES: [&str; 42] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -355,6 +355,8 @@ pub const UI_SCOPES: [&str; 41] = [
     "ui.rainbow.4",
     "ui.rainbow.5",
     "ui.rainbow.6",
+    // Lines an agent changed (Stage 14, agent-files).
+    "ui.sign.agent",
 ];
 
 impl Theme {
