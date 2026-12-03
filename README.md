@@ -171,6 +171,61 @@ It needs your grant first:
 allow = ["run:g++", "run:python3", "run:./problems/", "fs.read:.", "fs.write:.", "open:."]
 ```
 
+#### A coding agent
+
+`Space a` opens a dock where you talk to a coding agent: Claude Code
+(`claude`, the default) or pi (`:set agent-backend pi`), or another
+plugin's backend. `i` asks, the reply streams in with one line per tool
+call, `C-c` stops, `n` starts a new session, `q` closes the dock.
+`:agent-ask-selection` asks about the selection, with its file and
+lines. When a turn ends, open buffers of the files the agent edited
+reload.
+
+`Space A` lists the files agents edited, each with its diff against the
+content before the agent; `r` reverts one, after asking. The changed
+lines carry a sign in their buffers. Claude Code run outside Flash can
+report its edits too, through a hook (see the reference).
+
+```toml
+[plugins.agent]
+allow = ["run:claude", "fs.read:."]
+[plugins.agent-files]
+allow = ["fs.read:.", "fs.write:.", "open:.", "run:git"]
+```
+
+#### Notes
+
+Markdown notes in the manner of Obsidian. In a `.md` file, headings,
+emphasis, `[[wikilinks]]`, `#tags`, tasks and code are styled on screen,
+and `g f` on a link opens its note (made if missing). `Space n` then `f`
+finds a note, `n` makes one, `d` opens today's daily note, `b` lists the
+backlinks, `t` browses by tag, `l` inserts a link, `x` toggles a task,
+and `p` shows the note rendered beside it. The vault is `notes-dir`
+(default: where Flash started).
+
+```toml
+[plugins.notes]
+allow = ["fs.read:.", "fs.write:.", "open:."]
+```
+
+#### Mail
+
+`Space m` reads mail through [notmuch](https://notmuchmail.org), as
+Emacs's notmuch.el does: threads beside the selected one, `s` to search,
+`a` to archive, `u` for unread, `f` to flag, `d` to delete, `r`/`R` to
+reply, `c` to compose; `C-c C-c` sends through `sendmail` (or `msmtp`,
+`:set mail-send msmtp`). Set your address with `mail-from`. Fetching
+mail is notmuch's (`notmuch new`).
+
+```toml
+[plugins.mail]
+allow = ["run:notmuch", "run:sendmail"]
+```
+
+`:lua <code>` evaluates Luau as you, as Emacs's `M-:`. How Flash's plugin
+API maps to Emacs's ways of extending the editor is in
+[docs/reference/emacs-parity.md](docs/reference/emacs-parity.md).
+
 Language servers are installed separately. For Rust, the defaults already
 configure `rust-analyzer`; put it on your `PATH` and open a Rust file in a
 Cargo project. The default configuration also shows how to add your own
