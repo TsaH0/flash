@@ -5,7 +5,8 @@ has": Obsidian-like markdown, an email client, a pi or Claude Code agent
 harness, and a view of the files an agent edited. They also asked for
 the plugin system to be "as extensible as emacs", and for the work to go
 on without stopping for approval. This report is for review afterwards.
-Branch `stage-14` (from `stage-13c`). How it was built: DECISIONS 161.
+Built on branch `stage-14` (from `stage-13c`), then replayed onto `main`
+(see "On main" below). How it was built: DECISIONS 168.
 
 ## Commits
 
@@ -15,7 +16,7 @@ Branch `stage-14` (from `stage-13c`). How it was built: DECISIONS 161.
 | `53487e0` | The agent harness (`space a`), `resume_due` flushing events, `ed:refresh_segments` |
 | `be1cc67` | agent-files (`space A`); script hooks get only their kinds |
 | `94438e7` | notes (`space n`); `ed:off` |
-| `ee32e18` | mail (`space m`); `ed:input(prompt, default)`; programs in the data directory |
+| `ee32e18` | mail (`space i`, first `space m`); `ed:input(prompt, default)`; programs in the data directory |
 | `5e1eb77` | `:lua`, `base64` |
 | `d9b5dd5` | The agent in a real terminal; dock key hints |
 | this commit | The Emacs audit, README, this report |
@@ -64,7 +65,7 @@ Branch `stage-14` (from `stage-13c`). How it was built: DECISIONS 161.
     notes.
   - Backlinks, tags, daily notes, link insertion and task toggling.
   - A rendered reading view that follows edits.
-- **mail** (`space m`): notmuch.
+- **mail** (`space i`, for inbox): notmuch.
   - Search, threads, and tags for unread, archive, flagged and deleted.
   - Compose, reply and reply-all in a draft with a read-only separator,
     sent through `sendmail` or `msmtp`.
@@ -72,12 +73,12 @@ Branch `stage-14` (from `stage-13c`). How it was built: DECISIONS 161.
 ## Where it differs from what was asked, or from earlier decisions
 
 - **Mail goes through notmuch, not IMAP.** Emacs's own mail readers
-  (notmuch.el, mu4e) work this way. There is no network capability
-  before 13d, and notmuch with `mbsync` is the setup those users have.
+  (notmuch.el, mu4e) work this way, and notmuch with `mbsync` is the
+  setup those users have. (13d's `ed:http` came on another branch.)
   The backend is one module, so another (himalaya) is one more file.
 - **The agent harness drives the agents' CLIs**, as Emacs's
   agent-shell and claude-code.el do. It does not call a model API
-  itself, which would need 13d's network.
+  itself.
 - **No default grants for the four plugins** (the owner's rule: only the
   explorer and git have defaults). Each refusal says which line to add,
   and the README and reference give them.
@@ -169,7 +170,35 @@ emulator (pyte) and looked at. That found, and these fixes address:
   here).
 - A service cannot wait. External mail backends are modules, and the
   agent's external backends answer through events.
+- agent-files polls its log each second; 13d's `ed:watch` would do
+  it without the poll.
 - The rest of the Emacs gaps are listed in
   `docs/reference/emacs-parity.md`: conceal and inline text, completion
-  sources, network, file watching, a terminal, runtime themes, idle
-  timers, a debugger, saved state, and registers.
+  sources, idle timers, a debugger, saved state, and registers.
+
+## On main (2026-12-03)
+
+`main` already held Stage 13c as rewritten commits, then 13d (network,
+secrets, watching, themes, terminals) and 13e (the remaining Neovim
+plugins, the GPU window). A merge of `stage-14` would have brought 13c in
+twice, with 33 conflicts. Instead, Stage 14's ten commits were replayed
+onto `main`, each conflict resolved against main's code, plus one commit
+for what follows.
+
+- **Two fixes on both sides:**
+  - `resume_due` flushing events: 13e did it too; 13e's is kept.
+  - `run_beneath`: 13e's review runs an override's pass-through as its
+    caller. notes' `g f` off a link had run the editor's `goto-file` as
+    notes, refused without an `open` grant; it now works, and its test
+    expects the file under the cursor.
+- **Mail moved to `space i`** (`space I` composes): CP holds `space m`
+  as a prefix.
+- **DECISIONS 168** (main's last is 166; stage-13e's branch uses 167).
+- **Theme scopes:** the agent, notes and mail scopes follow 13e's
+  rainbow ones.
+- **The GUI:** `apps/flash-gui` uses the same plugin host, bundled
+  plugins, I/O worker (so `reload`) and cell grid, so the four plugins
+  work in it as in the terminal.
+- **Tests on main:** see the merge commit. The failures that remain
+  (CP's failed save, the `C-/` shell, two read-only directories) fail on
+  `main` before the replay too.

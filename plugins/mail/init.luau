@@ -1,4 +1,4 @@
--- mail (Stage 14): email on `space m`, as Emacs's notmuch.el: a float with
+-- mail (Stage 14): email on `space i` (inbox), as Emacs's notmuch.el: a float with
 -- the threads a search finds beside the selected thread, tags for state
 -- (unread, inbox, flagged, deleted), and compose and reply in a buffer
 -- sent with `C-c C-c`.
@@ -19,7 +19,7 @@ ed:option({ name = "mail-backend", doc = "The mail backend (notmuch).", kind = "
 ed:option({ name = "mail-program", doc = "The backend's program (empty: notmuch).", kind = "string", default = "", max_len = 1024 })
 ed:option({ name = "mail-send", doc = "The program mail is sent through, run with -t (sendmail, msmtp).", kind = "string", default = "sendmail", max_len = 1024 })
 ed:option({ name = "mail-from", doc = "Your From address, e.g. 'Ada <ada@example.org>'.", kind = "string", default = "", max_len = 512 })
-ed:option({ name = "mail-query", doc = "The search `space m` starts with.", kind = "string", default = "tag:inbox", max_len = 1024 })
+ed:option({ name = "mail-query", doc = "The search `space i` starts with.", kind = "string", default = "tag:inbox", max_len = 1024 })
 ed:option({ name = "mail-limit", doc = "Threads a search shows, at most.", kind = "int", min = 1, max = 5000, default = 200 })
 
 local FOOTER = "[ret] Read  [s] Search  [c] Compose  [r] Reply  [R] Reply all  [a] Archive  [u] Unread  [f] Flag  [d] Delete  [g] Refresh  [q] Close"
@@ -437,7 +437,7 @@ function actions.abandon(ed)
     reopen(ed)
 end
 
-ed:command("mail", "Toggle the mail float (space m)", function(ed, arg)
+ed:command("mail", "Toggle the mail float (space i)", function(ed, arg)
     if alive(ed) then
         close_panel(ed)
         return
@@ -449,7 +449,7 @@ ed:command("mail", "Toggle the mail float (space m)", function(ed, arg)
     end)
 end)
 
-ed:command("mail-compose", "Write a new mail (space M)", function(ed)
+ed:command("mail-compose", "Write a new mail (space I)", function(ed)
     new_draft(ed)
 end)
 

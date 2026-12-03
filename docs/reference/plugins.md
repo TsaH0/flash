@@ -89,7 +89,8 @@ refused with `offsets are whole numbers`.
 | `mark(v, ranges, scope, {read_only?})` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. With `read_only = true` (Stage 13c), an edit that changes text inside a range is refused whole ("that text is read-only"): typing at either end goes in, a delete or replace across it does not. Undo is refused the same way. The plugin's own `set_text` still replaces its buffer. |
 | `decorate(v, items)` | count | Line decorations (Stage 13c), each item `{line, sign?, sign_scope?, line_scope?, text?, text_scope?}`: a one-character sign in the sign column (default scope `ui.sign.changed`), the whole row in `line_scope`, and end-of-line text (one line, at most 256 bytes; default `ui.virtual-text`). Markers in the plugin's namespace: they follow their lines through edits, and `unmark` removes them. The `sign-column` option (`auto`, `yes`, `no`) shows the column; `auto` while the document has a sign. |
 | `unmark(v)` | count | Removes the plugin's markers from the view's document. |
-| `on(kinds, fn)` | | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
+| `on(kinds, fn)` | Hook | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
+| `off(hook)` | boolean | Removes the plugin's own hook (Stage 14; Emacs's `remove-hook`). |
 | `notify(text)` | | The status line message. |
 | `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
 | `refresh_segments()` | | The plugin's segments are made again at the end of this operation, though their view, revision and mode did not change (Stage 14a; its own state did, as Emacs's `force-mode-line-update`). |
@@ -108,7 +109,8 @@ editor; `plugins/lines.luau` is a complete example.
 ## Events
 
 `ed:on(kinds, fn)` calls `fn(ed, events)` after each batch of editor
-events. Each event is a table:
+events, with only the events of the kinds it named (Stage 14). Each
+event is a table:
 
 | `kind` | Other fields |
 |---|---|
@@ -323,7 +325,7 @@ the editor; outside a task they raise `only in a task`:
 
 | Call | Returns |
 |---|---|
-| `input{prompt, default?}` | the line, or nil if cancelled (also if a prompt was already open) |
+| `input{prompt, default?}` or `input(prompt, default?)` | the line, or nil if cancelled (also if a prompt was already open) |
 | `confirm(text)` | true for `y`, false for `n` or `esc` |
 | `fs_list(dir, {hidden?})` | entries `{name, path, kind, size, mtime, link_target?}` (directories first, then by name), and whether it was cut at 100,000 |
 | `fs_stat(path)` | an entry, or nil |
@@ -400,8 +402,9 @@ why.
 - **No shell runs.** `cmd[1]` is the program: a name granted by
   `run:<name>` and found on `PATH`, or an absolute path granted by
   `run:<path>` (or naming a granted name's program).
-- **`cwd`** must be a directory under an `fs.read` grant; it defaults to
-  where Flash started.
+- **`cwd`** must be a directory under an `fs.read` grant, or the plugin's
+  own `ed:data_dir()` (Stage 14; made when needed); it defaults to where
+  Flash started.
 - **Caps:**
   - stdout and stderr are kept up to `max_output` bytes each (16 MiB by
     default, at most 64), the rest dropped (`truncated`);
@@ -552,41 +555,6 @@ pane has) hides `esc esc` and sends at once.
 **Not yet** *(13d)*: scrollback, the mouse, selecting text in a
 terminal, the clipboard (OSC 52), colour queries, and a `:terminal`
 command without a plugin.
-**Agent** (`space a`): a coding-agent harness, as Emacs's gptel and
-agent-shell. A dock on the right holds the conversation.
-- **Keys in the dock:** `i` (or `a`, `ret`) asks; `C-c` stops the turn;
-  `n` starts a new session; `F` opens the agent's edited files
-  (`agent-files`); `q` closes the dock (the session goes on).
-- **Commands:** `agent-ask [text]`, `agent-ask-selection` (the selection,
-  or the cursor's line, with its file and line numbers, then a
-  question), `agent-stop`, `agent-new`.
-- **The transcript:** your prompt, the reply streamed as it comes, one
-  `⚙` line per tool call (`✗` and the first line of a failed one), and
-  each turn's count and cost. While it works, the status line shows
-  `⚙ agent`.
-- **Edits:** a file-editing tool's file (Claude Code's `Edit`,
-  `MultiEdit`, `Write`, `NotebookEdit`; pi's `edit`, `write`) is sent to
-  other plugins as `agent:edited` `{path, tool}`. At the end of the turn,
-  `agent:done` `{files, cost?, error?}` is sent, and open, unmodified
-  buffers of those files are reloaded.
-- **Backends** (option `agent-backend`):
-  - `claude` (the default) runs `claude -p --input-format stream-json
-    --output-format stream-json --verbose --include-partial-messages`
-    with `--permission-mode` from `agent-permission-mode` (default
-    `acceptEdits`) and `--model` from `agent-model`. A stop kills it,
-    and the next prompt starts it again with `--resume <session>`.
-  - `pi` runs `pi --mode rpc --no-session`; a stop sends `abort`.
-  - Any other name `x` uses another plugin's service `agent.backend.x`
-    (`start(ed, opts)`, `send(ed, text)`, `stop(ed)`), whose events come
-    as plugin events named `<its name>:agent-event`, each a table
-    `{kind = "init" | "text" | "thinking" | "tool" | "tool_result" |
-    "done" | "error", ...}` (see `plugins/agent/protocol.luau`).
-  - `agent-program` names the program, if not `claude` or `pi`.
-- **Its service** `agent`: `ask(ed, text)`, `edited(ed)` (`{{path,
-  edits}}` this session), `busy(ed)`.
-- **Grants:** none by default. Add the program and a read grant for
-  where it runs (Flash's start directory):
-  `[plugins.agent] allow = ["run:claude", "fs.read:."]`.
 
 
 ## Services and events between plugins (Stage 13c)
@@ -831,6 +799,121 @@ depth, in `ui.rainbow.1` to `ui.rainbow.6`. The depth at the top of the
 screen comes from at most 2,000 lines above it. Brackets in strings and
 comments count too. To have it on from the start, add
 `ed:run("rainbow-toggle")` to `init.luau`. No grants.
+
+**Agent** (`space a`): a coding-agent harness, as Emacs's gptel and
+agent-shell. A dock on the right holds the conversation.
+- **Keys in the dock:** `i` (or `a`, `ret`) asks; `C-c` stops the turn;
+  `n` starts a new session; `F` opens the agent's edited files
+  (`agent-files`); `q` closes the dock (the session goes on).
+- **Commands:** `agent-ask [text]`, `agent-ask-selection` (the selection,
+  or the cursor's line, with its file and line numbers, then a
+  question), `agent-stop`, `agent-new`.
+- **The transcript:** your prompt, the reply streamed as it comes, one
+  `▸` line per tool call (`✗` and the first line of a failed one), and
+  each turn's count and cost. While it works, the status line shows
+  `● agent`.
+- **Edits:** a file-editing tool's file (Claude Code's `Edit`,
+  `MultiEdit`, `Write`, `NotebookEdit`; pi's `edit`, `write`) is sent to
+  other plugins as `agent:edited` `{path, tool}`. At the end of the turn,
+  `agent:done` `{files, cost?, error?}` is sent, and open, unmodified
+  buffers of those files are reloaded.
+- **Backends** (option `agent-backend`):
+  - `claude` (the default) runs `claude -p --input-format stream-json
+    --output-format stream-json --verbose --include-partial-messages`
+    with `--permission-mode` from `agent-permission-mode` (default
+    `acceptEdits`) and `--model` from `agent-model`. A stop kills it,
+    and the next prompt starts it again with `--resume <session>`.
+  - `pi` runs `pi --mode rpc --no-session`; a stop sends `abort`.
+  - Any other name `x` uses another plugin's service `agent.backend.x`
+    (`start(ed, opts)`, `send(ed, text)`, `stop(ed)`), whose events come
+    as plugin events named `<its name>:agent-event`, each a table
+    `{kind = "init" | "text" | "thinking" | "tool" | "tool_result" |
+    "done" | "error", ...}` (see `plugins/agent/protocol.luau`).
+  - `agent-program` names the program, if not `claude` or `pi`.
+- **Its service** `agent`: `ask(ed, text)`, `edited(ed)` (`{{path,
+  edits}}` this session), `busy(ed)`.
+- **Grants:** none by default. Add the program and a read grant for
+  where it runs (Flash's start directory):
+  `[plugins.agent] allow = ["run:claude", "fs.read:."]`.
+
+**Agent files** (`space A`): which files agents edited, what changed,
+and a way back.
+- **The float:** each file with its edits and lines added and removed,
+  newest first, beside the selected file's diff against its content
+  before the agent. `ret` opens it; `r` reverts it to that content
+  (asks first); `x` forgets it; `c` forgets them all (and empties the
+  log); `R` refreshes; `q` closes.
+- **In the files' buffers,** changed lines carry a `▎` (`▁` above removed
+  lines) in `ui.sign.agent`, and the status line says `✎ agent`.
+- **Where edits come from:** the agent plugin's `agent:edited` events
+  (it loads agent-files when it loads), and `edits.jsonl` in
+  agent-files' own directory (`~/.local/share/flash/plugins/agent-files/`),
+  one `{"path": ..., "tool": ...}` per line, polled each second (option
+  `agent-files-log`). Claude Code run outside Flash can feed it with a
+  `PostToolUse` hook in its `settings.json`:
+
+  ```json
+  {"hooks": {"PostToolUse": [{"matcher": "Edit|MultiEdit|Write",
+    "hooks": [{"type": "command", "command":
+      "jq -c '{path: .tool_input.file_path, tool: .tool_name}' >> ~/.local/share/flash/plugins/agent-files/edits.jsonl"}]}]}}
+  ```
+- **The content before** is the open buffer's text when the first edit
+  is reported (an open buffer keeps it until the agent's turn ends),
+  else the file in git's index (with `run:git`), else unknown (no diff,
+  no revert).
+- **Grants:** none by default. It uses `fs.read:.` (diffs), `fs.write:.`
+  (revert), `open:.` and `run:git`.
+- **Its service** `agent-files`: `files(ed)` (`{{path, edits, known}}`).
+
+**Notes** (`space n`): Obsidian-style markdown notes, as Emacs's
+org-roam and markdown-mode.
+- **In a note** (a `.md` file), the lines on screen are styled: headings,
+  `**bold**`, `*italic*`, `~~struck~~`, `==highlighted==`, `` `code` ``,
+  `[[wikilinks]]` (a missing note's in `ui.notes.link.missing`), `#tags`,
+  quotes, done tasks and code blocks, with the markup dimmed
+  (`ui.notes.*` scopes).
+- **`g f`** on a link opens its note (made, with a heading, if missing):
+  `[[note]]`, `[[note#heading|alias]]`, `[[folder/note]]`, or a relative
+  `[text](other.md)`. Elsewhere `g f` does what it did (the plugin
+  overrides `goto-file` and runs it beneath).
+- **`space n`** then: `f` find a note; `n` new note; `d` today's daily
+  note (in `notes-daily-dir`, default `daily`); `b` the notes linking to
+  this one; `t` a tag, then a note with it; `l` insert a link; `x` toggle
+  the task on each cursor's line (a bullet or a line becomes a task);
+  `p` the reading view: the note rendered in a dock (headings
+  underlined, `☐`/`☑` tasks, `•` bullets, aligned tables, quotes, code),
+  following its edits; `ret` there follows a link, `q` closes it.
+- **The vault** is `notes-dir` (`~` allowed; default where Flash
+  started), indexed when the plugin loads (hidden directories skipped).
+  Option `notes-style` turns the styling off.
+- **Grants:** none by default: `[plugins.notes] allow = ["fs.read:.",
+  "fs.write:.", "open:."]` (the vault's directory).
+- **Its service** `notes`: `vault(ed)`, `render(ed, text)`.
+
+**Mail** (`space i`, for inbox; `space I` writes one): email through notmuch, as
+Emacs's notmuch.el. Fetching is notmuch's (`notmuch new` after
+`mbsync`, `offlineimap`, ...), not the plugin's.
+- **The float:** the threads a search finds (`mail-query`, default
+  `tag:inbox`; unread ones bold) beside the selected thread: each
+  message's headers and text (HTML-only mail as text), attachments
+  named.
+- **Keys:** `ret` reads (removes `unread`, focuses the thread); `s`
+  searches (notmuch's query syntax); `c` composes; `r` replies; `R`
+  replies to all; `a` archives (`-inbox -unread`); `u` toggles unread;
+  `f` toggles `flagged`; `d` deletes (`+deleted -inbox -unread`); `g`
+  refreshes; `q` closes.
+- **Writing:** a draft in a bottom dock, headers above the `--text
+  follows this line--` separator (a read-only mark), the body below;
+  `C-c C-c` sends, `C-c C-k` abandons. A reply quotes the message and
+  carries `In-Reply-To` and `References`; it is tagged `replied` once
+  sent. The message is sent as UTF-8 text through `mail-send` (default
+  `sendmail`, run with `-t`; `msmtp` works the same), from `mail-from`.
+- **Options:** `mail-backend` (`notmuch`), `mail-program`, `mail-send`,
+  `mail-from`, `mail-query`, `mail-limit`.
+- **Grants:** none by default: `[plugins.mail] allow = ["run:notmuch",
+  "run:sendmail"]`. Its programs run in its own data directory, so it
+  needs no file grant.
+- **Its service** `mail`: `compose(ed, to, subject, body)`.
 
 **Status line** (`plugins/statusline`, Stage 13e; not bundled, since it
 would build the plugin VM in every session). Its segments are the branch
