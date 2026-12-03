@@ -1,0 +1,15 @@
+# mail (Stage 14): email on `space m` through notmuch, as Emacs's
+# notmuch.el; sending through a sendmail-compatible program. No grants by
+# default: [plugins.mail] allow = ["run:notmuch", "run:sendmail"]
+name = "mail"
+api = 1
+capabilities = ["run:notmuch", "run:sendmail"]
+commands = [
+    ["mail", "Toggle the mail float"],
+    ["mail-compose", "Write a new mail"],
+    ["mail-do", "A mail key's action (bound in its panes)"],
+]
+keys = [
+    ["normal", "space m", "mail"],
+    ["normal", "space M", "mail-compose"],
+]
