@@ -2031,11 +2031,12 @@ fn notes_style_links_follow_them_and_find_backlinks() {
         fs::read_to_string(t.join("Missing.md")).unwrap(),
         "# Missing\n\n"
     );
-    // g f off a link does what it did (here: no file under the cursor).
+    // g f off a link does what the editor's own goto-file does: here it
+    // opens the word under the cursor, `#`.
     let v = ed.focus().unwrap();
     ed.set_selection(v, flash_core::Selection::point(0))
         .unwrap();
-    assert!(keys(&mut ed, &mut plugins, "g f").is_empty());
+    assert_eq!(keys(&mut ed, &mut plugins, "g f"), [t.join("#")]);
 }
 
 #[test]
@@ -2180,7 +2181,7 @@ fn panel_text(ed: &Editor, panes: usize, i: usize) -> String {
 #[test]
 fn mail_lists_threads_reads_one_tags_and_replies() {
     let (_d, t, mut ed, mut plugins) = mail_session();
-    keys(&mut ed, &mut plugins, "space m");
+    keys(&mut ed, &mut plugins, "space i");
     let list = panel_text(&ed, 2, 1);
     assert_eq!(
         list,
@@ -2268,7 +2269,7 @@ fn mail_lists_threads_reads_one_tags_and_replies() {
 #[test]
 fn a_mail_without_a_recipient_is_not_sent() {
     let (_d, t, mut ed, mut plugins) = mail_session();
-    keys(&mut ed, &mut plugins, "space M");
+    keys(&mut ed, &mut plugins, "space I");
     keys(&mut ed, &mut plugins, "C-c C-c");
     assert_eq!(ed.message(), "mail: no To");
     assert!(!t.join("sent.eml").exists());

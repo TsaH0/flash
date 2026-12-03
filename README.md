@@ -210,7 +210,7 @@ allow = ["fs.read:.", "fs.write:.", "open:."]
 
 #### Mail
 
-`Space m` reads mail through [notmuch](https://notmuchmail.org), as
+`Space i` (inbox) reads mail through [notmuch](https://notmuchmail.org), as
 Emacs's notmuch.el does: threads beside the selected one, `s` to search,
 `a` to archive, `u` for unread, `f` to flag, `d` to delete, `r`/`R` to
 reply, `c` to compose; `C-c C-c` sends through `sendmail` (or `msmtp`,
