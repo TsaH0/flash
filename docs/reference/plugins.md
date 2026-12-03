@@ -65,6 +65,7 @@ refused with `offsets are whole numbers`.
 | `text(v, from, to)` | string | At most 1 MiB; both ends on character boundaries. |
 | `lines(v, offsets)` | the line of each offset | |
 | `line_spans(v, lines)` | `start, end` per line | `end` is past the line's terminator. |
+| `move_graphemes(v, offset, count)` | offset | `count` grapheme clusters on, or back if negative; stops at either end. A block cursor's cluster starts at `move_graphemes(v, head, -1)`. |
 | `ranges(v)` | `anchor, head` pairs | Every range of the selection. |
 | `set_ranges(v, flat, primary?)` | | `primary` is 1-based, default 1. |
 | `propose(v, revision, edits)` | new revision, or `nil, "stale"` | Edits sorted and not overlapping. Commits only if the document is still at `revision`; otherwise nothing changes; re-read and retry. One proposal is one undo step. |

@@ -374,3 +374,30 @@ fn an_entry_reports_only_what_it_changed() {
         assert!(fx.message, "{name}: a message is drawn: {fx:?}");
     }
 }
+
+#[test]
+fn move_graphemes_steps_whole_clusters() {
+    // "a", a thumbs-up with a skin tone (8 bytes, one cluster), "b".
+    let (mut ed, _) = editor("a\u{1F44D}\u{1F3FD}b");
+    let mut h = host();
+    h.load(
+        &mut ed,
+        "g",
+        r#"
+            local ed = ...
+            ed:command("g", "", function(ed)
+                local v = ed:focus()
+                ed:notify(table.concat({
+                    ed:move_graphemes(v, 9, -1),
+                    ed:move_graphemes(v, 1, 1),
+                    ed:move_graphemes(v, 10, -2),
+                    ed:move_graphemes(v, 0, -1),
+                    ed:move_graphemes(v, 10, 5),
+                }, ","))
+            end)
+        "#,
+    )
+    .unwrap();
+    run(&mut ed, "g");
+    assert_eq!(ed.message(), "1,9,1,0,10");
+}

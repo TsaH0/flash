@@ -314,7 +314,7 @@ local function send(ed)
     end
     S.sending = true
     -- This draft's: another may be open by the time the send ends.
-    local compose, extra = S.compose, S.extra
+    local sent_panel, extra = S.compose, S.extra
     ed:task(function(ed)
         local sent, ok, err = pcall(b.send, ed, opts(ed), raw)
         S.sending = false
@@ -325,7 +325,7 @@ local function send(ed)
             ed:notify("mail: not sent: " .. tostring(err))
             return
         end
-        if S.compose == compose and S.extra == extra then
+        if S.compose == sent_panel and S.extra == extra then
             close_compose(ed)
             S.extra = {}
             reopen(ed)
