@@ -718,7 +718,7 @@ ed:command("notes-preview", "Toggle the reading view of this note (space n p)", 
         side = "right",
         size = "45%",
         title = "Reading: " .. stem(p),
-        footer = "[ret] Follow link  [q] Close",
+        header = "ret follow  q close",
         panes = { { buffer = S.pbuf } },
     })
     ed:set("soft-wrap", true, ed:panel_pane(panel, 1))
