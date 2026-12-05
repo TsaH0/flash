@@ -60,11 +60,14 @@ impl SmoothCursor {
 
     /// Moves the target to `rect`; `cell` is the cell size, which tells a
     /// short move from a jump.
+    #[allow(dead_code)]
     pub fn set_target(&mut self, rect: [f32; 4], cell: (f32, f32)) {
         self.set_target_at(rect, cell, Instant::now());
     }
 
-    fn set_target_at(&mut self, rect: [f32; 4], (cw, ch): (f32, f32), now: Instant) {
+    /// Moves the target to `rect` at timestamp `now` so the first animation
+    /// step uses the same clock reading as [`SmoothCursor::step`].
+    pub fn set_target_at(&mut self, rect: [f32; 4], (cw, ch): (f32, f32), now: Instant) {
         if self.initialized && rect != self.target {
             // Measured from the last target, not the drawn cursor: while
             // typing fast the cursor may trail, but each key is one cell.

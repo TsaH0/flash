@@ -277,11 +277,12 @@ impl WasmPlugins {
                         return ed.notify(format!("wasm-reload aborted (kept running plugin): {e}"));
                     }
                 };
-                let unloaded = host.unload(ed, arg).unwrap_or_default();
+                let name = resolved.name.clone();
+                let unloaded = host.unload(ed, &name).unwrap_or_default();
                 let result = load_resolved(&host, ed, resolved);
                 let fx = unloaded.or(ed.reapply_config());
                 match result {
-                    Ok(loaded) => fx.or(loaded).or(ed.notify(format!("reloaded wasm plugin: {arg}"))),
+                    Ok(loaded) => fx.or(loaded).or(ed.notify(format!("reloaded wasm plugin: {name}"))),
                     Err(e) => fx.or(ed.notify(format!("wasm-reload failed: {e}"))),
                 }
             },

@@ -24,13 +24,13 @@ use std::num::NonZeroU8;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use flash_app::requests::Settings;
 use flash_core::{Event, KeyCode, KeyEvent, Modifiers, OptionId, OptionValue};
 use flash_term::Renderer;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{Ime, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
@@ -45,6 +45,9 @@ use crate::ui::SceneBuilder;
 const DEFAULT_FONT_SIZE: f32 = 15.0;
 const MIN_FONT_SIZE: f32 = 8.0;
 const MAX_FONT_SIZE: f32 = 48.0;
+/// Pace cursor spring frames (~125 Hz) so `PresentMode::Mailbox` does not
+/// spin at thousands of FPS during glides.
+const ANIM_FRAME_INTERVAL: Duration = Duration::from_millis(8);
 
 struct Cli {
     path: Option<PathBuf>,
@@ -152,6 +155,9 @@ struct FlashGuiApp {
     zoom: f32,
     scale_factor: f32,
     dirty: bool,
+    minimized: bool,
+    next_anim_frame: Option<Instant>,
+    ime_cursor: Option<([i32; 2], [u32; 2])>,
     last_frame_ns: u64,
     scroll_accum: f32,
     error: Option<String>,
@@ -227,6 +233,9 @@ impl FlashGuiApp {
             zoom: 0.0,
             scale_factor: 1.0,
             dirty: true,
+            minimized: false,
+            next_anim_frame: None,
+            ime_cursor: None,
             last_frame_ns: 0,
             scroll_accum: 0.0,
             error: None,
@@ -237,7 +246,9 @@ impl FlashGuiApp {
     fn changed(&mut self, changed: bool) {
         if changed {
             self.dirty = true;
-            if let Some(win) = &self.window {
+            if !self.minimized
+                && let Some(win) = &self.window
+            {
                 win.request_redraw();
             }
         }
@@ -362,6 +373,20 @@ impl FlashGuiApp {
             return;
         };
         let viewport = gpu.size();
+        let metrics = gpu.atlas.metrics();
+        let ime_rect = cursor.map(|c| {
+            let chrome = ui::Chrome::for_metrics(metrics);
+            (
+                [
+                    (chrome.left + f32::from(c.x) * metrics.width).round() as i32,
+                    (chrome.top + f32::from(c.y) * metrics.height).round() as i32,
+                ],
+                [
+                    metrics.width.round().max(1.0) as u32,
+                    metrics.height.round().max(1.0) as u32,
+                ],
+            )
+        });
         let (atlas, queue) = gpu.atlas_and_queue();
         let title = ui::TitleBar {
             path: &self.title_bar_path,
@@ -397,7 +422,17 @@ impl FlashGuiApp {
         }
         self.last_frame_ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
         backend.post_frame();
-        self.dirty |= animating;
+        if ime_rect != self.ime_cursor {
+            self.ime_cursor = ime_rect;
+            if let (Some(([x, y], [w, h])), Some(win)) = (ime_rect, &self.window) {
+                win.set_ime_cursor_area(PhysicalPosition::new(x, y), PhysicalSize::new(w, h));
+            }
+        }
+        self.next_anim_frame = if animating {
+            Some(Instant::now() + ANIM_FRAME_INTERVAL)
+        } else {
+            None
+        };
         if self.dirty
             && let Some(win) = &self.window
         {
@@ -483,6 +518,10 @@ impl ApplicationHandler<GuiWake> for FlashGuiApp {
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::Resized(size) => {
+                self.minimized = size.width == 0 || size.height == 0;
+                if self.minimized {
+                    return;
+                }
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
@@ -553,6 +592,10 @@ impl ApplicationHandler<GuiWake> for FlashGuiApp {
                     event_loop.exit();
                     return;
                 }
+                if self.minimized {
+                    self.dirty = false;
+                    return;
+                }
                 self.dirty = false;
                 self.render_frame(event_loop);
             }
@@ -566,17 +609,39 @@ impl ApplicationHandler<GuiWake> for FlashGuiApp {
         let changed = self.backend.as_mut().is_some_and(Backend::drain_background);
         self.changed(changed);
         self.exit_if_quit(event_loop);
-        let animating = self.scene.cursor.is_animating();
-        if self.dirty || animating {
+        let busy = self.backend.as_ref().is_some_and(Backend::has_work);
+        if self.minimized {
+            // Nothing is drawn, but work that needs no wake (a backlog,
+            // ready plugin tasks) still runs: it would stall otherwise.
+            if busy {
+                event_loop.set_control_flow(ControlFlow::Poll);
+            } else if let Some(deadline) = self.backend.as_ref().and_then(Backend::next_deadline) {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            } else {
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+            return;
+        }
+        let now = Instant::now();
+        let anim_due = self.next_anim_frame.is_some_and(|t| now >= t);
+        if self.dirty || anim_due {
+            if anim_due {
+                self.next_anim_frame = None;
+            }
             self.changed(true);
         }
-        let busy = self.backend.as_ref().is_some_and(Backend::has_work);
-        if animating || busy {
+        if busy {
             event_loop.set_control_flow(ControlFlow::Poll);
-        } else if let Some(deadline) = self.backend.as_ref().and_then(Backend::next_deadline) {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
         } else {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            let backend_deadline = self.backend.as_ref().and_then(Backend::next_deadline);
+            let deadline = match (self.next_anim_frame, backend_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            match deadline {
+                Some(d) => event_loop.set_control_flow(ControlFlow::WaitUntil(d)),
+                None => event_loop.set_control_flow(ControlFlow::Wait),
+            }
         }
     }
 

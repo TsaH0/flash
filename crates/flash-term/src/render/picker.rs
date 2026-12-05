@@ -194,7 +194,7 @@ fn draw_thumb(grid: &mut Grid, picker: &Picker, x: u16, (top, bottom): (u16, u16
     }
     // The first page at the top, the last at the bottom.
     let pages = rows.div_ceil(height);
-    let page = picker.cursor() / height;
+    let page = (picker.cursor() / height).min(pages - 1);
     let length = (height * height / rows).clamp(1, height);
     let at = page * (height - length) / (pages - 1);
     for y in top + at as u16..top + (at + length) as u16 {
