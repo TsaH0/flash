@@ -29,11 +29,13 @@ use crate::transaction::{Transaction, TransactionError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InputKind {
     /// `f` (`till: false`) or `t`, forward or (`backward`) `F`/`T`; with
-    /// `extend`, the selection keeps its anchor.
+    /// `extend`, the selection keeps its anchor; `labeled`: the further
+    /// matches on screen then get labels (as flash.nvim's char mode).
     FindChar {
         till: bool,
         backward: bool,
         extend: bool,
+        labeled: bool,
     },
     /// `r`: every grapheme of every selection becomes the char.
     Replace,
@@ -60,6 +62,9 @@ pub(crate) enum InputKind {
     /// Jump labels: the first letter, then (`first`: its offset into the
     /// targets) the second (Stage 11b-2).
     JumpLabel { first: Option<usize> },
+    /// A labeled find's labels: one letter jumps to its match; any other
+    /// key drops them and acts as usual (Esc only drops them).
+    FindLabel,
 }
 
 /// A command waiting for the next key.
@@ -244,7 +249,8 @@ impl Editor {
         let owned = self.input_owned(&p);
         // Jump labels made stale (an edit, a paste, a new selection) are
         // not on screen: their wait is gone and the key acts as usual.
-        let stale = matches!(p.kind, InputKind::JumpLabel { .. }) && !self.labels_current();
+        let stale = matches!(p.kind, InputKind::JumpLabel { .. } | InputKind::FindLabel)
+            && !self.labels_current();
         if !owned || stale {
             self.abandon(p);
             return None;
@@ -253,6 +259,9 @@ impl Editor {
             pending: true,
             ..Effects::default()
         };
+        if p.kind == InputKind::FindLabel {
+            return self.find_label_key(p.view, key).map(|fx| done.or(fx));
+        }
         let Some(arg) = arg_of(key) else {
             // `m r`'s second key: any other key puts the selection back
             // (Helix restores it on a non-char key).
@@ -269,6 +278,7 @@ impl Editor {
                     till,
                     backward,
                     extend,
+                    labeled,
                 },
                 Arg::Char(ch),
             ) => {
@@ -280,16 +290,26 @@ impl Editor {
                     count,
                 };
                 self.last_motion = Some(motion);
-                self.apply_motion(p.view, motion)
+                let origin = labeled
+                    .then(|| self.selection(p.view).map(|s| *s.primary()))
+                    .flatten();
+                let fx = self.apply_motion(p.view, motion);
+                match origin {
+                    Some(origin) => fx.or(self.start_find_labels(p.view, motion, origin)),
+                    None => fx,
+                }
             }
             (
                 InputKind::FindChar {
                     till,
                     backward,
                     extend,
+                    ..
                 },
                 Arg::LineEnding,
             ) => self.find_line_ending(p.view, !till, backward, extend, count),
+            // Taken above, before any key is read as an argument.
+            (InputKind::FindLabel, _) => Effects::default(),
             (InputKind::Replace, arg) => self.replace_graphemes(p.view, arg),
             // Registers take a character key only (Helix's `event.char()`).
             // The count typed before `"` stays for the next command
@@ -479,7 +499,7 @@ impl Editor {
 
 /// Where a find starts: the range's last char if it points forward, else
 /// its head (Helix's `search_start_pos`, by char).
-fn search_start(text: &Text, r: Range) -> usize {
+pub(super) fn search_start(text: &Text, r: Range) -> usize {
     if r.anchor() < r.head() {
         prev_char(text, r.head())
     } else {
@@ -491,7 +511,7 @@ fn search_start(text: &Text, r: Range) -> usize {
 /// from the anchor with `extend` (Helix's `put_cursor`). A char found
 /// inside a grapheme (a combining mark) lands on the whole grapheme, so
 /// no later edit splits it (backlog B12).
-fn land(text: &Text, r: Range, at: usize, extend: bool) -> Result<Range, TextError> {
+pub(super) fn land(text: &Text, r: Range, at: usize, extend: bool) -> Result<Range, TextError> {
     text.check_offset(at)?;
     let at = mode::floor_grapheme(text, at);
     if extend {
@@ -503,7 +523,7 @@ fn land(text: &Text, r: Range, at: usize, extend: bool) -> Result<Range, TextErr
 }
 
 /// The start of the char before `pos` (or 0).
-fn prev_char(text: &Text, pos: usize) -> usize {
+pub(super) fn prev_char(text: &Text, pos: usize) -> usize {
     if pos == 0 {
         0
     } else {
@@ -512,7 +532,7 @@ fn prev_char(text: &Text, pos: usize) -> usize {
 }
 
 /// The char starting at byte `pos`, if any.
-fn char_at(text: &Text, pos: usize) -> Option<char> {
+pub(super) fn char_at(text: &Text, pos: usize) -> Option<char> {
     let (chunk, start) = text.chunk_containing(pos)?;
     chunk.get(pos - start..)?.chars().next()
 }
@@ -562,8 +582,52 @@ fn nth_prev(text: &Text, ch: char, before: usize, n: usize) -> Option<usize> {
     None
 }
 
+/// The first `ch` at or after `from` and before `end` (a char boundary),
+/// scanning no further: labels look only at what is on screen.
+pub(super) fn next_before(text: &Text, ch: char, from: usize, end: usize) -> Option<usize> {
+    let mut at = from;
+    while at < end {
+        let (chunk, start) = text.chunk_containing(at)?;
+        let stop = (start + chunk.len()).min(end);
+        for (i, c) in chunk.get(at - start..stop - start)?.char_indices() {
+            if c == ch {
+                return Some(at + i);
+            }
+        }
+        at = start + chunk.len();
+    }
+    None
+}
+
+/// The last `ch` before `before` and at or after `start` (a char
+/// boundary), scanning no further.
+pub(super) fn prev_after(text: &Text, ch: char, before: usize, start: usize) -> Option<usize> {
+    let mut at = before;
+    while at > start {
+        let (chunk, chunk_start) = text.chunk_containing(at - 1)?;
+        let low = chunk_start.max(start);
+        for (i, c) in chunk
+            .get(low - chunk_start..at - chunk_start)?
+            .char_indices()
+            .rev()
+        {
+            if c == ch {
+                return Some(low + i);
+            }
+        }
+        at = chunk_start;
+    }
+    None
+}
+
 /// `f` (`inclusive`) or `t` forward from the char at `start`.
-fn find_next(text: &Text, ch: char, start: usize, n: usize, inclusive: bool) -> Option<usize> {
+pub(super) fn find_next(
+    text: &Text,
+    ch: char,
+    start: usize,
+    n: usize,
+    inclusive: bool,
+) -> Option<usize> {
     let from = char_at(text, start).map_or(text.byte_len(), |c| start + c.len_utf8());
     if inclusive {
         nth_next(text, ch, from, n)
@@ -578,7 +642,13 @@ fn find_next(text: &Text, ch: char, start: usize, n: usize, inclusive: bool) -> 
 }
 
 /// `F` (`inclusive`) or `T` backward from the char at `start`.
-fn find_prev(text: &Text, ch: char, start: usize, n: usize, inclusive: bool) -> Option<usize> {
+pub(super) fn find_prev(
+    text: &Text,
+    ch: char,
+    start: usize,
+    n: usize,
+    inclusive: bool,
+) -> Option<usize> {
     if inclusive {
         nth_prev(text, ch, start, n)
     } else {

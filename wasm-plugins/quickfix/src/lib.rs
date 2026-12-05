@@ -36,18 +36,20 @@ pub extern "C" fn dragon_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i
             d::compile_run(arg);
         }
         CMD_PANEL => {
-            let cur = QF_PANEL_ID.load(Ordering::Relaxed);
-            if cur != 0 {
-                d::close_panel(cur);
-                QF_PANEL_ID.store(0, Ordering::Relaxed);
-            } else {
+            // The panel may already be gone (closing its pane closes it):
+            // then the close fails and the toggle opens a new one, so one
+            // press always does something visible.
+            let cur = QF_PANEL_ID.swap(0, Ordering::Relaxed);
+            if cur != 0 && d::close_panel(cur) {
+                return 0;
+            }
+            {
                 let mut doc = QF_DOC_ID.load(Ordering::Relaxed);
                 let header = "Dragon Quickfix Panel\n\nUse `Space x` or `:qf-run <cmd>` to run a build.\nUse `] q` / `[ q` to jump between diagnostics and compiler errors.\nUse `Space q` to close this panel.\n";
-                if doc == 0 {
+                // A scratch buffer closed since is made again.
+                if doc == 0 || !d::set_scratch_text(doc, header) {
                     doc = d::create_scratch("*quickfix*", header);
                     QF_DOC_ID.store(doc, Ordering::Relaxed);
-                } else {
-                    d::set_scratch_text(doc, header);
                 }
                 if doc != 0 {
                     let spec = d::PanelSpec {

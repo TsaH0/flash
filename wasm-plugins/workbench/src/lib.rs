@@ -4,7 +4,7 @@
 //! - `:workbench-highlight-todos` / `:workbench-clear-todos` (range overlays)
 //! - `:workbench-buffer-menu` (custom fuzzy picker + `dragon_on_pick` + `switch_buffer`)
 //! - `:workbench-insert-header` (interactive minibuffer prompt + `dragon_on_input`)
-//! - `:workbench-toggle-local-keys` (buffer-local variables + buffer-local keymaps)
+//! - `:workbench-toggle-local-keys` (pane-local variables + pane-local keymaps)
 
 use std::cell::RefCell;
 
@@ -56,7 +56,7 @@ pub extern "C" fn dragon_init() -> i32 {
     );
     d::register_command(
         "workbench-toggle-local-keys",
-        "Toggle buffer-local Workbench shortcut layer (buffer-local var + keymap)",
+        "Toggle the pane-local Workbench shortcut layer (pane-local var + keymap)",
         CMD_TOGGLE_LOCAL_KEYS,
     );
     0
@@ -120,19 +120,22 @@ pub extern "C" fn dragon_on_command(id: u32, _arg_ptr: i32, _arg_len: i32) -> i3
             0
         }
         CMD_TOGGLE_LOCAL_KEYS => {
+            // The flag lives in the focused pane (`set_buffer_var` state
+            // is per view), so the keys are the pane's too: with one
+            // buffer in two panes, each toggle stays in step with its keys.
             let active = d::get_buffer_var("wb-local-active").as_deref() == Some("1");
             if active {
                 d::set_buffer_var("wb-local-active", "0");
-                d::set_local_keymap_json(false, "normal", "[]");
+                d::set_local_keymap_json(true, "normal", "[]");
                 d::set_message("workbench local keys: OFF");
             } else {
                 d::set_buffer_var("wb-local-active", "1");
                 d::set_local_keymap_json(
-                    false,
+                    true,
                     "normal",
                     r#"[["C-c t", "workbench-highlight-todos"]]"#,
                 );
-                d::set_message("workbench local keys: ON (bound C-c t locally)");
+                d::set_message("workbench local keys: ON (bound C-c t in this pane)");
             }
             0
         }

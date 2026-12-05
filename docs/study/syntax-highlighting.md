@@ -1,8 +1,8 @@
 # Study: Syntax Highlighting in Dragon
 
-A walkthrough of how a keystroke becomes colored text, what was wrong with
-it (audit of 2026-12-04), why each fix is the right one, and what is still
-open. Read it alongside the code: every section names the files involved.
+How Dragon detects a language, parses documents, and styles text in both
+frontends. This guide also explains the query precedence rule and the tests
+that enforce it.
 
 ## 1. The pipeline, end to end
 
@@ -11,7 +11,7 @@ open. Read it alongside the code: every section names the files involved.
                  (records edits)       (O(1) text     (parse, query,
                                         snapshot)       flatten)
                                                             │
- screen ◄── dragon-term render ◄── SpanCache ◄── SyntaxDone ┘
+ screen ◄── frontend renderer ◄── SpanCache ◄── SyntaxDone ┘
             (style per scope)      (mapped through later edits)
 ```
 
@@ -19,8 +19,9 @@ open. Read it alongside the code: every section names the files involved.
    `detect_language`). An exact extension match wins, then a
    case-insensitive one, then a first-line prefix (`#!/usr/bin/env python`).
    The languages and their extensions come from
-   `crates/dragon-syntax/src/grammars.rs`; the app registers them at boot
-   (`apps/dragon/src/main.rs`). `:language <name>` overrides detection.
+   `crates/dragon-syntax/src/grammars.rs`; both frontends register them at boot
+   (`apps/dragon/src/main.rs` and `apps/dragon-gui/src/backend.rs`).
+   `:language <name>` overrides detection.
 
 2. **Recording edits** (`crates/dragon-core/src/syntax/mod.rs`). Each
    commit records its edits in Tree-sitter's coordinates (byte offsets and
@@ -39,8 +40,8 @@ open. Read it alongside the code: every section names the files involved.
    latest-wins slot per document. A new job for a document whose job has
    not started yet *merges* into it (edits concatenated, windows mapped
    through the edits), so the tree never misses an edit. A running parse
-   is cancelled only when the document closes, never for a newer
-   revision: cancelling on every key would starve a big file whose parse
+   is cancelled when the document closes or the worker stops, not for a
+   newer revision: cancelling on every key would starve a big file whose parse
    never finishes between keystrokes.
 
 5. **Parsing** (`parse.rs`). If the job's edits start at the worker's last
@@ -51,7 +52,7 @@ open. Read it alongside the code: every section names the files involved.
 6. **Querying** (`highlight.rs`, `highlight`). The language's highlight
    query runs over each window with a `QueryCursor`. A window whose matches
    overflow the cursor's match limit is rerun with a larger limit (×8,
-   up to 2¹⁷), so deeply nested code is never silently left half-colored.
+   up to 2¹⁷). This reduces dropped matches without removing the upper bound.
 
 7. **Flattening** (`flatten`). Captures nest (a string inside a call
    inside a function) and several patterns can capture one node. Flatten
@@ -68,15 +69,13 @@ open. Read it alongside the code: every section names the files involved.
    The `SpanCache` replaces spans inside the result's windows and keeps
    those outside, so scrolling away and back never blanks valid colors.
 
-9. **Drawing** (`crates/dragon-term/src/render.rs`). Capture `name`
-   becomes theme scope `syntax.name`, styled by the nearest prefix that the
-   theme defines (`syntax.function.method` → `syntax.function` →
-   `syntax`). The style table is rebuilt when the theme changes, so a
-   lookup while drawing is a field read.
+9. **Drawing.** The frontend uses cached spans. Capture `name` becomes theme
+   scope `syntax.name`; the theme falls back by prefix when an exact scope is
+   missing (for example, `syntax.function.method` → `syntax.function`).
 
-Nothing Tree-sitter does runs on the main thread, and the queries compile
-lazily, on a language's first highlight. A grammar therefore costs build
-time and binary size, never typing latency or startup time.
+Parsing and query evaluation run on the syntax worker, with queries compiled
+lazily on first use. The main thread still records edits, queues jobs, and
+applies their results.
 
 ## 2. The precedence rule, and why it was the root bug
 
@@ -212,38 +211,12 @@ MIT-licensed queries (`LICENSES/MIT-tree-sitter-queries.txt`).
    the language has no comments (JSON deliberately has none).
 6. Add rows to a regression table.
 
-## 6. Other fixes from the same audit
+## 6. Current limitations
 
-- A plugin lifecycle test loaded its fixture from a directory left over
-  from the project's former name, while the init script ran from
-  `/cfg/dragon/`. The resolution code was right; the fixture moved.
-- An end-to-end agent test waited for the status line to show
-  `agent://chat`, but the status line shortens the name when the config
-  message (with the temporary directory's path) is long. It now waits for
-  the dock's own title.
-- A doc comment left behind by a deleted status-line function was
-  removed, and a `let … else { return None }` became `?` (clippy).
-
-## 7. Open weaknesses
-
-- **Timing tests under load.** `a_100k_file_tree_is_listed_without_blocking_input`
-  (key p99 latency) and the agent plugin's time budget can fail when the
-  whole suite compiles and runs in parallel on a busy machine. Both pass
-  alone. They measure the machine as much as the code.
-- **No language injection.** Code inside Markdown fences, SQL in strings,
-  or a script inside HTML is drawn as plain text: the worker parses one
-  language per document.
-- **Names that need resolution.** Syntax alone cannot tell a package from
-  a variable (`fmt.Println` vs `s.Name` in Go) or a type from a constant
-  in every case. Semantic highlighting from the language server would
-  close this gap.
-- **Detection by file name.** `Cargo.lock`, `Makefile` and `Dockerfile`
-  have no extension to match. `LanguageInfo` knows extensions and
-  first-line prefixes only.
-- **Formatting drift.** `cargo fmt --check` reports diffs in many files.
-  The drift predates this audit and was left alone to keep the change
-  reviewable.
-- **The old name** is gone from the code (2026-12-04): thread names,
-  messages, temporary files, the language-server client name, and the
-  trace header (`dragon_trace`) all say `dragon`. Traces recorded before
-  the rename still replay through a serde alias.
+- **No language injection.** The worker parses one language per document;
+  an embedded language is not parsed separately.
+- **No semantic tokens.** Tree-sitter queries color syntax. They do not use
+  language-server symbol resolution to distinguish names that look alike.
+- **No basename detection.** Automatic detection uses extensions and
+  first-line prefixes, not exact filenames. Use `:language <name>` to set
+  the language explicitly.

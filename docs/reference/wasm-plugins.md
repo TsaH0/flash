@@ -3,12 +3,13 @@
 Every major feature in Dragon — modal and chord keymaps, workbench utilities,
 pickers, quickfix, the status line, and the command line — is a standard
 `wasm32-unknown-unknown` module built against **Dragon WASM ABI v2**. ABI v2
-adds imports to v1 and removes none; one v1 import changed its return value
-(`open_custom_picker`, below).
+adds imports to v1 and removes none; `open_custom_picker` kept its signature
+but changed what it returns on success.
 
 ## Quick Start (Rust + `dragon-wasm-sdk`)
 
-Create a `cdylib` crate depending on `dragon-wasm-sdk`:
+Create a `cdylib` crate beside a local clone of Dragon. The SDK path below
+assumes the two directories are siblings; adjust it for your layout.
 
 ```toml
 [package]
@@ -20,7 +21,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-dragon-wasm-sdk = { path = "../crates/dragon-wasm-sdk" }
+dragon-wasm-sdk = { path = "../dragon/crates/dragon-wasm-sdk" }
 ```
 
 Implement `dragon_init` and any callbacks you need:
@@ -33,7 +34,7 @@ const CMD_HELLO: u32 = 1;
 #[unsafe(no_mangle)]
 pub extern "C" fn dragon_init() -> i32 {
     d::register_command("hello-dragon", "Open a scratch panel", CMD_HELLO);
-    d::bind_key("normal", "space h", "hello-dragon");
+    d::bind_key("normal", "space H", "hello-dragon");
     0
 }
 
@@ -48,7 +49,7 @@ pub extern "C" fn dragon_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) ->
             collapse_below: 60,
             title: " Hello ".into(),
             header: " WASM Panel ".into(),
-            footer: " Esc to close ".into(),
+            footer: String::new(),
             focus: Some(Some(0)),
             panes: vec![d::PaneSpec {
                 doc_id: doc,
@@ -65,15 +66,22 @@ pub extern "C" fn dragon_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) ->
 Compile and install:
 
 ```sh
+rustup target add wasm32-unknown-unknown
 cargo build --target wasm32-unknown-unknown --release
-cp target/wasm32-unknown-unknown/release/my_dragon_plugin.wasm ~/.config/dragon/wasm/
+wasm_dir="${XDG_CONFIG_HOME:-$HOME/.config}/dragon/wasm"
+mkdir -p "$wasm_dir"
+cp target/wasm32-unknown-unknown/release/my_dragon_plugin.wasm "$wasm_dir/"
 ```
 
 Or load immediately inside a running Dragon session:
 
 ```text
 :wasm-load /path/to/my_dragon_plugin.wasm
+:hello-dragon
 ```
+
+You can also press `Space H` in normal mode. If the plugin is already loaded
+from the user plugin directory, skip `:wasm-load`.
 
 ## Required Guest Exports
 
@@ -81,13 +89,13 @@ Or load immediately inside a running Dragon session:
 | --- | --- | --- |
 | `memory` | linear memory | Shared guest heap |
 | `dragon_alloc` | `(len: i32) -> i32` | Allocates buffer for host-to-guest writes (provided by `dragon-wasm-sdk`) |
-| `dragon_dealloc` | `(ptr: i32, len: i32)` | Frees buffer after host call (provided by `dragon-wasm-sdk`) |
 | `dragon_init` | `() -> i32` | Entrypoint called once on load (`0` = success) |
 
 ## Optional Guest Exports (ABI v2)
 
 | Export | Signature | Purpose |
 | --- | --- | --- |
+| `dragon_dealloc` | `(ptr: i32, len: i32) -> ()` | Frees buffers after use (provided by `dragon-wasm-sdk`; implement it if guest allocations need reclaiming) |
 | `dragon_on_command` | `(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i32` | Dispatches registered or overridden commands |
 | `dragon_on_event` | `(cb_id: u32, payload_ptr: i32, payload_len: i32) -> i32` | Handles subscribed editor events |
 | `dragon_render_statusline` | `(ctx_ptr: i32, ctx_len: i32) -> i64` | Returns packed `(ptr << 32) \| len` JSON `StatuslineLayout` |
@@ -98,10 +106,11 @@ Or load immediately inside a running Dragon session:
 | `dragon_on_timer` | `(timer_id: i64) -> i32` | Fires when a timer from `add_timer` elapses |
 
 Answers and timers reach a plugin through `WasmHost::pump()`, which both
-frontends call once a frame (before the Luau host, which takes the rest).
-Status-line and command-line renders are memoized on their inputs: a provider
-must depend only on those inputs and on state its own commands change (every
-plugin command, and `mark_statusline_dirty`, clears the cache).
+frontends call in their event loops before servicing Luau callbacks.
+Statusline and command-line renders are cached by their inputs. Keep providers
+pure with respect to those inputs, or explicitly invalidate when provider state
+changes outside a WASM command. WASM command dispatch and
+`mark_statusline_dirty` clear both caches.
 
 ## Host Imports (`dragon` module)
 
@@ -126,19 +135,67 @@ Notes on the v2 imports:
   `line_next` (after it). Use these and `buffer_slice` instead of copying the
   whole buffer with `buffer_text` in per-keystroke commands.
 - `buffer_insert_at_cursor` inserts at `cursor`.
-- Readers returning text answer `-(needed)` when the guest buffer is too
-  small; the SDK retries once at that size, so values of any length read.
+- `set_buffer_var`/`get_buffer_var` store per-pane (view) state despite their
+  names: two panes on one buffer each have their own value. Pair them with
+  pane-local keymaps (`set_local_keymap` with target `1`).
+- `get_option` returns the value as `set_option` reads it (`true`, `4`, a
+  choice's name).
+- `run_command` returns `-1` for an unknown command name (the user also sees
+  the error).
+- Variable-length readers that use the host's output-buffer convention
+  return the byte count or `-needed` if capacity is too small. The SDK's
+  variable-length helpers retry once; a failed read is still possible.
 - `open_custom_picker`, `ask_input`, and `ask_confirm` return a ticket
   (`>= 1`) that the matching callback receives, or `-1`. In ABI v1
   `open_custom_picker` returned `0` on success; check `>= 0` to accept both.
-- A plugin has one key layer per mode: each `flush_keys` replaces it, and a
-  layer naming an unknown command is refused whole.
+- A plugin has one key layer per mode. Bindings queued in `dragon_init`
+  are applied on successful initialization. At runtime, `flush_keys`
+  replaces the layers for the modes supplied by that batch, so include all
+  bindings you want to keep for each mode. A layer naming an unknown command
+  is rejected in full (the previous layer stays, and the error is shown).
+  `unbind_key` drops a key from the batch it is queued in: a later row for
+  the same keys replaces an earlier one, and an unbind removes it.
 
-## Swapping Keymaps & UI Plugins
+## Customizing a bundled plugin
 
-- Switch keymap live: `:wasm-switch-keymap neovim-mode`, `:wasm-switch-keymap chord-mode`, or `:wasm-switch-keymap helix-mode` (an unknown target keeps the current keymap)
-- Reload a plugin safely: `:wasm-reload <name>` reads the new bytes before unloading the running one
-- Replace the status line or command line permanently: place your own `statusline.wasm` or `cmdline.wasm` in `~/.config/dragon/wasm/`.
+The terminal binary's `dragon --export-plugins` writes a standalone Cargo
+workspace to the `wasm-src/` subdirectory of your Dragon config directory. It
+includes the bundled plugin sources, the matching SDK, and a build script.
+Existing exported entries are kept; exporting does not install WASM overrides.
+
+```sh
+dragon --export-plugins
+rustup target add wasm32-unknown-unknown
+cd "${XDG_CONFIG_HOME:-$HOME/.config}/dragon/wasm-src"
+# Edit statusline/src/lib.rs, then build just that plugin:
+./build.sh statusline
+```
+
+The script writes `../wasm/statusline.wasm`. Run `:wasm-reload statusline` in
+Dragon or restart it. Move the override out of the `wasm/` directory and reload
+again to return to the embedded version. For an optional keymap, use
+`:wasm-switch-keymap <name>` to activate it.
+
+## Installing and managing plugins
+
+Both frontends use `$XDG_CONFIG_HOME/dragon/wasm/` when `XDG_CONFIG_HOME` is
+nonempty, otherwise `~/.config/dragon/wasm/`. A file named after a default
+plugin, such as `statusline.wasm`, takes precedence over the embedded module.
+Dragon also loads extra `.wasm` files there at startup, except overrides for
+optional bundled plugins, which are loaded on demand. Project-local `.wasm`
+files are not loaded automatically.
+
+| Command | Action |
+| --- | --- |
+| `:wasm-list` | List loaded modules. |
+| `:wasm-load <name-or-path>` | Load a module by name or file path. For a name, check the user WASM directory before the embedded bundle. |
+| `:wasm-unload <name>` | Remove the module and its registrations. |
+| `:wasm-reload <name>` | Resolve the name again and reload; put local modules in the WASM directory to reload them by name. |
+| `:wasm-switch-keymap <name-or-path>` | Replace the active keymap. Bundled choices are `helix-mode` (default), `neovim-mode`, and `chord-mode`. If the new keymap fails to compile or initialize, the previous one is loaded again. |
+
+Reload and keymap switch resolve and read the replacement before unloading the
+old module. A missing target keeps the old module; a readable replacement that
+fails validation or initialization can leave it unloaded.
 
 The embedded `quickfix` plugin binds `] q` and `[ q` to native error navigation.
 Dragon treats those two bindings as user actions so they can open a file named

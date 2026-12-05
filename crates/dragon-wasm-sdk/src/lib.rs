@@ -204,13 +204,16 @@ pub fn read_slice<'a>(ptr: i32, len: i32) -> &'a str {
 }
 
 /// Packs a serialized JSON return buffer into `i64` (`(ptr << 32) | len`).
+///
+/// The host frees it with `dragon_dealloc(ptr, len)`, which must see the
+/// allocation's exact size: the buffer is shrunk to `len` bytes first.
 pub fn return_json<T: Serialize>(value: &T) -> i64 {
     let Ok(bytes) = serde_json::to_vec(value) else {
         return 0;
     };
+    let bytes = bytes.into_boxed_slice();
     let len = bytes.len() as u64;
-    let ptr = bytes.as_ptr() as u32 as u64;
-    core::mem::forget(bytes);
+    let ptr = Box::into_raw(bytes) as *mut u8 as u32 as u64;
     ((ptr << 32) | len) as i64
 }
 
@@ -223,13 +226,7 @@ pub fn set_mode(name: &str) -> bool {
 }
 
 pub fn get_mode() -> String {
-    let mut buf = [0u8; 64];
-    let n = unsafe { host_get_mode(buf.as_mut_ptr() as i32, buf.len() as i32) };
-    if n > 0 {
-        String::from_utf8_lossy(&buf[..n as usize]).into_owned()
-    } else {
-        String::new()
-    }
+    read_host_buf(64, |ptr, cap| unsafe { host_get_mode(ptr as i32, cap) }).unwrap_or_default()
 }
 
 pub fn bind_key(mode: &str, seq: &str, cmd: &str) -> bool {
@@ -413,14 +410,13 @@ pub fn notify(level: &str, msg: &str) -> bool {
     }
 }
 
+/// Returns JSON for the focused buffer (`path`, `name`, `lines`, `bytes`,
+/// `modified`, `mode`); `"{}"` when there is none. Long paths are read in
+/// full (the buffer grows to fit).
 pub fn get_buffer_info() -> String {
-    let mut buf = [0u8; 4096];
-    let n = unsafe { host_get_buffer_info(buf.as_mut_ptr() as i32, buf.len() as i32) };
-    if n > 0 {
-        String::from_utf8_lossy(&buf[..n as usize]).into_owned()
-    } else {
-        "{}".to_owned()
-    }
+    read_host_buf(4096, |ptr, cap| unsafe { host_get_buffer_info(ptr as i32, cap) })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "{}".to_owned())
 }
 
 /// Shared UI & panel types matching `dragon-core`'s JSON schema.
@@ -699,7 +695,10 @@ pub fn set_local_keymap_json(pane_local: bool, mode: &str, pairs_json: &str) -> 
     }
 }
 
-/// Stores a buffer/view-local string variable owned by this plugin (Dragon `setq-local`).
+/// Stores a string variable owned by this plugin in the focused pane (view).
+/// Despite the ABI name it is per pane: a second pane on the same buffer
+/// has its own value, so pair it with pane-local keymaps
+/// (`set_local_keymap_json(true, ..)`).
 pub fn set_buffer_var(key: &str, val: &str) -> bool {
     unsafe {
         host_set_buffer_var(
@@ -711,7 +710,7 @@ pub fn set_buffer_var(key: &str, val: &str) -> bool {
     }
 }
 
-/// Reads a buffer/view-local string variable owned by this plugin.
+/// Reads this plugin's variable `key` in the focused pane (see [`set_buffer_var`]).
 pub fn get_buffer_var(key: &str) -> Option<String> {
     read_host_buf(16 * 1024, |ptr, cap| unsafe {
         host_get_buffer_var(key.as_ptr() as i32, key.len() as i32, ptr as i32, cap)

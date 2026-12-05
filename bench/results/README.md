@@ -1,16 +1,18 @@
 # Dragon Benchmark Results
 
-Measured in release mode against Dragon WASM ABI v2 and the six default
-compiled WebAssembly plugins (`helix-mode`, `workbench`, `quickfix`, `pickers`,
-`statusline`, `cmdline`), plus live keymap switching to `neovim-mode` and
-`chord-mode`. Median of three runs of:
+These are recorded release-mode baselines for Dragon WASM ABI v2 and the six
+default modules (`helix-mode`, `workbench`, `quickfix`, `pickers`, `statusline`,
+`cmdline`). The integration test also exercises live keymap switching. To
+measure the current build's startup, command dispatch, and render costs:
 
 ```bash
 cargo test --config 'profile.release.lto="thin"' -p dragon --test wasm_plugins --release -- --nocapture --test-threads=1
 ```
 
-`--test-threads=1` keeps the other tests' module compilation from competing
-with the boot measurement.
+`--test-threads=1` avoids concurrent tests in the same test binary. The
+integration test prints one startup sample per process; the warm-start and
+single-plugin figures below came from separate measurements. The results
+are machine-dependent and are not pass/fail thresholds.
 
 | Metric | Measured Latency | Notes |
 | --- | ---: | --- |

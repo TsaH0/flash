@@ -2082,6 +2082,27 @@ fn labelled(s: &str, width: u16, height: u16, setup: impl FnOnce(&mut Editor)) -
     ed
 }
 
+/// ADR-010: a labeled find's letters, one over each further match.
+#[test]
+fn find_labels_are_drawn_over_their_matches() {
+    let mut ed = editor_with("a.b.c.d", 30, 3);
+    let v = ed.focus().unwrap();
+    ed.set_mode(v, dragon_core::ModeId::NORMAL);
+    ed.set_selection(v, Selection::single(Range::new(0, 1)))
+        .unwrap();
+    let owner = ed.new_owner("finds").unwrap();
+    ed.bind_keys(
+        owner,
+        dragon_core::ModeId::NORMAL,
+        &[("f", "find-next-char-labeled")],
+    )
+    .unwrap();
+    for c in ['f', '.'] {
+        ed.handle(&plain(KeyCode::Char(c)));
+    }
+    assert_eq!(screen(&ed).row(0), "a.bscgd");
+}
+
 /// Review Focus 4: the labels' letters over their targets' first two
 /// graphemes, in the labelled pane only.
 #[test]

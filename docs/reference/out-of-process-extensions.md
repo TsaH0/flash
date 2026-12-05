@@ -1,9 +1,9 @@
 # Out-of-process extensions: a design note
 
-Status: **design only** (PLAN Stage 12, DECISIONS 148). Nothing here is
-built. It describes how an extension in another process (PLAN §2.10's
-third tier, "WASM or separate process") would edit Dragon's documents with
-the same guarantees as an in-process Luau plugin.
+Status: **design only**. Dragon does not expose the extension protocol
+below. This proposal describes how a separate process might read documents
+and submit revision-checked edits. It is distinct from the existing
+language-server client and the [Luau process APIs](plugins.md#programs-stage-13b).
 
 ## Why a third tier
 
@@ -18,14 +18,13 @@ or crashing extension can't stall a keystroke.
 
 ## The boundary
 
-- **Transport.** JSON messages, one per line, over the extension's
-  standard input and output. This is the framing the language-server
-  client already uses (Stage 10), so the same worker thread and
-  reader/writer code serve it. Messages are requests with an `id`,
-  responses to an `id`, and notifications.
+- **Transport.** Propose JSON messages, one per line, over the extension's
+  standard input and output. Messages are requests with an `id`, responses
+  to an `id`, and notifications. The language-server client is an example
+  of off-thread I/O, but uses `Content-Length` framing, not JSON Lines.
 - **Who starts it.** The init script would declare the extension (command
   line, working directory). Dragon starts it in its own process group, as
-  the runner does for `:compile` (Stage 11c-1), and stops it with
+  the runner does for `:compile`, and stops it with
   `SIGTERM` then `SIGKILL` when it unloads or Dragon exits.
 - **Ownership.** Each extension gets an owner from `Editor::new_owner`,
   as a Luau plugin does. Everything it registers is under that owner, and
@@ -48,12 +47,11 @@ An extension never sees editor internals. It asks for a snapshot:
   entries). A large document is read in pieces, each piece with its
   revision.
 - Views and documents cross as opaque string IDs (a slotmap key's bits).
-  A closed view's ID resolves to nothing, never to a newer view
-  (DECISIONS 123).
+  A closed view's ID resolves to nothing, never to a newer view.
 
 ## Writing: revision-tagged proposals
 
-A write is the Luau `propose` (DECISIONS 125), sent as a message:
+A write would work like Luau's `propose`, sent as a message:
 
 ```json
 {"id": 8, "method": "document.propose",
@@ -66,7 +64,7 @@ A write is the Luau `propose` (DECISIONS 125), sent as a message:
   Otherwise it answers `stale` and changes nothing. The extension re-reads
   and recomputes; nothing is mapped through edits it didn't see. This is
   the same rule Dragon applies to its own language-server results and
-  workers: a stale async result is never applied (§2.11's invariants).
+  workers that make revision-checked edits.
 - An accepted proposal is one transaction: validated (sorted,
   non-overlapping, on character boundaries), one undo step, and one
   `DocumentChanged` event, like any edit.
@@ -89,7 +87,7 @@ editor. In place of the interrupt:
 - **A reply deadline** for requests the editor makes of the extension
   (for example, a command it registered). Past the deadline the editor
   shows the command as pending, and drops a late reply (the language
-  server's rule, Stage 10: late replies to forgotten calls are dropped).
+  server's rule: late replies to forgotten calls are dropped).
 - **A rate bound** on proposals and messages. Past it, the extension's
   messages wait and a status message says so; the input loop never waits.
 - **Memory and CPU** are the operating system's to bound (cgroups,
@@ -99,11 +97,11 @@ editor. In place of the interrupt:
 
 | Need | Existing piece |
 |---|---|
-| Framing, a reader/writer thread | Stage 10's language-server transport |
-| Process start/stop, process groups | Stage 11c-1's runner |
-| Ownership and teardown | `new_owner`, `remove_owner`, `acting_as` (DECISIONS 122, 127) |
-| Stale-safe writes | `Editor::propose` (DECISIONS 125) |
-| Event batches | the hook registry (Stage 7), as `ed:on` uses it |
+| Background I/O pattern | Language-server transport (with different framing) |
+| Process start/stop, process groups | Compile runner |
+| Ownership and teardown | `new_owner`, `remove_owner`, `acting_as` |
+| Stale-safe writes | `Editor::propose` |
+| Event batches | The hook registry used by `ed:on` |
 
 What's missing is the protocol's message types, the per-extension owner
 bookkeeping in the frontend, and the event queue with its resync bound.

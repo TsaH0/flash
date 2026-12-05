@@ -26,3 +26,4 @@ pub mod terminals;
 pub mod walk;
 pub mod watch;
 pub mod wasm_plugins;
+pub mod wasm_sources;

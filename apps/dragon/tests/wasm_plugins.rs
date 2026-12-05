@@ -421,3 +421,324 @@ fn switching_to_an_unknown_keymap_keeps_the_current_one() {
     );
     assert!(ed.message().contains("aborted"), "{}", ed.message());
 }
+
+#[test]
+fn helix_mode_half_pages_with_c_d_and_c_u() {
+    let lines: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let mut ed = Editor::new_minimal(80, 24);
+    ed.open_document(Document::new(Text::from(lines.as_str()), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let line = |ed: &Editor| {
+        let view = ed.focus().unwrap();
+        let at = ed.cursor_position(view).unwrap();
+        ed.view_document(view)
+            .unwrap()
+            .1
+            .text()
+            .line_of_offset(at)
+            .unwrap()
+    };
+    assert_eq!(line(&ed), 0);
+    press(&mut ed, "C-d");
+    let down = line(&ed);
+    assert!(down > 5, "C-d moves half a page down: line {down}");
+    press(&mut ed, "C-u");
+    assert_eq!(line(&ed), 0, "C-u moves back up");
+}
+
+#[test]
+fn helix_mode_finds_label_the_further_matches() {
+    let mut ed = Editor::new_minimal(80, 24);
+    ed.open_document(Document::new(Text::from("a.b.c.d\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    press(&mut ed, "A-f .");
+    let view = ed.focus().unwrap();
+    let doc = ed.view_document(view).unwrap().1;
+    let cells = ed.jump_labels().expect("labels after A-f").cells(doc.text());
+    assert_eq!(cells, [(3, 's'), (5, 'g')]);
+    press(&mut ed, "g");
+    assert!(ed.jump_labels().is_none());
+    assert_eq!(ed.cursor_position(view), Some(5), "on the labeled `.`");
+}
+
+/// Plain `f` puts no labels up, so the next key keeps its meaning:
+/// `f a g r` lists references instead of jumping to a label `g`.
+#[test]
+fn helix_mode_plain_find_leaves_the_next_key_alone() {
+    let mut ed = Editor::new_minimal(80, 24);
+    ed.open_document(Document::new(Text::from("fn alpha() {}
+fn beta() { alpha(); alpha(); }
+"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let view = ed.focus().unwrap();
+    press(&mut ed, "g g f a");
+    assert!(ed.jump_labels().is_none(), "plain f puts no labels up");
+    let at = ed.cursor_position(view);
+    press(&mut ed, "w");
+    assert_ne!(ed.cursor_position(view), at, "`w` moves a word");
+    assert!(ed.jump_labels().is_none());
+}
+
+/// A binding table's `(keys, command)` rows.
+type Rows = Vec<(String, String)>;
+
+/// The `("keys", "command")` tables of a plugin's source, by mode: a
+/// `const` whose name has `EXTEND` binds extend mode, `SHARED` both modes,
+/// every other table normal mode.
+fn binding_tables(source: &str) -> Vec<(&'static str, Rows)> {
+    let unescape = |s: &str| s.replace("\\\"", "\"").replace("\\\\", "\\");
+    let mut tables = Vec::new();
+    let mut current: Option<(&'static [&'static str], Rows)> = None;
+    for line in source.lines() {
+        let line = line.trim();
+        if line.starts_with("const ") && line.contains("&[(&str, &str)]") {
+            let modes: &'static [&'static str] = if line.contains("SHARED") {
+                &["normal", "extend"]
+            } else if line.contains("EXTEND") {
+                &["extend"]
+            } else {
+                &["normal"]
+            };
+            current = Some((modes, Vec::new()));
+        } else if line == "];" {
+            if let Some((modes, binds)) = current.take() {
+                tables.extend(modes.iter().map(|&m| (m, binds.clone())));
+            }
+        } else if let Some((_, binds)) = current.as_mut()
+            && let Some(rest) = line.strip_prefix("(\"")
+            && let Some((keys, cmd)) = rest.split_once("\", \"")
+            && let Some(cmd) = cmd.strip_suffix("\"),")
+        {
+            binds.push((unescape(keys), cmd.to_owned()));
+        }
+    }
+    tables
+}
+
+/// `bind_keys` is all-or-nothing per layer: one misspelt command name or
+/// key would silently drop every binding of a mode. Every row of the
+/// shipped tables must therefore resolve to the command it names, and no
+/// other plugin's layer may shadow it.
+#[test]
+fn modal_keymaps_bind_every_key_to_the_command_they_name() {
+    for (plugin, source) in [
+        ("helix-mode", include_str!("../../../wasm-plugins/helix-mode/src/lib.rs")),
+        ("neovim-mode", include_str!("../../../wasm-plugins/neovim-mode/src/lib.rs")),
+    ] {
+        let mut ed = Editor::new_minimal(100, 30);
+        ed.open_document(Document::new(Text::from("abc\n"), None));
+        let mut wasm = WasmPlugins::new(Default::default(), None);
+        wasm.boot(&mut ed);
+        switch_keymap(&mut ed, plugin);
+        assert!(wasm.host().is_loaded(plugin), "{plugin}: {}", ed.message());
+
+        let tables = binding_tables(source);
+        assert!(!tables.is_empty(), "{plugin}: no binding tables found");
+        for (mode_name, binds) in tables {
+            let mode = ed.modes().id(mode_name).unwrap();
+            assert!(!binds.is_empty(), "{plugin}: empty {mode_name} table");
+            for (keys, cmd) in binds {
+                let name = cmd.split_whitespace().next().unwrap();
+                let want = ed.commands().base(name);
+                assert!(want.is_some(), "{plugin}: {mode_name} `{keys}` names unknown command {name:?}");
+                let seq = parse_sequence(&keys).unwrap_or_else(|e| panic!("{plugin}: bad keys {keys:?}: {e}"));
+                let got = ed.keymap().lookup(mode, &seq).map(|a| a.command);
+                assert_eq!(got, want, "{plugin}: {mode_name} `{keys}` should run {cmd:?}");
+            }
+        }
+    }
+}
+
+fn mode_name(ed: &Editor) -> String {
+    ed.modes().info(ed.input_mode()).unwrap().name.to_owned()
+}
+
+#[test]
+fn neovim_visual_mode_moves_acts_and_escapes() {
+    let mut ed = Editor::new_minimal(80, 24);
+    ed.open_document(Document::new(Text::from("abcdef\nnext\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    switch_keymap(&mut ed, "neovim-mode");
+
+    // `v` then `esc` comes back: extend mode has keys of its own.
+    press(&mut ed, "v");
+    assert_eq!(mode_name(&ed), "extend");
+    press(&mut ed, "esc");
+    assert_eq!(mode_name(&ed), "normal");
+
+    // `v l l d` deletes the three characters it covers, back in normal mode.
+    press(&mut ed, "v l l d");
+    assert_eq!(text(&ed), "def\nnext\n");
+    assert_eq!(mode_name(&ed), "normal");
+
+    // `v l y` yanks and leaves visual mode; `P` puts it back.
+    press(&mut ed, "v l y");
+    assert_eq!(mode_name(&ed), "normal");
+    press(&mut ed, "P");
+    assert_eq!(text(&ed), "dedef\nnext\n");
+}
+
+#[test]
+fn neovim_cc_empties_the_line_but_keeps_it() {
+    let mut ed = Editor::new_minimal(80, 24);
+    ed.open_document(Document::new(Text::from("first\n    second\nthird\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    switch_keymap(&mut ed, "neovim-mode");
+
+    press(&mut ed, "j l l c c");
+    assert_eq!(mode_name(&ed), "insert");
+    assert_eq!(text(&ed), "first\n    \nthird\n", "indent kept, line kept");
+    send_keys(&mut ed, "X");
+    assert_eq!(text(&ed), "first\n    X\nthird\n");
+    // One undo restores the line.
+    press(&mut ed, "esc u");
+    assert_eq!(text(&ed), "first\n    second\nthird\n");
+}
+
+#[test]
+fn quickfix_panel_reopens_after_its_pane_was_closed_directly() {
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.open_document(Document::new(Text::from("abc\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+
+    for round in 0..2 {
+        let _ = ed.run_named("qf-panel", &Context::default());
+        assert!(ed.panels().next().is_some(), "round {round}: one toggle opens the panel");
+        // The panel took the focus; closing its pane closes the panel.
+        let _ = ed.run_named("close-view", &Context::default());
+        assert!(ed.panels().next().is_none(), "round {round}: closing the pane closes it");
+    }
+    // And the toggle still closes a panel it opened.
+    let _ = ed.run_named("qf-panel", &Context::default());
+    let _ = ed.run_named("qf-panel", &Context::default());
+    assert!(ed.panels().next().is_none());
+}
+
+#[test]
+fn unknown_theme_names_keep_the_current_theme() {
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.open_document(Document::new(Text::from("abc\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let run = |ed: &mut Editor, cmd: &str, arg: &str| {
+        let _ = ed.run_named(cmd, &Context { arg: Some(arg), ..Context::default() });
+    };
+    let cmdline_style = |ed: &mut Editor| {
+        let _ = ed.run_named("command-line", &Context::default());
+        let style = ed.cmdline_appearance(ed.prompt().unwrap()).unwrap().style;
+        let _ = ed.run_named("prompt-cancel", &Context::default());
+        style
+    };
+
+    run(&mut ed, "cmdline-theme", "classic");
+    assert_eq!(cmdline_style(&mut ed).as_deref(), Some("classic"));
+    run(&mut ed, "cmdline-theme", "clasic");
+    assert!(ed.message().contains("unknown"), "{}", ed.message());
+    assert_eq!(cmdline_style(&mut ed).as_deref(), Some("classic"), "a typo changes nothing");
+
+    let ctx = StatuslineContext {
+        mode: "normal".into(),
+        pending: String::new(),
+        recording: None,
+        count: None,
+        document: "x".into(),
+        modified: false,
+        line: 1,
+        column: 1,
+        cursors: 1,
+        latency_us: None,
+        errors: 0,
+        warnings: 0,
+        message: String::new(),
+        language: None,
+        segments: Vec::new(),
+        width: 80,
+    };
+    run(&mut ed, "statusline-theme", "minimal");
+    let minimal = ed.render_statusline_layout(&ctx).unwrap().right.len();
+    run(&mut ed, "statusline-theme", "minimall");
+    assert!(ed.message().contains("unknown"), "{}", ed.message());
+    assert_eq!(ed.render_statusline_layout(&ctx).unwrap().right.len(), minimal);
+}
+
+#[test]
+fn workbench_local_keys_follow_the_pane_whose_toggle_set_them() {
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.open_document(Document::new(Text::from("TODO one\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let toggle = |ed: &mut Editor| {
+        let _ = ed.run_named("workbench-toggle-local-keys", &Context::default());
+        ed.message().to_owned()
+    };
+
+    let a = ed.focus().unwrap();
+    assert!(toggle(&mut ed).contains("ON"));
+    // The same buffer in a second pane: its toggle is its own.
+    let _ = ed.run_named("vsplit", &Context::default());
+    let b = ed.focus().unwrap();
+    assert_ne!(a, b);
+    assert!(toggle(&mut ed).contains("ON"), "b's first toggle turns b's keys on");
+    assert!(toggle(&mut ed).contains("OFF"));
+
+    // Pane `a` still has the keys its own toggle turned on.
+    ed.set_focus(a).unwrap();
+    press(&mut ed, "C-c t");
+    assert!(ed.message().contains("highlighted"), "{}", ed.message());
+    assert!(toggle(&mut ed).contains("OFF"));
+}
+
+#[test]
+fn a_keymap_that_fails_to_load_leaves_the_previous_one_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken-keymap.wasm");
+    std::fs::write(&broken, b"\0asm not really").unwrap();
+
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.open_document(Document::new(Text::from("abc\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let normal = ed.modes().id("normal").unwrap();
+    let w = parse_sequence("w").unwrap();
+
+    // A module that does not compile, then a plugin that is no keymap
+    // (and already loaded): each fails, and helix-mode keeps running.
+    for target in [broken.to_str().unwrap(), "workbench"] {
+        switch_keymap(&mut ed, target);
+        assert!(ed.message().contains("failed"), "{target}: {}", ed.message());
+        assert!(wasm.host().is_loaded("helix-mode"), "{target}: helix-mode restored");
+        assert!(ed.keymap().lookup(normal, &w).is_some(), "{target}: its keys are back");
+    }
+    // A later switch still replaces the restored keymap.
+    switch_keymap(&mut ed, "neovim-mode");
+    assert!(wasm.host().is_loaded("neovim-mode"));
+    assert!(!wasm.host().is_loaded("helix-mode"));
+}
+
+#[test]
+fn helix_select_mode_keeps_the_non_motion_keys() {
+    let mut ed = Editor::new_minimal(80, 24);
+    ed.open_document(Document::new(Text::from("one two three\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+
+    // `v` then `:` opens the command line, as in normal mode.
+    press(&mut ed, "v");
+    assert_eq!(mode_name(&ed), "extend");
+    press(&mut ed, ":");
+    assert!(ed.prompt().is_some(), "`:` works in select mode");
+    let _ = ed.run_named("prompt-cancel", &Context::default());
+
+    // `f` extends to the char (no labels in select mode), `d` deletes
+    // what it covers, `u` takes it back.
+    press(&mut ed, "esc v f t d");
+    assert_eq!(text(&ed), "wo three\n");
+    press(&mut ed, "u");
+    assert_eq!(text(&ed), "one two three\n");
+}
