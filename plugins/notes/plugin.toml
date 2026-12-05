@@ -1,0 +1,28 @@
+# notes (Stage 14): Obsidian-style markdown notes on `space n`: styling,
+# wikilinks (g f), backlinks, tags, daily notes, tasks, a reading view.
+# No grants by default; it needs the vault (option notes-dir, default
+# where Dragon started): [plugins.notes] allow = ["fs.read:.", "fs.write:.", "open:."]
+name = "notes"
+api = 1
+capabilities = ["fs.read:.", "fs.write:.", "open:."]
+commands = [
+    ["notes-find", "Find a note in the vault"],
+    ["notes-new", "Make a new note"],
+    ["notes-daily", "Open today's daily note"],
+    ["notes-backlinks", "Pick a note linking to this one"],
+    ["notes-tags", "Pick a tag, then a note with it"],
+    ["notes-link", "Insert a link to a note at the cursor"],
+    ["notes-task", "Toggle the task on each cursor's line"],
+    ["notes-preview", "Toggle the reading view of this note"],
+    ["notes-do", "A notes reading-view key's action (bound there)"],
+]
+keys = [
+    ["normal", "space n f", "notes-find"],
+    ["normal", "space n n", "notes-new"],
+    ["normal", "space n d", "notes-daily"],
+    ["normal", "space n b", "notes-backlinks"],
+    ["normal", "space n t", "notes-tags"],
+    ["normal", "space n l", "notes-link"],
+    ["normal", "space n x", "notes-task"],
+    ["normal", "space n p", "notes-preview"],
+]

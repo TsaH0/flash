@@ -1,0 +1,6 @@
+The reference fixture docs/reference/helix-25.07.1/keymap-default.rs.txt
+is distributed under the Mozilla Public License, v. 2.0. A copy of the
+license is in MPL-2.0.txt in this directory.
+
+Unmodified upstream source:
+https://github.com/helix-editor/helix/blob/25.07.1/helix-term/src/keymap/default.rs

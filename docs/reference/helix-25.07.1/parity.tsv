@@ -1,0 +1,762 @@
+# mode	keys	helix-command	class	target	today	gate	note
+normal	h	move_char_left	S	move-left	bound	11b-1	-
+normal	left	move_char_left	S	move-left	bound	11b-1	-
+normal	j	move_visual_line_down	S	move-visual-line-down	bound	11b-1	-
+normal	down	move_visual_line_down	S	move-visual-line-down	bound	11b-1	-
+normal	k	move_visual_line_up	S	move-visual-line-up	bound	11b-1	-
+normal	up	move_visual_line_up	S	move-visual-line-up	bound	11b-1	-
+normal	l	move_char_right	S	move-right	bound	11b-1	-
+normal	right	move_char_right	S	move-right	bound	11b-1	-
+normal	t	find_till_char	S	find-till-char	bound	11b-1	-
+normal	f	find_next_char	S	find-next-char	bound	11b-1	-
+normal	T	till_prev_char	S	till-prev-char	bound	11b-1	-
+normal	F	find_prev_char	S	find-prev-char	bound	11b-1	-
+normal	r	replace	S	replace-char	bound	11b-1	-
+normal	R	replace_with_yanked	S	replace-with-yanked	bound	11b-1	-
+normal	A-.	repeat_last_motion	S	repeat-last-motion	bound	11b-1	-
+normal	~	switch_case	S	switch-case	build	11b-1	-
+normal	`	switch_to_lowercase	S	switch-to-lowercase	build	11b-1	-
+normal	A-`	switch_to_uppercase	S	switch-to-uppercase	build	11b-1	-
+normal	home	goto_line_start	S	move-line-start	bound	11b-1	-
+normal	end	goto_line_end	S	move-line-last-char	rebind	11b-1	-
+normal	w	move_next_word_start	S	move-next-word-start	bound	11b-1	-
+normal	b	move_prev_word_start	S	move-prev-word-start	bound	11b-1	-
+normal	e	move_next_word_end	S	move-next-word-end	bound	11b-1	-
+normal	W	move_next_long_word_start	S	move-next-long-word-start	bound	11b-1	-
+normal	B	move_prev_long_word_start	S	move-prev-long-word-start	bound	11b-1	-
+normal	E	move_next_long_word_end	S	move-next-long-word-end	bound	11b-1	-
+normal	v	select_mode	S	extend-mode	bound	11b-1	-
+normal	G	goto_line	S	goto-line	bound	11b-1	-
+normal	g g	goto_file_start	S	goto-file-start	bound	11b-1	a count is a line number: 5 g g (behaviour test)
+normal	g |	goto_column	S	goto-column	bound	11b-1	-
+normal	g e	goto_last_line	S	goto-last-line	bound	11b-1	the synthetic row after a final newline is skipped (behaviour test)
+normal	g f	goto_file	P	goto-file	build	11b-1	local files only; Helix also opens URLs
+normal	g h	goto_line_start	S	move-line-start	bound	11b-1	-
+normal	g l	goto_line_end	S	move-line-last-char	rebind	11b-1	-
+normal	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	bound	11b-1	-
+normal	g d	goto_definition	S	goto-definition	bound	11b-1	-
+normal	g D	goto_declaration	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+normal	g y	goto_type_definition	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+normal	g r	goto_reference	S	goto-references	bound	11c-2	one server per document (DECISIONS 103)
+normal	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+normal	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
+normal	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
+normal	g b	goto_window_bottom	S	goto-window-bottom	bound	11b-1	-
+normal	g a	goto_last_accessed_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	g m	goto_last_modified_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	g n	goto_next_buffer	S	goto-next-buffer	bound	11b-1	-
+normal	g p	goto_previous_buffer	S	goto-previous-buffer	bound	11b-1	-
+normal	g k	move_line_up	S	move-line-up	bound	11b-1	-
+normal	g j	move_line_down	S	move-line-down	bound	11b-1	-
+normal	g .	goto_last_modification	S	goto-last-modification	bound	11b-1	-
+normal	g w	goto_word	S	goto-word	build	11b-2	-
+normal	:	command_mode	S	command-line	bound	11b-1	-
+normal	i	insert_mode	S	insert-mode	bound	11b-1	-
+normal	I	insert_at_line_start	S	insert-at-line-start	rebind	11b-1	-
+normal	a	append_mode	S	append-mode	bound	11b-1	-
+normal	A	insert_at_line_end	S	append-line-end	bound	11b-1	-
+normal	o	open_below	S	open-below	bound	11b-1	-
+normal	O	open_above	S	open-above	bound	11b-1	-
+normal	d	delete_selection	S	delete-selection	bound	11b-1	-
+normal	A-d	delete_selection_noyank	S	delete-selection-noyank	bound	11b-1	-
+normal	c	change_selection	S	change-selection	bound	11b-1	-
+normal	A-c	change_selection_noyank	S	change-selection-noyank	bound	11b-1	-
+normal	C	copy_selection_on_next_line	S	copy-selection-on-next-line	rebind	11b-1	-
+normal	A-C	copy_selection_on_prev_line	S	copy-selection-on-prev-line	rebind	11b-1	-
+normal	s	select_regex	S	select-regex	bound	11b-1	-
+normal	A-s	split_selection_on_newline	S	split-lines	bound	11b-1	-
+normal	A-minus	merge_selections	S	merge-selections	build	11b-1	-
+normal	A-_	merge_consecutive_selections	S	merge-consecutive-selections	build	11b-1	-
+normal	S	split_selection	S	split-regex	bound	11b-1	-
+normal	;	collapse_selection	S	collapse	bound	11b-1	-
+normal	A-;	flip_selections	S	flip-selections	build	11b-1	-
+normal	A-o	expand_selection	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-up	expand_selection	D	-	remove	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-i	shrink_selection	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-down	shrink_selection	D	-	remove	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-I	select_all_children	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-S-down	select_all_children	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-p	select_prev_sibling	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-left	select_prev_sibling	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-n	select_next_sibling	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-right	select_next_sibling	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-e	move_parent_node_end	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-b	move_parent_node_start	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	A-a	select_all_siblings	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+normal	%	select_all	S	select-all	bound	11b-1	-
+normal	x	extend_line_below	S	select-line	bound	11b-1	-
+normal	X	extend_to_line_bounds	E	select-line-upward	build	11b-2	owner: lines upward, x mirrored
+normal	A-x	shrink_to_line_bounds	S	shrink-to-line-bounds	build	11b-1	-
+normal	m m	match_brackets	P	match-brackets	build	11b-2	plain-text matching; Helix uses the syntax tree where it has one, so brackets inside strings and comments count here
+normal	m s	surround_add	S	surround-add	build	11b-2	-
+normal	m r	surround_replace	S	surround-replace	build	11b-2	-
+normal	m d	surround_delete	S	surround-delete	build	11b-2	-
+normal	m a	select_textobject_around	E	select-textobject-around	build	11b-2	owner: seek forward on the line
+normal	m i	select_textobject_inner	E	select-textobject-inner	build	11b-2	owner: seek forward on the line
+normal	[ d	goto_prev_diag	S	goto-prev-diag	build	11b-2	-
+normal	[ D	goto_first_diag	S	goto-first-diag	build	11b-2	-
+normal	[ g	goto_prev_change	D	-	unbound	-	needs version-control diff data; no stage
+normal	[ G	goto_first_change	D	-	unbound	-	needs version-control diff data; no stage
+normal	[ f	goto_prev_function	S	goto-prev-function	build	11b-2	-
+normal	[ t	goto_prev_class	S	goto-prev-class	build	11b-2	-
+normal	[ a	goto_prev_parameter	S	goto-prev-parameter	build	11b-2	-
+normal	[ c	goto_prev_comment	S	goto-prev-comment	build	11b-2	-
+normal	[ e	goto_prev_entry	S	goto-prev-entry	build	11b-2	-
+normal	[ T	goto_prev_test	S	goto-prev-test	build	11b-2	-
+normal	[ p	goto_prev_paragraph	S	goto-prev-paragraph	build	11b-2	-
+normal	[ space	add_newline_above	S	add-newline-above	build	11b-1	-
+normal	] d	goto_next_diag	S	goto-next-diag	build	11b-2	-
+normal	] D	goto_last_diag	S	goto-last-diag	build	11b-2	-
+normal	] g	goto_next_change	D	-	unbound	-	needs version-control diff data; no stage
+normal	] G	goto_last_change	D	-	unbound	-	needs version-control diff data; no stage
+normal	] f	goto_next_function	S	goto-next-function	build	11b-2	-
+normal	] t	goto_next_class	S	goto-next-class	build	11b-2	-
+normal	] a	goto_next_parameter	S	goto-next-parameter	build	11b-2	-
+normal	] c	goto_next_comment	S	goto-next-comment	build	11b-2	-
+normal	] e	goto_next_entry	S	goto-next-entry	build	11b-2	-
+normal	] T	goto_next_test	S	goto-next-test	build	11b-2	-
+normal	] p	goto_next_paragraph	S	goto-next-paragraph	build	11b-2	-
+normal	] space	add_newline_below	S	add-newline-below	build	11b-1	-
+normal	/	search	S	search	bound	11b-1	-
+normal	?	rsearch	S	search-backward	bound	11b-1	-
+normal	n	search_next	S	search-next	bound	11b-1	-
+normal	N	search_prev	S	search-previous	bound	11b-1	-
+normal	*	search_selection_detect_word_boundaries	S	search-selection-detect-word-boundaries	rebind	11b-1	-
+normal	A-*	search_selection	S	search-selection	build	11b-1	-
+normal	u	undo	S	undo	bound	11b-1	-
+normal	U	redo	S	redo	bound	11b-1	-
+normal	A-u	earlier	S	earlier	build	11b-1	-
+normal	A-U	later	S	later	build	11b-1	-
+normal	y	yank	S	copy	bound	11b-1	-
+normal	p	paste_after	S	paste-after	bound	11b-1	-
+normal	P	paste_before	S	paste-before	bound	11b-1	-
+normal	Q	record_macro	S	record-macro	build	11b-1	-
+normal	q	replay_macro	S	replay-macro	build	11b-1	-
+normal	>	indent	S	indent	build	11b-1	-
+normal	<	unindent	S	unindent	build	11b-1	-
+normal	=	format_selections	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+normal	J	join_selections	S	join-selections	build	11b-1	-
+normal	A-J	join_selections_space	S	join-selections-space	build	11b-1	-
+normal	K	keep_selections	S	keep-matching	bound	11b-1	-
+normal	A-K	remove_selections	S	remove-matching	bound	11b-1	-
+normal	,	keep_primary_selection	S	keep-primary	bound	11b-1	-
+normal	A-,	remove_primary_selection	S	remove-primary-selection	build	11b-1	-
+normal	&	align_selections	S	align-selections	build	11b-1	-
+normal	_	trim_selections	S	trim-selections	build	11b-1	-
+normal	(	rotate_selections_backward	S	rotate-primary-backward	bound	11b-1	-
+normal	)	rotate_selections_forward	S	rotate-primary-forward	bound	11b-1	-
+normal	A-(	rotate_selection_contents_backward	S	rotate-selection-contents-backward	build	11b-1	-
+normal	A-)	rotate_selection_contents_forward	S	rotate-selection-contents-forward	build	11b-1	-
+normal	A-:	ensure_selections_forward	S	ensure-selections-forward	build	11b-1	-
+normal	esc	normal_mode	P	filter-stop	bound	11c-1	stops a running filter first, else `normal-mode` (DECISIONS 092)
+normal	C-b	page_up	S	page-up	bound	11b-1	-
+normal	pageup	page_up	S	page-up	bound	11b-1	-
+normal	C-f	page_down	S	page-down	bound	11b-1	-
+normal	pagedown	page_down	S	page-down	bound	11b-1	-
+normal	C-u	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+normal	C-d	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+normal	C-w C-w	rotate_view	S	next-tile	build	11b-1	-
+normal	C-w w	rotate_view	S	next-tile	build	11b-1	-
+normal	C-w C-s	hsplit	S	split	build	11b-1	-
+normal	C-w s	hsplit	S	split	build	11b-1	-
+normal	C-w C-v	vsplit	S	vsplit	build	11b-1	-
+normal	C-w v	vsplit	S	vsplit	build	11b-1	-
+normal	C-w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	C-w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	C-w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
+normal	C-w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
+normal	C-w C-q	wclose	S	close-view	build	11b-1	-
+normal	C-w q	wclose	S	close-view	build	11b-1	-
+normal	C-w C-o	wonly	S	only	build	11b-1	-
+normal	C-w o	wonly	S	only	build	11b-1	-
+normal	C-w C-h	jump_view_left	S	jump-view-left	build	11b-1	-
+normal	C-w h	jump_view_left	S	jump-view-left	build	11b-1	-
+normal	C-w left	jump_view_left	S	jump-view-left	build	11b-1	-
+normal	C-w C-j	jump_view_down	S	jump-view-down	build	11b-1	-
+normal	C-w j	jump_view_down	S	jump-view-down	build	11b-1	-
+normal	C-w down	jump_view_down	S	jump-view-down	build	11b-1	-
+normal	C-w C-k	jump_view_up	S	jump-view-up	build	11b-1	-
+normal	C-w k	jump_view_up	S	jump-view-up	build	11b-1	-
+normal	C-w up	jump_view_up	S	jump-view-up	build	11b-1	-
+normal	C-w C-l	jump_view_right	S	jump-view-right	build	11b-1	-
+normal	C-w l	jump_view_right	S	jump-view-right	build	11b-1	-
+normal	C-w right	jump_view_right	S	jump-view-right	build	11b-1	-
+normal	C-w L	swap_view_right	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	C-w K	swap_view_up	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	C-w H	swap_view_left	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	C-w J	swap_view_down	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	C-w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
+normal	C-w n s	hsplit_new	S	hsplit-new	build	11b-1	-
+normal	C-w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
+normal	C-w n v	vsplit_new	S	vsplit-new	build	11b-1	-
+normal	C-c	toggle_comments	P	toggle-comments	rebind	11b-2	line comments only; Helix can choose block comments where a language has them
+normal	C-i	jump_forward	S	jump-forward	build	11b-1	-
+normal	tab	jump_forward	S	jump-forward	build	11b-1	-
+normal	C-o	jump_backward	S	jump-backward	rebind	11b-1	-
+normal	C-s	save_selection	S	save-selection	rebind	11b-1	-
+normal	space f	file_picker	P	picker-files	bound	11c-2	Helix's %column filters and its ignore files in its config dir and .helix/ignore are not read (DECISIONS 103, 107)
+normal	space F	file_picker_in_current_directory	P	picker-files-here	bound	11c-2	Helix's %column filters and its ignore files in its config dir and .helix/ignore are not read (DECISIONS 103, 107)
+normal	space e	file_explorer	D	-	unbound	-	no file explorer in any stage
+normal	space E	file_explorer_in_current_buffer_directory	D	-	unbound	-	no file explorer in any stage
+normal	space b	buffer_picker	P	picker-buffers	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+normal	space j	jumplist_picker	P	picker-jumps	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+normal	space s	symbol_picker	P	picker-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
+normal	space S	workspace_symbol_picker	P	picker-workspace-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
+normal	space d	diagnostics_picker	P	picker-diagnostics	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+normal	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Dragon keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
+normal	space g	changed_file_picker	D	-	unbound	-	needs version-control diff data; no stage
+normal	space a	code_action	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+normal	space '	last_picker	S	picker-last	bound	11c-2	-
+normal	space G l	dap_launch	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G r	dap_restart	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G b	dap_toggle_breakpoint	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G c	dap_continue	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G h	dap_pause	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G i	dap_step_in	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G o	dap_step_out	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G n	dap_next	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G v	dap_variables	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G t	dap_terminate	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G C-c	dap_edit_condition	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G C-l	dap_edit_log	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G s t	dap_switch_thread	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G s f	dap_switch_stack_frame	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G e	dap_enable_exceptions	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space G E	dap_disable_exceptions	D	-	unbound	-	no debugger (DAP) in any stage
+normal	space w C-w	rotate_view	S	next-tile	build	11b-1	-
+normal	space w w	rotate_view	S	next-tile	build	11b-1	-
+normal	space w C-s	hsplit	S	split	build	11b-1	-
+normal	space w s	hsplit	S	split	build	11b-1	-
+normal	space w C-v	vsplit	S	vsplit	build	11b-1	-
+normal	space w v	vsplit	S	vsplit	build	11b-1	-
+normal	space w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	space w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	space w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
+normal	space w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
+normal	space w C-q	wclose	S	close-view	build	11b-1	-
+normal	space w q	wclose	S	close-view	build	11b-1	-
+normal	space w C-o	wonly	S	only	build	11b-1	-
+normal	space w o	wonly	S	only	build	11b-1	-
+normal	space w C-h	jump_view_left	S	jump-view-left	build	11b-1	-
+normal	space w h	jump_view_left	S	jump-view-left	build	11b-1	-
+normal	space w left	jump_view_left	S	jump-view-left	build	11b-1	-
+normal	space w C-j	jump_view_down	S	jump-view-down	build	11b-1	-
+normal	space w j	jump_view_down	S	jump-view-down	build	11b-1	-
+normal	space w down	jump_view_down	S	jump-view-down	build	11b-1	-
+normal	space w C-k	jump_view_up	S	jump-view-up	build	11b-1	-
+normal	space w k	jump_view_up	S	jump-view-up	build	11b-1	-
+normal	space w up	jump_view_up	S	jump-view-up	build	11b-1	-
+normal	space w C-l	jump_view_right	S	jump-view-right	build	11b-1	-
+normal	space w l	jump_view_right	S	jump-view-right	build	11b-1	-
+normal	space w right	jump_view_right	S	jump-view-right	build	11b-1	-
+normal	space w H	swap_view_left	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	space w J	swap_view_down	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	space w K	swap_view_up	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	space w L	swap_view_right	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	space w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
+normal	space w n s	hsplit_new	S	hsplit-new	build	11b-1	-
+normal	space w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
+normal	space w n v	vsplit_new	S	vsplit-new	build	11b-1	-
+normal	space y	yank_to_clipboard	S	yank-to-clipboard	bound	11b-1	-
+normal	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboard	bound	11b-1	-
+normal	space p	paste_clipboard_after	S	paste-clipboard-after	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+normal	space P	paste_clipboard_before	S	paste-clipboard-before	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+normal	space R	replace_selections_with_clipboard	S	replace-selections-with-clipboard	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+normal	space /	global_search	P	picker-global-search	bound	11c-2	no history register; Helix's %column filters and its config-dir and .helix ignore files are not read (DECISIONS 103, 111)
+normal	space k	hover	S	hover	bound	11b-1	-
+normal	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+normal	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+normal	space c	toggle_comments	R	-	unbound	11b-2	owner 2026-12-02: moved to space m; space c p is the CP plugin's prefix
+normal	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
+normal	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
+normal	space ?	command_palette	P	picker-commands	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+normal	z z	align_view_center	S	align-view-center	bound	11b-1	-
+normal	z c	align_view_center	S	align-view-center	bound	11b-1	-
+normal	z t	align_view_top	S	align-view-top	bound	11b-1	-
+normal	z b	align_view_bottom	S	align-view-bottom	bound	11b-1	-
+normal	z m	align_view_middle	S	align-view-middle	bound	11b-1	-
+normal	z k	scroll_up	S	scroll-up	bound	11b-1	-
+normal	z up	scroll_up	S	scroll-up	bound	11b-1	-
+normal	z j	scroll_down	S	scroll-down	bound	11b-1	-
+normal	z down	scroll_down	S	scroll-down	bound	11b-1	-
+normal	z C-b	page_up	S	page-up	bound	11b-1	-
+normal	z pageup	page_up	S	page-up	bound	11b-1	-
+normal	z C-f	page_down	S	page-down	bound	11b-1	-
+normal	z pagedown	page_down	S	page-down	bound	11b-1	-
+normal	z C-u	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+normal	z backspace	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+normal	z C-d	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+normal	z space	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+normal	z /	search	S	search	bound	11b-1	-
+normal	z ?	rsearch	S	search-backward	bound	11b-1	-
+normal	z n	search_next	S	search-next	bound	11b-1	-
+normal	z N	search_prev	S	search-previous	bound	11b-1	-
+normal	Z z	align_view_center	S	align-view-center	build	11b-1	-
+normal	Z c	align_view_center	S	align-view-center	build	11b-1	-
+normal	Z t	align_view_top	S	align-view-top	build	11b-1	-
+normal	Z b	align_view_bottom	S	align-view-bottom	build	11b-1	-
+normal	Z m	align_view_middle	S	align-view-middle	build	11b-1	-
+normal	Z k	scroll_up	S	scroll-up	build	11b-1	-
+normal	Z up	scroll_up	S	scroll-up	build	11b-1	-
+normal	Z j	scroll_down	S	scroll-down	build	11b-1	-
+normal	Z down	scroll_down	S	scroll-down	build	11b-1	-
+normal	Z C-b	page_up	S	page-up	build	11b-1	-
+normal	Z pageup	page_up	S	page-up	build	11b-1	-
+normal	Z C-f	page_down	S	page-down	build	11b-1	-
+normal	Z pagedown	page_down	S	page-down	build	11b-1	-
+normal	Z C-u	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
+normal	Z backspace	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
+normal	Z C-d	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
+normal	Z space	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
+normal	Z /	search	S	search	build	11b-1	-
+normal	Z ?	rsearch	S	search-backward	build	11b-1	-
+normal	Z n	search_next	S	search-next	build	11b-1	-
+normal	Z N	search_prev	S	search-previous	build	11b-1	-
+normal	"	select_register	S	select-register	bound	11b-1	-
+normal	|	shell_pipe	P	shell-pipe	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+normal	A-|	shell_pipe_to	P	shell-pipe-to	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+normal	!	shell_insert_output	P	shell-insert-output	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+normal	A-!	shell_append_output	P	shell-append-output	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+normal	$	shell_keep_pipe	P	shell-keep-pipe	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+normal	C-z	suspend	S	suspend	bound	11b-1	-
+normal	C-a	increment	P	increment	build	11b-1	integers only; Helix also increments dates and times
+normal	C-x	decrement	P	decrement	rebind	11b-1	integers only; Helix also decrements dates and times
+select	h	extend_char_left	S	extend-left	bound	11b-1	-
+select	left	extend_char_left	S	extend-left	bound	11b-1	-
+select	j	extend_visual_line_down	S	extend-visual-line-down	bound	11b-1	-
+select	down	extend_visual_line_down	S	extend-visual-line-down	bound	11b-1	-
+select	k	extend_visual_line_up	S	extend-visual-line-up	bound	11b-1	-
+select	up	extend_visual_line_up	S	extend-visual-line-up	bound	11b-1	-
+select	l	extend_char_right	S	extend-right	bound	11b-1	-
+select	right	extend_char_right	S	extend-right	bound	11b-1	-
+select	t	extend_till_char	S	extend-till-char	bound	11b-1	-
+select	f	extend_next_char	S	extend-next-char	bound	11b-1	-
+select	T	extend_till_prev_char	S	extend-till-prev-char	bound	11b-1	-
+select	F	extend_prev_char	S	extend-prev-char	bound	11b-1	-
+select	r	replace	S	replace-char	bound	11b-1	-
+select	R	replace_with_yanked	S	replace-with-yanked	bound	11b-1	-
+select	A-.	repeat_last_motion	S	repeat-last-motion	bound	11b-1	-
+select	~	switch_case	S	switch-case	build	11b-1	-
+select	`	switch_to_lowercase	S	switch-to-lowercase	build	11b-1	-
+select	A-`	switch_to_uppercase	S	switch-to-uppercase	build	11b-1	-
+select	home	extend_to_line_start	S	extend-line-start	bound	11b-1	-
+select	end	extend_to_line_end	S	extend-line-last-char	rebind	11b-1	-
+select	w	extend_next_word_start	S	extend-next-word-start	bound	11b-1	-
+select	b	extend_prev_word_start	S	extend-prev-word-start	bound	11b-1	-
+select	e	extend_next_word_end	S	extend-next-word-end	bound	11b-1	-
+select	W	extend_next_long_word_start	S	extend-next-long-word-start	bound	11b-1	-
+select	B	extend_prev_long_word_start	S	extend-prev-long-word-start	bound	11b-1	-
+select	E	extend_next_long_word_end	S	extend-next-long-word-end	bound	11b-1	-
+select	v	normal_mode	S	normal-mode	bound	11b-1	-
+select	G	goto_line	S	goto-line	bound	11b-1	-
+select	g g	extend_to_file_start	S	extend-to-file-start	bound	11b-1	-
+select	g |	extend_to_column	S	extend-to-column	bound	11b-1	-
+select	g e	extend_to_last_line	S	extend-to-last-line	bound	11b-1	-
+select	g f	goto_file	P	goto-file	build	11b-1	local files only; Helix also opens URLs
+select	g h	goto_line_start	S	move-line-start	bound	11b-1	-
+select	g l	goto_line_end	S	move-line-last-char	rebind	11b-1	-
+select	g s	goto_first_nonwhitespace	S	goto-first-nonwhitespace	bound	11b-1	-
+select	g d	goto_definition	S	goto-definition	bound	11b-1	-
+select	g D	goto_declaration	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+select	g y	goto_type_definition	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+select	g r	goto_reference	S	goto-references	bound	11c-2	one server per document (DECISIONS 103)
+select	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+select	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
+select	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
+select	g b	goto_window_bottom	S	goto-window-bottom	bound	11b-1	-
+select	g a	goto_last_accessed_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	g m	goto_last_modified_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	g n	goto_next_buffer	S	goto-next-buffer	bound	11b-1	-
+select	g p	goto_previous_buffer	S	goto-previous-buffer	bound	11b-1	-
+select	g k	extend_line_up	S	extend-line-up	bound	11b-1	-
+select	g j	extend_line_down	S	extend-line-down	bound	11b-1	-
+select	g .	goto_last_modification	S	goto-last-modification	bound	11b-1	-
+select	g w	extend_to_word	S	extend-to-word	build	11b-2	-
+select	:	command_mode	S	command-line	bound	11b-1	-
+select	i	insert_mode	S	insert-mode	build	11b-1	-
+select	I	insert_at_line_start	S	insert-at-line-start	build	11b-1	-
+select	a	append_mode	S	append-mode	build	11b-1	-
+select	A	insert_at_line_end	S	append-line-end	build	11b-1	-
+select	o	open_below	S	open-below	build	11b-1	-
+select	O	open_above	S	open-above	build	11b-1	-
+select	d	delete_selection	S	delete-selection	bound	11b-1	-
+select	A-d	delete_selection_noyank	S	delete-selection-noyank	bound	11b-1	-
+select	c	change_selection	S	change-selection	bound	11b-1	-
+select	A-c	change_selection_noyank	S	change-selection-noyank	bound	11b-1	-
+select	C	copy_selection_on_next_line	S	copy-selection-on-next-line	build	11b-1	-
+select	A-C	copy_selection_on_prev_line	S	copy-selection-on-prev-line	build	11b-1	-
+select	s	select_regex	S	select-regex	bound	11b-1	-
+select	A-s	split_selection_on_newline	S	split-lines	bound	11b-1	-
+select	A-minus	merge_selections	S	merge-selections	build	11b-1	-
+select	A-_	merge_consecutive_selections	S	merge-consecutive-selections	build	11b-1	-
+select	S	split_selection	S	split-regex	bound	11b-1	-
+select	;	collapse_selection	S	collapse	bound	11b-1	-
+select	A-;	flip_selections	S	flip-selections	build	11b-1	-
+select	A-o	expand_selection	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-up	expand_selection	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-i	shrink_selection	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-down	shrink_selection	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-I	select_all_children	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-S-down	select_all_children	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-p	select_prev_sibling	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-left	select_prev_sibling	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-n	select_next_sibling	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-right	select_next_sibling	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-e	extend_parent_node_end	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-b	extend_parent_node_start	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	A-a	select_all_siblings	D	-	unbound	-	syntax-tree nodes on the main thread (Stage 9 parses on a worker); no stage
+select	%	select_all	S	select-all	bound	11b-1	-
+select	x	extend_line_below	S	select-line	bound	11b-1	-
+select	X	extend_to_line_bounds	E	select-line-upward	build	11b-2	owner: lines upward, x mirrored
+select	A-x	shrink_to_line_bounds	S	shrink-to-line-bounds	build	11b-1	-
+select	m m	match_brackets	P	match-brackets	build	11b-2	plain-text matching; Helix uses the syntax tree where it has one, so brackets inside strings and comments count here
+select	m s	surround_add	S	surround-add	build	11b-2	-
+select	m r	surround_replace	S	surround-replace	build	11b-2	-
+select	m d	surround_delete	S	surround-delete	build	11b-2	-
+select	m a	select_textobject_around	E	select-textobject-around	build	11b-2	owner: seek forward on the line
+select	m i	select_textobject_inner	E	select-textobject-inner	build	11b-2	owner: seek forward on the line
+select	[ d	goto_prev_diag	S	goto-prev-diag	build	11b-2	-
+select	[ D	goto_first_diag	S	goto-first-diag	build	11b-2	-
+select	[ g	goto_prev_change	D	-	unbound	-	needs version-control diff data; no stage
+select	[ G	goto_first_change	D	-	unbound	-	needs version-control diff data; no stage
+select	[ f	goto_prev_function	S	goto-prev-function	build	11b-2	-
+select	[ t	goto_prev_class	S	goto-prev-class	build	11b-2	-
+select	[ a	goto_prev_parameter	S	goto-prev-parameter	build	11b-2	-
+select	[ c	goto_prev_comment	S	goto-prev-comment	build	11b-2	-
+select	[ e	goto_prev_entry	S	goto-prev-entry	build	11b-2	-
+select	[ T	goto_prev_test	S	goto-prev-test	build	11b-2	-
+select	[ p	goto_prev_paragraph	S	goto-prev-paragraph	build	11b-2	-
+select	[ space	add_newline_above	S	add-newline-above	build	11b-1	-
+select	] d	goto_next_diag	S	goto-next-diag	build	11b-2	-
+select	] D	goto_last_diag	S	goto-last-diag	build	11b-2	-
+select	] g	goto_next_change	D	-	unbound	-	needs version-control diff data; no stage
+select	] G	goto_last_change	D	-	unbound	-	needs version-control diff data; no stage
+select	] f	goto_next_function	S	goto-next-function	build	11b-2	-
+select	] t	goto_next_class	S	goto-next-class	build	11b-2	-
+select	] a	goto_next_parameter	S	goto-next-parameter	build	11b-2	-
+select	] c	goto_next_comment	S	goto-next-comment	build	11b-2	-
+select	] e	goto_next_entry	S	goto-next-entry	build	11b-2	-
+select	] T	goto_next_test	S	goto-next-test	build	11b-2	-
+select	] p	goto_next_paragraph	S	goto-next-paragraph	build	11b-2	-
+select	] space	add_newline_below	S	add-newline-below	build	11b-1	-
+select	/	search	S	search	bound	11b-1	-
+select	?	rsearch	S	search-backward	bound	11b-1	-
+select	n	extend_search_next	S	extend-search-next	bound	11b-1	-
+select	N	extend_search_prev	S	extend-search-previous	bound	11b-1	-
+select	*	search_selection_detect_word_boundaries	S	search-selection-detect-word-boundaries	rebind	11b-1	-
+select	A-*	search_selection	S	search-selection	build	11b-1	-
+select	u	undo	S	undo	build	11b-1	-
+select	U	redo	S	redo	build	11b-1	-
+select	A-u	earlier	S	earlier	build	11b-1	-
+select	A-U	later	S	later	build	11b-1	-
+select	y	yank	S	copy	bound	11b-1	-
+select	p	paste_after	S	paste-after	bound	11b-1	-
+select	P	paste_before	S	paste-before	bound	11b-1	-
+select	Q	record_macro	S	record-macro	build	11b-1	-
+select	q	replay_macro	S	replay-macro	build	11b-1	-
+select	>	indent	S	indent	build	11b-1	-
+select	<	unindent	S	unindent	build	11b-1	-
+select	=	format_selections	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+select	J	join_selections	S	join-selections	build	11b-1	-
+select	A-J	join_selections_space	S	join-selections-space	build	11b-1	-
+select	K	keep_selections	S	keep-matching	bound	11b-1	-
+select	A-K	remove_selections	S	remove-matching	bound	11b-1	-
+select	,	keep_primary_selection	S	keep-primary	bound	11b-1	-
+select	A-,	remove_primary_selection	S	remove-primary-selection	build	11b-1	-
+select	&	align_selections	S	align-selections	build	11b-1	-
+select	_	trim_selections	S	trim-selections	build	11b-1	-
+select	(	rotate_selections_backward	S	rotate-primary-backward	bound	11b-1	-
+select	)	rotate_selections_forward	S	rotate-primary-forward	bound	11b-1	-
+select	A-(	rotate_selection_contents_backward	S	rotate-selection-contents-backward	build	11b-1	-
+select	A-)	rotate_selection_contents_forward	S	rotate-selection-contents-forward	build	11b-1	-
+select	A-:	ensure_selections_forward	S	ensure-selections-forward	build	11b-1	-
+select	esc	exit_select_mode	S	normal-mode	bound	11b-1	-
+select	C-b	page_up	S	page-up	bound	11b-1	-
+select	pageup	page_up	S	page-up	bound	11b-1	-
+select	C-f	page_down	S	page-down	bound	11b-1	-
+select	pagedown	page_down	S	page-down	bound	11b-1	-
+select	C-u	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+select	C-d	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+select	C-w C-w	rotate_view	S	next-tile	build	11b-1	-
+select	C-w w	rotate_view	S	next-tile	build	11b-1	-
+select	C-w C-s	hsplit	S	split	build	11b-1	-
+select	C-w s	hsplit	S	split	build	11b-1	-
+select	C-w C-v	vsplit	S	vsplit	build	11b-1	-
+select	C-w v	vsplit	S	vsplit	build	11b-1	-
+select	C-w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	C-w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	C-w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
+select	C-w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
+select	C-w C-q	wclose	S	close-view	build	11b-1	-
+select	C-w q	wclose	S	close-view	build	11b-1	-
+select	C-w C-o	wonly	S	only	build	11b-1	-
+select	C-w o	wonly	S	only	build	11b-1	-
+select	C-w C-h	jump_view_left	S	jump-view-left	build	11b-1	-
+select	C-w h	jump_view_left	S	jump-view-left	build	11b-1	-
+select	C-w left	jump_view_left	S	jump-view-left	build	11b-1	-
+select	C-w C-j	jump_view_down	S	jump-view-down	build	11b-1	-
+select	C-w j	jump_view_down	S	jump-view-down	build	11b-1	-
+select	C-w down	jump_view_down	S	jump-view-down	build	11b-1	-
+select	C-w C-k	jump_view_up	S	jump-view-up	build	11b-1	-
+select	C-w k	jump_view_up	S	jump-view-up	build	11b-1	-
+select	C-w up	jump_view_up	S	jump-view-up	build	11b-1	-
+select	C-w C-l	jump_view_right	S	jump-view-right	build	11b-1	-
+select	C-w l	jump_view_right	S	jump-view-right	build	11b-1	-
+select	C-w right	jump_view_right	S	jump-view-right	build	11b-1	-
+select	C-w L	swap_view_right	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	C-w K	swap_view_up	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	C-w H	swap_view_left	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	C-w J	swap_view_down	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	C-w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
+select	C-w n s	hsplit_new	S	hsplit-new	build	11b-1	-
+select	C-w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
+select	C-w n v	vsplit_new	S	vsplit-new	build	11b-1	-
+select	C-c	toggle_comments	P	toggle-comments	build	11b-2	line comments only; Helix can choose block comments where a language has them
+select	C-i	jump_forward	S	jump-forward	build	11b-1	-
+select	tab	jump_forward	S	jump-forward	build	11b-1	-
+select	C-o	jump_backward	S	jump-backward	build	11b-1	-
+select	C-s	save_selection	S	save-selection	rebind	11b-1	-
+select	space f	file_picker	P	picker-files	bound	11c-2	Helix's %column filters and its ignore files in its config dir and .helix/ignore are not read (DECISIONS 103, 107)
+select	space F	file_picker_in_current_directory	P	picker-files-here	bound	11c-2	Helix's %column filters and its ignore files in its config dir and .helix/ignore are not read (DECISIONS 103, 107)
+select	space e	file_explorer	D	-	unbound	-	no file explorer in any stage
+select	space E	file_explorer_in_current_buffer_directory	D	-	unbound	-	no file explorer in any stage
+select	space b	buffer_picker	P	picker-buffers	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+select	space j	jumplist_picker	P	picker-jumps	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+select	space s	symbol_picker	P	picker-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
+select	space S	workspace_symbol_picker	P	picker-workspace-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
+select	space d	diagnostics_picker	P	picker-diagnostics	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+select	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Dragon keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
+select	space g	changed_file_picker	D	-	unbound	-	needs version-control diff data; no stage
+select	space a	code_action	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+select	space '	last_picker	S	picker-last	bound	11c-2	-
+select	space G l	dap_launch	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G r	dap_restart	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G b	dap_toggle_breakpoint	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G c	dap_continue	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G h	dap_pause	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G i	dap_step_in	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G o	dap_step_out	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G n	dap_next	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G v	dap_variables	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G t	dap_terminate	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G C-c	dap_edit_condition	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G C-l	dap_edit_log	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G s t	dap_switch_thread	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G s f	dap_switch_stack_frame	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G e	dap_enable_exceptions	D	-	unbound	-	no debugger (DAP) in any stage
+select	space G E	dap_disable_exceptions	D	-	unbound	-	no debugger (DAP) in any stage
+select	space w C-w	rotate_view	S	next-tile	build	11b-1	-
+select	space w w	rotate_view	S	next-tile	build	11b-1	-
+select	space w C-s	hsplit	S	split	build	11b-1	-
+select	space w s	hsplit	S	split	build	11b-1	-
+select	space w C-v	vsplit	S	vsplit	build	11b-1	-
+select	space w v	vsplit	S	vsplit	build	11b-1	-
+select	space w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	space w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	space w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
+select	space w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
+select	space w C-q	wclose	S	close-view	build	11b-1	-
+select	space w q	wclose	S	close-view	build	11b-1	-
+select	space w C-o	wonly	S	only	build	11b-1	-
+select	space w o	wonly	S	only	build	11b-1	-
+select	space w C-h	jump_view_left	S	jump-view-left	build	11b-1	-
+select	space w h	jump_view_left	S	jump-view-left	build	11b-1	-
+select	space w left	jump_view_left	S	jump-view-left	build	11b-1	-
+select	space w C-j	jump_view_down	S	jump-view-down	build	11b-1	-
+select	space w j	jump_view_down	S	jump-view-down	build	11b-1	-
+select	space w down	jump_view_down	S	jump-view-down	build	11b-1	-
+select	space w C-k	jump_view_up	S	jump-view-up	build	11b-1	-
+select	space w k	jump_view_up	S	jump-view-up	build	11b-1	-
+select	space w up	jump_view_up	S	jump-view-up	build	11b-1	-
+select	space w C-l	jump_view_right	S	jump-view-right	build	11b-1	-
+select	space w l	jump_view_right	S	jump-view-right	build	11b-1	-
+select	space w right	jump_view_right	S	jump-view-right	build	11b-1	-
+select	space w H	swap_view_left	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	space w J	swap_view_down	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	space w K	swap_view_up	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	space w L	swap_view_right	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	space w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
+select	space w n s	hsplit_new	S	hsplit-new	build	11b-1	-
+select	space w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
+select	space w n v	vsplit_new	S	vsplit-new	build	11b-1	-
+select	space y	yank_to_clipboard	S	yank-to-clipboard	bound	11b-1	-
+select	space Y	yank_main_selection_to_clipboard	S	yank-main-selection-to-clipboard	bound	11b-1	-
+select	space p	paste_clipboard_after	S	paste-clipboard-after	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+select	space P	paste_clipboard_before	S	paste-clipboard-before	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+select	space R	replace_selections_with_clipboard	S	replace-selections-with-clipboard	bound	11b-1	bound with the clipboard reader (DECISIONS 166); the terminal has none yet
+select	space /	global_search	P	picker-global-search	bound	11c-2	no history register; Helix's %column filters and its config-dir and .helix ignore files are not read (DECISIONS 103, 111)
+select	space k	hover	S	hover	build	11b-1	-
+select	space r	rename_symbol	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+select	space h	select_references_to_symbol_under_cursor	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
+select	space c	toggle_comments	R	-	unbound	11b-2	owner 2026-12-02: moved to space m; space c p is the CP plugin's prefix
+select	space C	toggle_block_comments	D	-	unbound	-	needs block-comment tokens per language; no stage
+select	space A-c	toggle_line_comments	S	toggle-line-comments	build	11b-2	-
+select	space ?	command_palette	P	picker-commands	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
+select	z z	align_view_center	S	align-view-center	bound	11b-1	-
+select	z c	align_view_center	S	align-view-center	bound	11b-1	-
+select	z t	align_view_top	S	align-view-top	bound	11b-1	-
+select	z b	align_view_bottom	S	align-view-bottom	bound	11b-1	-
+select	z m	align_view_middle	S	align-view-middle	bound	11b-1	-
+select	z k	scroll_up	S	scroll-up	bound	11b-1	-
+select	z up	scroll_up	S	scroll-up	bound	11b-1	-
+select	z j	scroll_down	S	scroll-down	bound	11b-1	-
+select	z down	scroll_down	S	scroll-down	bound	11b-1	-
+select	z C-b	page_up	S	page-up	bound	11b-1	-
+select	z pageup	page_up	S	page-up	bound	11b-1	-
+select	z C-f	page_down	S	page-down	bound	11b-1	-
+select	z pagedown	page_down	S	page-down	bound	11b-1	-
+select	z C-u	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+select	z backspace	page_cursor_half_up	S	page-cursor-half-up	bound	11b-1	-
+select	z C-d	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+select	z space	page_cursor_half_down	S	page-cursor-half-down	bound	11b-1	-
+select	z /	search	S	search	bound	11b-1	-
+select	z ?	rsearch	S	search-backward	bound	11b-1	-
+select	z n	search_next	S	search-next	bound	11b-1	-
+select	z N	search_prev	S	search-previous	bound	11b-1	-
+select	Z z	align_view_center	S	align-view-center	build	11b-1	-
+select	Z c	align_view_center	S	align-view-center	build	11b-1	-
+select	Z t	align_view_top	S	align-view-top	build	11b-1	-
+select	Z b	align_view_bottom	S	align-view-bottom	build	11b-1	-
+select	Z m	align_view_middle	S	align-view-middle	build	11b-1	-
+select	Z k	scroll_up	S	scroll-up	build	11b-1	-
+select	Z up	scroll_up	S	scroll-up	build	11b-1	-
+select	Z j	scroll_down	S	scroll-down	build	11b-1	-
+select	Z down	scroll_down	S	scroll-down	build	11b-1	-
+select	Z C-b	page_up	S	page-up	build	11b-1	-
+select	Z pageup	page_up	S	page-up	build	11b-1	-
+select	Z C-f	page_down	S	page-down	build	11b-1	-
+select	Z pagedown	page_down	S	page-down	build	11b-1	-
+select	Z C-u	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
+select	Z backspace	page_cursor_half_up	S	page-cursor-half-up	build	11b-1	-
+select	Z C-d	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
+select	Z space	page_cursor_half_down	S	page-cursor-half-down	build	11b-1	-
+select	Z /	search	S	search	build	11b-1	-
+select	Z ?	rsearch	S	search-backward	build	11b-1	-
+select	Z n	search_next	S	search-next	build	11b-1	-
+select	Z N	search_prev	S	search-previous	build	11b-1	-
+select	"	select_register	S	select-register	bound	11b-1	-
+select	|	shell_pipe	P	shell-pipe	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+select	A-|	shell_pipe_to	P	shell-pipe-to	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+select	!	shell_insert_output	P	shell-insert-output	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+select	A-!	shell_append_output	P	shell-append-output	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+select	$	shell_keep_pipe	P	shell-keep-pipe	bound	11c-1	stdout only; a non-zero exit fails (DECISIONS 092)
+select	C-z	suspend	S	suspend	bound	11b-1	-
+select	C-a	increment	P	increment	build	11b-1	integers only; Helix also increments dates and times
+select	C-x	decrement	P	decrement	build	11b-1	integers only; Helix also decrements dates and times
+insert	esc	normal_mode	S	normal-mode	bound	11b-1	-
+insert	C-s	commit_undo_checkpoint	S	commit-undo-checkpoint	rebind	11b-1	-
+insert	C-x	completion	S	complete	rebind	11b-1	-
+insert	C-r	insert_register	S	insert-register	bound	11b-1	-
+insert	C-w	delete_word_backward	S	delete-word-backward	rebind	11b-1	-
+insert	A-backspace	delete_word_backward	S	delete-word-backward	build	11b-1	-
+insert	A-d	delete_word_forward	S	delete-word-forward	build	11b-1	-
+insert	A-del	delete_word_forward	S	delete-word-forward	build	11b-1	-
+insert	C-u	kill_to_line_start	S	kill-to-line-start	build	11b-1	-
+insert	C-k	kill_to_line_end	S	kill-to-line-end	build	11b-1	-
+insert	C-h	delete_char_backward	S	delete-backward	build	11b-1	-
+insert	backspace	delete_char_backward	S	delete-backward	bound	11b-1	-
+insert	S-backspace	delete_char_backward	S	delete-backward	build	11b-1	-
+insert	C-d	delete_char_forward	S	delete-forward	build	11b-1	-
+insert	del	delete_char_forward	S	delete-forward	bound	11b-1	-
+insert	C-j	insert_newline	S	insert-newline	build	11b-1	-
+insert	ret	insert_newline	S	insert-newline	bound	11b-1	-
+insert	tab	smart_tab	E	insert-tab	bound	11b-1	PLAN 11b: Dragon keeps insert-tab (the completion layer keeps tab); smart_tab (snippet tabstops, parent node end) is not matched
+insert	S-tab	insert_tab	S	insert-tab	build	11b-1	-
+insert	up	move_visual_line_up	S	move-visual-line-up	bound	11b-1	-
+insert	down	move_visual_line_down	S	move-visual-line-down	bound	11b-1	-
+insert	left	move_char_left	S	move-left	bound	11b-1	-
+insert	right	move_char_right	S	move-right	bound	11b-1	-
+insert	pageup	page_up	S	page-up	bound	11b-1	-
+insert	pagedown	page_down	S	page-down	bound	11b-1	-
+insert	home	goto_line_start	S	move-line-start	bound	11b-1	-
+insert	end	goto_line_end_newline	S	goto-line-end-newline	bound	11b-1	-
+# dragon-only (kept or added; owner decisions)
+normal	H	-	F	move-line-first-nonblank	bound	11b-1	-
+normal	L	-	F	move-line-last-char	bound	11b-1	-
+normal	1	-	F	count 1	bound	11b-1	-
+normal	2	-	F	count 2	bound	11b-1	-
+normal	3	-	F	count 3	bound	11b-1	-
+normal	4	-	F	count 4	bound	11b-1	-
+normal	5	-	F	count 5	bound	11b-1	-
+normal	6	-	F	count 6	bound	11b-1	-
+normal	7	-	F	count 7	bound	11b-1	-
+normal	8	-	F	count 8	bound	11b-1	-
+normal	9	-	F	count 9	bound	11b-1	-
+normal	0	-	F	count 0	bound	11b-1	-
+select	1	-	F	count 1	bound	11b-1	-
+select	2	-	F	count 2	bound	11b-1	-
+select	3	-	F	count 3	bound	11b-1	-
+select	4	-	F	count 4	bound	11b-1	-
+select	5	-	F	count 5	bound	11b-1	-
+select	6	-	F	count 6	bound	11b-1	-
+select	7	-	F	count 7	bound	11b-1	-
+select	8	-	F	count 8	bound	11b-1	-
+select	9	-	F	count 9	bound	11b-1	-
+select	0	-	F	count 0	bound	11b-1	-
+insert	C-a	-	F	move-line-start	bound	11b-1	Emacs-style movement
+insert	C-b	-	F	move-left	bound	11b-1	Emacs-style movement
+insert	C-e	-	F	goto-line-end-newline	bound	11b-1	Emacs-style movement
+insert	C-f	-	F	move-right	bound	11b-1	Emacs-style movement, not the old search action
+insert	C-space	-	F	complete	bound	11b-1	-
+insert	C-c	-	F	normal-mode	bound	11b-1	-
+insert	C-left	-	F	move-word-left	bound	11b-1	-
+insert	C-right	-	F	move-word-right	bound	11b-1	-
+insert	S-left	-	F	extend-left	bound	11b-1	-
+insert	S-right	-	F	extend-right	bound	11b-1	-
+insert	S-up	-	F	extend-up	bound	11b-1	-
+insert	S-down	-	F	extend-down	bound	11b-1	-
+insert	C-S-left	-	F	extend-word-left	bound	11b-1	-
+insert	C-S-right	-	F	extend-word-right	bound	11b-1	-
+insert	S-home	-	F	extend-line-start	bound	11b-1	-
+insert	S-end	-	F	extend-line-end	bound	11b-1	-
+insert	C-home	-	F	move-document-start	bound	11b-1	-
+insert	C-end	-	F	move-document-end	bound	11b-1	-
+insert	C-S-home	-	F	extend-document-start	bound	11b-1	-
+insert	C-S-end	-	F	extend-document-end	bound	11b-1	-
+insert	S-pageup	-	F	extend-page-up	bound	11b-1	-
+insert	S-pagedown	-	F	extend-page-down	bound	11b-1	-
+normal	V	-	F	select-line-by-word-rule	build	11b-2	-
+select	V	-	F	select-line-by-word-rule	build	11b-2	-
+normal	ret	-	F	goto-word	build	11b-2	-
+normal	space v	-	F	substitute	rebind	11b-1	-
+select	space v	-	F	substitute	rebind	11b-1	-
+normal	space x	-	F	compile	bound	11c-1	-
+normal	] q	-	F	next-error	bound	11c-1	-
+normal	[ q	-	F	previous-error	bound	11c-1	-
+select	] q	-	F	next-error	bound	11c-1	-
+select	[ q	-	F	previous-error	bound	11c-1	-
+normal	space m	-	F	toggle-comments	bound	11b-2	owner 2026-12-02: Helix's space c (moved)
+select	space m	-	F	toggle-comments	bound	11b-2	owner 2026-12-02: Helix's space c (moved)
+# removed (Dragon default bindings today with no Helix row)
+normal	C-left	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	C-right	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	C-home	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	C-end	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	space o	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	space W	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	space q	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	A-z	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	A-y	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	A-Z	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	C-q	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	C-v	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	C-pageup	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	C-pagedown	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+normal	C-w	-	R	-	remove	11b-1	becomes Helix's window prefix; command kept
+normal	space w	-	R	-	remove	11b-1	becomes Helix's window prefix; command kept
+select	space w	-	R	-	remove	11b-1	becomes Helix's window prefix; command kept
+select	space o	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+select	space W	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+select	space q	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+select	C-q	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	A-up	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	A-down	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	A-z	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	A-y	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	A-Z	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	C-o	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	C-q	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	C-v	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	C-pageup	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	C-pagedown	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
+insert	C-z	-	R	-	remove	11b-1	owner 2026-11-21: binding removed (Helix has none in insert), command kept

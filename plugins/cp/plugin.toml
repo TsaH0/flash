@@ -1,0 +1,82 @@
+# Competitive programming (Stage 13e: the owner's cptui Greed plugin,
+# ported): bundled, loaded on first use, with no default grants (the owner
+# gave defaults to the explorer and git only). It shares cptui's ~/cp
+# workspace. To use it, add to config.toml:
+#   [plugins.cp]
+#   allow = ["fs.read:~/cp", "fs.write:~/cp", "open:~/cp", "save",
+#            "fs.read:~/.cache/cptui", "fs.write:~/.cache/cptui",
+#            "run:~/.cache/cptui/bin/", "run:g++", "run:python3",
+#            "net:api.mistral.ai", "secret:mistral"]
+# (run:gcc, run:rustc, run:javac, run:java for those languages, run:xdg-open
+# to open a problem's page; [secrets] mistral = { env = "MISTRAL_API_KEY" }.)
+name = "cp"
+api = 1
+capabilities = [
+    "fs.read:~/cp", "fs.write:~/cp", "open:~/cp", "save",
+    "fs.read:~/.cache/cptui", "fs.write:~/.cache/cptui", "run:~/.cache/cptui/bin/",
+    "run:g++", "run:gcc", "run:rustc", "run:python3", "run:javac", "run:java",
+    "run:xdg-open", "net:api.mistral.ai", "secret:mistral",
+]
+commands = [
+    ["cp", "Competitive programming: cp <action> [argument]"],
+    ["cp-receive", "Start/stop the localhost Competitive Companion and browser-extension receiver"],
+    ["cp-run", "Save the source, compile and run all tests, or one numbered testcase"],
+    ["cp-show", "Show the testcase results"],
+    ["cp-add", "Add a custom testcase"],
+    ["cp-edit", "Edit a testcase"],
+    ["cp-delete", "Delete a testcase (asks first)"],
+    ["cp-duplicate", "Duplicate a testcase"],
+    ["cp-stop", "Stop the current compile/run"],
+    ["cp-open", "Pick an imported problem"],
+    ["cp-convert", "Attach testcases to the current C++ or Python file in place"],
+    ["cp-new", "Make a problem in the workspace by name (no receiver needed)"],
+    ["cp-next", "Next problem of the contest"],
+    ["cp-prev", "Previous problem of the contest"],
+    ["cp-language", "Choose C++ or Python 3 for the problem, or for new imports"],
+    ["cp-url", "Open the problem's page"],
+    ["cp-solutions", "Pick a fetched solution"],
+    ["cp-help", "CP plugin help"],
+    ["cp-run-selected", "Run the testcase the results view selects"],
+    ["cp-result-next", "Select the next testcase in the results view"],
+    ["cp-result-prev", "Select the previous testcase in the results view"],
+    ["cp-close-results", "Close the CP results view"],
+    ["cp-help-close", "Close the CP help"],
+    ["cp-test-save", "Save the testcase being edited"],
+    ["cp-test-close", "Save the testcase being edited and close the editor"],
+    ["cp-test-switch", "Switch between the testcase editor's input and expected output"],
+    ["cp-cancel", "Close the testcase editor without saving"],
+    ["cp-accept-output", "Take the selected testcase's output as its expected output"],
+    ["cp-prompt-run", "Ask for a testcase number to run"],
+    ["cp-prompt-edit", "Ask for a testcase number to edit"],
+    ["cp-prompt-delete", "Ask for a testcase number to delete"],
+    ["cp-prompt-duplicate", "Ask for a testcase number to duplicate"],
+    ["cp-receiver-stop", "Stop the Competitive Companion receiver"],
+    ["cp-receiver-status", "Check the Competitive Companion receiver"],
+    ["cp-test", "Save, compile and run all tests (as cp-run)"],
+    ["cp-close", "Close the CP results view (as cp-close-results)"],
+    ["cp-add-test", "Add a custom testcase (as cp-add)"],
+]
+# The owner's space c p keys (toggle-comments moved to space m for them,
+# 2026-12-02). space t as before.
+keys = [
+    ["normal", "space t", "cp-run"],
+    ["normal", "space c p r", "cp-run"],
+    ["normal", "space c p t", "cp-prompt-run"],
+    ["normal", "space c p v", "cp-show"],
+    ["normal", "space c p k", "cp-stop"],
+    ["normal", "space c p c", "cp-convert"],
+    ["normal", "space c p a", "cp-add"],
+    ["normal", "space c p e", "cp-prompt-edit"],
+    ["normal", "space c p d", "cp-prompt-delete"],
+    ["normal", "space c p y", "cp-prompt-duplicate"],
+    ["normal", "space c p o", "cp-open"],
+    ["normal", "space c p l", "cp-language"],
+    ["normal", "space c p s", "cp-solutions"],
+    ["normal", "space c p u", "cp-url"],
+    ["normal", "space c p n", "cp-next"],
+    ["normal", "space c p p", "cp-prev"],
+    ["normal", "space c p i", "cp-receive"],
+    ["normal", "space c p x", "cp-receiver-stop"],
+    ["normal", "space c p ?", "cp-receiver-status"],
+    ["normal", "space c p h", "cp-help"],
+]

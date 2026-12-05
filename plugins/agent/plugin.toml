@@ -1,0 +1,16 @@
+# agent (Stage 14): a coding-agent harness (Claude Code, pi, or a plugin's
+# backend) in a dock on `space a`. It runs the agent's program, so it needs
+# that grant: [plugins.agent] allow = ["run:claude", "fs.read:."]
+# ("run:pi" for pi; it runs where Dragon started, hence fs.read:.).
+name = "agent"
+api = 1
+capabilities = ["run:claude", "run:pi", "fs.read:."]
+commands = [
+    ["agent", "Toggle the agent's chat dock"],
+    ["agent-ask", "Ask the agent something"],
+    ["agent-ask-selection", "Ask the agent about the selection, with its file and lines"],
+    ["agent-stop", "Stop the agent's turn"],
+    ["agent-new", "Start a new agent session"],
+    ["agent-do", "An agent dock key's action (bound in the dock)"],
+]
+keys = [["normal", "space a", "agent"]]

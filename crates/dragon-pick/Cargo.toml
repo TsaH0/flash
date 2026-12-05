@@ -1,0 +1,10 @@
+[package]
+name = "dragon-pick"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Dragon picker ranking: frizbee over string slices, cancellable, no Dragon types"
+
+[dependencies]
+frizbee.workspace = true

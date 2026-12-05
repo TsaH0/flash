@@ -1,0 +1,13 @@
+[package]
+name = "pickers"
+version = "0.1.0"
+edition = "2024"
+description = "Dragon bundled WASM plugin: file finder, text search, buffer, symbol, and command pickers"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dragon-wasm-sdk = { path = "../../crates/dragon-wasm-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

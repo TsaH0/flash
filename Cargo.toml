@@ -1,0 +1,110 @@
+[workspace]
+resolver = "3"
+members = ["crates/dragon-core", "crates/dragon-term", "crates/dragon-syntax", "crates/dragon-lsp", "crates/dragon-pick", "crates/dragon-plugin", "crates/dragon-wasm", "crates/dragon-wasm-sdk", "apps/dragon", "apps/dragon-gui"]
+# Vendored dependencies are patches, not workspace members.
+exclude = ["vendor", "crates/dragon-core/fuzz", "wasm-plugins"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# The minimum Rust for building the editor (libraries and binary): 1.89
+# since Stage 11c-2, for `frizbee` 0.13.0 (DECISIONS 091, amending 053).
+# Every other normal dependency declares 1.89 or lower, and clippy's
+# `incompatible_msrv` checks standard-library use against it. Tests and
+# benchmarks need no more: proptest 1.12 declares 1.88 and criterion 0.8
+# 1.86, both now below the build minimum. 1.89 is not installed here: the
+# oldest toolchain checked is 1.90.0, all targets.
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+dragon-core = { path = "crates/dragon-core" }
+dragon-term = { path = "crates/dragon-term" }
+dragon-syntax = { path = "crates/dragon-syntax" }
+dragon-lsp = { path = "crates/dragon-lsp" }
+dragon-pick = { path = "crates/dragon-pick" }
+dragon-plugin = { path = "crates/dragon-plugin" }
+dragon-wasm = { path = "crates/dragon-wasm" }
+wasmi = "0.40"
+# Pinned exactly: Text's line model and validation are written against this
+# version's behaviour (docs/PLAN.md section 2.3).
+crop = { path = "vendor/crop", features = ["graphemes"] }
+unicode-segmentation = "1.13"
+# Helix's word categories (Stage 11a, owner approved 2026-11-21).
+unicode-general-category = "1.1.0"
+compact_str = "0.9"
+smallvec = "1.15"
+slotmap = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Stage 14a: the plugins' `time` library (dates in the local time zone,
+# read from the system's tz database; no unsafe).
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+unicode-width = "0.2"
+crossterm = "0.29"
+arbitrary = "1"
+proptest = "1.12"
+criterion = "0.8"
+signal-hook = "0.3"
+tempfile = "3"
+rustix = { version = "1", features = ["pty", "termios", "fs"] }
+regex-cursor = "0.1.5"
+toml = { version = "1", default-features = false, features = ["parse", "std", "serde"] }
+# Stage 9 (DECISIONS 057): pinned exactly. Newer tree-sitter and
+# tree-sitter-language releases declare Rust 1.90; these declare 1.77, and
+# the grammar crates none (they build C with `cc`, which declares 1.65).
+tree-sitter = "=0.26.8"
+tree-sitter-language = "=0.1.7"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-toml-ng = "=0.7.0"
+tree-sitter-json = "=0.24.8"
+tree-sitter-c = "=0.24.2"
+tree-sitter-python = "=0.25.0"
+# More grammars (2026-12-04, owner: "whatever is suitable for the
+# fastest text editor"): pinned exactly, all on tree-sitter-language 0.1.
+# Queries compile lazily and parsing runs on the syntax worker, so each
+# grammar costs build time and binary size, never interactive latency.
+tree-sitter-cpp = "=0.23.4"
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-go = "=0.25.0"
+tree-sitter-bash = "=0.25.1"
+tree-sitter-yaml = "=0.7.2"
+tree-sitter-luau = "=1.2.0"
+streaming-iterator = "=0.1.9"
+# Stage 11c-2 (DECISIONS 091, 103): the pickers' fuzzy matcher, pinned to
+# the cached version, which declares Rust 1.89. Its SIMD `unsafe` stays in
+# the crate; dragon-pick wraps it with `forbid(unsafe_code)`.
+frizbee = "=0.13.0"
+# The file pickers' walk: Helix's walker, honouring .gitignore and the
+# rest (Stage 11c-2, DECISIONS 091).
+ignore = "=0.4.34"
+# Stage 12b (DECISIONS 129-130): the Luau VM, only in dragon-plugin. Pinned
+# to the cached version; `luau` alone (no JIT, `send`, `async`, `serialize`
+# or `macros`). Its vendored Luau is C++17, built by `cc`.
+mlua = { version = "=0.12.1", default-features = false, features = ["luau"] }
+# Stage 13d-2 (DECISIONS 162): the terminal pane's emulator and PTY, only
+# in the app. Pinned to the cached version (Rust 1.85); its dependencies
+# were all in the cache. Alacritty's own crate: the emulator most
+# terminal-in-editor projects use (Zed, Lapce).
+rio-vt = { version = "0.5.32", default-features = false, features = ["pty"] }
+sonic-rs = "0.5"
+rustc-hash = "2"
+mimalloc = "0.1"
+memchr = "2"
+
+# [patch.crates-io]
+# crop 0.4.3 plus `Rope::line_breaks` (O(1)) and `Rope::chunk_at_byte` (O(log n), no allocation),
+# used by Text's grapheme queries. The full diff against the published crate
+# is vendor/crop-chunk-at-byte.patch (DECISIONS 008).
+# crop = { path = "vendor/crop" }
+
+# Whole-program optimisation for the shipped binary (owner audit). `panic`
+# stays "unwind": a worker thread's panic is caught and reported while the
+# editor keeps running (Stage 10b #7), which "abort" would end.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[profile.bench]
+debug = true

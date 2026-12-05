@@ -1,0 +1,8 @@
+# The status line (Stage 13e), as the owner's lualine sections that the
+# flat status line does not already show: the branch with its diff, the
+# diagnostics, the language. Not bundled: a status line has no command to
+# wait for, so it would build the plugin VM in every session. Load it from
+# init.luau (it needs no grants; it starts git, for the branch and signs):
+#   ed:load_plugin("/path/to/dragon/plugins/statusline")
+name = "statusline"
+api = 1

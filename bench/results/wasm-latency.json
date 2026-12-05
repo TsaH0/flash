@@ -1,0 +1,29 @@
+{
+  "editor": "dragon",
+  "runtime": "wasmi 0.40 (fuel-metered, persistent instances, release build)",
+  "abi_version": 2,
+  "command": "cargo test --config 'profile.release.lto=\"thin\"' -p dragon --test wasm_plugins --release -- --nocapture --test-threads=1",
+  "runs": 3,
+  "bundled_plugins_bytes": {
+    "helix_mode.wasm": 19327,
+    "neovim_mode.wasm": 15809,
+    "chord_mode.wasm": 59224,
+    "workbench.wasm": 69716,
+    "quickfix.wasm": 19929,
+    "pickers.wasm": 15124,
+    "statusline.wasm": 82080,
+    "cmdline.wasm": 23829
+  },
+  "measurements_us": {
+    "boot_6_default_wasm_plugins_first_in_process_median": 7497,
+    "boot_6_default_wasm_plugins_first_in_process_range": [4771, 8445],
+    "boot_6_default_wasm_plugins_best_of_7": 3315,
+    "workbench_load_best_of_7": 925,
+    "neovim_dd_wasm_command_median": 12,
+    "statusline_render_first_call_median": 196,
+    "statusline_render_1000_uncached_avg_median": 56.10,
+    "statusline_render_1000_cached_avg_median": 0.101,
+    "cmdline_render_first_call_median": 477,
+    "cmdline_render_1000_cached_avg_median": 0.036
+  }
+}

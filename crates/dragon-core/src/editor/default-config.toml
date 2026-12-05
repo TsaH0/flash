@@ -1,0 +1,946 @@
+# Dragon's default configuration: the default keymap (PLAN 2.11).
+#
+# This file is applied through the same code as a user's config file, into
+# the default layer. A user's config (~/.config/dragon/config.toml) overrides
+# any binding here, or unbinds it with `false`. Notation: `x`, `C-s` (Ctrl),
+# `A-z` (Alt), `S-left` (Shift, not for characters: write `U`), named keys
+# `ret esc tab backspace del left right up down home end pageup pagedown
+# space minus F1`..`F12`, sequences separated by spaces (`g g`). A value is
+# a command name, optionally followed by its argument.
+#
+# Normal mode is selection-first (PLAN 2.5): the cursor is a one-grapheme
+# selection, motions move it, and operators act on the selections.
+
+[keys.normal]
+# Helix 25.07.1's sticky view mode (Stage 11b-1 T5): `Z` stays until `esc`.
+Z = { sticky = true }
+h = "move-left"
+j = "move-visual-line-down"
+k = "move-visual-line-up"
+l = "move-right"
+left = "move-left"
+down = "move-visual-line-down"
+up = "move-visual-line-up"
+right = "move-right"
+# Helix 25.07.1's word keys (Stage 11a; DECISIONS 069).
+w = "move-next-word-start"
+b = "move-prev-word-start"
+e = "move-next-word-end"
+W = "move-next-long-word-start"
+B = "move-prev-long-word-start"
+E = "move-next-long-word-end"
+"g h" = "move-line-start"
+"g l" = "move-line-last-char"
+"g g" = "goto-file-start"
+"g e" = "goto-last-line"
+"g j" = "move-line-down"
+"g k" = "move-line-up"
+"g d" = "goto-definition"
+"g r" = "goto-references"
+# The owner's bindings (DECISIONS 060): vim's `^` and `$`.
+H = "move-line-first-nonblank"
+L = "move-line-last-char"
+home = "move-line-start"
+end = "move-line-last-char"
+pageup = "page-up"
+pagedown = "page-down"
+x = "select-line"
+# The owner's X (lines upward) and V (lines like w) (Stage 11b-2 T6;
+# DECISIONS 084).
+X = "select-line-upward"
+V = "select-line-by-word-rule"
+"%" = "select-all"
+i = "insert-mode"
+a = "append-mode"
+I = "insert-at-line-start"
+A = "append-line-end"
+o = "open-below"
+O = "open-above"
+v = "extend-mode"
+d = "delete-selection"
+c = "change-selection"
+y = "copy"
+p = "paste-after"
+P = "paste-before"
+u = "undo"
+U = "redo"
+";" = "collapse"
+"," = "keep-primary"
+# Stops the focused document's running filter first, else normal-mode
+# (Stage 11c-1, DECISIONS 092 decision 8, 095).
+esc = "filter-stop"
+C = "copy-selection-on-next-line"
+"A-C" = "copy-selection-on-prev-line"
+s = "select-regex"
+S = "split-regex"
+"A-s" = "split-lines"
+K = "keep-matching"
+"/" = "search"
+"?" = "search-backward"
+n = "search-next"
+N = "search-previous"
+"*" = "search-selection-detect-word-boundaries"
+"space v" = "substitute"
+"space k" = "hover"
+# The shell runner, like Emacs's M-x compile (owner exception; Stage
+# 11c-1, DECISIONS 093).
+"space x" = "compile"
+# Pickers (Stage 11c-2, DECISIONS 103).
+"space f" = "picker-files"
+"space F" = "picker-files-here"
+"space s" = "picker-symbols"
+"space S" = "picker-workspace-symbols"
+"space /" = "picker-global-search"
+"space b" = "picker-buffers"
+"space j" = "picker-jumps"
+"space d" = "picker-diagnostics"
+"space D" = "picker-workspace-diagnostics"
+"space ?" = "picker-commands"
+"space '" = "picker-last"
+# Helix 25.07.1's selection filters (Stage 11c-1, DECISIONS 095): stdout
+# only, and a non-zero exit applies nothing (DECISIONS 092).
+"|" = "shell-pipe"
+"A-|" = "shell-pipe-to"
+"!" = "shell-insert-output"
+"A-!" = "shell-append-output"
+"$" = "shell-keep-pipe"
+"A-K" = "remove-matching"
+"(" = "rotate-primary-backward"
+")" = "rotate-primary-forward"
+":" = "command-line"
+"1" = "count 1"
+"2" = "count 2"
+"3" = "count 3"
+"4" = "count 4"
+"5" = "count 5"
+"6" = "count 6"
+"7" = "count 7"
+"8" = "count 8"
+"9" = "count 9"
+"0" = "count 0"
+"C-s" = "save-selection"
+"C-o" = "jump-backward"
+"C-z" = "suspend"
+"C-x" = "decrement"
+# Helix 25.07.1: keys that read the next key (Stage 11b-1 T1; DECISIONS 072).
+t = "find-till-char"
+f = "find-next-char"
+T = "till-prev-char"
+F = "find-prev-char"
+r = "replace-char"
+"A-." = "repeat-last-motion"
+# Helix 25.07.1: macros (Stage 11b-1 T6; DECISIONS 078).
+Q = "record-macro"
+q = "replay-macro"
+# Helix 25.07.1: text objects, bracket match, paragraphs (Stage 11b-2 T1;
+# DECISIONS 079).
+"m i" = "select-textobject-inner"
+"m a" = "select-textobject-around"
+"m m" = "match-brackets"
+# Helix 25.07.1: surround (Stage 11b-2 T2; DECISIONS 080).
+"m s" = "surround-add"
+"m r" = "surround-replace"
+"m d" = "surround-delete"
+# Helix 25.07.1: tree-sitter object jumps (Stage 11b-2 T3; DECISIONS 081).
+"] f" = "goto-next-function"
+"[ f" = "goto-prev-function"
+"] t" = "goto-next-class"
+"[ t" = "goto-prev-class"
+"] a" = "goto-next-parameter"
+"[ a" = "goto-prev-parameter"
+"] c" = "goto-next-comment"
+"[ c" = "goto-prev-comment"
+"] e" = "goto-next-entry"
+"[ e" = "goto-prev-entry"
+"] T" = "goto-next-test"
+"[ T" = "goto-prev-test"
+# Helix 25.07.1: jump labels (Stage 11b-2 T4; DECISIONS 082); ret: owner.
+"g w" = "goto-word"
+# Helix 25.07.1: comments and diagnostic jumps (Stage 11b-2 T5;
+# DECISIONS 083). Normal C-c was copy (Dragon); y copies.
+"C-c" = "toggle-comments"
+"space m" = "toggle-comments"
+"space A-c" = "toggle-line-comments"
+"] d" = "goto-next-diag"
+"[ d" = "goto-prev-diag"
+"] D" = "goto-last-diag"
+"[ D" = "goto-first-diag"
+# The next and previous error of the last compile, from any pane (Stage
+# 11c-1, DECISIONS 094; free in Helix 25.07.1).
+"] q" = "next-error"
+"[ q" = "previous-error"
+ret = "goto-word"
+"] p" = "goto-next-paragraph"
+"[ p" = "goto-prev-paragraph"
+# Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).
+"C-i" = "jump-forward"
+tab = "jump-forward"
+# Helix 25.07.1: registers, yank and paste (Stage 11b-1 T2; DECISIONS 073).
+'"' = "select-register"
+R = "replace-with-yanked"
+"A-d" = "delete-selection-noyank"
+"A-c" = "change-selection-noyank"
+"space y" = "yank-to-clipboard"
+"space Y" = "yank-main-selection-to-clipboard"
+"space p" = "paste-clipboard-after"
+"space P" = "paste-clipboard-before"
+"space R" = "replace-selections-with-clipboard"
+# Helix 25.07.1: goto, paging, view mode z (Stage 11b-1 T3; DECISIONS 074).
+G = "goto-line"
+"g |" = "goto-column"
+"g s" = "goto-first-nonwhitespace"
+"g t" = "goto-window-top"
+"g c" = "goto-window-center"
+"g b" = "goto-window-bottom"
+"g n" = "goto-next-buffer"
+"g p" = "goto-previous-buffer"
+"g ." = "goto-last-modification"
+"C-b" = "page-up"
+"C-f" = "page-down"
+"C-u" = "page-cursor-half-up"
+"C-d" = "page-cursor-half-down"
+"z z" = "align-view-center"
+"z c" = "align-view-center"
+"z t" = "align-view-top"
+"z b" = "align-view-bottom"
+"z m" = "align-view-middle"
+"z k" = "scroll-up"
+"z up" = "scroll-up"
+"z j" = "scroll-down"
+"z down" = "scroll-down"
+"z C-b" = "page-up"
+"z pageup" = "page-up"
+"z C-f" = "page-down"
+"z pagedown" = "page-down"
+"z C-u" = "page-cursor-half-up"
+"z backspace" = "page-cursor-half-up"
+"z C-d" = "page-cursor-half-down"
+"z space" = "page-cursor-half-down"
+"z /" = "search"
+"z ?" = "search-backward"
+"z n" = "search-next"
+"z N" = "search-previous"
+# Helix 25.07.1: edits, selections, history, space v (Stage 11b-1 T4; DECISIONS 075).
+"~" = "switch-case"
+"`" = "switch-to-lowercase"
+"A-`" = "switch-to-uppercase"
+">" = "indent"
+"<" = "unindent"
+J = "join-selections"
+"A-J" = "join-selections-space"
+"C-a" = "increment"
+"&" = "align-selections"
+"_" = "trim-selections"
+"[ space" = "add-newline-above"
+"] space" = "add-newline-below"
+"A-;" = "flip-selections"
+"A-:" = "ensure-selections-forward"
+"A-minus" = "merge-selections"
+"A-_" = "merge-consecutive-selections"
+"A-x" = "shrink-to-line-bounds"
+"A-," = "remove-primary-selection"
+"A-)" = "rotate-selection-contents-forward"
+"A-(" = "rotate-selection-contents-backward"
+"A-*" = "search-selection"
+"A-u" = "earlier"
+"A-U" = "later"
+# Helix 25.07.1: windows and files (Stage 11b-1 T5; DECISIONS 076).
+"g f" = "goto-file"
+"C-w w" = "next-tile"
+"C-w C-w" = "next-tile"
+"C-w s" = "split"
+"C-w C-s" = "split"
+"C-w v" = "vsplit"
+"C-w C-v" = "vsplit"
+"C-w f" = "goto-file-hsplit"
+"C-w F" = "goto-file-vsplit"
+"C-w q" = "close-view"
+"C-w C-q" = "close-view"
+"C-w o" = "only"
+"C-w C-o" = "only"
+"C-w h" = "jump-view-left"
+"C-w C-h" = "jump-view-left"
+"C-w left" = "jump-view-left"
+"C-w j" = "jump-view-down"
+"C-w C-j" = "jump-view-down"
+"C-w down" = "jump-view-down"
+"C-w k" = "jump-view-up"
+"C-w C-k" = "jump-view-up"
+"C-w up" = "jump-view-up"
+"C-w l" = "jump-view-right"
+"C-w C-l" = "jump-view-right"
+"C-w right" = "jump-view-right"
+"C-w n s" = "hsplit-new"
+"C-w n C-s" = "hsplit-new"
+"C-w n v" = "vsplit-new"
+"C-w n C-v" = "vsplit-new"
+"space w w" = "next-tile"
+"space w C-w" = "next-tile"
+"space w s" = "split"
+"space w C-s" = "split"
+"space w v" = "vsplit"
+"space w C-v" = "vsplit"
+"space w f" = "goto-file-hsplit"
+"space w F" = "goto-file-vsplit"
+"space w q" = "close-view"
+"space w C-q" = "close-view"
+"space w o" = "only"
+"space w C-o" = "only"
+"space w h" = "jump-view-left"
+"space w C-h" = "jump-view-left"
+"space w left" = "jump-view-left"
+"space w j" = "jump-view-down"
+"space w C-j" = "jump-view-down"
+"space w down" = "jump-view-down"
+"space w k" = "jump-view-up"
+"space w C-k" = "jump-view-up"
+"space w up" = "jump-view-up"
+"space w l" = "jump-view-right"
+"space w C-l" = "jump-view-right"
+"space w right" = "jump-view-right"
+"space w n s" = "hsplit-new"
+"space w n C-s" = "hsplit-new"
+"space w n v" = "vsplit-new"
+"space w n C-v" = "vsplit-new"
+"Z z" = "align-view-center"
+"Z c" = "align-view-center"
+"Z t" = "align-view-top"
+"Z b" = "align-view-bottom"
+"Z m" = "align-view-middle"
+"Z k" = "scroll-up"
+"Z up" = "scroll-up"
+"Z j" = "scroll-down"
+"Z down" = "scroll-down"
+"Z C-b" = "page-up"
+"Z pageup" = "page-up"
+"Z C-f" = "page-down"
+"Z pagedown" = "page-down"
+"Z C-u" = "page-cursor-half-up"
+"Z backspace" = "page-cursor-half-up"
+"Z C-d" = "page-cursor-half-down"
+"Z space" = "page-cursor-half-down"
+"Z /" = "search"
+"Z ?" = "search-backward"
+"Z n" = "search-next"
+"Z N" = "search-previous"
+
+# Extend mode: the same motions, but they extend each selection.
+[keys.extend]
+# Helix 25.07.1's sticky view mode (Stage 11b-1 T5): `Z` stays until `esc`.
+Z = { sticky = true }
+h = "extend-left"
+j = "extend-visual-line-down"
+k = "extend-visual-line-up"
+l = "extend-right"
+left = "extend-left"
+down = "extend-visual-line-down"
+up = "extend-visual-line-up"
+right = "extend-right"
+w = "extend-next-word-start"
+b = "extend-prev-word-start"
+e = "extend-next-word-end"
+W = "extend-next-long-word-start"
+B = "extend-prev-long-word-start"
+E = "extend-next-long-word-end"
+"g h" = "move-line-start"
+"g l" = "move-line-last-char"
+"g g" = "extend-to-file-start"
+"g e" = "extend-to-last-line"
+"g j" = "extend-line-down"
+"g k" = "extend-line-up"
+home = "extend-line-start"
+end = "extend-line-last-char"
+pageup = "page-up"
+pagedown = "page-down"
+x = "select-line"
+# The owner's X (lines upward) and V (lines like w) (Stage 11b-2 T6;
+# DECISIONS 084).
+X = "select-line-upward"
+V = "select-line-by-word-rule"
+"%" = "select-all"
+v = "normal-mode"
+esc = "normal-mode"
+d = "delete-selection"
+c = "change-selection"
+y = "copy"
+p = "paste-after"
+P = "paste-before"
+";" = "collapse"
+"," = "keep-primary"
+":" = "command-line"
+s = "select-regex"
+S = "split-regex"
+"A-s" = "split-lines"
+K = "keep-matching"
+"/" = "search"
+"?" = "search-backward"
+n = "extend-search-next"
+N = "extend-search-previous"
+"*" = "search-selection-detect-word-boundaries"
+"space v" = "substitute"
+"A-K" = "remove-matching"
+"(" = "rotate-primary-backward"
+")" = "rotate-primary-forward"
+"1" = "count 1"
+"2" = "count 2"
+"3" = "count 3"
+"4" = "count 4"
+"5" = "count 5"
+"6" = "count 6"
+"7" = "count 7"
+"8" = "count 8"
+"9" = "count 9"
+"0" = "count 0"
+"C-s" = "save-selection"
+"C-z" = "suspend"
+# Helix 25.07.1: keys that read the next key (Stage 11b-1 T1; DECISIONS 072).
+t = "extend-till-char"
+f = "extend-next-char"
+T = "extend-till-prev-char"
+F = "extend-prev-char"
+r = "replace-char"
+"A-." = "repeat-last-motion"
+# Helix 25.07.1: macros (Stage 11b-1 T6; DECISIONS 078).
+Q = "record-macro"
+q = "replay-macro"
+# Helix 25.07.1: text objects, bracket match, paragraphs (Stage 11b-2 T1;
+# DECISIONS 079).
+"m i" = "select-textobject-inner"
+"m a" = "select-textobject-around"
+"m m" = "match-brackets"
+# Helix 25.07.1: surround (Stage 11b-2 T2; DECISIONS 080).
+"m s" = "surround-add"
+"m r" = "surround-replace"
+"m d" = "surround-delete"
+# Helix 25.07.1: tree-sitter object jumps (Stage 11b-2 T3; DECISIONS 081).
+"] f" = "goto-next-function"
+"[ f" = "goto-prev-function"
+"] t" = "goto-next-class"
+"[ t" = "goto-prev-class"
+"] a" = "goto-next-parameter"
+"[ a" = "goto-prev-parameter"
+"] c" = "goto-next-comment"
+"[ c" = "goto-prev-comment"
+"] e" = "goto-next-entry"
+"[ e" = "goto-prev-entry"
+"] T" = "goto-next-test"
+"[ T" = "goto-prev-test"
+# Helix 25.07.1: jump labels (Stage 11b-2 T4; DECISIONS 082).
+"g w" = "extend-to-word"
+# Helix 25.07.1: comments and diagnostic jumps (Stage 11b-2 T5;
+# DECISIONS 083). Normal C-c was copy (Dragon); y copies.
+"C-c" = "toggle-comments"
+"space m" = "toggle-comments"
+# Pickers (Stage 11c-2, DECISIONS 103).
+"space f" = "picker-files"
+"space F" = "picker-files-here"
+"space s" = "picker-symbols"
+"space S" = "picker-workspace-symbols"
+"space /" = "picker-global-search"
+"space b" = "picker-buffers"
+"space j" = "picker-jumps"
+"space d" = "picker-diagnostics"
+"space D" = "picker-workspace-diagnostics"
+"space ?" = "picker-commands"
+"space '" = "picker-last"
+"space A-c" = "toggle-line-comments"
+"] d" = "goto-next-diag"
+"[ d" = "goto-prev-diag"
+"] D" = "goto-last-diag"
+"[ D" = "goto-first-diag"
+# The next and previous error (Stage 11c-1, DECISIONS 094).
+"] q" = "next-error"
+"[ q" = "previous-error"
+# Helix 25.07.1's selection filters (Stage 11c-1, DECISIONS 095): stdout
+# only, as in normal mode (DECISIONS 092).
+"|" = "shell-pipe"
+"A-|" = "shell-pipe-to"
+"!" = "shell-insert-output"
+"A-!" = "shell-append-output"
+"$" = "shell-keep-pipe"
+"] p" = "goto-next-paragraph"
+"[ p" = "goto-prev-paragraph"
+# Helix 25.07.1: the jumplist (Stage 11b-1 T6; DECISIONS 078).
+"C-o" = "jump-backward"
+"C-i" = "jump-forward"
+tab = "jump-forward"
+# Helix 25.07.1: registers, yank and paste (Stage 11b-1 T2; DECISIONS 073).
+'"' = "select-register"
+R = "replace-with-yanked"
+"A-d" = "delete-selection-noyank"
+"A-c" = "change-selection-noyank"
+"space y" = "yank-to-clipboard"
+"space Y" = "yank-main-selection-to-clipboard"
+"space p" = "paste-clipboard-after"
+"space P" = "paste-clipboard-before"
+"space R" = "replace-selections-with-clipboard"
+# Helix 25.07.1: goto, paging, view mode z (Stage 11b-1 T3; DECISIONS 074).
+G = "goto-line"
+"g |" = "extend-to-column"
+"g s" = "goto-first-nonwhitespace"
+"g t" = "goto-window-top"
+"g c" = "goto-window-center"
+"g b" = "goto-window-bottom"
+"g n" = "goto-next-buffer"
+"g p" = "goto-previous-buffer"
+"g ." = "goto-last-modification"
+"C-b" = "page-up"
+"C-f" = "page-down"
+"C-u" = "page-cursor-half-up"
+"C-d" = "page-cursor-half-down"
+"z z" = "align-view-center"
+"z c" = "align-view-center"
+"z t" = "align-view-top"
+"z b" = "align-view-bottom"
+"z m" = "align-view-middle"
+"z k" = "scroll-up"
+"z up" = "scroll-up"
+"z j" = "scroll-down"
+"z down" = "scroll-down"
+"z C-b" = "page-up"
+"z pageup" = "page-up"
+"z C-f" = "page-down"
+"z pagedown" = "page-down"
+"z C-u" = "page-cursor-half-up"
+"z backspace" = "page-cursor-half-up"
+"z C-d" = "page-cursor-half-down"
+"z space" = "page-cursor-half-down"
+"z /" = "search"
+"z ?" = "search-backward"
+"z n" = "search-next"
+"z N" = "search-previous"
+"g d" = "goto-definition"
+"g r" = "goto-references"
+# Helix 25.07.1: edits, selections, history, space v (Stage 11b-1 T4; DECISIONS 075).
+"~" = "switch-case"
+"`" = "switch-to-lowercase"
+"A-`" = "switch-to-uppercase"
+">" = "indent"
+"<" = "unindent"
+J = "join-selections"
+"A-J" = "join-selections-space"
+"C-a" = "increment"
+"C-x" = "decrement"
+"&" = "align-selections"
+"_" = "trim-selections"
+"[ space" = "add-newline-above"
+"] space" = "add-newline-below"
+"A-;" = "flip-selections"
+"A-:" = "ensure-selections-forward"
+"A-minus" = "merge-selections"
+"A-_" = "merge-consecutive-selections"
+"A-x" = "shrink-to-line-bounds"
+"A-," = "remove-primary-selection"
+"A-)" = "rotate-selection-contents-forward"
+"A-(" = "rotate-selection-contents-backward"
+C = "copy-selection-on-next-line"
+"A-C" = "copy-selection-on-prev-line"
+"A-*" = "search-selection"
+"A-u" = "earlier"
+"A-U" = "later"
+I = "insert-at-line-start"
+a = "append-mode"
+A = "append-line-end"
+i = "insert-mode"
+o = "open-below"
+O = "open-above"
+u = "undo"
+U = "redo"
+"space k" = "hover"
+# Helix 25.07.1: windows and files (Stage 11b-1 T5; DECISIONS 076).
+"g f" = "goto-file"
+"C-w w" = "next-tile"
+"C-w C-w" = "next-tile"
+"C-w s" = "split"
+"C-w C-s" = "split"
+"C-w v" = "vsplit"
+"C-w C-v" = "vsplit"
+"C-w f" = "goto-file-hsplit"
+"C-w F" = "goto-file-vsplit"
+"C-w q" = "close-view"
+"C-w C-q" = "close-view"
+"C-w o" = "only"
+"C-w C-o" = "only"
+"C-w h" = "jump-view-left"
+"C-w C-h" = "jump-view-left"
+"C-w left" = "jump-view-left"
+"C-w j" = "jump-view-down"
+"C-w C-j" = "jump-view-down"
+"C-w down" = "jump-view-down"
+"C-w k" = "jump-view-up"
+"C-w C-k" = "jump-view-up"
+"C-w up" = "jump-view-up"
+"C-w l" = "jump-view-right"
+"C-w C-l" = "jump-view-right"
+"C-w right" = "jump-view-right"
+"C-w n s" = "hsplit-new"
+"C-w n C-s" = "hsplit-new"
+"C-w n v" = "vsplit-new"
+"C-w n C-v" = "vsplit-new"
+"space w w" = "next-tile"
+"space w C-w" = "next-tile"
+"space w s" = "split"
+"space w C-s" = "split"
+"space w v" = "vsplit"
+"space w C-v" = "vsplit"
+"space w f" = "goto-file-hsplit"
+"space w F" = "goto-file-vsplit"
+"space w q" = "close-view"
+"space w C-q" = "close-view"
+"space w o" = "only"
+"space w C-o" = "only"
+"space w h" = "jump-view-left"
+"space w C-h" = "jump-view-left"
+"space w left" = "jump-view-left"
+"space w j" = "jump-view-down"
+"space w C-j" = "jump-view-down"
+"space w down" = "jump-view-down"
+"space w k" = "jump-view-up"
+"space w C-k" = "jump-view-up"
+"space w up" = "jump-view-up"
+"space w l" = "jump-view-right"
+"space w C-l" = "jump-view-right"
+"space w right" = "jump-view-right"
+"space w n s" = "hsplit-new"
+"space w n C-s" = "hsplit-new"
+"space w n v" = "vsplit-new"
+"space w n C-v" = "vsplit-new"
+"Z z" = "align-view-center"
+"Z c" = "align-view-center"
+"Z t" = "align-view-top"
+"Z b" = "align-view-bottom"
+"Z m" = "align-view-middle"
+"Z k" = "scroll-up"
+"Z up" = "scroll-up"
+"Z j" = "scroll-down"
+"Z down" = "scroll-down"
+"Z C-b" = "page-up"
+"Z pageup" = "page-up"
+"Z C-f" = "page-down"
+"Z pagedown" = "page-down"
+"Z C-u" = "page-cursor-half-up"
+"Z backspace" = "page-cursor-half-up"
+"Z C-d" = "page-cursor-half-down"
+"Z space" = "page-cursor-half-down"
+"Z /" = "search"
+"Z ?" = "search-backward"
+"Z n" = "search-next"
+"Z N" = "search-previous"
+
+# Insert mode: unbound printable keys are typed. These are the Stage 6 keys.
+[keys.insert]
+# Emacs-style cursor movement without leaving Insert mode.
+"C-b" = "move-left"
+"C-f" = "move-right"
+"C-a" = "move-line-start"
+"C-e" = "goto-line-end-newline"
+# Helix 25.07.1 (Stage 11b-1 T2): insert a register.
+"C-r" = "insert-register"
+esc = "normal-mode"
+ret = "insert-newline"
+tab = "insert-tab"
+"C-space" = "complete"
+backspace = "delete-backward"
+del = "delete-forward"
+left = "move-left"
+right = "move-right"
+up = "move-visual-line-up"
+down = "move-visual-line-down"
+"S-left" = "extend-left"
+"S-right" = "extend-right"
+"S-up" = "extend-up"
+"S-down" = "extend-down"
+"C-left" = "move-word-left"
+"C-right" = "move-word-right"
+"C-S-left" = "extend-word-left"
+"C-S-right" = "extend-word-right"
+home = "move-line-start"
+end = "goto-line-end-newline"
+"S-home" = "extend-line-start"
+"S-end" = "extend-line-end"
+"C-home" = "move-document-start"
+"C-end" = "move-document-end"
+"C-S-home" = "extend-document-start"
+"C-S-end" = "extend-document-end"
+pageup = "page-up"
+pagedown = "page-down"
+"S-pageup" = "extend-page-up"
+"S-pagedown" = "extend-page-down"
+"C-s" = "commit-undo-checkpoint"
+"C-w" = "delete-word-backward"
+"C-c" = "normal-mode"
+"C-x" = "complete"
+"A-backspace" = "delete-word-backward"
+"A-d" = "delete-word-forward"
+"A-del" = "delete-word-forward"
+"C-u" = "kill-to-line-start"
+"C-k" = "kill-to-line-end"
+"C-h" = "delete-backward"
+"S-backspace" = "delete-backward"
+"C-d" = "delete-forward"
+"C-j" = "insert-newline"
+"S-tab" = "insert-tab"
+
+# The completion list (language servers), while it is open: it resolves
+# before the view's mode; any other key closes it and acts as usual.
+[keys.completion]
+up = "completion-previous"
+down = "completion-next"
+"C-p" = "completion-previous"
+"C-n" = "completion-next"
+tab = "completion-accept"
+ret = "completion-accept"
+esc = "completion-dismiss"
+
+# The `*compilation*` output pane, in normal mode: it resolves before the
+# view's mode; any other key acts as usual (Stage 11c-1, DECISIONS 093).
+[keys.compilation]
+ret = "compile-goto-error"
+R = "recompile"
+"C-c" = "compile-stop"
+
+# An open picker (Stage 11c-2, DECISIONS 103; Helix 25.07.1's picker keys,
+# ui-picker.rs.txt 1053-1124): it takes every key; unbound printable keys
+# are typed into its query.
+[keys.picker]
+up = "picker-previous"
+"C-p" = "picker-previous"
+"S-tab" = "picker-previous"
+down = "picker-next"
+"C-n" = "picker-next"
+tab = "picker-next"
+pageup = "picker-page-up"
+"C-u" = "picker-page-up"
+pagedown = "picker-page-down"
+"C-d" = "picker-page-down"
+home = "picker-first"
+end = "picker-last-row"
+ret = "picker-accept"
+"A-ret" = "picker-accept-stay"
+"C-s" = "picker-accept-split"
+"C-v" = "picker-accept-vsplit"
+"C-t" = "picker-toggle-preview"
+esc = "picker-close"
+"C-c" = "picker-close"
+backspace = "picker-backspace"
+del = "picker-delete"
+left = "picker-left"
+right = "picker-right"
+
+# The one-line prompt (file names, the command line): unbound printable
+# keys are typed into it.
+# A terminal pane taking keys (Stage 13d-2): every key it does not bind
+# goes to the program. `esc esc` gives the keys back to the editor, as
+# the owner's Neovim `<Esc><Esc>`; a lone `esc` reaches the program when
+# the sequence times out (the terminal plugin sets 200 ms).
+[keys.terminal]
+"esc esc" = "terminal-leave"
+# Neovim's `C-\ C-n` in one key (DECISIONS 174). A terminal without the
+# kitty keyboard protocol (tmux among them) sends 0x1c, which crossterm
+# reads as `C-4`.
+"C-\\" = "terminal-leave"
+"C-4" = "terminal-leave"
+
+[keys.prompt]
+ret = "prompt-accept"
+esc = "prompt-cancel"
+backspace = "prompt-backspace"
+del = "prompt-delete"
+left = "prompt-left"
+right = "prompt-right"
+home = "prompt-home"
+end = "prompt-end"
+tab = "prompt-complete-next"
+"S-tab" = "prompt-complete-prev"
+down = "prompt-complete-next"
+up = "prompt-complete-prev"
+
+# A yes/no question.
+[keys.question]
+y = "prompt-yes"
+Y = "prompt-yes"
+n = "prompt-no"
+N = "prompt-no"
+esc = "prompt-no"
+"C-q" = "prompt-yes"
+
+# Styles by name (any terminal: reverse video and underline only). Colors:
+# fg/bg = "default", an ANSI name ("red", "bright-blue"), 0-255, or
+# "#rrggbb"; modifiers: bold dim italic underline reverse strike.
+[theme]
+"ui.text" = {}
+"ui.selection" = "reverse"
+"ui.cursor" = "reverse"
+"ui.search" = "underline"
+"ui.yank" = { modifiers = ["bold", "underline"] }
+# The cursor word's other occurrences (`cursor-word`): a gray (256-color
+# 238) background, which keeps the syntax colors.
+"ui.cursor-word" = { bg = "238" }
+# Panels (Stage 13a-1): a gray frame, a bold title, gray key hints; the
+# cursor's row of a list pane on a gray background.
+"ui.panel.border" = { fg = "244" }
+"ui.panel.title" = { modifiers = ["bold"] }
+"ui.panel.footer" = { fg = "244" }
+"ui.cursor-line" = { bg = "236" }
+# Signs, line highlights and end-of-line text plugins draw (Stage 13c):
+# git's added, changed and removed lines; diagnostics' signs.
+"ui.sign.added" = { fg = "green" }
+"ui.sign.changed" = { fg = "yellow" }
+"ui.sign.removed" = { fg = "red" }
+"ui.sign.error" = { fg = "red" }
+"ui.sign.warning" = { fg = "yellow" }
+# Lines an agent changed (the agent-files plugin, Stage 14).
+"ui.sign.agent" = { fg = "magenta" }
+"ui.virtual-text" = { fg = "244", modifiers = ["italic"] }
+"ui.line.highlight" = { bg = "236" }
+# Visual guides (indent guides, color-column ruler, rendered whitespace).
+"ui.indent-guide" = { fg = "238" }
+"ui.ruler" = { bg = "235" }
+"ui.whitespace" = { fg = "238" }
+# Helix-style inline diagnostics next to lines.
+"ui.diagnostic.error" = { fg = "red", modifiers = ["italic"] }
+"ui.diagnostic.warning" = { fg = "yellow", modifiers = ["italic"] }
+"ui.diagnostic.info" = { fg = "blue", modifiers = ["italic"] }
+"ui.diagnostic.hint" = { fg = "cyan", modifiers = ["italic"] }
+# Toasts and leveled notifications (Stage 13c + rich levels).
+"ui.toast" = { bg = "238" }
+"ui.toast.info" = { fg = "blue", bg = "238" }
+"ui.toast.success" = { fg = "green", bg = "238" }
+"ui.toast.warning" = { fg = "yellow", bg = "238" }
+"ui.toast.error" = { fg = "red", bg = "238" }
+"ui.toast.border" = { fg = "244", bg = "238" }
+# The todo plugin's TODO, FIXME and NOTE (Stage 13c).
+"ui.todo" = { fg = "yellow", modifiers = ["bold"] }
+"ui.todo.fixme" = { fg = "red", modifiers = ["bold"] }
+"ui.todo.note" = { fg = "cyan", modifiers = ["bold"] }
+# The rainbow plugin's brackets, by depth (Stage 13e).
+"ui.rainbow.1" = { fg = "red" }
+"ui.rainbow.2" = { fg = "yellow" }
+"ui.rainbow.3" = { fg = "blue" }
+"ui.rainbow.4" = { fg = "magenta" }
+"ui.rainbow.5" = { fg = "green" }
+"ui.rainbow.6" = { fg = "cyan" }
+# Markdown in notes (Stage 14, the notes plugin): headings bold, markup
+# dimmed, links underlined (a missing note's red), tags magenta.
+"ui.notes.heading" = { fg = "cyan", modifiers = ["bold"] }
+"ui.notes.markup" = { fg = "240" }
+"ui.notes.code" = { bg = "236" }
+"ui.notes.bold" = { modifiers = ["bold"] }
+"ui.notes.italic" = { modifiers = ["italic"] }
+"ui.notes.strike" = { modifiers = ["strike"] }
+"ui.notes.highlight" = { bg = "58" }
+"ui.notes.link" = { fg = "blue", modifiers = ["underline"] }
+"ui.notes.link.missing" = { fg = "red", modifiers = ["underline"] }
+"ui.notes.tag" = { fg = "magenta" }
+"ui.notes.quote" = { fg = "244", modifiers = ["italic"] }
+"ui.notes.done" = { fg = "244", modifiers = ["strike"] }
+# Mail (Stage 14): unread threads bold, a message's headers dimmed.
+"ui.mail.unread" = { modifiers = ["bold"] }
+"ui.mail.header" = { fg = "244" }
+"ui.mark" = "underline"
+# The compile output's error lines, and the current error: bold as well,
+# so it does not look like a selection (Stage 11c-1).
+"ui.compile.error" = "underline"
+"ui.compile.current" = { modifiers = ["bold", "underline"] }
+# Language-server diagnostics (Stage 10): tinted text, not underlined
+# (owner, 2026-11-30); a hint is not drawn in the text.
+"diagnostic.error" = { fg = "red" }
+"diagnostic.warning" = { fg = "yellow" }
+"diagnostic.info" = { fg = "blue" }
+"diagnostic.hint" = {}
+# The status line: one reversed row.
+"ui.statusline" = "reverse"
+"ui.prompt" = {}
+# Split lines, popup borders and line numbers dimmed (gray: bright black),
+# so they frame the text without competing with it (DECISIONS 116).
+"ui.separator" = { fg = "gray" }
+# The popup over the text (hover, completion; Stage 10) in a rounded
+# border, which sets it apart from the text; the selected item reversed,
+# so it stands out on any terminal.
+"ui.popup" = {}
+"ui.popup.selected" = "reverse"
+"ui.popup.border" = { fg = "gray" }
+# Line numbers (Stage 11a), and the primary cursor's line's.
+"ui.linenr" = { fg = "gray" }
+"ui.linenr.selected" = "bold"
+"ui.virtual.jump-label" = { fg = "red", modifiers = ["bold"] }
+# A picker (Stage 11c-2) is drawn in the popup's styles, its current row
+# in `ui.selection`; the characters matching its query, its `>` and the
+# current row's `▸` in `ui.picker.match`.
+"ui.picker.match" = { fg = "green", modifiers = ["bold"] }
+# Syntax highlighting (Stage 9): `syntax.<capture>` for each highlight
+# query capture; a capture without its own entry uses its nearest prefix
+# (`syntax.function.method` → `syntax.function`), else plain text.
+"syntax.keyword" = { fg = "magenta" }
+"syntax.string" = { fg = "green" }
+"syntax.string.special.key" = { fg = "blue" }
+"syntax.escape" = { fg = "cyan" }
+"syntax.comment" = { fg = "gray", modifiers = ["italic"] }
+"syntax.function" = { fg = "blue" }
+"syntax.function.macro" = { fg = "cyan" }
+"syntax.type" = { fg = "yellow" }
+"syntax.constructor" = { fg = "yellow" }
+"syntax.constant" = { fg = "cyan" }
+"syntax.number" = { fg = "cyan" }
+"syntax.boolean" = { fg = "cyan" }
+"syntax.attribute" = { fg = "yellow" }
+"syntax.label" = { fg = "cyan" }
+"syntax.type.builtin" = { fg = "cyan" }
+"syntax.function.builtin" = { fg = "cyan" }
+"syntax.variable.builtin" = { fg = "red", modifiers = ["italic"] }
+"syntax.variable.parameter" = { fg = "bright-yellow" }
+"syntax.property" = { fg = "bright-blue" }
+"syntax.operator" = { fg = "cyan" }
+"syntax.punctuation" = { fg = "gray" }
+"syntax.module" = { fg = "yellow" }
+"syntax.namespace" = { fg = "yellow" }
+"syntax.tag" = { fg = "red" }
+
+# Language servers (Stage 10, DECISIONS 061). Nothing starts unless the
+# user's config sets `lsp = true` in [options]. `roots`: files that mark
+# a workspace root (the outermost directory above the file holding one).
+[language-server.rust-analyzer]
+command = "rust-analyzer"
+args = []
+roots = ["Cargo.toml"]
+
+[languages.rust]
+language-servers = ["rust-analyzer"]
+# Line comment tokens (Stage 11b-2; DECISIONS 083): `C-c`, `space c`.
+comment-token = "//"
+
+[languages.c]
+comment-token = "//"
+
+[languages.cpp]
+comment-token = "//"
+
+[languages.python]
+comment-token = "#"
+
+[languages.toml]
+comment-token = "#"
+
+[languages.javascript]
+comment-token = "//"
+
+[languages.typescript]
+comment-token = "//"
+
+[languages.tsx]
+comment-token = "//"
+
+[languages.go]
+comment-token = "//"
+
+[languages.bash]
+comment-token = "#"
+
+[languages.yaml]
+comment-token = "#"
+
+[languages.luau]
+comment-token = "--"
+
+[languages.lua]
+comment-token = "--"

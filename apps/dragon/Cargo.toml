@@ -1,0 +1,52 @@
+[package]
+name = "dragon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# The binary's logic, as a library so tests and the skeleton benchmark can
+# drive it without a terminal.
+name = "dragon_app"
+path = "src/lib.rs"
+
+[dependencies]
+# The terminal pane (Stage 13d-2).
+rio-vt.workspace = true
+mimalloc.workspace = true
+rustc-hash.workspace = true
+memchr.workspace = true
+compact_str.workspace = true
+dragon-core.workspace = true
+dragon-term.workspace = true
+# Tree-sitter parsing and highlighting on a worker thread (Stage 9).
+dragon-syntax.workspace = true
+# Language servers, on their own threads (Stage 10).
+dragon-lsp.workspace = true
+# Picker ranking, on the picker worker (Stage 11c-2).
+dragon-pick.workspace = true
+# The Luau plugin VM, behind the experimental `--plugin` (Stage 12b).
+dragon-plugin.workspace = true
+dragon-wasm.workspace = true
+# The file pickers' walk (Stage 11c-2).
+ignore.workspace = true
+# Plugin manifests, `plugin.toml` (Stage 13a-2; already dragon-core's).
+toml.workspace = true
+crossterm.workspace = true
+# SIGTSTP/SIGCONT/SIGTERM/SIGHUP/SIGINT handling (already in the tree
+# through crossterm).
+signal-hook.workspace = true
+# poll(2) and a wake pipe for the main-thread input experiment
+# (DECISIONS 045); already in the tree for the pty tests. Process groups,
+# signals and `waitid` for the shell runner (Stage 11c-1).
+rustix = { workspace = true, features = ["event", "pipe", "process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+# Pseudo-terminals for the terminal-restore smoke tests.
+rustix.workspace = true
+
+[[bench]]
+name = "editor"
+harness = false

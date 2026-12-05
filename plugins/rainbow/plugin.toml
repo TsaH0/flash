@@ -1,0 +1,8 @@
+# Rainbow delimiters (Stage 13e): the brackets on screen coloured by
+# depth, in ui.rainbow.1 to ui.rainbow.6. Bundled with no grants, loaded
+# on first use: space u r turns it on (and off). To have it on from the
+# start, run it from init.luau: ed:run("rainbow-toggle").
+name = "rainbow"
+api = 1
+commands = [["rainbow-toggle", "Colour the brackets on screen by depth (on or off)"]]
+keys = [["normal", "space u r", "rainbow-toggle"]]
