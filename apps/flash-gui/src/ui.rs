@@ -196,6 +196,7 @@ pub struct SceneBuilder {
     pub overlay_glyphs: Vec<GlyphInstance>,
     pub cursor: SmoothCursor,
     pub clear_color: [f32; 4],
+    allow_animate: bool,
 }
 
 impl SceneBuilder {
@@ -207,6 +208,7 @@ impl SceneBuilder {
             overlay_glyphs: Vec::with_capacity(2048),
             cursor: SmoothCursor::new(animate_cursor),
             clear_color: rgba_from_srgb(DEFAULT_BG_SRGB, 1.0),
+            allow_animate: animate_cursor,
         }
     }
 
@@ -469,8 +471,9 @@ impl SceneBuilder {
                     5.0,
                 ),
             };
-            self.cursor.set_enabled(editor.gui_cursor_animation());
-            self.cursor.set_target(target, (cw, ch));
+            self.cursor
+                .set_enabled(self.allow_animate && editor.gui_cursor_animation());
+            self.cursor.set_target_at(target, (cw, ch), now);
             animating = self.cursor.step(now);
             let rect = self.cursor.rect();
             let cursor_col = rgba_from_srgb(cursor_srgb, fill_alpha);
@@ -489,9 +492,17 @@ impl SceneBuilder {
             ));
         }
 
-        // 3. Floating Toasts (bottom-right rounded notification cards).
+        // 3. Floating Toasts (rounded notification cards, kept clear of the title bar).
         if !editor.toasts().is_empty() {
-            self.draw_floating_toasts(editor, (vw, vh), &palette, default_fg, atlas, queue);
+            self.draw_floating_toasts(
+                editor,
+                (vw, vh),
+                chrome.top,
+                &palette,
+                default_fg,
+                atlas,
+                queue,
+            );
         }
 
         // The picker and the command line are in the grid (drawn above),
@@ -626,10 +637,12 @@ impl SceneBuilder {
 
     /// Renders floating notification toast cards at the configured `toast-position`,
     /// with severity icon badges, optional titles, and configurable borders.
+    #[allow(clippy::too_many_arguments)]
     fn draw_floating_toasts(
         &mut self,
         editor: &Editor,
         (vw, vh): (f32, f32),
+        top_inset: f32,
         palette: &GuiPalette,
         default_fg: [u8; 3],
         atlas: &mut GlyphAtlas,
@@ -649,9 +662,12 @@ impl SceneBuilder {
             ToastBorder::Heavy => (6.0, 2.2, false),
             ToastBorder::None => (10.0, 0.0, false),
         };
+        let top_floor = top_inset + 10.0;
         let mut cursor_y = match pos {
             ToastPosition::BottomRight | ToastPosition::BottomLeft => vh - m.height - 16.0,
-            ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => 14.0,
+            ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => {
+                top_floor
+            }
         };
 
         for toast in editor.toasts().iter().rev() {
@@ -676,7 +692,7 @@ impl SceneBuilder {
             let y = match pos {
                 ToastPosition::BottomRight | ToastPosition::BottomLeft => {
                     let top = cursor_y - card_h;
-                    if top < 12.0 {
+                    if top < top_floor {
                         break;
                     }
                     cursor_y = top - gap;

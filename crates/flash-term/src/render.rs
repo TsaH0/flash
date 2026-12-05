@@ -1072,10 +1072,19 @@ fn draw_view(
                     indent_guides: view_opts.indent_guides && r.index == 0,
                     render_whitespace: view_opts.render_whitespace,
                 };
-                draw_span(grid, text, selection, &paint, &s, ui);
+                let eol_col = draw_span(grid, text, selection, &paint, &s, ui);
                 let row_y = rect.y + y as u16;
                 if let Some(bg) = d.and_then(|d| d.background) {
                     grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
+                }
+                if view_opts.color_column > 0 {
+                    let target_col = usize::from(view_opts.color_column).saturating_sub(1);
+                    if let Some(rx) = target_col.checked_sub(r.column)
+                        && rx < cols
+                    {
+                        let gx = rect.x + rx as u16;
+                        grid.underlay(gx, row_y, gx + 1, ui.ruler.bg);
+                    }
                 }
                 if r.last {
                     let eol_diag = if d.and_then(|d| d.text.as_ref()).is_none() {
@@ -1093,20 +1102,7 @@ fn draw_view(
                     let eol_text: Option<(&str, Style)> = d
                         .and_then(|d| d.text.as_ref().map(|(t, st)| (t.as_str(), *st)))
                         .or_else(|| eol_diag.as_ref().map(|(t, st)| (t.as_str(), *st)));
-                    if let Some((t, style)) = eol_text {
-                        // Measure only the last wrapped row: O(row width) instead of O(line).
-                        let mut col = r.column;
-                        let mut pos = r.start;
-                        if let Ok(graphemes) = text.graphemes(r.start, Direction::Forward) {
-                            for g in graphemes {
-                                if pos >= r.end {
-                                    break;
-                                }
-                                col += grapheme_width(&g, col, tab);
-                                pos += g.len();
-                            }
-                        }
-                        let end = col.saturating_sub(r.column);
+                    if let (Some((t, style)), Some(end)) = (eol_text, eol_col) {
                         draw_eol_text(grid, rect.x, row_y, end, rect.x + rect.width, t, style);
                     }
                 }
@@ -1152,7 +1148,6 @@ fn draw_view(
             decorated(editor, doc, visible, decorations);
             *collected += decorations.len();
             let syntax = doc.syntax_spans(from.0..content.end);
-            let line_end = content.end;
             let s = span(content, true, row, view.left(), from);
             let paint = Paint {
                 matches,
@@ -1175,7 +1170,7 @@ fn draw_view(
                 indent_guides: view_opts.indent_guides,
                 render_whitespace: view_opts.render_whitespace,
             };
-            draw_span(grid, text, selection, &paint, &s, ui);
+            let eol_col = draw_span(grid, text, selection, &paint, &s, ui);
             let row_y = rect.y + row as u16;
             if let Some(bg) = d.and_then(|d| d.background) {
                 grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
@@ -1204,11 +1199,8 @@ fn draw_view(
             let eol_text: Option<(&str, Style)> = d
                 .and_then(|d| d.text.as_ref().map(|(t, st)| (t.as_str(), *st)))
                 .or_else(|| eol_diag.as_ref().map(|(t, st)| (t.as_str(), *st)));
-            // Only for a decorated or diagnosed line: O(its length) to find its end.
-            if let Some((t, style)) = eol_text
-                && let Some(end) = Layout::locate_from_start(layout.config(), text, line_end)
-                && let Some(x) = end.column.checked_sub(view.left())
-            {
+            // Reuses the visual end column measured by `draw_span` (O(1) extra work).
+            if let (Some((t, style)), Some(x)) = (eol_text, eol_col) {
                 draw_eol_text(grid, rect.x, row_y, x, rect.x + rect.width, t, style);
             }
         }
@@ -1325,7 +1317,7 @@ fn draw_span(
     paint: &Paint<'_>,
     s: &Span_,
     ui: &UiStyles,
-) {
+) -> Option<usize> {
     let (matches, decorations) = (paint.matches, paint.decorations);
     let (x0, y) = s.at;
     let content = s.content.clone();
@@ -1335,7 +1327,7 @@ fn draw_span(
         (content.start, 0)
     };
     let Ok(graphemes) = text.graphemes(from, Direction::Forward) else {
-        return;
+        return None;
     };
     let ranges = selection.ranges();
     let primary = selection.primary_index();
@@ -1431,19 +1423,26 @@ fn draw_span(
     // A decoration styles a grapheme if it covers any of its `len` bytes
     // (one that starts inside a cluster, on a combining mark, is drawn:
     // Stage 8 review F5).
-    let style_at = |m: Mark,
-                    matched: bool,
-                    occ: bool,
-                    pos: usize,
-                    len: usize,
-                    highlight: Option<Style>,
-                    yanked: bool| {
+    let mut first_decor = 0;
+    let mut style_at = |m: Mark,
+                        matched: bool,
+                        occ: bool,
+                        pos: usize,
+                        len: usize,
+                        highlight: Option<Style>,
+                        yanked: bool| {
         let mut base = ui.text;
         if let Some(h) = highlight {
             base = base.patch(h);
         }
+        while first_decor < decorations.len() && decorations[first_decor].0.end <= pos {
+            first_decor += 1;
+        }
         let end = pos + len.max(1);
-        for (r, style) in decorations.iter().take_while(|(r, _)| r.start < end) {
+        for (r, style) in decorations[first_decor..]
+            .iter()
+            .take_while(|(r, _)| r.start < end)
+        {
             if pos < r.end {
                 base = base.patch(*style);
             }
@@ -1476,19 +1475,21 @@ fn draw_span(
     let tab_cols = usize::from(tab.get());
     let mut in_leading_ws = paint.indent_guides && from == content.start;
     let trailing_ws_start = if paint.render_whitespace == RenderWhitespace::Trailing {
-        let mut last_non_ws = content.start;
-        if let Ok(slice) = text.slice(content.clone()) {
-            let mut at = content.start;
-            for chunk in slice.chunks() {
-                for (i, ch) in chunk.char_indices() {
-                    if ch != ' ' && ch != '\t' {
-                        last_non_ws = at + i + ch.len_utf8();
-                    }
+        // Scan backward from `content.end`: O(trailing whitespace) instead of O(line).
+        let mut start = content.end;
+        if let Ok(mut back) = text.graphemes(content.end, Direction::Backward) {
+            while start > content.start {
+                let Some(g) = back.next() else {
+                    break;
+                };
+                if g == " " || g == "\t" {
+                    start = back.position().max(content.start);
+                } else {
+                    break;
                 }
-                at += chunk.len();
             }
         }
-        last_non_ws
+        start
     } else {
         content.end
     };
@@ -1575,6 +1576,11 @@ fn draw_span(
                 false,
             );
         }
+    }
+    if pos == content.end {
+        column.checked_sub(left)
+    } else {
+        None
     }
 }
 

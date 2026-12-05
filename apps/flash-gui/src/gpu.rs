@@ -156,7 +156,13 @@ impl GpuState {
             .iter()
             .copied()
             .find(wgpu::TextureFormat::is_srgb)
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| "surface reports no supported texture formats".to_owned())?;
+        let alpha_mode = caps
+            .alpha_modes
+            .first()
+            .copied()
+            .ok_or_else(|| "surface reports no supported alpha modes".to_owned())?;
 
         // Mailbox (no tearing, no waiting for vblank) where offered, else
         // Fifo. Not Immediate: it tears.
@@ -172,7 +178,7 @@ impl GpuState {
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode,
-            alpha_mode: caps.alpha_modes[0],
+            alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 1,
         };
@@ -426,6 +432,7 @@ impl GpuState {
                 self.quad_cap,
                 std::mem::size_of::<QuadInstance>(),
             );
+            self.last_upload_digest = None;
         }
         if total_glyphs > self.glyph_cap {
             self.glyph_cap = total_glyphs.next_power_of_two();
@@ -435,6 +442,7 @@ impl GpuState {
                 self.glyph_cap,
                 std::mem::size_of::<GlyphInstance>(),
             );
+            self.last_upload_digest = None;
         }
 
         let mut q_off = 0usize;
