@@ -309,6 +309,12 @@ pub(crate) struct PluginState {
     bundled: HashMap<String, Vec<Capability>>,
     /// `[plugins] disabled = [...]`: bundled plugins not registered.
     pub(crate) disabled: Vec<String>,
+    /// The bundled plugins left off unless the config enables them (only
+    /// the app sets them).
+    off_by_default: Vec<String>,
+    /// `[plugins] enabled = [...]`: bundled plugins off by default that
+    /// the config turns on.
+    pub(crate) enabled: Vec<String>,
     /// `[secrets]`: where each secret is (Stage 13d).
     pub(crate) secrets: HashMap<String, SecretSource>,
     /// The file each plugin was loaded from, as its host reports it: a
@@ -334,6 +340,8 @@ impl Default for PluginState {
             grants: HashMap::new(),
             bundled: HashMap::new(),
             disabled: Vec::new(),
+            off_by_default: Vec::new(),
+            enabled: Vec::new(),
             secrets: HashMap::new(),
             sources: HashMap::new(),
             views: SecondaryMap::new(),
@@ -528,10 +536,23 @@ impl Editor {
         self.plugins.bundled.contains_key(name)
     }
 
-    /// Whether the config turns bundled plugin `name` off
-    /// (`[plugins] disabled = [...]`).
+    /// Leaves bundled plugin `name` off unless the config enables it
+    /// (`[plugins] enabled = [...]`).
+    pub fn set_bundled_off_by_default(&mut self, name: &str) {
+        if !self.plugins.off_by_default.iter().any(|n| n == name) {
+            self.plugins.off_by_default.push(name.to_owned());
+        }
+    }
+
+    /// Whether bundled plugin `name` is off: the config disables it
+    /// (`[plugins] disabled = [...]`), or it is off by default and the
+    /// config does not enable it (`[plugins] enabled = [...]`). Disabling
+    /// wins over enabling.
     pub fn plugin_disabled(&self, name: &str) -> bool {
-        self.plugins.disabled.iter().any(|d| d == name)
+        let state = &self.plugins;
+        state.disabled.iter().any(|d| d == name)
+            || (state.off_by_default.iter().any(|n| n == name)
+                && !state.enabled.iter().any(|e| e == name))
     }
 
     /// What plugin `owner` may do: the config's grant for its name and

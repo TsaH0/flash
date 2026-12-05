@@ -420,6 +420,19 @@ fn a_disabled_bundled_plugin_is_not_registered() {
     assert_eq!(owner_of(&ed, "hello"), None);
 }
 
+/// The agent and mail plugins are off unless the config turns them on
+/// (`[plugins] enabled = [...]`); the others stay on.
+#[test]
+fn agent_and_mail_are_off_until_enabled() {
+    let (ed, _) = started(None);
+    assert_eq!(owner_of(&ed, "agent"), None);
+    assert_eq!(owner_of(&ed, "mail"), None);
+    assert_eq!(owner_of(&ed, "git").as_deref(), Some("git-stub"));
+    let (ed, _) = started(Some("[plugins]\nenabled = [\"agent\", \"mail\"]\n"));
+    assert_eq!(owner_of(&ed, "agent").as_deref(), Some("agent-stub"));
+    assert_eq!(owner_of(&ed, "mail").as_deref(), Some("mail-stub"));
+}
+
 #[test]
 fn a_user_plugin_of_a_bundled_name_replaces_it_without_defaults() {
     let dir = tempfile::tempdir().unwrap();
@@ -1534,7 +1547,7 @@ fn agent_session() -> (
     ed.load_config(
         "config.toml",
         Some(&format!(
-            "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{}\"]\n",
+            "[plugins]\nenabled = [\"agent\"]\n[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{}\"]\n",
             fake.display(),
             t.display()
         )),
@@ -1751,7 +1764,10 @@ fn the_agent_streams_a_turn_notes_its_edits_and_reloads_the_file() {
 #[test]
 fn the_agent_without_its_grant_says_what_to_allow() {
     let (_d, _t, fake, mut ed, mut plugins, rx) = agent_session();
-    ed.load_config("config.toml", Some("[plugins.agent]\nallow = []\n"));
+    ed.load_config(
+        "config.toml",
+        Some("[plugins]\nenabled = [\"agent\"]\n[plugins.agent]\nallow = []\n"),
+    );
     ed.run_named("agent", &Context::default());
     pump(&mut ed, &mut plugins);
     ed.set_option_text(
@@ -2172,7 +2188,7 @@ fn a_stopped_backend_turn_ends_before_the_next_prompt_goes() {
 fn agent_files_lists_the_agents_edit_signs_it_and_reverts_it() {
     let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
     let config = format!(
-        "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{t}\"]\n\
+        "[plugins]\nenabled = [\"agent\"]\n[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{t}\"]\n\
          [plugins.agent-files]\nallow = [\"fs.read:{t}\", \"fs.write:{t}\", \"open:{t}\"]\n",
         fake.display(),
         t = t.display()
@@ -2262,7 +2278,7 @@ fn agent_files_lists_the_agents_edit_signs_it_and_reverts_it() {
 fn agent_files_revert_keeps_the_files_bom() {
     let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
     let config = format!(
-        "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{t}\"]\n\
+        "[plugins]\nenabled = [\"agent\"]\n[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{t}\"]\n\
          [plugins.agent-files]\nallow = [\"fs.read:{t}\", \"fs.write:{t}\", \"open:{t}\"]\n",
         fake.display(),
         t = t.display()
@@ -2794,7 +2810,7 @@ fn mail_session() -> (tempfile::TempDir, PathBuf, Editor, Plugins) {
     ed.load_config(
         "config.toml",
         Some(&format!(
-            "[plugins.mail]\nallow = [\"run:{}\", \"run:{}\"]\n",
+            "[plugins]\nenabled = [\"mail\"]\n[plugins.mail]\nallow = [\"run:{}\", \"run:{}\"]\n",
             notmuch.display(),
             sendmail.display()
         )),
@@ -6683,7 +6699,7 @@ fn notes_soak_editing_styling_preview_and_splits() {
 fn agent_and_agent_files_soak_opening_and_closing() {
     let (_d, t, fake, mut ed, mut plugins, rx) = agent_session();
     let config = format!(
-        "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{t}\"]\n\
+        "[plugins]\nenabled = [\"agent\"]\n[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{t}\"]\n\
          [plugins.agent-files]\nallow = [\"fs.read:{t}\", \"fs.write:{t}\", \"open:{t}\"]\n",
         fake.display(),
         t = t.display()

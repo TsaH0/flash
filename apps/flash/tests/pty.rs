@@ -2873,7 +2873,7 @@ done
         &[(
             "config.toml",
             &format!(
-                "[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{}\"]\n",
+                "[plugins]\nenabled = [\"agent\"]\n[plugins.agent]\nallow = [\"run:{}\", \"fs.read:{}\"]\n",
                 fake.display(),
                 t.display()
             ),

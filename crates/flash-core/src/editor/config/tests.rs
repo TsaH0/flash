@@ -504,6 +504,29 @@ fn disabled_plugins_are_listed() {
 }
 
 #[test]
+fn a_bundled_plugin_off_by_default_is_disabled_until_enabled() {
+    let (mut ed, _) = editor("");
+    ed.set_bundled_defaults("agent", Vec::new());
+    ed.set_bundled_off_by_default("agent");
+    ed.set_bundled_defaults("git", Vec::new());
+    ed.load_config("test", None);
+    assert!(ed.plugin_disabled("agent"));
+    assert!(!ed.plugin_disabled("git"));
+    ed.load_config("test", Some("[plugins]\nenabled = [\"agent\"]\n"));
+    assert_eq!(ed.config_errors(), []);
+    assert!(!ed.plugin_disabled("agent"));
+    ed.load_config(
+        "test",
+        Some("[plugins]\nenabled = [\"agent\"]\ndisabled = [\"agent\"]\n"),
+    );
+    assert!(ed.plugin_disabled("agent"), "disabled wins over enabled");
+    ed.load_config("test", Some("[plugins]\nenabled = \"agent\"\n"));
+    assert_eq!(ed.config_errors().len(), 1);
+    ed.load_config("test", None);
+    assert!(ed.plugin_disabled("agent"), "a reload replaces the list");
+}
+
+#[test]
 fn config_secrets_parse() {
     use crate::SecretSource;
     let (mut ed, _) = editor("");

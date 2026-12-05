@@ -154,3 +154,16 @@ have no gaps between its taller rows.
 plugin-first design puts customization in plugins, not core option enums.
 One look drawn once in `flash-term` keeps the frontends identical, and the
 GUI does less per frame.
+
+## ADR-012: Agent and Mail Bundled Plugins Off by Default (2026-12-06)
+**Status:** Accepted
+**Decision:** The bundled `agent` and `mail` plugins are not registered
+unless the user's `config.toml` lists them in `[plugins] enabled = [...]`.
+The list sits beside `[plugins] disabled = [...]`, only the user's config
+may set it, and a name in both stays off. The app names these plugins
+(`bundled::OFF_BY_DEFAULT`) and core answers `plugin_disabled` for both
+lists, so startup registration and `:plugin-list` agree.
+**Rationale:** Both reach outside the editor (an agent's program, mail
+programs) and do nothing until granted. Left on, they only take `space a`,
+`space i` and `space I` and their commands from users who never set them
+up. Turning one on is one config line, next to the grants it needs anyway.
