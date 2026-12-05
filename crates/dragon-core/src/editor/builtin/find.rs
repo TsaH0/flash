@@ -10,10 +10,57 @@ fn find(till: bool, backward: bool, extend: bool) -> InputKind {
         till,
         backward,
         extend,
+        labeled: false,
+    }
+}
+
+/// A find whose further matches on screen get labels.
+fn labeled(till: bool, backward: bool) -> InputKind {
+    InputKind::FindChar {
+        till,
+        backward,
+        extend: false,
+        labeled: true,
     }
 }
 
 pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
+    (
+        "find-next-char-labeled",
+        "Select to the next occurrence of the next key's char, then label the further ones on screen (f, flash-style).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.await_input(v, labeled(false, false), cx.count)
+            })
+        },
+    ),
+    (
+        "find-till-char-labeled",
+        "Select till the next occurrence of the next key's char, then label the further ones on screen (t, flash-style).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.await_input(v, labeled(true, false), cx.count)
+            })
+        },
+    ),
+    (
+        "find-prev-char-labeled",
+        "Select back to the previous occurrence of the next key's char, then label the earlier ones on screen (F, flash-style).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.await_input(v, labeled(false, true), cx.count)
+            })
+        },
+    ),
+    (
+        "till-prev-char-labeled",
+        "Select back till the previous occurrence of the next key's char, then label the earlier ones on screen (T, flash-style).",
+        |ed, cx| {
+            on_view(ed, cx, |ed, v| {
+                ed.await_input(v, labeled(true, true), cx.count)
+            })
+        },
+    ),
     (
         "find-next-char",
         "Select to the next occurrence of the next key's char (f).",

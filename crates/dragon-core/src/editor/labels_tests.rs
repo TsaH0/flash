@@ -1,7 +1,7 @@
 //! Stage 11b-2 T4: jump labels (`g w`, select `g w`, `ret`), as Helix
 //! 25.07.1's `jump_to_word` and `jump_to_label` (`commands.rs.txt:6632-6830`).
 
-use super::labels::{JUMP_LABEL_ALPHABET, label_letters};
+use super::labels::{FIND_LABEL_ALPHABET, JUMP_LABEL_ALPHABET, label_letters};
 use super::test_keys::{covers, press};
 use super::*;
 use crate::{Range, Selection};
@@ -384,4 +384,163 @@ mod skips {
             "g w took {took:?}"
         );
     }
+}
+
+// Find labels (ADR-010): `f t F T`, labeled (helix-mode's), as flash.nvim's
+// char mode.
+
+fn bind_labeled_finds(ed: &mut Editor) {
+    let owner = ed.new_owner("finds").unwrap();
+    ed.bind_keys(
+        owner,
+        ModeId::NORMAL,
+        &[
+            ("f", "find-next-char-labeled"),
+            ("t", "find-till-char-labeled"),
+            ("F", "find-prev-char-labeled"),
+            ("T", "till-prev-char-labeled"),
+        ],
+    )
+    .unwrap();
+}
+
+fn find_editor(s: &str, w: u16, h: u16) -> (Editor, ViewId) {
+    let (mut ed, v) = editor(s, w, h);
+    bind_labeled_finds(&mut ed);
+    (ed, v)
+}
+
+/// The labels' letters and the offsets they are drawn at.
+fn find_cells(ed: &Editor, v: ViewId) -> Vec<(usize, char)> {
+    let doc = ed.view_document(v).unwrap().1;
+    ed.jump_labels().expect("labels shown").cells(doc.text())
+}
+
+#[test]
+fn f_jumps_to_the_first_match_and_labels_the_rest() {
+    //                 0123456789012345678
+    let (mut ed, v) = find_editor("a.b.c.d\ne.f\n", 80, 24);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "f .");
+    assert_eq!(selection(&ed, v), [(0, 2)], "f lands on the first `.`");
+    assert_eq!(find_cells(&ed, v), [(3, 's'), (5, 'g'), (9, 'q')]);
+    press(&mut ed, "g");
+    assert_eq!(
+        selection(&ed, v),
+        [(0, 6)],
+        "the label selects as `2 f .` would"
+    );
+    assert!(ed.jump_labels().is_none());
+}
+
+#[test]
+fn t_and_backward_finds_label_their_matches() {
+    //                              01234567
+    let (mut ed, v) = find_editor("ab.c.d.e", 80, 24);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "t .");
+    assert_eq!(selection(&ed, v), [(0, 2)]);
+    assert_eq!(
+        find_cells(&ed, v),
+        [(4, 's'), (6, 'g')],
+        "drawn on the char"
+    );
+    press(&mut ed, "g");
+    assert_eq!(selection(&ed, v), [(0, 6)], "till: just before it");
+
+    //                              01234567
+    let (mut ed, v) = find_editor("a.b.c.de", 80, 24);
+    at(&mut ed, v, 6, 7);
+    press(&mut ed, "F .");
+    assert_eq!(selection(&ed, v), [(7, 5)]);
+    assert_eq!(find_cells(&ed, v), [(1, 'g'), (3, 's')], "nearest first");
+    press(&mut ed, "g");
+    assert_eq!(selection(&ed, v), [(7, 1)]);
+
+    at(&mut ed, v, 7, 8);
+    press(&mut ed, "T .");
+    assert_eq!(selection(&ed, v), [(8, 6)]);
+    press(&mut ed, "s");
+    assert_eq!(selection(&ed, v), [(8, 4)], "till back: just after it");
+}
+
+#[test]
+fn any_other_key_drops_the_labels_and_acts_as_usual() {
+    let (mut ed, v) = find_editor("a.b.c.d", 80, 24);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "f .");
+    press(&mut ed, "d");
+    assert_eq!(text(&ed, v), "b.c.d", "`d` deleted what `f .` selected");
+    assert!(ed.jump_labels().is_none());
+
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "f .");
+    press(&mut ed, "esc");
+    assert!(ed.jump_labels().is_none(), "esc drops them");
+    assert_eq!(selection(&ed, v), [(0, 2)], "and keeps the jump");
+    press(&mut ed, "s");
+    assert_eq!(
+        selection(&ed, v),
+        [(0, 2)],
+        "a letter after esc is no label"
+    );
+}
+
+#[test]
+fn one_match_or_none_needs_no_labels() {
+    let (mut ed, v) = find_editor("a.b", 80, 24);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "f .");
+    assert_eq!(selection(&ed, v), [(0, 2)]);
+    assert!(ed.jump_labels().is_none());
+    assert!(!ed.awaiting_input());
+    press(&mut ed, "f z");
+    assert_eq!(selection(&ed, v), [(0, 2)]);
+    assert!(ed.jump_labels().is_none());
+}
+
+#[test]
+fn only_matches_on_screen_get_labels() {
+    // A short screen over many lines: labels only on the lines shown.
+    let (mut ed, v) = find_editor(&"a.b\n".repeat(50), 80, 8);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "f .");
+    let (view, doc) = ed.view_document(v).unwrap();
+    let rows = usize::from(view.height);
+    let cells = find_cells(&ed, v);
+    assert!(
+        !cells.is_empty() && cells.len() < rows,
+        "{cells:?} on {rows} rows"
+    );
+    for (at, _) in cells {
+        assert!(doc.text().line_of_offset(at).unwrap() < rows, "{at}");
+    }
+    // Without wrap, a match right of the edge is hidden.
+    let wide = format!("a.b{}.\nc.d\n", " ".repeat(100));
+    let (mut ed, v) = find_editor(&wide, 40, 24);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "f .");
+    assert_eq!(find_cells(&ed, v), [(wide.find("c.d").unwrap() + 1, 's')]);
+}
+
+#[test]
+fn letters_run_out_after_the_alphabet() {
+    let (mut ed, v) = find_editor(&".".repeat(60), 80, 24);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "f .");
+    assert_eq!(find_cells(&ed, v).len(), FIND_LABEL_ALPHABET.len());
+    assert!(
+        !FIND_LABEL_ALPHABET
+            .iter()
+            .any(|c| "hjkliardcyft".contains(*c))
+    );
+}
+
+#[test]
+fn the_plain_finds_show_no_labels() {
+    let (mut ed, v) = editor("a.b.c.d", 80, 24);
+    at(&mut ed, v, 0, 1);
+    press(&mut ed, "f .");
+    assert_eq!(selection(&ed, v), [(0, 2)]);
+    assert!(ed.jump_labels().is_none());
 }

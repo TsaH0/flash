@@ -324,9 +324,17 @@ impl WasmPlugins {
                     Err(e) => return ed.notify(format!("wasm-switch-keymap failed: {e}")),
                 };
                 let previous = active_keymap.borrow_mut().take();
+                // Where each unloaded keymap came from, to put it back if
+                // the new one fails to compile or initialize.
+                let sources: Vec<WasmPluginInfo> = host.loaded();
+                let mut unloaded = Vec::new();
                 for existing in previous.iter().map(String::as_str).chain(KEYMAP_PLUGINS) {
-                    if host.is_loaded(existing) {
-                        let _ = host.unload(ed, existing);
+                    if host.is_loaded(existing) && host.unload(ed, existing).is_ok() {
+                        let source = sources
+                            .iter()
+                            .find(|p| p.name == existing)
+                            .and_then(|p| p.source.clone());
+                        unloaded.push((existing.to_owned(), source));
                     }
                 }
                 let name = resolved.name.clone();
@@ -336,7 +344,15 @@ impl WasmPlugins {
                         fx.or(ed.reapply_config())
                             .or(ed.notify(format!("switched keymap to wasm:{arg}")))
                     }
-                    Err(e) => ed.reapply_config().or(ed.notify(format!("wasm-switch-keymap failed: {e}"))),
+                    Err(e) => {
+                        let restored = restore_keymaps(&host, dir.as_deref(), ed, unloaded);
+                        let kept = restored
+                            .as_deref()
+                            .map_or_else(|| "no keymap loaded".to_owned(), |n| format!("kept {n}"));
+                        *active_keymap.borrow_mut() = restored;
+                        ed.reapply_config()
+                            .or(ed.notify(format!("wasm-switch-keymap failed ({kept}): {e}")))
+                    }
                 }
             },
         );
@@ -352,23 +368,52 @@ struct Resolved {
     bundled: bool,
 }
 
+/// Loads again the keymaps a failed switch unloaded, each from where it
+/// was loaded (its file, else its bundled copy); the name of the last one
+/// back, which is the active keymap again.
+fn restore_keymaps(
+    host: &WasmHost,
+    dir: Option<&Path>,
+    editor: &mut Editor,
+    unloaded: Vec<(String, Option<PathBuf>)>,
+) -> Option<String> {
+    let mut restored = None;
+    for (name, source) in unloaded {
+        let resolved = match &source {
+            Some(path) => resolve_path(path, &name),
+            None => resolve_named(dir, &name),
+        };
+        if let Ok(r) = resolved
+            && load_resolved(host, editor, r).is_ok()
+        {
+            restored = Some(name);
+        }
+    }
+    restored
+}
+
 /// `target` as a file path, else as a name ([`resolve_named`]).
 fn resolve_target(dir: Option<&Path>, target: &str) -> Result<Resolved, WasmError> {
     let as_path = Path::new(target);
     if as_path.is_file() {
-        let bytes = fs::read(as_path).map_err(|e| WasmError::Compile(e.to_string()))?;
-        let name = as_path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| target.to_owned());
-        return Ok(Resolved {
-            name,
-            bytes: Cow::Owned(bytes),
-            path: Some(as_path.to_path_buf()),
-            bundled: false,
-        });
+        return resolve_path(as_path, target);
     }
     resolve_named(dir, target)
+}
+
+/// The plugin in file `path`, named by its stem (else `fallback`).
+fn resolve_path(path: &Path, fallback: &str) -> Result<Resolved, WasmError> {
+    let bytes = fs::read(path).map_err(|e| WasmError::Compile(e.to_string()))?;
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| fallback.to_owned());
+    Ok(Resolved {
+        name,
+        bytes: Cow::Owned(bytes),
+        path: Some(path.to_path_buf()),
+        bundled: false,
+    })
 }
 
 /// `~/.config/dragon/wasm/<target>.wasm`, else the compiled-in bundle.

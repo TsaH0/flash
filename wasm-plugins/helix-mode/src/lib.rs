@@ -1,6 +1,6 @@
 //! Helix selection-first modal editing plugin for Dragon (WASM).
 //!
-//! Binds the complete Helix-inspired normal and extend keymaps via Dragon's
+//! Binds the complete Helix-inspired normal and select (extend) keymaps via Dragon's
 //! WASM host API. Unloading this plugin cleanly removes every binding so
 //! another modal plugin (such as `neovim-mode`) can take its place.
 
@@ -8,6 +8,7 @@ use dragon_wasm_sdk as d;
 
 const CMD_ACTIVATE: u32 = 1;
 
+/// Normal mode's motions and mode keys: each moves the selection.
 const NORMAL_BINDS: &[(&str, &str)] = &[
     // Basic & word motions
     ("h", "move-left"),
@@ -30,15 +31,44 @@ const NORMAL_BINDS: &[(&str, &str)] = &[
     ("g e", "goto-last-line"),
     ("g j", "move-line-down"),
     ("g k", "move-line-up"),
-    ("g d", "goto-definition"),
-    ("g r", "goto-references"),
-    ("g w", "goto-word"),
     ("H", "move-line-first-nonblank"),
     ("L", "move-line-last-char"),
     ("home", "move-line-start"),
     ("end", "move-line-last-char"),
+    // Mode entry
+    ("v", "extend-mode"),
+    ("esc", "filter-stop"),
+    // Search
+    ("n", "search-next"),
+    ("N", "search-previous"),
+    // Char find
+    ("t", "find-till-char"),
+    ("f", "find-next-char"),
+    ("T", "till-prev-char"),
+    ("F", "find-prev-char"),
+    // Labeled char find, flash.nvim-style: the find, then a letter on each
+    // further match on screen. On their own keys, because a label letter
+    // takes the next key: on `f` itself, `f x w` or `f x g r` would jump
+    // to a label instead of moving.
+    ("A-t", "find-till-char-labeled"),
+    ("A-f", "find-next-char-labeled"),
+    ("A-T", "till-prev-char-labeled"),
+    ("A-F", "find-prev-char-labeled"),
+];
+
+/// Keys that act the same in normal and select (extend) mode: everything
+/// but the motions. Select mode keeps them all, as in Helix, so `v` never
+/// strands the user without `:`, `u`, search or the edits. Bound in both
+/// modes; the tables are disjoint (a key twice in a layer refuses it).
+const SHARED_BINDS: &[(&str, &str)] = &[
+    // Goto & paging
+    ("g d", "goto-definition"),
+    ("g r", "goto-references"),
+    ("g w", "goto-word"),
     ("pageup", "page-up"),
     ("pagedown", "page-down"),
+    ("C-u", "page-cursor-half-up"),
+    ("C-d", "page-cursor-half-down"),
     // Selection & mode entry
     ("x", "select-line"),
     ("X", "select-line-upward"),
@@ -50,7 +80,6 @@ const NORMAL_BINDS: &[(&str, &str)] = &[
     ("A", "append-line-end"),
     ("o", "open-below"),
     ("O", "open-above"),
-    ("v", "extend-mode"),
     // Editing & registers
     ("d", "delete-selection"),
     ("c", "change-selection"),
@@ -63,7 +92,6 @@ const NORMAL_BINDS: &[(&str, &str)] = &[
     ("U", "redo"),
     (";", "collapse"),
     (",", "keep-primary"),
-    ("esc", "filter-stop"),
     ("C", "copy-selection-on-next-line"),
     ("A-C", "copy-selection-on-prev-line"),
     // Regex & search
@@ -74,8 +102,6 @@ const NORMAL_BINDS: &[(&str, &str)] = &[
     ("A-K", "remove-matching"),
     ("/", "search"),
     ("?", "search-backward"),
-    ("n", "search-next"),
-    ("N", "search-previous"),
     ("*", "search-selection-detect-word-boundaries"),
     ("space v", "substitute"),
     ("space k", "hover"),
@@ -108,11 +134,7 @@ const NORMAL_BINDS: &[(&str, &str)] = &[
     ("C-z", "suspend"),
     ("C-x", "decrement"),
     ("C-a", "increment"),
-    // Char find & replace
-    ("t", "find-till-char"),
-    ("f", "find-next-char"),
-    ("T", "till-prev-char"),
-    ("F", "find-prev-char"),
+    // Replace & repeat
     ("r", "replace-char"),
     ("A-.", "repeat-last-motion"),
     // Macros
@@ -168,29 +190,39 @@ const NORMAL_BINDS: &[(&str, &str)] = &[
     ("z b", "align-view-bottom"),
 ];
 
+
+/// Select (extend) mode's motions: each extends the selections.
 const EXTEND_BINDS: &[(&str, &str)] = &[
     ("h", "extend-left"),
     ("j", "extend-visual-line-down"),
     ("k", "extend-visual-line-up"),
     ("l", "extend-right"),
+    ("left", "extend-left"),
+    ("down", "extend-visual-line-down"),
+    ("up", "extend-visual-line-up"),
+    ("right", "extend-right"),
     ("w", "extend-next-word-start"),
     ("b", "extend-prev-word-start"),
     ("e", "extend-next-word-end"),
     ("W", "extend-next-long-word-start"),
     ("B", "extend-prev-long-word-start"),
     ("E", "extend-next-long-word-end"),
-    ("x", "select-line"),
-    ("v", "normal-mode"),
-    ("esc", "normal-mode"),
-    ("d", "delete-selection"),
-    ("c", "change-selection"),
-    ("y", "copy"),
-    ("p", "paste-after"),
-    (";", "collapse"),
     ("g h", "extend-line-start"),
     ("g l", "extend-line-last-char"),
     ("g g", "extend-to-file-start"),
     ("g e", "extend-to-last-line"),
+    ("L", "extend-line-last-char"),
+    ("home", "extend-line-start"),
+    ("end", "extend-line-last-char"),
+    ("v", "normal-mode"),
+    ("esc", "normal-mode"),
+    ("n", "extend-search-next"),
+    ("N", "extend-search-previous"),
+    // Char finds extend (without labels)
+    ("t", "extend-till-char"),
+    ("f", "extend-next-char"),
+    ("T", "extend-till-prev-char"),
+    ("F", "extend-prev-char"),
 ];
 
 #[unsafe(no_mangle)]
@@ -204,6 +236,10 @@ pub extern "C" fn dragon_init() -> i32 {
         d::bind_key("normal", seq, cmd);
     }
     for &(seq, cmd) in EXTEND_BINDS {
+        d::bind_key("extend", seq, cmd);
+    }
+    for &(seq, cmd) in SHARED_BINDS {
+        d::bind_key("normal", seq, cmd);
         d::bind_key("extend", seq, cmd);
     }
     0

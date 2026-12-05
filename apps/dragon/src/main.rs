@@ -59,12 +59,12 @@ use dragon_app::latency::{
 };
 use dragon_app::picker::PickerWorker;
 use dragon_app::plugins::Plugins;
-use dragon_app::wasm_plugins::WasmPlugins;
 use dragon_app::requests::{self, Outcome, Settings};
 use dragon_app::runner::Runner;
 use dragon_app::schedule::{RunSchedule, deadline_due};
 use dragon_app::searcher::Searcher;
 use dragon_app::source::{Polled, Source, Threaded, Waited, Waker};
+use dragon_app::wasm_plugins::WasmPlugins;
 use dragon_core::trace::{
     self, DEFAULT_MAX_LINE, TRACE_VERSION, TraceEntry, TraceHeader, TraceReader, TraceSource,
     TraceWriter,
@@ -91,7 +91,9 @@ const USAGE: &str = "usage: dragon [--config <file>] [--init <file>] [--tab-widt
                      dragon --export-plugins\n       dragon --help\n\n\
                      --init <file>     the Luau init script (default: init.luau beside config.toml)\n\
                      --export-plugins  write the built-in plugins to ~/.config/dragon/plugins\n                  \
-                     to edit (a plugin already there is kept); they run from there";
+                     to edit (a plugin already there is kept); they run from there,\n                  \
+                     and the WASM plugins' sources to ~/.config/dragon/wasm-src\n                  \
+                     (build one with its build.sh to replace the built-in copy)";
 
 /// How long one batch may keep draining queued events before rendering.
 const DRAIN_BUDGET: Duration = Duration::from_millis(8);
@@ -215,30 +217,45 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     }
 }
 
-/// `--export-plugins`: the built-in plugins written to the plugin folder
-/// for editing (DECISIONS 178).
+/// `--export-plugins`: the built-in Luau plugins written to the plugin
+/// folder for editing (DECISIONS 178), and the WASM plugins' sources to
+/// `wasm-src` beside it (ADR-009).
 fn export_plugins() -> ExitCode {
-    let Some(root) = dragon_app::plugins::plugin_dir() else {
+    let (Some(luau), Some(wasm)) = (
+        dragon_app::plugins::plugin_dir(),
+        dragon_app::wasm_sources::wasm_src_dir(),
+    ) else {
         warn!("dragon: no plugin folder: neither XDG_CONFIG_HOME nor HOME is set");
         return ExitCode::FAILURE;
     };
-    match dragon_app::bundled::export(&root) {
-        Ok(done) => {
-            for (name, wrote) in done {
-                let dir = root.join(&name);
-                if wrote {
-                    println!("wrote {}", dir.display());
-                } else {
-                    println!("kept  {} (already there)", dir.display());
+    type Export = fn(&Path) -> io::Result<Vec<(String, bool)>>;
+    let exports: [(&Path, Export); 2] = [
+        (&luau, dragon_app::bundled::export),
+        (&wasm, dragon_app::wasm_sources::export),
+    ];
+    for (root, export) in exports {
+        match export(root) {
+            Ok(done) => {
+                for (name, wrote) in done {
+                    let dir = root.join(&name);
+                    if wrote {
+                        println!("wrote {}", dir.display());
+                    } else {
+                        println!("kept  {} (already there)", dir.display());
+                    }
                 }
             }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            warn!("dragon: {}: {e}", root.display());
-            ExitCode::FAILURE
+            Err(e) => {
+                warn!("dragon: {}: {e}", root.display());
+                return ExitCode::FAILURE;
+            }
         }
     }
+    println!(
+        "WASM plugins: edit {0}/<plugin>/src/lib.rs, then {0}/build.sh <plugin>",
+        wasm.display()
+    );
+    ExitCode::SUCCESS
 }
 
 /// How the editor ended.

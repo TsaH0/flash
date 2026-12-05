@@ -11,14 +11,20 @@
 //! Jump labels (Stage 11b-2): `g w` (and the owner's `ret`) labels the
 //! visible words with two letters; typing them selects that word.
 //! DECISIONS 082.
+//!
+//! Find labels (ADR-010): after a labeled find (`find-next-char-labeled`
+//! and its kin, helix-mode's `f t F T`) jumps, the further matches of its
+//! char on screen get one letter each, as flash.nvim's char mode. A letter
+//! jumps there; any other key drops them and acts as usual.
 
 use std::num::NonZeroU8;
 
 use super::command::Context;
 use super::mode;
-use super::pending_input::InputKind;
-use super::{DocumentId, Editor, Effects, ViewId};
-use crate::document::Revision;
+use super::pending_input::{self as finds, InputKind, LastMotion};
+use super::{DocumentId, Editor, Effects, KeyCode, KeyEvent, View, ViewId};
+use crate::document::{Document, Revision};
+use crate::layout::Layout;
 use crate::motion::word::{Category, WordTarget, category, word_move};
 use crate::text::Direction;
 use crate::textobject::line_to_offset;
@@ -31,6 +37,13 @@ pub const JUMP_LABEL_ALPHABET: [char; 26] = [
 ];
 
 const ALPHABET: usize = JUMP_LABEL_ALPHABET.len();
+
+/// Find labels' letters: flash.nvim's label order without the keys a find
+/// is most often followed by (moves `h j k l`, `i a` to insert, `r`, `d c y`
+/// to edit, and `f t` to find again), so those act as usual.
+pub const FIND_LABEL_ALPHABET: [char; 14] = [
+    's', 'g', 'q', 'w', 'e', 'u', 'o', 'p', 'z', 'x', 'v', 'b', 'n', 'm',
+];
 
 /// The two letters of label `i`.
 pub fn label_letters(i: usize) -> (char, char) {
@@ -52,12 +65,27 @@ pub struct JumpLabels {
     /// Select mode: extend from the primary selection.
     pub extend: bool,
     pub primary: Range,
+    /// Find labels: the selection each target's letter makes (empty for
+    /// word labels). Their targets are points on the matched chars.
+    pub(crate) finds: Vec<Range>,
 }
 
 impl JumpLabels {
     /// The cells to draw, in offset order: each target's two letters over
     /// its first two graphemes.
     pub fn cells(&self, text: &Text) -> Vec<(usize, char)> {
+        if !self.finds.is_empty() {
+            // One letter each, over the match; found in scan order, so
+            // sorted by offset when forward and reversed when backward.
+            let mut out: Vec<_> = self
+                .targets
+                .iter()
+                .zip(FIND_LABEL_ALPHABET)
+                .map(|(r, c)| (r.start(), c))
+                .collect();
+            out.sort_unstable_by_key(|&(at, _)| at);
+            return out;
+        }
         let mut out = Vec::with_capacity(self.targets.len() * 2);
         for (i, r) in self.targets.iter().enumerate() {
             let (a, b) = label_letters(i);
@@ -112,6 +140,82 @@ enum Seen {
     Skip(usize),
     /// Past the screen in the scan's direction: nothing further is shown.
     Past,
+}
+
+/// What a view shows: its first and last (line, row), its first column,
+/// its text width, and whether it wraps.
+#[derive(Debug, Clone, Copy)]
+struct Screen {
+    first: (usize, usize),
+    last: (usize, usize),
+    left: usize,
+    width: usize,
+    wrap: bool,
+}
+
+impl Screen {
+    fn of(v: &mut View, document: &Document) -> Screen {
+        let text = document.text();
+        let height = usize::from(v.height).max(1);
+        let (left, width) = (v.left, usize::from(v.geometry(document).text_width));
+        let first = (v.top, v.top_row);
+        let mut last = first;
+        for _ in 1..height {
+            let rows = v.layout.row_count(text, last.0).unwrap_or(1);
+            if last.1 + 1 < rows {
+                last.1 += 1;
+            } else if last.0 + 1 < text.line_count() {
+                last = (last.0 + 1, 0);
+            } else {
+                break;
+            }
+        }
+        Screen {
+            first,
+            last,
+            left,
+            width,
+            wrap: v.options.soft_wrap,
+        }
+    }
+
+    /// Where `at` is drawn, for a scan going `forward` or back, and its
+    /// line.
+    fn place(
+        &self,
+        layout: &mut Layout,
+        text: &Text,
+        at: usize,
+        forward: bool,
+    ) -> Option<(Place, usize)> {
+        let Screen {
+            first,
+            last,
+            left,
+            width,
+            wrap,
+        } = *self;
+        let loc = layout.locate(text, at)?;
+        let row = (loc.line, loc.row);
+        let (before, after) = (loc.column < left, loc.column >= left + width);
+        // Forward: below the last row, or right of the last line's
+        // edge; backward: above the first, or left of its edge.
+        let past = if forward {
+            row > last || (row.0 == last.0 && !wrap && after)
+        } else {
+            row < first || (row.0 == first.0 && !wrap && before)
+        };
+        let place = if past {
+            Place::Past
+        } else if !wrap && before {
+            Place::Left
+        } else if !wrap && after {
+            Place::Right
+        } else {
+            Place::Shown
+        };
+        Some((place, loc.line))
+    }
 }
 
 /// Where a grapheme is drawn relative to the screen.
@@ -326,44 +430,17 @@ impl Editor {
         let text = document.text();
         let primary = *sel.primary();
         // The rows on screen: the first (line, row), then the last.
-        let height = usize::from(v.height).max(1);
-        let (left, width) = (v.left, usize::from(v.geometry(document).text_width));
-        let wrap = v.options.soft_wrap;
-        let first = (v.top, v.top_row);
-        let mut last = first;
-        for _ in 1..height {
-            let rows = v.layout.row_count(text, last.0).unwrap_or(1);
-            if last.1 + 1 < rows {
-                last.1 += 1;
-            } else if last.0 + 1 < text.line_count() {
-                last = (last.0 + 1, 0);
-            } else {
-                break;
-            }
-        }
+        let screen = Screen::of(v, document);
+        let Screen {
+            first,
+            last,
+            left,
+            width,
+            ..
+        } = screen;
         let layout = &mut v.layout;
-        let place = |layout: &mut crate::layout::Layout, at: usize, forward: bool| {
-            let loc = layout.locate(text, at)?;
-            let row = (loc.line, loc.row);
-            let (before, after) = (loc.column < left, loc.column >= left + width);
-            // Forward: below the last row, or right of the last line's
-            // edge; backward: above the first, or left of its edge.
-            let past = if forward {
-                row > last || (row.0 == last.0 && !wrap && after)
-            } else {
-                row < first || (row.0 == first.0 && !wrap && before)
-            };
-            let place = if past {
-                Place::Past
-            } else if !wrap && before {
-                Place::Left
-            } else if !wrap && after {
-                Place::Right
-            } else {
-                Place::Shown
-            };
-            Some((place, loc.line))
-        };
+        let place =
+            |layout: &mut Layout, at: usize, forward: bool| screen.place(layout, text, at, forward);
         // A letter needs a cell: a zero-width grapheme (U+1160) gets none
         // drawn (review of `c084354`). Word graphemes are never tabs, so
         // the column does not matter.
@@ -428,8 +505,158 @@ impl Editor {
             targets,
             extend,
             primary,
+            finds: Vec::new(),
         });
         fx
+    }
+
+    /// After a labeled find moved the selection: labels the further
+    /// matches of its char on screen in its direction, beyond the one the
+    /// primary range (`origin` before the find) landed on, and waits for
+    /// a letter. None on screen: no wait, the find stands alone.
+    pub(crate) fn start_find_labels(
+        &mut self,
+        view: ViewId,
+        motion: LastMotion,
+        origin: Range,
+    ) -> Effects {
+        let LastMotion::FindChar {
+            till,
+            backward,
+            extend,
+            ch,
+            count,
+        } = motion;
+        // The labels are for the screen the jump leaves.
+        self.scroll(view);
+        let Some(v) = self.views.get_mut(view) else {
+            return Effects::default();
+        };
+        let doc = v.doc;
+        let Some(document) = self.documents.get(doc) else {
+            return Effects::default();
+        };
+        let Some(primary) = document.selection(view).map(|s| *s.primary()) else {
+            return Effects::default();
+        };
+        let text = document.text();
+        let len = ch.len_utf8();
+        // The match the primary range's find landed on.
+        let start = finds::search_start(text, origin);
+        let landed = if backward {
+            finds::find_prev(text, ch, start, count, !till)
+        } else {
+            finds::find_next(text, ch, start, count, !till)
+        };
+        let Some(landed) = landed else {
+            return Effects::default();
+        };
+        let matched = match (backward, till) {
+            (_, false) => landed,
+            (false, true) => landed + finds::char_at(text, landed).map_or(0, char::len_utf8),
+            (true, true) => landed.saturating_sub(len),
+        };
+        let screen = Screen::of(v, document);
+        let layout = &mut v.layout;
+        let line_start = |line: usize| line_to_offset(text, line);
+        let mut found = Vec::new();
+        if backward {
+            let start = line_start(screen.first.0);
+            let mut before = matched;
+            while found.len() < FIND_LABEL_ALPHABET.len() {
+                let Some(m) = finds::prev_after(text, ch, before, start) else {
+                    break;
+                };
+                before = m;
+                match screen.place(layout, text, m, false) {
+                    Some((Place::Shown, _)) => found.push(m),
+                    Some((Place::Past, _)) => break,
+                    // The rest of the line before it is hidden too.
+                    Some((Place::Left, line)) => before = line_start(line),
+                    Some((Place::Right, line)) => {
+                        let edge = layout.offset_at_column(text, line, screen.left + screen.width);
+                        before = before.min(edge.unwrap_or(before));
+                    }
+                    None => {}
+                }
+            }
+        } else {
+            let end = line_start(screen.last.0 + 1);
+            let mut from = matched + len;
+            while found.len() < FIND_LABEL_ALPHABET.len() {
+                let Some(m) = finds::next_before(text, ch, from, end) else {
+                    break;
+                };
+                from = m + len;
+                match screen.place(layout, text, m, true) {
+                    Some((Place::Shown, _)) => found.push(m),
+                    Some((Place::Past, _)) => break,
+                    // The rest of the line after it is hidden too.
+                    Some((Place::Right, line)) => from = line_start(line + 1),
+                    Some((Place::Left, line)) => {
+                        let edge = layout.offset_at_column(text, line, screen.left);
+                        from = from.max(edge.unwrap_or(from));
+                    }
+                    None => {}
+                }
+            }
+        }
+        // Each letter selects as the find would have, from the cursor (or
+        // the anchor, extending) before it.
+        let mut targets = Vec::with_capacity(found.len());
+        let mut jumps = Vec::with_capacity(found.len());
+        for m in found {
+            let at = match (backward, till) {
+                (_, false) => m,
+                (false, true) => finds::prev_char(text, m),
+                (true, true) => m + len,
+            };
+            let Ok(jump) = finds::land(text, origin, at, extend) else {
+                continue;
+            };
+            targets.push(Range::point(mode::floor_grapheme(text, m)));
+            jumps.push(jump);
+        }
+        if targets.is_empty() {
+            return Effects::default();
+        }
+        let revision = document.revision();
+        let fx = self.await_input(view, InputKind::FindLabel, None);
+        self.labels = Some(JumpLabels {
+            view,
+            doc,
+            revision,
+            targets,
+            extend,
+            primary,
+            finds: jumps,
+        });
+        fx
+    }
+
+    /// A key while find labels wait: `Some` if it was a label's letter
+    /// (the jump) or Esc (the labels dropped); `None` for any other key,
+    /// which acts as usual once the labels are gone.
+    pub(crate) fn find_label_key(&mut self, view: ViewId, key: KeyEvent) -> Option<Effects> {
+        let labels = self.labels.take().filter(|l| l.view == view)?;
+        if key == KeyEvent::plain(KeyCode::Esc) {
+            return Some(Effects::default());
+        }
+        let KeyCode::Char(c) = key.code else {
+            return None;
+        };
+        if key != KeyEvent::plain(KeyCode::Char(c)) {
+            return None;
+        }
+        let i = FIND_LABEL_ALPHABET.iter().position(|&l| l == c)?;
+        let &jump = labels.finds.get(i)?;
+        Some(match self.set_selection(view, Selection::single(jump)) {
+            Ok(()) => Effects {
+                selection: true,
+                ..Effects::default()
+            },
+            Err(e) => self.notify(e),
+        })
     }
 
     /// The first or second label letter (`first`: the first letter's

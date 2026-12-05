@@ -1,21 +1,18 @@
 # Dragon plugins: the Luau API
 
-> **Note:** Dragon's primary plugin runtime is WebAssembly (`crates/dragon-wasm`, see [WASM Plugins Reference](./wasm-plugins.md)), which powers modal keymaps, pickers, quickfix, statusline, and command-line UI. The embedded Luau runtime documented here runs alongside WASM for zero-compile quick scripts and user config automation.
-
-
-Dragon runs plugins written in [Luau](https://luau.org/), in one sandboxed
-VM on the editor's main thread (Stage 12; DECISIONS 122–148). This page
-is the reference for plugin authors.
+Dragon runs [Luau](https://luau.org/) scripts in one sandboxed VM on the
+editor's main thread. Use Luau for startup configuration and workflow
+automation alongside the [WebAssembly plugins](wasm-plugins.md) that supply
+the default keymap, pickers, quickfix, statusline, and command-line UI.
 
 ## Loading
 
 - **The init script** runs at startup, after `config.toml` and the first
-  document, as a plugin named `init`. Dragon looks for it in this order:
-  1. `--init <file>`;
-  2. `$XDG_CONFIG_HOME/dragon/init.luau`;
-  3. `~/.config/dragon/init.luau`.
-
-  A missing file is not an error. One that fails (does not compile, raises
+  document, as a plugin named `init`. `--init <file>` selects the script
+  explicitly. Otherwise, Dragon selects `$XDG_CONFIG_HOME/dragon/init.luau`
+  when `XDG_CONFIG_HOME` is nonempty, or `~/.config/dragon/init.luau` when it
+  is unset or empty. A missing file at the selected path is not an error;
+  Dragon does not look for another copy. One that fails (does not compile, raises
   an error, or runs past its budget) is reported on the status line, and
   the editor starts anyway.
 - **`ed:load_plugin(path)`** loads another plugin. Only the init script
@@ -83,7 +80,7 @@ refused with `offsets are whole numbers`.
 | `target()` | View or nil | The view the running command acts on: its caller's, else the focused one (Stage 13e; an override's view). |
 | `set_focus(v)` | | Focuses view `v` (Stage 13e). |
 | `language(v)` | string or nil | The name of the language the view's document is in (Stage 13e). |
-| `indent(v)` | int, bool | The indent level the editor types in the view's document: its width in columns, and whether it is a tab. It is the style detected from the text (as Helix detects it), else `tab-width` spaces. The format plugin passes it to clang-format's fallback style and to the language server's formatting, so they write what the editor types (DECISIONS 165). |
+| `indent(v)` | int, bool | Indent width in columns and whether it uses tabs. Uses the style detected from the document, or `tab-width` spaces when none is detected. The format plugin uses it for the C/C++ fallback style and language-server formatting. |
 | `granted(scope)` | bool | Whether the calling plugin holds grant `scope` (`"save"`, `"run:git"`) (Stage 13e). |
 | `mode(name, {insert?, extend?, cursor?})` | | `insert = true` makes typed text insert. `cursor` is `"block"` (the default), `"bar"` or `"underline"`. If the mode leaves `esc` unbound, `esc` returns to normal mode. |
 | `mode_of(v)` / `set_mode(v, name)` | mode name | |
@@ -129,7 +126,7 @@ event is a table:
 | `"pending"` | `active`: a key sequence has been pending for `which-key-ms` (default 500), or grew while shown (true), or ended (false); `ed:pending()` says what it is (Stage 13c; asked for by name, not part of `all`) |
 | `"plugin"` | `name` (`"<plugin>:<name>"`), `from`, `data`: a plugin's `ed:emit` (Stage 13c; asked for by name, filter `{name = ...}`) |
 | `"diagnostics"` | `buffer`: its diagnostics changed (a server's new batch, or cleared); delivered at once, with no key (Stage 13e; asked for by name, not part of `all`) |
-| `"view-focused"` | `view`: the focus moved to it (a pane chosen, shown from the buffer picker, opened, or focused again after a close); kind `view-focus` (DECISIONS 174; asked for by name, not part of `all`) |
+| `"view-focused"` | `view`: the focus moved to it (a pane chosen, shown from the buffer picker, opened, or focused again after a close); kind `view-focus` (asked for by name, not part of `all`) |
 
 `ed:on(kinds, filter, fn)` takes a filter table matched in Rust before
 the hook is called: `buffer` (a Buffer), `pane` (a View), `mode` (a mode's
@@ -141,9 +138,9 @@ What a timer, a task or a job's or watch's callback emits or changes is
 delivered when it returns, in the same frame, not at the next key (Stage
 13e).
 
-Hooks run on the keystroke path, so keep them light. A hook that returns
-at once costs about 2 µs per key with the caches warm, and 10–25 µs in
-real use (`docs/stages/stage-12c.md`).
+Hooks can run on the keystroke path, so keep them light. Use
+[tasks](#tasks-waiting-without-blocking-stage-13a) for supported asynchronous
+operations.
 
 ## Errors
 
@@ -225,9 +222,10 @@ A view left in the plugin's mode returns to normal mode.
 
 ## Recording
 
-A session recorded with `DRAGON_TRACE` stores a hash of the init script.
-`dragon --replay <trace> --init <file>` replays it with that script's
-plugins, and warns if the script differs from the recorded one.
+A terminal session recorded with `DRAGON_TRACE` stores a fingerprint of the
+startup Luau scripts. `dragon --replay <trace> --init <file>` loads that init
+script and warns if the Luau fingerprint differs. Replay does not boot the
+interactive WASM bundle or reproduce all external effects.
 
 ## Packages, bundled plugins and lazy loading (Stage 13a)
 
@@ -246,15 +244,15 @@ keys = [["normal", "space e", "explorer"]]
   `ui.luau` of the same package once and returns what it returned. A
   name with `..` or starting with `/` is refused ("is outside the
   plugin").
-- **Bundled plugins** are packages compiled into Dragon (`plugins/` in the
-  repository): `explorer` (`space e`) and `plugin-panel`. They load on
-  their first command or key: until then Dragon keeps only a stub command
-  per manifest entry and the manifest's keys, and no VM is made.
-  `:plugin-list` shows them as `(lazy)`. `[plugins] disabled = ["explorer"]`
-  in `config.toml` leaves one off. A plugin you load under a bundled
-  name replaces it, without its default grants.
-- **Editable copies of the bundled plugins** (owner 2026-12-03,
-  DECISIONS 178): a package at `<plugin folder>/<name>/` runs instead of
+- **Bundled plugins** are packages compiled into Dragon. The
+  [bundled manifest](../../apps/dragon/src/bundled.rs) lists the packages and
+  their default grants. Bundled modules load on first use: a command, key,
+  declared event, or override can trigger a load, depending on the manifest.
+  `:plugin-list` shows unloaded ones as `(lazy)`. `[plugins] disabled =
+  ["explorer"]` in `config.toml` leaves one off. A plugin you load explicitly
+  under a bundled name replaces it without inheriting its default grants.
+- **Editable copies of the bundled plugins:** a package at
+  `<plugin folder>/<name>/` runs instead of
   the compiled-in plugin `<name>`. The folder is
   `$XDG_CONFIG_HOME/dragon/plugins`, else `~/.config/dragon/plugins`. The
   copy's manifest gives its commands and keys; it stays lazy and keeps
@@ -264,9 +262,11 @@ keys = [["normal", "space e", "explorer"]]
   package (a bad manifest, a name that is not its directory's) is
   reported and the compiled-in plugin is used. A package there that is
   not a bundled name is not loaded by itself: load it from `init.luau`.
-  `dragon --export-plugins` writes every built-in plugin there, exactly as
-  compiled in (modules shared between plugins included), and keeps any
-  plugin already there; delete a copy to go back to the built-in one.
+  `dragon --export-plugins` writes every bundled Luau package there,
+  including shared modules, and keeps any existing copy. Move a copy out of
+  that directory and restart Dragon to go back to the embedded package. The
+  same command exports [bundled WASM sources](wasm-plugins.md#customizing-a-bundled-plugin)
+  into a separate directory.
 - **`events = ["pending"]`** (Stage 13c) loads a package on the first
   event of that kind, and **`overrides = [["save", "what it does"]]`**
   (Stage 13e) on the first run of a command it overrides. Its stub
@@ -310,11 +310,11 @@ leave a scope. A refused call returns `nil` and a message such as
 `plugin explorer may not write /etc/x: add "fs.write:/etc" to
 [plugins.explorer] allow`.
 
-**Defaults.** Only the compiled-in bundled plugins have defaults: the
-explorer `fs.read:~`, `fs.write:~`, `fs.trash:~` and `open:~`;
-`plugin-panel` `plugins`. A `[plugins.<name>] allow = [...]` replaces a
-default, so `allow = []` revokes it. `:plugin-panel` marks a default
-grant as `(default)`.
+**Defaults.** The bundled manifest defines default grants for `explorer`,
+`git`, `plugin-panel`, `terminal`, and `format`. Bundled packages run from an
+editable copy retain those defaults; explicitly loaded replacements do not.
+`[plugins.<name>] allow = [...]` replaces the default list, so `allow = []`
+revokes it. `:plugin-panel` marks default grants as `(default)`.
 
 ## Buffers, panels and local keys (Stage 13a)
 
@@ -324,7 +324,7 @@ grant as `(default)`.
 | `set_text(buf, text)` | | Replaces its text as one change, outside undo; the owner only. |
 | `buffer_close(buf)` | | Closes the plugin's own buffer and its views (a terminal's program goes too; Stage 13d-2). |
 | `buffer_of(v)` | Buffer | The buffer a view shows. |
-| `show(buf, {target?})` | View | Shows the plugin's own buffer in a tile, focused (DECISIONS 174). `target`: `"here"` (default; the focused tile, or the tile a focused panel came from, reusing a hidden view of it), `"split"` (below), `"vsplit"` (beside) or `"auto"` (along the focused tile's longer side: beside when it is wider than twice its height). |
+| `show(buf, {target?})` | View | Shows the plugin's own buffer in a focused tile. `target`: `"here"` (default; the focused tile, or the tile a focused panel came from, reusing a hidden view of it), `"split"` (below), `"vsplit"` (beside) or `"auto"` (along the focused tile's longer side: beside when it is wider than twice its height). |
 | `path(v)` | string or nil | The file a view shows (its exact form, below). |
 | `bind_local(buf_or_view, mode, {keys = command})` | | A key layer only in that buffer's views, or that pane. A pane's layer wins over its buffer's, which wins over the global ones; a local key hides the global sequences that start with it (a local `space` runs at once). |
 | `panel{kind = "float" \| "dock", side?, size?, collapse_below?, title?, header?, footer?, panes = {{buffer, width?, primary?}, …}, focus?}` | Panel | Laid out by Dragon: a float is one frame over the tiles (its panes side by side, widths `n` cells or `"n%"`), only the primary pane under `collapse_below` columns (default 85); a dock takes rows (`bottom`) or columns (`left`, `right`) from the tiles. At most 16 panes. |
@@ -554,7 +554,7 @@ the program's screen in any pane, as its emulator draws it.
   and its last output was drawn. The buffer stays, with the last screen.
 - **Listed:** `listed = true` shows it in the buffer picker (`space b`)
   and to `g n` / `g p`, even before a pane shows it; `ed:show` puts it
-  in a tile (DECISIONS 174).
+  in a tile.
 - **Limits:** at most 16 terminals per plugin and 32 in all.
 
 | Method | Notes |
@@ -577,9 +577,9 @@ mode keep `sequence-timeout-ms`, default 1000).
 Bind more under `[keys.terminal]`. A local `esc` binding (as lazygit's
 pane has) hides `esc esc` and sends at once.
 
-**Not yet** *(13d)*: scrollback, the mouse, selecting text in a
-terminal, the clipboard (OSC 52), colour queries, and a `:terminal`
-command without a plugin.
+The embedded terminal does not support scrollback, mouse input, selecting
+terminal text, OSC 52 clipboard operations, or color queries. The bundled
+Luau plugin supplies the `:terminal-toggle` command.
 
 
 ## Services and events between plugins (Stage 13c)
@@ -642,7 +642,10 @@ command without a plugin.
 | `plugins()` | rows | `{name, state = "loaded" \| "lazy", cost_us, entries, grants = {{scope, default}}, error?}`: `cost_us` is the mean time of the plugin's last 1,000 entries. |
 | `vm_heap()` | bytes | The one shared VM's heap. |
 
-## The bundled plugins
+## Bundled and optional plugins
+
+Keybindings below refer to the default selection-first setup. Check your
+current bindings in Dragon if you switch keymap plugins or customize keys.
 
 **The explorer** (`space e`): one float with the parent directory, the
 current one and a preview; only the current one under 85 columns. It
@@ -762,8 +765,8 @@ Neovim plugin and Dragon read each other's problems.
   bound too.
 - In its pane, `esc esc` or `C-\` leaves the terminal mode; `i`, `a`
   or `ret` go back in.
-- **Panes and tabs, in zellij's keys on Alt** (DECISIONS 174; in
-  normal, insert and terminal modes; `C-\` back to normal mode). Each
+- **Pane and tab shortcuts** work in normal, insert and terminal modes
+  unless noted. `C-\` leaves terminal mode. Each
   pane or tab is a shell of its own, named `terminal N` and listed in the
   buffer picker (`space b`). The second key may have Alt held too
   (`A-p A-x` is `A-p x`).
@@ -779,18 +782,17 @@ Neovim plugin and Dragon read each other's problems.
   | `A-t h` / `A-t l` (or arrows) | Previous / next buffer in this tile (`g p` / `g n`) |
 
   A shell pane that takes the focus in normal mode (from `space b`, a
-  focus key, or a closed neighbour) goes back into the terminal mode, as
-  zellij's panes take keys. Closing the focused pane focuses the one
-  before it (Helix's order), so its neighbour. In a terminal a lone
+  focus key, or a closed neighbour) re-enters terminal mode. Closing the
+  focused pane focuses the previous pane. In a terminal a lone
   `A-p` or `A-t` still reaches the program, when the next key comes or
   after `sequence-timeout-ms` (1 s). `C-h/j/k/l` there move the focus,
   so a shell's `C-l` (clear) and `C-k` (kill line) need `C-\` first, or
   unbinding them under `[keys.terminal]`. `A-n` is not bound in normal
-  mode (Helix's `select_next_sibling`). `A-t x` on a tile with no other
+  mode. `A-t x` on a tile with no other
   buffer closes the pane as `A-p x` does. Without the kitty keyboard
   protocol (tmux within its `escape-time`), `esc` then `j` typed fast
   arrives as `A-j`, so in insert mode it moves the focus: lower tmux's
-  `escape-time` (`set -sg escape-time 10`) (DECISIONS 175).
+  `escape-time` (for example, `set -sg escape-time 10`).
 - **`space G`** opens lazygit in a float. `esc` goes to lazygit at once
   (its back key); `q` in lazygit quits it and the float closes. A
   non-zero exit is reported.
@@ -973,11 +975,10 @@ Emacs's notmuch.el. Fetching is notmuch's (`notmuch new` after
   needs no file grant.
 - **Its service** `mail`: `compose(ed, to, subject, body)`.
 
-**Status line** (`plugins/statusline`, Stage 13e; not bundled, since it
-would build the plugin VM in every session). Its segments are the branch
-with its diff (`main +3 ~1 -2`, from git's service), the diagnostics
-(`E2 W1`) and the language. It loads git, so the signs and branch are
-there from the start. Load it from `init.luau`; it needs no grants:
+**Statusline segments** (`plugins/statusline`, optional Luau package) adds
+Git, diagnostics, and language segments to the statusline. It is separate
+from the bundled WASM statusline provider and requests the bundled Git plugin
+when loaded. Load it from `init.luau`; it needs no grants:
 
 ```lua
 ed:load_plugin("/path/to/dragon/plugins/statusline")

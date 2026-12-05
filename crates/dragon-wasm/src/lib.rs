@@ -148,7 +148,7 @@ struct PluginStoreData {
     host_weak: Weak<RefCell<HostInner>>,
     self_weak: Weak<RefCell<WasmPlugin>>,
     /// Keybindings accumulated per mode during `dragon_init` (flushed at end of init).
-    pending_binds: HashMap<String, Vec<(String, String)>>,
+    pending_binds: PendingBinds,
     /// Accumulated effects during the current host call.
     effects: Effects,
     /// Open panels indexed by opaque guest handle.
@@ -267,39 +267,45 @@ impl WasmHost {
                     continue;
                 };
                 let _ = p.store.set_fuel(limits.command_fuel);
-                match answer {
-                    IoAnswer::Pick(chosen) => {
-                        if let Some(cb) = p.on_pick {
+                let res: Result<(), String> = match answer {
+                    IoAnswer::Pick(chosen) => match p.on_pick {
+                        Some(cb) => {
                             let idx = chosen.map(|i| i as i32).unwrap_or(-1);
-                            let _ = cb.call(&mut p.store, (ticket as i32, idx));
+                            cb.call(&mut p.store, (ticket as i32, idx))
+                                .map(drop)
+                                .map_err(|e| e.to_string())
                         }
-                    }
-                    IoAnswer::Input(opt_text) => {
-                        if let Some(cb) = p.on_input {
-                            match opt_text {
-                                Some(s) => {
-                                    if let Ok((ptr, len)) = write_guest(&mut p, s.as_bytes()) {
-                                        let _ = cb.call(&mut p.store, (ticket as i32, 1, ptr, len));
-                                        free_guest(&mut p, ptr, len);
-                                    }
+                        None => Ok(()),
+                    },
+                    IoAnswer::Input(opt_text) => match p.on_input {
+                        Some(cb) => match opt_text {
+                            Some(s) => match write_guest(&mut p, s.as_bytes()) {
+                                Ok((ptr, len)) => {
+                                    let r = cb.call(&mut p.store, (ticket as i32, 1, ptr, len));
+                                    free_guest(&mut p, ptr, len);
+                                    r.map(drop).map_err(|e| e.to_string())
                                 }
-                                None => {
-                                    let _ = cb.call(&mut p.store, (ticket as i32, 0, 0, 0));
-                                }
-                            }
-                        }
-                    }
-                    IoAnswer::Confirm(yes) => {
-                        if let Some(cb) = p.on_confirm {
-                            let val = if yes { 1 } else { 0 };
-                            let _ = cb.call(&mut p.store, (ticket as i32, val));
-                        }
-                    }
-                    _ => {}
-                }
-                std::mem::take(&mut p.store.data_mut().effects)
+                                Err(e) => Err(e.to_string()),
+                            },
+                            None => cb
+                                .call(&mut p.store, (ticket as i32, 0, 0, 0))
+                                .map(drop)
+                                .map_err(|e| e.to_string()),
+                        },
+                        None => Ok(()),
+                    },
+                    IoAnswer::Confirm(yes) => match p.on_confirm {
+                        Some(cb) => cb
+                            .call(&mut p.store, (ticket as i32, i32::from(yes)))
+                            .map(drop)
+                            .map_err(|e| e.to_string()),
+                        None => Ok(()),
+                    },
+                    _ => Ok(()),
+                };
+                finish_callback(&mut p, res)
             };
-            total_fx = total_fx.or(fx);
+            total_fx = total_fx.or(settle_callback(editor, fx));
         }
 
         for (owner, timer_id) in timers {
@@ -314,12 +320,16 @@ impl WasmHost {
                     continue;
                 };
                 let _ = p.store.set_fuel(limits.command_fuel);
-                if let Some(cb) = p.on_timer {
-                    let _ = cb.call(&mut p.store, timer_id as i64);
-                }
-                std::mem::take(&mut p.store.data_mut().effects)
+                let res = match p.on_timer {
+                    Some(cb) => cb
+                        .call(&mut p.store, timer_id as i64)
+                        .map(drop)
+                        .map_err(|e| e.to_string()),
+                    None => Ok(()),
+                };
+                finish_callback(&mut p, res)
             };
-            total_fx = total_fx.or(fx);
+            total_fx = total_fx.or(settle_callback(editor, fx));
         }
 
         total_fx
@@ -458,7 +468,13 @@ impl WasmHost {
         self.inner.borrow_mut().plugins.push(Rc::clone(&plugin));
 
         let init_res = {
-            let _guard = editor_cell.enter(editor)?;
+            let _guard = match editor_cell.enter(editor) {
+                Ok(guard) => guard,
+                Err(e) => {
+                    self.unload_internal(editor, owner);
+                    return Err(e);
+                }
+            };
             let mut p = plugin.borrow_mut();
             let _ = p.store.set_fuel(limits.command_fuel);
             init_fn.call(&mut p.store, ())
@@ -475,22 +491,7 @@ impl WasmHost {
         };
 
         match init_res {
-            Ok(0) => {
-                for (mode_name, binds) in pending_binds {
-                    if let Some(mode_id) = editor.modes().id(&mode_name) {
-                        let pairs: Vec<(&str, &str)> = binds
-                            .iter()
-                            .map(|(k, v)| (k.as_str(), v.as_str()))
-                            .collect();
-                        if let Err(e) = editor.bind_keys(owner, mode_id, &pairs) {
-                            let _ = editor.notify(format!(
-                                "wasm:{name}: bind_keys({mode_name}) failed: {e}"
-                            ));
-                        }
-                    }
-                }
-                Ok(fx)
-            }
+            Ok(0) => Ok(fx.or(apply_binds_reporting(editor, owner, name, pending_binds))),
             Ok(code) => {
                 self.unload_internal(editor, owner);
                 Err(WasmError::Runtime(format!(
@@ -534,6 +535,98 @@ impl WasmHost {
             .plugins
             .retain(|p| p.borrow().owner != owner);
     }
+}
+
+/// What an asynchronous callback (pick, input, confirm, timer) left to do
+/// once the editor is no longer lent: its effects, its queued bindings,
+/// and its trap, if it trapped.
+struct Settled {
+    owner: Owner,
+    name: String,
+    effects: Effects,
+    pending: PendingBinds,
+    error: Option<String>,
+}
+
+/// Takes what a finished callback left in `plugin`'s store.
+fn finish_callback(plugin: &mut WasmPlugin, res: Result<(), String>) -> Settled {
+    let data = plugin.store.data_mut();
+    Settled {
+        owner: data.owner,
+        name: plugin.name.clone(),
+        effects: std::mem::take(&mut data.effects),
+        pending: std::mem::take(&mut data.pending_binds),
+        error: res.err(),
+    }
+}
+
+/// Applies a finished callback's bindings and reports its trap, as command
+/// dispatch does; the callback may have changed what the plugin's
+/// statusline or command line shows, so both caches are cleared.
+fn settle_callback(editor: &mut Editor, done: Settled) -> Effects {
+    editor.mark_statusline_dirty();
+    let mut fx = done.effects;
+    if !done.pending.is_empty() {
+        fx = fx.or(apply_binds_reporting(editor, done.owner, &done.name, done.pending));
+    }
+    if let Some(e) = done.error {
+        fx = fx.or(editor.notify(format!("wasm:{}: {e}", done.name)));
+    }
+    fx
+}
+
+/// Option `name`'s value in the focused view, as `set_option` reads it
+/// (`true`, `4`, a choice's name), so a plugin can write back what it read.
+fn option_text(ed: &Editor, name: &str) -> Option<String> {
+    let id = ed.options().id(name)?;
+    let value = ed.option(id, ed.focus())?;
+    Some(ed.options().format(id, value))
+}
+
+/// Keybindings queued by `bind_key`/`unbind_key`, per mode name, in call
+/// order. An unbind is a row with an empty command.
+type PendingBinds = HashMap<String, Vec<(String, String)>>;
+
+/// The layer one mode's queued rows make: a later row for the same keys
+/// replaces an earlier one, and an unbind (empty command) takes the keys'
+/// earlier rows out, so `unbind_key` drops a key from the batch rather than
+/// naming a command that does not exist (which would refuse the layer).
+fn batch_layer(rows: &[(String, String)]) -> Vec<(&str, &str)> {
+    let mut layer: Vec<(&str, &str)> = Vec::with_capacity(rows.len());
+    for (keys, command) in rows {
+        let keys = keys.trim();
+        layer.retain(|&(k, _)| k != keys);
+        if !command.trim().is_empty() {
+            layer.push((keys, command.as_str()));
+        }
+    }
+    layer
+}
+
+/// Applies a batch of queued bindings: each mode named in it gets `owner`'s
+/// layer replaced by the batch's rows for that mode. Returns one message
+/// per mode whose layer was refused (it keeps its previous layer).
+fn apply_binds(editor: &mut Editor, owner: Owner, pending: PendingBinds) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (mode_name, rows) in pending {
+        let Some(mode_id) = editor.modes().id(&mode_name) else {
+            errors.push(format!("bind_keys({mode_name}): no such mode"));
+            continue;
+        };
+        if let Err(e) = editor.bind_keys(owner, mode_id, &batch_layer(&rows)) {
+            errors.push(format!("bind_keys({mode_name}) failed: {e}"));
+        }
+    }
+    errors
+}
+
+/// Applies `pending` and reports each refused layer on the status line.
+fn apply_binds_reporting(editor: &mut Editor, owner: Owner, name: &str, pending: PendingBinds) -> Effects {
+    let mut fx = Effects::default();
+    for e in apply_binds(editor, owner, pending) {
+        fx = fx.or(editor.notify(format!("wasm:{name}: {e}")));
+    }
+    fx
 }
 
 /// Writes `bytes` into guest linear memory using `dragon_alloc`.
@@ -632,15 +725,7 @@ fn invoke_command(
     drop(plugin);
     drop(_guard);
     editor.mark_statusline_dirty();
-    for (mode_name, binds) in pending {
-        if let Some(mode_id) = editor.modes().id(&mode_name) {
-            let pairs: Vec<(&str, &str)> = binds
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            let _ = editor.bind_keys(owner, mode_id, &pairs);
-        }
-    }
+    fx = fx.or(apply_binds_reporting(editor, owner, &name, pending));
     if let Err(e) = res {
         fx = fx.or(editor.notify(format!("wasm:{name}: {e}")));
     }
@@ -680,19 +765,14 @@ fn invoke_event(
     free_guest(&mut plugin, ptr, len);
     let pending = std::mem::take(&mut plugin.store.data_mut().pending_binds);
     let owner = plugin.owner;
+    let name = plugin.name.clone();
     let fx = std::mem::take(&mut plugin.store.data_mut().effects);
     drop(plugin);
     drop(_guard);
-    for (mode_name, binds) in pending {
-        if let Some(mode_id) = editor.modes().id(&mode_name) {
-            let pairs: Vec<(&str, &str)> = binds
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            let _ = editor.bind_keys(owner, mode_id, &pairs);
-        }
+    if pending.is_empty() {
+        return fx;
     }
-    fx
+    fx.or(apply_binds_reporting(editor, owner, &name, pending))
 }
 
 /// Invokes `dragon_render_statusline` on a loaded WASM plugin.
@@ -708,20 +788,32 @@ fn invoke_statusline(
     let _ = plugin.store.set_fuel(fuel);
     let json = serde_json::to_vec(ctx).ok()?;
     let (ptr, len) = write_guest(&mut plugin, &json).ok()?;
-    let packed = func.call(&mut plugin.store, (ptr, len)).ok()?;
+    let packed = func.call(&mut plugin.store, (ptr, len));
     free_guest(&mut plugin, ptr, len);
+    let buf = take_returned(&mut plugin, packed.ok()?, 65_536)?;
+    serde_json::from_slice(&buf).ok()
+}
+
+/// Reads and frees the `(ptr << 32) | len` buffer a render callback
+/// returned (`0`: none). A buffer over `max` bytes is freed unread, so a
+/// misbehaving provider does not leak guest memory every frame.
+fn take_returned(plugin: &mut WasmPlugin, packed: i64, max: usize) -> Option<Vec<u8>> {
     if packed == 0 {
         return None;
     }
-    let out_ptr = ((packed as u64) >> 32) as usize;
-    let out_len = (packed as u64 & 0xFFFF_FFFF) as usize;
-    if out_len == 0 || out_len > 65_536 {
+    let out_ptr = ((packed as u64) >> 32) as u32;
+    let out_len = (packed as u64 & 0xFFFF_FFFF) as u32;
+    if out_len == 0 {
         return None;
     }
-    let mut buf = vec![0u8; out_len];
-    plugin.memory.read(&plugin.store, out_ptr, &mut buf).ok()?;
-    free_guest(&mut plugin, out_ptr as i32, out_len as i32);
-    serde_json::from_slice(&buf).ok()
+    let mut buf = vec![0u8; (out_len as usize).min(max)];
+    let read = out_len as usize <= max
+        && plugin
+            .memory
+            .read(&plugin.store, out_ptr as usize, &mut buf)
+            .is_ok();
+    free_guest(plugin, out_ptr as i32, out_len as i32);
+    read.then_some(buf)
 }
 
 /// Invokes `dragon_render_cmdline` on a loaded WASM plugin.
@@ -737,21 +829,17 @@ fn invoke_cmdline(
     let func = plugin.render_cmdline?;
     let _ = plugin.store.set_fuel(fuel);
     let (kptr, klen) = write_guest(&mut plugin, kind.as_bytes()).ok()?;
-    let (iptr, ilen) = write_guest(&mut plugin, input.as_bytes()).ok()?;
-    let packed = func.call(&mut plugin.store, (kptr, klen, iptr, ilen)).ok()?;
+    let (iptr, ilen) = match write_guest(&mut plugin, input.as_bytes()) {
+        Ok(written) => written,
+        Err(_) => {
+            free_guest(&mut plugin, kptr, klen);
+            return None;
+        }
+    };
+    let packed = func.call(&mut plugin.store, (kptr, klen, iptr, ilen));
     free_guest(&mut plugin, kptr, klen);
     free_guest(&mut plugin, iptr, ilen);
-    if packed == 0 {
-        return None;
-    }
-    let out_ptr = ((packed as u64) >> 32) as usize;
-    let out_len = (packed as u64 & 0xFFFF_FFFF) as usize;
-    if out_len == 0 || out_len > 32_768 {
-        return None;
-    }
-    let mut buf = vec![0u8; out_len];
-    plugin.memory.read(&plugin.store, out_ptr, &mut buf).ok()?;
-    free_guest(&mut plugin, out_ptr as i32, out_len as i32);
+    let buf = take_returned(&mut plugin, packed.ok()?, 32_768)?;
     serde_json::from_slice(&buf).ok()
 }
 
@@ -975,21 +1063,12 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
         |mut caller: Caller<'_, PluginStoreData>| -> i32 {
             let owner = caller.data().owner;
             let pending = std::mem::take(&mut caller.data_mut().pending_binds);
-            let mut ok = 0;
-            caller.data().editor_cell.with_editor(|ed| {
-                for (mode_name, binds) in pending {
-                    if let Some(mode_id) = ed.modes().id(&mode_name) {
-                        let pairs: Vec<(&str, &str)> = binds
-                            .iter()
-                            .map(|(k, v)| (k.as_str(), v.as_str()))
-                            .collect();
-                        if ed.bind_keys(owner, mode_id, &pairs).is_err() {
-                            ok = -1;
-                        }
-                    }
-                }
-            });
-            ok
+            // No message: a plugin may try a layer and fall back on `-1`.
+            caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| if apply_binds(ed, owner, pending).is_empty() { 0 } else { -1 })
+                .unwrap_or(-1)
         },
     )?;
 
@@ -1075,18 +1154,22 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
             ) else {
                 return -1;
             };
-            let fx = caller.data().editor_cell.with_editor(|ed| {
+            let res = caller.data().editor_cell.with_editor(|ed| {
                 let cx = Context {
                     arg: if arg.is_empty() { None } else { Some(&arg) },
                     ..Context::default()
                 };
-                ed.run_named(&name, &cx)
+                // An unknown name is still reported to the user by
+                // `run_named`, and to the plugin as a failure.
+                let known = ed.commands().id(&name).is_some();
+                (known, ed.run_named(&name, &cx))
             });
-            if let Some(fx) = fx {
-                caller.data_mut().effects = caller.data().effects.or(fx);
-                0
-            } else {
-                -1
+            match res {
+                Some((known, fx)) => {
+                    caller.data_mut().effects = caller.data().effects.or(fx);
+                    if known { 0 } else { -1 }
+                }
+                None => -1,
             }
         },
     )?;
@@ -1112,12 +1195,10 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
                 .data()
                 .editor_cell
                 .with_editor(|ed| {
-                    let _ = ed.subscribe(kinds, owner, move |ed, _ev| {
+                    ed.subscribe(kinds, owner, move |ed, _ev| {
                         invoke_event(&plugin_weak, &host_weak, cb_id, ed, &kind_name)
-                    });
-                    Ok::<i32, ()>(0)
-                    .map(|_| 0)
-                    .unwrap_or(-1)
+                    })
+                    .map_or(-1, |_| 0)
                 })
                 .unwrap_or(-1)
         },
@@ -1231,7 +1312,7 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
                 "up" => "jump-view-up",
                 "down" => "jump-view-down",
                 "next" => "next-tile",
-                "prev" => "next-tile",
+                "prev" => "previous-tile",
                 _ => return -1,
             };
             if let Some(fx) = caller
@@ -2410,11 +2491,7 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
             let val = caller
                 .data()
                 .editor_cell
-                .with_editor(|ed| {
-                    let id = ed.options().id(&name)?;
-                    let view = ed.focus();
-                    ed.option(id, view).map(|v| format!("{v:?}"))
-                })
+                .with_editor(|ed| option_text(ed, &name))
                 .flatten();
             let Some(val) = val else {
                 return -1;
@@ -2470,5 +2547,75 @@ mod panel_spec_tests {
         assert_eq!(focus(""), None, "absent: the first pane, as in ABI v1");
         assert_eq!(focus(r#","focus":null"#), Some(None), "null: keep focus");
         assert_eq!(focus(r#","focus":1"#), Some(Some(1)));
+    }
+}
+
+#[cfg(test)]
+mod bind_batch_tests {
+    use super::{PendingBinds, apply_binds, batch_layer};
+    use dragon_core::{Editor, parse_sequence};
+
+    fn rows(r: &[(&str, &str)]) -> Vec<(String, String)> {
+        r.iter().map(|&(k, c)| (k.to_owned(), c.to_owned())).collect()
+    }
+
+    #[test]
+    fn unbind_takes_the_keys_out_of_the_batch() {
+        let batch = rows(&[("h", "move-left"), ("l", "move-right"), ("h", "")]);
+        assert_eq!(batch_layer(&batch), [("l", "move-right")]);
+    }
+
+    #[test]
+    fn a_later_row_replaces_an_earlier_one_for_the_same_keys() {
+        let batch = rows(&[("h", "move-left"), ("h", "move-right")]);
+        assert_eq!(batch_layer(&batch), [("h", "move-right")]);
+    }
+
+    #[test]
+    fn a_batch_with_an_unbind_is_applied_not_refused() {
+        let mut ed = Editor::new_minimal(80, 24);
+        let owner = ed.new_owner("wasm:test").unwrap();
+        let normal = ed.modes().id("normal").unwrap();
+        let keys = |k| parse_sequence(k).unwrap();
+
+        let mut pending = PendingBinds::new();
+        pending.insert("normal".into(), rows(&[("F5", "move-left"), ("F6", "move-right")]));
+        assert!(apply_binds(&mut ed, owner, pending).is_empty());
+        assert!(ed.keymap().lookup(normal, &keys("F6")).is_some());
+
+        let mut pending = PendingBinds::new();
+        pending.insert("normal".into(), rows(&[("F5", "move-left"), ("F6", "")]));
+        assert!(apply_binds(&mut ed, owner, pending).is_empty());
+        assert!(ed.keymap().lookup(normal, &keys("F5")).is_some());
+        assert!(ed.keymap().lookup(normal, &keys("F6")).is_none());
+    }
+
+    #[test]
+    fn refused_layers_and_unknown_modes_are_reported() {
+        let mut ed = Editor::new_minimal(80, 24);
+        let owner = ed.new_owner("wasm:test").unwrap();
+        let mut pending = PendingBinds::new();
+        pending.insert("normal".into(), rows(&[("F5", "no-such-command")]));
+        pending.insert("no-such-mode".into(), rows(&[("F5", "move-left")]));
+        let errors = apply_binds(&mut ed, owner, pending);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("(normal)") && e.contains("no-such-command")), "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("(no-such-mode)")), "{errors:?}");
+    }
+}
+
+#[cfg(test)]
+mod option_text_tests {
+    use super::option_text;
+    use dragon_core::{Editor, Scope};
+
+    #[test]
+    fn options_read_as_set_option_writes_them() {
+        let mut ed = Editor::new_minimal(80, 24);
+        for (name, value) in [("soft-wrap", "true"), ("tab-width", "3"), ("cmdline-style", "classic")] {
+            ed.set_option_text(Scope::Global, name, value).unwrap();
+            assert_eq!(option_text(&ed, name).as_deref(), Some(value), "{name}");
+        }
+        assert_eq!(option_text(&ed, "no-such-option"), None);
     }
 }

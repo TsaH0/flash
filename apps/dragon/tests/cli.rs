@@ -89,6 +89,58 @@ fn export_plugins_writes_the_plugin_folder_and_keeps_copies() {
     );
 }
 
+/// `--export-plugins` also writes the WASM plugins' sources as a cargo
+/// workspace beside the plugin folder, keeping a plugin already there, and
+/// installs no `.wasm` override (each built-in one stays in use until the
+/// user builds their own).
+#[test]
+fn export_plugins_writes_wasm_sources_and_installs_nothing() {
+    let dir = scratch("export_wasm_sources");
+    let src = dir.join("dragon/wasm-src");
+    fs::create_dir_all(src.join("statusline/src")).unwrap();
+    fs::write(src.join("statusline/src/lib.rs"), "// mine\n").unwrap();
+    let out = dragon()
+        .arg("--export-plugins")
+        .env("XDG_CONFIG_HOME", &dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("kept") && stdout.contains("wasm-src/statusline"), "{stdout}");
+
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.sh",
+        "README.md",
+        "dragon-wasm-sdk/Cargo.toml",
+        "dragon-wasm-sdk/src/lib.rs",
+        "cmdline/Cargo.toml",
+        "helix-mode/src/lib.rs",
+        "workbench/src/lib.rs",
+    ] {
+        assert!(src.join(file).is_file(), "{file}");
+    }
+    // The same source the binary embeds, depending on the exported SDK.
+    assert_eq!(
+        fs::read_to_string(src.join("cmdline/src/lib.rs")).unwrap(),
+        include_str!("../../../wasm-plugins/cmdline/src/lib.rs")
+    );
+    let manifest = fs::read_to_string(src.join("cmdline/Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"path = "../dragon-wasm-sdk""#), "{manifest}");
+    assert!(
+        !fs::read_to_string(src.join("dragon-wasm-sdk/Cargo.toml"))
+            .unwrap()
+            .contains("workspace = true"),
+        "the SDK builds outside Dragon's workspace"
+    );
+    assert_eq!(
+        fs::read_to_string(src.join("statusline/src/lib.rs")).unwrap(),
+        "// mine\n"
+    );
+    assert!(!dir.join("dragon/wasm").exists(), "no override is installed");
+}
+
 /// Without a terminal the editor refuses to start (it must never grab
 /// the controlling terminal through /dev/tty), after loading the file.
 #[test]

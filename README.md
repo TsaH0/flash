@@ -61,24 +61,27 @@ normal mode before using the following bindings:
 | Search project text | `Space /` |
 | Browse open buffers | `Space b` |
 | Open the command palette | `Space ?` |
-| Run the project build | `Space x` |
+| Prompt for a build command | `Space x` |
 | Save / quit | `:w` / `:q` |
 
-Edit `~/.config/dragon/config.toml` to customize editor settings. For startup
-scripts, use `~/.config/dragon/init.luau`.
+Dragon uses `$XDG_CONFIG_HOME/dragon/` when `XDG_CONFIG_HOME` is set and
+nonempty, otherwise `~/.config/dragon/`. Put editor settings in `config.toml`
+and startup scripts in `init.luau` there. Both frontends also accept
+`--config <file>` and `--init <file>` to select those files explicitly.
 
 ## Extending Dragon
 
 **WebAssembly.** Run `:wasm-list` to see loaded plugins. Try
 `:wasm-switch-keymap neovim-mode` or `:wasm-switch-keymap chord-mode` to change
-how you edit. Place a plugin in `~/.config/dragon/wasm/` to load it at startup or
-override a bundled module with the same name. The
-[WASM guide](docs/reference/wasm-plugins.md) covers the ABI, Rust SDK, and
-runtime commands.
+how you edit. Put modules in the `wasm/` subdirectory of your Dragon config
+directory to load extra plugins or override bundled ones. To edit a bundled
+plugin without rebuilding Dragon, start with `dragon --export-plugins` and
+follow the [WASM guide](docs/reference/wasm-plugins.md#customizing-a-bundled-plugin).
 
 **Luau.** Script commands, hooks, scratch buffers, and panels in
-`~/.config/dragon/init.luau` or under `~/.config/dragon/plugins/`. See the
-[Luau plugin guide](docs/reference/plugins.md) and [bundled scripts](plugins/).
+`init.luau`, or load additional scripts with `ed:load_plugin(path)` from
+that file. The [Luau plugin guide](docs/reference/plugins.md) explains lazy
+loading and how to edit copies of the [bundled scripts](plugins/).
 
 ## Documentation
 

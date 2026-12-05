@@ -29,9 +29,16 @@ pub extern "C" fn dragon_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i
     if cb_id == CMD_THEME {
         let arg = d::read_slice(arg_ptr, arg_len).trim();
         let next = match arg {
+            "" | "dragon" => 0,
             "minimal" => 1,
             "powerline" => 2,
-            _ => 0,
+            // A typo keeps the current look rather than resetting it.
+            other => {
+                d::set_message(&format!(
+                    "unknown statusline theme {other:?} (dragon, minimal, powerline)"
+                ));
+                return 0;
+            }
         };
         THEME.store(next, Ordering::Relaxed);
         d::mark_statusline_dirty();

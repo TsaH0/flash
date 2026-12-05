@@ -121,7 +121,7 @@ pub use keymap::{
     Action, Bind, KeyError, KeySeq, Keymap, LocalTarget, Resolved, Step, key_name, normalize,
     parse_key, parse_sequence,
 };
-pub use labels::{JUMP_LABEL_ALPHABET, JumpLabels};
+pub use labels::{FIND_LABEL_ALPHABET, JUMP_LABEL_ALPHABET, JumpLabels};
 pub use lsp::{LSP_NAMESPACE, LineDiagnostic};
 pub use markers::{MARK_NAMESPACE, MARK_SCOPE, MarkerApiError};
 pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};

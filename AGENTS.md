@@ -11,7 +11,7 @@ This file provides architecture context, invariants, and working rules for AI co
 - **Minimal core (`dragon-core`)**: Provides only foundational editing primitives — rope text storage, transactions, multi-cursor selections, undo/redo, basic insert-mode typing, pane/split/panel layout, the event loop, and off-thread Tree-sitter/LSP/fuzzy-matching/runner infrastructure.
 - **WebAssembly (`.wasm`) as the primary feature layer (`dragon-wasm` + `wasm-plugins/`)**: Every user-facing feature above raw text editing is a hot-swappable WASM plugin, including modal keymaps (`helix-mode`, `neovim-mode`), pickers (`pickers`), quickfix (`quickfix`), the statusline (`statusline`), and the command-line overlay (`cmdline`). Users can replace or remix any part of the editor to build their own editor without forking Rust core.
 - **Embedded Luau retained for quick scripting (`dragon-plugin` + `plugins/`)**: Luau runs alongside WASM on the same `Editor` instance for zero-compile personal config (`~/.config/dragon/init.luau`) and lightweight scripts.
-- **Native speed**: Plugin isolation must never compromise interactive latency. WASM plugins run as persistent, pre-compiled, fuel-metered `wasmi` instances with microsecond dispatch budgets.
+- **Native speed**: Plugin isolation must never compromise interactive latency. WASM plugins run as persistent, compiled-at-load `wasmi` instances with fuel metering. See the recorded dispatch measurements below.
 
 > **Documentation voice rule**: Always write documentation, comments, and design notes natively from Dragon's plugin-first philosophy. Never reference other project names or treat WASM modularity as an afterthought.
 
@@ -31,7 +31,7 @@ This file provides architecture context, invariants, and working rules for AI co
 | `crates/dragon-pick/` | Fast fuzzy matcher used by file/grep/buffer/command pickers. |
 | `apps/dragon/` | Primary terminal binary: boots `Editor::new_minimal()`, loads bundled/user WASM plugins (`src/wasm_plugins.rs`), boots Luau (`src/plugins.rs`), and runs the event loop (`src/main.rs`). |
 | `apps/dragon-gui/` | Optional GPU GUI frontend. |
-| `wasm-plugins/` | Standalone Rust workspace (`wasm32-unknown-unknown`) containing the 8 first-class WASM plugins (`helix-mode`, `neovim-mode`, `chord-mode`, `workbench`, `quickfix`, `pickers`, `statusline`, `cmdline`), `build.sh`, and compiled binaries in `wasm-plugins/prebuilt/`. |
+| `wasm-plugins/` | Standalone Rust workspace (`wasm32-unknown-unknown`) containing 8 bundled WASM plugins (`helix-mode`, `neovim-mode`, `chord-mode`, `workbench`, `quickfix`, `pickers`, `statusline`, `cmdline`), `build.sh`, and compiled modules in `wasm-plugins/prebuilt/`. |
 | `plugins/` | Built-in Luau plugins (`agent`, `agent-files`, `cp`, `format`, `git`, `mail`, etc.). |
 | `apps/dragon/tests/wasm_plugins.rs` | End-to-end integration tests and release-mode latency benchmarks covering all 8 WASM plugins + concurrent Luau execution. |
 | `docs/` | Architecture & reference docs (`PLAN.md`, `DECISIONS.md`, `STATUS.md`, `reference/wasm-plugins.md`, `reference/plugins.md`, `reference/out-of-process-extensions.md`). |
@@ -116,8 +116,9 @@ Do not regress Dragon's interactive responsiveness. Verified release-mode baseli
 - **Scoped `&mut Editor` lending**: `dragon-wasm` lends `&mut Editor` into host callbacks via a panic-safe RAII guard; never store raw pointers to `Editor` beyond a single host call.
 - **Self-reference during `dragon_init`**: Plugins may register callbacks (commands, hooks, UI providers) inside `dragon_init`; `PluginStoreData` stores `self_weak: Weak<RefCell<WasmPlugin>>` directly so host calls never attempt a conflicting `RefCell::borrow()` during initialization.
 - **One key layer per owner per mode**: `bind_keys` replaces the owner's previous layer for that mode and refuses a layer whole if any command name is unknown. Bind a mode's keys in one flush; a binding to another plugin's command must fall back to a layer without it (see `chord-mode`).
-- **Async plugin answers**: pickers (`open_custom_picker`), `ask_input`, `ask_confirm`, and timers answer through `WasmHost::pump()`, called once a frame in both `apps/dragon` and `apps/dragon-gui` *before* the Luau host's `resume_due` (WASM takes only its own owners' answers; Luau takes the rest).
-- **User WASM overrides**: At runtime, `apps/dragon/src/wasm_plugins.rs` checks `~/.config/dragon/wasm/<name>.wasm` before falling back to bundled prebuilt binaries, and supports live `:wasm-load`, `:wasm-unload`, `:wasm-reload`, `:wasm-list`, and `:wasm-switch-keymap`.
+- **Async plugin answers**: pickers (`open_custom_picker`), `ask_input`, `ask_confirm`, and timers answer through `WasmHost::pump()`, called in both frontends' event loops *before* the Luau host's `resume_due` (WASM takes only its own owners' answers; Luau takes the rest).
+- **Exported WASM sources**: `dragon --export-plugins` writes every bundled WASM plugin's source, the SDK, and `build.sh` to `~/.config/dragon/wasm-src/` (`apps/dragon/src/wasm_sources.rs`, which embeds them with `include_str!`). A new plugin crate needs a `plugin!` entry there (a test checks the workspace members); keep the exported SDK manifest free of workspace inheritance.
+- **User WASM overrides**: At runtime, `apps/dragon/src/wasm_plugins.rs` checks the user WASM directory (`$XDG_CONFIG_HOME/dragon/wasm/`, else `~/.config/dragon/wasm/`) before falling back to bundled modules, and supports live `:wasm-load`, `:wasm-unload`, `:wasm-reload`, `:wasm-list`, and `:wasm-switch-keymap`.
 
 ---
 

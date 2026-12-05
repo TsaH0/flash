@@ -6,11 +6,21 @@
 //! visual mode (`v`/`V`), and `Ctrl-W` window splits.
 
 use dragon_wasm_sdk as d;
+use serde::Deserialize;
 
 const CMD_ACTIVATE: u32 = 1;
 const CMD_DD: u32 = 2;
 const CMD_YY: u32 = 3;
 const CMD_CC: u32 = 4;
+const CMD_VISUAL_EXIT: u32 = 5;
+const CMD_VISUAL_DELETE: u32 = 6;
+const CMD_VISUAL_YANK: u32 = 7;
+
+/// The primary selection's start, from `selection_get`.
+#[derive(Deserialize)]
+struct SelStart {
+    start: usize,
+}
 
 const NVIM_NORMAL: &[(&str, &str)] = &[
     ("h", "move-left"),
@@ -55,14 +65,52 @@ const NVIM_NORMAL: &[(&str, &str)] = &[
     ("C-w q", "close-view"),
 ];
 
+/// Visual mode (`v`): Dragon's extend mode, where motions grow the
+/// selection. The core binds nothing here, so every way out lives in this
+/// table; each exit also collapses the selection, as leaving visual mode
+/// does, so a following `x` acts on the cursor alone.
+const NVIM_EXTEND: &[(&str, &str)] = &[
+    ("h", "extend-left"),
+    ("j", "extend-visual-line-down"),
+    ("k", "extend-visual-line-up"),
+    ("l", "extend-right"),
+    ("left", "extend-left"),
+    ("down", "extend-visual-line-down"),
+    ("up", "extend-visual-line-up"),
+    ("right", "extend-right"),
+    ("w", "extend-next-word-start"),
+    ("b", "extend-prev-word-start"),
+    ("e", "extend-next-word-end"),
+    ("0", "extend-line-start"),
+    ("$", "extend-line-last-char"),
+    ("g g", "extend-to-file-start"),
+    ("G", "extend-to-last-line"),
+    ("v", "nvim-visual-exit"),
+    ("esc", "nvim-visual-exit"),
+    ("C-c", "nvim-visual-exit"),
+    ("d", "nvim-visual-delete"),
+    ("x", "nvim-visual-delete"),
+    ("y", "nvim-visual-yank"),
+    ("c", "change-selection"),
+    (">", "indent"),
+    ("<", "unindent"),
+    (":", "command-line"),
+];
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dragon_init() -> i32 {
     d::register_command("neovim-mode", "Activate Neovim-style modal editing", CMD_ACTIVATE);
     d::register_command("nvim-delete-line", "Delete the current line (dd)", CMD_DD);
     d::register_command("nvim-yank-line", "Yank the current line (yy)", CMD_YY);
     d::register_command("nvim-change-line", "Change the current line (cc)", CMD_CC);
+    d::register_command("nvim-visual-exit", "Leave visual mode (esc)", CMD_VISUAL_EXIT);
+    d::register_command("nvim-visual-delete", "Delete the visual selection (d)", CMD_VISUAL_DELETE);
+    d::register_command("nvim-visual-yank", "Yank the visual selection (y)", CMD_VISUAL_YANK);
     for &(seq, cmd) in NVIM_NORMAL {
         d::bind_key("normal", seq, cmd);
+    }
+    for &(seq, cmd) in NVIM_EXTEND {
+        d::bind_key("extend", seq, cmd);
     }
     0
 }
@@ -89,6 +137,30 @@ pub extern "C" fn dragon_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) ->
             d::run_command("collapse", "");
             d::run_command("select-line", "");
             d::run_command("change-selection", "");
+        }
+        CMD_VISUAL_EXIT => {
+            d::run_command("collapse", "");
+            d::set_mode("normal");
+        }
+        CMD_VISUAL_DELETE => {
+            d::run_command("delete-selection", "");
+            d::set_mode("normal");
+        }
+        CMD_VISUAL_YANK => {
+            // The cursor returns to the start of what was yanked.
+            let start = serde_json::from_str::<SelStart>(&d::selection_get_json())
+                .ok()
+                .map(|s| s.start);
+            d::run_command("copy", "");
+            match start {
+                Some(at) => {
+                    d::selection_set(at, at);
+                }
+                None => {
+                    d::run_command("collapse", "");
+                }
+            }
+            d::set_mode("normal");
         }
         _ => {}
     }

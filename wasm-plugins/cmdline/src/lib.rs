@@ -28,11 +28,18 @@ pub extern "C" fn dragon_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i
     if cb_id == CMD_THEME {
         let arg = d::read_slice(arg_ptr, arg_len).trim();
         let next = match arg {
+            "" | "dragon" => 0,
             "zed" => 1,
             "noice" => 2,
             "minimal" => 3,
             "classic" => 4,
-            _ => 0,
+            // A typo keeps the current look rather than resetting it.
+            other => {
+                d::set_message(&format!(
+                    "unknown cmdline theme {other:?} (dragon, zed, noice, minimal, classic)"
+                ));
+                return 0;
+            }
         };
         PRESET.store(next, Ordering::Relaxed);
         d::set_message(match next {
