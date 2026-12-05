@@ -1,0 +1,10 @@
+[package]
+name = "flash-pick"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Flash picker ranking: frizbee over string slices, cancellable, no Flash types"
+
+[dependencies]
+frizbee.workspace = true

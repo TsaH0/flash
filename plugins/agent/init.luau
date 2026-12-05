@@ -14,7 +14,7 @@
 --   that returns true ends the turn later with a `done`; the next prompt
 --   waits for it (at most 10 s).
 --
--- It needs `run:<program>` and a read grant for where it runs (Dragon's
+-- It needs `run:<program>` and a read grant for where it runs (Flash's
 -- start directory): `[plugins.agent] allow = ["run:claude", "fs.read:."]`.
 
 local ed = ...
@@ -252,7 +252,7 @@ end
 
 -- ---- Backends ----
 
--- A backend Dragon runs itself (claude, pi): protocol.luau's tables with a
+-- A backend Flash runs itself (claude, pi): protocol.luau's tables with a
 -- command, not its helper functions.
 local function builtin(name)
     local kind = name and proto[name]

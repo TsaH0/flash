@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""PTY burst profile for Dragon: spaced keys vs. bursts written at once.
+"""PTY burst profile for Flash: spaced keys vs. bursts written at once.
 
-Usage: python3 bench/pty_burst.py target/release/dragon [--plugin FILE]
+Usage: python3 bench/pty_burst.py target/release/flash [--plugin FILE]
        [--init FILE] [--keys N] [MODE...]
-`--plugin FILE` starts Dragon with that plugin, through a temporary init
+`--plugin FILE` starts Flash with that plugin, through a temporary init
 script that loads it (Stage 12c; `--plugin` repeats); `--init FILE` passes
 an init script of your own instead; `--env K=V`
-sets a variable for Dragon (others starting DRAGON_ are cleared); `--keys N`
+sets a variable for Flash (others starting FLASH_ are cleared); `--keys N`
 writes N keys in the typing modes (spaced: N writes; burst: N/32 writes
 of 32 keys; default 300 and 1280). Mode `spaced-normal` writes the keys
 of `--seq STR` (repeated) one at a time in normal mode (Stage 12b's
@@ -20,8 +20,8 @@ with none (timeouts) and those whose output came after it (late); the
 latency percentiles are of observed responses only, not of every key.
 Only meaningful for typing: a `jk` burst ends where it began, and may
 draw nothing.
-Linux, standard library only. Each mode is its own Dragon process with
-DRAGON_LATENCY_LOG set; the log is read after Dragon quits.
+Linux, standard library only. Each mode is its own Flash process with
+FLASH_LATENCY_LOG set; the log is read after Flash quits.
 """
 
 import fcntl
@@ -109,14 +109,14 @@ def check_plugins(lines, plugins):
 
 
 def run(binary, mode, plugins=(), keys=None, extra_env=None, seq=None, init=None):
-    with tempfile.TemporaryDirectory(prefix="dragon-burst-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="flash-burst-") as tmp:
         path = Path(tmp) / "medium.rs"
         path.write_text(FIXTURE)
         extra = init_args(tmp, plugins, init)
         log = Path(tmp) / "latency.jsonl"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("DRAGON_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FLASH_")}
         env.update(TERM="xterm-256color", XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp,
-                   XDG_DATA_HOME=tmp, XDG_STATE_HOME=tmp, DRAGON_LATENCY_LOG=str(log))
+                   XDG_DATA_HOME=tmp, XDG_STATE_HOME=tmp, FLASH_LATENCY_LOG=str(log))
         env.update(extra_env or {})
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
@@ -193,7 +193,7 @@ def run(binary, mode, plugins=(), keys=None, extra_env=None, seq=None, init=None
 
 
 class Screen:
-    """The terminal as Dragon draws it: an 80x24 cell grid fed the pty
+    """The terminal as Flash draws it: an 80x24 cell grid fed the pty
     output (cursor moves, erase line, clear, text; styles ignored)."""
 
     def __init__(self, w=80, h=24):
@@ -302,7 +302,7 @@ def run_picker(binary, heavy=False):
       query line shows the prefix, and for the last key of `zq7pick`
       the list's first row shows the target. Writes not answered within
       2 s are counted apart."""
-    with tempfile.TemporaryDirectory(prefix="dragon-picker-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="flash-picker-") as tmp:
         root = Path(tmp) / "tree"
         root.mkdir()
         for d in range(100):
@@ -314,9 +314,9 @@ def run_picker(binary, heavy=False):
         (root / "a" / "zq7pick_target.rs").write_text("fn target() {}\n")
         (root / "start.txt").write_text("start\n")
         log = Path(tmp) / "latency.jsonl"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("DRAGON_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FLASH_")}
         env.update(TERM="xterm-256color", XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp,
-                   XDG_DATA_HOME=tmp, XDG_STATE_HOME=tmp, DRAGON_LATENCY_LOG=str(log))
+                   XDG_DATA_HOME=tmp, XDG_STATE_HOME=tmp, FLASH_LATENCY_LOG=str(log))
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         os.set_blocking(master, False)

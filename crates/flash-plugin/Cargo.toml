@@ -1,0 +1,26 @@
+[package]
+name = "flash-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Flash plugins: the Luau VM and its boundary with the editor core (Stage 12b)"
+
+[dependencies]
+flash-core.workspace = true
+# The only crate that links the VM (DECISIONS 129): flash-core never does.
+mlua.workspace = true
+# View IDs cross the boundary as integers (slotmap's FFI form).
+slotmap.workspace = true
+# `json.encode` / `json.decode` for plugins (Stage 13b; already
+# flash-core's, for traces).
+serde_json.workspace = true
+sonic-rs.workspace = true
+jiff.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[[bench]]
+name = "vm"
+harness = false

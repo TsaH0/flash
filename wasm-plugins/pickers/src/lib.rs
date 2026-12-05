@@ -1,10 +1,10 @@
-//! Pickers plugin for Dragon (WASM).
+//! Pickers plugin for Flash (WASM).
 //!
 //! Owns all fuzzy-picker commands and keybindings: file finding, global text
 //! search (grep), buffer switching, command palette, jumps, diagnostics, and
-//! LSP symbols — backed by Dragon's native SIMD fuzzy matcher off the main loop.
+//! LSP symbols — backed by Flash's native SIMD fuzzy matcher off the main loop.
 
-use dragon_wasm_sdk as d;
+use flash_wasm_sdk as d;
 
 const CMD_FILES: u32 = 1;
 const CMD_FILES_HERE: u32 = 2;
@@ -19,7 +19,7 @@ const CMD_WSYM: u32 = 10;
 const CMD_LAST: u32 = 11;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_init() -> i32 {
+pub extern "C" fn flash_init() -> i32 {
     let cmds: &[(u32, &str, &str, &str)] = &[
         (CMD_FILES, "pick-files", "Find files from workspace root", "space f"),
         (CMD_FILES_HERE, "pick-files-here", "Find files from current directory", "space F"),
@@ -42,7 +42,7 @@ pub extern "C" fn dragon_init() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
+pub extern "C" fn flash_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
     let kind = match cb_id {
         CMD_FILES => "files",
         CMD_FILES_HERE => "files_here",

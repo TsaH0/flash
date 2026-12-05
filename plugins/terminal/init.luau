@@ -225,7 +225,7 @@ ed:command("terminal-tab-close", "Close the focused shell and every pane of it, 
     if i ~= nil then
         -- A tab, not a pane: the tile stays and shows the previous
         -- buffer. With none to show, it closes as a pane would (the
-        -- last view: Dragon quits), never leaving no view (review of
+        -- last view: Flash quits), never leaving no view (review of
         -- DECISIONS 174).
         ed:run("goto-previous-buffer")
         -- (The tile may now hold another view, the file's own.)

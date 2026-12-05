@@ -6,7 +6,7 @@ version = 4
 name = "chord-mode"
 version = "0.1.0"
 dependencies = [
- "dragon-wasm-sdk",
+ "flash-wasm-sdk",
  "serde",
  "serde_json",
 ]
@@ -15,13 +15,13 @@ dependencies = [
 name = "cmdline"
 version = "0.1.0"
 dependencies = [
- "dragon-wasm-sdk",
+ "flash-wasm-sdk",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "dragon-wasm-sdk"
+name = "flash-wasm-sdk"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -32,7 +32,7 @@ dependencies = [
 name = "helix-mode"
 version = "0.1.0"
 dependencies = [
- "dragon-wasm-sdk",
+ "flash-wasm-sdk",
  "serde",
  "serde_json",
 ]
@@ -53,7 +53,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "neovim-mode"
 version = "0.1.0"
 dependencies = [
- "dragon-wasm-sdk",
+ "flash-wasm-sdk",
  "serde",
  "serde_json",
 ]
@@ -62,7 +62,7 @@ dependencies = [
 name = "pickers"
 version = "0.1.0"
 dependencies = [
- "dragon-wasm-sdk",
+ "flash-wasm-sdk",
  "serde",
  "serde_json",
 ]
@@ -80,7 +80,7 @@ dependencies = [
 name = "quickfix"
 version = "0.1.0"
 dependencies = [
- "dragon-wasm-sdk",
+ "flash-wasm-sdk",
  "serde",
  "serde_json",
 ]
@@ -141,7 +141,7 @@ dependencies = [
 name = "statusline"
 version = "0.1.0"
 dependencies = [
- "dragon-wasm-sdk",
+ "flash-wasm-sdk",
  "serde",
  "serde_json",
 ]
@@ -167,7 +167,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "workbench"
 version = "0.1.0"
 dependencies = [
- "dragon-wasm-sdk",
+ "flash-wasm-sdk",
  "serde",
  "serde_json",
 ]

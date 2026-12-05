@@ -1,6 +1,6 @@
 # Out-of-process extensions: a design note
 
-Status: **design only**. Dragon does not expose the extension protocol
+Status: **design only**. Flash does not expose the extension protocol
 below. This proposal describes how a separate process might read documents
 and submit revision-checked edits. It is distinct from the existing
 language-server client and the [Luau process APIs](plugins.md#programs-stage-13b).
@@ -23,9 +23,9 @@ or crashing extension can't stall a keystroke.
   to an `id`, and notifications. The language-server client is an example
   of off-thread I/O, but uses `Content-Length` framing, not JSON Lines.
 - **Who starts it.** The init script would declare the extension (command
-  line, working directory). Dragon starts it in its own process group, as
+  line, working directory). Flash starts it in its own process group, as
   the runner does for `:compile`, and stops it with
-  `SIGTERM` then `SIGKILL` when it unloads or Dragon exits.
+  `SIGTERM` then `SIGKILL` when it unloads or Flash exits.
 - **Ownership.** Each extension gets an owner from `Editor::new_owner`,
   as a Luau plugin does. Everything it registers is under that owner, and
   goes when the process exits, crashes or is stopped. That is
@@ -63,7 +63,7 @@ A write would work like Luau's `propose`, sent as a message:
 - **The editor applies it only if the document is still at `revision`.**
   Otherwise it answers `stale` and changes nothing. The extension re-reads
   and recomputes; nothing is mapped through edits it didn't see. This is
-  the same rule Dragon applies to its own language-server results and
+  the same rule Flash applies to its own language-server results and
   workers that make revision-checked edits.
 - An accepted proposal is one transaction: validated (sorted,
   non-overlapping, on character boundaries), one undo step, and one
@@ -91,7 +91,7 @@ editor. In place of the interrupt:
 - **A rate bound** on proposals and messages. Past it, the extension's
   messages wait and a status message says so; the input loop never waits.
 - **Memory and CPU** are the operating system's to bound (cgroups,
-  `rlimit`). Dragon bounds only its own buffers: the queues above.
+  `rlimit`). Flash bounds only its own buffers: the queues above.
 
 ## What it would reuse
 

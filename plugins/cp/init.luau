@@ -2,7 +2,7 @@
 -- plugin, on the same ~/cp workspace as cptui and its Neovim plugin):
 -- Competitive Companion receiver, compile and judge, a results view,
 -- editable testcases, problem navigation, fetched solutions with OCR.
--- Keys under space c p (toggle-comments is space m in Dragon's keymap).
+-- Keys under space c p (toggle-comments is space m in Flash's keymap).
 
 local ed = ...
 local config = require("./config")
@@ -60,7 +60,7 @@ end
 
 local normal -- defined below; normalize paths before hashing them
 local function linked_dir(ed, file)
-    return config.workspace(ed) .. "/.dragon-files/" .. hash.sha256(normal(file))
+    return config.workspace(ed) .. "/.flash-files/" .. hash.sha256(normal(file))
 end
 
 -- The problem directory `file` belongs to, or nil. A C++/Python file is

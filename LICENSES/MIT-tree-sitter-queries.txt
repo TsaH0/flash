@@ -1,6 +1,6 @@
-The highlight queries in crates/dragon-syntax/queries/*/highlights.scm are
+The highlight queries in crates/flash-syntax/queries/*/highlights.scm are
 adapted from the queries shipped with these Tree-sitter grammars (reordered
-for one precedence rule, corrected, and extended for Dragon), each under the
+for one precedence rule, corrected, and extended for Flash), each under the
 MIT License below:
 
 - tree-sitter-rust        https://github.com/tree-sitter/tree-sitter-rust

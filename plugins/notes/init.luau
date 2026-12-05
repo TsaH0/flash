@@ -10,7 +10,7 @@
 --   b  backlinks            t  notes by tag      l  insert a link
 --   x  toggle a task        p  reading view (rendered, follows edits)
 --
--- The vault is the `notes-dir` option (default: where Dragon started).
+-- The vault is the `notes-dir` option (default: where Flash started).
 -- Grants: fs.read and fs.write of the vault (and open: for its notes),
 -- e.g. `[plugins.notes] allow = ["fs.read:.", "fs.write:.", "open:."]`.
 
@@ -19,7 +19,7 @@ local md = require("./md")
 
 ed:option({
     name = "notes-dir",
-    doc = "The notes vault: a directory (~ for home; empty: where Dragon started).",
+    doc = "The notes vault: a directory (~ for home; empty: where Flash started).",
     kind = "string",
     default = "",
     max_len = 1024,

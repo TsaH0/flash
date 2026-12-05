@@ -1,6 +1,6 @@
-# Dragon Architecture
+# Flash Architecture
 
-Dragon separates editing mechanisms from user-facing policy. A small Rust
+Flash separates editing mechanisms from user-facing policy. A small Rust
 kernel provides text, transactions, selections, history, layout, and
 owner-scoped registries. The terminal and GPU applications compose that kernel
 with two plugin runtimes: WebAssembly for bundled editor features and Luau for
@@ -14,7 +14,7 @@ configuration and scripts.
   plugins decide which commands, bindings, and panels expose them.
 - **WebAssembly:** Bundled modules supply modal keymaps, workbench commands,
   pickers, quickfix, the statusline, and the command line. The host and guest
-  SDK share [Dragon WASM ABI v2](reference/wasm-plugins.md).
+  SDK share [Flash WASM ABI v2](reference/wasm-plugins.md).
 - **Luau:** The [scripting host](reference/plugins.md) runs `init.luau` and
   plugin packages on the same editor instance. It exposes a separate API with
   capability grants for external effects.
@@ -26,16 +26,16 @@ configuration and scripts.
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/dragon-core` | Headless editor state, rope and transactions, selections, history, key layers, panes, panels, and effects. No plugin VM or renderer. |
-| `crates/dragon-wasm` | Persistent `wasmi` instances, per-call fuel metering, and ABI v2 host imports. |
-| `crates/dragon-wasm-sdk` | Rust wrappers for plugins targeting `wasm32-unknown-unknown`. |
-| `crates/dragon-plugin` | Embedded Luau VM, script APIs, and scoped callbacks. |
-| `crates/dragon-syntax` | Incremental Tree-sitter parsing, highlighting, and syntax queries on a worker. |
-| `crates/dragon-lsp` | Asynchronous Language Server Protocol client. |
-| `crates/dragon-pick` | Workspace walking and fuzzy matching. |
-| `crates/dragon-term` | Terminal input and rendering primitives. |
-| `apps/dragon` | Terminal application, WASM plugin manager, and shared application services. |
-| `apps/dragon-gui` | GPU application using `winit`, `wgpu`, and `cosmic-text`. |
+| `crates/flash-core` | Headless editor state, rope and transactions, selections, history, key layers, panes, panels, and effects. No plugin VM or renderer. |
+| `crates/flash-wasm` | Persistent `wasmi` instances, per-call fuel metering, and ABI v2 host imports. |
+| `crates/flash-wasm-sdk` | Rust wrappers for plugins targeting `wasm32-unknown-unknown`. |
+| `crates/flash-plugin` | Embedded Luau VM, script APIs, and scoped callbacks. |
+| `crates/flash-syntax` | Incremental Tree-sitter parsing, highlighting, and syntax queries on a worker. |
+| `crates/flash-lsp` | Asynchronous Language Server Protocol client. |
+| `crates/flash-pick` | Workspace walking and fuzzy matching. |
+| `crates/flash-term` | Terminal input and rendering primitives. |
+| `apps/flash` | Terminal application, WASM plugin manager, and shared application services. |
+| `apps/flash-gui` | GPU application using `winit`, `wgpu`, and `cosmic-text`. |
 | `wasm-plugins/` | Standalone workspace for bundled WebAssembly modules and their prebuilts. |
 | `plugins/` | Bundled and optional Luau scripts and packages. |
 

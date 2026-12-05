@@ -22,7 +22,7 @@ local diff = require("./diff")
 
 ed:option({
     name = "agent-files-log",
-    doc = "Poll agent-files' edits.jsonl (in its data directory) for edits made by agents outside Dragon.",
+    doc = "Poll agent-files' edits.jsonl (in its data directory) for edits made by agents outside Flash.",
     kind = "bool",
     default = true,
 })

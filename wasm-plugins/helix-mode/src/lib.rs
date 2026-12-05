@@ -1,10 +1,10 @@
-//! Helix selection-first modal editing plugin for Dragon (WASM).
+//! Helix selection-first modal editing plugin for Flash (WASM).
 //!
-//! Binds the complete Helix-inspired normal and select (extend) keymaps via Dragon's
+//! Binds the complete Helix-inspired normal and select (extend) keymaps via Flash's
 //! WASM host API. Unloading this plugin cleanly removes every binding so
 //! another modal plugin (such as `neovim-mode`) can take its place.
 
-use dragon_wasm_sdk as d;
+use flash_wasm_sdk as d;
 
 const CMD_ACTIVATE: u32 = 1;
 
@@ -226,7 +226,7 @@ const EXTEND_BINDS: &[(&str, &str)] = &[
 ];
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_init() -> i32 {
+pub extern "C" fn flash_init() -> i32 {
     d::register_command(
         "helix-mode",
         "Activate Helix selection-first modal editing",
@@ -246,7 +246,7 @@ pub extern "C" fn dragon_init() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
+pub extern "C" fn flash_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
     if cb_id == CMD_ACTIVATE {
         d::set_mode("normal");
         d::set_message("Helix mode active (WASM)");

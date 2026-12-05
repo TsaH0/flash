@@ -1,6 +1,6 @@
-# Dragon Architecture Deep Dive
+# Flash Architecture Deep Dive
 
-Dragon's Rust core owns editor state. WebAssembly plugins supply the bundled
+Flash's Rust core owns editor state. WebAssembly plugins supply the bundled
 editing policy and chrome, Luau supplies a scripting layer, and the frontends
 handle rendering and I/O. See the [crate map](../PLAN.md#crate-map) for where
 these pieces live.
@@ -8,7 +8,7 @@ these pieces live.
 ## 1. Editing kernel
 
 Both frontends start with `Editor::new_minimal(cols, rows)`, which adds
-[minimal key bindings](../../crates/dragon-core/src/editor/minimal-config.toml)
+[minimal key bindings](../../crates/flash-core/src/editor/minimal-config.toml)
 to the core's editing primitives. It does not install a modal plugin or
 plugin-provided statusline or command-line styling.
 
@@ -26,7 +26,7 @@ plugin-provided statusline or command-line styling.
 
 ## 2. WebAssembly host
 
-The [WASM host](../../crates/dragon-wasm/src/lib.rs) compiles and instantiates a
+The [WASM host](../../crates/flash-wasm/src/lib.rs) compiles and instantiates a
 module at load time and reuses its `wasmi` store and instance for subsequent
 calls. The default fuel budgets are 50 million for initialization and command
 callbacks and 2 million for each UI provider call. Fuel limits guest execution;
@@ -54,7 +54,7 @@ WASM plugin supplies the overall layout.
 
 ## 4. Frontends and caching
 
-The terminal frontend renders with `dragon-term`; the desktop frontend uses
+The terminal frontend renders with `flash-term`; the desktop frontend uses
 `winit`, `wgpu`, and `cosmic-text`. Both render the editor's tiles, panels, and
 prompts and consume plugin-provided statusline and command-line layouts when
 available. The GUI draws floating picker cards and derives picker key hints

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Flash — a lightning bolt on a dark tile</title>
+  <defs>
+    <linearGradient id="bolt" x1="40" y1="112" x2="90" y2="16" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9ccfd8"/>
+      <stop offset=".55" stop-color="#f6c177"/>
+      <stop offset="1" stop-color="#fff1c9"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="64" cy="64" r="52" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f6c177" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#f6c177" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#191724" stroke="#44394f" stroke-width="2"/>
+  <circle cx="64" cy="64" r="52" fill="url(#glow)"/>
+  <path fill="url(#bolt)" stroke="#fff1c9" stroke-opacity=".35" stroke-width="1.5" stroke-linejoin="round" d="M74 15 33 71h27l-9 42 44-60H68l12-38Z"/>
+  <path fill="#191724" opacity=".28" d="M74 15 33 71h27l1-5H44Z"/>
+</svg>

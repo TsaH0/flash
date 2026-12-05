@@ -1,7 +1,7 @@
 # notes (Stage 14): Obsidian-style markdown notes on `space n`: styling,
 # wikilinks (g f), backlinks, tags, daily notes, tasks, a reading view.
 # No grants by default; it needs the vault (option notes-dir, default
-# where Dragon started): [plugins.notes] allow = ["fs.read:.", "fs.write:.", "open:."]
+# where Flash started): [plugins.notes] allow = ["fs.read:.", "fs.write:.", "open:."]
 name = "notes"
 api = 1
 capabilities = ["fs.read:.", "fs.write:.", "open:."]

@@ -110,7 +110,7 @@ end
 
 -- The language server's formatting of `text`, or nil and why.
 local function lsp_format(ed, v, text)
-    -- The editor's own indent level, so the server writes what Dragon types
+    -- The editor's own indent level, so the server writes what Flash types
     -- (DECISIONS 165).
     local width, tabs = ed:indent(v)
     local r, why = ed:lsp_request(v, "textDocument/formatting", {
@@ -146,7 +146,7 @@ local NEWEST_EDITION = "2024"
 
 local function rust_edition(ed, file)
     local start = path.start()
-    -- `dragon src/a.rs`: a view's path is kept as it was opened.
+    -- `flash src/a.rs`: a view's path is kept as it was opened.
     if file and string.sub(file, 1, 1) ~= "/" then
         file = path.join(start, file)
     end

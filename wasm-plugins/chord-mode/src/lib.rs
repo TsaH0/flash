@@ -1,9 +1,9 @@
-//! Dragon Chord Mode WASM plugin (`chord-mode.wasm`).
+//! Flash Chord Mode WASM plugin (`chord-mode.wasm`).
 //!
 //! A chorded, stay-in-flow keymap alternative to `helix-mode` and `neovim-mode`,
 //! swappable live via `:wasm-switch-keymap chord-mode`.
 
-use dragon_wasm_sdk as d;
+use flash_wasm_sdk as d;
 use serde::Deserialize;
 
 const CMD_KILL_LINE: u32 = 1;
@@ -23,7 +23,7 @@ struct SelInfo {
     line_next: usize,
 }
 
-/// Core command names (verified against `dragon-core`; a test binds them
+/// Core command names (verified against `flash-core`; a test binds them
 /// all). `bind_keys` is all-or-nothing per layer, so a single misspelt name
 /// would drop every binding of its mode.
 const NORMAL_BINDS: &[(&str, &str)] = &[
@@ -62,7 +62,7 @@ const INSERT_BINDS: &[(&str, &str)] = &[
 ];
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_init() -> i32 {
+pub extern "C" fn flash_init() -> i32 {
     d::register_command("chord-kill-line", "Kill text from cursor to end of line", CMD_KILL_LINE);
     d::register_command("chord-yank", "Yank text from the kill register at cursor", CMD_YANK);
 
@@ -93,7 +93,7 @@ fn bind_all(with_buffer_menu: bool) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_command(id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
+pub extern "C" fn flash_on_command(id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
     match id {
         CMD_KILL_LINE => {
             let Ok(sel) = serde_json::from_str::<SelInfo>(&d::selection_get_json()) else {

@@ -3,6 +3,6 @@
 # diagnostics, the language. Not bundled: a status line has no command to
 # wait for, so it would build the plugin VM in every session. Load it from
 # init.luau (it needs no grants; it starts git, for the branch and signs):
-#   ed:load_plugin("/path/to/dragon/plugins/statusline")
+#   ed:load_plugin("/path/to/flash/plugins/statusline")
 name = "statusline"
 api = 1

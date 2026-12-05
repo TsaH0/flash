@@ -1,13 +1,13 @@
-# Study: Syntax Highlighting in Dragon
+# Study: Syntax Highlighting in Flash
 
-How Dragon detects a language, parses documents, and styles text in both
+How Flash detects a language, parses documents, and styles text in both
 frontends. This guide also explains the query precedence rule and the tests
 that enforce it.
 
 ## 1. The pipeline, end to end
 
 ```
- keystroke ──► dragon-core commit ──► SyntaxJob ──► dragon-syntax worker
+ keystroke ──► flash-core commit ──► SyntaxJob ──► flash-syntax worker
                  (records edits)       (O(1) text     (parse, query,
                                         snapshot)       flatten)
                                                             │
@@ -15,15 +15,15 @@ that enforce it.
             (style per scope)      (mapped through later edits)
 ```
 
-1. **Detection** (`crates/dragon-core/src/editor/syntax.rs`,
+1. **Detection** (`crates/flash-core/src/editor/syntax.rs`,
    `detect_language`). An exact extension match wins, then a
    case-insensitive one, then a first-line prefix (`#!/usr/bin/env python`).
    The languages and their extensions come from
-   `crates/dragon-syntax/src/grammars.rs`; both frontends register them at boot
-   (`apps/dragon/src/main.rs` and `apps/dragon-gui/src/backend.rs`).
+   `crates/flash-syntax/src/grammars.rs`; both frontends register them at boot
+   (`apps/flash/src/main.rs` and `apps/flash-gui/src/backend.rs`).
    `:language <name>` overrides detection.
 
-2. **Recording edits** (`crates/dragon-core/src/syntax/mod.rs`). Each
+2. **Recording edits** (`crates/flash-core/src/syntax/mod.rs`). Each
    commit records its edits in Tree-sitter's coordinates (byte offsets and
    `(row, column)` points, before and after). Only the committing thread
    has both texts at hand, so this cannot happen on the worker.
@@ -36,7 +36,7 @@ that enforce it.
    for, nothing is sent. Otherwise a `SyntaxJob` carries the pending
    edits, an O(1) rope snapshot of the text, and the windows.
 
-4. **The worker** (`crates/dragon-syntax/src/worker.rs`). One thread, one
+4. **The worker** (`crates/flash-syntax/src/worker.rs`). One thread, one
    latest-wins slot per document. A new job for a document whose job has
    not started yet *merges* into it (edits concatenated, windows mapped
    through the edits), so the tree never misses an edit. A running parse
@@ -61,7 +61,7 @@ that enforce it.
    The rank encodes the precedence rule (section 2).
 
 8. **Installing** (`highlights_done` in `editor/syntax.rs`;
-   `crates/dragon-core/src/syntax/cache.rs`). The result is for an older
+   `crates/flash-core/src/syntax/cache.rs`). The result is for an older
    revision if the user kept typing. Its spans are mapped through every
    commit since (starts move past text inserted at them, ends stay before
    it), unless that would cost more than `STALE_MAP_BUDGET` steps, in
@@ -101,7 +101,7 @@ Tree-sitter's reference highlighter uses **last wins**: it keeps replacing
 the current capture with any later pattern's capture of the same node
 (`tree-sitter-highlight` 0.26.8, `highlight.rs`).
 
-**What Dragon did.** It used *first wins*, with an extra heuristic: a
+**What Flash did.** It used *first wins*, with an extra heuristic: a
 "specificity tier" (dotted names like `function.method` beat plain ones,
 which beat `variable`/`punctuation`/`operator`). The queries it ran were
 the ones shipped inside the grammar crates, and they disagree with each
@@ -122,8 +122,8 @@ moved the errors around.
 - `highlight()` ranks a capture by `precedence(pattern_index)`:
   `u32::MAX - pattern_index`, so the last pattern has the lowest rank and
   wins in `flatten`. The tier heuristic is gone.
-- Every language's query is owned by Dragon, in
-  `crates/dragon-syntax/queries/<language>/highlights.scm`, and written for
+- Every language's query is owned by Flash, in
+  `crates/flash-syntax/queries/<language>/highlights.scm`, and written for
   that one rule. The upstream bugs are fixed there: the Rust constant
   regex, TOML keys, JSON keys, Python `self`/`cls`/classes/parameters.
 - Related grammars compose by concatenation, which the rule makes safe:
@@ -164,7 +164,7 @@ of every query against the default theme, prefix fallback included.
 
 ## 4. The regression tables
 
-`crates/dragon-syntax/src/tests.rs` holds the expected capture of
+`crates/flash-syntax/src/tests.rs` holds the expected capture of
 concrete tokens:
 
 - `highlights_follow_the_last_pattern_rule`: Rust, Python, C, TOML, JSON
@@ -202,7 +202,7 @@ MIT-licensed queries (`LICENSES/MIT-tree-sitter-queries.txt`).
 
 **Adding a language:**
 1. Pin the crate in the workspace `Cargo.toml`.
-2. Add it to `crates/dragon-syntax/Cargo.toml`.
+2. Add it to `crates/flash-syntax/Cargo.toml`.
 3. Add a `Grammar` to `grammars.rs`.
 4. Write `queries/<name>/highlights.scm`, fallbacks first. List the node
    names from the crate's `src/node-types.json`: a misspelt one fails

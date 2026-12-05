@@ -277,7 +277,7 @@ local function redecorate(ed, v)
 end
 
 local function split(p)
-    -- A file opened by a relative path (`dragon a.rs`) is under the start
+    -- A file opened by a relative path (`flash a.rs`) is under the start
     -- directory (Stage 13e: it had no signs and no blame).
     if string.sub(p, 1, 1) ~= "/" then
         p = path.join(path.start(), p)

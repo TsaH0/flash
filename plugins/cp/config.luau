@@ -112,7 +112,7 @@ M.languages = {
     java = { compile = { "javac", "-d", "$(BIN).d", "$(FNAME)" }, run = { "java", "-cp", "$(BIN).d", "Main" } },
 }
 
--- A file's language for a preview's highlights (the names Dragon knows).
+-- A file's language for a preview's highlights (the names Flash knows).
 M.preview_language = { cpp = "cpp", cc = "cpp", cxx = "cpp", c = "c", h = "c", py = "python", rs = "rust" }
 
 return M
