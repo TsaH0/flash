@@ -249,7 +249,9 @@ keys = [["normal", "space e", "explorer"]]
   their default grants. Bundled modules load on first use: a command, key,
   declared event, or override can trigger a load, depending on the manifest.
   `:plugin-list` shows unloaded ones as `(lazy)`. `[plugins] disabled =
-  ["explorer"]` in `config.toml` leaves one off. A plugin you load explicitly
+  ["explorer"]` in `config.toml` leaves one off. `agent` and `mail` are off
+  by default: `[plugins] enabled = ["agent", "mail"]` turns them on (a name
+  in both lists stays off). A plugin you load explicitly
   under a bundled name replaces it without inheriting its default grants.
 - **Editable copies of the bundled plugins:** a package at
   `<plugin folder>/<name>/` runs instead of
@@ -890,6 +892,7 @@ agent-shell. A dock on the right holds the conversation.
   - `agent-program` names the program, if not `claude` or `pi`.
 - **Its service** `agent`: `ask(ed, text)`, `edited(ed)` (`{{path,
   edits}}` this session), `busy(ed)`.
+- **Off by default:** turn it on with `[plugins] enabled = ["agent"]`.
 - **Grants:** none by default. Add the program and a read grant for
   where it runs (Flash's start directory):
   `[plugins.agent] allow = ["run:claude", "fs.read:."]`.
@@ -970,6 +973,7 @@ Emacs's notmuch.el. Fetching is notmuch's (`notmuch new` after
   out as RFC 2047 encoded words.
 - **Options:** `mail-backend` (`notmuch`), `mail-program`, `mail-send`,
   `mail-from`, `mail-query`, `mail-limit`.
+- **Off by default:** turn it on with `[plugins] enabled = ["mail"]`.
 - **Grants:** none by default: `[plugins.mail] allow = ["run:notmuch",
   "run:sendmail"]`. Its programs run in its own data directory, so it
   needs no file grant.

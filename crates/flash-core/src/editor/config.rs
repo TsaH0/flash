@@ -79,6 +79,8 @@ struct Checked {
     grants: Option<std::collections::HashMap<String, super::plugin_state::Grant>>,
     /// `[plugins] disabled = [...]` (Stage 13a-2).
     disabled: Option<Vec<String>>,
+    /// `[plugins] enabled = [...]`: bundled plugins off by default to turn on.
+    enabled: Option<Vec<String>>,
     /// `[secrets]` (Stage 13d), if the file has one.
     secrets: Option<std::collections::HashMap<String, super::SecretSource>>,
 }
@@ -169,6 +171,7 @@ impl Editor {
         if owner == Owner::CONFIG {
             self.plugins.grants = checked.grants.unwrap_or_default();
             self.plugins.disabled = checked.disabled.unwrap_or_default();
+            self.plugins.enabled = checked.enabled.unwrap_or_default();
             self.plugins.secrets = checked.secrets.unwrap_or_default();
         } else if checked.secrets.is_some() {
             errors.push(ConfigError {
@@ -176,7 +179,10 @@ impl Editor {
                 entry: "secrets".into(),
                 reason: "secrets belong in the user's config".into(),
             });
-        } else if checked.grants.is_some() || checked.disabled.is_some() {
+        } else if checked.grants.is_some()
+            || checked.disabled.is_some()
+            || checked.enabled.is_some()
+        {
             errors.push(ConfigError {
                 source: source.to_owned(),
                 entry: "plugins".into(),
@@ -243,6 +249,7 @@ impl Editor {
             comment_tokens: BTreeMap::new(),
             grants: None,
             disabled: None,
+            enabled: None,
             secrets: None,
         };
         let error = |entry: String, reason: String| ConfigError {
@@ -454,17 +461,23 @@ impl Editor {
                     let grants = checked.grants.get_or_insert_default();
                     for (name, value) in plugins {
                         let entry = format!("plugins.{name}");
-                        // `[plugins] disabled = [...]` (Stage 13a-2).
-                        if name == "disabled" && !value.is_table() {
+                        // `[plugins] disabled = [...]` (Stage 13a-2) and
+                        // `enabled = [...]` (bundled plugins off by default).
+                        if (name == "disabled" || name == "enabled") && !value.is_table() {
                             match value.as_array().and_then(|a| {
                                 a.iter()
                                     .map(|v| v.as_str().map(str::to_owned))
                                     .collect::<Option<Vec<_>>>()
                             }) {
-                                Some(list) => checked.disabled = Some(list),
-                                None => errors.push(error(
+                                Some(list) if name == "disabled" => checked.disabled = Some(list),
+                                Some(list) => checked.enabled = Some(list),
+                                None if name == "disabled" => errors.push(error(
                                     entry,
                                     "expected disabled = [\"name\", ...] (bundled plugins to leave off)".into(),
+                                )),
+                                None => errors.push(error(
+                                    entry,
+                                    "expected enabled = [\"name\", ...] (bundled plugins off by default to turn on)".into(),
                                 )),
                             }
                             continue;

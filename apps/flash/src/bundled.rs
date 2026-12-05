@@ -411,6 +411,11 @@ pub fn add_test_package(b: &'static Bundled) {
     EXTRA.with(|e| e.borrow_mut().push(b));
 }
 
+/// Shipped plugins left off unless the config turns them on with
+/// `[plugins] enabled = [...]`: they reach outside the editor (an agent's
+/// program, mail) and do nothing without grants anyway.
+pub const OFF_BY_DEFAULT: &[&str] = &["agent", "mail"];
+
 /// The bundled package `name`.
 pub fn find(name: &str) -> Option<&'static Bundled> {
     all().find(|b| b.name == name)
@@ -422,6 +427,9 @@ pub fn find(name: &str) -> Option<&'static Bundled> {
 pub fn register(editor: &mut Editor) {
     for b in all() {
         editor.set_bundled_defaults(b.name, b.default_grants());
+        if OFF_BY_DEFAULT.contains(&b.name) {
+            editor.set_bundled_off_by_default(b.name);
+        }
     }
 }
 
@@ -452,6 +460,13 @@ mod tests {
                 crate::plugins::read_package(&pkg).unwrap_or_else(|e| panic!("{}: {e}", b.name));
             assert_eq!(manifest, b.manifest().unwrap(), "{}", b.name);
             assert_eq!(files, b.package(), "{}", b.name);
+        }
+    }
+
+    #[test]
+    fn every_plugin_off_by_default_is_shipped() {
+        for name in OFF_BY_DEFAULT {
+            assert!(SHIPPED.iter().any(|b| b.name == *name), "{name}");
         }
     }
 
