@@ -164,7 +164,7 @@ function M.compose(d, extra, now, host)
     if not seen["message-id"] then
         local id = string.format("<%s.%s@%s>", time.date("%Y%m%d%H%M%S", now, { utc = true }),
             string.sub(hash.sha256(tostring(now) .. (d.headers.Subject or "") .. (d.body or "")), 1, 12),
-            host or "dragon.localhost")
+            host or "flash.localhost")
         lines[#lines + 1] = "Message-ID: " .. id
     end
     lines[#lines + 1] = "MIME-Version: 1.0"

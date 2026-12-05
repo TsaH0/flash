@@ -203,7 +203,7 @@ normal	space j	jumplist_picker	P	picker-jumps	bound	11c-2	Helix's %column filter
 normal	space s	symbol_picker	P	picker-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
 normal	space S	workspace_symbol_picker	P	picker-workspace-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
 normal	space d	diagnostics_picker	P	picker-diagnostics	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
-normal	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Dragon keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
+normal	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Flash keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
 normal	space g	changed_file_picker	D	-	unbound	-	needs version-control diff data; no stage
 normal	space a	code_action	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 normal	space '	last_picker	S	picker-last	bound	11c-2	-
@@ -525,7 +525,7 @@ select	space j	jumplist_picker	P	picker-jumps	bound	11c-2	Helix's %column filter
 select	space s	symbol_picker	P	picker-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
 select	space S	workspace_symbol_picker	P	picker-workspace-symbols	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103); one server per document
 select	space d	diagnostics_picker	P	picker-diagnostics	bound	11c-2	Helix's %column filters are deferred (DECISIONS 103)
-select	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Dragon keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
+select	space D	workspace_diagnostics_picker	P	picker-workspace-diagnostics	bound	11c-2	open documents only: Flash keeps no diagnostics for files that are not open (DECISIONS 103); Helix's %column filters are deferred (DECISIONS 103)
 select	space g	changed_file_picker	D	-	unbound	-	needs version-control diff data; no stage
 select	space a	code_action	D	-	unbound	-	LSP method not sent by the client (PLAN 11b)
 select	space '	last_picker	S	picker-last	bound	11c-2	-
@@ -660,7 +660,7 @@ insert	C-d	delete_char_forward	S	delete-forward	build	11b-1	-
 insert	del	delete_char_forward	S	delete-forward	bound	11b-1	-
 insert	C-j	insert_newline	S	insert-newline	build	11b-1	-
 insert	ret	insert_newline	S	insert-newline	bound	11b-1	-
-insert	tab	smart_tab	E	insert-tab	bound	11b-1	PLAN 11b: Dragon keeps insert-tab (the completion layer keeps tab); smart_tab (snippet tabstops, parent node end) is not matched
+insert	tab	smart_tab	E	insert-tab	bound	11b-1	PLAN 11b: Flash keeps insert-tab (the completion layer keeps tab); smart_tab (snippet tabstops, parent node end) is not matched
 insert	S-tab	insert_tab	S	insert-tab	build	11b-1	-
 insert	up	move_visual_line_up	S	move-visual-line-up	bound	11b-1	-
 insert	down	move_visual_line_down	S	move-visual-line-down	bound	11b-1	-
@@ -670,7 +670,7 @@ insert	pageup	page_up	S	page-up	bound	11b-1	-
 insert	pagedown	page_down	S	page-down	bound	11b-1	-
 insert	home	goto_line_start	S	move-line-start	bound	11b-1	-
 insert	end	goto_line_end_newline	S	goto-line-end-newline	bound	11b-1	-
-# dragon-only (kept or added; owner decisions)
+# flash-only (kept or added; owner decisions)
 normal	H	-	F	move-line-first-nonblank	bound	11b-1	-
 normal	L	-	F	move-line-last-char	bound	11b-1	-
 normal	1	-	F	count 1	bound	11b-1	-
@@ -727,7 +727,7 @@ select	] q	-	F	next-error	bound	11c-1	-
 select	[ q	-	F	previous-error	bound	11c-1	-
 normal	space m	-	F	toggle-comments	bound	11b-2	owner 2026-12-02: Helix's space c (moved)
 select	space m	-	F	toggle-comments	bound	11b-2	owner 2026-12-02: Helix's space c (moved)
-# removed (Dragon default bindings today with no Helix row)
+# removed (Flash default bindings today with no Helix row)
 normal	C-left	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 normal	C-right	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept
 normal	C-home	-	R	-	remove	11b-1	owner 2026-11-21: binding removed, command kept

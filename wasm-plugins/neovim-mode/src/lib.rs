@@ -1,11 +1,11 @@
-//! Neovim-style modal editing plugin for Dragon (WASM).
+//! Neovim-style modal editing plugin for Flash (WASM).
 //!
-//! Demonstrates that Dragon's editing paradigm is 100% pluggable: load this
+//! Demonstrates that Flash's editing paradigm is 100% pluggable: load this
 //! plugin in place of `helix-mode` (or switch at runtime with `:neovim-mode`)
 //! to get classic Vim/Neovim motions, line operators (`dd`, `yy`, `cc`),
 //! visual mode (`v`/`V`), and `Ctrl-W` window splits.
 
-use dragon_wasm_sdk as d;
+use flash_wasm_sdk as d;
 use serde::Deserialize;
 
 const CMD_ACTIVATE: u32 = 1;
@@ -65,7 +65,7 @@ const NVIM_NORMAL: &[(&str, &str)] = &[
     ("C-w q", "close-view"),
 ];
 
-/// Visual mode (`v`): Dragon's extend mode, where motions grow the
+/// Visual mode (`v`): Flash's extend mode, where motions grow the
 /// selection. The core binds nothing here, so every way out lives in this
 /// table; each exit also collapses the selection, as leaving visual mode
 /// does, so a following `x` acts on the cursor alone.
@@ -98,7 +98,7 @@ const NVIM_EXTEND: &[(&str, &str)] = &[
 ];
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_init() -> i32 {
+pub extern "C" fn flash_init() -> i32 {
     d::register_command("neovim-mode", "Activate Neovim-style modal editing", CMD_ACTIVATE);
     d::register_command("nvim-delete-line", "Delete the current line (dd)", CMD_DD);
     d::register_command("nvim-yank-line", "Yank the current line (yy)", CMD_YY);
@@ -116,7 +116,7 @@ pub extern "C" fn dragon_init() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
+pub extern "C" fn flash_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
     match cb_id {
         CMD_ACTIVATE => {
             d::set_mode("normal");

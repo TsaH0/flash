@@ -3,7 +3,7 @@
 -- folder on disk; run as `python3 -u -c <this> --port N`).
 return [=====[
 #!/usr/bin/env python3
-"""Localhost HTTP <-> editor JSON-RPC bridge (cptui's, as Greed and Dragon run it).
+"""Localhost HTTP <-> editor JSON-RPC bridge (cptui's, as Greed and Flash run it).
 Standard library only. No workspace writes or compilation happen here;
 requests are dispatched to the Luau plugin. Closing stdin shuts the listener.
 """
@@ -85,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             path = self.path.split("?", 1)[0]
             if self.command == "GET" and path == "/health":
-                self.reply(200, '{"receiver":"cptui-dragon"}')
+                self.reply(200, '{"receiver":"cptui-flash"}')
                 return
             if path not in {"/", "/solutions", "/solutions/progress"}:
                 self.reply(404, "Not found")

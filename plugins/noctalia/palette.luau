@@ -1,5 +1,5 @@
 -- The Noctalia palette (Stage 13d D5): parsed from the generated
--- `palette.lua` (lines `key = "#rrggbb",`), and mapped onto Dragon's
+-- `palette.lua` (lines `key = "#rrggbb",`), and mapped onto Flash's
 -- scopes as the Neovim colorscheme maps it onto highlight groups.
 
 local M = {}
@@ -37,7 +37,7 @@ function M.blend(fg: string, bg: string, alpha: number): string
     return out
 end
 
--- Dragon's scopes for palette `c`.
+-- Flash's scopes for palette `c`.
 function M.scopes(c: { [string]: string })
     local function s(fg: string?, bg: string?, ...: string)
         return { fg = fg, bg = bg, modifiers = { ... } }

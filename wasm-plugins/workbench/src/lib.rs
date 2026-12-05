@@ -1,14 +1,14 @@
-//! Dragon Workbench WASM plugin (`workbench.wasm`).
+//! Flash Workbench WASM plugin (`workbench.wasm`).
 //!
-//! Keymap-agnostic power utilities built on Dragon WASM ABI v2:
+//! Keymap-agnostic power utilities built on Flash WASM ABI v2:
 //! - `:workbench-highlight-todos` / `:workbench-clear-todos` (range overlays)
-//! - `:workbench-buffer-menu` (custom fuzzy picker + `dragon_on_pick` + `switch_buffer`)
-//! - `:workbench-insert-header` (interactive minibuffer prompt + `dragon_on_input`)
+//! - `:workbench-buffer-menu` (custom fuzzy picker + `flash_on_pick` + `switch_buffer`)
+//! - `:workbench-insert-header` (interactive minibuffer prompt + `flash_on_input`)
 //! - `:workbench-toggle-local-keys` (pane-local variables + pane-local keymaps)
 
 use std::cell::RefCell;
 
-use dragon_wasm_sdk as d;
+use flash_wasm_sdk as d;
 use serde::Deserialize;
 
 const CMD_HIGHLIGHT_TODOS: u32 = 1;
@@ -33,7 +33,7 @@ thread_local! {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_init() -> i32 {
+pub extern "C" fn flash_init() -> i32 {
     d::register_command(
         "workbench-highlight-todos",
         "Highlight all TODO/FIXME markers in the active buffer using overlays",
@@ -63,7 +63,7 @@ pub extern "C" fn dragon_init() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_command(id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
+pub extern "C" fn flash_on_command(id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
     match id {
         CMD_HIGHLIGHT_TODOS => {
             d::overlay_clear("workbench-todos");
@@ -105,7 +105,7 @@ pub extern "C" fn dragon_on_command(id: u32, _arg_ptr: i32, _arg_len: i32) -> i3
                     language: None,
                 });
             }
-            let ticket = d::open_custom_picker_ticket("Dragon Buffers", &items);
+            let ticket = d::open_custom_picker_ticket("Flash Buffers", &items);
             if ticket > 0 {
                 PENDING_BUF_IDS.with(|c| *c.borrow_mut() = ids);
                 PENDING_PICK_TICKET.with(|c| *c.borrow_mut() = ticket);
@@ -144,7 +144,7 @@ pub extern "C" fn dragon_on_command(id: u32, _arg_ptr: i32, _arg_len: i32) -> i3
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_pick(ticket: i32, index: i32) -> i32 {
+pub extern "C" fn flash_on_pick(ticket: i32, index: i32) -> i32 {
     let expected = PENDING_PICK_TICKET.with(|c| *c.borrow());
     if ticket != expected || index < 0 {
         return 0;
@@ -158,7 +158,7 @@ pub extern "C" fn dragon_on_pick(ticket: i32, index: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_input(ticket: i32, accepted: i32, ptr: i32, len: i32) -> i32 {
+pub extern "C" fn flash_on_input(ticket: i32, accepted: i32, ptr: i32, len: i32) -> i32 {
     let expected = PENDING_INPUT_TICKET.with(|c| *c.borrow());
     if ticket != expected || accepted == 0 || ptr == 0 || len <= 0 {
         return 0;

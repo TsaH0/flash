@@ -213,7 +213,7 @@ local next_id = 0
 
 function M.pi.prompt(text)
     next_id += 1
-    return json.encode({ id = "dragon-" .. next_id, type = "prompt", message = text }) .. "\n"
+    return json.encode({ id = "flash-" .. next_id, type = "prompt", message = text }) .. "\n"
 end
 
 function M.pi.abort()

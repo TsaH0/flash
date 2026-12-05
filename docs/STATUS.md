@@ -1,14 +1,14 @@
-# Dragon Status
+# Flash Status
 
 ## Implemented
 
-- **Core Microkernel (`dragon-core`)**: Minimal default config (`MINIMAL_CONFIG`),
+- **Core Microkernel (`flash-core`)**: Minimal default config (`MINIMAL_CONFIG`),
   rope/transaction algebra, multi-selection, branching undo, tile & panel layout
   (floats & docks), owner-scoped registries, owner-isolated async plugin I/O
   (`take_plugin_answers_where`, `take_fired_timers_where`), and memoized
   `StatuslineProvider` / `CmdlineProvider`.
-- **WASM Runtime (`dragon-wasm` + `dragon-wasm-sdk`)**: Fuel-metered `wasmi`
-  host with Dragon WASM ABI v2 supporting modes, keymaps (global and
+- **WASM Runtime (`flash-wasm` + `flash-wasm-sdk`)**: Fuel-metered `wasmi`
+  host with Flash WASM ABI v2 supporting modes, keymaps (global and
   buffer/view-local), commands, command overrides, event hooks, buffer text
   reads and edits, selections, buffers/views, buffer variables, styled range
   overlays, registers, options, panes, scratch buffers, panels (float/dock),
@@ -16,7 +16,7 @@
   and command-line rendering, and toasts. `WasmHost::pump()` delivers picker,
   prompt, confirmation, and timer callbacks in both frontends' event loops,
   before Luau callbacks.
-- **GUI (`apps/dragon-gui`)**: `winit`, `wgpu`, and `cosmic-text` frontend
+- **GUI (`apps/flash-gui`)**: `winit`, `wgpu`, and `cosmic-text` frontend
   booting `Editor::new_minimal` and the same WASM plugin suite as the terminal,
   with floating pickers and hints derived from the current key bindings.
 - **Bundled WASM Plugins (`wasm-plugins/`)**:
@@ -27,21 +27,21 @@
   - `quickfix` (default) — compile prompt, error navigation, and quickfix dock
   - `pickers` (default) — file, text, buffer, command, jump, diagnostic, and symbol pickers
   - `statusline` (default) — three-zone statusline with selectable themes
-  - `cmdline` (default) — customizable command-line appearance
-- **Luau Runtime (`dragon-plugin`)**: Retained in full for `init.luau` and
+  - `cmdline` (default) — customizes the command line's one Helix-style look (ADR-011); as shipped it changes nothing
+- **Luau Runtime (`flash-plugin`)**: Retained in full for `init.luau` and
   quick plugins (`explorer`, `git`, `which-key`, `terminal`, `format`, `notes`,
   `todo`, `trouble`, `agent`, `rainbow`, etc.), running side-by-side with WASM.
-- **Syntax Highlighting (`dragon-syntax`)**: Off-thread Tree-sitter for Rust,
+- **Syntax Highlighting (`flash-syntax`)**: Off-thread Tree-sitter for Rust,
   TOML, JSON/JSONC, C, C++, Python, JavaScript/JSX, TypeScript, TSX, Go,
-  Bash, YAML, Luau, and Lua, with Dragon-owned queries under
-  `crates/dragon-syntax/queries/` (last pattern wins; ADR-006) and a
-  [capture regression tests](../crates/dragon-syntax/src/tests.rs).
+  Bash, YAML, Luau, and Lua, with Flash-owned queries under
+  `crates/flash-syntax/queries/` (last pattern wins; ADR-006) and a
+  [capture regression tests](../crates/flash-syntax/src/tests.rs).
 
 ## Verification
 
-- `cargo test --locked -p dragon --test wasm_plugins --release` exercises the
+- `cargo test --locked -p flash --test wasm_plugins --release` exercises the
   bundled WASM modules, keymap switching, owner cleanup, and Luau coexistence.
-- `cargo test --locked -p dragon-syntax` checks grammars, query precedence,
+- `cargo test --locked -p flash-syntax` checks grammars, query precedence,
   and highlight coverage.
 - [Recorded benchmark results](../bench/results/README.md) describe the
   timing setup and baseline measurements; they are not release guarantees.

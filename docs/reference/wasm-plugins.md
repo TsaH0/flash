@@ -1,19 +1,19 @@
-# Dragon WebAssembly Plugin Guide (ABI v2)
+# Flash WebAssembly Plugin Guide (ABI v2)
 
-Every major feature in Dragon — modal and chord keymaps, workbench utilities,
+Every major feature in Flash — modal and chord keymaps, workbench utilities,
 pickers, quickfix, the status line, and the command line — is a standard
-`wasm32-unknown-unknown` module built against **Dragon WASM ABI v2**. ABI v2
+`wasm32-unknown-unknown` module built against **Flash WASM ABI v2**. ABI v2
 adds imports to v1 and removes none; `open_custom_picker` kept its signature
 but changed what it returns on success.
 
-## Quick Start (Rust + `dragon-wasm-sdk`)
+## Quick Start (Rust + `flash-wasm-sdk`)
 
-Create a `cdylib` crate beside a local clone of Dragon. The SDK path below
+Create a `cdylib` crate beside a local clone of Flash. The SDK path below
 assumes the two directories are siblings; adjust it for your layout.
 
 ```toml
 [package]
-name = "my-dragon-plugin"
+name = "my-flash-plugin"
 version = "0.1.0"
 edition = "2024"
 
@@ -21,25 +21,25 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-dragon-wasm-sdk = { path = "../dragon/crates/dragon-wasm-sdk" }
+flash-wasm-sdk = { path = "../flash/crates/flash-wasm-sdk" }
 ```
 
-Implement `dragon_init` and any callbacks you need:
+Implement `flash_init` and any callbacks you need:
 
 ```rust
-use dragon_wasm_sdk as d;
+use flash_wasm_sdk as d;
 
 const CMD_HELLO: u32 = 1;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_init() -> i32 {
-    d::register_command("hello-dragon", "Open a scratch panel", CMD_HELLO);
-    d::bind_key("normal", "space H", "hello-dragon");
+pub extern "C" fn flash_init() -> i32 {
+    d::register_command("hello-flash", "Open a scratch panel", CMD_HELLO);
+    d::bind_key("normal", "space H", "hello-flash");
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
+pub extern "C" fn flash_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
     if cb_id == CMD_HELLO {
         let doc = d::create_scratch("*hello*", "Hello from WebAssembly!\n");
         let _panel = d::open_panel(&d::PanelSpec {
@@ -68,16 +68,16 @@ Compile and install:
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo build --target wasm32-unknown-unknown --release
-wasm_dir="${XDG_CONFIG_HOME:-$HOME/.config}/dragon/wasm"
+wasm_dir="${XDG_CONFIG_HOME:-$HOME/.config}/flash/wasm"
 mkdir -p "$wasm_dir"
-cp target/wasm32-unknown-unknown/release/my_dragon_plugin.wasm "$wasm_dir/"
+cp target/wasm32-unknown-unknown/release/my_flash_plugin.wasm "$wasm_dir/"
 ```
 
-Or load immediately inside a running Dragon session:
+Or load immediately inside a running Flash session:
 
 ```text
-:wasm-load /path/to/my_dragon_plugin.wasm
-:hello-dragon
+:wasm-load /path/to/my_flash_plugin.wasm
+:hello-flash
 ```
 
 You can also press `Space H` in normal mode. If the plugin is already loaded
@@ -88,22 +88,22 @@ from the user plugin directory, skip `:wasm-load`.
 | Export | Signature | Purpose |
 | --- | --- | --- |
 | `memory` | linear memory | Shared guest heap |
-| `dragon_alloc` | `(len: i32) -> i32` | Allocates buffer for host-to-guest writes (provided by `dragon-wasm-sdk`) |
-| `dragon_init` | `() -> i32` | Entrypoint called once on load (`0` = success) |
+| `flash_alloc` | `(len: i32) -> i32` | Allocates buffer for host-to-guest writes (provided by `flash-wasm-sdk`) |
+| `flash_init` | `() -> i32` | Entrypoint called once on load (`0` = success) |
 
 ## Optional Guest Exports (ABI v2)
 
 | Export | Signature | Purpose |
 | --- | --- | --- |
-| `dragon_dealloc` | `(ptr: i32, len: i32) -> ()` | Frees buffers after use (provided by `dragon-wasm-sdk`; implement it if guest allocations need reclaiming) |
-| `dragon_on_command` | `(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i32` | Dispatches registered or overridden commands |
-| `dragon_on_event` | `(cb_id: u32, payload_ptr: i32, payload_len: i32) -> i32` | Handles subscribed editor events |
-| `dragon_render_statusline` | `(ctx_ptr: i32, ctx_len: i32) -> i64` | Returns packed `(ptr << 32) \| len` JSON `StatuslineLayout` |
-| `dragon_render_cmdline` | `(kind_ptr: i32, kind_len: i32, input_ptr: i32, input_len: i32) -> i64` | Returns packed `(ptr << 32) \| len` JSON `CmdlineAppearance` |
-| `dragon_on_pick` | `(ticket: i32, index: i32) -> i32` | Receives the chosen item index (`-1` if cancelled) for an `open_custom_picker` ticket |
-| `dragon_on_input` | `(ticket: i32, accepted: i32, ptr: i32, len: i32) -> i32` | Receives minibuffer text for an `ask_input` ticket (`accepted = 0`: cancelled) |
-| `dragon_on_confirm` | `(ticket: i32, confirmed: i32) -> i32` | Receives the yes/no answer for an `ask_confirm` ticket |
-| `dragon_on_timer` | `(timer_id: i64) -> i32` | Fires when a timer from `add_timer` elapses |
+| `flash_dealloc` | `(ptr: i32, len: i32) -> ()` | Frees buffers after use (provided by `flash-wasm-sdk`; implement it if guest allocations need reclaiming) |
+| `flash_on_command` | `(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i32` | Dispatches registered or overridden commands |
+| `flash_on_event` | `(cb_id: u32, payload_ptr: i32, payload_len: i32) -> i32` | Handles subscribed editor events |
+| `flash_render_statusline` | `(ctx_ptr: i32, ctx_len: i32) -> i64` | Returns packed `(ptr << 32) \| len` JSON `StatuslineLayout` |
+| `flash_render_cmdline` | `(kind_ptr: i32, kind_len: i32, input_ptr: i32, input_len: i32) -> i64` | Returns packed `(ptr << 32) \| len` JSON `CmdlineAppearance`: `border`, `prefix`, `title`, `footer`, `placeholder`, `max_suggestions`, `accent` on the one look (ADR-011) |
+| `flash_on_pick` | `(ticket: i32, index: i32) -> i32` | Receives the chosen item index (`-1` if cancelled) for an `open_custom_picker` ticket |
+| `flash_on_input` | `(ticket: i32, accepted: i32, ptr: i32, len: i32) -> i32` | Receives minibuffer text for an `ask_input` ticket (`accepted = 0`: cancelled) |
+| `flash_on_confirm` | `(ticket: i32, confirmed: i32) -> i32` | Receives the yes/no answer for an `ask_confirm` ticket |
+| `flash_on_timer` | `(timer_id: i64) -> i32` | Fires when a timer from `add_timer` elapses |
 
 Answers and timers reach a plugin through `WasmHost::pump()`, which both
 frontends call in their event loops before servicing Luau callbacks.
@@ -112,7 +112,7 @@ pure with respect to those inputs, or explicitly invalidate when provider state
 changes outside a WASM command. WASM command dispatch and
 `mark_statusline_dirty` clear both caches.
 
-## Host Imports (`dragon` module)
+## Host Imports (`flash` module)
 
 - **Modes & Keymaps:** `register_mode`, `set_mode`, `get_mode`, `bind_key`, `unbind_key`, `flush_keys`, `set_local_keymap`
 - **Commands & Events:** `register_command`, `override_command`, `run_command`, `on_event`
@@ -148,7 +148,7 @@ Notes on the v2 imports:
 - `open_custom_picker`, `ask_input`, and `ask_confirm` return a ticket
   (`>= 1`) that the matching callback receives, or `-1`. In ABI v1
   `open_custom_picker` returned `0` on success; check `>= 0` to accept both.
-- A plugin has one key layer per mode. Bindings queued in `dragon_init`
+- A plugin has one key layer per mode. Bindings queued in `flash_init`
   are applied on successful initialization. At runtime, `flush_keys`
   replaces the layers for the modes supplied by that batch, so include all
   bindings you want to keep for each mode. A layer naming an unknown command
@@ -158,30 +158,30 @@ Notes on the v2 imports:
 
 ## Customizing a bundled plugin
 
-The terminal binary's `dragon --export-plugins` writes a standalone Cargo
-workspace to the `wasm-src/` subdirectory of your Dragon config directory. It
+The terminal binary's `flash --export-plugins` writes a standalone Cargo
+workspace to the `wasm-src/` subdirectory of your Flash config directory. It
 includes the bundled plugin sources, the matching SDK, and a build script.
 Existing exported entries are kept; exporting does not install WASM overrides.
 
 ```sh
-dragon --export-plugins
+flash --export-plugins
 rustup target add wasm32-unknown-unknown
-cd "${XDG_CONFIG_HOME:-$HOME/.config}/dragon/wasm-src"
+cd "${XDG_CONFIG_HOME:-$HOME/.config}/flash/wasm-src"
 # Edit statusline/src/lib.rs, then build just that plugin:
 ./build.sh statusline
 ```
 
 The script writes `../wasm/statusline.wasm`. Run `:wasm-reload statusline` in
-Dragon or restart it. Move the override out of the `wasm/` directory and reload
+Flash or restart it. Move the override out of the `wasm/` directory and reload
 again to return to the embedded version. For an optional keymap, use
 `:wasm-switch-keymap <name>` to activate it.
 
 ## Installing and managing plugins
 
-Both frontends use `$XDG_CONFIG_HOME/dragon/wasm/` when `XDG_CONFIG_HOME` is
-nonempty, otherwise `~/.config/dragon/wasm/`. A file named after a default
+Both frontends use `$XDG_CONFIG_HOME/flash/wasm/` when `XDG_CONFIG_HOME` is
+nonempty, otherwise `~/.config/flash/wasm/`. A file named after a default
 plugin, such as `statusline.wasm`, takes precedence over the embedded module.
-Dragon also loads extra `.wasm` files there at startup, except overrides for
+Flash also loads extra `.wasm` files there at startup, except overrides for
 optional bundled plugins, which are loaded on demand. Project-local `.wasm`
 files are not loaded automatically.
 
@@ -198,6 +198,6 @@ old module. A missing target keeps the old module; a readable replacement that
 fails validation or initialization can leave it unloaded.
 
 The embedded `quickfix` plugin binds `] q` and `[ q` to native error navigation.
-Dragon treats those two bindings as user actions so they can open a file named
+Flash treats those two bindings as user actions so they can open a file named
 by a compiler diagnostic. A WASM file installed on disk does not inherit that
 exception, even if it replaces the embedded plugin under the same name.

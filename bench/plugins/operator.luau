@@ -4,11 +4,11 @@
 -- In normal mode `d`, `c` and `y` (with an optional count before them)
 -- enter an `operator` mode; there `w`, `e` or `b` names the motion and
 -- the operator runs: the native motion selects (with the count), then
--- the native delete, change or yank acts on the selection, as Dragon's own
+-- the native delete, change or yank acts on the selection, as Flash's own
 -- `w d` does. `esc` leaves without acting. `.` repeats the last operator
 -- with its motion and count (a count before `.` replaces it).
 --
--- Load with `dragon --plugin bench/plugins/operator.luau`.
+-- Load with `flash --plugin bench/plugins/operator.luau`.
 local ed = ...
 
 local motions = {

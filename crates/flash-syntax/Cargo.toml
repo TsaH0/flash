@@ -1,0 +1,33 @@
+[package]
+name = "flash-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Flash syntax worker: Tree-sitter parsing and highlight queries off the main thread"
+
+[dependencies]
+flash-core.workspace = true
+# Parsing and highlight queries (PLAN Stage 9); C grammars, so kept out of
+# flash-core (design: docs/superpowers/specs/2026-11-18-stage-9-design.md).
+tree-sitter.workspace = true
+# Not used directly: pinned so the grammars resolve to a 1.77-compatible
+# release (0.1.8 and later declare 1.90).
+tree-sitter-language.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-toml-ng.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-c.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-cpp.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-typescript.workspace = true
+tree-sitter-go.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-yaml.workspace = true
+tree-sitter-luau.workspace = true
+# Tree-sitter's query iterators are streaming iterators.
+streaming-iterator.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

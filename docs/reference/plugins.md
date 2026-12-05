@@ -1,6 +1,6 @@
-# Dragon plugins: the Luau API
+# Flash plugins: the Luau API
 
-Dragon runs [Luau](https://luau.org/) scripts in one sandboxed VM on the
+Flash runs [Luau](https://luau.org/) scripts in one sandboxed VM on the
 editor's main thread. Use Luau for startup configuration and workflow
 automation alongside the [WebAssembly plugins](wasm-plugins.md) that supply
 the default keymap, pickers, quickfix, statusline, and command-line UI.
@@ -9,10 +9,10 @@ the default keymap, pickers, quickfix, statusline, and command-line UI.
 
 - **The init script** runs at startup, after `config.toml` and the first
   document, as a plugin named `init`. `--init <file>` selects the script
-  explicitly. Otherwise, Dragon selects `$XDG_CONFIG_HOME/dragon/init.luau`
-  when `XDG_CONFIG_HOME` is nonempty, or `~/.config/dragon/init.luau` when it
+  explicitly. Otherwise, Flash selects `$XDG_CONFIG_HOME/flash/init.luau`
+  when `XDG_CONFIG_HOME` is nonempty, or `~/.config/flash/init.luau` when it
   is unset or empty. A missing file at the selected path is not an error;
-  Dragon does not look for another copy. One that fails (does not compile, raises
+  Flash does not look for another copy. One that fails (does not compile, raises
   an error, or runs past its budget) is reported on the status line, and
   the editor starts anyway.
 - **`ed:load_plugin(path)`** loads another plugin. Only the init script
@@ -194,8 +194,8 @@ Plugins see Luau's safe libraries: `table`, `string`, `utf8`, `bit32`,
 The standard library is read-only, and each plugin has its own globals.
 
 Plugins have no file or network access of their own: files and opens go
-through [grants](#grants) only. The same holds through Dragon's commands:
-while a plugin's code runs, Dragon refuses to
+through [grants](#grants) only. The same holds through Flash's commands:
+while a plugin's code runs, Flash refuses to
 - save a document anywhere but its own path ("plugin p may not write
   other files");
 - open a file through `open`, a picker or a language server's answer
@@ -207,7 +207,7 @@ A plugin's key binding that carries an argument (`Q = "open x"`) runs with
 the plugin's rights, not the user's, even when the user presses it. A
 binding without one runs as the user, who chose to press it.
 
-A plugin can still run Dragon's other commands. That includes `recompile`,
+A plugin can still run Flash's other commands. That includes `recompile`,
 which runs the user's last shell command again; a new shell command can
 only be typed by the user, into the `compile` or `shell-pipe` prompt.
 
@@ -222,8 +222,8 @@ A view left in the plugin's mode returns to normal mode.
 
 ## Recording
 
-A terminal session recorded with `DRAGON_TRACE` stores a fingerprint of the
-startup Luau scripts. `dragon --replay <trace> --init <file>` loads that init
+A terminal session recorded with `FLASH_TRACE` stores a fingerprint of the
+startup Luau scripts. `flash --replay <trace> --init <file>` loads that init
 script and warns if the Luau fingerprint differs. Replay does not boot the
 interactive WASM bundle or reproduce all external effects.
 
@@ -244,8 +244,8 @@ keys = [["normal", "space e", "explorer"]]
   `ui.luau` of the same package once and returns what it returned. A
   name with `..` or starting with `/` is refused ("is outside the
   plugin").
-- **Bundled plugins** are packages compiled into Dragon. The
-  [bundled manifest](../../apps/dragon/src/bundled.rs) lists the packages and
+- **Bundled plugins** are packages compiled into Flash. The
+  [bundled manifest](../../apps/flash/src/bundled.rs) lists the packages and
   their default grants. Bundled modules load on first use: a command, key,
   declared event, or override can trigger a load, depending on the manifest.
   `:plugin-list` shows unloaded ones as `(lazy)`. `[plugins] disabled =
@@ -254,7 +254,7 @@ keys = [["normal", "space e", "explorer"]]
 - **Editable copies of the bundled plugins:** a package at
   `<plugin folder>/<name>/` runs instead of
   the compiled-in plugin `<name>`. The folder is
-  `$XDG_CONFIG_HOME/dragon/plugins`, else `~/.config/dragon/plugins`. The
+  `$XDG_CONFIG_HOME/flash/plugins`, else `~/.config/flash/plugins`. The
   copy's manifest gives its commands and keys; it stays lazy and keeps
   the bundled plugin's default grants. Its files are read when it loads,
   so an edit shows on the next start or `:plugin-reload <name>`; a
@@ -262,9 +262,9 @@ keys = [["normal", "space e", "explorer"]]
   package (a bad manifest, a name that is not its directory's) is
   reported and the compiled-in plugin is used. A package there that is
   not a bundled name is not loaded by itself: load it from `init.luau`.
-  `dragon --export-plugins` writes every bundled Luau package there,
+  `flash --export-plugins` writes every bundled Luau package there,
   including shared modules, and keeps any existing copy. Move a copy out of
-  that directory and restart Dragon to go back to the embedded package. The
+  that directory and restart Flash to go back to the embedded package. The
   same command exports [bundled WASM sources](wasm-plugins.md#customizing-a-bundled-plugin)
   into a separate directory.
 - **`events = ["pending"]`** (Stage 13c) loads a package on the first
@@ -284,7 +284,7 @@ The manifest asks; your config grants:
 allow = ["fs.read:~", "fs.write:~", "fs.trash:~", "open:~"]
 
 [plugins.mine]
-path = "/home/me/.config/dragon/plugins/mine"
+path = "/home/me/.config/flash/plugins/mine"
 allow = ["fs.read:.", "open:.", "clipboard"]
 ```
 
@@ -302,7 +302,7 @@ allow = ["fs.read:.", "open:.", "clipboard"]
 | `net:<host>` | HTTP requests to `<host>` with `ed:http` (Stage 13d); `net:*.example.com` covers its subdomains, not `example.com` itself |
 | `secret:<name>` | reading the secret `<name>` that `[secrets]` configures, with `ed:secret` (Stage 13d) |
 
-`<dir>` is `~` or `~/x` (the home directory), `.` or `./x` (where Dragon
+`<dir>` is `~` or `~/x` (the home directory), `.` or `./x` (where Flash
 started), or an absolute path, never with `..`. Every path is checked on
 every call: made absolute, its existing parts resolved through links,
 then compared with the grants of that kind, so `..` and links cannot
@@ -327,7 +327,7 @@ revokes it. `:plugin-panel` marks default grants as `(default)`.
 | `show(buf, {target?})` | View | Shows the plugin's own buffer in a focused tile. `target`: `"here"` (default; the focused tile, or the tile a focused panel came from, reusing a hidden view of it), `"split"` (below), `"vsplit"` (beside) or `"auto"` (along the focused tile's longer side: beside when it is wider than twice its height). |
 | `path(v)` | string or nil | The file a view shows (its exact form, below). |
 | `bind_local(buf_or_view, mode, {keys = command})` | | A key layer only in that buffer's views, or that pane. A pane's layer wins over its buffer's, which wins over the global ones; a local key hides the global sequences that start with it (a local `space` runs at once). |
-| `panel{kind = "float" \| "dock", side?, size?, collapse_below?, title?, header?, footer?, panes = {{buffer, width?, primary?}, …}, focus?}` | Panel | Laid out by Dragon: a float is one frame over the tiles (its panes side by side, widths `n` cells or `"n%"`), only the primary pane under `collapse_below` columns (default 85); a dock takes rows (`bottom`) or columns (`left`, `right`) from the tiles. At most 16 panes. |
+| `panel{kind = "float" \| "dock", side?, size?, collapse_below?, title?, header?, footer?, panes = {{buffer, width?, primary?}, …}, focus?}` | Panel | Laid out by Flash: a float is one frame over the tiles (its panes side by side, widths `n` cells or `"n%"`), only the primary pane under `collapse_below` columns (default 85); a dock takes rows (`bottom`) or columns (`left`, `right`) from the tiles. At most 16 panes. |
 | `panel_pane(P, i)` | View | Pane `i` (1-based). |
 | `panel_set(P, {title?, header?, footer?, size?})` | | `size` resizes a dock in place (Stage 13c). |
 | `panel_focus(P, i)`, `panel_close(P)` | | Closing gives the focus back to where it was. |
@@ -403,7 +403,7 @@ preview?, language?, ...}, ...}}`, in a task, opens the editor's picker over the
 items (its matching and keys) and returns the chosen item's own table,
 other fields included, or nil if the picker closed without a choice
 (escape, another picker, an unload). `preview` is text shown in the
-preview pane, highlighted in `language` when an item names one Dragon
+preview pane, highlighted in `language` when an item names one Flash
 knows (`"rust"`, …; at most 512 KiB; Stage 13e). At most 100,000 items.
 A plugin's picker is not kept for `space '`.
 
@@ -424,7 +424,7 @@ why.
   `run:<path>` (or naming a granted name's program).
 - **`cwd`** must be a directory under an `fs.read` grant, or the plugin's
   own `ed:data_dir()` (Stage 14; made when needed); it defaults to where
-  Dragon started.
+  Flash started.
 - **Caps:**
   - stdout and stderr are kept up to `max_output` bytes each (16 MiB by
     default, at most 64), the rest dropped (`truncated`);
@@ -477,7 +477,7 @@ body, truncated}`, or `nil` and why.
   (`truncated`); at most 64 headers, each one line.
 - **Headers** come back with lowercased names; a repeated one is joined
   with `", "`.
-- Dragon runs the system `curl` (it must be on `PATH`), with the request
+- Flash runs the system `curl` (it must be on `PATH`), with the request
   on its standard input, so no header (a token, a key) is ever in a
   process's arguments. It counts towards the 8 programs per plugin.
 
@@ -487,7 +487,7 @@ why. The config says where each one is, never the value:
 ```toml
 [secrets]
 mistral = { env = "MISTRAL_API_KEY" }      # an environment variable
-github = { file = "~/.config/dragon/gh" }   # the first line of a file
+github = { file = "~/.config/flash/gh" }   # the first line of a file
 
 [plugins.cp]
 allow = ["net:api.mistral.ai", "secret:mistral"]
@@ -525,12 +525,12 @@ good colors. Load it from `init.luau` and grant it the palette's
 directory:
 
 ```lua
-ed:load_plugin("/path/to/dragon/plugins/noctalia")
+ed:load_plugin("/path/to/flash/plugins/noctalia")
 ```
 
 ```toml
 [plugins.noctalia]
-path = "/path/to/dragon/plugins/noctalia"
+path = "/path/to/flash/plugins/noctalia"
 allow = ["fs.read:~/.config/nvim/lua/noctalia"]
 ```
 
@@ -546,7 +546,7 @@ the program's screen in any pane, as its emulator draws it.
 - **Grants:** `cmd` is checked as `ed:run`'s (a `run:` grant, `cwd` under
   an `fs.read` grant). A refusal, or a program that cannot start, comes
   to `on_exit` as its `error`.
-- **Environment:** Dragon's own, then `TERM=xterm-256color` and
+- **Environment:** Flash's own, then `TERM=xterm-256color` and
   `COLORTERM=truecolor`, then `env` (at most 64 entries).
 - **Size:** the first pane showing it (tiles first, then panels); 80 × 24
   until one does.
@@ -618,8 +618,8 @@ Luau plugin supplies the `:terminal-toggle` command.
   - `time.parts(t?, {utc?})`: `{year, month, day, hour, min, sec, wday,
     yday, offset}`, `wday` 1 for Monday, `offset` in seconds east of UTC.
 - **`ed:data_dir()`** is the plugin's own directory,
-  `$XDG_DATA_HOME/dragon/plugins/<name>` (else
-  `~/.local/share/dragon/plugins/<name>`). The plugin reads and writes
+  `$XDG_DATA_HOME/flash/plugins/<name>` (else
+  `~/.local/share/flash/plugins/<name>`). The plugin reads and writes
   under it with no grant (it is made on the first file operation), and
   no other plugin's is reachable that way.
 - **`reload`**, **`reload-force`** and **`reload-all`** (commands, so
@@ -645,7 +645,7 @@ Luau plugin supplies the `:terminal-toggle` command.
 ## Bundled and optional plugins
 
 Keybindings below refer to the default selection-first setup. Check your
-current bindings in Dragon if you switch keymap plugins or customize keys.
+current bindings in Flash if you switch keymap plugins or customize keys.
 
 **The explorer** (`space e`): one float with the parent directory, the
 current one and a preview; only the current one under 85 columns. It
@@ -704,7 +704,7 @@ to it. No grants; it loads on first use, so the highlights start then.
 plugin, ported). It shares cptui's workspace (`~/cp`, option
 `cp-workspace`): `[<contest>/]<full title>/` with the source,
 `tests/{N.in,N.out,tests.json}` and `.cptui/problem.toml`, so cptui, its
-Neovim plugin and Dragon read each other's problems.
+Neovim plugin and Flash read each other's problems.
 - **Receiver:** `space c p i` starts the Competitive Companion and
   browser-extension receiver on `127.0.0.1:27121` (`cp-port`); `space c p x`
   stops it, `space c p ?` says its state. It is cptui's Python bridge
@@ -758,7 +758,7 @@ Neovim plugin and Dragon read each other's problems.
 
 **Terminal**: a shell and lazygit (Stage 13d-2).
 - **`C-/`** (in normal and terminal modes) shows or hides a bottom dock
-  (30%) with your shell (`$SHELL`) in Dragon's start directory. Hiding it
+  (30%) with your shell (`$SHELL`) in Flash's start directory. Hiding it
   keeps the shell running, and the same one comes back; when it exits,
   the dock and its buffer go. A terminal without the kitty keyboard
   protocol (tmux among them) sends `C-/` as `C-7` or `C-_`; both are
@@ -891,7 +891,7 @@ agent-shell. A dock on the right holds the conversation.
 - **Its service** `agent`: `ask(ed, text)`, `edited(ed)` (`{{path,
   edits}}` this session), `busy(ed)`.
 - **Grants:** none by default. Add the program and a read grant for
-  where it runs (Dragon's start directory):
+  where it runs (Flash's start directory):
   `[plugins.agent] allow = ["run:claude", "fs.read:."]`.
 
 **Agent files** (`space A`): which files agents edited, what changed,
@@ -905,15 +905,15 @@ and a way back.
   lines) in `ui.sign.agent`, and the status line says `✎ agent`.
 - **Where edits come from:** the agent plugin's `agent:edited` events
   (it loads agent-files when it loads), and `edits.jsonl` in
-  agent-files' own directory (`~/.local/share/dragon/plugins/agent-files/`),
+  agent-files' own directory (`~/.local/share/flash/plugins/agent-files/`),
   one `{"path": ..., "tool": ...}` per line, polled each second (option
-  `agent-files-log`). Claude Code run outside Dragon can feed it with a
+  `agent-files-log`). Claude Code run outside Flash can feed it with a
   `PostToolUse` hook in its `settings.json`:
 
   ```json
   {"hooks": {"PostToolUse": [{"matcher": "Edit|MultiEdit|Write",
     "hooks": [{"type": "command", "command":
-      "jq -c '{path: .tool_input.file_path, tool: .tool_name}' >> ~/.local/share/dragon/plugins/agent-files/edits.jsonl"}]}]}}
+      "jq -c '{path: .tool_input.file_path, tool: .tool_name}' >> ~/.local/share/flash/plugins/agent-files/edits.jsonl"}]}]}}
   ```
 - **The content before** is the open buffer's text when the first edit
   is reported (an open buffer keeps it until the agent's turn ends),
@@ -941,7 +941,7 @@ org-roam and markdown-mode.
   `p` the reading view: the note rendered in a dock (headings
   underlined, `☐`/`☑` tasks, `•` bullets, aligned tables, quotes, code),
   following its edits; `ret` there follows a link, `q` closes it.
-- **The vault** is `notes-dir` (`~` allowed; default where Dragon
+- **The vault** is `notes-dir` (`~` allowed; default where Flash
   started), indexed when the plugin loads (hidden directories skipped).
   Option `notes-style` turns the styling off.
 - **Grants:** none by default: `[plugins.notes] allow = ["fs.read:.",
@@ -981,7 +981,7 @@ from the bundled WASM statusline provider and requests the bundled Git plugin
 when loaded. Load it from `init.luau`; it needs no grants:
 
 ```lua
-ed:load_plugin("/path/to/dragon/plugins/statusline")
+ed:load_plugin("/path/to/flash/plugins/statusline")
 ```
 
 **`:plugin-panel`**: one row per plugin (loaded or lazy, its cost, its

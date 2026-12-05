@@ -1,10 +1,10 @@
-//! Quickfix & compilation plugin for Dragon (WASM).
+//! Quickfix & compilation plugin for Flash (WASM).
 //!
 //! Provides `:qf-run`, compiler error shortcuts, and `:qf-panel` (a
-//! toggleable bottom dock created through Dragon's WASM panel API).
+//! toggleable bottom dock created through Flash's WASM panel API).
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use dragon_wasm_sdk as d;
+use flash_wasm_sdk as d;
 
 const CMD_RUN: u32 = 1;
 const CMD_PANEL: u32 = 4;
@@ -13,7 +13,7 @@ static QF_PANEL_ID: AtomicU64 = AtomicU64::new(0);
 static QF_DOC_ID: AtomicU64 = AtomicU64::new(0);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_init() -> i32 {
+pub extern "C" fn flash_init() -> i32 {
     d::register_command("qf-run", "Run a compile/build command into quickfix", CMD_RUN);
     d::register_command("qf-panel", "Toggle the quickfix dock panel", CMD_PANEL);
 
@@ -29,7 +29,7 @@ pub extern "C" fn dragon_init() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i32 {
+pub extern "C" fn flash_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i32 {
     let arg = d::read_slice(arg_ptr, arg_len);
     match cb_id {
         CMD_RUN => {
@@ -45,7 +45,7 @@ pub extern "C" fn dragon_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i
             }
             {
                 let mut doc = QF_DOC_ID.load(Ordering::Relaxed);
-                let header = "Dragon Quickfix Panel\n\nUse `Space x` or `:qf-run <cmd>` to run a build.\nUse `] q` / `[ q` to jump between diagnostics and compiler errors.\nUse `Space q` to close this panel.\n";
+                let header = "Flash Quickfix Panel\n\nUse `Space x` or `:qf-run <cmd>` to run a build.\nUse `] q` / `[ q` to jump between diagnostics and compiler errors.\nUse `Space q` to close this panel.\n";
                 // A scratch buffer closed since is made again.
                 if doc == 0 || !d::set_scratch_text(doc, header) {
                     doc = d::create_scratch("*quickfix*", header);

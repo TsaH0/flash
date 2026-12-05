@@ -1,24 +1,24 @@
-# Dragon Architectural Decisions
+# Flash Architectural Decisions
 
 ## ADR-001: Microkernel Core with Zero Hardcoded Editing Paradigm
-**Decision:** `dragon-core` implements only minimal insert-mode typing, rope
+**Decision:** `flash-core` implements only minimal insert-mode typing, rope
 transactions, selections, layout/panels, and owner-scoped registries. All modal
 keymap policies, picker commands, quickfix UI, statusline, and command-line
 appearance are supplied by WebAssembly plugins.
 **Rationale:** Separating mechanism from policy lets users replace editing
-workflows without forking the binary. Owner-scoped registrations let Dragon
+workflows without forking the binary. Owner-scoped registrations let Flash
 remove a plugin's contributions when it unloads.
 
 ## ADR-002: Dual Plugin Runtime — WebAssembly + Luau
-**Decision:** Ship `dragon-wasm` (WebAssembly via `wasmi`) as the primary
-feature runtime alongside `dragon-plugin` (Luau via `mlua`) for quick scripts.
+**Decision:** Ship `flash-wasm` (WebAssembly via `wasmi`) as the primary
+feature runtime alongside `flash-plugin` (Luau via `mlua`) for quick scripts.
 **Rationale:**
 - **WASM** gives language independence (Rust, Zig, C, Go, AssemblyScript),
   near-native deterministic performance, binary distribution, and strict memory
   sandboxing with fuel metering.
 - **Luau** gives zero-compile instant iteration for `init.luau` and small
   personal workflows.
-Both runtimes target the exact same `dragon-core` registries and interoperate
+Both runtimes target the exact same `flash-core` registries and interoperate
 seamlessly.
 
 ## ADR-003: `wasmi` Register-Machine Bytecode Engine with Fuel Metering
@@ -31,20 +31,20 @@ Fuel bounds guest instructions, not time spent in host calls. See the
 ## ADR-004: Plugin-Owned Statusline & Command Line Providers
 **Decision:** Expose `Editor::set_statusline_provider` (3-zone styled
 `StatuslineLayout`) and `Editor::set_cmdline_provider` (`CmdlineAppearance`) in
-`dragon-core`, rendered natively by `dragon-term` and `dragon-gui`.
+`flash-core`, rendered natively by `flash-term` and `flash-gui`.
 **Rationale:** A WASM provider can describe chrome without managing terminal
 escape codes or GPU drawing. Luau plugins can contribute statusline segments
 without replacing the layout provider.
 
 ## ADR-005: Off-Thread Heavy Work
-**Decision:** Tree-sitter parsing (`dragon-syntax`), LSP (`dragon-lsp`), SIMD
-fuzzy matching (`dragon-pick`), file walking, and shell/compile runners stay on
+**Decision:** Tree-sitter parsing (`flash-syntax`), LSP (`flash-lsp`), SIMD
+fuzzy matching (`flash-pick`), file walking, and shell/compile runners stay on
 workers that deliver results back to the frontend's event loop.
 **Rationale:** The frontend can continue handling input while those tasks run.
 
-## ADR-006: Dragon-Owned Highlight Queries, Last Pattern Wins
+## ADR-006: Flash-Owned Highlight Queries, Last Pattern Wins
 **Decision:** Every grammar's highlight query lives in
-`crates/dragon-syntax/queries/<language>/highlights.scm` and is written for
+`crates/flash-syntax/queries/<language>/highlights.scm` and is written for
 one precedence rule, the reference Tree-sitter highlighter's: when several
 patterns capture the same node, the **last** pattern in the query wins (an
 inner node's capture still wins over an outer one's). Queries for related
@@ -59,7 +59,7 @@ captured whole pairs as properties, Rust's constant regex never matched).
 A first-pattern-wins rule with "specificity tiers" fixed some and broke
 others (Python constants as constructors, C method calls as properties,
 TOML keys as types). Owning the queries makes highlighting consistent and
-regression-tested per language (`dragon-syntax` tests).
+regression-tested per language (`flash-syntax` tests).
 
 ## ADR-007: Grammar Set (2026-12-04)
 **Decision:** Statically link Rust, TOML, JSON, C, C++ (its own grammar,
@@ -94,18 +94,18 @@ naming an unknown command, so a keymap that binds another plugin's command
 falls back to a layer without it (`chord-mode`'s `C-x b`).
 
 ## ADR-009: Exported WASM Plugin Sources, Not Binaries (2026-12-05)
-**Decision:** `dragon --export-plugins` writes, besides the Luau plugins,
-the bundled WASM plugins' **sources** to `~/.config/dragon/wasm-src/`: a
-standalone cargo workspace (each plugin crate, `dragon-wasm-sdk` without
+**Decision:** `flash --export-plugins` writes, besides the Luau plugins,
+the bundled WASM plugins' **sources** to `~/.config/flash/wasm-src/`: a
+standalone cargo workspace (each plugin crate, `flash-wasm-sdk` without
 workspace inheritance, the lock file, `build.sh`, a README). It installs no
 `.wasm`. `build.sh <plugin>` builds the named plugins and copies each to
-`~/.config/dragon/wasm/<plugin>.wasm`, the existing override path, so
-`:wasm-reload <plugin>` picks it up without rebuilding Dragon. Like the Luau
+`~/.config/flash/wasm/<plugin>.wasm`, the existing override path, so
+`:wasm-reload <plugin>` picks it up without rebuilding Flash. Like the Luau
 export, a folder or file already there is kept.
 **Rationale:** A user changes a plugin by editing source, which a `.wasm`
 cannot offer. Copying every compiled module into the override folder would
 make each one shadow its embedded copy forever, freezing all plugins at the
-exported version after any Dragon update, and would cost the embedded
+exported version after any Flash update, and would cost the embedded
 `quickfix` its key delegation. Only the plugins a user builds become
 overrides.
 
@@ -130,3 +130,27 @@ jump labels off. `g f` was not used: it is `goto-file`.
 (`goto-word`), which both frontends render, so no plugin ABI is needed. The
 scan for matches is bounded to the lines on screen and skips text hidden
 sideways, so a find costs no more than before on a large file.
+
+## ADR-011: One Look for the Picker and the Command Line (2026-12-05)
+**Status:** Accepted
+**Decision:** The picker and the command line have one look in every
+frontend, Helix's: the picker is the bordered box with a `> ` query, its
+results and a preview beside them. The command line is the prompt on the
+bottom row with its suggestions in a menu right above it. The options
+`cmdline-style` (auto, noice, flow, classic, zed, minimal),
+`cmdline-position` and `picker-style` (classic, zed) are removed, with
+`CmdlineStyle`, `CmdlinePosition`, `PickerStyle` and `PickerFrame::zed`. The
+`cmdline` plugin's `:cmdline-theme` presets are removed too. A
+`CmdlineProvider` plugin customizes the one look: the menu's border, title,
+footer and accent, the prompt's prefix and placeholder, the rows shown.
+Its `style` and `position` fields are gone, and old plugins that still send
+them are not refused: unknown fields are ignored. `cmdline-border` stays and
+now sets the menu's border.
+The GUI no longer draws its own floating picker and command palette. It draws
+the grid's, in its font, with box-drawing cells as solid lines so borders
+have no gaps between its taller rows.
+**Rationale:** Six command-line and two picker variants were drawn twice
+(terminal and GUI), each with its own layout bugs to keep fixed, while
+plugin-first design puts customization in plugins, not core option enums.
+One look drawn once in `flash-term` keeps the frontends identical, and the
+GUI does less per frame.

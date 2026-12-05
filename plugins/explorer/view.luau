@@ -1,6 +1,6 @@
 -- The explorer's panel (design "Explorer (13a)"): one float with three
 -- panes, parent (22%), current (33%, primary) and preview (the rest);
--- only the current pane under 85 columns. Laid out by Dragon; this module
+-- only the current pane under 85 columns. Laid out by Flash; this module
 -- only says what is in it.
 
 local list = require("./list")

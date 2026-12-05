@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/dragon-core", "crates/dragon-term", "crates/dragon-syntax", "crates/dragon-lsp", "crates/dragon-pick", "crates/dragon-plugin", "crates/dragon-wasm", "crates/dragon-wasm-sdk", "apps/dragon", "apps/dragon-gui"]
+members = ["crates/flash-core", "crates/flash-term", "crates/flash-syntax", "crates/flash-lsp", "crates/flash-pick", "crates/flash-plugin", "crates/flash-wasm", "crates/flash-wasm-sdk", "apps/flash", "apps/flash-gui"]
 # Vendored dependencies are patches, not workspace members.
-exclude = ["vendor", "crates/dragon-core/fuzz", "wasm-plugins"]
+exclude = ["vendor", "crates/flash-core/fuzz", "wasm-plugins"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,13 +18,13 @@ rust-version = "1.89"
 publish = false
 
 [workspace.dependencies]
-dragon-core = { path = "crates/dragon-core" }
-dragon-term = { path = "crates/dragon-term" }
-dragon-syntax = { path = "crates/dragon-syntax" }
-dragon-lsp = { path = "crates/dragon-lsp" }
-dragon-pick = { path = "crates/dragon-pick" }
-dragon-plugin = { path = "crates/dragon-plugin" }
-dragon-wasm = { path = "crates/dragon-wasm" }
+flash-core = { path = "crates/flash-core" }
+flash-term = { path = "crates/flash-term" }
+flash-syntax = { path = "crates/flash-syntax" }
+flash-lsp = { path = "crates/flash-lsp" }
+flash-pick = { path = "crates/flash-pick" }
+flash-plugin = { path = "crates/flash-plugin" }
+flash-wasm = { path = "crates/flash-wasm" }
 wasmi = "0.40"
 # Pinned exactly: Text's line model and validation are written against this
 # version's behaviour (docs/PLAN.md section 2.3).
@@ -74,12 +74,12 @@ tree-sitter-luau = "=1.2.0"
 streaming-iterator = "=0.1.9"
 # Stage 11c-2 (DECISIONS 091, 103): the pickers' fuzzy matcher, pinned to
 # the cached version, which declares Rust 1.89. Its SIMD `unsafe` stays in
-# the crate; dragon-pick wraps it with `forbid(unsafe_code)`.
+# the crate; flash-pick wraps it with `forbid(unsafe_code)`.
 frizbee = "=0.13.0"
 # The file pickers' walk: Helix's walker, honouring .gitignore and the
 # rest (Stage 11c-2, DECISIONS 091).
 ignore = "=0.4.34"
-# Stage 12b (DECISIONS 129-130): the Luau VM, only in dragon-plugin. Pinned
+# Stage 12b (DECISIONS 129-130): the Luau VM, only in flash-plugin. Pinned
 # to the cached version; `luau` alone (no JIT, `send`, `async`, `serialize`
 # or `macros`). Its vendored Luau is C++17, built by `cc`.
 mlua = { version = "=0.12.1", default-features = false, features = ["luau"] }

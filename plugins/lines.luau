@@ -7,7 +7,7 @@
 --              moves that many)
 --   x          extend each selection one line down (a count: that many)
 --   J / K      move the selected lines down / up, as one undo step
---   d / y      delete / copy (Dragon's own commands)
+--   d / y      delete / copy (Flash's own commands)
 --   u          undo
 --   i          insert mode; esc: normal mode; `:` the command line
 -- The lines a move just moved are highlighted until the next move, unless

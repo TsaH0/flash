@@ -1,41 +1,41 @@
-//! Statusline plugin for Dragon (WASM).
+//! Statusline plugin for Flash (WASM).
 //!
-//! Renders Dragon's entire statusline (left, center, right styled spans) and
-//! exposes `:statusline-theme <dragon|minimal|powerline>` so users can switch
+//! Renders Flash's entire statusline (left, center, right styled spans) and
+//! exposes `:statusline-theme <flash|minimal|powerline>` so users can switch
 //! styles live or replace this plugin with their own `.wasm` statusline.
 
 use core::sync::atomic::{AtomicU8, Ordering};
-use dragon_wasm_sdk::{
+use flash_wasm_sdk::{
     self as d, ColorSpec, StatusSpan, StatuslineContext, StatuslineLayout,
 };
 
 const CMD_THEME: u32 = 1;
-// 0 = dragon (rich badges), 1 = minimal, 2 = powerline
+// 0 = flash (rich badges), 1 = minimal, 2 = powerline
 static THEME: AtomicU8 = AtomicU8::new(0);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_init() -> i32 {
+pub extern "C" fn flash_init() -> i32 {
     d::register_statusline();
     d::register_command(
         "statusline-theme",
-        "Switch statusline look: dragon, minimal, or powerline",
+        "Switch statusline look: flash, minimal, or powerline",
         CMD_THEME,
     );
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i32 {
+pub extern "C" fn flash_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i32 {
     if cb_id == CMD_THEME {
         let arg = d::read_slice(arg_ptr, arg_len).trim();
         let next = match arg {
-            "" | "dragon" => 0,
+            "" | "flash" => 0,
             "minimal" => 1,
             "powerline" => 2,
             // A typo keeps the current look rather than resetting it.
             other => {
                 d::set_message(&format!(
-                    "unknown statusline theme {other:?} (dragon, minimal, powerline)"
+                    "unknown statusline theme {other:?} (flash, minimal, powerline)"
                 ));
                 return 0;
             }
@@ -45,7 +45,7 @@ pub extern "C" fn dragon_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i
         d::set_message(match next {
             1 => "statusline theme: minimal",
             2 => "statusline theme: powerline",
-            _ => "statusline theme: dragon",
+            _ => "statusline theme: flash",
         });
     }
     0
@@ -73,7 +73,7 @@ fn mode_colors(mode: &str) -> (ColorSpec, ColorSpec) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dragon_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
+pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
     let raw = d::read_slice(ctx_ptr, ctx_len);
     let Ok(ctx): Result<StatuslineContext, _> = serde_json::from_str(raw) else {
         return 0;
@@ -107,7 +107,7 @@ pub extern "C" fn dragon_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
             ctx.line, ctx.column
         )));
     } else {
-        // Dragon / Powerline themes
+        // Flash / Powerline themes
         let sep = if theme == 2 { "" } else { " " };
         left.push(StatusSpan::styled(
             mode_label,

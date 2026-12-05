@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Dragon, clean Neovim, and optionally Mitos on the Stage 10 workload.
+"""Compare Flash, clean Neovim, and optionally Mitos on the Stage 10 workload.
 
 Run from the repository root after a release build:
     python3 bench/pty_latency.py > bench/results/neovim-pty.jsonl
@@ -74,9 +74,9 @@ def run(editor, command, trial, extension="rs"):
     with tempfile.TemporaryDirectory(prefix="editor-pty-") as tmp:
         path = Path(tmp) / f"medium.{extension}"
         path.write_text(FIXTURE)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("DRAGON_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FLASH_")}
         env.update(TERM=TERM, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp,
-                   XDG_DATA_HOME=tmp, XDG_STATE_HOME=tmp, DRAGON_RENDER="cells")
+                   XDG_DATA_HOME=tmp, XDG_STATE_HOME=tmp, FLASH_RENDER="cells")
         if editor == "mitos":
             config = Path(tmp) / "config.toml"
             config.write_text("[editor.lsp]\nenable = false\n")
@@ -139,7 +139,7 @@ def run(editor, command, trial, extension="rs"):
                         os.write(master, b"\x1b")
                         drain(master, now() + 100_000_000)
                         os.write(master, b":w\r")
-                    elif editor == "dragon":
+                    elif editor == "flash":
                         os.write(master, b"\x03:w\r")  # C-c leaves insert mode.
                     else:
                         os.write(master, b"\x1b:w\r")
@@ -179,7 +179,7 @@ def run(editor, command, trial, extension="rs"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dragon", type=Path, default=Path("target/release/dragon"))
+    parser.add_argument("--flash", type=Path, default=Path("target/release/flash"))
     parser.add_argument("--nvim", default="nvim")
     parser.add_argument("--mitos", help="Mitos executable (ms in the official tarball)")
     parser.add_argument("--trials", type=int, default=6, help="runs per editor")
@@ -191,7 +191,7 @@ def main():
     nvim = shutil.which(args.nvim)
     if nvim is None:
         parser.error(f"{args.nvim} not found")
-    commands = {"dragon": [str(args.dragon.resolve())], "neovim": [os.path.abspath(nvim), "--clean"]}
+    commands = {"flash": [str(args.flash.resolve())], "neovim": [os.path.abspath(nvim), "--clean"]}
     extra = {}
     if args.mitos:
         mitos = shutil.which(args.mitos)
@@ -203,7 +203,7 @@ def main():
     cpu = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                 if line.startswith("model name")), "unknown")
     print(json.dumps({"source": "metadata", "cpu": cpu, "os": platform.platform(),
-                      "dragon_commit": subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip(),
+                      "flash_commit": subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip(),
                       "neovim_version": subprocess.check_output([nvim, "--version"], text=True).splitlines()[:2],
                       "commands": commands, "terminal": TERM, "rows": 24, "cols": 80,
                       "fixture_bytes": len(FIXTURE), "fixture_extension": args.extension,

@@ -186,7 +186,7 @@ function M.create_problem(ed, task)
     if is_contest then
         parent = root .. "/" .. M.contest_name(task.group)
         assert(ed:fs_mkdir(parent .. "/.cptui"))
-        -- cptui's `started_at` is optional; Dragon plugins read no clock.
+        -- cptui's `started_at` is optional; Flash plugins read no clock.
         write(ed, parent .. "/.cptui/contest.toml", "name = " .. toml_string(M.contest_name(task.group))
             .. "\nbatch_id = " .. toml_string(batch.id or "") .. "\n")
     end
