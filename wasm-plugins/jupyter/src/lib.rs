@@ -197,8 +197,6 @@ struct Notebook {
     running_cell: Option<usize>,
     /// Monotonic execution counter.
     exec_counter: u32,
-    /// Format-on-save is off for it (see [`keep_formatter_off`]).
-    format_off: bool,
 }
 
 /// A new notebook's cells.
@@ -1433,27 +1431,12 @@ fn start_env_discovery() {
     }
 }
 
-/// Turns format-on-save off for notebook `doc` (focused), once the format
-/// plugin's option exists (it loads after the WASM plugins): a formatter
-/// given the `.ipynb` name reads the file as notebook JSON, not these
-/// cells, and fails on every save.
-fn keep_formatter_off(doc: u64) {
-    let pending = with_nb(doc, |nb| !nb.format_off).unwrap_or(false);
-    if pending
-        && get_buf_path().is_some_and(|p| p.ends_with(".ipynb"))
-        && d::set_buffer_option("format-on-save", "false")
-    {
-        with_nb(doc, |nb| nb.format_off = true);
-    }
-}
-
 /// Redraws the cell decorations of the focused buffer, if it is a notebook
 /// (only it: `decorate_lines` draws on the focused buffer).
 fn refresh_decorations(force: bool) {
     let Some(doc) = cur_doc().filter(|_| is_notebook_buffer()) else {
         return;
     };
-    keep_formatter_off(doc);
     let text = d::buffer_text();
     let cells = parse_cells(&text);
     if cells.is_empty() {

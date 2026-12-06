@@ -5395,6 +5395,45 @@ fn format_on_save_formats_then_saves() {
     );
 }
 
+/// Owner, follow-up to the notebook plugin: `:w` on a notebook in the
+/// cell view ran ruff with the `.ipynb` name on the cells, and ruff,
+/// expecting notebook JSON, failed. A buffer whose saves another plugin
+/// writes is neither formatted on save nor by `format`; the save writes
+/// that plugin's form.
+#[test]
+fn format_leaves_a_buffer_whose_saves_a_plugin_writes() {
+    let (_d, path, mut ed, mut plugins) =
+        format_session("a.rs", "fn a() {}\n", None, &[("rustfmt", UPPER)]);
+    let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
+    let owner = ed.new_owner("notebook").unwrap();
+    ed.claim_saves(doc, owner, |_, _| Ok("the file's form\n".to_owned()))
+        .unwrap();
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "the file's form\n",
+        "{}",
+        ed.message()
+    );
+    assert_eq!(buffer_text(&ed), "fn a() {}\n", "not formatted");
+    assert_eq!(toast_texts(&ed), Vec::<String>::new());
+
+    ed.run_named("format", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(buffer_text(&ed), "fn a() {}\n");
+    assert_eq!(
+        ed.message(),
+        "format: a plugin writes this buffer's saves in another form; not formatted"
+    );
+
+    // Released, the buffer formats on save again.
+    ed.release_saves(doc, owner);
+    ed.run_named("save", &Context::default());
+    pump(&mut ed, &mut plugins);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "FN A() {}\n");
+}
+
 #[test]
 fn format_failure_still_saves() {
     let (_d, path, mut ed, mut plugins) = format_session(
