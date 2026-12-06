@@ -1739,6 +1739,10 @@ fn build_statusline_context(
         language,
         segments: editor.segment_texts().map(str::to_owned).collect(),
         width,
+        vars: editor
+            .global_vars()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
     }
 }
 

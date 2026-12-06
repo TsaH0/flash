@@ -528,6 +528,11 @@ pub struct StatuslineContext {
     pub language: Option<String>,
     pub segments: Vec<String>,
     pub width: usize,
+    /// The editor-global plugin variables ([`set_global_var`]), by key.
+    /// Read them here: the editor is not reachable while rendering, so
+    /// [`get_global_var`] finds nothing in a render callback.
+    #[serde(default)]
+    pub vars: std::collections::BTreeMap<String, String>,
 }
 
 /// What a cmdline provider may change on the command line's one look
