@@ -151,6 +151,20 @@ Notes on the v2 imports:
   choice's name).
 - `run_command` returns `-1` for an unknown command name (the user also sees
   the error).
+- `on_event(kind, cb_id)` kinds: `edit` (or `document`), `selection`, `mode`,
+  `view` (opened or closed), `view-focus` (the focused view changed: a pane
+  chosen, a buffer shown), `buffer` (or `open`, `close`), `save`, `focus`
+  (the terminal's focus), `resize`, `diagnostics`, `pending`, `plugin`.
+- Fuel: commands, timers, answers (`flash_on_pick`, `flash_on_run`, …) and
+  `flash_on_save` run on the command budget (50M instructions by default);
+  `flash_on_event` and the render callbacks run on the per-frame budget (2M).
+  An event fires on every key, and a trap there is silent: do heavy work
+  (converting a whole buffer, redrawing every line) from a timer
+  (`add_timer(0, false)`), as the jupyter plugin does.
+- `flash_wasm_sdk::decorate_lines_json(ns, json)` is `decorate_lines` with
+  the items already written as their JSON array, for a plugin that
+  decorates many lines: building and serializing a `LineDecorSpec` per line
+  costs more, interpreted, than the host's work.
 - `terminal_send` writes only to a terminal the plugin opened itself
   (`open_terminal`); any other terminal returns `-1` (ADR-013).
 - `claim_saves(doc_id: i64) -> i64` makes every save of document `doc_id`

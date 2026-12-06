@@ -1109,6 +1109,9 @@ fn parse_event_kind(name: &str) -> Option<EventKinds> {
         "buffer" | "open" | "close" => Some(EventKinds::BUFFER),
         "save" => Some(EventKinds::SAVE),
         "focus" => Some(EventKinds::FOCUS),
+        // The focused view changed (a pane chosen, a buffer shown), as
+        // Luau's `view-focus`; `focus` is the terminal's.
+        "view-focus" => Some(EventKinds::VIEW_FOCUS),
         "resize" => Some(EventKinds::RESIZE),
         "diagnostics" => Some(EventKinds::DIAGNOSTICS),
         "pending" => Some(EventKinds::PENDING),
@@ -3382,5 +3385,19 @@ mod terminal_owner_tests {
             )
             .unwrap();
         assert!(!owns_terminal(&ed, mine, scratch));
+    }
+}
+
+#[cfg(test)]
+mod event_kind_tests {
+    use super::{EventKinds, parse_event_kind};
+
+    /// `view-focus` is the focused view changing, as for Luau; `focus`
+    /// stays the terminal's.
+    #[test]
+    fn view_focus_is_its_own_event_kind() {
+        assert_eq!(parse_event_kind("view-focus"), Some(EventKinds::VIEW_FOCUS));
+        assert_eq!(parse_event_kind("focus"), Some(EventKinds::FOCUS));
+        assert_eq!(parse_event_kind("view_focus"), None);
     }
 }
