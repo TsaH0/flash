@@ -759,3 +759,220 @@ fn helix_select_mode_keeps_the_non_motion_keys() {
     press(&mut ed, "u");
     assert_eq!(text(&ed), "one two three\n");
 }
+
+/// A notebook with what its cell text cannot hold: cell ids, metadata,
+/// an attachment, and an image output.
+const NOTEBOOK: &str = r##"{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "intro",
+   "metadata": {"tags": ["title"]},
+   "attachments": {"a.png": {"image/png": "iVBORw0KGgo="}},
+   "source": ["# Title\n", "Some text"]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 3,
+   "id": "plot",
+   "metadata": {"scrolled": true},
+   "outputs": [
+    {"output_type": "stream", "name": "stdout", "text": ["hi\n"]},
+    {"output_type": "display_data", "data": {"image/png": "iVBORw0KGgo=", "text/plain": ["<Figure>"]}, "metadata": {}}
+   ],
+   "source": ["print('hi')\n", "plot()"]
+  }
+ ],
+ "metadata": {"kernelspec": {"name": "python3", "display_name": "Python 3", "language": "python"}},
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
+"##;
+
+/// Loads the bundled jupyter plugin (off by default) as `:wasm-load` does.
+fn load_jupyter(ed: &mut Editor) {
+    let _ = ed.run_named(
+        "wasm-load",
+        &Context {
+            arg: Some("jupyter"),
+            ..Context::default()
+        },
+    );
+}
+
+fn notebook_saved(ed: &mut Editor, doc: flash_core::DocumentId) -> serde_json::Value {
+    let text = ed
+        .save_text(doc)
+        .expect("open")
+        .expect("the plugin gives the JSON")
+        .expect("the notebook's saves are claimed");
+    serde_json::from_str(&text.to_string()).expect("a save writes notebook JSON")
+}
+
+fn cell_ids(nb: &serde_json::Value) -> Vec<String> {
+    nb["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// A `.ipynb` opened in the cell view still saves as notebook JSON from
+/// every save (here the synchronous one `:w` would do), keeping what the
+/// cells do not show; ids and outputs follow cells inserted, moved and
+/// deleted.
+#[test]
+fn a_notebook_in_the_cell_view_saves_as_its_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nb.ipynb");
+    std::fs::write(&path, NOTEBOOK).unwrap();
+
+    let mut ed = Editor::new_minimal(100, 30);
+    let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some(path.clone())));
+    let doc = ed.view(view).unwrap().doc();
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let _ = ed.run_named("nb-open", &Context::default());
+    assert!(text(&ed).starts_with("# %% [markdown]\n# # Title\n# Some text\n"), "{}", text(&ed));
+    assert!(text(&ed).contains("# %% [code] [3]\nprint('hi')\nplot()\n"), "{}", text(&ed));
+
+    let original: serde_json::Value = serde_json::from_str(NOTEBOOK).unwrap();
+    let saved = notebook_saved(&mut ed, doc);
+    assert_eq!(saved["nbformat_minor"], 5);
+    assert_eq!(saved["metadata"], original["metadata"]);
+    for (got, want) in saved["cells"].as_array().unwrap().iter().zip(original["cells"].as_array().unwrap()) {
+        for key in ["cell_type", "id", "metadata", "source", "attachments", "outputs", "execution_count"] {
+            assert_eq!(got[key], want[key], "cell {} {key}", want["id"]);
+        }
+    }
+
+    // A new cell above the code cell: it gets a fresh id; the code cell
+    // keeps its id and outputs.
+    let code_at = text(&ed).find("print").unwrap();
+    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    let _ = ed.run_named("nb-new-cell-above", &Context::default());
+    let saved = notebook_saved(&mut ed, doc);
+    assert_eq!(cell_ids(&saved), ["intro", "flash-1", "plot"]);
+    assert_eq!(saved["cells"][2]["outputs"], original["cells"][1]["outputs"]);
+    assert_eq!(saved["cells"][1]["outputs"], serde_json::json!([]));
+    // The id given is kept from save to save.
+    assert_eq!(cell_ids(&notebook_saved(&mut ed, doc)), ["intro", "flash-1", "plot"]);
+
+    // Moved down past the code cell, then deleted: the code cell's state
+    // moves with it each time.
+    let _ = ed.run_named("nb-move-cell-down", &Context::default());
+    assert_eq!(cell_ids(&notebook_saved(&mut ed, doc)), ["intro", "plot", "flash-1"]);
+    let _ = ed.run_named("nb-delete-cell", &Context::default());
+    let saved = notebook_saved(&mut ed, doc);
+    assert_eq!(cell_ids(&saved), ["intro", "plot"]);
+    assert_eq!(saved["cells"][1]["outputs"], original["cells"][1]["outputs"]);
+
+    // The editor's own save writes the JSON to the file, and the buffer
+    // counts as saved. (Forced: the test's document was not read from
+    // the file, so the file counts as changed on disk.)
+    let request = flash_core::Request::Save {
+        doc,
+        path: path.clone(),
+        force: true,
+    };
+    let mut out = Vec::new();
+    flash_app::requests::execute(&mut ed, request, &mut out, &Default::default()).unwrap();
+    let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(on_disk, saved);
+    assert!(!ed.document(doc).unwrap().is_modified(), "{}", ed.message());
+}
+
+/// A plain `.py` file in `# %%` form gets the cell view, but its saves stay
+/// its own text.
+#[test]
+fn a_percent_script_in_the_cell_view_saves_as_text() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let body = "# %% [code]\nx = 1\n";
+    let view = ed.open_document(Document::new(Text::from(body), Some("cells.py".into())));
+    let doc = ed.view(view).unwrap().doc();
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let _ = ed.run_named("nb-open", &Context::default());
+    assert_eq!(text(&ed), body);
+    assert!(ed.save_text(doc).unwrap().unwrap().is_none(), "not claimed");
+}
+
+/// Opening a `.ipynb` shows its cells at once, with its saves claimed;
+/// undoing back to the JSON saves that JSON as it is.
+#[test]
+fn opening_a_notebook_shows_its_cells_and_undo_keeps_it_valid() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let doc = ed.view(view).unwrap().doc();
+    let _ = ed.flush_events();
+    assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
+    assert!(ed.saves_claimed(doc));
+
+    let _ = ed.run_named("undo", &Context::default());
+    assert_eq!(text(&ed), NOTEBOOK);
+    let saved = ed.save_text(doc).unwrap().unwrap().unwrap();
+    assert_eq!(saved.to_string(), NOTEBOOK, "notebook JSON is written as it is");
+}
+
+/// The notebook plugins are bundled but off: they boot only when the
+/// config enables them (ADR-012), and the keymap's notebook keys follow.
+#[test]
+fn jupyter_and_colab_boot_only_when_the_config_enables_them() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    assert!(ed.commands().id("nb-open").is_none(), "jupyter is off by default");
+    assert!(ed.commands().id("colab-menu").is_none(), "colab is off by default");
+
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.load_config(
+        "config.toml",
+        Some("[plugins]\nenabled = [\"jupyter\", \"colab\"]\n"),
+    );
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    assert!(ed.commands().id("nb-open").is_some());
+    assert!(ed.commands().id("colab-menu").is_some());
+    // Booted after the keymap, their keys are bound.
+    ed.open_document(Document::new(Text::from("# %% [code]\nx = 1\n"), Some("n.py".into())));
+    let _ = ed.run_named("nb-open", &Context::default());
+    press(&mut ed, "space n n");
+    assert_eq!(text(&ed).matches("# %%").count(), 2, "{}", text(&ed));
+}
+
+/// Loaded after the keymap (`:wasm-load jupyter`), the notebook keys work.
+#[test]
+fn notebook_keys_work_when_jupyter_loads_after_the_keymap() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let view = ed.open_document(Document::new(Text::from("# %% [code]\nx = 1\n"), Some("n.py".into())));
+    let _ = ed.run_named("nb-open", &Context::default());
+    let before = text(&ed);
+    press(&mut ed, "space n n");
+    assert_ne!(text(&ed), before, "space n n inserted a cell");
+    assert_eq!(text(&ed).matches("# %%").count(), 2, "{}", text(&ed));
+    let _ = view;
+}
+
+/// The file named on the command line opens before the plugins boot: a
+/// notebook there is shown as cells once jupyter loads.
+#[test]
+fn a_notebook_opened_before_jupyter_loads_is_shown_as_cells() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let doc = ed.view(view).unwrap().doc();
+    let _ = ed.flush_events();
+    ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\"]\n"));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
+    assert!(ed.saves_claimed(doc));
+}

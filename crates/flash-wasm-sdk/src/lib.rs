@@ -168,6 +168,36 @@ unsafe extern "C" {
     fn host_get_option(name_ptr: i32, name_len: i32, out_ptr: i32, out_cap: i32) -> i32;
     #[link_name = "set_buffer_option"]
     fn host_set_buffer_option(name_ptr: i32, name_len: i32, val_ptr: i32, val_len: i32) -> i32;
+    #[link_name = "run_process"]
+    fn host_run_process(spec_ptr: i32, spec_len: i32) -> i32;
+    #[link_name = "fs_read"]
+    fn host_fs_read(path_ptr: i32, path_len: i32) -> i32;
+    #[link_name = "fs_write"]
+    fn host_fs_write(path_ptr: i32, path_len: i32, data_ptr: i32, data_len: i32) -> i32;
+    #[link_name = "fs_list"]
+    fn host_fs_list(path_ptr: i32, path_len: i32) -> i32;
+    #[link_name = "open_terminal"]
+    fn host_open_terminal(spec_ptr: i32, spec_len: i32) -> i64;
+    #[link_name = "terminal_send"]
+    fn host_terminal_send(doc_id: i64, ptr: i32, len: i32) -> i32;
+    #[link_name = "decorate_lines"]
+    fn host_decorate_lines(ns_ptr: i32, ns_len: i32, items_ptr: i32, items_len: i32) -> i32;
+    #[link_name = "set_buffer_language"]
+    fn host_set_buffer_language(lang_ptr: i32, lang_len: i32) -> i32;
+    #[link_name = "get_working_dir"]
+    fn host_get_working_dir(out_ptr: i32, out_cap: i32) -> i32;
+    #[link_name = "buffer_line_count"]
+    fn host_buffer_line_count() -> i32;
+    #[link_name = "set_global_var"]
+    fn host_set_global_var(key_ptr: i32, key_len: i32, val_ptr: i32, val_len: i32) -> i32;
+    #[link_name = "get_global_var"]
+    fn host_get_global_var(key_ptr: i32, key_len: i32, out_ptr: i32, out_cap: i32) -> i32;
+    #[link_name = "doc_text"]
+    fn host_doc_text(doc_id: i64, out_ptr: i32, out_cap: i32) -> i32;
+    #[link_name = "claim_saves"]
+    fn host_claim_saves(doc_id: i64) -> i64;
+    #[link_name = "release_saves"]
+    fn host_release_saves(doc_id: i64) -> i32;
 }
 
 /// Standard guest memory allocator exported for the Flash host.
@@ -801,4 +831,212 @@ pub fn set_buffer_option(name: &str, val: &str) -> bool {
             val.len() as i32,
         ) == 0
     }
+}
+
+
+/// Specification for [`run_process`]: executes a program off the UI thread.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunProcessSpec {
+    pub cmd: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Output delivered to `flash_on_run` as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunProcessOutput {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    pub truncated: bool,
+    pub ms: u64,
+    pub error: Option<String>,
+}
+
+/// Directory entry returned by [`fs_list`] inside [`FsOutput`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    pub size: u64,
+}
+
+/// Result delivered to `flash_on_fs` as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsOutput {
+    pub kind: String,
+    pub text: Option<String>,
+    pub entries: Vec<FsEntry>,
+    pub error: Option<String>,
+}
+
+/// Specification for [`open_terminal`]: opens an interactive PTY pane.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalSpec {
+    pub title: String,
+    pub cmd: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    /// `"auto"`, `"here"`, `"vsplit"`, or `"hsplit"`.
+    #[serde(default)]
+    pub show_at: String,
+    /// If true, focus the terminal and enter terminal mode immediately.
+    #[serde(default)]
+    pub enter: bool,
+}
+
+/// Per-line decoration for [`decorate_lines`]: gutter sign, line background
+/// tint, and end-of-line virtual text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LineDecorSpec {
+    pub line: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<(String, String)>,
+}
+
+/// Runs an external program asynchronously off the UI thread.
+/// Returns a positive ticket ID; the result arrives via `flash_on_run`.
+pub fn run_process(spec: &RunProcessSpec) -> i32 {
+    let Ok(json) = serde_json::to_vec(spec) else {
+        return -1;
+    };
+    unsafe { host_run_process(json.as_ptr() as i32, json.len() as i32) }
+}
+
+/// Reads a UTF-8 file asynchronously. Result arrives via `flash_on_fs`.
+pub fn fs_read(path: &str) -> i32 {
+    unsafe { host_fs_read(path.as_ptr() as i32, path.len() as i32) }
+}
+
+/// Writes UTF-8 content to a file asynchronously. Result arrives via `flash_on_fs`.
+pub fn fs_write(path: &str, data: &str) -> i32 {
+    unsafe {
+        host_fs_write(
+            path.as_ptr() as i32,
+            path.len() as i32,
+            data.as_ptr() as i32,
+            data.len() as i32,
+        )
+    }
+}
+
+/// Lists directory entries asynchronously. Result arrives via `flash_on_fs`.
+pub fn fs_list(path: &str) -> i32 {
+    unsafe { host_fs_list(path.as_ptr() as i32, path.len() as i32) }
+}
+
+/// Opens a live interactive PTY terminal pane running `spec.cmd`.
+/// Returns the terminal buffer's document ID, or `-1` on error.
+pub fn open_terminal(spec: &TerminalSpec) -> i64 {
+    let Ok(json) = serde_json::to_vec(spec) else {
+        return -1;
+    };
+    unsafe { host_open_terminal(json.as_ptr() as i32, json.len() as i32) }
+}
+
+/// Sends raw text/bytes to a running terminal buffer.
+pub fn terminal_send(doc_id: i64, text: &str) -> bool {
+    unsafe { host_terminal_send(doc_id, text.as_ptr() as i32, text.len() as i32) == 0 }
+}
+
+/// Applies gutter signs, line background scopes, and end-of-line virtual text
+/// to lines of the active buffer in namespace `ns`.
+pub fn decorate_lines(ns: &str, items: &[LineDecorSpec]) -> bool {
+    let Ok(json) = serde_json::to_vec(items) else {
+        return false;
+    };
+    unsafe {
+        host_decorate_lines(
+            ns.as_ptr() as i32,
+            ns.len() as i32,
+            json.as_ptr() as i32,
+            json.len() as i32,
+        ) == 0
+    }
+}
+
+/// Sets the Tree-sitter syntax language of the active buffer (empty clears it).
+pub fn set_buffer_language(lang: &str) -> bool {
+    unsafe { host_set_buffer_language(lang.as_ptr() as i32, lang.len() as i32) == 0 }
+}
+
+/// Returns the editor's current working directory.
+pub fn get_working_dir() -> String {
+    read_host_buf(1024, |ptr, cap| unsafe {
+        host_get_working_dir(ptr as i32, cap)
+    })
+    .unwrap_or_default()
+}
+
+/// Returns the number of lines in the active buffer.
+pub fn buffer_line_count() -> usize {
+    let n = unsafe { host_buffer_line_count() };
+    if n < 0 { 0 } else { n as usize }
+}
+
+/// Sets or clears a cross-plugin editor-global variable (empty value clears).
+pub fn set_global_var(key: &str, val: &str) -> bool {
+    unsafe {
+        host_set_global_var(
+            key.as_ptr() as i32,
+            key.len() as i32,
+            val.as_ptr() as i32,
+            val.len() as i32,
+        ) == 0
+    }
+}
+
+/// Reads a cross-plugin editor-global variable.
+pub fn get_global_var(key: &str) -> Option<String> {
+    read_host_buf(4096, |ptr, cap| unsafe {
+        host_get_global_var(key.as_ptr() as i32, key.len() as i32, ptr as i32, cap)
+    })
+}
+
+/// Reads the full text of any document/scratch buffer by its `doc_id`.
+pub fn doc_text(doc_id: u64) -> Option<String> {
+    read_host_buf(64 * 1024, |ptr, cap| unsafe {
+        host_doc_text(doc_id as i64, ptr as i32, cap)
+    })
+}
+
+/// Makes every save of `doc_id` (`0`: the focused buffer) write what the
+/// plugin's `flash_on_save(doc_id: i64) -> i64` export returns (a
+/// [`return_text`] buffer; `0` fails the save, writing nothing). For a
+/// buffer that shows its file in another form. Returns the document's id,
+/// or `-1`.
+pub fn claim_saves(doc_id: u64) -> i64 {
+    unsafe { host_claim_saves(doc_id as i64) }
+}
+
+/// Ends this plugin's [`claim_saves`] on `doc_id`.
+pub fn release_saves(doc_id: u64) -> bool {
+    unsafe { host_release_saves(doc_id as i64) == 0 }
+}
+
+/// Hands `text` to the host as a callback's `(ptr << 32) | len` return
+/// value; the host frees it.
+pub fn return_text(text: String) -> i64 {
+    if text.is_empty() {
+        return 0;
+    }
+    // Shrunk to its length, which `flash_dealloc` must see (as
+    // [`return_json`]).
+    let bytes = text.into_bytes().into_boxed_slice();
+    let len = bytes.len() as u64;
+    let ptr = Box::into_raw(bytes) as *mut u8 as u32 as u64;
+    ((ptr << 32) | len) as i64
 }

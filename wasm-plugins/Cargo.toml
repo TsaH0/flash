@@ -9,6 +9,8 @@ members = [
     "pickers",
     "statusline",
     "cmdline",
+    "jupyter",
+    "colab",
 ]
 
 [profile.release]

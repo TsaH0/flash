@@ -93,6 +93,20 @@ pub fn execute(
 ) -> io::Result<Outcome> {
     Ok(match request {
         Request::Save { doc, path, force } => {
+            // What a plugin that claimed the document's saves gives, in
+            // place of its text (a notebook's JSON for its cells).
+            let claimed = match editor.save_text(doc) {
+                None => return Ok(Outcome::Done(Effects::default())),
+                Some(Ok(claimed)) => claimed,
+                Some(Err(message)) => {
+                    let error = file::SaveError::Io {
+                        phase: file::Phase::Write,
+                        kind: io::ErrorKind::Other,
+                        message,
+                    };
+                    return Ok(Outcome::Done(editor.saved(doc, path, Err(error))));
+                }
+            };
             let result = match editor.document(doc) {
                 Some(d) => {
                     // The conflict check compares against what was loaded
@@ -100,7 +114,10 @@ pub fn execute(
                     // names it under any spelling; a new path must not
                     // exist yet.
                     let own = d.path().zip(d.disk());
-                    file::save_document(&path, d.text(), d.bom(), own, force)
+                    match &claimed {
+                        Some(text) => file::save_document(&path, text, false, own, force),
+                        None => file::save_document(&path, d.text(), d.bom(), own, force),
+                    }
                 }
                 None => return Ok(Outcome::Done(Effects::default())),
             };

@@ -44,6 +44,8 @@ rustix = { workspace = true, features = ["event", "pipe", "process"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+# Notebook JSON in the jupyter plugin tests.
+serde_json.workspace = true
 # Pseudo-terminals for the terminal-restore smoke tests.
 rustix.workspace = true
 

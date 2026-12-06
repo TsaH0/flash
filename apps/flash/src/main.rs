@@ -1143,14 +1143,18 @@ fn run_loop(
                 Msg::Signal(sig) => return Ok(Exit::Signal(sig)),
                 Msg::Io(done) => redraw |= workers.io.complete(editor, done).needs_redraw(),
                 // Resumed with the frame's other plugin work.
-                Msg::Files(done) => workers.plugins.deliver(
+                Msg::Files(done) => workers.plugins.deliver_for(
+                    editor,
                     done.owner,
                     done.ticket,
                     flash_core::IoAnswer::Fs(done.result),
                 ),
-                Msg::Procs(done) => workers
-                    .plugins
-                    .deliver(done.owner, done.ticket, done.answer),
+                Msg::Procs(done) => workers.plugins.deliver_for(
+                    editor,
+                    done.owner,
+                    done.ticket,
+                    done.answer,
+                ),
                 Msg::Job(owner, id, event) => workers.plugins.job_event(owner, id, event),
                 Msg::Watch(owner, id, events) => workers.plugins.watch_event(owner, id, events),
                 // Drawn at the frame's refresh.

@@ -891,6 +891,7 @@ impl Editor {
             self.quit_after = None;
         }
         self.saves_owed.remove(doc);
+        self.forget_save_claim(doc);
         self.scratch.remove(doc);
         self.forget_terminal(doc);
         self.keymap.drop_local_target(LocalTarget::Doc(doc));

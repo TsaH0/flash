@@ -102,6 +102,22 @@ pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
         if !ctx.message.is_empty() {
             center.push(StatusSpan::plain(ctx.message.clone()));
         }
+        if let Some(hw) = d::get_global_var("colab.active_hw").filter(|s| !s.is_empty()) {
+            right.push(StatusSpan::styled(
+                format!(" Colab:{hw} "),
+                Some(ColorSpec::Rgb { r: 245, g: 184, b: 92 }),
+                None,
+                true,
+            ));
+        }
+        if let Some(kernel) = d::get_global_var("jupyter.kernel").filter(|s| !s.is_empty()) {
+            right.push(StatusSpan::styled(
+                format!(" py:{kernel} "),
+                Some(ColorSpec::Rgb { r: 125, g: 207, b: 255 }),
+                None,
+                false,
+            ));
+        }
         right.push(StatusSpan::plain(format!(
             "  {}:{} ",
             ctx.line, ctx.column
@@ -178,6 +194,22 @@ pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
                 Some(ColorSpec::Rgb { r: 249, g: 226, b: 175 }),
                 None,
                 true,
+            ));
+        }
+        if let Some(hw) = d::get_global_var("colab.active_hw").filter(|s| !s.is_empty()) {
+            right.push(StatusSpan::styled(
+                format!(" Colab:{hw} "),
+                Some(ColorSpec::Rgb { r: 20, g: 24, b: 32 }),
+                Some(ColorSpec::Rgb { r: 245, g: 184, b: 92 }),
+                true,
+            ));
+        }
+        if let Some(kernel) = d::get_global_var("jupyter.kernel").filter(|s| !s.is_empty()) {
+            right.push(StatusSpan::styled(
+                format!(" py:{kernel} "),
+                Some(ColorSpec::Rgb { r: 125, g: 207, b: 255 }),
+                Some(ColorSpec::Rgb { r: 42, g: 46, b: 58 }),
+                false,
             ));
         }
         if let Some(ref lang) = ctx.language {

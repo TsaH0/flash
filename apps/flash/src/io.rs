@@ -122,8 +122,12 @@ impl Io {
                     self.deferred.push_back(Request::Save { doc, path, force });
                     return Ok(Effects::default());
                 }
-                let Some(snapshot) = editor.save_snapshot(doc) else {
-                    return Ok(Effects::default());
+                // A plugin that claimed the document's saves may refuse:
+                // that save has already failed, with nothing written.
+                let snapshot = match editor.begin_save(doc, &path) {
+                    None => return Ok(Effects::default()),
+                    Some(Err(failed)) => return Ok(failed),
+                    Some(Ok(snapshot)) => snapshot,
                 };
                 self.saving.push(doc);
                 let fx = editor.notify(format_args!("saving {}…", path.display()));

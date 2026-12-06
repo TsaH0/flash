@@ -25,8 +25,11 @@ use std::sync::Arc;
 
 use slotmap::SecondaryMap;
 
-use super::{Editor, Owner, Request, ViewId};
+use super::{DocumentId, Editor, Owner, Request, ViewId};
 use crate::run::RunId;
+
+/// What [`Editor::claim_saves`] calls for the text to write.
+type SaveFilter = Arc<dyn Fn(&mut Editor, DocumentId) -> Result<String, String>>;
 
 /// Keys one owner may keep on one view.
 pub const MAX_VIEW_KEYS: usize = 256;
@@ -307,6 +310,11 @@ pub(crate) struct PluginState {
     /// The compiled-in bundled plugins' default grants, by name (only the
     /// app sets them; Stage 13a-2).
     bundled: HashMap<String, Vec<Capability>>,
+    /// Cross-plugin shared string variables (e.g. active Jupyter kernel or
+    /// Colab runtime), bounded to 256 keys.
+    global_vars: HashMap<String, String>,
+    /// Documents whose saves a plugin writes for ([`Editor::claim_saves`]).
+    save_filters: SecondaryMap<DocumentId, (Owner, SaveFilter)>,
     /// `[plugins] disabled = [...]`: bundled plugins not registered.
     pub(crate) disabled: Vec<String>,
     /// The bundled plugins left off unless the config enables them (only
@@ -339,6 +347,8 @@ impl Default for PluginState {
             acting: Owner::BUILTIN,
             grants: HashMap::new(),
             bundled: HashMap::new(),
+            global_vars: HashMap::new(),
+            save_filters: SecondaryMap::new(),
             disabled: Vec::new(),
             off_by_default: Vec::new(),
             enabled: Vec::new(),
@@ -477,6 +487,7 @@ impl Editor {
     /// Part of [`Editor::remove_owner`]: `owner`'s view state and pending
     /// work go (the module docs say which).
     pub(super) fn remove_plugin_work(&mut self, owner: Owner) {
+        self.plugins.save_filters.retain(|_, (o, _)| *o != owner);
         for values in self.plugins.views.values_mut() {
             values.retain(|v| v.owner != owner);
         }
@@ -710,6 +721,89 @@ impl Editor {
     /// Whether `key` is the recovery key.
     pub(crate) fn is_recovery_key(&self, key: super::KeyEvent) -> bool {
         self.recovery_key == Some(super::keymap::normalize(key))
+    }
+
+    /// Sets or clears a cross-plugin editor-global variable and marks the
+    /// statusline dirty so UI chrome reflects the change on the next frame.
+    /// An empty value removes `key`.
+    pub fn set_global_var(&mut self, key: &str, value: &str) -> Result<(), &'static str> {
+        if key.is_empty() || key.len() > 128 {
+            return Err("global var key must be 1..=128 bytes");
+        }
+        if value.len() > 65536 {
+            return Err("global var value exceeds 64 KiB");
+        }
+        if value.is_empty() {
+            self.plugins.global_vars.remove(key);
+        } else {
+            if !self.plugins.global_vars.contains_key(key)
+                && self.plugins.global_vars.len() >= 256
+            {
+                return Err("global var limit (256) reached");
+            }
+            self.plugins
+                .global_vars
+                .insert(key.to_owned(), value.to_owned());
+        }
+        self.mark_statusline_dirty();
+        Ok(())
+    }
+
+    /// Reads a cross-plugin editor-global variable.
+    pub fn get_global_var(&self, key: &str) -> Option<&str> {
+        self.plugins.global_vars.get(key).map(String::as_str)
+    }
+
+    /// Makes `owner` write `doc`'s saves: every save of it (`:w`, `:wq`,
+    /// save-all, a quit's save) writes what `filter` returns for it
+    /// instead of its text, or fails with the filter's error, writing
+    /// nothing. For a buffer that shows a file in another form (a
+    /// notebook's cells for its JSON), so no save writes the shown form
+    /// over the file. Replaces another owner's claim; gone when `owner` is
+    /// removed or the document closes.
+    pub fn claim_saves(
+        &mut self,
+        doc: DocumentId,
+        owner: Owner,
+        filter: impl Fn(&mut Editor, DocumentId) -> Result<String, String> + 'static,
+    ) -> Result<(), super::EditorError> {
+        if self.owners.check(owner).is_err() {
+            return Err(super::EditorError::Plugin("owner was removed"));
+        }
+        if !self.documents.contains_key(doc) {
+            return Err(super::EditorError::NoSuchDocument(doc));
+        }
+        self.plugins.save_filters.insert(doc, (owner, Arc::new(filter)));
+        Ok(())
+    }
+
+    /// Ends `owner`'s claim on `doc`'s saves (another owner's stays).
+    pub fn release_saves(&mut self, doc: DocumentId, owner: Owner) {
+        if self.plugins.save_filters.get(doc).is_some_and(|(o, _)| *o == owner) {
+            self.plugins.save_filters.remove(doc);
+        }
+    }
+
+    /// Drops the claim on closed document `doc`'s saves.
+    pub(super) fn forget_save_claim(&mut self, doc: DocumentId) {
+        self.plugins.save_filters.remove(doc);
+    }
+
+    /// Whether a plugin writes `doc`'s saves ([`Editor::claim_saves`]).
+    pub fn saves_claimed(&self, doc: DocumentId) -> bool {
+        self.plugins.save_filters.contains_key(doc)
+    }
+
+    /// The text a save of `doc` writes in place of its own, from the
+    /// plugin that claimed its saves, acting as that plugin: `None` when
+    /// none did, `Some(Err)` when the save must fail.
+    pub(crate) fn claimed_save_text(&mut self, doc: DocumentId) -> Option<Result<String, String>> {
+        let (owner, filter) = self.plugins.save_filters.get(doc).cloned()?;
+        let name = self.owner_name(owner).unwrap_or("?").to_owned();
+        Some(
+            self.acting_as(owner, |ed| filter(ed, doc))
+                .map_err(|e| format!("plugin {name}: {e}")),
+        )
     }
 }
 
