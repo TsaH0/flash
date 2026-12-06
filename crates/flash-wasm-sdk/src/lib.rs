@@ -973,6 +973,22 @@ pub fn decorate_lines(ns: &str, items: &[LineDecorSpec]) -> bool {
     }
 }
 
+/// [`decorate_lines`] with the items already as their JSON array (the
+/// fields of [`LineDecorSpec`]). For a plugin that decorates many lines:
+/// writing the JSON itself saves building and serializing a
+/// [`LineDecorSpec`] per line, which in the interpreter costs more than
+/// the host's work.
+pub fn decorate_lines_json(ns: &str, json: &str) -> bool {
+    unsafe {
+        host_decorate_lines(
+            ns.as_ptr() as i32,
+            ns.len() as i32,
+            json.as_ptr() as i32,
+            json.len() as i32,
+        ) == 0
+    }
+}
+
 /// Sets the Tree-sitter syntax language of the active buffer (empty clears it).
 pub fn set_buffer_language(lang: &str) -> bool {
     unsafe { host_set_buffer_language(lang.as_ptr() as i32, lang.len() as i32) == 0 }
