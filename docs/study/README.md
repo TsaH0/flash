@@ -1,36 +1,35 @@
-# Flash Architecture Study Guide
+# Study Flash
 
-This study guide documents how Flash is built from first principles as a
-plugin-first microkernel text editor in Rust.
+Flash is a text editor with two frontends and one editing kernel. The kernel
+owns text, selections, and layout; plugins decide how to expose those
+capabilities; the terminal and GUI handle input, rendering, and I/O. This
+folder explains how those pieces work together in the current checkout.
 
-## Reading Order
+## Pick a starting point
 
-1. **[Architecture Deep Dive](architecture.md)** — microkernel boundaries,
-   rope and transaction algebra, multi-selection invariants, branching undo,
-   the WASM ABI v2 host, the Luau runtime, GPU rendering, and layout caching.
-2. **[WASM Plugin Reference (ABI v2)](../reference/wasm-plugins.md)** — guest
-   exports, host imports, `flash-wasm-sdk`, and hot-swapping keymaps and UI
-   chrome.
-3. **[Luau Scripting Reference](../reference/plugins.md)** — zero-compile
-   configuration and workflow automation with `init.luau` and `plugins/*.luau`.
-4. **[Syntax Highlighting](syntax-highlighting.md)** — how highlighting flows
-   from keystroke to screen, the last-pattern-wins precedence rule, and its
-   guards.
-5. **[Implementation Status](../STATUS.md)** — bundled plugins, runtime
-   capabilities, and links to benchmarks.
-
-## Repository Map
-
-| Path | Role |
+| If you want to understand… | Start here |
 | --- | --- |
-| `crates/flash-core` | Minimal microkernel: rope (`Text`), `Transaction`, `Selection`, branching `History`, tiles/panels, owner-scoped registries, memoized UI provider hooks |
-| `crates/flash-wasm` | Fuel-metered `wasmi` host implementing Flash WASM ABI v2 (45+ host imports, `pump()` async callback delivery) |
-| `crates/flash-wasm-sdk` | Zero-boilerplate Rust guest SDK for compiling `wasm32-unknown-unknown` plugins |
-| `crates/flash-plugin` | Sandboxed Luau VM (`mlua`) for `init.luau` and quick scripts |
-| `crates/flash-syntax` | Off-thread Tree-sitter incremental syntax highlighting and text objects; Flash-owned queries in `queries/<language>/highlights.scm` |
-| `crates/flash-lsp` | Off-thread Language Server Protocol client and diagnostics pipeline |
-| `crates/flash-pick` | Off-thread SIMD fuzzy matcher (`frizbee`) and workspace walker |
-| `crates/flash-term` | Terminal renderer consuming plugin-provided `StatuslineLayout` and `CmdlineAppearance` |
-| `apps/flash` | Terminal frontend (`crossterm`), worker pool, and `WasmPlugins` manager |
-| `apps/flash-gui` | Hardware-accelerated `winit` + `wgpu` + `cosmic-text` GUI with floating pickers |
-| `wasm-plugins/` | 8 bundled WebAssembly plugins (`helix-mode`, `neovim-mode`, `chord-mode`, `workbench`, `quickfix`, `pickers`, `statusline`, `cmdline`) |
+| A keystroke, an edit, undo, or two views of the same file | [Architecture](architecture.md) |
+| Where `Space f` comes from, why plugins have owners, or how reload works | [Plugin lifecycle](plugin-lifecycle.md) |
+| Why a token has the wrong color, or how to add a language | [Syntax highlighting](syntax-highlighting.md) |
+
+New to the codebase? Read the architecture guide first, then follow the
+`Space f` trace in the plugin guide and the `print(x)` example in the syntax
+guide. Each follows one visible behavior into the source.
+
+## Where to look when changing Flash
+
+| Change | Start in |
+| --- | --- |
+| Text mutation, selection mapping, undo, panes, or editor state | [`crates/flash-core/`](../../crates/flash-core/) |
+| Plugin commands, bindings, or user-facing UI policy | [`wasm-plugins/`](../../wasm-plugins/) |
+| A new capability for WASM plugins | Define a general primitive in [`flash-core`](../../crates/flash-core/) as needed, expose it through [`flash-wasm`](../../crates/flash-wasm/) and [`flash-wasm-sdk`](../../crates/flash-wasm-sdk/), and update the [ABI reference](../reference/wasm-plugins.md) |
+| Personal configuration or scripted workflows | [`plugins/`](../../plugins/) and the [Luau reference](../reference/plugins.md) |
+| Terminal rendering or input | [`flash-term`](../../crates/flash-term/) and [`apps/flash`](../../apps/flash/) |
+| Desktop rendering or input | [`apps/flash-gui`](../../apps/flash-gui/) |
+| Parsing and highlight queries, language-server I/O, or fuzzy matching | [`flash-syntax`](../../crates/flash-syntax/), [`flash-lsp`](../../crates/flash-lsp/), or [`flash-pick`](../../crates/flash-pick/) respectively |
+
+For installation and first-use keys, see the [project README](../../README.md).
+For a feature inventory, see [Status](../STATUS.md). For the reasons behind
+design choices, see [Decisions](../DECISIONS.md). For latency numbers and how
+they were collected, see [Benchmarks](../../bench/results/README.md).

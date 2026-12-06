@@ -87,7 +87,7 @@ loading and how to edit copies of the [bundled scripts](plugins/).
 
 | Guide | What it covers |
 | --- | --- |
-| [Architecture](docs/study/architecture.md) | The editing kernel, plugin runtimes, and frontends |
+| [Study guides](docs/study/README.md) | Follow an edit, a plugin command, or a syntax highlight through the source |
 | [Feature status](docs/STATUS.md) | Implemented capabilities and bundled modules |
 | [Syntax highlighting](docs/study/syntax-highlighting.md) | Parsing, themes, and query development |
 | [WASM plugin SDK](docs/reference/wasm-plugins.md) | Plugin development and the host ABI |

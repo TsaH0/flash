@@ -1,222 +1,157 @@
-# Study: Syntax Highlighting in Flash
+# Syntax highlighting in Flash
 
-How Flash detects a language, parses documents, and styles text in both
-frontends. This guide also explains the query precedence rule and the tests
-that enforce it.
+[Study index](README.md) · [Architecture](architecture.md) · [Plugin lifecycle](plugin-lifecycle.md)
 
-## 1. The pipeline, end to end
+If `print(x)` has the wrong color, Flash may have picked the wrong
+language, the query may have assigned the wrong **capture** (a label such
+as `function.builtin`), or the theme gives that capture a different style than
+you expect. Start with `:language` to see the current document's language and,
+if highlighting is disabled, why. `:language python` explicitly selects Python;
+`:language none` explicitly selects no language.
 
+## How an edit reaches the screen
+
+```text
+Editor thread                          Syntax worker
+-------------                          -------------
+commit text + record edits
+queue a snapshot and windows -------> reuse or parse a Tree-sitter tree
+                                       run highlight queries in windows
+check result and update cache <------- return spans and their revision
+draw cached spans with theme styles
 ```
- keystroke ──► flash-core commit ──► SyntaxJob ──► flash-syntax worker
-                 (records edits)       (O(1) text     (parse, query,
-                                        snapshot)       flatten)
-                                                            │
- screen ◄── frontend renderer ◄── SpanCache ◄── SyntaxDone ┘
-            (style per scope)      (mapped through later edits)
-```
 
-1. **Detection** (`crates/flash-core/src/editor/syntax.rs`,
-   `detect_language`). An exact extension match wins, then a
-   case-insensitive one, then a first-line prefix (`#!/usr/bin/env python`).
-   The languages and their extensions come from
-   `crates/flash-syntax/src/grammars.rs`; both frontends register them at boot
-   (`apps/flash/src/main.rs` and `apps/flash-gui/src/backend.rs`).
-   `:language <name>` overrides detection.
+1. **Choose a language.** Both frontends register the languages in
+   [`grammars.rs`](../../crates/flash-syntax/src/grammars.rs). The
+   [core detection code](../../crates/flash-core/src/editor/syntax.rs) looks
+   for an exact extension first, then a case-insensitive extension, then a
+   registered first-line prefix (for example a Python shebang). An explicit
+   language choice overrides detection. A language can be selected even when
+   the `syntax` option or `syntax-max-bytes` limit disables highlighting.
+2. **Send a job.** The core records Tree-sitter edit coordinates at commit
+   time, when it can describe the text before and after the edit. A
+   `SyntaxJob` carries a cheap rope snapshot, pending edits, and the byte
+   windows around visible views or a picker preview. These windows restrict
+   the query work; the parser still sees the document. Already requested
+   windows at the same revision don't need another job.
+3. **Coalesce and parse.** The [worker](../../crates/flash-syntax/src/worker.rs)
+   keeps at most one waiting job per document. Coalescing can carry forward a
+   continuous chain of edits; if the chain can't be reused, the worker can
+   parse from scratch. A running parse isn't cancelled just because a newer
+   edit arrives, so steady typing doesn't prevent all results. In
+   [`parse.rs`](../../crates/flash-syntax/src/parse.rs), the worker reads rope
+   chunks directly. It can reparse incrementally when the language is the
+   same and the edit batch starts at the cached tree's revision. On a scroll
+   with no edits it can query new windows without reparsing.
+4. **Query and flatten.** [`highlight.rs`](../../crates/flash-syntax/src/highlight.rs)
+   queries each window and turns captures into ordered, non-overlapping
+   spans. A window that exceeds Tree-sitter's match limit is retried with a
+   larger limit, up to a cap. A span only identifies a byte range and a
+   capture; it doesn't specify a color.
+5. **Install and draw.** The core rejects results from obsolete syntax
+   sessions and can map a slightly older result through subsequent edits.
+   Results that are too expensive or no longer possible to map are dropped.
+   The [`SpanCache`](../../crates/flash-core/src/syntax/cache.rs) replaces spans
+   in the result's windows without clearing unrelated windows. Both
+   frontends draw those cached spans using `syntax.<capture>` styles. Missing
+   scopes fall back by prefix: `syntax.function.builtin` can use
+   `syntax.function` if the theme has no built-in-specific style.
 
-2. **Recording edits** (`crates/flash-core/src/syntax/mod.rs`). Each
-   commit records its edits in Tree-sitter's coordinates (byte offsets and
-   `(row, column)` points, before and after). Only the committing thread
-   has both texts at hand, so this cannot happen on the worker.
+## Which capture wins?
 
-3. **Asking for highlights** (`queue_syntax_jobs` in
-   `editor/syntax.rs`). Per document, the editor computes the byte
-   *windows* to highlight: the lines around each view (at most
-   `WINDOW_BEFORE` + `WINDOW_AFTER` bytes, 32 KiB + 64 KiB), plus a
-   picker preview's. If those windows at this revision were already asked
-   for, nothing is sent. Otherwise a `SyntaxJob` carries the pending
-   edits, an O(1) rope snapshot of the text, and the windows.
-
-4. **The worker** (`crates/flash-syntax/src/worker.rs`). One thread, one
-   latest-wins slot per document. A new job for a document whose job has
-   not started yet *merges* into it (edits concatenated, windows mapped
-   through the edits), so the tree never misses an edit. A running parse
-   is cancelled when the document closes or the worker stops, not for a
-   newer revision: cancelling on every key would starve a big file whose parse
-   never finishes between keystrokes.
-
-5. **Parsing** (`parse.rs`). If the job's edits start at the worker's last
-   tree, the tree is edited and reparsed incrementally (cheap). Otherwise
-   it is parsed from scratch. Text is fed from the rope's chunks, so no
-   copy of the document is made.
-
-6. **Querying** (`highlight.rs`, `highlight`). The language's highlight
-   query runs over each window with a `QueryCursor`. A window whose matches
-   overflow the cursor's match limit is rerun with a larger limit (×8,
-   up to 2¹⁷). This reduces dropped matches without removing the upper bound.
-
-7. **Flattening** (`flatten`). Captures nest (a string inside a call
-   inside a function) and several patterns can capture one node. Flatten
-   turns them into sorted, disjoint spans: inside a node, an inner node's
-   capture wins; for one node, the capture with the lowest *rank* wins.
-   The rank encodes the precedence rule (section 2).
-
-8. **Installing** (`highlights_done` in `editor/syntax.rs`;
-   `crates/flash-core/src/syntax/cache.rs`). The result is for an older
-   revision if the user kept typing. Its spans are mapped through every
-   commit since (starts move past text inserted at them, ends stay before
-   it), unless that would cost more than `STALE_MAP_BUDGET` steps, in
-   which case the result is dropped and a fresh one is already on its way.
-   The `SpanCache` replaces spans inside the result's windows and keeps
-   those outside, so scrolling away and back never blanks valid colors.
-
-9. **Drawing.** The frontend uses cached spans. Capture `name` becomes theme
-   scope `syntax.name`; the theme falls back by prefix when an exact scope is
-   missing (for example, `syntax.function.method` → `syntax.function`).
-
-Parsing and query evaluation run on the syntax worker, with queries compiled
-lazily on first use. The main thread still records edits, queues jobs, and
-applies their results.
-
-## 2. The precedence rule, and why it was the root bug
-
-A query is a list of patterns. Often several match the same node. In
-Python, the name in `print(x)` matches:
+A grammar defines the tree's node types. A **query** matches patterns against
+that tree and labels the nodes it captures. In the
+[Python query](../../crates/flash-syntax/queries/python/highlights.scm), the
+following simplified patterns all match the `print` identifier in `print(x)`:
 
 ```scheme
-(identifier) @variable                             ; pattern 0
-((identifier) @constructor (#match? ...))          ; pattern 1 (not here)
-(call function: (identifier) @function)            ; pattern 5
-((call function: (identifier) @function.builtin)   ; pattern 6
-  (#any-of? @function.builtin "print" ...))
+(identifier) @variable
+(call function: (identifier) @function)
+((call function: (identifier) @function.builtin)
+ (#any-of? @function.builtin "print"))
 ```
 
-Which one colors `print`? There are two possible conventions:
+`print` gets `@function.builtin` because **the last matching pattern wins
+for the same node**. Put general fallbacks first and exceptions later. This
+is separate from nesting: when different node ranges overlap by containment,
+an inner capture covers its own range, and the outer capture can still style
+the surrounding text. Capture names don't get extra priority for being more
+specific or having more dots.
 
-| Rule | Query style it needs |
+Flash owns its highlight queries so all languages follow the same rule.
+Related grammars concatenate their queries in a fixed order; for example,
+C++ runs C's patterns followed by the C++ additions. See
+[ADR-006](../DECISIONS.md#adr-006-flash-owned-highlight-queries-last-pattern-wins)
+for why Flash dropped its earlier first-pattern and capture-tier heuristic.
+
+## Debug or change a query
+
+1. **Check detection.** Run `:language` on the actual file. If the language
+   is right, find its query (including any composed files) in the table below.
+2. **Check the node and match.** Look up the node in the grammar crate's
+   `src/node-types.json`. Read patterns from the end to find which one wins
+   for that node. When using a predicate, stick to Tree-sitter's evaluated
+   text predicates (`#eq?`, `#match?`, `#any-of?` and their supported variants).
+   An unhandled general predicate such as `#lua-match?` doesn't filter matches
+   in Flash.
+3. **Check the style.** A real highlight capture needs a `syntax.<capture>`
+   style or a usable prefix in the
+   [default config](../../crates/flash-core/src/editor/default-config.toml).
+   Helper captures like `@_method`, spell markers, and `@injection.*` or
+   `@local.*` bookkeeping aren't drawn as highlights.
+4. **Add a regression case.** In the [syntax tests](../../crates/flash-syntax/src/tests.rs),
+   add a row with `(file name, source, token, occurrence, expected capture)`
+   to `highlights_follow_the_last_pattern_rule` or
+   `added_languages_highlight_by_their_own_queries`. The test checks the
+   capture, not the theme's RGB values. Run the focused test to reproduce
+   the error, apply the query fix, then run the package suite:
+
+   ```sh
+   cargo test --locked -p flash-syntax highlights_follow_the_last_pattern_rule
+   cargo test --locked -p flash-syntax
+   ```
+
+The suite also checks that queries compile, that their predicates are evaluated,
+that every drawn capture resolves to a default style, and that incremental
+parsing agrees with a fresh parse.
+
+## Supported grammars
+
+Query directories below are relative to
+[`crates/flash-syntax/queries/`](../../crates/flash-syntax/queries/).
+[`grammars.rs`](../../crates/flash-syntax/src/grammars.rs) is the source of
+truth for extensions, aliases, and text-object query availability. Exact
+parser versions are pinned in the [workspace manifest](../../Cargo.toml).
+
+| Language | Highlight query directories, in order |
 | --- | --- |
-| **First** pattern wins | specific rules first, fallbacks last |
-| **Last** pattern wins | fallbacks first, specific rules last |
+| Rust | `rust/` |
+| TOML | `toml/` |
+| JSON / JSONC | `json/` |
+| C | `c/` |
+| C++ | `c/` + `cpp/` |
+| Python | `python/` |
+| JavaScript / JSX | `ecma/` + `javascript/` + `jsx/` |
+| TypeScript | `ecma/` + `typescript/` |
+| TSX | `ecma/` + `typescript/` + `jsx/` |
+| Go | `go/` |
+| Bash | `bash/` |
+| YAML | `yaml/` |
+| Luau / Lua | `luau/` |
 
-Tree-sitter's reference highlighter uses **last wins**: it keeps replacing
-the current capture with any later pattern's capture of the same node
-(`tree-sitter-highlight` 0.26.8, `highlight.rs`).
+To add a language, pin its parser in the workspace, add the dependency in
+[`flash-syntax/Cargo.toml`](../../crates/flash-syntax/Cargo.toml), register
+its grammar and detection rules, and add a Flash-owned query. Add a
+`[languages.<name>]` `comment-token` in the default config if the language
+supports comments, and add capture regression cases. See
+[ADR-007](../DECISIONS.md#adr-007-grammar-set-2026-12-04) for grammar choices.
 
-**What Flash did.** It used *first wins*, with an extra heuristic: a
-"specificity tier" (dotted names like `function.method` beat plain ones,
-which beat `variable`/`punctuation`/`operator`). The queries it ran were
-the ones shipped inside the grammar crates, and they disagree with each
-other:
+## What this pipeline doesn't do
 
-| Grammar query | Written for | Under first-wins + tiers |
-| --- | --- | --- |
-| Python | last wins (`(identifier) @variable` first) | `MAX_SIZE` → constructor, `def Bar` → constructor, `self` → variable |
-| C | last wins | `f->go()` → property, not function |
-| JSON | first wins | correct |
-| TOML | neither: `(pair (bare_key)) @property` captures the whole pair | every key → type |
-| Rust | last wins, but its constant regex ends in a stray `'` and never matches | `MAX_LEN` → constructor |
-
-No single rule could make all of them right, and the tier heuristic only
-moved the errors around.
-
-**The fix (ADR-006).**
-- `highlight()` ranks a capture by `precedence(pattern_index)`:
-  `u32::MAX - pattern_index`, so the last pattern has the lowest rank and
-  wins in `flatten`. The tier heuristic is gone.
-- Every language's query is owned by Flash, in
-  `crates/flash-syntax/queries/<language>/highlights.scm`, and written for
-  that one rule. The upstream bugs are fixed there: the Rust constant
-  regex, TOML keys, JSON keys, Python `self`/`cls`/classes/parameters.
-- Related grammars compose by concatenation, which the rule makes safe:
-  a later file overrides an earlier one.
-  - C++ = `c/` + `cpp/`
-  - JavaScript = `ecma/` + `javascript/` + `jsx/`
-  - TypeScript = `ecma/` + `typescript/`
-  - TSX = `ecma/` + `typescript/` + `jsx/`
-
-**Reading a query.** Scan from the bottom: the first pattern from the end
-that matches a node is the one you see. To make something more specific
-win, put it *below* the general rule.
-
-## 3. Two silent failure modes, and their guards
-
-**Predicates the binding does not evaluate.** The Rust binding evaluates
-`#eq?`, `#match?`, `#any-of?` (and their `not-`/`any-` forms). Any other
-predicate, such as `#lua-match?`, is kept as a "general predicate" and
-*not checked*: the pattern always matches. The Luau grammar's own query
-uses `#lua-match?`, so `((identifier) @type (#lua-match? @type "^[A-Z]"))`
-would have colored every name as a type.
-*Guard:* the test `highlight_queries_use_only_evaluated_predicates` fails
-for any pattern with a general predicate.
-
-**Captures that are not highlights.** Queries use helper captures that a
-predicate reads (`@_method`), spell-check markers (`@spell`), and
-injection or scope bookkeeping (`@injection.*`, `@local.*`). Drawn as
-highlights, a helper on the same node as a real capture can win and paint
-the token in an unstyled scope (`syntax._method`).
-*Guard:* `is_highlight()` in `highlight.rs` skips them. The Luau row for
-`string.match(...)` in `added_languages_highlight_by_their_own_queries`
-fails without it (it was checked both ways).
-
-**An unstyled capture draws as plain text.** The C query's `@delimiter`
-had no theme entry, so it was invisible as a bug.
-*Guard:* `every_capture_has_a_default_theme_style` checks every capture
-of every query against the default theme, prefix fallback included.
-
-## 4. The regression tables
-
-`crates/flash-syntax/src/tests.rs` holds the expected capture of
-concrete tokens:
-
-- `highlights_follow_the_last_pattern_rule`: Rust, Python, C, TOML, JSON
-  (each row was wrong before the fix);
-- `added_languages_highlight_by_their_own_queries`: C++, JavaScript/JSX,
-  TypeScript, Go, Bash, YAML, Luau.
-
-A row is `(file name, source, token, nth occurrence, expected capture)`.
-`capture_at` highlights the source as that file and returns the capture of
-the span containing the token. When you change a query, add a row for
-the token you meant to fix, and watch it fail first.
-
-## 5. Grammars (ADR-007)
-
-| Language | Crate (pinned) | Query |
-| --- | --- | --- |
-| Rust | `tree-sitter-rust` 0.24.2 | `rust/` |
-| TOML | `tree-sitter-toml-ng` 0.7.0 | `toml/` |
-| JSON / JSONC | `tree-sitter-json` 0.24.8 | `json/` |
-| C | `tree-sitter-c` 0.24.2 | `c/` |
-| C++ | `tree-sitter-cpp` 0.23.4 | `c/` + `cpp/` |
-| Python | `tree-sitter-python` 0.25.0 | `python/` |
-| JavaScript / JSX | `tree-sitter-javascript` 0.25.0 | `ecma/` + `javascript/` + `jsx/` |
-| TypeScript, TSX | `tree-sitter-typescript` 0.23.2 | `ecma/` + `typescript/` (+ `jsx/`) |
-| Go | `tree-sitter-go` 0.25.0 | `go/` |
-| Bash | `tree-sitter-bash` 0.25.1 | `bash/` |
-| YAML | `tree-sitter-yaml` 0.7.2 | `yaml/` |
-| Luau, Lua | `tree-sitter-luau` 1.2.0 | `luau/` |
-
-All resolve to `tree-sitter-language` 0.1.7, which the workspace pins so
-the grammars stay buildable with the declared minimum Rust. Before this
-audit, C++ was parsed with the C grammar, which cannot parse classes,
-namespaces or templates. The queries are adapted from the grammars' own
-MIT-licensed queries (`LICENSES/MIT-tree-sitter-queries.txt`).
-
-**Adding a language:**
-1. Pin the crate in the workspace `Cargo.toml`.
-2. Add it to `crates/flash-syntax/Cargo.toml`.
-3. Add a `Grammar` to `grammars.rs`.
-4. Write `queries/<name>/highlights.scm`, fallbacks first. List the node
-   names from the crate's `src/node-types.json`: a misspelt one fails
-   `every_grammar_parses_and_its_query_compiles`.
-5. Add `[languages.<name>] comment-token` in `default-config.toml`, unless
-   the language has no comments (JSON deliberately has none).
-6. Add rows to a regression table.
-
-## 6. Current limitations
-
-- **No language injection.** The worker parses one language per document;
-  an embedded language is not parsed separately.
-- **No semantic tokens.** Tree-sitter queries color syntax. They do not use
-  language-server symbol resolution to distinguish names that look alike.
-- **No basename detection.** Automatic detection uses extensions and
-  first-line prefixes, not exact filenames. Use `:language <name>` to set
-  the language explicitly.
+- **Language injection:** Flash doesn't start a second parser for an embedded
+  language inside a document.
+- **Semantic tokens:** These colors come from syntax queries, not from a
+  language server resolving symbols. LSP is a separate pipeline.
+- **Basename detection:** Automatic detection uses extensions and first-line
+  prefixes, not a filename such as `Makefile`. Use `:language <name>` to
+  select a supported language manually.
