@@ -913,6 +913,11 @@ already in `# %%` form gets the same cell view with `nb-open`.
   (nbformat 4.5), cell metadata, attachments and outputs are kept, and
   follow cells inserted, deleted and moved. The format plugin leaves such
   a buffer alone (`ed:saves_claimed`).
+- **Speed:** a key or a cursor move in a notebook costs the plugin no
+  copy of the buffer: the cells are found again and redrawn 150 ms after
+  editing pauses, and 30 ms after the cursor enters another cell. A
+  notebook is converted and drawn from timers, on the command fuel budget
+  (a 400 KB notebook opens in about 50 ms).
 - **Running:** a cell runs as its own `python3` process (or `colab exec`
   on a Colab runtime picked with `space n k`), with a 2-minute limit;
   cells do not share state.

@@ -802,6 +802,18 @@ fn load_jupyter(ed: &mut Editor) {
     );
 }
 
+/// Lets `ms` pass on the editor's clock and serves the WASM plugins'
+/// timers and answers, as a few turns of the event loop do (a timer may
+/// set another, due at once).
+fn wait_ms(ed: &mut Editor, wasm: &WasmPlugins, ms: u64) {
+    let now = ed.now().saturating_add(std::time::Duration::from_millis(ms));
+    for _ in 0..3 {
+        let _ = ed.tick_at(now);
+        let _ = wasm.pump(ed);
+        let _ = ed.flush_events();
+    }
+}
+
 fn notebook_saved(ed: &mut Editor, doc: flash_core::DocumentId) -> serde_json::Value {
     let text = ed
         .save_text(doc)
@@ -913,6 +925,9 @@ fn opening_a_notebook_shows_its_cells_and_undo_keeps_it_valid() {
     let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
     let doc = ed.view(view).unwrap().doc();
     let _ = ed.flush_events();
+    // Shown as cells from a timer due at once (the event's own fuel is
+    // for a frame, not a notebook).
+    wait_ms(&mut ed, &wasm, 0);
     assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
     assert!(ed.saves_claimed(doc));
 
@@ -1001,6 +1016,7 @@ fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
     assert!(!status_row(&ed).contains(" py:"), "{}", status_row(&ed));
     ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
     let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
     assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
 
     // A variable set later (as colab does on connecting) shows at the
@@ -1009,4 +1025,115 @@ fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
     assert!(status_row(&ed).contains(" Colab:T4 "), "{}", status_row(&ed));
     ed.set_global_var("colab.active_hw", "").unwrap();
     assert!(!status_row(&ed).contains("Colab:"), "{}", status_row(&ed));
+}
+
+/// A notebook of `cells` code cells of `lines` lines each.
+fn big_notebook(cells: usize, lines: usize) -> String {
+    let body: Vec<String> = (0..lines).map(|i| format!("x_{i} = {i} * 2\n")).collect();
+    let cell = serde_json::json!({
+        "cell_type": "code", "execution_count": null, "metadata": {},
+        "outputs": [], "source": body,
+    });
+    serde_json::json!({
+        "cells": vec![cell; cells],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 4,
+    })
+    .to_string()
+}
+
+/// The `decorate_lines` sign on `line` of the focused buffer, if any.
+fn sign_on(ed: &Editor, line: usize) -> Option<char> {
+    let view = ed.focus().unwrap();
+    let doc = ed.view_document(view).unwrap().1;
+    let text = doc.text();
+    let at = text.line_range(line).unwrap().start;
+    let mut sign = None;
+    doc.markers().for_each_in(at..=at, |m| {
+        if text.line_of_offset(m.start).ok() == Some(line)
+            && let Some(s) = doc.markers().decor(m.id).and_then(|d| d.sign)
+        {
+            sign = Some(s.ch);
+        }
+    });
+    sign
+}
+
+/// Follow-up to the notebook plugin: every key in a notebook copied the
+/// whole buffer into the plugin, found every cell again and redrew a
+/// decoration per line (an 84 KB notebook: 2 ms a cursor move, 4 ms a
+/// typed key), and a notebook past a few kilobytes was never shown as
+/// cells on open: that ran in the event's per-frame fuel. Now an edit
+/// redraws once editing pauses, a move uses the cells found last, and the
+/// open runs from a timer on the command budget.
+#[test]
+fn large_notebooks_open_as_cells_and_keys_stay_fast() {
+    let budget_us = if cfg!(debug_assertions) { 20_000 } else { 200 };
+    for (cells, lines) in [(200, 20), (500, 40)] {
+        let mut ed = Editor::new_minimal(120, 40);
+        let mut wasm = WasmPlugins::new(Default::default(), None);
+        wasm.boot(&mut ed);
+        load_jupyter(&mut ed);
+        let json = big_notebook(cells, lines);
+        let view = ed.open_document(Document::new(Text::from(json.as_str()), Some("big.ipynb".into())));
+        let doc = ed.view(view).unwrap().doc();
+        let _ = ed.flush_events();
+        let t = Instant::now();
+        wait_ms(&mut ed, &wasm, 0);
+        let open = t.elapsed();
+        assert!(text(&ed).starts_with("# %% [code]\nx_0 = 0 * 2\n"), "{cells}x{lines}: {}", ed.message());
+        assert_eq!(text(&ed).matches("# %% [code]").count(), cells);
+        assert!(ed.saves_claimed(doc));
+        assert_eq!(sign_on(&ed, 0), Some('▶'), "the first cell is active");
+        assert_eq!(sign_on(&ed, 1), Some('▌'));
+        assert_eq!(sign_on(&ed, lines + 3), Some('│'), "the second cell's body");
+
+        let n = 100u32;
+        let t = Instant::now();
+        for _ in 0..n {
+            press(&mut ed, "j");
+            let _ = ed.flush_events();
+        }
+        let per_move = t.elapsed() / n;
+        press(&mut ed, "i");
+        let t = Instant::now();
+        for _ in 0..n {
+            press(&mut ed, "a");
+            let _ = ed.flush_events();
+        }
+        let per_key = t.elapsed() / n;
+        press(&mut ed, "esc");
+        // Editing paused: the cells are redrawn with the cursor's cell
+        // (line 100; a cell is its header, its lines and a blank line)
+        // active.
+        let t = Instant::now();
+        wait_ms(&mut ed, &wasm, 200);
+        let redraw = t.elapsed();
+        let header = 100 / (lines + 2) * (lines + 2);
+        assert_eq!(sign_on(&ed, header + 1), Some('▌'), "{cells}x{lines}");
+        assert_eq!(sign_on(&ed, 1), Some('│'));
+        assert!(text(&ed).contains(&"a".repeat(n as usize)));
+        // The save still writes the notebook, with the typed text.
+        let saved = notebook_saved(&mut ed, doc);
+        assert_eq!(saved["cells"].as_array().unwrap().len(), cells);
+        // Into the last cell, then away before its redraw, and back: the
+        // notebook is redrawn with that cell active (`view-focus`), on the
+        // command budget.
+        let last_header = (cells - 1) * (lines + 2);
+        let at = ed.document(doc).unwrap().text().line_range(last_header + 1).unwrap().start;
+        ed.set_selection(view, flash_core::Selection::point(at)).unwrap();
+        let _ = ed.flush_events();
+        ed.open_document(Document::new(Text::from("x = 1\n"), Some("other.py".into())));
+        let _ = ed.flush_events();
+        ed.set_focus(view).unwrap();
+        let _ = ed.flush_events();
+        wait_ms(&mut ed, &wasm, 0);
+        assert_eq!(sign_on(&ed, last_header + 1), Some('▌'), "{cells}x{lines}: redrawn on return");
+        assert_eq!(sign_on(&ed, header + 1), Some('│'));
+        println!(
+            "notebook {cells}x{lines} ({} KB): open {open:?}, move {per_move:?}, key {per_key:?}, redraw {redraw:?}",
+            json.len() / 1024
+        );
+        assert!(per_move.as_micros() < budget_us, "a move took {per_move:?}");
+        assert!(per_key.as_micros() < budget_us, "a key took {per_key:?}");
+    }
 }
