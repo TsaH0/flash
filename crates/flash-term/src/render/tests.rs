@@ -2733,6 +2733,106 @@ fn a_place_in_a_file_previews_with_its_line_highlighted() {
     assert!(s.row(3).contains("┬─ f.rs ──"), "{:?}", s.row(3));
 }
 
+/// A language server place on `line`..`end_line` (bytes `open` in an open
+/// document, if given).
+fn lsp_place(
+    path: &str,
+    open: Option<(flash_core::DocumentId, flash_core::Revision, usize, usize)>,
+    (line, character): (u32, u32),
+    (end_line, end_character): (u32, u32),
+) -> flash_core::lsp::Location {
+    flash_core::lsp::Location {
+        path: PathBuf::from(path),
+        open: open.map(|(d, r, start, _)| (d, r, start)),
+        line,
+        character,
+        utf16: false,
+        end: Some(flash_core::lsp::LocationEnd {
+            line: end_line,
+            character: end_character,
+            offset: open.map(|(.., end)| end),
+        }),
+    }
+}
+
+/// The preview's text on screen row `y` (from column 41).
+fn preview_text(s: &Screen, y: usize) -> String {
+    s.cells[y][41..].iter().collect()
+}
+
+/// The preview rows whose text starts with each of `want`.
+fn preview_rows(s: &Screen, want: &[&str]) -> Vec<usize> {
+    want.iter()
+        .map(|w| {
+            (4..22)
+                .find(|&y| preview_text(s, y).starts_with(w))
+                .unwrap_or_else(|| panic!("{w:?} shown"))
+        })
+        .collect()
+}
+
+/// `space s` (owner request 2026-12-06): a symbol's preview highlights all
+/// of it, a function's every line, in a file not open; a line its range
+/// only ends at the start of is not.
+#[test]
+fn a_symbol_in_a_file_previews_with_all_its_lines_highlighted() {
+    use flash_core::picker::{PickTarget, PickerItem, Preview};
+    let name = lsp_place("/w/f.rs", None, (1, 3), (1, 4));
+    let whole = lsp_place("/w/f.rs", None, (1, 0), (4, 0));
+    let mut ed = listing_picker(vec![PickerItem {
+        label: "f".into(),
+        detail: "function".into(),
+        target: PickTarget::Lsp(name, Some(Box::new(whole))),
+    }]);
+    let text = "zero\nfn f() {\n    x\n}\nafter\n";
+    previewed(&mut ed, "/w/f.rs", Preview::Text(Text::from(text)));
+    let s = screen(&ed);
+    let rows = preview_rows(&s, &["zero", "fn f() {", "    x", "}", "after"]);
+    let lit = |y: usize| s.reversed[y][41..78].iter().all(|&c| c);
+    assert!(!s.reversed[rows[0]][41], "the line above is not");
+    assert!(rows[1..4].iter().all(|&y| lit(y)), "all of `f`");
+    assert!(!s.reversed[rows[4]][41], "the end's line is not");
+}
+
+/// In an open document, a symbol taller than the preview shows from its
+/// first line, every row highlighted.
+#[test]
+fn a_long_symbol_in_an_open_document_previews_from_its_first_line() {
+    use flash_core::picker::{PickTarget, PickerItem};
+    let mut ed = Editor::new(80, 24);
+    ed.set_working_dir(Some(PathBuf::from("/w")));
+    let mut text = String::from("before\nfn long() {\n");
+    for i in 0..40 {
+        text.push_str(&format!("    s{i}\n"));
+    }
+    text.push_str("}\n");
+    let len = text.len();
+    let doc = ed.open(Text::from(text.as_str()), Some("/w/l.rs".into()));
+    ed.open_view(doc).unwrap();
+    let rev = ed.document(doc).unwrap().revision();
+    let name = lsp_place("/w/l.rs", Some((doc, rev, 10, 14)), (1, 3), (1, 7));
+    let whole = lsp_place("/w/l.rs", Some((doc, rev, 7, len - 1)), (1, 0), (42, 1));
+    keys(&mut ed, "space f");
+    let walk = take_walk(&mut ed);
+    let item = PickerItem {
+        label: "long".into(),
+        detail: "function".into(),
+        target: PickTarget::Lsp(name, Some(Box::new(whole))),
+    };
+    ed.picker_items(walk.picker, walk.source, vec![item]);
+    answer_picker(&mut ed);
+    let s = screen(&ed);
+    let top = preview_rows(&s, &["fn long() {"])[0];
+    assert_eq!(top, 4, "the first line at the top");
+    let body: Vec<usize> = (top + 1..22)
+        .filter(|&y| preview_text(&s, y).starts_with("    s"))
+        .collect();
+    assert!(body.len() >= 15, "the preview is filled with it: {body:?}");
+    for y in std::iter::once(top).chain(body) {
+        assert!(s.reversed[y][41..78].iter().all(|&c| c), "row {y}");
+    }
+}
+
 #[test]
 fn no_matches_and_a_listing_walk_say_so_in_the_list() {
     use flash_core::picker::{PickTarget, PickerItem};

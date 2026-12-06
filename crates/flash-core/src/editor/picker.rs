@@ -509,7 +509,7 @@ impl Editor {
             } => Some((path.clone(), *line_col)),
             // A file not open: loaded, then the cursor goes to the
             // location's start as for a definition.
-            PickTarget::Lsp(location) if self.lsp_range_now(location).is_none() => {
+            PickTarget::Lsp(location, _) if self.lsp_range_now(location).is_none() => {
                 self.await_lsp_goto(location);
                 Some((location.path.clone(), None))
             }
@@ -583,7 +583,7 @@ impl Editor {
                 Ok(self.select_in(view, Selection::single(Range::new(ends[0], ends[1]))))
             }
             PickTarget::Place { .. } => Err(self.notify("that location is gone")),
-            PickTarget::Lsp(location) => {
+            PickTarget::Lsp(location, _) => {
                 let Some((doc, range)) = self.lsp_range_now(&location) else {
                     return Err(self.notify("that location is gone"));
                 };
@@ -965,7 +965,7 @@ impl Editor {
         PickerItem {
             label: symbol.name,
             detail,
-            target: PickTarget::Lsp(symbol.location),
+            target: PickTarget::Lsp(symbol.location, symbol.extent.map(Box::new)),
         }
     }
 
@@ -984,7 +984,7 @@ impl Editor {
         PickerItem {
             label,
             detail,
-            target: PickTarget::Lsp(location),
+            target: PickTarget::Lsp(location, None),
         }
     }
 
@@ -1165,13 +1165,17 @@ impl Editor {
     }
 
     /// Where the open picker's current row previews an open document: the
-    /// document, the byte its preview centers on, and the view whose
-    /// options it is drawn with (the focused view if it shows the
-    /// document, else any). A place found at an earlier revision is mapped
-    /// to the current text, as accepting it is (owner review of 12c: the
-    /// preview showed the old offset's line). `None` for a file preview,
-    /// a command, or no picker.
-    pub fn picker_preview_place(&self) -> Option<(DocumentId, usize, Option<ViewId>)> {
+    /// document, the bytes its preview shows and highlights (empty at the
+    /// place for most rows; a symbol's whole extent, so a function's
+    /// lines all show as the one picked), and the view whose options it
+    /// is drawn with (the focused view if it shows the document, else
+    /// any). A place found at an earlier revision is mapped to the current
+    /// text, as accepting it is (owner review of 12c: the preview showed
+    /// the old offset's line). `None` for a file preview, a command, or no
+    /// picker.
+    pub fn picker_preview_place(
+        &self,
+    ) -> Option<(DocumentId, std::ops::Range<usize>, Option<ViewId>)> {
         let picker = self.picker.as_ref()?;
         let item = picker.item(picker.cursor())?;
         let view_of = |doc| {
@@ -1192,29 +1196,43 @@ impl Editor {
                 .ok()?;
             Some(at[0])
         };
-        let (doc, at) = match item.target {
+        let (doc, span) = match item.target {
             PickTarget::Document(doc) => {
                 // Where the focused view (else any view) has its cursor.
                 let at = view_of(doc).and_then(|v| self.cursor_position(v));
-                (doc, at.unwrap_or(0))
+                let at = at.unwrap_or(0);
+                (doc, at..at)
             }
             PickTarget::Jump { doc, marker, view } => {
-                (doc, self.picker_jump_cursor(view, doc, marker)?)
+                let at = self.picker_jump_cursor(view, doc, marker)?;
+                (doc, at..at)
             }
             PickTarget::Place {
                 open: Some((doc, revision)),
                 ref range,
                 ..
-            } => (doc, mapped(doc, revision, range.start)?),
-            // As accepting it finds it: in an open document, mapped.
-            PickTarget::Lsp(ref l) => {
+            } => {
+                let at = mapped(doc, revision, range.start)?;
+                (doc, at..at)
+            }
+            // As accepting it finds it: in an open document, mapped. A
+            // symbol shows all of itself if its extent is in that document.
+            PickTarget::Lsp(ref l, ref extent) => {
                 let (doc, range) = self.lsp_range_now(l)?;
-                (doc, range.start)
+                let whole = extent
+                    .as_deref()
+                    .and_then(|e| self.lsp_range_now(e))
+                    .filter(|&(d, _)| d == doc);
+                match whole {
+                    Some((_, whole)) => (doc, whole),
+                    None => (doc, range.start..range.start),
+                }
             }
             _ => return None,
         };
-        let text = self.documents.get(doc)?.text();
-        Some((doc, at.min(text.byte_len()), view_of(doc)))
+        let len = self.documents.get(doc)?.text().byte_len();
+        let span = span.start.min(len)..span.end.min(len);
+        Some((doc, span, view_of(doc)))
     }
 }
 

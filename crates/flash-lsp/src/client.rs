@@ -1548,11 +1548,15 @@ impl Manager {
                     .filter_map(|raw| {
                         let uri = raw.uri.unwrap_or(&d.uri);
                         let location = self.place(uri, raw.range, encoding, Some(&snapshot))?;
+                        let extent = raw
+                            .extent
+                            .and_then(|r| self.place(uri, r, encoding, Some(&snapshot)));
                         Some(Symbol {
                             name: raw.name,
                             kind: raw.kind,
                             container: raw.container,
                             location,
+                            extent,
                         })
                     })
                     .collect();
@@ -2015,7 +2019,7 @@ struct Snapshot<'a> {
 }
 
 /// A symbol from a reply before conversion: its file (`None`: the call's
-/// document) and the range to go to.
+/// document), the range to go to, and the range of all of it.
 #[derive(Debug, PartialEq)]
 struct RawSymbol<'a> {
     name: String,
@@ -2023,14 +2027,16 @@ struct RawSymbol<'a> {
     container: Option<String>,
     uri: Option<&'a str>,
     range: &'a Value,
+    extent: Option<&'a Value>,
 }
 
 /// The symbols of a `documentSymbol` or `workspace/symbol` answer, in
 /// order: a nested `DocumentSymbol` tree flattened depth first, each
 /// child with its parent's name as its container and its name's range
-/// (`selectionRange`, as Helix); a flat `SymbolInformation` with its
-/// `containerName` and location's range. An entry without a range (a
-/// `WorkspaceSymbol` whose location is only a URI) is skipped.
+/// (`selectionRange`, as Helix) and its whole `range` as its extent; a
+/// flat `SymbolInformation` with its `containerName` and location's range
+/// (which LSP has span the whole symbol) as both. An entry without a range
+/// (a `WorkspaceSymbol` whose location is only a URI) is skipped.
 fn flatten_symbols(result: &Value) -> Vec<RawSymbol<'_>> {
     let top = result.as_array().map_or(&[][..], Vec::as_slice);
     let mut out = Vec::new();
@@ -2049,6 +2055,7 @@ fn flatten_symbols(result: &Value) -> Vec<RawSymbol<'_>> {
                     container: v["containerName"].as_str().map(str::to_owned),
                     uri: location["uri"].as_str(),
                     range: &location["range"],
+                    extent: Some(&location["range"]),
                 });
             }
             continue;
@@ -2060,6 +2067,7 @@ fn flatten_symbols(result: &Value) -> Vec<RawSymbol<'_>> {
                 container: parent.map(str::to_owned),
                 uri: None,
                 range,
+                extent: v.get("range"),
             });
         }
         if let Some(children) = v["children"].as_array() {
@@ -2569,6 +2577,31 @@ mod tests {
             ("f", Some("m"), Some("file:///w/b.rs"))
         );
         assert!(flatten_symbols(&Value::Null).is_empty());
+    }
+
+    /// Each symbol keeps its whole range (what a picker preview
+    /// highlights): a nested one's `range`, a flat one's location's.
+    #[test]
+    fn symbols_keep_their_whole_extent() {
+        let nested = json!([
+            { "name": "f", "kind": 12, "range": range(0, 0, 4, 1),
+              "selectionRange": range(0, 3, 0, 4),
+              "children": [
+                { "name": "x", "kind": 13, "range": range(1, 8, 1, 9) }
+              ] }
+        ]);
+        let got = flatten_symbols(&nested);
+        assert_eq!(got[0].range, &range(0, 3, 0, 4));
+        assert_eq!(got[0].extent, Some(&range(0, 0, 4, 1)));
+        // Only a range: it is both.
+        assert_eq!(got[1].range, &range(1, 8, 1, 9));
+        assert_eq!(got[1].extent, Some(&range(1, 8, 1, 9)));
+        let flat = json!([
+            { "name": "g", "kind": 12,
+              "location": { "uri": "file:///w/b.rs", "range": range(2, 0, 7, 1) } }
+        ]);
+        let got = flatten_symbols(&flat);
+        assert_eq!(got[0].extent, Some(&range(2, 0, 7, 1)));
     }
 
     /// Owner audit: a line or character past `u32::MAX` was truncated

@@ -10,7 +10,8 @@
 //! (and unless `C-t` hid it) the right half previews the current item
 //! under its name: an open document's text, with the target line centered
 //! and highlighted for an item that names a line (a jump, a place, a
-//! language server location). A box too small for its border or inset
+//! language server location), or all of a symbol's lines (a function's
+//! body, `space s`). A box too small for its border or inset
 //! drops them, so even a 20 × 4 terminal shows the query.
 
 use flash_core::Text;
@@ -171,7 +172,7 @@ pub fn preview_title(editor: &Editor, item: &PickerItem) -> String {
     };
     let path = match &item.target {
         PickTarget::Place { path, .. } | PickTarget::Path(path) => Some(path.as_path()),
-        PickTarget::Lsp(l) => Some(l.path.as_path()),
+        PickTarget::Lsp(l, _) => Some(l.path.as_path()),
         _ => None,
     };
     let path = path.or_else(|| editor.document(doc?)?.path());
@@ -351,10 +352,10 @@ fn draw_label(
 }
 
 /// The preview of `item` in the cells `left..right` × `top..bottom`: an
-/// open document's or a read file's lines, its target line centered
-/// (kept from scrolling above the first line), or a read file's
-/// placeholder (`<Binary file>` and the rest) in the middle. A file not
-/// read yet shows nothing.
+/// open document's or a read file's lines, its target lines centered if
+/// they fit, else shown from the first (kept from scrolling above the
+/// document's first line), or a read file's placeholder (`<Binary file>`
+/// and the rest) in the middle. A file not read yet shows nothing.
 fn draw_preview(
     grid: &mut Grid,
     editor: &Editor,
@@ -367,14 +368,14 @@ fn draw_preview(
     if height == 0 || right <= left {
         return;
     }
-    let (text, line, tab, doc, own) = match preview_of(editor, picker, &item.target) {
+    let (text, lines, tab, doc, own) = match preview_of(editor, picker, &item.target) {
         Some(Shown::Lines {
             text,
-            line,
+            lines,
             tab,
             doc,
             spans,
-        }) => (text, line, usize::from(tab.get()), doc, spans),
+        }) => (text, lines, usize::from(tab.get()), doc, spans),
         Some(Shown::Placeholder(alt)) => {
             let cells = text_width(alt).min(usize::from(right - left)) as u16;
             let x = left + (right - left - cells) / 2;
@@ -383,16 +384,22 @@ fn draw_preview(
         }
         None => return,
     };
-    let first = line.saturating_sub(height / 2);
+    // Centered if they fit (one line: half a preview above it), else
+    // from the first.
+    let span = lines.end() - lines.start() + 1;
+    let first = lines
+        .start()
+        .saturating_sub((height + 1).saturating_sub(span) / 2);
     // An item that names a line highlights it (not a buffer or a file).
     let highlight = matches!(
         item.target,
-        PickTarget::Jump { .. } | PickTarget::Place { .. } | PickTarget::Lsp(_)
+        PickTarget::Jump { .. } | PickTarget::Place { .. } | PickTarget::Lsp(..)
     );
     let cells = usize::from(right - left);
     for (i, n) in (first..text.line_count()).take(height).enumerate() {
         let y = top + i as u16;
-        let style = if highlight && n == line {
+        let lit = highlight && lines.contains(&n);
+        let style = if lit {
             let style = ui.popup.patch(ui.selection);
             grid.fill(left, y, right, style);
             style
@@ -413,7 +420,7 @@ fn draw_preview(
                     .get(i)
                     .filter(|s| s.start <= at)
                     .map_or(style, |s| style.patch(editor.scope_style(s.scope)));
-                if highlight && n == line {
+                if lit {
                     ink.bg = style.bg;
                 }
                 let x = left + col as u16;
@@ -436,13 +443,14 @@ fn spans_in(list: &[SyntaxSpan], range: std::ops::Range<usize>) -> &[SyntaxSpan]
 
 /// What a preview shows.
 enum Shown<'a> {
-    /// Text, and the line to center; its highlights are the document's,
-    /// or `spans` (a file not open, a plugin item's text: Stage 13e).
+    /// Text, and the lines to center (the target's: one, or a symbol's
+    /// all); its highlights are the document's, or `spans` (a file not
+    /// open, a plugin item's text: Stage 13e).
     Lines {
         text: &'a Text,
         doc: Option<&'a flash_core::Document>,
         spans: &'a [SyntaxSpan],
-        line: usize,
+        lines: std::ops::RangeInclusive<usize>,
         tab: std::num::NonZeroU8,
     },
     Placeholder(&'static str),
@@ -456,10 +464,16 @@ fn preview_of<'a>(
     picker: &'a Picker,
     target: &PickTarget,
 ) -> Option<Shown<'a>> {
-    if let Some((doc, at, view)) = editor.picker_preview_place() {
+    if let Some((doc, span, view)) = editor.picker_preview_place() {
         let document = editor.document(doc)?;
         let text = document.text();
-        let line = text.line_of_offset(at).unwrap_or(0);
+        let line = text.line_of_offset(span.start).unwrap_or(0);
+        // The line of the span's last byte: an end at a line's start does
+        // not take that line.
+        let last = match span.end.checked_sub(1) {
+            Some(end) if !span.is_empty() => text.line_of_offset(end).unwrap_or(line),
+            _ => line,
+        };
         let tab = match editor
             .options()
             .get(flash_core::OptionId::TAB_WIDTH, view, Some(doc))
@@ -474,7 +488,7 @@ fn preview_of<'a>(
             text,
             doc: Some(document),
             spans: &[],
-            line,
+            lines: line..=last.max(line),
             tab,
         });
     }
@@ -484,16 +498,16 @@ fn preview_of<'a>(
             text,
             doc: None,
             spans: editor.picker_preview_text_spans(),
-            line: 0,
+            lines: 0..=0,
             tab: editor.tab_width(),
         });
     }
-    let in_file = |path: &std::path::Path, line: usize| match picker.preview_of(path)? {
+    let in_file = |path: &std::path::Path, lines| match picker.preview_of(path)? {
         Preview::Text(text) => Some(Shown::Lines {
             text,
             doc: None,
             spans: picker.preview_spans(path),
-            line,
+            lines,
             tab: editor.tab_width(),
         }),
         other => other.placeholder().map(Shown::Placeholder),
@@ -504,14 +518,34 @@ fn preview_of<'a>(
             open: None,
             line_col,
             ..
-        } => in_file(
-            path,
-            line_col.map_or(0, |lc| lc.line.saturating_sub(1) as usize),
-        ),
-        PickTarget::Path(path) => in_file(path, 0),
-        PickTarget::Lsp(l) => in_file(&l.path, l.line as usize),
+        } => {
+            let line = line_col.map_or(0, |lc| lc.line.saturating_sub(1) as usize);
+            in_file(path, line..=line)
+        }
+        PickTarget::Path(path) => in_file(path, 0..=0),
+        PickTarget::Lsp(l, extent) => in_file(&l.path, lsp_lines(l, extent.as_deref())),
         _ => None,
     }
+}
+
+/// The lines a language server place previews in a file not open: a
+/// symbol's whole extent (but not a line its range only ends at the
+/// start of), else the place's own line.
+fn lsp_lines(
+    l: &flash_core::lsp::Location,
+    extent: Option<&flash_core::lsp::Location>,
+) -> std::ops::RangeInclusive<usize> {
+    let Some(e) = extent else {
+        return l.line as usize..=l.line as usize;
+    };
+    let last = e.end.map_or(e.line, |end| {
+        if end.character == 0 && end.line > e.line {
+            end.line - 1
+        } else {
+            end.line
+        }
+    });
+    e.line as usize..=last.max(e.line) as usize
 }
 
 /// The first `cells` columns of `text`'s line `n`, tabs expanded to the
