@@ -1,6 +1,6 @@
 //! Stage 6 editor behaviour: requests, prompt, files, register, views.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::file::{DiskState, LoadError, Loaded, SaveError, SaveMethod, Saved};
@@ -1048,4 +1048,66 @@ fn plugin_commands_queue_requests_with_the_acting_owner() {
         assert_eq!(ed.message(), format!("{name}: {what}"));
     }
     assert_eq!(ed.take_requests(), vec![]);
+}
+
+/// A plugin that claimed a document's saves writes them: every save of
+/// it writes the plugin's text (a notebook's JSON for its cells), never
+/// the buffer's own, and without a BOM.
+#[test]
+fn a_claimed_document_saves_what_its_plugin_gives() {
+    let (mut ed, doc, _) = editor_with("# %% [code]\nx = 1\n", Some("a.ipynb"));
+    let owner = ed.new_owner("wasm:jupyter").unwrap();
+    ed.claim_saves(doc, owner, |ed, doc| {
+        let cells = ed.document(doc).unwrap().text().to_string();
+        Ok(format!("{{\"cells\": {:?}}}", cells))
+    })
+    .unwrap();
+    assert!(ed.saves_claimed(doc));
+    let snap = ed.begin_save(doc, Path::new("a.ipynb")).unwrap().unwrap();
+    assert_eq!(snap.text.to_string(), "{\"cells\": \"# %% [code]\\nx = 1\\n\"}");
+    assert!(!snap.bom);
+    // The synchronous save asks for the same text.
+    let text = ed.save_text(doc).unwrap().unwrap().unwrap();
+    assert_eq!(text.to_string(), snap.text.to_string());
+    // Unclaimed again, a save writes the buffer.
+    ed.release_saves(doc, owner);
+    assert!(ed.save_text(doc).unwrap().unwrap().is_none());
+}
+
+/// A plugin's refusal fails the save, writing nothing, and so cancels a
+/// `:wq` (the buffer is not marked saved).
+#[test]
+fn a_claimed_save_the_plugin_refuses_fails_and_keeps_the_editor_open() {
+    let (mut ed, doc, _) = editor_with("cells\n", Some("a.ipynb"));
+    typed(&mut ed, "x");
+    let owner = ed.new_owner("wasm:jupyter").unwrap();
+    ed.claim_saves(doc, owner, |_, _| Err("bad notebook".into())).unwrap();
+    ed.command_line("wq");
+    let path = saved_path(&mut ed);
+    assert!(ed.begin_save(doc, &path).unwrap().is_err());
+    assert!(!ed.should_quit());
+    assert!(ed.document(doc).unwrap().is_modified());
+    assert!(ed.message().contains("bad notebook"), "{}", ed.message());
+}
+
+/// Only the claiming owner releases its claim, and removing the owner
+/// ends it; a closed document's claim goes with it.
+#[test]
+fn save_claims_end_with_their_owner_and_document() {
+    let (mut ed, doc, _) = editor_with("abc", Some("a.ipynb"));
+    let owner = ed.new_owner("wasm:jupyter").unwrap();
+    let other = ed.new_owner("wasm:other").unwrap();
+    ed.claim_saves(doc, owner, |_, _| Ok("{}".into())).unwrap();
+    ed.release_saves(doc, other);
+    assert!(ed.saves_claimed(doc), "another owner cannot release it");
+    ed.remove_owner(owner);
+    assert!(!ed.saves_claimed(doc));
+    assert!(
+        ed.claim_saves(doc, owner, |_, _| Ok("{}".into())).is_err(),
+        "a removed owner claims nothing"
+    );
+    ed.claim_saves(doc, other, |_, _| Ok("{}".into())).unwrap();
+    ed.close_document(doc).unwrap();
+    assert!(!ed.saves_claimed(doc));
+    assert!(ed.save_text(doc).is_none());
 }

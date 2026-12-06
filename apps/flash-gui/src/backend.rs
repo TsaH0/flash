@@ -368,12 +368,21 @@ impl Backend {
             },
             // Resumed with the frame's other plugin work.
             Msg::Files(done) => {
-                self.plugins
-                    .deliver(done.owner, done.ticket, IoAnswer::Fs(done.result));
+                self.plugins.deliver_for(
+                    &mut self.editor,
+                    done.owner,
+                    done.ticket,
+                    IoAnswer::Fs(done.result),
+                );
                 Effects::default()
             }
             Msg::Procs(done) => {
-                self.plugins.deliver(done.owner, done.ticket, done.answer);
+                self.plugins.deliver_for(
+                    &mut self.editor,
+                    done.owner,
+                    done.ticket,
+                    done.answer,
+                );
                 Effects::default()
             }
             Msg::Job(owner, id, event) => {

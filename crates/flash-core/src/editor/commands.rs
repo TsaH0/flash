@@ -485,14 +485,52 @@ impl Editor {
     /// save starts a new node and the snapshot's node keeps exactly the
     /// text being written. `None` if `doc` is gone.
     pub fn save_snapshot(&mut self, doc: DocumentId) -> Option<SaveSnapshot> {
+        self.begin_save(doc, Path::new(""))?.ok()
+    }
+
+    /// [`Editor::save_snapshot`] for a save of `doc` to `path`, writing
+    /// what a plugin that claimed its saves gives
+    /// ([`Editor::claim_saves`]) in place of its text. `Err`: that plugin
+    /// refused, and the save already failed (reported as a failed save,
+    /// so a `:wq` does not quit); nothing is to be written.
+    pub fn begin_save(
+        &mut self,
+        doc: DocumentId,
+        path: &Path,
+    ) -> Option<Result<SaveSnapshot, Effects>> {
+        let claimed = match self.save_text(doc)? {
+            Ok(claimed) => claimed,
+            Err(message) => {
+                let error = crate::file::SaveError::Io {
+                    phase: crate::file::Phase::Write,
+                    kind: std::io::ErrorKind::Other,
+                    message,
+                };
+                return Some(Err(self.saved(doc, path.to_path_buf(), Err(error))));
+            }
+        };
         let d = self.documents.get_mut(doc)?;
         d.checkpoint();
         d.save_started(d.history().head());
-        Some(SaveSnapshot {
-            text: d.text().clone(),
-            bom: d.bom(),
+        Some(Ok(SaveSnapshot {
+            bom: claimed.is_none() && d.bom(),
+            text: claimed.unwrap_or_else(|| d.text().clone()),
             own: d.path().map(Path::to_path_buf).zip(d.disk().copied()),
             node: d.history().head(),
+        }))
+    }
+
+    /// What a save of `doc` writes in place of its text: `Ok(None)` its
+    /// own text; `Ok(Some)` the text the plugin that claimed its saves
+    /// gave; `Err` that plugin's refusal. `None` if `doc` is gone.
+    pub fn save_text(&mut self, doc: DocumentId) -> Option<Result<Option<Text>, String>> {
+        if !self.documents.contains_key(doc) {
+            return None;
+        }
+        Some(match self.claimed_save_text(doc) {
+            None => Ok(None),
+            Some(Ok(text)) => Ok(Some(Text::from(text.as_str()))),
+            Some(Err(e)) => Err(e),
         })
     }
 

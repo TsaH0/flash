@@ -326,7 +326,7 @@ pub struct Theme {
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 68] = [
+pub const UI_SCOPES: [&str; 79] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -407,6 +407,18 @@ pub const UI_SCOPES: [&str; 68] = [
     // Mail (Stage 14, the mail plugin).
     "ui.mail.unread",
     "ui.mail.header",
+    // Notebook cells (the jupyter plugin).
+    "ui.notebook.cell.code",
+    "ui.notebook.cell.markdown",
+    "ui.notebook.cell.raw",
+    "ui.notebook.cell.active",
+    "ui.notebook.cell.running",
+    "ui.notebook.cell.error",
+    "ui.notebook.output",
+    "ui.notebook.output.error",
+    "ui.notebook.gutter.code",
+    "ui.notebook.gutter.markdown",
+    "ui.notebook.gutter.active",
 ];
 
 impl Theme {

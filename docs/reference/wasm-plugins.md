@@ -104,6 +104,8 @@ from the user plugin directory, skip `:wasm-load`.
 | `flash_on_input` | `(ticket: i32, accepted: i32, ptr: i32, len: i32) -> i32` | Receives minibuffer text for an `ask_input` ticket (`accepted = 0`: cancelled) |
 | `flash_on_confirm` | `(ticket: i32, confirmed: i32) -> i32` | Receives the yes/no answer for an `ask_confirm` ticket |
 | `flash_on_timer` | `(timer_id: i64) -> i32` | Fires when a timer from `add_timer` elapses |
+| `flash_on_run` | `(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32` | Receives JSON `RunProcessOutput` for an async `run_process` ticket |
+| `flash_on_fs` | `(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32` | Receives JSON `FsOutput` for an async `fs_read`, `fs_write`, or `fs_list` ticket |
 
 Answers and timers reach a plugin through `WasmHost::pump()`, which both
 frontends call in their event loops before servicing Luau callbacks.
@@ -116,12 +118,13 @@ changes outside a WASM command. WASM command dispatch and
 
 - **Modes & Keymaps:** `register_mode`, `set_mode`, `get_mode`, `bind_key`, `unbind_key`, `flush_keys`, `set_local_keymap`
 - **Commands & Events:** `register_command`, `override_command`, `run_command`, `on_event`
-- **Buffer Text & History:** `buffer_text`, `buffer_slice`, `buffer_line`, `buffer_replace`, `buffer_insert_at_cursor`, `buffer_undo`, `buffer_redo`, `get_buffer_info`
+- **Buffer Text & History:** `buffer_text`, `buffer_slice`, `buffer_line`, `buffer_line_count`, `doc_text`, `buffer_replace`, `buffer_insert_at_cursor`, `buffer_undo`, `buffer_redo`, `get_buffer_info`, `set_buffer_language`
 - **Selections, Buffers & Views:** `selection_get`, `selection_set`, `list_buffers`, `open_file`, `switch_buffer`, `list_views`, `focus_view`
-- **Buffer-Local State, Overlays & Registers:** `set_buffer_var`, `get_buffer_var`, `overlay_add`, `overlay_clear`, `get_register`, `set_register`
+- **State, Decorations & Registers:** `set_buffer_var`, `get_buffer_var`, `set_global_var`, `get_global_var`, `overlay_add`, `overlay_clear`, `decorate_lines`, `get_register`, `set_register`
 - **Interactive UI & Timers:** `open_picker`, `open_custom_picker`, `ask_input`, `ask_confirm`, `add_timer`, `cancel_timer`
 - **UI Chrome:** `register_statusline`, `mark_statusline_dirty`, `register_cmdline`
 - **Panes, Panels & Quickfix:** `split_pane`, `close_pane`, `focus_pane`, `create_scratch`, `set_scratch_text`, `open_panel`, `close_panel`, `compile_run`, `quickfix_next`, `quickfix_prev`
+- **Async I/O, Processes & Terminals:** `run_process`, `fs_read`, `fs_write`, `fs_list`, `open_terminal`, `terminal_send`, `get_working_dir`
 - **Options & Feedback:** `set_option`, `get_option`, `set_buffer_option`, `set_message`, `notify`
 
 Notes on the v2 imports:

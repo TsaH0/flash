@@ -799,12 +799,12 @@ impl Plugins {
                 match worker {
                     Some(files) => {
                         if let Err(now) = files.submit(by, ticket, job) {
-                            self.deliver(by, ticket, flash_core::IoAnswer::Fs(now));
+                            self.deliver_for(editor, by, ticket, flash_core::IoAnswer::Fs(now));
                         }
                     }
                     None => {
                         let result = crate::files::run(&job);
-                        self.deliver(by, ticket, flash_core::IoAnswer::Fs(result));
+                        self.deliver_for(editor, by, ticket, flash_core::IoAnswer::Fs(result));
                     }
                 }
                 Effects::default()
@@ -812,15 +812,15 @@ impl Plugins {
             flash_core::PluginIoOp::Run(job) => {
                 let checked = crate::procs::check(editor, by, *job, &places, &mut self.which);
                 match (checked, &self.procs) {
-                    (Err(e), _) => self.deliver(by, ticket, flash_core::IoAnswer::Run(Err(e))),
+                    (Err(e), _) => self.deliver_for(editor, by, ticket, flash_core::IoAnswer::Run(Err(e))),
                     (Ok(run), Some(procs)) => {
                         if let Err(now) = procs.submit(by, ticket, run) {
-                            self.deliver(by, ticket, flash_core::IoAnswer::Run(now));
+                            self.deliver_for(editor, by, ticket, flash_core::IoAnswer::Run(now));
                         }
                     }
                     (Ok(run), None) => {
                         let result = crate::procs::run_now(&run, |_| {});
-                        self.deliver(by, ticket, flash_core::IoAnswer::Run(result));
+                        self.deliver_for(editor, by, ticket, flash_core::IoAnswer::Run(result));
                     }
                 }
                 Effects::default()
@@ -1035,6 +1035,25 @@ impl Plugins {
     pub fn deliver(&mut self, owner: Owner, ticket: u64, answer: flash_core::IoAnswer) {
         if let Some(host) = &mut self.host {
             host.deliver(owner, ticket, answer);
+        }
+    }
+
+    /// Delivers `answer` either to `editor`'s plugin queue (for WASM plugins,
+    /// consumed by `WasmHost::pump`) or to the Luau plugin host.
+    pub fn deliver_for(
+        &mut self,
+        editor: &mut Editor,
+        owner: Owner,
+        ticket: u64,
+        answer: flash_core::IoAnswer,
+    ) {
+        if editor
+            .owner_name(owner)
+            .is_some_and(|n| n.starts_with("wasm:"))
+        {
+            editor.deliver_plugin_io(owner, ticket, answer);
+        } else {
+            self.deliver(owner, ticket, answer);
         }
     }
 

@@ -40,6 +40,8 @@ const PLUGINS: &[Crate] = &[
     plugin!("pickers"),
     plugin!("statusline"),
     plugin!("cmdline"),
+    plugin!("jupyter"),
+    plugin!("colab"),
 ];
 
 const SDK: &str = "flash-wasm-sdk";

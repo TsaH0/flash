@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use flash_core::{Editor, Effects, Owner};
+use flash_core::{Capability, Editor, Effects, FsOp, GrantDir, Owner};
 use flash_wasm::{WasmError, WasmHost, WasmLimits, WasmPluginInfo};
 
 /// One compiled-in WebAssembly plugin.
@@ -86,6 +86,18 @@ pub const BUNDLED_WASM: &[BundledWasm] = &[
         bytes: include_bytes!("../../../wasm-plugins/prebuilt/cmdline.wasm"),
         default_enabled: true,
         description: "Customizable command-line overlay and styling",
+    },
+    BundledWasm {
+        name: "jupyter",
+        bytes: include_bytes!("../../../wasm-plugins/prebuilt/jupyter.wasm"),
+        default_enabled: false,
+        description: "Jupyter Notebook (.ipynb) cell frontend, execution, and Python kernel/env picker",
+    },
+    BundledWasm {
+        name: "colab",
+        bytes: include_bytes!("../../../wasm-plugins/prebuilt/colab.wasm"),
+        default_enabled: false,
+        description: "Google Colab CLI integration for sign-in, GPU/TPU runtimes, and remote execution",
     },
 ];
 
@@ -153,11 +165,27 @@ impl WasmPlugins {
     /// `:wasm-list`, `:wasm-switch-keymap`).
     pub fn boot(&mut self, editor: &mut Editor) -> Effects {
         let mut fx = Effects::default();
+        register_bundled_wasm_grants(editor);
         self.register_manager_commands(editor);
 
-        // Load all default-enabled bundled WASM plugins (preferring user
+        // Bundled plugins off by default (not the keymaps, which
+        // `:wasm-switch-keymap` picks) load only when the config enables
+        // them: `[plugins] enabled = ["jupyter", "colab"]` (ADR-012).
+        for plugin in BUNDLED_WASM
+            .iter()
+            .filter(|p| !p.default_enabled && !BUNDLED_KEYMAPS.contains(&p.name))
+        {
+            editor.set_bundled_off_by_default(plugin.name);
+        }
+        let starts = |p: &&BundledWasm| {
+            p.default_enabled
+                || (!BUNDLED_KEYMAPS.contains(&p.name) && !editor.plugin_disabled(p.name))
+        };
+        let startup: Vec<&BundledWasm> = BUNDLED_WASM.iter().filter(starts).collect();
+
+        // Load all startup bundled WASM plugins (preferring user
         // overrides in `~/.config/flash/wasm/<name>.wasm` when present).
-        for plugin in BUNDLED_WASM.iter().filter(|p| p.default_enabled) {
+        for plugin in startup {
             // A project-local file with the same name is not a startup plugin.
             match load_named(&self.host, self.dir.as_deref(), editor, plugin.name) {
                 Ok(e) => fx = fx.or(e),
@@ -499,4 +527,26 @@ fn load_named(
     target: &str,
 ) -> Result<Effects, WasmError> {
     load_resolved(host, editor, resolve_named(dir, target)?)
+}
+
+/// The default grants of the bundled WASM plugins that run programs: the
+/// programs each runs, in the start directory (a program runs only in a
+/// directory its plugin may read). `jupyter` runs a cell with Python (or
+/// with `colab exec` on a Colab runtime); `colab` runs the Colab CLI, and
+/// `gcloud` to sign in. Neither reads or writes files itself: a notebook
+/// is saved by the editor's own save ([`Editor::claim_saves`]). A user's
+/// `[plugins."wasm:<name>"]` config grants more or less.
+fn register_bundled_wasm_grants(editor: &mut Editor) {
+    let run = |programs: &[&str]| -> Vec<Capability> {
+        let mut caps = vec![Capability::Fs {
+            op: FsOp::Read,
+            dir: GrantDir::Start(PathBuf::new()),
+        }];
+        caps.extend(programs.iter().map(|p| Capability::Run {
+            program: (*p).to_owned(),
+        }));
+        caps
+    };
+    editor.set_bundled_defaults("wasm:jupyter", run(&["python3", "python", "colab"]));
+    editor.set_bundled_defaults("wasm:colab", run(&["colab", "gcloud"]));
 }

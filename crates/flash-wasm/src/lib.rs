@@ -19,14 +19,17 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flash_core::marker::{MarkerSpec, Namespace};
+use flash_core::fsjob::{FsOpKind, FsResult, MAX_READ, encode_path};
+use flash_core::marker::{Decor, MarkerSpec, Namespace, Sign};
+use flash_core::procjob::{DEFAULT_OUTPUT, DEFAULT_TIMEOUT, MAX_TIMEOUT, RunJob};
+use flash_core::term::TermJob;
 use flash_core::{
     ChangeSetBuilder, CmdlineAppearance, Context, CursorShape, DockSide, DocumentId, Editor,
     Effects, EventKinds, IoAnswer, LocalTarget, ModeFlags, Owner, PaneSpec, PanelId, PanelKind,
-    PanelSpec, Place, Range, Scope, ScratchSpec, Selection, Size, StatuslineContext,
-    StatuslineLayout, Text, ToastLevel, Transaction, ViewId,
+    PanelSpec, Place, PluginIoOp, Range, Scope, ScratchSpec, Selection, ShowAt, Size,
+    StatuslineContext, StatuslineLayout, Text, ToastLevel, Transaction, ViewId,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use slotmap::{Key, KeyData};
 use wasmi::{Caller, Config, Engine, Linker, Memory, Module, Store, TypedFunc};
 
@@ -177,6 +180,9 @@ struct WasmPlugin {
     on_input: Option<TypedFunc<(i32, i32, i32, i32), i32>>,
     on_confirm: Option<TypedFunc<(i32, i32), i32>>,
     on_timer: Option<TypedFunc<i64, i32>>,
+    on_run: Option<TypedFunc<(i32, i32, i32, i32), i32>>,
+    on_fs: Option<TypedFunc<(i32, i32, i32, i32), i32>>,
+    on_save: Option<TypedFunc<i64, i64>>,
 }
 
 struct HostInner {
@@ -301,6 +307,136 @@ impl WasmHost {
                             .map_err(|e| e.to_string()),
                         None => Ok(()),
                     },
+                    IoAnswer::Run(run_res) => match p.on_run {
+                        Some(cb) => {
+                            let (ok, payload) = match run_res {
+                                Ok(out) => (
+                                    1,
+                                    serde_json::to_vec(&WasmRunOutput {
+                                        code: out.code,
+                                        signal: out.signal,
+                                        stdout: out.stdout,
+                                        stderr: out.stderr,
+                                        timed_out: out.timed_out,
+                                        truncated: out.truncated,
+                                        ms: out.ms,
+                                        error: None,
+                                    })
+                                    .unwrap_or_default(),
+                                ),
+                                Err(err) => (
+                                    0,
+                                    serde_json::to_vec(&WasmRunOutput {
+                                        code: None,
+                                        signal: None,
+                                        stdout: String::new(),
+                                        stderr: String::new(),
+                                        timed_out: false,
+                                        truncated: false,
+                                        ms: 0,
+                                        error: Some(err),
+                                    })
+                                    .unwrap_or_default(),
+                                ),
+                            };
+                            match write_guest(&mut p, &payload) {
+                                Ok((ptr, len)) => {
+                                    let r = cb.call(&mut p.store, (ticket as i32, ok, ptr, len));
+                                    free_guest(&mut p, ptr, len);
+                                    r.map(drop).map_err(|e| e.to_string())
+                                }
+                                Err(e) => Err(e.to_string()),
+                            }
+                        }
+                        None => Ok(()),
+                    },
+                    IoAnswer::Fs(fs_res) => match p.on_fs {
+                        Some(cb) => {
+                            let (ok, out) = match fs_res {
+                                FsResult::Text(text) => (
+                                    1,
+                                    WasmFsOutput {
+                                        kind: "text".into(),
+                                        text: Some(text),
+                                        entries: Vec::new(),
+                                        error: None,
+                                    },
+                                ),
+                                FsResult::Entries { entries, .. } => (
+                                    1,
+                                    WasmFsOutput {
+                                        kind: "entries".into(),
+                                        text: None,
+                                        entries: entries
+                                            .into_iter()
+                                            .map(|e| WasmFsEntry {
+                                                name: e.name,
+                                                path: encode_path(&e.path),
+                                                kind: e.kind.name().into(),
+                                                size: e.size,
+                                            })
+                                            .collect(),
+                                        error: None,
+                                    },
+                                ),
+                                FsResult::Done => (
+                                    1,
+                                    WasmFsOutput {
+                                        kind: "done".into(),
+                                        text: None,
+                                        entries: Vec::new(),
+                                        error: None,
+                                    },
+                                ),
+                                FsResult::Stat(_) => (
+                                    1,
+                                    WasmFsOutput {
+                                        kind: "stat".into(),
+                                        text: None,
+                                        entries: Vec::new(),
+                                        error: None,
+                                    },
+                                ),
+                                FsResult::Binary => (
+                                    0,
+                                    WasmFsOutput {
+                                        kind: "error".into(),
+                                        text: None,
+                                        entries: Vec::new(),
+                                        error: Some("binary file".into()),
+                                    },
+                                ),
+                                FsResult::TooLarge => (
+                                    0,
+                                    WasmFsOutput {
+                                        kind: "error".into(),
+                                        text: None,
+                                        entries: Vec::new(),
+                                        error: Some("file too large".into()),
+                                    },
+                                ),
+                                FsResult::Err(err) => (
+                                    0,
+                                    WasmFsOutput {
+                                        kind: "error".into(),
+                                        text: None,
+                                        entries: Vec::new(),
+                                        error: Some(err),
+                                    },
+                                ),
+                            };
+                            let payload = serde_json::to_vec(&out).unwrap_or_default();
+                            match write_guest(&mut p, &payload) {
+                                Ok((ptr, len)) => {
+                                    let r = cb.call(&mut p.store, (ticket as i32, ok, ptr, len));
+                                    free_guest(&mut p, ptr, len);
+                                    r.map(drop).map_err(|e| e.to_string())
+                                }
+                                Err(e) => Err(e.to_string()),
+                            }
+                        }
+                        None => Ok(()),
+                    },
                     _ => Ok(()),
                 };
                 finish_callback(&mut p, res)
@@ -363,9 +499,14 @@ impl WasmHost {
         let module = Module::new(&engine, wasm_bytes)
             .map_err(|e| WasmError::Compile(format!("{name}: {e}")))?;
 
+        let owner_label = format!("wasm:{name}");
         let owner = editor
-            .new_owner(&format!("wasm:{name}"))
+            .new_owner(&owner_label)
             .map_err(|e| WasmError::Owner(e.to_string()))?;
+        match &source {
+            Some(path) => editor.set_plugin_source(owner, &path.display().to_string()),
+            None => editor.set_plugin_source(owner, &flash_core::bundled_source(&owner_label)),
+        }
 
         let mut store = Store::new(
             &engine,
@@ -444,6 +585,15 @@ impl WasmHost {
         let on_timer = instance
             .get_typed_func::<i64, i32>(&store, "flash_on_timer")
             .ok();
+        let on_run = instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&store, "flash_on_run")
+            .ok();
+        let on_fs = instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&store, "flash_on_fs")
+            .ok();
+        let on_save = instance
+            .get_typed_func::<i64, i64>(&store, "flash_on_save")
+            .ok();
 
         let plugin = Rc::new(RefCell::new(WasmPlugin {
             name: name.to_owned(),
@@ -462,6 +612,9 @@ impl WasmHost {
             on_input,
             on_confirm,
             on_timer,
+            on_run,
+            on_fs,
+            on_save,
         }));
 
         plugin.borrow_mut().store.data_mut().self_weak = Rc::downgrade(&plugin);
@@ -730,6 +883,50 @@ fn invoke_command(
         fx = fx.or(editor.notify(format!("wasm:{name}: {e}")));
     }
     fx
+}
+
+/// Whether `doc` is a terminal `owner` opened: the only ones a plugin may
+/// type into.
+fn owns_terminal(ed: &Editor, owner: Owner, doc: DocumentId) -> bool {
+    ed.is_terminal(doc) && ed.scratch_owner(doc) == Some(owner)
+}
+
+/// Largest text a `flash_on_save` callback may give (a notebook with
+/// its outputs).
+const MAX_SAVE_TEXT: usize = 64 << 20;
+
+/// Invokes `flash_on_save` for a document whose saves the plugin claimed
+/// (`claim_saves`): the text to write, or why the save must fail.
+fn invoke_save(
+    plugin_weak: &Weak<RefCell<WasmPlugin>>,
+    host_weak: &Weak<RefCell<HostInner>>,
+    editor: &mut Editor,
+    doc: DocumentId,
+) -> Result<String, String> {
+    let (Some(plugin_rc), Some(host_rc)) = (plugin_weak.upgrade(), host_weak.upgrade()) else {
+        return Err("plugin is gone".into());
+    };
+    let (editor_cell, fuel) = {
+        let h = host_rc.borrow();
+        (Rc::clone(&h.editor_cell), h.limits.command_fuel)
+    };
+    let Ok(_guard) = editor_cell.enter(editor) else {
+        return Err("plugin is busy".into());
+    };
+    let Ok(mut plugin) = plugin_rc.try_borrow_mut() else {
+        return Err("plugin is busy".into());
+    };
+    let Some(func) = plugin.on_save else {
+        return Err("plugin has no flash_on_save".into());
+    };
+    let _ = plugin.store.set_fuel(fuel);
+    plugin.store.data_mut().effects = Effects::default();
+    let packed = func
+        .call(&mut plugin.store, doc.data().as_ffi() as i64)
+        .map_err(|e| e.to_string())?;
+    let buf = take_returned(&mut plugin, packed, MAX_SAVE_TEXT)
+        .ok_or_else(|| "plugin gave nothing to save".to_owned())?;
+    String::from_utf8(buf).map_err(|_| "plugin gave text that is not UTF-8".into())
 }
 
 /// Invokes an event hook callback on a loaded WASM plugin.
@@ -1727,6 +1924,7 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
                         .map(|m| m.name)
                         .unwrap_or("normal");
                     serde_json::json!({
+                        "doc_id": v.doc().data().as_ffi(),
                         "path": doc.path().map(|p| p.display().to_string()),
                         "name": doc.name().map(str::to_owned).or_else(|| doc.path().and_then(|p| p.file_name()).and_then(|s| s.to_str()).map(str::to_owned)).unwrap_or_else(|| "[scratch]".to_owned()),
                         "lines": doc.text().line_count(),
@@ -2530,7 +2728,540 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
         },
     )?;
 
+    // --- Extended ABI v2 host imports (process, fs, terminal, line decor, language, globals) ---
+
+    linker.func_wrap(
+        "flash",
+        "run_process",
+        |mut caller: Caller<'_, PluginStoreData>, spec_ptr: i32, spec_len: i32| -> i32 {
+            let Some(raw) = read_str(&caller, spec_ptr, spec_len) else {
+                return -1;
+            };
+            let Ok(spec): Result<WasmRunProcessSpec, _> = serde_json::from_str(&raw) else {
+                return -1;
+            };
+            if spec.cmd.is_empty() {
+                return -1;
+            }
+            let owner = caller.data().owner;
+            let ticket = caller.data().next_ticket;
+            caller.data_mut().next_ticket += 1;
+            let timeout = spec
+                .timeout_ms
+                .map(|ms| Duration::from_millis(ms).min(MAX_TIMEOUT))
+                .unwrap_or(DEFAULT_TIMEOUT);
+            let job = RunJob {
+                cmd: spec.cmd,
+                cwd: spec.cwd.map(PathBuf::from),
+                stdin: spec.stdin,
+                timeout,
+                max_output: DEFAULT_OUTPUT,
+            };
+            let fx = caller.data().editor_cell.with_editor(|ed| {
+                ed.ask_plugin_io(owner, ticket, PluginIoOp::Run(Box::new(job)))
+            });
+            match fx {
+                Some(fx) => {
+                    caller.data_mut().effects = caller.data().effects.or(fx);
+                    ticket as i32
+                }
+                None => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "fs_read",
+        |mut caller: Caller<'_, PluginStoreData>, path_ptr: i32, path_len: i32| -> i32 {
+            let Some(path) = read_str(&caller, path_ptr, path_len) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let ticket = caller.data().next_ticket;
+            caller.data_mut().next_ticket += 1;
+            let op = PluginIoOp::Fs(FsOpKind::Read {
+                path: PathBuf::from(path),
+                max: MAX_READ,
+            });
+            let fx = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.ask_plugin_io(owner, ticket, op));
+            match fx {
+                Some(fx) => {
+                    caller.data_mut().effects = caller.data().effects.or(fx);
+                    ticket as i32
+                }
+                None => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "fs_write",
+        |mut caller: Caller<'_, PluginStoreData>,
+         path_ptr: i32,
+         path_len: i32,
+         data_ptr: i32,
+         data_len: i32|
+         -> i32 {
+            let Some(path) = read_str(&caller, path_ptr, path_len) else {
+                return -1;
+            };
+            let Some(data) = read_str(&caller, data_ptr, data_len) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let ticket = caller.data().next_ticket;
+            caller.data_mut().next_ticket += 1;
+            let op = PluginIoOp::Fs(FsOpKind::Write {
+                path: PathBuf::from(path),
+                text: data.into_bytes(),
+            });
+            let fx = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.ask_plugin_io(owner, ticket, op));
+            match fx {
+                Some(fx) => {
+                    caller.data_mut().effects = caller.data().effects.or(fx);
+                    ticket as i32
+                }
+                None => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "fs_list",
+        |mut caller: Caller<'_, PluginStoreData>, path_ptr: i32, path_len: i32| -> i32 {
+            let Some(path) = read_str(&caller, path_ptr, path_len) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let ticket = caller.data().next_ticket;
+            caller.data_mut().next_ticket += 1;
+            let op = PluginIoOp::Fs(FsOpKind::List {
+                dir: PathBuf::from(path),
+                hidden: false,
+            });
+            let fx = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.ask_plugin_io(owner, ticket, op));
+            match fx {
+                Some(fx) => {
+                    caller.data_mut().effects = caller.data().effects.or(fx);
+                    ticket as i32
+                }
+                None => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "open_terminal",
+        |mut caller: Caller<'_, PluginStoreData>, spec_ptr: i32, spec_len: i32| -> i64 {
+            let Some(raw) = read_str(&caller, spec_ptr, spec_len) else {
+                return -1;
+            };
+            let Ok(spec): Result<WasmTerminalSpec, _> = serde_json::from_str(&raw) else {
+                return -1;
+            };
+            if spec.cmd.is_empty() {
+                return -1;
+            }
+            let owner = caller.data().owner;
+            let ticket = caller.data().next_ticket;
+            caller.data_mut().next_ticket += 1;
+            let show_at = match spec.show_at.as_str() {
+                "here" => ShowAt::Here,
+                "vsplit" => ShowAt::Split { vertical: true },
+                "hsplit" => ShowAt::Split { vertical: false },
+                _ => ShowAt::Auto,
+            };
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let doc = ed.open_terminal(owner, &spec.title, (80, 24), true).ok()?;
+                let view = ed.show_buffer(owner, doc, show_at).ok()?;
+                let mut fx = Effects {
+                    text: true,
+                    selection: true,
+                    scroll: true,
+                    mode: true,
+                    markers: true,
+                    ..Effects::default()
+                };
+                if spec.enter {
+                    fx = fx.or(ed.terminal_enter(view));
+                }
+                let job = TermJob {
+                    doc,
+                    run: RunJob {
+                        cmd: spec.cmd,
+                        cwd: spec.cwd.map(PathBuf::from),
+                        stdin: None,
+                        timeout: DEFAULT_TIMEOUT,
+                        max_output: DEFAULT_OUTPUT,
+                    },
+                    env: spec.env,
+                };
+                fx = fx.or(ed.ask_plugin_io(owner, ticket, PluginIoOp::Terminal(Box::new(job))));
+                Some((doc, fx))
+            });
+            match res {
+                Some(Some((doc, fx))) => {
+                    caller.data_mut().effects = caller.data().effects.or(fx);
+                    doc.data().as_ffi() as i64
+                }
+                _ => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "terminal_send",
+        |mut caller: Caller<'_, PluginStoreData>, doc_id: i64, ptr: i32, len: i32| -> i32 {
+            let Some(text) = read_str(&caller, ptr, len) else {
+                return -1;
+            };
+            let doc = DocumentId::from(KeyData::from_ffi(doc_id as u64));
+            let owner = caller.data().owner;
+            // Only the plugin's own terminals, as for Luau's
+            // `ed:terminal_send`: typing into the user's shell would run
+            // programs past the plugin's `run:` grants.
+            let fx = caller.data().editor_cell.with_editor(|ed| {
+                owns_terminal(ed, owner, doc).then(|| ed.terminal_send(doc, text.into_bytes()))
+            });
+            match fx.flatten() {
+                Some(fx) => {
+                    caller.data_mut().effects = caller.data().effects.or(fx);
+                    0
+                }
+                None => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "decorate_lines",
+        |mut caller: Caller<'_, PluginStoreData>,
+         ns_ptr: i32,
+         ns_len: i32,
+         items_ptr: i32,
+         items_len: i32|
+         -> i32 {
+            let (Some(ns_name), Some(raw)) = (
+                read_str(&caller, ns_ptr, ns_len),
+                read_str(&caller, items_ptr, items_len),
+            ) else {
+                return -1;
+            };
+            let Ok(specs): Result<Vec<WasmLineDecor>, _> = serde_json::from_str(&raw) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let cached_ns = caller.data().namespaces.get(&ns_name).copied();
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let ns = match cached_ns {
+                    Some(ns) => ns,
+                    None => ed.register_namespace(&ns_name, owner).ok()?,
+                };
+                let view = ed.focus()?;
+                let doc = ed.view(view)?.doc();
+                let line_count = ed.document(doc)?.text().line_count();
+                let mut items = Vec::with_capacity(specs.len());
+                for s in specs {
+                    if s.line >= line_count {
+                        continue;
+                    }
+                    let sign = match s.sign {
+                        Some((ch_str, scope_name)) => ch_str.chars().next().and_then(|ch| {
+                            ed.plugin_scope(&scope_name)
+                                .ok()
+                                .map(|scope| Sign { ch, scope })
+                        }),
+                        None => None,
+                    };
+                    let line_scope = s
+                        .line_scope
+                        .as_deref()
+                        .and_then(|sc| ed.plugin_scope(sc).ok());
+                    let text = match s.text {
+                        Some((txt, scope_name)) => ed
+                            .plugin_scope(&scope_name)
+                            .ok()
+                            .map(|scope| (txt.into_boxed_str(), scope)),
+                        None => None,
+                    };
+                    items.push((
+                        s.line,
+                        Decor {
+                            sign,
+                            line_scope,
+                            text,
+                        },
+                    ));
+                }
+                ed.decorate_lines(doc, ns, owner, items).ok()?;
+                Some(ns)
+            });
+            match res {
+                Some(Some(ns)) => {
+                    caller.data_mut().namespaces.insert(ns_name, ns);
+                    caller.data_mut().effects.markers = true;
+                    0
+                }
+                _ => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "set_buffer_language",
+        |mut caller: Caller<'_, PluginStoreData>, lang_ptr: i32, lang_len: i32| -> i32 {
+            let Some(lang) = read_str(&caller, lang_ptr, lang_len) else {
+                return -1;
+            };
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let view = ed.focus()?;
+                let doc = ed.view(view)?.doc();
+                let opt = if lang.is_empty() {
+                    None
+                } else {
+                    Some(lang.as_str())
+                };
+                ed.set_language(doc, opt).ok()
+            });
+            match res {
+                Some(Some(())) => {
+                    caller.data_mut().effects.requests = true;
+                    caller.data_mut().effects.markers = true;
+                    0
+                }
+                _ => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "get_working_dir",
+        |mut caller: Caller<'_, PluginStoreData>, out_ptr: i32, out_cap: i32| -> i32 {
+            let dir = caller.data().editor_cell.with_editor(|ed| {
+                ed.working_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .or_else(|| {
+                        std::env::current_dir()
+                            .ok()
+                            .map(|p| p.to_string_lossy().into_owned())
+                    })
+            });
+            match dir {
+                Some(Some(s)) => write_out(&mut caller, out_ptr, out_cap, s.as_bytes()),
+                _ => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "buffer_line_count",
+        |caller: Caller<'_, PluginStoreData>| -> i32 {
+            caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| {
+                    let view = ed.focus()?;
+                    let doc = ed.view(view)?.doc();
+                    Some(ed.document(doc)?.text().line_count() as i32)
+                })
+                .flatten()
+                .unwrap_or(-1)
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "set_global_var",
+        |mut caller: Caller<'_, PluginStoreData>,
+         key_ptr: i32,
+         key_len: i32,
+         val_ptr: i32,
+         val_len: i32|
+         -> i32 {
+            let (Some(key), Some(val)) = (
+                read_str(&caller, key_ptr, key_len),
+                read_str(&caller, val_ptr, val_len),
+            ) else {
+                return -1;
+            };
+            let ok = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.set_global_var(&key, &val).is_ok())
+                .unwrap_or(false);
+            if ok {
+                caller.data_mut().effects.message = true;
+                0
+            } else {
+                -1
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "get_global_var",
+        |mut caller: Caller<'_, PluginStoreData>,
+         key_ptr: i32,
+         key_len: i32,
+         out_ptr: i32,
+         out_cap: i32|
+         -> i32 {
+            let Some(key) = read_str(&caller, key_ptr, key_len) else {
+                return -1;
+            };
+            let val = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.get_global_var(&key).map(str::to_owned));
+            match val {
+                Some(Some(s)) => write_out(&mut caller, out_ptr, out_cap, s.as_bytes()),
+                _ => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "doc_text",
+        |mut caller: Caller<'_, PluginStoreData>, doc_id: i64, out_ptr: i32, out_cap: i32| -> i32 {
+            let doc = DocumentId::from(KeyData::from_ffi(doc_id as u64));
+            let text = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.document(doc).map(|d| d.text().to_string()));
+            match text {
+                Some(Some(s)) => write_out(&mut caller, out_ptr, out_cap, s.as_bytes()),
+                _ => -1,
+            }
+        },
+    )?;
+
+    // `claim_saves(doc)`: every save of `doc` (0: the focused buffer's)
+    // writes what the plugin's `flash_on_save(doc)` returns.
+    linker.func_wrap(
+        "flash",
+        "claim_saves",
+        |caller: Caller<'_, PluginStoreData>, doc_id: i64| -> i64 {
+            let owner = caller.data().owner;
+            let host_weak = caller.data().host_weak.clone();
+            let plugin_weak = caller.data().self_weak.clone();
+            caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| {
+                    let doc = match doc_id {
+                        0 => ed.focus().and_then(|v| ed.view(v)).map(|v| v.doc())?,
+                        id => DocumentId::from(KeyData::from_ffi(id as u64)),
+                    };
+                    ed.claim_saves(doc, owner, move |ed, doc| {
+                        invoke_save(&plugin_weak, &host_weak, ed, doc)
+                    })
+                    .ok()?;
+                    Some(doc.data().as_ffi() as i64)
+                })
+                .flatten()
+                .unwrap_or(-1)
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "release_saves",
+        |caller: Caller<'_, PluginStoreData>, doc_id: i64| -> i32 {
+            let owner = caller.data().owner;
+            let doc = DocumentId::from(KeyData::from_ffi(doc_id as u64));
+            caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.release_saves(doc, owner))
+                .map_or(-1, |()| 0)
+        },
+    )?;
+
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct WasmRunProcessSpec {
+    cmd: Vec<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    stdin: Option<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct WasmRunOutput {
+    code: Option<i32>,
+    signal: Option<i32>,
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+    truncated: bool,
+    ms: u64,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct WasmFsEntry {
+    name: String,
+    path: String,
+    kind: String,
+    size: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct WasmFsOutput {
+    kind: String,
+    text: Option<String>,
+    entries: Vec<WasmFsEntry>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WasmTerminalSpec {
+    title: String,
+    cmd: Vec<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    env: Vec<(String, String)>,
+    #[serde(default)]
+    show_at: String,
+    #[serde(default)]
+    enter: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct WasmLineDecor {
+    line: usize,
+    #[serde(default)]
+    sign: Option<(String, String)>,
+    #[serde(default)]
+    line_scope: Option<String>,
+    #[serde(default)]
+    text: Option<(String, String)>,
 }
 
 #[cfg(test)]
@@ -2617,5 +3348,39 @@ mod option_text_tests {
             assert_eq!(option_text(&ed, name).as_deref(), Some(value), "{name}");
         }
         assert_eq!(option_text(&ed, "no-such-option"), None);
+    }
+}
+
+#[cfg(test)]
+mod terminal_owner_tests {
+    use super::owns_terminal;
+    use flash_core::Editor;
+
+    /// `terminal_send` reaches only the plugin's own terminals: never
+    /// another plugin's, nor the user's shell.
+    #[test]
+    fn a_plugin_types_only_into_its_own_terminals() {
+        let mut ed = Editor::new_minimal(80, 24);
+        let mine = ed.new_owner("wasm:mine").unwrap();
+        let theirs = ed.new_owner("wasm:theirs").unwrap();
+        let term = ed.open_terminal(mine, "t", (80, 24), true).unwrap();
+        let other = ed.open_terminal(theirs, "u", (80, 24), true).unwrap();
+        assert!(owns_terminal(&ed, mine, term));
+        assert!(!owns_terminal(&ed, mine, other));
+        assert!(!owns_terminal(&ed, theirs, term));
+        // A scratch of its own that is not a terminal is not one either.
+        let scratch = ed
+            .open_scratch(
+                mine,
+                flash_core::ScratchSpec {
+                    name: "s".into(),
+                    text: flash_core::Text::from(""),
+                    language: None,
+                    read_only: true,
+                    listed: false,
+                },
+            )
+            .unwrap();
+        assert!(!owns_terminal(&ed, mine, scratch));
     }
 }

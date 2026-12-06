@@ -120,6 +120,12 @@ impl Editor {
         self.plugin_io.answers.push((owner, ticket, answer));
     }
 
+    /// Queues a frontend-completed [`IoAnswer`] for `owner`'s `ticket`
+    /// (used by frontends to deliver async I/O results to WASM plugins).
+    pub fn deliver_plugin_io(&mut self, owner: Owner, ticket: u64, answer: IoAnswer) {
+        self.plugin_io_answer(owner, ticket, answer);
+    }
+
     /// A plugin prompt closed: its answer, for the host.
     pub(crate) fn plugin_prompt_answered(&mut self, kind: &PromptKind, yes: bool, input: &str) {
         let answer = match *kind {
