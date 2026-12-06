@@ -102,7 +102,7 @@ pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
         if !ctx.message.is_empty() {
             center.push(StatusSpan::plain(ctx.message.clone()));
         }
-        if let Some(hw) = d::get_global_var("colab.active_hw").filter(|s| !s.is_empty()) {
+        if let Some(hw) = ctx.vars.get("colab.active_hw").filter(|s| !s.is_empty()) {
             right.push(StatusSpan::styled(
                 format!(" Colab:{hw} "),
                 Some(ColorSpec::Rgb { r: 245, g: 184, b: 92 }),
@@ -110,7 +110,7 @@ pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
                 true,
             ));
         }
-        if let Some(kernel) = d::get_global_var("jupyter.kernel").filter(|s| !s.is_empty()) {
+        if let Some(kernel) = ctx.vars.get("jupyter.kernel").filter(|s| !s.is_empty()) {
             right.push(StatusSpan::styled(
                 format!(" py:{kernel} "),
                 Some(ColorSpec::Rgb { r: 125, g: 207, b: 255 }),
@@ -196,7 +196,7 @@ pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
                 true,
             ));
         }
-        if let Some(hw) = d::get_global_var("colab.active_hw").filter(|s| !s.is_empty()) {
+        if let Some(hw) = ctx.vars.get("colab.active_hw").filter(|s| !s.is_empty()) {
             right.push(StatusSpan::styled(
                 format!(" Colab:{hw} "),
                 Some(ColorSpec::Rgb { r: 20, g: 24, b: 32 }),
@@ -204,7 +204,7 @@ pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
                 true,
             ));
         }
-        if let Some(kernel) = d::get_global_var("jupyter.kernel").filter(|s| !s.is_empty()) {
+        if let Some(kernel) = ctx.vars.get("jupyter.kernel").filter(|s| !s.is_empty()) {
             right.push(StatusSpan::styled(
                 format!(" py:{kernel} "),
                 Some(ColorSpec::Rgb { r: 125, g: 207, b: 255 }),

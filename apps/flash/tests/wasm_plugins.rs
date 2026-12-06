@@ -245,6 +245,7 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
         language: Some("rust".into()),
         segments: vec!["main +3".into()],
         width: 100,
+        vars: Default::default(),
     };
     let t_sl = Instant::now();
     let layout = ed
@@ -676,6 +677,7 @@ fn unknown_theme_names_keep_the_current_theme() {
         language: None,
         segments: Vec::new(),
         width: 80,
+        vars: Default::default(),
     };
     run(&mut ed, "statusline-theme", "minimal");
     let minimal = ed.render_statusline_layout(&ctx).unwrap().right.len();
@@ -975,4 +977,36 @@ fn a_notebook_opened_before_jupyter_loads_is_shown_as_cells() {
     wasm.boot(&mut ed);
     assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
     assert!(ed.saves_claimed(doc));
+}
+
+/// The statusline row of `ed`'s frame, as the terminal draws it.
+fn status_row(ed: &Editor) -> String {
+    let mut renderer = flash_term::Renderer::new();
+    let (grid, _) = renderer.compose_grid(ed, 0, true).expect("a screen");
+    let last = grid.height() - 1;
+    grid.row(last).iter().map(|c| c.symbol.as_str()).collect()
+}
+
+/// Owner, follow-up to the notebook plugin: the statusline never showed
+/// the notebook's kernel (` py:… `) or Colab runtime (` Colab:… `). The
+/// statusline plugin read them with `get_global_var` while rendering,
+/// when the editor is not reachable, so it always found nothing. They
+/// come in the render's context now, and a change renders again.
+#[test]
+fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
+    let mut ed = Editor::new_minimal(200, 30);
+    ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\"]\n"));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    assert!(!status_row(&ed).contains(" py:"), "{}", status_row(&ed));
+    ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let _ = ed.flush_events();
+    assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
+
+    // A variable set later (as colab does on connecting) shows at the
+    // next frame.
+    ed.set_global_var("colab.active_hw", "T4").unwrap();
+    assert!(status_row(&ed).contains(" Colab:T4 "), "{}", status_row(&ed));
+    ed.set_global_var("colab.active_hw", "").unwrap();
+    assert!(!status_row(&ed).contains("Colab:"), "{}", status_row(&ed));
 }
