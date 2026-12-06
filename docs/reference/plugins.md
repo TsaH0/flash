@@ -79,6 +79,7 @@ refused with `offsets are whole numbers`.
 | `modified(v)` | bool | Whether the view's document has changes not saved (Stage 13e). |
 | `target()` | View or nil | The view the running command acts on: its caller's, else the focused one (Stage 13e; an override's view). |
 | `set_focus(v)` | | Focuses view `v` (Stage 13e). |
+| `saves_claimed(v)` | bool | Whether another plugin writes the view's document's saves in place of its text (a notebook shown as cells saves as its JSON; see `claim_saves` in the WASM reference). The text is then not in the file's form: the format plugin neither formats it on save nor with `format`. |
 | `language(v)` | string or nil | The name of the language the view's document is in (Stage 13e). |
 | `indent(v)` | int, bool | Indent width in columns and whether it uses tabs. Uses the style detected from the document, or `tab-width` spaces when none is detected. The format plugin uses it for the C/C++ fallback style and language-server formatting. |
 | `granted(scope)` | bool | Whether the calling plugin holds grant `scope` (`"save"`, `"run:git"`) (Stage 13e). |
