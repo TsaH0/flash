@@ -189,8 +189,9 @@ pub enum PickTarget {
     /// A named command, run as if typed with no count.
     Command(String),
     /// A language server's place (a symbol's name, a reference): its
-    /// range selected, the cursor at its start (Stage 11c-2).
-    Lsp(crate::lsp::Location),
+    /// range selected, the cursor at its start (Stage 11c-2). The second
+    /// is a symbol's whole extent, which the preview highlights.
+    Lsp(crate::lsp::Location, Option<Box<crate::lsp::Location>>),
     /// Item `n` of a plugin's list: accepting it answers the plugin.
     Plugin(usize),
 }
@@ -588,7 +589,7 @@ impl Picker {
             | PickTarget::Place {
                 path, open: None, ..
             } => Some(path),
-            PickTarget::Lsp(l) if l.open.is_none() => Some(&l.path),
+            PickTarget::Lsp(l, _) if l.open.is_none() => Some(&l.path),
             _ => None,
         }
     }

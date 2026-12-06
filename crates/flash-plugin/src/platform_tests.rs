@@ -1179,6 +1179,7 @@ fn a_task_asks_the_language_server_for_symbols_and_its_own_request() {
         name: "main".into(),
         kind: 12,
         container: None,
+        extent: None,
         location: Location {
             path: "a.rs".into(),
             open: Some((doc, revision, 3)),

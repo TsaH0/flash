@@ -441,7 +441,8 @@ impl Editor {
     fn preview_window(&self, doc: DocumentId) -> Option<Range<usize>> {
         let shown = self.picker.as_ref().is_some_and(|p| p.preview_shown())
             && self.picker_frame().is_some_and(|f| f.has_preview_room());
-        let (d, at, _) = self.picker_preview_place().filter(|_| shown)?;
+        let (d, span, _) = self.picker_preview_place().filter(|_| shown)?;
+        let at = span.start;
         let text = self.documents.get(d).filter(|_| d == doc)?.text();
         let h = usize::from(self.screen.1).max(1);
         let line = text.line_of_offset(at).ok()?;

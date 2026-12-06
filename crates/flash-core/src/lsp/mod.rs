@@ -301,13 +301,17 @@ pub struct LocationEnd {
 
 /// A document or workspace symbol (Stage 11c-2): its name, its LSP
 /// `SymbolKind`, the symbol it is in (a nested symbol's parent, or a
-/// flat one's `containerName`), and its name's place.
+/// flat one's `containerName`), its name's place, and the place of all
+/// of it (a function's whole body: what a picker's preview highlights).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
     pub name: String,
     pub kind: u32,
     pub container: Option<String>,
     pub location: Location,
+    /// The whole symbol: a nested `DocumentSymbol`'s `range`, a flat
+    /// `SymbolInformation`'s location. `None` if the server gave none.
+    pub extent: Option<Location>,
 }
 
 /// Helix's word for an LSP `SymbolKind` (`display_symbol_kind`).

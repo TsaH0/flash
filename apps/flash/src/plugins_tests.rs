@@ -5778,6 +5778,7 @@ fn trouble_symbols_come_from_the_language_server() {
                     name: name.into(),
                     kind: 12,
                     container: container.map(Into::into),
+                    extent: None,
                     location: Location {
                         path: "a.rs".into(),
                         open: Some((a, revision, off)),
@@ -6542,6 +6543,7 @@ fn trouble_drops_a_late_answer_for_a_list_no_longer_shown() {
             name: "late".into(),
             kind: 12,
             container: None,
+            extent: None,
             location: Location {
                 path: "a.rs".into(),
                 open: Some((a, revision, 0)),

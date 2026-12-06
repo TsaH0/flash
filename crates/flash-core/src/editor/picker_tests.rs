@@ -951,6 +951,7 @@ fn symbol(
         kind,
         container: container.map(Into::into),
         location,
+        extent: None,
     }
 }
 
@@ -966,6 +967,44 @@ fn type_at(ed: &mut Editor, keys: &str, at: crate::Timestamp) {
 
 use super::lsp_calls_tests::reply;
 use crate::lsp::{CallKind, ReplyBody, Symbol};
+
+/// A symbol's preview shows all of it (a function's lines, not only its
+/// name's), mapped through edits as its name is; accepting it still
+/// selects only the name.
+#[test]
+fn a_symbol_previews_its_whole_extent() {
+    let text = "fn alpha() {\n    1\n}\nfn beta() {}\n";
+    let (mut ed, doc, view) = attached_editor(text);
+    let call = lsp_calls(&key(&mut ed, "space s")).pop().expect("a call");
+    let mut whole = place(&ed, doc, 0, 0, 20);
+    whole.end = Some(crate::lsp::LocationEnd {
+        line: 2,
+        character: 1,
+        offset: Some(20),
+    });
+    let alpha = Symbol {
+        extent: Some(whole),
+        ..symbol("alpha", 12, None, place(&ed, doc, 0, 3, 8))
+    };
+    let beta = symbol("beta", 12, None, place(&ed, doc, 3, 24, 28));
+    ed.lsp_reply(reply(&call, ReplyBody::Symbols(vec![alpha, beta])));
+    settle(&mut ed);
+    let (d, span, _) = ed.picker_preview_place().unwrap();
+    assert_eq!((d, span), (doc, 0..20), "all of `alpha`");
+    // A symbol without an extent shows its name's line, as before.
+    key(&mut ed, "C-n");
+    let (_, span, _) = ed.picker_preview_place().unwrap();
+    assert_eq!(span, 24..24);
+    key(&mut ed, "C-p");
+    // An edit above moves the extent with the text.
+    let c = ChangeSet::from_edits(text.len(), [(0..0, "// x\n")]).unwrap();
+    ed.commit(view, Transaction::new(c, None)).unwrap();
+    let (_, span, _) = ed.picker_preview_place().unwrap();
+    assert_eq!(span, 5..25);
+    key(&mut ed, "ret");
+    let s = ed.selection(view).unwrap().primary();
+    assert_eq!((s.anchor(), s.head()), (13, 8), "the name selected");
+}
 
 #[test]
 fn space_s_lists_symbols() {
@@ -1720,10 +1759,11 @@ fn the_preview_of_an_open_place_follows_edits_as_accepting_does() {
     // Two lines inserted above the result after it was found.
     let c = ChangeSet::from_edits(text.len(), [(0..0, "new\nnew\n")]).unwrap();
     ed.commit(views[0], Transaction::new(c, None)).unwrap();
-    let (d, at, view) = ed.picker_preview_place().unwrap();
+    let (d, span, view) = ed.picker_preview_place().unwrap();
     assert_eq!((d, view), (doc, Some(views[0])));
+    assert!(span.is_empty(), "a place shows its own line");
     let t = ed.document(doc).unwrap().text();
-    assert_eq!(t.line_of_offset(at).unwrap(), 4, "still `two`");
+    assert_eq!(t.line_of_offset(span.start).unwrap(), 4, "still `two`");
     // Accepting lands on the same line.
     key(&mut ed, "ret");
     let at = ed.cursor_position(views[0]).unwrap();
