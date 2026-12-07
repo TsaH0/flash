@@ -1012,6 +1012,88 @@ fn notebook_cell_commands_leave_other_buffers_alone() {
     assert!(ed.message().contains("Not a notebook"), "{}", ed.message());
 }
 
+/// Types `s` in insert mode (a `\n` is Enter).
+fn type_text(ed: &mut Editor, s: &str) {
+    for ch in s.chars() {
+        let k = match ch {
+            '\n' => KeyEvent::new(KeyCode::Enter, Modifiers::NONE),
+            c => key(c),
+        };
+        let _ = ed.handle(&Event::Key(k));
+    }
+}
+
+/// The saved notebook's cells as (id, has attachments, outputs).
+fn saved_cells(nb: &serde_json::Value) -> Vec<(String, bool, usize)> {
+    nb["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["id"].as_str().unwrap_or("").to_owned(),
+                c.get("attachments").is_some(),
+                c["outputs"].as_array().map_or(0, Vec::len),
+            )
+        })
+        .collect()
+}
+
+/// Review of the notebook plugin: what the cell text does not hold (a
+/// cell's id, metadata, attachments and outputs) was kept by the cell's
+/// position, and only the plugin's own cell commands moved it. An undo of
+/// a cell's delete or move, or a `# %%` header typed by hand, left it on
+/// the wrong cells, and the next save wrote it there: the code cell's
+/// outputs and id on the Markdown cell, the attachments on the wrong cell.
+/// It follows the cells' text now.
+#[test]
+fn cell_ids_and_outputs_follow_their_cells_through_undo_and_typing() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let doc = ed.view(view).unwrap().doc();
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    let both = vec![("intro".to_owned(), true, 0), ("plot".to_owned(), false, 2)];
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), both);
+
+    // The Markdown cell deleted, then the delete undone.
+    ed.set_selection(view, flash_core::Selection::point(3)).unwrap();
+    let _ = ed.run_named("nb-delete-cell", &Context::default());
+    wait_ms(&mut ed, &wasm, 200);
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), [("plot".to_owned(), false, 2)]);
+    let _ = ed.run_named("undo", &Context::default());
+    wait_ms(&mut ed, &wasm, 200);
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), both, "undo of a delete");
+
+    // The code cell moved up, then the move undone; saved at once, before
+    // the cells are redrawn.
+    let code_at = text(&ed).find("print").unwrap();
+    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    let _ = ed.run_named("nb-move-cell-up", &Context::default());
+    let moved = vec![("plot".to_owned(), false, 2), ("intro".to_owned(), true, 0)];
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), moved);
+    let _ = ed.run_named("undo", &Context::default());
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), both, "undo of a move");
+
+    // A cell typed in by hand above the others.
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    press(&mut ed, "i");
+    type_text(&mut ed, "# %% [code]\nz = 1\n\n");
+    press(&mut ed, "esc");
+    let saved = notebook_saved(&mut ed, doc);
+    let cells = saved_cells(&saved);
+    assert_eq!(cells.len(), 3, "{saved:#}");
+    assert!(!cells[0].1, "{saved:#}");
+    assert_eq!(cells[0].2, 0);
+    assert_eq!(cells[1..], both[..], "{saved:#}");
+    assert_eq!(saved["cells"][0]["source"], serde_json::json!(["z = 1"]));
+    assert_ne!(cells[0].0, "intro");
+    assert_ne!(cells[0].0, "plot");
+}
+
 /// The file named on the command line opens before the plugins boot: a
 /// notebook there is shown as cells once jupyter loads.
 #[test]

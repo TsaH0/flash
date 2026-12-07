@@ -49,13 +49,15 @@ fn with_nb<R>(doc: u64, f: impl FnOnce(&mut Notebook) -> R) -> Option<R> {
 }
 
 /// Moves notebook `doc`'s per-cell state (outputs, ids, metadata, the
-/// running cell and the cells waiting to run) from index `i` to `f(i)`.
-fn remap_cells(doc: u64, f: impl Fn(usize) -> Option<usize>) {
+/// running cell and the cells waiting to run) to the cells it has now,
+/// `sigs` ([`Notebook::follow`]).
+fn sync_cells(doc: u64, sigs: &[u64]) {
     STATE.with(|st| {
         let mut st = st.borrow_mut();
-        if let Some(nb) = st.notebooks.get_mut(&doc) {
-            nb.remap(&f);
-        }
+        let Some(map) = st.notebooks.get_mut(&doc).and_then(|nb| nb.follow(sigs)) else {
+            return;
+        };
+        let f = |i: usize| map.get(i).copied().flatten();
         for run in st.pending_runs.values_mut() {
             if let PendingRun::ExecCell {
                 doc: d,
@@ -150,6 +152,8 @@ struct ParsedCell {
     end_byte: usize,
     /// Raw source text (for markdown/raw, with `# ` prefix stripped).
     source: String,
+    /// Its [signature](SigHasher).
+    sig: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -198,6 +202,12 @@ struct Notebook {
     running_cell: Option<usize>,
     /// Monotonic execution counter.
     exec_counter: u32,
+    /// The cells the per-cell state is keyed by, by their signatures
+    /// ([`Notebook::follow`]); `None` before the first look at them.
+    sigs: Option<Vec<u64>>,
+    /// Deleted cells' state, by signature, oldest first: an undo that
+    /// brings a cell back brings its state back.
+    gone: Vec<(u64, Option<CellOutput>, Option<Value>)>,
 }
 
 /// A new notebook's cells.
@@ -236,6 +246,166 @@ impl Notebook {
         let extras = std::mem::take(&mut self.extras);
         self.extras = extras.into_iter().filter_map(|(k, v)| Some((f(k)?, v))).collect();
         self.running_cell = self.running_cell.and_then(&f);
+    }
+
+    /// Follows the cells to `new`, the cells' [signatures](SigHasher) as
+    /// the text has them now: each cell's state moves to where its cell
+    /// went. The old and new lists are matched as a diff would: the cells
+    /// the same at either end stay; in between, a cell found again (moved)
+    /// keeps its state, the others pair up in order (edited, retyped as
+    /// Markdown, split in two). A cell gone keeps its state aside, and a
+    /// cell that comes back (an undo of its delete) gets it again. The map
+    /// from old index to new, if anything moved.
+    fn follow(&mut self, new: &[u64]) -> Option<Vec<Option<usize>>> {
+        let Some(old) = self.sigs.take() else {
+            // The first look at the cells: the state is theirs as read.
+            self.sigs = Some(new.to_vec());
+            return None;
+        };
+        if old == new {
+            self.sigs = Some(old);
+            return None;
+        }
+        let (n, m) = (old.len(), new.len());
+        let mut pre = 0;
+        while pre < n.min(m) && old[pre] == new[pre] {
+            pre += 1;
+        }
+        let mut suf = 0;
+        while suf < (n - pre).min(m - pre) && old[n - 1 - suf] == new[m - 1 - suf] {
+            suf += 1;
+        }
+        let mut map: Vec<Option<usize>> = vec![None; n];
+        for (i, slot) in map.iter_mut().enumerate().take(pre) {
+            *slot = Some(i);
+        }
+        for k in 0..suf {
+            map[n - 1 - k] = Some(m - 1 - k);
+        }
+        let (old_mid, new_mid) = (pre..n - suf, pre..m - suf);
+        let mut free: Vec<bool> = vec![true; m];
+        let mut unmatched = Vec::new();
+        for i in old_mid {
+            match new_mid.clone().find(|&j| free[j] && new[j] == old[i]) {
+                Some(j) => {
+                    free[j] = false;
+                    map[i] = Some(j);
+                }
+                None => unmatched.push(i),
+            }
+        }
+        let mut rest = new_mid.filter(|&j| free[j]);
+        for &i in &unmatched {
+            match rest.next() {
+                Some(j) => map[i] = Some(j),
+                None => {
+                    let output = self.outputs.remove(&i);
+                    let extra = self.extras.remove(&i);
+                    if output.is_some() || extra.is_some() {
+                        if self.gone.len() >= MAX_GONE {
+                            self.gone.remove(0);
+                        }
+                        self.gone.push((old[i], output, extra));
+                    }
+                }
+            }
+        }
+        let back: Vec<usize> = rest.collect();
+        self.remap(|i| map.get(i).copied().flatten());
+        for j in back {
+            if let Some(at) = self.gone.iter().rposition(|g| g.0 == new[j]) {
+                let (_, output, extra) = self.gone.remove(at);
+                if let Some(o) = output {
+                    self.outputs.insert(j, o);
+                }
+                if let Some(e) = extra {
+                    self.extras.insert(j, e);
+                }
+            }
+        }
+        self.sigs = Some(new.to_vec());
+        Some(map)
+    }
+
+    /// Every cell's state set aside, as for cells all deleted; `sigs` the
+    /// cells now.
+    fn bury_all(&mut self, sigs: Vec<u64>) {
+        if let Some(old) = self.sigs.take() {
+            for (i, sig) in old.into_iter().enumerate() {
+                let output = self.outputs.remove(&i);
+                let extra = self.extras.remove(&i);
+                if output.is_some() || extra.is_some() {
+                    if self.gone.len() >= MAX_GONE {
+                        self.gone.remove(0);
+                    }
+                    self.gone.push((sig, output, extra));
+                }
+            }
+        }
+        self.outputs.clear();
+        self.extras.clear();
+        self.running_cell = None;
+        self.sigs = Some(sigs);
+    }
+
+    /// The ids of the cells set aside: a new cell's id is none of these,
+    /// so a cell coming back cannot share its id.
+    fn gone_ids(&self) -> impl Iterator<Item = &str> {
+        self.gone
+            .iter()
+            .filter_map(|g| g.2.as_ref()?.get("id")?.as_str())
+    }
+}
+
+/// Cells set aside per notebook, at most (the oldest go first).
+const MAX_GONE: usize = 64;
+
+/// A cell's signature: its kind and its lines, the blank lines that end
+/// it left out (the blank line between cells is not the cell's). The
+/// same for [`parse_cells`] and [`cell_bounds`], which feed it the same
+/// lines.
+struct SigHasher {
+    h: u64,
+    blanks: usize,
+}
+
+impl SigHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    fn new(kind: CellKind, headless: bool) -> Self {
+        let seed = kind as u64 + 1 + if headless { 8 } else { 0 };
+        SigHasher { h: seed.wrapping_mul(Self::K), blanks: 0 }
+    }
+
+    fn mix(&mut self, w: u64) {
+        self.h = (self.h.rotate_left(5) ^ w).wrapping_mul(Self::K);
+    }
+
+    /// One line, without its line break.
+    fn line(&mut self, line: &str) {
+        if line.is_empty() {
+            self.blanks += 1;
+            return;
+        }
+        for _ in 0..std::mem::take(&mut self.blanks) {
+            self.mix(0xff);
+        }
+        let bytes = line.as_bytes();
+        let mut words = bytes.chunks_exact(8);
+        for w in &mut words {
+            self.mix(u64::from_le_bytes(w.try_into().unwrap_or_default()));
+        }
+        let tail = words.remainder();
+        if !tail.is_empty() {
+            let mut buf = [0u8; 8];
+            buf[..tail.len()].copy_from_slice(tail);
+            self.mix(u64::from_le_bytes(buf));
+        }
+        self.mix(bytes.len() as u64 | 1 << 63);
+    }
+
+    fn finish(self) -> u64 {
+        self.h
     }
 }
 
@@ -494,6 +664,14 @@ pub extern "C" fn flash_on_pick(ticket: i32, index: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_on_run(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32 {
     let raw = d::read_slice(ptr, len);
+    // A run's cell, and the cells after it, as the notebook has them now.
+    let exec_doc = STATE.with(|st| match st.borrow().pending_runs.get(&ticket) {
+        Some(PendingRun::ExecCell { doc, .. }) => Some(*doc),
+        _ => None,
+    });
+    if let Some(doc) = exec_doc {
+        sync_doc(doc);
+    }
     let pending = STATE.with(|st| st.borrow_mut().pending_runs.remove(&ticket));
     let Some(pending) = pending else {
         return 0;
@@ -707,6 +885,13 @@ fn parse_cells(text: &str) -> Vec<ParsedCell> {
             body_start_byte: 0,
             end_byte: text.len(),
             source: text.to_owned(),
+            sig: {
+                let mut h = SigHasher::new(CellKind::Code, false);
+                for &(line, _, _) in &lines {
+                    h.line(line);
+                }
+                h.finish()
+            },
         }];
     }
 
@@ -723,7 +908,9 @@ fn parse_cells(text: &str) -> Vec<ParsedCell> {
         let end_byte = lines[end_line].2;
 
         let mut src_lines = Vec::new();
+        let mut sig = SigHasher::new(kind, false);
         for &(line_str, _, _) in &lines[(h_line + 1)..next_h] {
+            sig.line(line_str);
             if kind == CellKind::Code {
                 src_lines.push(line_str);
             } else if let Some(stripped) = line_str.strip_prefix("# ") {
@@ -748,6 +935,7 @@ fn parse_cells(text: &str) -> Vec<ParsedCell> {
             body_start_byte,
             end_byte,
             source: src_lines.join("\n"),
+            sig: sig.finish(),
         });
     }
     cells
@@ -1149,7 +1337,9 @@ fn notebook_json_of(nb: &Notebook, cells: &[ParsedCell]) -> Result<(String, Vec<
         let mut taken: std::collections::HashSet<String> = nb
             .extras
             .values()
-            .filter_map(|e| e.get("id").and_then(Value::as_str).map(str::to_owned))
+            .filter_map(|e| e.get("id").and_then(Value::as_str))
+            .chain(nb.gone_ids())
+            .map(str::to_owned)
             .collect();
         let mut n = 0usize;
         for cell in cells {
@@ -1247,6 +1437,7 @@ fn notebook_json(doc: u64, text: &str) -> Result<String, String> {
         }
     }
     let cells = parse_cells(text);
+    sync_cells(doc, &sigs_of(&cells));
     // Read in place: a notebook's state holds every output it opened
     // with (images too), which a copy per save would clone.
     let (serialized, new_ids) = STATE.with(|st| {
@@ -1309,6 +1500,7 @@ fn insert_cell(kind: CellKind, below: bool) {
     };
     let text = d::buffer_text();
     let cells = parse_cells(&text);
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     let cur = &cells[cur_idx];
@@ -1334,9 +1526,7 @@ fn insert_cell(kind: CellKind, below: bool) {
         let body_offset = insert_at + snippet.find('\n').unwrap_or(0) + 1;
         d::selection_set(body_offset, body_offset);
     }
-    // The cells from the new one's place on moved down by one.
-    let insert_idx = if below { cur_idx + 1 } else { cur_idx };
-    remap_cells(doc, |k| Some(if k >= insert_idx { k + 1 } else { k }));
+    // The cells' state follows them in the redraw.
     refresh_decorations(true);
     d::set_message(&format!("Inserted {} cell", kind.label()));
 }
@@ -1350,12 +1540,16 @@ fn delete_current_cell() {
     if cells.is_empty() {
         return;
     }
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     if cells.len() == 1 {
-        d::buffer_replace(0, text.len(), "# %% [code]\n\n");
+        const EMPTY: &str = "# %% [code]\n\n";
+        d::buffer_replace(0, text.len(), EMPTY);
         d::selection_set(12, 12);
-        remap_cells(doc, |_| None);
+        // A new cell, not the old one emptied.
+        let sigs = sigs_of(&parse_cells(EMPTY));
+        with_nb(doc, |nb| nb.bury_all(sigs));
         refresh_decorations(true);
         d::set_message("Reset last notebook cell");
         return;
@@ -1366,25 +1560,22 @@ fn delete_current_cell() {
     d::buffer_replace(start, end, "");
     let next_pos = start.min(text.len().saturating_sub(end - start));
     d::selection_set(next_pos, next_pos);
-    // The cell's own state goes; the cells after it move up by one.
-    remap_cells(doc, |k| match k.cmp(&cur_idx) {
-        std::cmp::Ordering::Less => Some(k),
-        std::cmp::Ordering::Equal => None,
-        std::cmp::Ordering::Greater => Some(k - 1),
-    });
+    // The cell's state is set aside (an undo brings it back), the
+    // others' follow their cells, in the redraw.
     refresh_decorations(true);
     d::set_message(&format!("Deleted cell {}", cur_idx + 1));
 }
 
 fn toggle_current_cell_type() {
-    if notebook_doc_or_say().is_none() {
+    let Some(doc) = notebook_doc_or_say() else {
         return;
-    }
+    };
     let text = d::buffer_text();
     let cells = parse_cells(&text);
     if cells.is_empty() {
         return;
     }
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     let cur = &cells[cur_idx];
@@ -1432,6 +1623,7 @@ fn move_current_cell(delta: isize) {
     if cells.len() < 2 {
         return;
     }
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     let target_idx = if delta < 0 {
@@ -1446,29 +1638,22 @@ fn move_current_cell(delta: isize) {
         cur_idx + 1
     };
 
-    let mut blocks: Vec<String> = cells
-        .iter()
-        .map(|c| text[c.start_byte..c.end_byte].trim_end_matches('\n').to_owned())
-        .collect();
-    blocks.swap(cur_idx, target_idx);
-    let mut joined = blocks.join("\n\n");
-    joined.push('\n');
-    d::buffer_replace(0, text.len(), &joined);
-    // The two cells' state swaps with them.
-    remap_cells(doc, |k| {
-        Some(if k == cur_idx {
-            target_idx
-        } else if k == target_idx {
-            cur_idx
-        } else {
-            k
-        })
-    });
-
-    let new_cells = parse_cells(&joined);
-    if let Some(c) = new_cells.get(target_idx) {
-        d::selection_set(c.body_start_byte.min(joined.len()), c.body_start_byte.min(joined.len()));
-    }
+    // The two cells swap: only their text is replaced, the rest of the
+    // notebook (and the blank line after them) stays as it is.
+    let (upper, lower) = (&cells[cur_idx.min(target_idx)], &cells[cur_idx.max(target_idx)]);
+    let block = |c: &ParsedCell| text[c.start_byte..c.end_byte].trim_end_matches('\n');
+    let (up, low) = (block(upper), block(lower));
+    let tail = &text[lower.start_byte + low.len()..lower.end_byte];
+    d::buffer_replace(upper.start_byte, lower.end_byte, &format!("{low}\n\n{up}{tail}"));
+    // The cursor goes with the cell, to its first line.
+    let (at, moved) = if delta < 0 {
+        (upper.start_byte, low)
+    } else {
+        (upper.start_byte + low.len() + 2, up)
+    };
+    let body = at + moved.find('\n').map_or(moved.len(), |i| i + 1);
+    d::selection_set(body, body);
+    // The two cells' state swaps with them, in the redraw.
     refresh_decorations(true);
     d::set_message(&format!("Moved cell to position {}", target_idx + 1));
 }
@@ -1482,6 +1667,7 @@ fn run_current_cell(advance: bool) {
     if cells.is_empty() {
         return;
     }
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     let cur = &cells[cur_idx];
@@ -1505,6 +1691,7 @@ fn run_all_cells() {
     };
     let text = d::buffer_text();
     let cells = parse_cells(&text);
+    sync_cells(doc, &sigs_of(&cells));
     let code_indices: Vec<usize> = cells
         .iter()
         .filter(|c| c.kind == CellKind::Code)
@@ -1541,6 +1728,7 @@ fn execute_cell_by_index(doc: u64, cell_index: usize, remaining: Vec<usize>) {
         return;
     };
     let cells = parse_cells(&text);
+    sync_cells(doc, &sigs_of(&cells));
     let Some(cell) = cells.get(cell_index) else {
         return;
     };
@@ -1664,6 +1852,8 @@ struct CellBounds {
     header_line: usize,
     /// Inclusive.
     end_line: usize,
+    /// Its [signature](SigHasher).
+    sig: u64,
 }
 
 /// The cells of `text` by their lines, as [`parse_cells`] finds them, in
@@ -1671,26 +1861,56 @@ struct CellBounds {
 fn cell_bounds(text: &str) -> Vec<CellBounds> {
     let mut cells: Vec<CellBounds> = Vec::new();
     let mut line = 0usize;
+    // The lines before the first header, then each cell's.
+    let mut sig = SigHasher::new(CellKind::Code, false);
     for chunk in text.split_inclusive('\n') {
+        let content = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let content = content.strip_suffix('\r').unwrap_or(content);
         // Only a line starting `# %%` (after blanks) can be a header.
-        if chunk.trim_start().starts_with("# %%") {
-            let content = chunk.strip_suffix('\n').unwrap_or(chunk);
-            let content = content.strip_suffix('\r').unwrap_or(content);
-            if let Some(kind) = parse_header_line(content) {
+        let header = if content.trim_start().starts_with("# %%") {
+            parse_header_line(content)
+        } else {
+            None
+        };
+        match header {
+            Some(kind) => {
+                let done = std::mem::replace(&mut sig, SigHasher::new(kind, false)).finish();
                 if let Some(prev) = cells.last_mut() {
                     prev.end_line = line.saturating_sub(1).max(prev.header_line);
+                    prev.sig = done;
                 }
-                cells.push(CellBounds { kind, header_line: line, end_line: line });
+                cells.push(CellBounds { kind, header_line: line, end_line: line, sig: 0 });
             }
+            None => sig.line(content),
         }
         line += 1;
     }
     let lines = line.max(1);
+    let sig = sig.finish();
     match cells.last_mut() {
-        Some(last) => last.end_line = (lines - 1).max(last.header_line),
-        None => cells.push(CellBounds { kind: CellKind::Code, header_line: 0, end_line: lines - 1 }),
+        Some(last) => {
+            last.end_line = (lines - 1).max(last.header_line);
+            last.sig = sig;
+        }
+        None => cells.push(CellBounds { kind: CellKind::Code, header_line: 0, end_line: lines - 1, sig }),
     }
     cells
+}
+
+/// [`sync_cells`] for notebook `doc`'s text now (it may not be focused).
+fn sync_doc(doc: u64) {
+    if !STATE.with(|st| st.borrow().notebooks.contains_key(&doc)) {
+        return;
+    }
+    if let Some(text) = d::doc_text(doc) {
+        let sigs: Vec<u64> = cell_bounds(&text).iter().map(|c| c.sig).collect();
+        sync_cells(doc, &sigs);
+    }
+}
+
+/// The signatures of `cells`.
+fn sigs_of(cells: &[ParsedCell]) -> Vec<u64> {
+    cells.iter().map(|c| c.sig).collect()
 }
 
 /// The index of the cell holding `line` (the last cell past the end).
@@ -1780,6 +2000,7 @@ fn refresh_notebook(doc: u64, force: bool) {
         None => {
             cancel_refresh();
             let cells = cell_bounds(&d::buffer_text());
+            sync_cells(doc, &cells.iter().map(|c| c.sig).collect::<Vec<_>>());
             STATE.with(|st| st.borrow_mut().bounds = Some((doc, cells.clone())));
             cells
         }
