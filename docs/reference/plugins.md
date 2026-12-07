@@ -946,7 +946,8 @@ already in `# %%` form gets the same cell view with `nb-open`.
   `python`, `colab` (jupyter); `colab`, `gcloud` (colab). Google's
   `colab` CLI must be on `PATH` for the Colab parts. `[plugins."wasm:jupyter"]
   allow = [...]` replaces them.
-: which files agents edited, what changed,
+
+**Agent files** (`space A`): which files agents edited, what changed,
 and a way back.
 - **The float:** each file with its edits and lines added and removed,
   newest first, beside the selected file's diff against its content
