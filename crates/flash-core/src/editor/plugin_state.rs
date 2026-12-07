@@ -749,6 +749,15 @@ impl Editor {
         Ok(())
     }
 
+    /// Every cross-plugin editor-global variable, as `(key, value)`, in no
+    /// particular order.
+    pub fn global_vars(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.plugins
+            .global_vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
     /// Reads a cross-plugin editor-global variable.
     pub fn get_global_var(&self, key: &str) -> Option<&str> {
         self.plugins.global_vars.get(key).map(String::as_str)

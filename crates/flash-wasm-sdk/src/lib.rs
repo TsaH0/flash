@@ -528,6 +528,11 @@ pub struct StatuslineContext {
     pub language: Option<String>,
     pub segments: Vec<String>,
     pub width: usize,
+    /// The editor-global plugin variables ([`set_global_var`]), by key.
+    /// Read them here: the editor is not reachable while rendering, so
+    /// [`get_global_var`] finds nothing in a render callback.
+    #[serde(default)]
+    pub vars: std::collections::BTreeMap<String, String>,
 }
 
 /// What a cmdline provider may change on the command line's one look
@@ -958,6 +963,22 @@ pub fn decorate_lines(ns: &str, items: &[LineDecorSpec]) -> bool {
     let Ok(json) = serde_json::to_vec(items) else {
         return false;
     };
+    unsafe {
+        host_decorate_lines(
+            ns.as_ptr() as i32,
+            ns.len() as i32,
+            json.as_ptr() as i32,
+            json.len() as i32,
+        ) == 0
+    }
+}
+
+/// [`decorate_lines`] with the items already as their JSON array (the
+/// fields of [`LineDecorSpec`]). For a plugin that decorates many lines:
+/// writing the JSON itself saves building and serializing a
+/// [`LineDecorSpec`] per line, which in the interpreter costs more than
+/// the host's work.
+pub fn decorate_lines_json(ns: &str, json: &str) -> bool {
     unsafe {
         host_decorate_lines(
             ns.as_ptr() as i32,

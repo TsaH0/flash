@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use flash_wasm_sdk::{
-    self as d, LineDecorSpec, PaneSpec, PanelSpec, PickItem, RunProcessOutput, RunProcessSpec,
+    self as d, PaneSpec, PanelSpec, PickItem, RunProcessOutput, RunProcessSpec,
 };
 use serde::Deserialize;
 
@@ -49,13 +49,15 @@ fn with_nb<R>(doc: u64, f: impl FnOnce(&mut Notebook) -> R) -> Option<R> {
 }
 
 /// Moves notebook `doc`'s per-cell state (outputs, ids, metadata, the
-/// running cell and the cells waiting to run) from index `i` to `f(i)`.
-fn remap_cells(doc: u64, f: impl Fn(usize) -> Option<usize>) {
+/// running cell and the cells waiting to run) to the cells it has now,
+/// `sigs` ([`Notebook::follow`]).
+fn sync_cells(doc: u64, sigs: &[u64]) {
     STATE.with(|st| {
         let mut st = st.borrow_mut();
-        if let Some(nb) = st.notebooks.get_mut(&doc) {
-            nb.remap(&f);
-        }
+        let Some(map) = st.notebooks.get_mut(&doc).and_then(|nb| nb.follow(sigs)) else {
+            return;
+        };
+        let f = |i: usize| map.get(i).copied().flatten();
         for run in st.pending_runs.values_mut() {
             if let PendingRun::ExecCell {
                 doc: d,
@@ -64,9 +66,8 @@ fn remap_cells(doc: u64, f: impl Fn(usize) -> Option<usize>) {
             } = run
                 && *d == doc
             {
-                // A cell deleted while running keeps its slot: its output
-                // then lands on a neighbour rather than nowhere.
-                *cell_index = f(*cell_index).unwrap_or(*cell_index);
+                // A cell deleted while it runs: its output goes nowhere.
+                *cell_index = cell_index.and_then(f);
                 *run_all_remaining = run_all_remaining.iter().filter_map(|&i| f(i)).collect();
             }
         }
@@ -106,6 +107,7 @@ const EV_BUFFER: u32 = 100;
 const EV_EDIT: u32 = 101;
 const EV_SELECTION: u32 = 102;
 const EV_FOCUS: u32 = 103;
+const EV_VIEW_FOCUS: u32 = 104;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CellKind {
@@ -136,10 +138,14 @@ impl CellKind {
 struct ParsedCell {
     index: usize,
     kind: CellKind,
+    /// The text above the first `# %%` header (or a text with none): a
+    /// code cell with no header line; `header_line` is its first line.
+    headless: bool,
     header_line: usize,
     #[allow(dead_code)]
     body_start_line: usize,
     /// Inclusive end line of this cell.
+    #[allow(dead_code)]
     end_line: usize,
     /// Byte offset of header line start.
     start_byte: usize,
@@ -149,6 +155,8 @@ struct ParsedCell {
     end_byte: usize,
     /// Raw source text (for markdown/raw, with `# ` prefix stripped).
     source: String,
+    /// Its [signature](SigHasher).
+    sig: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -177,7 +185,8 @@ enum PendingRun {
     ExecCell {
         /// The notebook's document.
         doc: u64,
-        cell_index: usize,
+        /// The cell, `None` once it is deleted.
+        cell_index: Option<usize>,
         run_all_remaining: Vec<usize>,
     },
 }
@@ -193,12 +202,14 @@ struct Notebook {
     outputs: HashMap<usize, CellOutput>,
     /// Each cell's `id`, `metadata` and `attachments`, keyed by cell index.
     extras: HashMap<usize, Value>,
-    /// Currently running cell index, if any.
-    running_cell: Option<usize>,
     /// Monotonic execution counter.
     exec_counter: u32,
-    /// Format-on-save is off for it (see [`keep_formatter_off`]).
-    format_off: bool,
+    /// The cells the per-cell state is keyed by, by their signatures
+    /// ([`Notebook::follow`]); `None` before the first look at them.
+    sigs: Option<Vec<u64>>,
+    /// Deleted cells' state, by signature, oldest first: an undo that
+    /// brings a cell back brings its state back.
+    gone: Vec<(u64, Option<CellOutput>, Option<Value>)>,
 }
 
 /// A new notebook's cells.
@@ -236,7 +247,164 @@ impl Notebook {
         self.outputs = outputs.into_iter().filter_map(|(k, v)| Some((f(k)?, v))).collect();
         let extras = std::mem::take(&mut self.extras);
         self.extras = extras.into_iter().filter_map(|(k, v)| Some((f(k)?, v))).collect();
-        self.running_cell = self.running_cell.and_then(&f);
+    }
+
+    /// Follows the cells to `new`, the cells' [signatures](SigHasher) as
+    /// the text has them now: each cell's state moves to where its cell
+    /// went. The old and new lists are matched as a diff would: the cells
+    /// the same at either end stay; in between, a cell found again (moved)
+    /// keeps its state, the others pair up in order (edited, retyped as
+    /// Markdown, split in two). A cell gone keeps its state aside, and a
+    /// cell that comes back (an undo of its delete) gets it again. The map
+    /// from old index to new, if anything moved.
+    fn follow(&mut self, new: &[u64]) -> Option<Vec<Option<usize>>> {
+        let Some(old) = self.sigs.take() else {
+            // The first look at the cells: the state is theirs as read.
+            self.sigs = Some(new.to_vec());
+            return None;
+        };
+        if old == new {
+            self.sigs = Some(old);
+            return None;
+        }
+        let (n, m) = (old.len(), new.len());
+        let mut pre = 0;
+        while pre < n.min(m) && old[pre] == new[pre] {
+            pre += 1;
+        }
+        let mut suf = 0;
+        while suf < (n - pre).min(m - pre) && old[n - 1 - suf] == new[m - 1 - suf] {
+            suf += 1;
+        }
+        let mut map: Vec<Option<usize>> = vec![None; n];
+        for (i, slot) in map.iter_mut().enumerate().take(pre) {
+            *slot = Some(i);
+        }
+        for k in 0..suf {
+            map[n - 1 - k] = Some(m - 1 - k);
+        }
+        let (old_mid, new_mid) = (pre..n - suf, pre..m - suf);
+        let mut free: Vec<bool> = vec![true; m];
+        let mut unmatched = Vec::new();
+        for i in old_mid {
+            match new_mid.clone().find(|&j| free[j] && new[j] == old[i]) {
+                Some(j) => {
+                    free[j] = false;
+                    map[i] = Some(j);
+                }
+                None => unmatched.push(i),
+            }
+        }
+        let mut rest = new_mid.filter(|&j| free[j]);
+        for &i in &unmatched {
+            match rest.next() {
+                Some(j) => map[i] = Some(j),
+                None => {
+                    let output = self.outputs.remove(&i);
+                    let extra = self.extras.remove(&i);
+                    if output.is_some() || extra.is_some() {
+                        if self.gone.len() >= MAX_GONE {
+                            self.gone.remove(0);
+                        }
+                        self.gone.push((old[i], output, extra));
+                    }
+                }
+            }
+        }
+        let back: Vec<usize> = rest.collect();
+        self.remap(|i| map.get(i).copied().flatten());
+        for j in back {
+            if let Some(at) = self.gone.iter().rposition(|g| g.0 == new[j]) {
+                let (_, output, extra) = self.gone.remove(at);
+                if let Some(o) = output {
+                    self.outputs.insert(j, o);
+                }
+                if let Some(e) = extra {
+                    self.extras.insert(j, e);
+                }
+            }
+        }
+        self.sigs = Some(new.to_vec());
+        Some(map)
+    }
+
+    /// Every cell's state set aside, as for cells all deleted; `sigs` the
+    /// cells now.
+    fn bury_all(&mut self, sigs: Vec<u64>) {
+        if let Some(old) = self.sigs.take() {
+            for (i, sig) in old.into_iter().enumerate() {
+                let output = self.outputs.remove(&i);
+                let extra = self.extras.remove(&i);
+                if output.is_some() || extra.is_some() {
+                    if self.gone.len() >= MAX_GONE {
+                        self.gone.remove(0);
+                    }
+                    self.gone.push((sig, output, extra));
+                }
+            }
+        }
+        self.outputs.clear();
+        self.extras.clear();
+        self.sigs = Some(sigs);
+    }
+
+    /// The ids of the cells set aside: a new cell's id is none of these,
+    /// so a cell coming back cannot share its id.
+    fn gone_ids(&self) -> impl Iterator<Item = &str> {
+        self.gone
+            .iter()
+            .filter_map(|g| g.2.as_ref()?.get("id")?.as_str())
+    }
+}
+
+/// Cells set aside per notebook, at most (the oldest go first).
+const MAX_GONE: usize = 64;
+
+/// A cell's signature: its kind and its lines, the blank lines that end
+/// it left out (the blank line between cells is not the cell's). The
+/// same for [`parse_cells`] and [`cell_bounds`], which feed it the same
+/// lines.
+struct SigHasher {
+    h: u64,
+    blanks: usize,
+}
+
+impl SigHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    fn new(kind: CellKind) -> Self {
+        let seed = kind as u64 + 1;
+        SigHasher { h: seed.wrapping_mul(Self::K), blanks: 0 }
+    }
+
+    fn mix(&mut self, w: u64) {
+        self.h = (self.h.rotate_left(5) ^ w).wrapping_mul(Self::K);
+    }
+
+    /// One line, without its line break.
+    fn line(&mut self, line: &str) {
+        if line.is_empty() {
+            self.blanks += 1;
+            return;
+        }
+        for _ in 0..std::mem::take(&mut self.blanks) {
+            self.mix(0xff);
+        }
+        let bytes = line.as_bytes();
+        let (words, tail) = bytes.as_chunks::<8>();
+        for &w in words {
+            self.mix(u64::from_le_bytes(w));
+        }
+        if !tail.is_empty() {
+            let mut buf = [0u8; 8];
+            buf[..tail.len()].copy_from_slice(tail);
+            self.mix(u64::from_le_bytes(buf));
+        }
+        self.mix(bytes.len() as u64 | 1 << 63);
+    }
+
+    fn finish(self) -> u64 {
+        self.h
     }
 }
 
@@ -256,6 +424,18 @@ struct State {
     env_choices: Vec<EnvOption>,
     /// Last decorated (document, active cell), to skip redundant decoration work on cursor movement.
     last_active_cell: Option<(u64, usize)>,
+    /// The cells of the document decorated last, as found then: a cursor
+    /// move finds its cell in these, copying no text.
+    bounds: Option<(u64, Vec<CellBounds>)>,
+    /// The redraw waiting for editing to pause ([`schedule_refresh`]).
+    refresh_timer: Option<u64>,
+    /// Whether that redraw is due at once.
+    refresh_now: bool,
+    /// Whether that redraw only shows another cell active (the cursor
+    /// moved; nothing was edited): it draws the cells found last.
+    refresh_active: bool,
+    /// A notebook to show as cells, and the timer that will.
+    open_timer: Option<(u64, u64)>,
 }
 
 impl State {
@@ -270,6 +450,11 @@ impl State {
             env_picker_ticket: None,
             env_choices: Vec::new(),
             last_active_cell: None,
+            bounds: None,
+            refresh_timer: None,
+            refresh_now: false,
+            refresh_active: false,
+            open_timer: None,
         }
     }
 }
@@ -304,6 +489,7 @@ pub extern "C" fn flash_init() -> i32 {
     d::on_event("edit", EV_EDIT);
     d::on_event("selection", EV_SELECTION);
     d::on_event("focus", EV_FOCUS);
+    d::on_event("view-focus", EV_VIEW_FOCUS);
     bind_notebook_keys();
     // A notebook opened before this plugin loaded (the file named on the
     // command line opens before the plugins boot) had its buffer event
@@ -377,24 +563,76 @@ pub extern "C" fn flash_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i3
 
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_on_event(cb_id: u32, _payload_ptr: i32, _payload_len: i32) -> i32 {
+    // Asked once: an edit or a move comes here on every key.
+    let Some(info) = buf_info().filter(|b| b.doc_id != 0) else {
+        return 0;
+    };
+    let doc = info.doc_id;
+    let is_nb = STATE.with(|st| st.borrow().notebooks.contains_key(&doc));
     match cb_id {
-        EV_BUFFER | EV_FOCUS => {
-            if is_notebook_buffer() {
-                refresh_decorations(true);
-            } else if get_buf_path().is_some_and(|p| p.ends_with(".ipynb")) {
-                open_current_ipynb(false);
+        EV_BUFFER | EV_FOCUS | EV_VIEW_FOCUS => {
+            if is_nb {
+                // On the command budget, as the open (a large notebook's
+                // redraw overruns an event's).
+                schedule_refresh_in(0);
+            } else if info.path.is_some_and(|p| p.ends_with(".ipynb")) {
+                schedule_open(doc);
             }
         }
-        EV_EDIT => {
-            if is_notebook_buffer() {
-                refresh_decorations(true);
-            }
-        }
-        EV_SELECTION
-            if is_notebook_buffer() => {
-                refresh_decorations(false);
-            }
+        EV_EDIT if is_nb => schedule_refresh(),
+        EV_SELECTION if is_nb => refresh_notebook(doc, Redraw::Move),
         _ => {}
+    }
+    0
+}
+
+/// A `.ipynb` was opened or focused: it is shown as cells from a timer
+/// due at once. An event callback runs on the small per-frame fuel
+/// budget, which a notebook of more than a few kilobytes overruns; a
+/// timer runs on the command budget.
+fn schedule_open(doc: u64) {
+    if STATE.with(|st| st.borrow().open_timer.is_some_and(|(d, _)| d == doc)) {
+        return;
+    }
+    let id = d::add_timer(0, false);
+    if id > 0 {
+        STATE.with(|st| st.borrow_mut().open_timer = Some((doc, id as u64)));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flash_on_timer(timer_id: i64) -> i32 {
+    let id = timer_id as u64;
+    let open = STATE.with(|st| {
+        let mut st = st.borrow_mut();
+        match st.open_timer {
+            Some((doc, t)) if t == id => {
+                st.open_timer = None;
+                Some(doc)
+            }
+            _ => None,
+        }
+    });
+    if let Some(doc) = open {
+        // Still focused (another buffer's focus event schedules its own).
+        if cur_doc() == Some(doc) && !is_notebook_buffer() {
+            open_current_ipynb(false);
+        }
+        return 0;
+    }
+    let refresh = STATE.with(|st| {
+        let mut st = st.borrow_mut();
+        if st.refresh_timer != Some(id) {
+            return None;
+        }
+        st.refresh_timer = None;
+        st.refresh_now = false;
+        Some(if std::mem::take(&mut st.refresh_active) { Redraw::Active } else { Redraw::Full })
+    });
+    if let Some(how) = refresh
+        && let Some(doc) = notebook_doc()
+    {
+        refresh_notebook(doc, how);
     }
     0
 }
@@ -431,6 +669,14 @@ pub extern "C" fn flash_on_pick(ticket: i32, index: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_on_run(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32 {
     let raw = d::read_slice(ptr, len);
+    // A run's cell, and the cells after it, as the notebook has them now.
+    let exec_doc = STATE.with(|st| match st.borrow().pending_runs.get(&ticket) {
+        Some(PendingRun::ExecCell { doc, .. }) => Some(*doc),
+        _ => None,
+    });
+    if let Some(doc) = exec_doc {
+        sync_doc(doc);
+    }
     let pending = STATE.with(|st| st.borrow_mut().pending_runs.remove(&ticket));
     let Some(pending) = pending else {
         return 0;
@@ -524,10 +770,21 @@ pub extern "C" fn flash_on_run(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32 
                     0,
                 ),
             };
+            let Some(cell_index) = cell_index else {
+                // The cell was deleted while it ran.
+                d::set_message("A deleted cell's run finished; its output was dropped");
+                if cur_doc() == Some(doc) {
+                    refresh_decorations(true);
+                }
+                if !is_error && !run_all_remaining.is_empty() {
+                    let next_idx = run_all_remaining.remove(0);
+                    execute_cell_by_index(doc, next_idx, run_all_remaining);
+                }
+                return 0;
+            };
             // The notebook may have closed meanwhile: then nothing to record.
             let recorded = with_nb(doc, |nb| {
                 nb.exec_counter += 1;
-                nb.running_cell = None;
                 nb.outputs.insert(
                     cell_index,
                     CellOutput {
@@ -578,21 +835,42 @@ pub extern "C" fn flash_on_save(doc_id: i64) -> i64 {
 
 /// Whether the focused buffer is an open notebook (in the cell view).
 fn is_notebook_buffer() -> bool {
-    cur_doc().is_some_and(|doc| STATE.with(|st| st.borrow().notebooks.contains_key(&doc)))
+    notebook_doc().is_some()
+}
+
+/// The focused buffer's document, if it is an open notebook.
+fn notebook_doc() -> Option<u64> {
+    cur_doc().filter(|doc| STATE.with(|st| st.borrow().notebooks.contains_key(doc)))
+}
+
+const NOT_A_NOTEBOOK: &str = "Not a notebook buffer: open a .ipynb file or run :nb-open";
+
+/// [`notebook_doc`] for a cell command: the keys are bound in every
+/// buffer, and a cell command in another buffer changes nothing.
+fn notebook_doc_or_say() -> Option<u64> {
+    let doc = notebook_doc();
+    if doc.is_none() {
+        d::set_message(NOT_A_NOTEBOOK);
+    }
+    doc
 }
 
 /// Parses percent-format cell headers: `# %% [code]`, `# %% [markdown]`, `# %% [raw]`, or bare `# %%`.
+///
+/// The kind is a `[tag]` among the words after `# %%` (jupytext writes
+/// one after a title: `# %% Intro [markdown]`), or the one word there.
+/// Other words are a code cell's title: `# %% raw data` is code.
 fn parse_header_line(line: &str) -> Option<CellKind> {
-    let trimmed = line.trim();
-    let rest = trimmed.strip_prefix("# %%")?;
-    let rest = rest.trim();
-    if rest.starts_with("[markdown]") || rest.starts_with("markdown") {
-        Some(CellKind::Markdown)
-    } else if rest.starts_with("[raw]") || rest.starts_with("raw") {
-        Some(CellKind::Raw)
-    } else {
-        Some(CellKind::Code)
-    }
+    let rest = line.trim().strip_prefix("# %%")?.trim();
+    let kind = |word: &str| match word {
+        "markdown" | "md" => Some(CellKind::Markdown),
+        "raw" => Some(CellKind::Raw),
+        _ => None,
+    };
+    let tagged = rest
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix('[')?.strip_suffix(']').and_then(kind));
+    Some(tagged.or_else(|| kind(rest)).unwrap_or(CellKind::Code))
 }
 
 fn parse_cells(text: &str) -> Vec<ParsedCell> {
@@ -609,41 +887,41 @@ fn parse_cells(text: &str) -> Vec<ParsedCell> {
         lines.push(("", 0, 0));
     }
 
-    let mut header_indices: Vec<(usize, CellKind)> = Vec::new();
+    // Where each cell starts: its header's line, its kind, and whether it
+    // has no header (the text above the first header, if not blank; or
+    // the whole text, if it has no header at all).
+    let mut starts: Vec<(usize, CellKind, bool)> = Vec::new();
     for (idx, (line, _, _)) in lines.iter().enumerate() {
         if let Some(kind) = parse_header_line(line) {
-            header_indices.push((idx, kind));
+            if starts.is_empty() && lines[..idx].iter().any(|l| !l.0.trim().is_empty()) {
+                starts.push((0, CellKind::Code, true));
+            }
+            starts.push((idx, kind, false));
         }
     }
-
-    if header_indices.is_empty() {
-        return vec![ParsedCell {
-            index: 0,
-            kind: CellKind::Code,
-            header_line: 0,
-            body_start_line: 0,
-            end_line: lines.len().saturating_sub(1),
-            start_byte: 0,
-            body_start_byte: 0,
-            end_byte: text.len(),
-            source: text.to_owned(),
-        }];
+    if starts.is_empty() {
+        starts.push((0, CellKind::Code, true));
     }
 
-    let mut cells = Vec::with_capacity(header_indices.len());
-    for (ci, &(h_line, kind)) in header_indices.iter().enumerate() {
-        let next_h = header_indices
-            .get(ci + 1)
-            .map(|&(l, _)| l)
-            .unwrap_or(lines.len());
+    let mut cells = Vec::with_capacity(starts.len());
+    for (ci, &(h_line, kind, headless)) in starts.iter().enumerate() {
+        let last = ci + 1 == starts.len();
+        let next_h = starts.get(ci + 1).map_or(lines.len(), |&(l, _, _)| l);
         let end_line = next_h.saturating_sub(1).max(h_line);
-        let body_start_line = (h_line + 1).min(end_line);
+        let first_body = if headless { h_line } else { h_line + 1 };
+        let body_start_line = first_body.min(end_line);
         let start_byte = lines[h_line].1;
-        let body_start_byte = lines.get(h_line + 1).map(|l| l.1).unwrap_or(lines[h_line].2);
+        let body_start_byte = if headless {
+            start_byte
+        } else {
+            lines.get(h_line + 1).map(|l| l.1).unwrap_or(lines[h_line].2)
+        };
         let end_byte = lines[end_line].2;
 
         let mut src_lines = Vec::new();
-        for &(line_str, _, _) in &lines[(h_line + 1)..next_h] {
+        let mut sig = SigHasher::new(kind);
+        for &(line_str, _, _) in &lines[first_body.min(next_h)..next_h] {
+            sig.line(line_str);
             if kind == CellKind::Code {
                 src_lines.push(line_str);
             } else if let Some(stripped) = line_str.strip_prefix("# ") {
@@ -655,12 +933,13 @@ fn parse_cells(text: &str) -> Vec<ParsedCell> {
             }
         }
         // Trim trailing empty separator line between cells
-        while src_lines.last() == Some(&"") && ci + 1 < header_indices.len() {
+        while src_lines.last() == Some(&"") && !last {
             src_lines.pop();
         }
         cells.push(ParsedCell {
             index: ci,
             kind,
+            headless,
             header_line: h_line,
             body_start_line,
             end_line,
@@ -668,18 +947,21 @@ fn parse_cells(text: &str) -> Vec<ParsedCell> {
             body_start_byte,
             end_byte,
             source: src_lines.join("\n"),
+            sig: sig.finish(),
         });
     }
     cells
 }
 
+/// The index of the cell holding `cursor_line`, as [`cell_at_line`] finds
+/// it for the redraw: the last cell starting at or before it, the first
+/// for a blank line above the first header (in no cell), the last past
+/// the end.
 fn active_cell_index(cells: &[ParsedCell], cursor_line: usize) -> usize {
-    for c in cells {
-        if cursor_line >= c.header_line && cursor_line <= c.end_line {
-            return c.index;
-        }
-    }
-    cells.len().saturating_sub(1)
+    cells
+        .partition_point(|c| c.header_line <= cursor_line)
+        .saturating_sub(1)
+        .min(cells.len().saturating_sub(1))
 }
 
 /// Shows the focused buffer as notebook cells. A `.ipynb` buffer's JSON
@@ -743,9 +1025,15 @@ fn open_current_ipynb(notify_non_json: bool) {
     }
     d::set_buffer_language("python");
     d::set_buffer_var("jupyter.active", "1");
-    let kernel = STATE.with(|st| st.borrow().kernel_short.clone());
-    d::set_global_var("jupyter.kernel", &kernel);
-    refresh_decorations(true);
+    // The label of the kernel the cells run on: a kernel picked already
+    // (`:colab-use-as-kernel` too) keeps its own.
+    if d::get_global_var("jupyter.kernel").is_none_or(|k| k.is_empty()) {
+        let kernel = STATE.with(|st| st.borrow().kernel_short.clone());
+        d::set_global_var("jupyter.kernel", &kernel);
+    }
+    // Drawn from a timer: on its own fuel, as a large notebook's
+    // conversion takes much of one budget.
+    schedule_refresh_in(0);
     if is_ipynb {
         d::notify("info", "Opened Jupyter Notebook in cell view (saves write .ipynb JSON)");
     } else if notify_non_json {
@@ -772,36 +1060,128 @@ fn create_new_notebook(name: &str) {
     }
 }
 
+/// A cell's `source` (a string, or the list of its lines), read straight
+/// into one string: a notebook is mostly its sources, and a `Value` per
+/// line, joined after, cost the interpreter several times as much.
+#[derive(Default)]
+struct Source(String);
+
+impl<'de> serde::Deserialize<'de> for Source {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Source;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string or a list of strings")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Source, E> {
+                Ok(Source(s.to_owned()))
+            }
+            fn visit_unit<E>(self) -> Result<Source, E> {
+                Ok(Source::default())
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Source, A::Error> {
+                let mut out = String::new();
+                while seq.next_element_seed(AppendTo(&mut out))?.is_some() {}
+                Ok(Source(out))
+            }
+        }
+        de.deserialize_any(V)
+    }
+}
+
+/// Appends one line of a [`Source`] to the string (a non-string item
+/// adds nothing), with no string of its own.
+struct AppendTo<'s>(&'s mut String);
+
+impl<'de> serde::de::DeserializeSeed<'de> for AppendTo<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, de: D) -> Result<(), D::Error> {
+        de.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for AppendTo<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a string")
+    }
+    fn visit_str<E>(self, s: &str) -> Result<(), E> {
+        self.0.push_str(s);
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+}
+
+/// A `.ipynb` as far as the cell view reads it; the rest of each cell is
+/// kept as it is (`Value`) for the save.
+#[derive(Deserialize)]
+struct IpynbFile {
+    cells: Vec<IpynbCell>,
+    #[serde(default)]
+    metadata: Option<Value>,
+    #[serde(default)]
+    nbformat_minor: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct IpynbCell {
+    #[serde(default)]
+    cell_type: Option<Value>,
+    #[serde(default)]
+    execution_count: Option<Value>,
+    #[serde(default)]
+    source: Source,
+    #[serde(default)]
+    id: Option<Value>,
+    #[serde(default)]
+    metadata: Option<Value>,
+    #[serde(default)]
+    attachments: Option<Value>,
+    #[serde(default)]
+    outputs: Option<Value>,
+}
+
 fn ipynb_json_to_percent(raw: &str) -> Result<(String, Notebook), String> {
-    let root: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-    let cells = root
-        .get("cells")
-        .and_then(|c| c.as_array())
-        .ok_or_else(|| "missing `cells` array".to_owned())?;
+    let root: IpynbFile = serde_json::from_str(raw).map_err(|e| {
+        if e.to_string().starts_with("missing field `cells`") {
+            "missing `cells` array".to_owned()
+        } else {
+            e.to_string()
+        }
+    })?;
+    let cells = &root.cells;
     let mut nb = Notebook {
-        meta: root.get("metadata").cloned().unwrap_or_else(|| json!({})),
-        minor: root.get("nbformat_minor").and_then(Value::as_u64).unwrap_or(4),
+        meta: root.metadata.clone().unwrap_or_else(|| json!({})),
+        minor: root.nbformat_minor.as_ref().and_then(Value::as_u64).unwrap_or(4),
         ..Notebook::default()
     };
-
-    let mut out = String::new();
+    let mut out = String::with_capacity(raw.len() / 2);
     for (idx, cell) in cells.iter().enumerate() {
         if idx > 0 {
             out.push('\n');
         }
-        let kind_str = cell
-            .get("cell_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("code");
+        let kind_str = cell.cell_type.as_ref().and_then(|v| v.as_str()).unwrap_or("code");
         let kind = match kind_str {
             "markdown" => CellKind::Markdown,
             "raw" => CellKind::Raw,
             _ => CellKind::Code,
         };
-        let exec_count = cell
-            .get("execution_count")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as u32);
+        let exec_count = cell.execution_count.as_ref().and_then(|v| v.as_u64()).map(|n| n as u32);
 
         if kind == CellKind::Code {
             if let Some(n) = exec_count {
@@ -813,9 +1193,9 @@ fn ipynb_json_to_percent(raw: &str) -> Result<(String, Notebook), String> {
             out.push_str(&format!("# %% [{}]\n", kind.tag()));
         }
 
-        let source = extract_source(cell.get("source"));
+        let source = &cell.source.0;
         if kind == CellKind::Code {
-            out.push_str(&source);
+            out.push_str(source);
             if !source.ends_with('\n') {
                 out.push('\n');
             }
@@ -836,8 +1216,8 @@ fn ipynb_json_to_percent(raw: &str) -> Result<(String, Notebook), String> {
 
         // What the cell text does not hold, kept for the save.
         let mut extra = serde_json::Map::new();
-        for key in ["id", "metadata", "attachments"] {
-            if let Some(v) = cell.get(key) {
+        for (key, v) in [("id", &cell.id), ("metadata", &cell.metadata), ("attachments", &cell.attachments)] {
+            if let Some(v) = v {
                 extra.insert(key.to_owned(), v.clone());
             }
         }
@@ -846,7 +1226,7 @@ fn ipynb_json_to_percent(raw: &str) -> Result<(String, Notebook), String> {
         }
 
         // Existing outputs: text shown in the cell view, all of it kept.
-        if let Some(arr) = cell.get("outputs").and_then(|v| v.as_array())
+        if let Some(arr) = cell.outputs.as_ref().and_then(|v| v.as_array())
             && !arr.is_empty() {
                 let mut stdout = String::new();
                 let mut stderr = String::new();
@@ -925,26 +1305,49 @@ fn source_to_json_lines(s: &str) -> Vec<String> {
 /// JSON, see [`flash_on_save`]).
 fn save_current_notebook(arg_path: &str) {
     if !is_notebook_buffer() {
-        d::notify("error", "Not a notebook buffer: open a .ipynb file or run :nb-open");
+        d::notify("error", NOT_A_NOTEBOOK);
         return;
     }
     d::run_command("save", arg_path);
 }
 
-/// Notebook `doc`'s `.ipynb` JSON for cell text `text`. Text that is
-/// still notebook JSON (an undo past the cell view) is written as it is.
-fn notebook_json(doc: u64, text: &str) -> Result<String, String> {
-    if text.trim_start().starts_with('{') {
-        let parsed: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        if parsed.get("cells").is_some_and(Value::is_array) {
-            return Ok(text.to_owned());
-        }
-    }
-    let cells = parse_cells(text);
-    let nb = STATE
-        .with(|st| st.borrow().notebooks.get(&doc).cloned())
-        .unwrap_or_else(Notebook::new_default);
+/// A cell's source as nbformat writes it: its lines, each with its `\n`.
+struct SourceLines<'a>(&'a str);
 
+impl serde::Serialize for SourceLines<'_> {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        ser.collect_seq(self.0.split_inclusive('\n'))
+    }
+}
+
+/// A cell as saved. Fields in key order: a `Value` object, as the save
+/// wrote before, sorts its keys, and the file stays the same.
+#[derive(serde::Serialize)]
+struct SavedCell<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attachments: Option<&'a Value>,
+    cell_type: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_count: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<Value>,
+    metadata: std::borrow::Cow<'a, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outputs: Option<std::borrow::Cow<'a, [Value]>>,
+    source: SourceLines<'a>,
+}
+
+#[derive(serde::Serialize)]
+struct SavedNotebook<'a> {
+    cells: Vec<SavedCell<'a>>,
+    metadata: &'a Value,
+    nbformat: u32,
+    nbformat_minor: u64,
+}
+
+/// The `.ipynb` JSON of `cells` with `nb`'s state, and the cell ids it
+/// gave cells that had none.
+fn notebook_json_of(nb: &Notebook, cells: &[ParsedCell]) -> Result<(String, Vec<(usize, String)>), String> {
     // Cell ids (nbformat 4.5+): kept, or made unique and remembered, so
     // the next save writes the same ones.
     let mut new_ids: Vec<(usize, String)> = Vec::new();
@@ -952,10 +1355,12 @@ fn notebook_json(doc: u64, text: &str) -> Result<String, String> {
         let mut taken: std::collections::HashSet<String> = nb
             .extras
             .values()
-            .filter_map(|e| e.get("id").and_then(Value::as_str).map(str::to_owned))
+            .filter_map(|e| e.get("id").and_then(Value::as_str))
+            .chain(nb.gone_ids())
+            .map(str::to_owned)
             .collect();
         let mut n = 0usize;
-        for cell in &cells {
+        for cell in cells {
             let has = nb
                 .extras
                 .get(&cell.index)
@@ -972,39 +1377,29 @@ fn notebook_json(doc: u64, text: &str) -> Result<String, String> {
             }
         }
     }
-    let id_of = |index: usize| -> Option<Value> {
-        nb.extras
-            .get(&index)
-            .and_then(|e| e.get("id"))
-            .filter(|v| v.is_string())
-            .cloned()
-            .or_else(|| new_ids.iter().find(|(i, _)| *i == index).map(|(_, id)| json!(id)))
-    };
-
-    let mut json_cells = Vec::with_capacity(cells.len());
-    for cell in &cells {
+    let made: HashMap<usize, &str> = new_ids.iter().map(|(i, id)| (*i, id.as_str())).collect();
+    let empty = json!({});
+    let mut saved = Vec::with_capacity(cells.len());
+    for cell in cells {
         let extra = nb.extras.get(&cell.index);
-        let mut obj = serde_json::Map::new();
-        obj.insert("cell_type".into(), json!(cell.kind.tag()));
-        if nb.minor >= 5
-            && let Some(id) = id_of(cell.index) {
-                obj.insert("id".into(), id);
-            }
-        obj.insert(
-            "metadata".into(),
-            extra
-                .and_then(|e| e.get("metadata"))
-                .cloned()
-                .unwrap_or_else(|| json!({})),
-        );
-        obj.insert("source".into(), json!(source_to_json_lines(&cell.source)));
-        if cell.kind == CellKind::Code {
+        let id = (nb.minor >= 5)
+            .then(|| {
+                extra
+                    .and_then(|e| e.get("id"))
+                    .filter(|v| v.is_string())
+                    .cloned()
+                    .or_else(|| made.get(&cell.index).map(|id| json!(id)))
+            })
+            .flatten();
+        let metadata = match extra.and_then(|e| e.get("metadata")) {
+            Some(m) => std::borrow::Cow::Borrowed(m),
+            None => std::borrow::Cow::Owned(empty.clone()),
+        };
+        let (execution_count, outputs, attachments) = if cell.kind == CellKind::Code {
             let out = nb.outputs.get(&cell.index);
-            let exec_count = out
-                .filter(|o| o.exec_count > 0)
-                .map_or(Value::Null, |o| json!(o.exec_count));
-            let outputs = match out {
-                Some(CellOutput { raw: Some(raw), .. }) => raw.clone(),
+            let exec_count = out.filter(|o| o.exec_count > 0).map_or(Value::Null, |o| json!(o.exec_count));
+            let outputs: std::borrow::Cow<'_, [Value]> = match out {
+                Some(CellOutput { raw: Some(raw), .. }) => std::borrow::Cow::Borrowed(raw.as_slice()),
                 Some(o) => {
                     let mut v = Vec::new();
                     if !o.stdout.is_empty() {
@@ -1021,26 +1416,60 @@ fn notebook_json(doc: u64, text: &str) -> Result<String, String> {
                             "text": source_to_json_lines(&o.stderr),
                         }));
                     }
-                    v
+                    std::borrow::Cow::Owned(v)
                 }
-                None => Vec::new(),
+                None => std::borrow::Cow::Owned(Vec::new()),
             };
-            obj.insert("execution_count".into(), exec_count);
-            obj.insert("outputs".into(), Value::Array(outputs));
-        } else if let Some(att) = extra.and_then(|e| e.get("attachments")) {
-            obj.insert("attachments".into(), att.clone());
-        }
-        json_cells.push(Value::Object(obj));
+            (Some(exec_count), Some(outputs), None)
+        } else {
+            (None, None, extra.and_then(|e| e.get("attachments")))
+        };
+        saved.push(SavedCell {
+            attachments,
+            cell_type: cell.kind.tag(),
+            execution_count,
+            id,
+            metadata,
+            outputs,
+            source: SourceLines(&cell.source),
+        });
     }
-
-    let notebook = json!({
-        "cells": json_cells,
-        "metadata": nb.meta,
-        "nbformat": 4,
-        "nbformat_minor": nb.minor,
-    });
+    let notebook = SavedNotebook {
+        cells: saved,
+        metadata: &nb.meta,
+        nbformat: 4,
+        nbformat_minor: nb.minor,
+    };
     let mut serialized = serde_json::to_string_pretty(&notebook).map_err(|e| e.to_string())?;
     serialized.push('\n');
+    Ok((serialized, new_ids))
+}
+
+/// Notebook `doc`'s `.ipynb` JSON for cell text `text`. Text that is
+/// still notebook JSON (an undo past the cell view) is written as it is.
+fn notebook_json(doc: u64, text: &str) -> Result<String, String> {
+    // (Only notebook JSON: a first cell of code can start with `{` too.)
+    if text.trim_start().starts_with('{')
+        && serde_json::from_str::<Value>(text).is_ok_and(|v| v.get("cells").is_some_and(Value::is_array))
+    {
+        return Ok(text.to_owned());
+    }
+    let cells = parse_cells(text);
+    sync_cells(doc, &sigs_of(&cells));
+    // Read in place: a notebook's state holds every output it opened
+    // with (images too), which a copy per save would clone.
+    let (serialized, new_ids) = STATE.with(|st| {
+        let st = st.borrow();
+        let default;
+        let nb = match st.notebooks.get(&doc) {
+            Some(nb) => nb,
+            None => {
+                default = Notebook::new_default();
+                &default
+            }
+        };
+        notebook_json_of(nb, &cells)
+    })?;
 
     if !new_ids.is_empty() {
         with_nb(doc, |nb| {
@@ -1056,6 +1485,9 @@ fn notebook_json(doc: u64, text: &str) -> Result<String, String> {
 }
 
 fn jump_cell(delta: isize) {
+    if notebook_doc_or_say().is_none() {
+        return;
+    }
     let text = d::buffer_text();
     let cells = parse_cells(&text);
     if cells.is_empty() {
@@ -1081,11 +1513,12 @@ fn jump_cell(delta: isize) {
 }
 
 fn insert_cell(kind: CellKind, below: bool) {
-    let Some(doc) = cur_doc() else {
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
     let cells = parse_cells(&text);
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     let cur = &cells[cur_idx];
@@ -1106,20 +1539,21 @@ fn insert_cell(kind: CellKind, below: bool) {
         d::selection_set(body_offset, body_offset);
     } else {
         let insert_at = cur.start_byte.min(text.len());
-        let full = format!("{snippet}\n");
+        // A cell with no header gets one, or its text would join the
+        // new cell's.
+        let header = if cur.headless { "# %% [code]\n" } else { "" };
+        let full = format!("{snippet}\n{header}");
         d::buffer_replace(insert_at, insert_at, &full);
         let body_offset = insert_at + snippet.find('\n').unwrap_or(0) + 1;
         d::selection_set(body_offset, body_offset);
     }
-    // The cells from the new one's place on moved down by one.
-    let insert_idx = if below { cur_idx + 1 } else { cur_idx };
-    remap_cells(doc, |k| Some(if k >= insert_idx { k + 1 } else { k }));
+    // The cells' state follows them in the redraw.
     refresh_decorations(true);
     d::set_message(&format!("Inserted {} cell", kind.label()));
 }
 
 fn delete_current_cell() {
-    let Some(doc) = cur_doc() else {
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
@@ -1127,12 +1561,16 @@ fn delete_current_cell() {
     if cells.is_empty() {
         return;
     }
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     if cells.len() == 1 {
-        d::buffer_replace(0, text.len(), "# %% [code]\n\n");
+        const EMPTY: &str = "# %% [code]\n\n";
+        d::buffer_replace(0, text.len(), EMPTY);
         d::selection_set(12, 12);
-        remap_cells(doc, |_| None);
+        // A new cell, not the old one emptied.
+        let sigs = sigs_of(&parse_cells(EMPTY));
+        with_nb(doc, |nb| nb.bury_all(sigs));
         refresh_decorations(true);
         d::set_message("Reset last notebook cell");
         return;
@@ -1143,22 +1581,22 @@ fn delete_current_cell() {
     d::buffer_replace(start, end, "");
     let next_pos = start.min(text.len().saturating_sub(end - start));
     d::selection_set(next_pos, next_pos);
-    // The cell's own state goes; the cells after it move up by one.
-    remap_cells(doc, |k| match k.cmp(&cur_idx) {
-        std::cmp::Ordering::Less => Some(k),
-        std::cmp::Ordering::Equal => None,
-        std::cmp::Ordering::Greater => Some(k - 1),
-    });
+    // The cell's state is set aside (an undo brings it back), the
+    // others' follow their cells, in the redraw.
     refresh_decorations(true);
     d::set_message(&format!("Deleted cell {}", cur_idx + 1));
 }
 
 fn toggle_current_cell_type() {
+    let Some(doc) = notebook_doc_or_say() else {
+        return;
+    };
     let text = d::buffer_text();
     let cells = parse_cells(&text);
     if cells.is_empty() {
         return;
     }
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     let cur = &cells[cur_idx];
@@ -1198,7 +1636,7 @@ fn toggle_current_cell_type() {
 }
 
 fn move_current_cell(delta: isize) {
-    let Some(doc) = cur_doc() else {
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
@@ -1206,6 +1644,7 @@ fn move_current_cell(delta: isize) {
     if cells.len() < 2 {
         return;
     }
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     let target_idx = if delta < 0 {
@@ -1220,36 +1659,36 @@ fn move_current_cell(delta: isize) {
         cur_idx + 1
     };
 
-    let mut blocks: Vec<String> = cells
-        .iter()
-        .map(|c| text[c.start_byte..c.end_byte].trim_end_matches('\n').to_owned())
-        .collect();
-    blocks.swap(cur_idx, target_idx);
-    let mut joined = blocks.join("\n\n");
-    joined.push('\n');
-    d::buffer_replace(0, text.len(), &joined);
-    // The two cells' state swaps with them.
-    remap_cells(doc, |k| {
-        Some(if k == cur_idx {
-            target_idx
-        } else if k == target_idx {
-            cur_idx
-        } else {
-            k
-        })
-    });
-
-    let new_cells = parse_cells(&joined);
-    if let Some(c) = new_cells.get(target_idx) {
-        d::selection_set(c.body_start_byte.min(joined.len()), c.body_start_byte.min(joined.len()));
-    }
+    // The two cells swap: only their text is replaced, the rest of the
+    // notebook (and the blank line after them) stays as it is.
+    let (upper, lower) = (&cells[cur_idx.min(target_idx)], &cells[cur_idx.max(target_idx)]);
+    let block = |c: &ParsedCell| text[c.start_byte..c.end_byte].trim_end_matches('\n');
+    let low = block(lower);
+    let tail = &text[lower.start_byte + low.len()..lower.end_byte];
+    // The text above the first header gets a header of its own, as it
+    // goes below another cell.
+    let up = if upper.headless {
+        format!("# %% [code]\n{}", block(upper))
+    } else {
+        block(upper).to_owned()
+    };
+    let up = up.as_str();
+    d::buffer_replace(upper.start_byte, lower.end_byte, &format!("{low}\n\n{up}{tail}"));
+    // The cursor goes with the cell, to its first line.
+    let (at, moved) = if delta < 0 {
+        (upper.start_byte, low)
+    } else {
+        (upper.start_byte + low.len() + 2, up)
+    };
+    let body = at + moved.find('\n').map_or(moved.len(), |i| i + 1);
+    d::selection_set(body, body);
+    // The two cells' state swaps with them, in the redraw.
     refresh_decorations(true);
     d::set_message(&format!("Moved cell to position {}", target_idx + 1));
 }
 
 fn run_current_cell(advance: bool) {
-    let Some(doc) = cur_doc().filter(|_| is_notebook_buffer()) else {
-        d::set_message("Not a notebook buffer: open a .ipynb file or run :nb-open");
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
@@ -1257,6 +1696,7 @@ fn run_current_cell(advance: bool) {
     if cells.is_empty() {
         return;
     }
+    sync_cells(doc, &sigs_of(&cells));
     let cur_line = cur_cursor_line();
     let cur_idx = active_cell_index(&cells, cur_line);
     let cur = &cells[cur_idx];
@@ -1275,12 +1715,12 @@ fn run_current_cell(advance: bool) {
 }
 
 fn run_all_cells() {
-    let Some(doc) = cur_doc().filter(|_| is_notebook_buffer()) else {
-        d::set_message("Not a notebook buffer: open a .ipynb file or run :nb-open");
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
     let cells = parse_cells(&text);
+    sync_cells(doc, &sigs_of(&cells));
     let code_indices: Vec<usize> = cells
         .iter()
         .filter(|c| c.kind == CellKind::Code)
@@ -1317,9 +1757,22 @@ fn execute_cell_by_index(doc: u64, cell_index: usize, remaining: Vec<usize>) {
         return;
     };
     let cells = parse_cells(&text);
+    sync_cells(doc, &sigs_of(&cells));
     let Some(cell) = cells.get(cell_index) else {
         return;
     };
+    // A run-all's next cell, made Markdown since: on to the one after.
+    if cell.kind != CellKind::Code {
+        let mut remaining = remaining;
+        if !remaining.is_empty() {
+            let next = remaining.remove(0);
+            execute_cell_by_index(doc, next, remaining);
+        }
+        return;
+    }
+    // In the notebook's directory, as Jupyter runs it, if the plugin may
+    // run programs there (inside Flash's own directory).
+    let cwd = notebook_dir(doc);
 
     // Respect cross-plugin Colab backend override if set via `:colab-use-as-kernel`
     let backend = d::get_global_var("jupyter.backend")
@@ -1334,14 +1787,14 @@ fn execute_cell_by_index(doc: u64, cell_index: usize, remaining: Vec<usize>) {
         }
         RunProcessSpec {
             cmd,
-            cwd: None,
+            cwd,
             stdin: Some(cell.source.clone()),
             timeout_ms: Some(120_000),
         }
     } else {
         RunProcessSpec {
             cmd: vec![backend.clone(), "-c".into(), PY_CELL_RUNNER.into()],
-            cwd: None,
+            cwd,
             stdin: Some(cell.source.clone()),
             timeout_ms: Some(60_000),
         }
@@ -1349,13 +1802,12 @@ fn execute_cell_by_index(doc: u64, cell_index: usize, remaining: Vec<usize>) {
 
     let ticket = d::run_process(&spec);
     if ticket >= 0 {
-        with_nb(doc, |nb| nb.running_cell = Some(cell_index));
         STATE.with(|st| {
             st.borrow_mut().pending_runs.insert(
                 ticket,
                 PendingRun::ExecCell {
                     doc,
-                    cell_index,
+                    cell_index: Some(cell_index),
                     run_all_remaining: remaining,
                 },
             );
@@ -1369,14 +1821,38 @@ fn execute_cell_by_index(doc: u64, cell_index: usize, remaining: Vec<usize>) {
     }
 }
 
+/// The directory of notebook `doc`'s file, if it is inside Flash's
+/// working directory (the plugin's grants let it run programs there).
+fn notebook_dir(doc: u64) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Buf {
+        doc_id: u64,
+        #[serde(default)]
+        path: Option<String>,
+    }
+    let bufs: Vec<Buf> = serde_json::from_str(&d::list_buffers_json()).ok()?;
+    let path = bufs.into_iter().find(|b| b.doc_id == doc)?.path?;
+    // By the text: `std::path` on this target counts no path absolute.
+    let (dir, _) = path.rsplit_once('/')?;
+    let root = d::get_working_dir();
+    let root = root.trim_end_matches('/');
+    let inside = dir == root || dir.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
+    (path.starts_with('/') && !root.is_empty() && inside).then(|| dir.to_owned())
+}
+
 /// Discovers local virtualenvs, conda envs, pyenv/uv/system Pythons, and Jupyter kernelspecs.
 const PY_DISCOVER_ENVS: &str = r#"
 import json, os, shutil, subprocess, sys
 seen = set()
 def emit(short, label, path):
-    if not path or path in seen or not os.path.isfile(path):
+    if not path or not os.path.isfile(path):
         return
-    seen.add(path)
+    # Not by its real path alone: a venv's python is a symlink to the one
+    # it was made from, and only its own directory makes it the venv's.
+    key = (os.path.realpath(os.path.dirname(path)), os.path.realpath(path))
+    if key in seen:
+        return
+    seen.add(key)
     print(f"{short}\t{label}\t{path}")
 
 cwd = os.getcwd()
@@ -1388,7 +1864,7 @@ for name in ('.venv', 'venv', 'env', '.env', '.conda'):
 for exe in ('python3', 'python'):
     p = shutil.which(exe)
     if p:
-        emit(exe, f"🐍 {exe} (PATH) — {p}", os.path.realpath(p))
+        emit(exe, f"🐍 {exe} (PATH) — {p}", p)
 
 conda_list = os.path.expanduser('~/.conda/environments.txt')
 if os.path.isfile(conda_list):
@@ -1433,72 +1909,338 @@ fn start_env_discovery() {
     }
 }
 
-/// Turns format-on-save off for notebook `doc` (focused), once the format
-/// plugin's option exists (it loads after the WASM plugins): a formatter
-/// given the `.ipynb` name reads the file as notebook JSON, not these
-/// cells, and fails on every save.
-fn keep_formatter_off(doc: u64) {
-    let pending = with_nb(doc, |nb| !nb.format_off).unwrap_or(false);
-    if pending
-        && get_buf_path().is_some_and(|p| p.ends_with(".ipynb"))
-        && d::set_buffer_option("format-on-save", "false")
-    {
-        with_nb(doc, |nb| nb.format_off = true);
+/// A cell's lines, as the decorations need them (no source text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CellBounds {
+    kind: CellKind,
+    /// As [`ParsedCell::headless`].
+    headless: bool,
+    header_line: usize,
+    /// Inclusive.
+    end_line: usize,
+    /// Its [signature](SigHasher).
+    sig: u64,
+}
+
+/// The cells of `text` by their lines, as [`parse_cells`] finds them, in
+/// one pass and without copying any cell's source.
+fn cell_bounds(text: &str) -> Vec<CellBounds> {
+    let mut cells: Vec<CellBounds> = Vec::new();
+    let mut line = 0usize;
+    // The lines before the first header (a cell with no header if one is
+    // not blank), then each cell's.
+    let mut sig = SigHasher::new(CellKind::Code);
+    let mut text_above = false;
+    for chunk in text.split_inclusive('\n') {
+        let content = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        // Only a line starting `# %%` (after blanks) can be a header.
+        let header = if content.trim_start().starts_with("# %%") {
+            parse_header_line(content)
+        } else {
+            None
+        };
+        match header {
+            Some(kind) => {
+                let done = std::mem::replace(&mut sig, SigHasher::new(kind)).finish();
+                match cells.last_mut() {
+                    Some(prev) => {
+                        prev.end_line = line.saturating_sub(1).max(prev.header_line);
+                        prev.sig = done;
+                    }
+                    None if text_above => cells.push(CellBounds {
+                        kind: CellKind::Code,
+                        headless: true,
+                        header_line: 0,
+                        end_line: line - 1,
+                        sig: done,
+                    }),
+                    None => {}
+                }
+                cells.push(CellBounds { kind, headless: false, header_line: line, end_line: line, sig: 0 });
+            }
+            None => {
+                if cells.is_empty() && !content.trim().is_empty() {
+                    text_above = true;
+                }
+                sig.line(content);
+            }
+        }
+        line += 1;
+    }
+    let lines = line.max(1);
+    let sig = sig.finish();
+    match cells.last_mut() {
+        Some(last) => {
+            last.end_line = (lines - 1).max(last.header_line);
+            last.sig = sig;
+        }
+        None => cells.push(CellBounds {
+            kind: CellKind::Code,
+            headless: true,
+            header_line: 0,
+            end_line: lines - 1,
+            sig,
+        }),
+    }
+    cells
+}
+
+/// [`sync_cells`] for notebook `doc`'s text now (it may not be focused).
+fn sync_doc(doc: u64) {
+    if !STATE.with(|st| st.borrow().notebooks.contains_key(&doc)) {
+        return;
+    }
+    if let Some(text) = d::doc_text(doc) {
+        let sigs: Vec<u64> = cell_bounds(&text).iter().map(|c| c.sig).collect();
+        sync_cells(doc, &sigs);
+    }
+}
+
+/// The signatures of `cells`.
+fn sigs_of(cells: &[ParsedCell]) -> Vec<u64> {
+    cells.iter().map(|c| c.sig).collect()
+}
+
+/// The index of the cell holding `line` (the last cell past the end).
+fn cell_at_line(cells: &[CellBounds], line: usize) -> usize {
+    // Cells are in line order: the last one starting at or before `line`.
+    cells
+        .partition_point(|c| c.header_line <= line)
+        .saturating_sub(1)
+        .min(cells.len().saturating_sub(1))
+}
+
+/// How long after the last edit the cells are found again and redrawn:
+/// typing pays nothing per key (the decorations are markers, which follow
+/// their lines meanwhile).
+const REFRESH_AFTER_EDIT_MS: u64 = 150;
+
+/// How long after the cursor enters another cell the cells are redrawn
+/// with it active.
+const ACTIVE_CELL_REDRAW_MS: u64 = 30;
+
+/// An edit in a notebook: its cells are redrawn once editing pauses (or
+/// at once, if a redraw at once waits already: the edit was the plugin's
+/// own, as a notebook's conversion to cells).
+fn schedule_refresh() {
+    if STATE.with(|st| st.borrow().refresh_now) {
+        return;
+    }
+    schedule_refresh_in(REFRESH_AFTER_EDIT_MS);
+}
+
+/// Cancels the redraw waiting, if any.
+fn cancel_refresh() {
+    let old = STATE.with(|st| {
+        let mut st = st.borrow_mut();
+        st.refresh_now = false;
+        st.refresh_active = false;
+        st.refresh_timer.take()
+    });
+    if let Some(id) = old {
+        d::cancel_timer(id);
+    }
+}
+
+/// The focused notebook's cells are redrawn in `ms`, in place of a redraw
+/// already waiting.
+fn schedule_refresh_in(ms: u64) {
+    cancel_refresh();
+    let id = d::add_timer(ms, false);
+    if id > 0 {
+        STATE.with(|st| {
+            let mut st = st.borrow_mut();
+            st.refresh_timer = Some(id as u64);
+            st.refresh_now = ms == 0;
+        });
+    } else {
+        refresh_decorations(true);
+    }
+}
+
+/// The cursor rests in another cell: the cells found last are drawn
+/// again with it active, in [`ACTIVE_CELL_REDRAW_MS`] (a redraw waiting
+/// already does it).
+fn schedule_active_redraw() {
+    if STATE.with(|st| st.borrow().refresh_timer.is_some()) {
+        return;
+    }
+    let id = d::add_timer(ACTIVE_CELL_REDRAW_MS, false);
+    if id > 0 {
+        STATE.with(|st| {
+            let mut st = st.borrow_mut();
+            st.refresh_timer = Some(id as u64);
+            st.refresh_active = true;
+        });
     }
 }
 
 /// Redraws the cell decorations of the focused buffer, if it is a notebook
-/// (only it: `decorate_lines` draws on the focused buffer).
+/// (only it: `decorate_lines` draws on the focused buffer). With `force`,
+/// the cells are found again in the text; without, as on a cursor move,
+/// the cells found last are used, and a move into another cell schedules
+/// a redraw: a move copies no text and draws nothing.
 fn refresh_decorations(force: bool) {
-    let Some(doc) = cur_doc().filter(|_| is_notebook_buffer()) else {
-        return;
-    };
-    keep_formatter_off(doc);
-    let text = d::buffer_text();
-    let cells = parse_cells(&text);
-    if cells.is_empty() {
-        return;
+    if let Some(doc) = notebook_doc() {
+        refresh_notebook(doc, if force { Redraw::Full } else { Redraw::Move });
     }
-    let cur_line = cur_cursor_line();
-    let active_idx = active_cell_index(&cells, cur_line);
+}
 
-    let unchanged = STATE.with(|st| {
-        let mut st = st.borrow_mut();
-        if !force && st.last_active_cell == Some((doc, active_idx)) {
-            true
-        } else {
-            st.last_active_cell = Some((doc, active_idx));
-            false
+/// What a redraw of a notebook's cells does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Redraw {
+    /// A cursor move: finds the cursor's cell in the cells found last, and
+    /// if it is another cell, schedules an [`Redraw::Active`] redraw.
+    Move,
+    /// Draws the cells found last (nothing was edited since), with the
+    /// cursor's cell active.
+    Active,
+    /// Finds the cells again in the text, and draws them.
+    Full,
+}
+
+/// [`refresh_decorations`] for `doc`, the focused buffer, a notebook.
+fn refresh_notebook(doc: u64, how: Redraw) {
+    if how == Redraw::Move {
+        // No text copied, no cell found again: this runs on every key.
+        // An edit waits to be redrawn (typing): that redraw follows the
+        // cursor, and the cursor is not even asked for.
+        let (waiting, known) = STATE.with(|st| {
+            let st = st.borrow();
+            (st.refresh_timer.is_some(), st.bounds.as_ref().is_some_and(|(d, _)| *d == doc))
+        });
+        if waiting {
+            return;
         }
-    });
-    if unchanged {
+        let line = if known { cur_cursor_line() } else { 0 };
+        let moved = STATE.with(|st| {
+            let mut guard = st.borrow_mut();
+            let st = &mut *guard;
+            let (d, cells) = st.bounds.as_ref()?;
+            if *d != doc {
+                return None;
+            }
+            let active = (doc, cell_at_line(cells, line));
+            let moved = st.last_active_cell != Some(active);
+            st.last_active_cell = Some(active);
+            Some(moved)
+        });
+        match moved {
+            // The cursor went into another cell: redrawn once it rests, so
+            // a held key through a long notebook does not redraw every cell
+            // it passes.
+            Some(true) => schedule_active_redraw(),
+            Some(false) => {}
+            // No cells found yet for this notebook: found on the command
+            // budget (an event's is for a frame).
+            None => schedule_refresh_in(0),
+        }
         return;
     }
-
-    let (kernel_label, running_cell, outputs) = STATE.with(|st| {
-        let st = st.borrow();
-        let k = d::get_global_var("jupyter.kernel")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| st.kernel_short.clone());
-        let nb = st.notebooks.get(&doc);
-        (
-            k,
-            nb.and_then(|nb| nb.running_cell),
-            nb.map(|nb| nb.outputs.clone()).unwrap_or_default(),
-        )
+    let line = cur_cursor_line();
+    let cached = how == Redraw::Active
+        && STATE.with(|st| st.borrow().bounds.as_ref().is_some_and(|(d, _)| *d == doc));
+    if !cached {
+        cancel_refresh();
+        let cells = cell_bounds(&d::buffer_text());
+        sync_cells(doc, &cells.iter().map(|c| c.sig).collect::<Vec<_>>());
+        STATE.with(|st| st.borrow_mut().bounds = Some((doc, cells)));
+    }
+    // Drawn from the state in place: a notebook's outputs (images too)
+    // are not copied for it.
+    let no_outputs = HashMap::new();
+    let json = STATE.with(|st| {
+        let mut guard = st.borrow_mut();
+        let st = &mut *guard;
+        let (_, cells) = st.bounds.as_ref()?;
+        let active = cell_at_line(cells, line);
+        st.last_active_cell = Some((doc, active));
+        let st = &*st;
+        let outputs = st.notebooks.get(&doc).map_or(&no_outputs, |nb| &nb.outputs);
+        let running = running_cells(st, doc);
+        Some(decorations_json(cells, active, &running, outputs, &kernel_label(st)))
     });
+    if let Some(json) = json {
+        d::overlay_clear(NS_CELLS);
+        d::decorate_lines_json(NS_CELLS, &json);
+    }
+}
 
+/// The cells of notebook `doc` that run now (each run its own process,
+/// so several can).
+fn running_cells(st: &State, doc: u64) -> Vec<usize> {
+    st.pending_runs
+        .values()
+        .filter_map(|run| match run {
+            PendingRun::ExecCell { doc: d, cell_index, .. } if *d == doc => *cell_index,
+            _ => None,
+        })
+        .collect()
+}
+
+/// The name of the kernel the cells run on: as the status line shows it
+/// (Colab's when `:colab-use-as-kernel` chose it), else the one picked.
+fn kernel_label(st: &State) -> String {
+    d::get_global_var("jupyter.kernel")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| st.kernel_short.clone())
+}
+
+/// `n` in decimal, without the formatting machinery (slow interpreted,
+/// and this runs once per notebook line).
+fn push_decimal(out: &mut String, mut n: usize) {
+    let mut digits = [0u8; 20];
+    let mut i = digits.len();
+    loop {
+        i -= 1;
+        digits[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    for &b in &digits[i..] {
+        out.push(b as char);
+    }
+}
+
+/// `s` as a JSON string, quoted.
+fn push_json_str(out: &mut String, s: &str) {
+    out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()));
+}
+
+/// The `decorate_lines` JSON for `cells`: each header's sign, row scope and
+/// badge, each body line's rail sign, and a code cell's first output line
+/// at the end of its last line. Written directly: a notebook has a
+/// decoration per line, and building and serializing a struct for each
+/// cost more than the rest of a redraw.
+fn decorations_json(
+    cells: &[CellBounds],
+    active_idx: usize,
+    running: &[usize],
+    outputs: &HashMap<usize, CellOutput>,
+    kernel_label: &str,
+) -> String {
     let total = cells.len();
-    let mut decors: Vec<LineDecorSpec> = Vec::new();
-
-    for cell in &cells {
-        let is_active = cell.index == active_idx;
-        let is_running = running_cell == Some(cell.index);
-        let out = outputs.get(&cell.index);
+    let lines = cells.last().map_or(0, |c| c.end_line + 1);
+    let mut out = String::with_capacity(64 * lines + 128 * total);
+    out.push('[');
+    let mut first = true;
+    let mut sep = |out: &mut String| {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+    };
+    for (index, cell) in cells.iter().enumerate() {
+        let is_active = index == active_idx;
+        let is_running = running.contains(&index);
+        let out_cell = outputs.get(&index);
 
         let (sign_ch, sign_scope) = if is_running {
             ("⟳", "ui.notebook.cell.running")
-        } else if out.is_some_and(|o| o.is_error) {
+        } else if out_cell.is_some_and(|o| o.is_error) {
             ("✗", "ui.notebook.cell.error")
         } else if is_active {
             ("▶", "ui.notebook.gutter.active")
@@ -1509,7 +2251,6 @@ fn refresh_decorations(force: bool) {
                 CellKind::Raw => ("§", "ui.notebook.cell.raw"),
             }
         };
-
         let header_scope = if is_active {
             "ui.notebook.cell.active"
         } else {
@@ -1519,93 +2260,85 @@ fn refresh_decorations(force: bool) {
                 CellKind::Raw => "ui.notebook.cell.raw",
             }
         };
-
         let badge = if cell.kind == CellKind::Code {
             if is_running {
-                format!(
-                    "  ── Cell {}/{total} · Python [⟳ running…] · {kernel_label}",
-                    cell.index + 1
-                )
-            } else if let Some(o) = out {
+                format!("  ── Cell {}/{total} · Python [⟳ running…] · {kernel_label}", index + 1)
+            } else if let Some(o) = out_cell {
                 let status = if o.is_error { "✗ err" } else { "✓" };
                 let count_s = if o.exec_count > 0 {
                     format!("[{}]", o.exec_count)
                 } else {
                     "[ ]".into()
                 };
-                let time_s = if o.ms > 0 {
-                    format!(" {}ms", o.ms)
-                } else {
-                    String::new()
-                };
+                let time_s = if o.ms > 0 { format!(" {}ms", o.ms) } else { String::new() };
                 format!(
                     "  ── Cell {}/{total} · Python {count_s} {status}{time_s} · {kernel_label}",
-                    cell.index + 1
+                    index + 1
                 )
             } else {
-                format!(
-                    "  ── Cell {}/{total} · Python [ ] · {kernel_label}",
-                    cell.index + 1
-                )
+                format!("  ── Cell {}/{total} · Python [ ] · {kernel_label}", index + 1)
             }
         } else {
-            format!("  ── Cell {}/{total} · {}", cell.index + 1, cell.kind.label())
+            format!("  ── Cell {}/{total} · {}", index + 1, cell.kind.label())
         };
-
-        decors.push(LineDecorSpec {
-            line: cell.header_line,
-            sign: Some((sign_ch.into(), sign_scope.into())),
-            line_scope: Some(header_scope.into()),
-            text: Some((badge, header_scope.into())),
-        });
-
-        // Vertical cell gutter rail on body lines + inline output preview on last body line
-        let body_sign = if is_active {
-            ("▌", "ui.notebook.gutter.active")
-        } else if cell.kind == CellKind::Code {
-            ("│", "ui.notebook.gutter.code")
+        sep(&mut out);
+        // A cell with no header line (the text above the first header)
+        // shows its badge on its first line of code, without the bar.
+        let bar = if cell.headless {
+            String::new()
         } else {
-            ("┆", "ui.notebook.gutter.markdown")
+            format!(",\"line_scope\":\"{header_scope}\"")
         };
+        out.push_str(&format!(
+            "{{\"line\":{},\"sign\":[\"{sign_ch}\",\"{sign_scope}\"]{bar},\"text\":[",
+            cell.header_line
+        ));
+        push_json_str(&mut out, &badge);
+        out.push_str(&format!(",\"{header_scope}\"]}}"));
 
-        let preview_line = cell.end_line;
-        for line_idx in (cell.header_line + 1)..=cell.end_line {
-            let eol = if line_idx == preview_line {
-                out.and_then(|o| {
-                    let first = if o.is_error {
-                        o.stderr.lines().find(|l| !l.trim().is_empty())
-                    } else {
-                        o.stdout.lines().find(|l| !l.trim().is_empty())
-                    }?;
-                    let clipped: String = first.chars().take(72).collect();
-                    let prefix = if o.is_error { "  ✗ " } else { "  → " };
-                    let scope = if o.is_error {
-                        "ui.notebook.output.error"
-                    } else {
-                        "ui.notebook.output"
-                    };
-                    Some((format!("{prefix}{clipped}"), scope.into()))
-                })
+        // A rail down the body; the output preview on its last line.
+        let rail = if is_active {
+            "\"sign\":[\"▌\",\"ui.notebook.gutter.active\"]"
+        } else if cell.kind == CellKind::Code {
+            "\"sign\":[\"│\",\"ui.notebook.gutter.code\"]"
+        } else {
+            "\"sign\":[\"┆\",\"ui.notebook.gutter.markdown\"]"
+        };
+        let preview = out_cell.and_then(|o| {
+            let first = if o.is_error {
+                o.stderr.lines().find(|l| !l.trim().is_empty())
             } else {
-                None
-            };
-            decors.push(LineDecorSpec {
-                line: line_idx,
-                sign: Some((body_sign.0.into(), body_sign.1.into())),
-                line_scope: None,
-                text: eol,
-            });
+                o.stdout.lines().find(|l| !l.trim().is_empty())
+            }?;
+            let clipped: String = first.chars().take(72).collect();
+            let prefix = if o.is_error { "  ✗ " } else { "  → " };
+            let scope = if o.is_error { "ui.notebook.output.error" } else { "ui.notebook.output" };
+            Some((format!("{prefix}{clipped}"), scope))
+        });
+        for line_idx in (cell.header_line + 1)..=cell.end_line {
+            sep(&mut out);
+            out.push_str("{\"line\":");
+            push_decimal(&mut out, line_idx);
+            out.push(',');
+            out.push_str(rail);
+            if line_idx == cell.end_line
+                && let Some((text, scope)) = &preview
+            {
+                out.push_str(",\"text\":[");
+                push_json_str(&mut out, text);
+                out.push_str(&format!(",\"{scope}\"]"));
+            }
+            out.push('}');
         }
     }
-
-    d::overlay_clear(NS_CELLS);
-    d::decorate_lines(NS_CELLS, &decors);
+    out.push(']');
+    out
 }
 
 fn format_output_panel_text(doc: Option<u64>) -> String {
     STATE.with(|st| {
         let st = st.borrow();
-        let mut s = format!("Jupyter Outputs  (kernel: {})\n", st.kernel_short);
+        let mut s = format!("Jupyter Outputs  (kernel: {})\n", kernel_label(&st));
         s.push_str("────────────────────────────────────────────────────────\n");
         let outputs = doc.and_then(|doc| st.notebooks.get(&doc)).map(|nb| &nb.outputs);
         let Some(outputs) = outputs.filter(|o| !o.is_empty()) else {
@@ -1716,14 +2449,14 @@ fn toggle_output_panel() {
 }
 
 fn clear_outputs() {
-    let doc = cur_doc();
-    if let Some(doc) = doc {
-        with_nb(doc, |nb| {
-            nb.outputs.clear();
-            nb.exec_counter = 0;
-        });
-    }
-    update_output_panel(doc, false);
+    let Some(doc) = notebook_doc_or_say() else {
+        return;
+    };
+    with_nb(doc, |nb| {
+        nb.outputs.clear();
+        nb.exec_counter = 0;
+    });
+    update_output_panel(Some(doc), false);
     refresh_decorations(true);
     d::set_message("Cleared notebook outputs");
 }

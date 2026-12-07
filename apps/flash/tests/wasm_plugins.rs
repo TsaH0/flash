@@ -245,6 +245,7 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
         language: Some("rust".into()),
         segments: vec!["main +3".into()],
         width: 100,
+        vars: Default::default(),
     };
     let t_sl = Instant::now();
     let layout = ed
@@ -676,6 +677,7 @@ fn unknown_theme_names_keep_the_current_theme() {
         language: None,
         segments: Vec::new(),
         width: 80,
+        vars: Default::default(),
     };
     run(&mut ed, "statusline-theme", "minimal");
     let minimal = ed.render_statusline_layout(&ctx).unwrap().right.len();
@@ -800,6 +802,18 @@ fn load_jupyter(ed: &mut Editor) {
     );
 }
 
+/// Lets `ms` pass on the editor's clock and serves the WASM plugins'
+/// timers and answers, as a few turns of the event loop do (a timer may
+/// set another, due at once).
+fn wait_ms(ed: &mut Editor, wasm: &WasmPlugins, ms: u64) {
+    let now = ed.now().saturating_add(std::time::Duration::from_millis(ms));
+    for _ in 0..3 {
+        let _ = ed.tick_at(now);
+        let _ = wasm.pump(ed);
+        let _ = ed.flush_events();
+    }
+}
+
 fn notebook_saved(ed: &mut Editor, doc: flash_core::DocumentId) -> serde_json::Value {
     let text = ed
         .save_text(doc)
@@ -911,6 +925,9 @@ fn opening_a_notebook_shows_its_cells_and_undo_keeps_it_valid() {
     let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
     let doc = ed.view(view).unwrap().doc();
     let _ = ed.flush_events();
+    // Shown as cells from a timer due at once (the event's own fuel is
+    // for a frame, not a notebook).
+    wait_ms(&mut ed, &wasm, 0);
     assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
     assert!(ed.saves_claimed(doc));
 
@@ -962,6 +979,271 @@ fn notebook_keys_work_when_jupyter_loads_after_the_keymap() {
     let _ = view;
 }
 
+/// Review of the notebook plugin: its keys are bound in every buffer, and
+/// the cell commands edited whatever buffer had the focus. In a plain
+/// file, `space n d` replaced the whole file with an empty cell, `space n
+/// t` commented every line out, and `space n n` added a `# %%` line. They
+/// leave a buffer that is not a notebook as it is now.
+#[test]
+fn notebook_cell_commands_leave_other_buffers_alone() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let body = "fn main() {\n    println!(\"hi\");\n}\n";
+    ed.open_document(Document::new(Text::from(body), Some("main.rs".into())));
+    for keys in ["space n d", "space n t", "space n n", "space n N", "space n m", "] x", "[ x"] {
+        press(&mut ed, keys);
+        assert_eq!(text(&ed), body, "{keys}");
+    }
+    for cmd in [
+        "nb-delete-cell",
+        "nb-toggle-cell-type",
+        "nb-new-cell-below",
+        "nb-new-cell-above",
+        "nb-new-markdown-cell",
+        "nb-move-cell-up",
+        "nb-move-cell-down",
+        "nb-clear-outputs",
+    ] {
+        let _ = ed.run_named(cmd, &Context::default());
+        assert_eq!(text(&ed), body, "{cmd}");
+    }
+    assert!(ed.message().contains("Not a notebook"), "{}", ed.message());
+}
+
+/// Types `s` in insert mode (a `\n` is Enter).
+fn type_text(ed: &mut Editor, s: &str) {
+    for ch in s.chars() {
+        let k = match ch {
+            '\n' => KeyEvent::new(KeyCode::Enter, Modifiers::NONE),
+            c => key(c),
+        };
+        let _ = ed.handle(&Event::Key(k));
+    }
+}
+
+/// The saved notebook's cells as (id, has attachments, outputs).
+fn saved_cells(nb: &serde_json::Value) -> Vec<(String, bool, usize)> {
+    nb["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["id"].as_str().unwrap_or("").to_owned(),
+                c.get("attachments").is_some(),
+                c["outputs"].as_array().map_or(0, Vec::len),
+            )
+        })
+        .collect()
+}
+
+/// Review of the notebook plugin: what the cell text does not hold (a
+/// cell's id, metadata, attachments and outputs) was kept by the cell's
+/// position, and only the plugin's own cell commands moved it. An undo of
+/// a cell's delete or move, or a `# %%` header typed by hand, left it on
+/// the wrong cells, and the next save wrote it there: the code cell's
+/// outputs and id on the Markdown cell, the attachments on the wrong cell.
+/// It follows the cells' text now.
+#[test]
+fn cell_ids_and_outputs_follow_their_cells_through_undo_and_typing() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let doc = ed.view(view).unwrap().doc();
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    let both = vec![("intro".to_owned(), true, 0), ("plot".to_owned(), false, 2)];
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), both);
+
+    // The Markdown cell deleted, then the delete undone.
+    ed.set_selection(view, flash_core::Selection::point(3)).unwrap();
+    let _ = ed.run_named("nb-delete-cell", &Context::default());
+    wait_ms(&mut ed, &wasm, 200);
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), [("plot".to_owned(), false, 2)]);
+    let _ = ed.run_named("undo", &Context::default());
+    wait_ms(&mut ed, &wasm, 200);
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), both, "undo of a delete");
+
+    // The code cell moved up, then the move undone; saved at once, before
+    // the cells are redrawn.
+    let code_at = text(&ed).find("print").unwrap();
+    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    let _ = ed.run_named("nb-move-cell-up", &Context::default());
+    let moved = vec![("plot".to_owned(), false, 2), ("intro".to_owned(), true, 0)];
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), moved);
+    let _ = ed.run_named("undo", &Context::default());
+    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), both, "undo of a move");
+
+    // A cell typed in by hand above the others.
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    press(&mut ed, "i");
+    type_text(&mut ed, "# %% [code]\nz = 1\n\n");
+    press(&mut ed, "esc");
+    let saved = notebook_saved(&mut ed, doc);
+    let cells = saved_cells(&saved);
+    assert_eq!(cells.len(), 3, "{saved:#}");
+    assert!(!cells[0].1, "{saved:#}");
+    assert_eq!(cells[0].2, 0);
+    assert_eq!(cells[1..], both[..], "{saved:#}");
+    assert_eq!(saved["cells"][0]["source"], serde_json::json!(["z = 1"]));
+    assert_ne!(cells[0].0, "intro");
+    assert_ne!(cells[0].0, "plot");
+}
+
+/// Review of the notebook plugin: opening a notebook set the kernel
+/// label back to the local Python, though `:colab-use-as-kernel` had
+/// put the notebooks' kernel on Colab: the statusline said ` py:python3 `
+/// while cells ran on Colab. The label stays as the kernel is now.
+#[test]
+fn opening_a_notebook_keeps_the_colab_kernel_label() {
+    let mut ed = Editor::new_minimal(100, 30);
+    register_languages(&mut ed);
+    ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\", \"colab\"]\n"));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let _ = ed.run_named("colab-use-as-kernel", &Context::default());
+    assert_eq!(ed.get_global_var("jupyter.kernel"), Some("Colab:Colab"));
+    ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
+    assert_eq!(ed.get_global_var("jupyter.kernel"), Some("Colab:Colab"));
+    assert_eq!(ed.get_global_var("jupyter.backend"), Some("colab:default"));
+    assert!(status_row(&ed).contains(" py:Colab:Colab "), "{}", status_row(&ed));
+    // The output panel names it too.
+    let _ = ed.run_named("nb-toggle-output", &Context::default());
+    let panel = ed
+        .documents()
+        .find(|(_, d)| d.text().to_string().starts_with("Jupyter Outputs"))
+        .map(|(_, d)| d.text().to_string())
+        .expect("the output panel's text");
+    assert!(panel.contains("(kernel: Colab:Colab)"), "{panel}");
+}
+
+/// Opens [`NOTEBOOK`] as cells, jupyter loaded.
+fn open_notebook(ed: &mut Editor, wasm: &mut WasmPlugins) -> (flash_core::ViewId, flash_core::DocumentId) {
+    wasm.boot(ed);
+    load_jupyter(ed);
+    let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let doc = ed.view(view).unwrap().doc();
+    let _ = ed.flush_events();
+    wait_ms(ed, wasm, 0);
+    assert!(text(ed).starts_with("# %% [markdown]"), "{}", text(ed));
+    (view, doc)
+}
+
+/// Review of the notebook plugin: text typed above the first `# %%`
+/// header belonged to no cell, and a save dropped it from the `.ipynb`
+/// without a word; with a `{` first (a dict, a set), every save failed.
+/// It is a code cell of its own now, which gets a header when a cell
+/// goes above it or it moves down.
+#[test]
+fn text_above_the_first_cell_header_is_saved_as_a_cell() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    let (view, doc) = open_notebook(&mut ed, &mut wasm);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    press(&mut ed, "i");
+    type_text(&mut ed, "import os\n\n");
+    press(&mut ed, "esc");
+    let saved = notebook_saved(&mut ed, doc);
+    let cells = saved_cells(&saved);
+    assert_eq!(cells.len(), 3, "{saved:#}");
+    assert_eq!(saved["cells"][0]["cell_type"], "code");
+    assert_eq!(saved["cells"][0]["source"], serde_json::json!(["import os"]));
+    assert_eq!(cells[1..], [("intro".to_owned(), true, 0), ("plot".to_owned(), false, 2)]);
+    let id = cells[0].0.clone();
+
+    // Moved down below the Markdown cell, it gets a header and keeps its id.
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    let _ = ed.run_named("nb-move-cell-down", &Context::default());
+    assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
+    assert!(text(&ed).contains("# %% [code]\nimport os\n"), "{}", text(&ed));
+    let saved = notebook_saved(&mut ed, doc);
+    assert_eq!(saved["cells"][1]["source"], serde_json::json!(["import os"]), "{saved:#}");
+    assert_eq!(saved_cells(&saved)[1].0, id);
+    assert_eq!(saved["cells"].as_array().unwrap().len(), 3);
+
+    // A first cell that starts with `{` saves too; a cell inserted above
+    // it leaves it a cell of its own.
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    let (view, doc) = open_notebook(&mut ed, &mut wasm);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    press(&mut ed, "i");
+    type_text(&mut ed, "{1, 2}\n");
+    press(&mut ed, "esc");
+    let saved = notebook_saved(&mut ed, doc);
+    assert_eq!(saved["cells"][0]["source"], serde_json::json!(["{1, 2}"]), "{saved:#}");
+    assert_eq!(saved["cells"].as_array().unwrap().len(), 3);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    let _ = ed.run_named("nb-new-cell-above", &Context::default());
+    let saved = notebook_saved(&mut ed, doc);
+    let sources: Vec<_> = saved["cells"].as_array().unwrap().iter().map(|c| c["source"].clone()).collect();
+    assert_eq!(sources[..2], [serde_json::json!([]), serde_json::json!(["{1, 2}"])], "{saved:#}");
+    assert_eq!(sources.len(), 4);
+}
+
+/// Review of the notebook plugin: on a blank line above the first cell
+/// header (in no cell), the redraw showed the first cell active, but the
+/// cell commands acted on the last one: `space n d` there deleted the
+/// last cell. They act on the cell the redraw shows, the first.
+#[test]
+fn cell_commands_above_the_first_header_act_on_the_first_cell() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    let (view, _doc) = open_notebook(&mut ed, &mut wasm);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    press(&mut ed, "i");
+    type_text(&mut ed, "\n\n");
+    press(&mut ed, "esc");
+    wait_ms(&mut ed, &wasm, 200);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    let _ = ed.run_named("nb-delete-cell", &Context::default());
+    let now = text(&ed);
+    assert!(now.contains("print('hi')"), "the last cell stays:\n{now}");
+    assert!(!now.contains("# Title"), "the first cell goes:\n{now}");
+}
+
+/// Review of the notebook plugin: a cell header's kind was its first
+/// word, so a code cell's title made it another kind: `# %% raw data
+/// cleanup` (as VS Code and Spyder percent scripts title cells) was a Raw
+/// cell, `# %% markdown export` a Markdown one, and a save wrote the code
+/// as text that never runs. The kind is a `[tag]` now, also after a
+/// title (`# %% Notes [markdown]`, as jupytext writes it), or the whole
+/// header's one word.
+#[test]
+fn a_cell_title_does_not_change_the_cell_kind() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    let (view, doc) = open_notebook(&mut ed, &mut wasm);
+    let end = text(&ed).chars().count();
+    ed.set_selection(view, flash_core::Selection::point(end)).unwrap();
+    press(&mut ed, "i");
+    type_text(
+        &mut ed,
+        "\n# %% raw data cleanup\nx = 1\n\n# %% markdown export\ny = 2\n\n# %% Notes [markdown]\n# hello\n\n# %% md\n# bye\n",
+    );
+    press(&mut ed, "esc");
+    let saved = notebook_saved(&mut ed, doc);
+    let cells: Vec<(String, serde_json::Value)> = saved["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["cell_type"].as_str().unwrap().to_owned(), c["source"].clone()))
+        .collect();
+    let cell = |kind: &str, src: &str| (kind.to_owned(), serde_json::json!([src]));
+    assert_eq!(
+        cells[2..],
+        [cell("code", "x = 1"), cell("code", "y = 2"), cell("markdown", "hello"), cell("markdown", "bye")],
+        "{saved:#}"
+    );
+}
+
 /// The file named on the command line opens before the plugins boot: a
 /// notebook there is shown as cells once jupyter loads.
 #[test]
@@ -975,4 +1257,464 @@ fn a_notebook_opened_before_jupyter_loads_is_shown_as_cells() {
     wasm.boot(&mut ed);
     assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
     assert!(ed.saves_claimed(doc));
+}
+
+/// The programs the plugins asked to run since the last call: who asked,
+/// the ticket, the command and its stdin. Nothing runs: the test answers
+/// with [`finish_run`].
+fn asked_runs(ed: &mut Editor) -> Vec<(flash_core::Owner, u64, Vec<String>, Option<String>)> {
+    asked_run_jobs(ed)
+        .into_iter()
+        .map(|(by, ticket, job)| (by, ticket, job.cmd, job.stdin))
+        .collect()
+}
+
+/// [`asked_runs`], each with all of its job (its directory too).
+fn asked_run_jobs(ed: &mut Editor) -> Vec<(flash_core::Owner, u64, flash_core::procjob::RunJob)> {
+    ed.take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            flash_core::Request::PluginIo {
+                by,
+                ticket,
+                op: flash_core::PluginIoOp::Run(job),
+            } => Some((by, ticket, *job)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The lines of the focused buffer that are cell headers.
+fn header_lines(ed: &Editor) -> Vec<usize> {
+    text(ed)
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("# %%"))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The `*notebook-output*` panel's text.
+fn output_panel(ed: &Editor) -> String {
+    ed.documents()
+        .map(|(_, d)| d.text().to_string())
+        .find(|t| t.starts_with("Jupyter Outputs"))
+        .unwrap_or_default()
+}
+
+/// Review of the notebook plugin's runs:
+/// - A cell ran in the directory Flash started in, not the notebook's: a
+///   notebook in a subdirectory that reads a file beside it (as Jupyter
+///   runs it) failed. It runs in the notebook's directory now, when that
+///   is inside Flash's (where the plugin may run programs).
+/// - With two cells running, the first to finish took the running sign
+///   off the other, which still ran.
+/// - A cell deleted while it ran left its output on no cell: the output
+///   panel listed it under a cell that no longer was, and an undo of
+///   the delete put it on whatever cell came back there. It is dropped.
+#[test]
+fn notebook_runs_go_to_their_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    let path = root.join("sub/nb.ipynb");
+    std::fs::write(&path, NOTEBOOK).unwrap();
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.set_working_dir(Some(root.clone()));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some(path.clone())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    let _ = ed.take_requests();
+
+    // A second code cell below the first.
+    let code_at = text(&ed).find("print").unwrap();
+    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    let _ = ed.run_named("nb-new-cell-below", &Context::default());
+    press(&mut ed, "i");
+    type_text(&mut ed, "1 + 1");
+    press(&mut ed, "esc");
+    wait_ms(&mut ed, &wasm, 200);
+    let _ = ed.take_requests();
+
+    // Both run at once, in the notebook's directory.
+    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    let _ = ed.run_named("nb-run-cell", &Context::default());
+    let second_at = text(&ed).find("1 + 1").unwrap();
+    ed.set_selection(view, flash_core::Selection::point(second_at)).unwrap();
+    let _ = ed.run_named("nb-run-cell", &Context::default());
+    let runs = asked_run_jobs(&mut ed);
+    assert_eq!(runs.len(), 2);
+    for (_, _, job) in &runs {
+        assert_eq!(job.cwd.as_deref(), Some(root.join("sub").as_path()));
+    }
+    let headers = header_lines(&ed);
+    assert_eq!(headers.len(), 3);
+    assert_eq!(sign_on(&ed, headers[1]), Some('⟳'));
+    assert_eq!(sign_on(&ed, headers[2]), Some('⟳'));
+
+    // The first finishes: the second still shows it runs.
+    let (by, first, _) = runs[0].clone();
+    finish_run(&mut ed, &wasm, by, first, 0, "A-OUT\n");
+    assert_ne!(sign_on(&ed, headers[1]), Some('⟳'));
+    assert_eq!(sign_on(&ed, headers[2]), Some('⟳'), "the second cell still runs");
+
+    // The second cell deleted while it runs: its output goes nowhere,
+    // not even after an undo brings the cell back.
+    let _ = ed.run_named("nb-delete-cell", &Context::default());
+    let (by, second, _) = runs[1].clone();
+    finish_run(&mut ed, &wasm, by, second, 0, "B-OUT\n");
+    assert!(output_panel(&ed).contains("A-OUT"), "{}", output_panel(&ed));
+    assert!(!output_panel(&ed).contains("B-OUT"), "{}", output_panel(&ed));
+    let _ = ed.run_named("undo", &Context::default());
+    wait_ms(&mut ed, &wasm, 200);
+    let doc = ed.view(view).unwrap().doc();
+    let saved = notebook_saved(&mut ed, doc);
+    assert!(!saved.to_string().contains("B-OUT"), "{saved:#}");
+    assert!(saved.to_string().contains("A-OUT"), "{saved:#}");
+}
+
+/// Answers a run [`asked_runs`] saw: it exited with `code`, printing
+/// `stdout`.
+fn finish_run(ed: &mut Editor, wasm: &WasmPlugins, by: flash_core::Owner, ticket: u64, code: i32, stdout: &str) {
+    let out = flash_core::procjob::RunOutput {
+        code: Some(code),
+        signal: None,
+        stdout: stdout.to_owned(),
+        stderr: String::new(),
+        timed_out: false,
+        truncated: false,
+        ms: 5,
+    };
+    ed.deliver_plugin_io(by, ticket, flash_core::IoAnswer::Run(Ok(out)));
+    let _ = wasm.pump(ed);
+    let _ = ed.flush_events();
+}
+
+/// Review of the colab plugin: `:colab-stop <name>` of a session other
+/// than the active one cleared the active runtime (the statusline's
+/// ` Colab:… ` went) and moved the notebooks' kernel off it, though that
+/// runtime still ran. Only a stop of the active session does now.
+#[test]
+fn stopping_another_colab_session_keeps_the_active_one() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let _ = ed.run_named("wasm-load", &Context { arg: Some("colab"), ..Context::default() });
+    let _ = ed.run_named("colab-use-as-kernel", &Context::default());
+    assert_eq!(ed.get_global_var("jupyter.backend"), Some("colab:default"));
+    let var = |ed: &Editor, k: &str| ed.get_global_var(k).unwrap_or("").to_owned();
+
+    let _ = ed.run_named("colab-stop", &Context { arg: Some("other"), ..Context::default() });
+    let runs = asked_runs(&mut ed);
+    assert_eq!(runs.len(), 1);
+    let (by, ticket, cmd, _) = runs[0].clone();
+    assert_eq!(cmd, ["colab", "stop", "-s", "other"]);
+    finish_run(&mut ed, &wasm, by, ticket, 0, "stopped\n");
+    assert_eq!(var(&ed, "colab.active_session"), "default", "the active session stays");
+    assert_eq!(var(&ed, "colab.active_hw"), "Colab");
+    assert_eq!(var(&ed, "jupyter.backend"), "colab:default", "the kernel stays on it");
+
+    // The active session's own stop clears it, and the kernel goes back
+    // to the local Python.
+    let _ = ed.run_named("colab-stop", &Context::default());
+    let (by, ticket, cmd, _) = asked_runs(&mut ed).remove(0);
+    assert_eq!(cmd, ["colab", "stop"]);
+    finish_run(&mut ed, &wasm, by, ticket, 0, "");
+    assert_eq!(var(&ed, "colab.active_session"), "");
+    assert_eq!(var(&ed, "colab.active_hw"), "");
+    assert_eq!(var(&ed, "jupyter.backend"), "python3");
+    assert_eq!(var(&ed, "jupyter.kernel"), "python3");
+}
+
+/// Review of the colab plugin: `:colab-run-selection` with no selection
+/// runs the cursor's line. Under the helix keymap the cursor is a
+/// one-character selection, which it ran instead: `x`.
+#[test]
+fn colab_run_selection_runs_the_line_under_a_bare_cursor() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let _ = ed.run_named("wasm-load", &Context { arg: Some("colab"), ..Context::default() });
+    ed.open_document(Document::new(Text::from("x = 1\ny = 2\n"), Some("s.py".into())));
+    press(&mut ed, "j");
+    let _ = ed.take_requests();
+    let _ = ed.run_named("colab-run-selection", &Context::default());
+    let runs = asked_runs(&mut ed);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].3.as_deref(), Some("y = 2"), "{:?}", runs[0]);
+    // A selection runs as it is.
+    press(&mut ed, "x");
+    let _ = ed.run_named("colab-run-selection", &Context::default());
+    let runs = asked_runs(&mut ed);
+    assert_eq!(runs[0].3.as_deref(), Some("y = 2\n"), "{:?}", runs[0]);
+}
+
+/// The statusline row of `ed`'s frame, as the terminal draws it.
+/// Review of the notebook plugin's environment picker: it listed the
+/// Python on `PATH` by its real path, past every symlink. A venv's
+/// `bin/python3` is a symlink to the Python it was made from, so with
+/// Flash started in an activated venv, picking "python3 (PATH)" ran
+/// cells on the base Python, without the venv's packages. It lists the
+/// path `PATH` finds now.
+#[test]
+fn the_environment_picker_keeps_a_venvs_python() {
+    let Some(python) = flash_app::procs::find_on_path("python3") else {
+        eprintln!("no python3 on PATH: skipped");
+        return;
+    };
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let _ = ed.take_requests();
+    let _ = ed.run_named("nb-pick-env", &Context::default());
+    let runs = asked_runs(&mut ed);
+    assert_eq!(runs.len(), 1);
+    let (by, ticket, cmd, _) = runs[0].clone();
+    assert_eq!(cmd[..2], ["python3", "-c"]);
+
+    // The script, run as from an activated venv: `PATH` finds the venv's
+    // python3, a symlink.
+    let dir = tempfile::tempdir().unwrap();
+    let venv_bin = dir.path().join("venv/bin");
+    std::fs::create_dir_all(&venv_bin).unwrap();
+    std::os::unix::fs::symlink(std::fs::canonicalize(&python).unwrap(), venv_bin.join("python3")).unwrap();
+    let out = std::process::Command::new(&python)
+        .arg("-I")
+        .arg("-c")
+        .arg(&cmd[2])
+        .current_dir(dir.path())
+        .env("PATH", &venv_bin)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let venv_python = venv_bin.join("python3").display().to_string();
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("python3\t"))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(line.rsplit('\t').next(), Some(venv_python.as_str()), "{stdout}");
+
+    // Picked, cells run on it.
+    finish_run(&mut ed, &wasm, by, ticket, 0, &stdout);
+    rank_picker(&mut ed);
+    let chosen = stdout.lines().position(|l| l.starts_with("python3\t")).unwrap();
+    for _ in 0..chosen {
+        press(&mut ed, "down");
+    }
+    press(&mut ed, "ret");
+    let _ = wasm.pump(&mut ed);
+    assert_eq!(ed.get_global_var("jupyter.backend"), Some(venv_python.as_str()));
+}
+
+/// Ranks the open picker's items, as the frontend's picker worker does.
+fn rank_picker(ed: &mut Editor) {
+    for request in ed.take_requests() {
+        if let flash_core::Request::PickerMatch(job) = request
+            && let Some(done) = flash_app::picker::run_match(&job)
+        {
+            let _ = ed.picker_matched(done);
+        }
+    }
+}
+
+/// Registers the languages the app does at startup (a notebook's buffer
+/// is Python).
+fn register_languages(ed: &mut Editor) {
+    for info in flash_syntax::languages() {
+        ed.register_language(info, flash_core::Owner::BUILTIN).unwrap();
+    }
+}
+
+fn status_row(ed: &Editor) -> String {
+    let mut renderer = flash_term::Renderer::new();
+    let (grid, _) = renderer.compose_grid(ed, 0, true).expect("a screen");
+    let last = grid.height() - 1;
+    grid.row(last).iter().map(|c| c.symbol.as_str()).collect()
+}
+
+/// Owner, follow-up to the notebook plugin: the statusline never showed
+/// the notebook's kernel (` py:… `) or Colab runtime (` Colab:… `). The
+/// statusline plugin read them with `get_global_var` while rendering,
+/// when the editor is not reachable, so it always found nothing. They
+/// come in the render's context now, and a change renders again.
+#[test]
+fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
+    let mut ed = Editor::new_minimal(200, 30);
+    register_languages(&mut ed);
+    ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\"]\n"));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    assert!(!status_row(&ed).contains(" py:"), "{}", status_row(&ed));
+    ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
+
+    // A variable set later (as colab does on connecting) shows at the
+    // next frame.
+    ed.set_global_var("colab.active_hw", "T4").unwrap();
+    assert!(status_row(&ed).contains(" Colab:T4 "), "{}", status_row(&ed));
+    ed.set_global_var("colab.active_hw", "").unwrap();
+    assert!(!status_row(&ed).contains("Colab:"), "{}", status_row(&ed));
+}
+
+/// Review of the statusline plugin: once a notebook had opened, every
+/// buffer showed its kernel (` py:python3 `), a Rust file's or a
+/// Markdown note's too, though the kernel runs only Python cells. It
+/// shows in Python buffers now, notebooks among them.
+#[test]
+fn the_notebook_kernel_shows_only_in_python_buffers() {
+    let mut ed = Editor::new_minimal(200, 30);
+    register_languages(&mut ed);
+    ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\"]\n"));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
+
+    ed.open_document(Document::new(Text::from("fn main() {}\n"), Some("main.rs".into())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    assert!(!status_row(&ed).contains(" py:"), "{}", status_row(&ed));
+
+    ed.open_document(Document::new(Text::from("print(1)\n"), Some("run.py".into())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
+}
+
+/// A notebook of `cells` code cells of `lines` lines each, each with an
+/// image output of `image_kb` KB (none for 0).
+fn big_notebook(cells: usize, lines: usize, image_kb: usize) -> String {
+    let body: Vec<String> = (0..lines).map(|i| format!("x_{i} = {i} * 2\n")).collect();
+    let outputs = if image_kb == 0 {
+        serde_json::json!([])
+    } else {
+        serde_json::json!([{
+            "output_type": "display_data", "metadata": {},
+            "data": {"image/png": "A".repeat(image_kb * 1024), "text/plain": ["<Figure>"]},
+        }])
+    };
+    let cell = serde_json::json!({
+        "cell_type": "code", "execution_count": null, "metadata": {},
+        "outputs": outputs, "source": body,
+    });
+    serde_json::json!({
+        "cells": vec![cell; cells],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 4,
+    })
+    .to_string()
+}
+
+/// The `decorate_lines` sign on `line` of the focused buffer, if any.
+fn sign_on(ed: &Editor, line: usize) -> Option<char> {
+    let view = ed.focus().unwrap();
+    let doc = ed.view_document(view).unwrap().1;
+    let text = doc.text();
+    let at = text.line_range(line).unwrap().start;
+    let mut sign = None;
+    doc.markers().for_each_in(at..=at, |m| {
+        if text.line_of_offset(m.start).ok() == Some(line)
+            && let Some(s) = doc.markers().decor(m.id).and_then(|d| d.sign)
+        {
+            sign = Some(s.ch);
+        }
+    });
+    sign
+}
+
+/// Follow-up to the notebook plugin: every key in a notebook copied the
+/// whole buffer into the plugin, found every cell again and redrew a
+/// decoration per line (an 84 KB notebook: 2 ms a cursor move, 4 ms a
+/// typed key), and a notebook past a few kilobytes was never shown as
+/// cells on open: that ran in the event's per-frame fuel. Now an edit
+/// redraws once editing pauses, a move uses the cells found last, and the
+/// open runs from a timer on the command budget.
+#[test]
+fn large_notebooks_open_as_cells_and_keys_stay_fast() {
+    let budget_us = if cfg!(debug_assertions) { 20_000 } else { 200 };
+    for (cells, lines, image_kb) in [(200, 20, 0), (500, 40, 0), (100, 20, 16)] {
+        let mut ed = Editor::new_minimal(120, 40);
+        let mut wasm = WasmPlugins::new(Default::default(), None);
+        wasm.boot(&mut ed);
+        load_jupyter(&mut ed);
+        let json = big_notebook(cells, lines, image_kb);
+        let view = ed.open_document(Document::new(Text::from(json.as_str()), Some("big.ipynb".into())));
+        let doc = ed.view(view).unwrap().doc();
+        let _ = ed.flush_events();
+        let t = Instant::now();
+        wait_ms(&mut ed, &wasm, 0);
+        let open = t.elapsed();
+        assert!(text(&ed).starts_with("# %% [code]\nx_0 = 0 * 2\n"), "{cells}x{lines}: {}", ed.message());
+        assert_eq!(text(&ed).matches("# %% [code]").count(), cells);
+        assert!(ed.saves_claimed(doc));
+        assert_eq!(sign_on(&ed, 0), Some('▶'), "the first cell is active");
+        assert_eq!(sign_on(&ed, 1), Some('▌'));
+        assert_eq!(sign_on(&ed, lines + 3), Some('│'), "the second cell's body");
+
+        let n = 100u32;
+        let t = Instant::now();
+        for _ in 0..n {
+            press(&mut ed, "j");
+            let _ = ed.flush_events();
+        }
+        let per_move = t.elapsed() / n;
+        press(&mut ed, "i");
+        let t = Instant::now();
+        for _ in 0..n {
+            press(&mut ed, "a");
+            let _ = ed.flush_events();
+        }
+        let per_key = t.elapsed() / n;
+        press(&mut ed, "esc");
+        // Editing paused: the cells are redrawn with the cursor's cell
+        // (line 100; a cell is its header, its lines and a blank line)
+        // active.
+        let t = Instant::now();
+        wait_ms(&mut ed, &wasm, 200);
+        let redraw = t.elapsed();
+        let header = 100 / (lines + 2) * (lines + 2);
+        assert_eq!(sign_on(&ed, header + 1), Some('▌'), "{cells}x{lines}");
+        assert_eq!(sign_on(&ed, 1), Some('│'));
+        assert!(text(&ed).contains(&"a".repeat(n as usize)));
+        // The save still writes the notebook, with the typed text.
+        let saved = notebook_saved(&mut ed, doc);
+        assert_eq!(saved["cells"].as_array().unwrap().len(), cells);
+        // Into the last cell, then away before its redraw, and back: the
+        // notebook is redrawn with that cell active (`view-focus`), on the
+        // command budget.
+        let last_header = (cells - 1) * (lines + 2);
+        let at = ed.document(doc).unwrap().text().line_range(last_header + 1).unwrap().start;
+        ed.set_selection(view, flash_core::Selection::point(at)).unwrap();
+        let _ = ed.flush_events();
+        ed.open_document(Document::new(Text::from("x = 1\n"), Some("other.py".into())));
+        let _ = ed.flush_events();
+        ed.set_focus(view).unwrap();
+        let _ = ed.flush_events();
+        wait_ms(&mut ed, &wasm, 0);
+        assert_eq!(sign_on(&ed, last_header + 1), Some('▌'), "{cells}x{lines}: redrawn on return");
+        assert_eq!(sign_on(&ed, header + 1), Some('│'));
+        // The cursor rests in another cell, nothing edited: redrawn with
+        // it active.
+        let at = ed.document(doc).unwrap().text().line_range(1).unwrap().start;
+        ed.set_selection(view, flash_core::Selection::point(at)).unwrap();
+        let _ = ed.flush_events();
+        let t = Instant::now();
+        wait_ms(&mut ed, &wasm, 50);
+        let active = t.elapsed();
+        assert_eq!(sign_on(&ed, 1), Some('▌'), "{cells}x{lines}: the first cell active");
+        assert_eq!(sign_on(&ed, last_header + 1), Some('│'));
+        println!(
+            "notebook {cells}x{lines}, {image_kb} KB images ({} KB): open {open:?}, move {per_move:?}, key {per_key:?}, redraw {redraw:?}, cell change {active:?}",
+            json.len() / 1024
+        );
+        assert!(per_move.as_micros() < budget_us, "a move took {per_move:?}");
+        assert!(per_key.as_micros() < budget_us, "a key took {per_key:?}");
+    }
 }

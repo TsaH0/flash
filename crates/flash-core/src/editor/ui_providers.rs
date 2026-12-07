@@ -131,6 +131,12 @@ pub struct StatuslineContext {
     pub language: Option<String>,
     pub segments: Vec<String>,
     pub width: usize,
+    /// The editor-global plugin variables ([`Editor::set_global_var`]), by
+    /// key: what plugins publish for the statusline to show (a notebook's
+    /// kernel). In the context, not read from the editor while rendering,
+    /// so a changed variable renders again and an unchanged frame does not.
+    #[serde(default)]
+    pub vars: std::collections::BTreeMap<String, String>,
 }
 
 /// Command-line appearance returned by a plugin's [`CmdlineProvider`]:

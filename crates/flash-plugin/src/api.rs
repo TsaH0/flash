@@ -1453,6 +1453,16 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             .ok_or_else(|| err("no such view"))?;
         Ok(doc.is_modified())
     });
+    // `ed:saves_claimed(v)`: whether a plugin writes the saves of view
+    // `v`'s document in place of its text (`Editor::claim_saves`: a
+    // notebook shown as cells saves as its JSON). Its text is then not the
+    // file's form, so a formatter for the file's name must not read it.
+    reg.add_method("saves_claimed", |_, ed, v: AnyUserData| {
+        let (view, _) = ed
+            .view_document(view_of(&v)?)
+            .ok_or_else(|| err("no such view"))?;
+        Ok(ed.saves_claimed(view.doc()))
+    });
     // `ed:language(v)`: the name of the language view `v`'s document is
     // in, or nil (Stage 13e).
     reg.add_method("language", |_, ed, v: AnyUserData| {

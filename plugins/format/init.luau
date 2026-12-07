@@ -186,6 +186,12 @@ end
 -- Formats view `v`'s buffer, in a task. Returns true, or false and why
 -- (nil why: nothing formats it, said only when asked).
 local function format_view(ed, v)
+    -- A buffer another plugin saves in another form (a notebook's cells,
+    -- saved as its JSON): its text is not what the file's name says, and
+    -- a formatter told that name reads it as the file's form and fails.
+    if ed:saves_claimed(v) then
+        return false, "format: a plugin writes this buffer's saves in another form; not formatted"
+    end
     local file = ed:path(v)
     local lang = F.language(ed:language(v), file and path.ext(file))
     local steps = lang and F.BY_LANGUAGE[lang]
@@ -267,7 +273,7 @@ end)
 
 -- Whether saving view `v` formats it first.
 local function formats_on_save(ed, v)
-    if not ed:get("format-on-save", v) or ed:path(v) == nil then
+    if not ed:get("format-on-save", v) or ed:path(v) == nil or ed:saves_claimed(v) then
         return false
     end
     local file = ed:path(v)
