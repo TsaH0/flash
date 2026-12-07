@@ -66,9 +66,8 @@ fn sync_cells(doc: u64, sigs: &[u64]) {
             } = run
                 && *d == doc
             {
-                // A cell deleted while running keeps its slot: its output
-                // then lands on a neighbour rather than nowhere.
-                *cell_index = f(*cell_index).unwrap_or(*cell_index);
+                // A cell deleted while it runs: its output goes nowhere.
+                *cell_index = cell_index.and_then(f);
                 *run_all_remaining = run_all_remaining.iter().filter_map(|&i| f(i)).collect();
             }
         }
@@ -185,7 +184,8 @@ enum PendingRun {
     ExecCell {
         /// The notebook's document.
         doc: u64,
-        cell_index: usize,
+        /// The cell, `None` once it is deleted.
+        cell_index: Option<usize>,
         run_all_remaining: Vec<usize>,
     },
 }
@@ -201,8 +201,6 @@ struct Notebook {
     outputs: HashMap<usize, CellOutput>,
     /// Each cell's `id`, `metadata` and `attachments`, keyed by cell index.
     extras: HashMap<usize, Value>,
-    /// Currently running cell index, if any.
-    running_cell: Option<usize>,
     /// Monotonic execution counter.
     exec_counter: u32,
     /// The cells the per-cell state is keyed by, by their signatures
@@ -248,7 +246,6 @@ impl Notebook {
         self.outputs = outputs.into_iter().filter_map(|(k, v)| Some((f(k)?, v))).collect();
         let extras = std::mem::take(&mut self.extras);
         self.extras = extras.into_iter().filter_map(|(k, v)| Some((f(k)?, v))).collect();
-        self.running_cell = self.running_cell.and_then(&f);
     }
 
     /// Follows the cells to `new`, the cells' [signatures](SigHasher) as
@@ -347,7 +344,6 @@ impl Notebook {
         }
         self.outputs.clear();
         self.extras.clear();
-        self.running_cell = None;
         self.sigs = Some(sigs);
     }
 
@@ -768,10 +764,21 @@ pub extern "C" fn flash_on_run(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32 
                     0,
                 ),
             };
+            let Some(cell_index) = cell_index else {
+                // The cell was deleted while it ran.
+                d::set_message("A deleted cell's run finished; its output was dropped");
+                if cur_doc() == Some(doc) {
+                    refresh_decorations(true);
+                }
+                if !is_error && !run_all_remaining.is_empty() {
+                    let next_idx = run_all_remaining.remove(0);
+                    execute_cell_by_index(doc, next_idx, run_all_remaining);
+                }
+                return 0;
+            };
             // The notebook may have closed meanwhile: then nothing to record.
             let recorded = with_nb(doc, |nb| {
                 nb.exec_counter += 1;
-                nb.running_cell = None;
                 nb.outputs.insert(
                     cell_index,
                     CellOutput {
@@ -1742,6 +1749,18 @@ fn execute_cell_by_index(doc: u64, cell_index: usize, remaining: Vec<usize>) {
     let Some(cell) = cells.get(cell_index) else {
         return;
     };
+    // A run-all's next cell, made Markdown since: on to the one after.
+    if cell.kind != CellKind::Code {
+        let mut remaining = remaining;
+        if !remaining.is_empty() {
+            let next = remaining.remove(0);
+            execute_cell_by_index(doc, next, remaining);
+        }
+        return;
+    }
+    // In the notebook's directory, as Jupyter runs it, if the plugin may
+    // run programs there (inside Flash's own directory).
+    let cwd = notebook_dir(doc);
 
     // Respect cross-plugin Colab backend override if set via `:colab-use-as-kernel`
     let backend = d::get_global_var("jupyter.backend")
@@ -1756,14 +1775,14 @@ fn execute_cell_by_index(doc: u64, cell_index: usize, remaining: Vec<usize>) {
         }
         RunProcessSpec {
             cmd,
-            cwd: None,
+            cwd,
             stdin: Some(cell.source.clone()),
             timeout_ms: Some(120_000),
         }
     } else {
         RunProcessSpec {
             cmd: vec![backend.clone(), "-c".into(), PY_CELL_RUNNER.into()],
-            cwd: None,
+            cwd,
             stdin: Some(cell.source.clone()),
             timeout_ms: Some(60_000),
         }
@@ -1771,13 +1790,12 @@ fn execute_cell_by_index(doc: u64, cell_index: usize, remaining: Vec<usize>) {
 
     let ticket = d::run_process(&spec);
     if ticket >= 0 {
-        with_nb(doc, |nb| nb.running_cell = Some(cell_index));
         STATE.with(|st| {
             st.borrow_mut().pending_runs.insert(
                 ticket,
                 PendingRun::ExecCell {
                     doc,
-                    cell_index,
+                    cell_index: Some(cell_index),
                     run_all_remaining: remaining,
                 },
             );
@@ -1789,6 +1807,25 @@ fn execute_cell_by_index(doc: u64, cell_index: usize, remaining: Vec<usize>) {
     } else {
         d::notify("error", "Failed to start cell execution");
     }
+}
+
+/// The directory of notebook `doc`'s file, if it is inside Flash's
+/// working directory (the plugin's grants let it run programs there).
+fn notebook_dir(doc: u64) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Buf {
+        doc_id: u64,
+        #[serde(default)]
+        path: Option<String>,
+    }
+    let bufs: Vec<Buf> = serde_json::from_str(&d::list_buffers_json()).ok()?;
+    let path = bufs.into_iter().find(|b| b.doc_id == doc)?.path?;
+    // By the text: `std::path` on this target counts no path absolute.
+    let (dir, _) = path.rsplit_once('/')?;
+    let root = d::get_working_dir();
+    let root = root.trim_end_matches('/');
+    let inside = dir == root || dir.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
+    (path.starts_with('/') && !root.is_empty() && inside).then(|| dir.to_owned())
 }
 
 /// Discovers local virtualenvs, conda envs, pyenv/uv/system Pythons, and Jupyter kernelspecs.
@@ -2062,18 +2099,30 @@ fn refresh_notebook(doc: u64, force: bool) {
         return;
     }
 
-    let (kernel_label, running_cell, outputs) = STATE.with(|st| {
+    let (kernel_label, running, outputs) = STATE.with(|st| {
         let st = st.borrow();
         let nb = st.notebooks.get(&doc);
         (
             kernel_label(&st),
-            nb.and_then(|nb| nb.running_cell),
+            running_cells(&st, doc),
             nb.map(|nb| nb.outputs.clone()).unwrap_or_default(),
         )
     });
-    let json = decorations_json(&cells, active_idx, running_cell, &outputs, &kernel_label);
+    let json = decorations_json(&cells, active_idx, &running, &outputs, &kernel_label);
     d::overlay_clear(NS_CELLS);
     d::decorate_lines_json(NS_CELLS, &json);
+}
+
+/// The cells of notebook `doc` that run now (each run its own process,
+/// so several can).
+fn running_cells(st: &State, doc: u64) -> Vec<usize> {
+    st.pending_runs
+        .values()
+        .filter_map(|run| match run {
+            PendingRun::ExecCell { doc: d, cell_index, .. } if *d == doc => *cell_index,
+            _ => None,
+        })
+        .collect()
 }
 
 /// The name of the kernel the cells run on: as the status line shows it
@@ -2115,7 +2164,7 @@ fn push_json_str(out: &mut String, s: &str) {
 fn decorations_json(
     cells: &[CellBounds],
     active_idx: usize,
-    running_cell: Option<usize>,
+    running: &[usize],
     outputs: &HashMap<usize, CellOutput>,
     kernel_label: &str,
 ) -> String {
@@ -2132,7 +2181,7 @@ fn decorations_json(
     };
     for (index, cell) in cells.iter().enumerate() {
         let is_active = index == active_idx;
-        let is_running = running_cell == Some(index);
+        let is_running = running.contains(&index);
         let out_cell = outputs.get(&index);
 
         let (sign_ch, sign_scope) = if is_running {
