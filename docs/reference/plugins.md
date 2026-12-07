@@ -79,6 +79,7 @@ refused with `offsets are whole numbers`.
 | `modified(v)` | bool | Whether the view's document has changes not saved (Stage 13e). |
 | `target()` | View or nil | The view the running command acts on: its caller's, else the focused one (Stage 13e; an override's view). |
 | `set_focus(v)` | | Focuses view `v` (Stage 13e). |
+| `saves_claimed(v)` | bool | Whether another plugin writes the view's document's saves in place of its text (a notebook shown as cells saves as its JSON; see `claim_saves` in the WASM reference). The text is then not in the file's form: the format plugin neither formats it on save nor with `format`. |
 | `language(v)` | string or nil | The name of the language the view's document is in (Stage 13e). |
 | `indent(v)` | int, bool | Indent width in columns and whether it uses tabs. Uses the style detected from the document, or `tab-width` spaces when none is detected. The format plugin uses it for the C/C++ fallback style and language-server formatting. |
 | `granted(scope)` | bool | Whether the calling plugin holds grant `scope` (`"save"`, `"run:git"`) (Stage 13e). |
@@ -896,6 +897,65 @@ agent-shell. A dock on the right holds the conversation.
 - **Grants:** none by default. Add the program and a read grant for
   where it runs (Flash's start directory):
   `[plugins.agent] allow = ["run:claude", "fs.read:."]`.
+
+**Notebooks** (`jupyter` and `colab`, bundled WASM plugins): a `.ipynb`
+opens as `# %%` cells, each with a gutter sign, a header naming its type,
+execution count and kernel, and its output at the end of its last line;
+the `*notebook-output*` panel holds each run's full output. A `.py` file
+already in `# %%` form gets the same cell view with `nb-open`. A header's
+type is its `[markdown]` (or `[md]`) or `[raw]` tag, also after a title
+(`# %% Notes [markdown]`); other words after `# %%` title a code cell
+(`# %% raw data` is code).
+- **Off by default:** `[plugins] enabled = ["jupyter", "colab"]` in
+  `config.toml` boots them (after the keymap, so their keys are bound
+  over it), or `:wasm-load jupyter` for this session. Off, the default
+  WASM boot stays under its 10 ms budget (ADR-013).
+- **Saving:** every save of a notebook (`:w`, `:wq`, save-all, a quit's
+  save) writes notebook JSON, never the cells: jupyter claims the
+  document's saves (`claim_saves`, see the WASM reference). Cell ids
+  (nbformat 4.5), cell metadata, attachments and outputs are kept, and
+  follow their cells as they are inserted, deleted, moved, retyped or
+  split by a header typed by hand, and back through an undo. Text above
+  the first header is a code cell of its own. The format plugin leaves
+  such a buffer alone (`ed:saves_claimed`).
+- **Speed:** a key or a cursor move in a notebook costs the plugin no
+  copy of the buffer: the cells are found again and redrawn 150 ms after
+  editing pauses, and 30 ms after the cursor enters another cell. A
+  notebook is converted and drawn from timers, on the command fuel budget
+  (a 400 KB notebook opens in about 50 ms).
+- **Running:** a cell runs as its own `python3` process (or `colab exec`
+  on a Colab runtime picked with `space n k`), with a 1-minute limit (2
+  minutes on Colab); cells do not share state. It runs in the notebook's
+  directory when that is inside Flash's start directory (else in the
+  start directory). Several cells can run at once, and each output goes
+  to its own cell, wherever the cell has moved meanwhile.
+- **Keys** (normal and extend modes): `] x` / `[ x` next / previous
+  cell; `space n n` / `space n N` new code cell below / above; `space n
+  m` new markdown cell; `space n d` delete; `space n t` code ⇄ markdown;
+  `space n r` run; `space n R` run and go to the next; `space n a` run
+  all; `space n k` pick the Python, Jupyter kernel or Colab runtime;
+  `space n o` toggle the output panel; `space n c` clear outputs; `space
+  n s` save. `space C` opens the Colab menu. The cell commands act only
+  in a notebook (elsewhere they say so).
+- **Commands:** `nb-open`, `nb-new`, `nb-save`, `nb-run-cell`,
+  `nb-run-cell-and-next`, `nb-run-all`, `nb-pick-env`,
+  `nb-toggle-output`, `nb-clear-outputs`, `nb-refresh`, the cell moves
+  and edits above (`nb-next-cell`, `nb-new-cell-below`,
+  `nb-move-cell-up`, `nb-move-cell-down`, …); for Colab, `colab-menu`,
+  `colab-signin` (`colab-signin-adc` through gcloud), `colab-new`,
+  `colab-sessions`, `colab-status`, `colab-stop`,
+  `colab-restart-kernel`, `colab-use-as-kernel`, `colab-run-file`,
+  `colab-run-selection`, `colab-run-ephemeral`, `colab-repl`,
+  `colab-console`, `colab-ssh`, `colab-install`, `colab-drivemount`,
+  `colab-ls`, `colab-upload`, `colab-download`, `colab-url`,
+  `colab-auth-gcp`, `colab-logout`, `colab-toggle-output`.
+- **The status line** shows ` py:<kernel> ` in a notebook (and any Python
+  buffer, once a notebook has opened), and
+  ` Colab:<hardware> ` while a Colab runtime is connected.
+- **Grants:** `fs.read:.` and the programs each runs: `python3`,
+  `python`, `colab` (jupyter); `colab`, `gcloud` (colab). Google's
+  `colab` CLI must be on `PATH` for the Colab parts. `[plugins."wasm:jupyter"]
+  allow = [...]` replaces them.
 
 **Agent files** (`space A`): which files agents edited, what changed,
 and a way back.

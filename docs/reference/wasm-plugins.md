@@ -106,10 +106,15 @@ from the user plugin directory, skip `:wasm-load`.
 | `flash_on_timer` | `(timer_id: i64) -> i32` | Fires when a timer from `add_timer` elapses |
 | `flash_on_run` | `(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32` | Receives JSON `RunProcessOutput` for an async `run_process` ticket |
 | `flash_on_fs` | `(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32` | Receives JSON `FsOutput` for an async `fs_read`, `fs_write`, or `fs_list` ticket |
+| `flash_on_save` | `(doc_id: i64) -> i64` | For a document whose saves the plugin claimed (`claim_saves`): returns the text the save writes, as a packed `(ptr << 32) \| len` buffer (`return_text`); `0` fails the save |
 
 Answers and timers reach a plugin through `WasmHost::pump()`, which both
 frontends call in their event loops before servicing Luau callbacks.
-Statusline and command-line renders are cached by their inputs. Keep providers
+Statusline and command-line renders are cached by their inputs. The editor is
+not reachable while one renders: host imports that read it (`get_global_var`,
+`get_option`, …) find nothing there. A statusline provider reads the global
+plugin variables from its context's `vars` instead (`StatuslineContext::vars`,
+a key → value map), so a changed variable renders again. Keep providers
 pure with respect to those inputs, or explicitly invalidate when provider state
 changes outside a WASM command. WASM command dispatch and
 `mark_statusline_dirty` clear both caches.
@@ -125,6 +130,7 @@ changes outside a WASM command. WASM command dispatch and
 - **UI Chrome:** `register_statusline`, `mark_statusline_dirty`, `register_cmdline`
 - **Panes, Panels & Quickfix:** `split_pane`, `close_pane`, `focus_pane`, `create_scratch`, `set_scratch_text`, `open_panel`, `close_panel`, `compile_run`, `quickfix_next`, `quickfix_prev`
 - **Async I/O, Processes & Terminals:** `run_process`, `fs_read`, `fs_write`, `fs_list`, `open_terminal`, `terminal_send`, `get_working_dir`
+- **Saves:** `claim_saves`, `release_saves`
 - **Options & Feedback:** `set_option`, `get_option`, `set_buffer_option`, `set_message`, `notify`
 
 Notes on the v2 imports:
@@ -145,6 +151,38 @@ Notes on the v2 imports:
   choice's name).
 - `run_command` returns `-1` for an unknown command name (the user also sees
   the error).
+- `on_event(kind, cb_id)` kinds: `edit` (or `document`), `selection`, `mode`,
+  `view` (opened or closed), `view-focus` (the focused view changed: a pane
+  chosen, a buffer shown), `buffer` (or `open`, `close`), `save`, `focus`
+  (the terminal's focus), `resize`, `diagnostics`, `pending`, `plugin`.
+- Fuel: commands, timers, answers (`flash_on_pick`, `flash_on_run`, …) and
+  `flash_on_save` run on the command budget (50M instructions by default);
+  `flash_on_event` and the render callbacks run on the per-frame budget (2M).
+  An event fires on every key, and a trap there is silent: do heavy work
+  (converting a whole buffer, redrawing every line) from a timer
+  (`add_timer(0, false)`), as the jupyter plugin does.
+- `flash_wasm_sdk::decorate_lines_json(ns, json)` is `decorate_lines` with
+  the items already written as their JSON array, for a plugin that
+  decorates many lines: building and serializing a `LineDecorSpec` per line
+  costs more, interpreted, than the host's work.
+- `terminal_send` writes only to a terminal the plugin opened itself
+  (`open_terminal`); any other terminal returns `-1` (ADR-013).
+- `claim_saves(doc_id: i64) -> i64` makes every save of document `doc_id`
+  (`0`: the focused buffer's) write what the plugin's `flash_on_save(doc_id)`
+  export returns instead of the buffer's text: `:w`, `:wq`, save-all and a
+  quit's save, in both frontends. It is for a buffer that shows its file in
+  another form (the jupyter plugin's cells of a `.ipynb`, saved as notebook
+  JSON). It returns the document id, or `-1`. A claim replaces another
+  plugin's, and ends with `release_saves(doc_id) -> i32` (`0`; only the
+  plugin's own claim is released), when the document closes, or when the
+  plugin unloads. `flash_on_save` runs as the plugin, with the command fuel
+  budget; returning `0`, trapping, or text that is not UTF-8 or is over
+  64 MiB fails the save and writes nothing (a `:wq` does not quit). Luau
+  plugins see a claim with `ed:saves_claimed(v)`; the bundled format plugin
+  does not format such a buffer.
+- `flash_wasm_sdk::return_text(text) -> i64` hands a `String` back as a
+  callback's packed `(ptr << 32) | len` result; the host frees it. An empty
+  text returns `0`, which `flash_on_save` reads as a failed save.
 - Variable-length readers that use the host's output-buffer convention
   return the byte count or `-needed` if capacity is too small. The SDK's
   variable-length helpers retry once; a failed read is still possible.

@@ -167,3 +167,39 @@ lists, so startup registration and `:plugin-list` agree.
 programs) and do nothing until granted. Left on, they only take `space a`,
 `space i` and `space I` and their commands from users who never set them
 up. Turning one on is one config line, next to the grants it needs anyway.
+
+## ADR-013: Notebooks: Plugin-Written Saves, Off by Default, Own Terminals (2026-12-06)
+**Status:** Accepted
+**Decision:**
+- *Save claims.* `Editor::claim_saves(doc, owner, filter)` lets a plugin
+  write a document's saves: every save path (`:w`, `:wq`, save-all, a
+  quit's save, the TUI's async save and the synchronous request) asks
+  `save_text`, which runs the owner's filter as that owner and writes what
+  it returns, or fails the save with its error, writing nothing. A claim
+  is replaced by another owner's, released with `release_saves`, and gone
+  when its owner is removed or the document closes. WASM reaches it with
+  the `claim_saves` / `release_saves` imports and a `flash_on_save(doc_id)
+  -> i64` export; Luau reads it with `ed:saves_claimed(v)`, and the format
+  plugin neither formats such a buffer on save nor with `format`.
+- *Off by default.* The `jupyter` and `colab` WASM plugins are bundled but
+  boot only when `[plugins] enabled` names them (as ADR-012), or with
+  `:wasm-load`. They boot after the keymaps and bind their own keys.
+- *Own terminals only.* The WASM `terminal_send` import writes only to a
+  terminal its plugin opened (`owns_terminal`), as Luau's terminals do.
+- *Global variables reach the statusline in its context.*
+  `StatuslineContext::vars` carries the editor's global plugin variables,
+  which a provider cannot read with `get_global_var` while rendering.
+**Rationale:** A notebook shown as `# %%` cells is not its file's form:
+without a claim, any save (a quit's, save-all, another plugin's) would
+write the cells over the JSON. One core hook, asked by every save path,
+covers them all; a plugin-side `save` override would miss the ones that do
+not go through the command. Format-on-save was first turned off per buffer
+by jupyter, but the format plugin loads lazily, on the first save, so its
+option did not exist yet and the first save ran ruff on the cells under
+the `.ipynb` name; asking whether the saves are claimed needs no ordering.
+With both notebook plugins on, the default WASM boot was 12-13 ms against
+the 10 ms budget; lazy wasmi translation was tried and rejected, so they
+stay off until asked for. `terminal_send` could otherwise type into the
+user's own shell, past the plugin's `run:` grants. The statusline memo is
+keyed on its context, so variables in the context keep an unchanged frame
+free of WASM calls and make a changed one render again.
