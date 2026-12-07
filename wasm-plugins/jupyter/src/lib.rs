@@ -145,6 +145,7 @@ struct ParsedCell {
     #[allow(dead_code)]
     body_start_line: usize,
     /// Inclusive end line of this cell.
+    #[allow(dead_code)]
     end_line: usize,
     /// Byte offset of header line start.
     start_byte: usize,
@@ -390,11 +391,10 @@ impl SigHasher {
             self.mix(0xff);
         }
         let bytes = line.as_bytes();
-        let mut words = bytes.chunks_exact(8);
-        for w in &mut words {
-            self.mix(u64::from_le_bytes(w.try_into().unwrap_or_default()));
+        let (words, tail) = bytes.as_chunks::<8>();
+        for &w in words {
+            self.mix(u64::from_le_bytes(w));
         }
-        let tail = words.remainder();
         if !tail.is_empty() {
             let mut buf = [0u8; 8];
             buf[..tail.len()].copy_from_slice(tail);
@@ -953,13 +953,15 @@ fn parse_cells(text: &str) -> Vec<ParsedCell> {
     cells
 }
 
+/// The index of the cell holding `cursor_line`, as [`cell_at_line`] finds
+/// it for the redraw: the last cell starting at or before it, the first
+/// for a blank line above the first header (in no cell), the last past
+/// the end.
 fn active_cell_index(cells: &[ParsedCell], cursor_line: usize) -> usize {
-    for c in cells {
-        if cursor_line >= c.header_line && cursor_line <= c.end_line {
-            return c.index;
-        }
-    }
-    cells.len().saturating_sub(1)
+    cells
+        .partition_point(|c| c.header_line <= cursor_line)
+        .saturating_sub(1)
+        .min(cells.len().saturating_sub(1))
 }
 
 /// Shows the focused buffer as notebook cells. A `.ipynb` buffer's JSON
