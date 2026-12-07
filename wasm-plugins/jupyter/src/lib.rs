@@ -139,6 +139,9 @@ impl CellKind {
 struct ParsedCell {
     index: usize,
     kind: CellKind,
+    /// The text above the first `# %%` header (or a text with none): a
+    /// code cell with no header line; `header_line` is its first line.
+    headless: bool,
     header_line: usize,
     #[allow(dead_code)]
     body_start_line: usize,
@@ -372,8 +375,8 @@ struct SigHasher {
 impl SigHasher {
     const K: u64 = 0x517c_c1b7_2722_0a95;
 
-    fn new(kind: CellKind, headless: bool) -> Self {
-        let seed = kind as u64 + 1 + if headless { 8 } else { 0 };
+    fn new(kind: CellKind) -> Self {
+        let seed = kind as u64 + 1;
         SigHasher { h: seed.wrapping_mul(Self::K), blanks: 0 }
     }
 
@@ -867,49 +870,40 @@ fn parse_cells(text: &str) -> Vec<ParsedCell> {
         lines.push(("", 0, 0));
     }
 
-    let mut header_indices: Vec<(usize, CellKind)> = Vec::new();
+    // Where each cell starts: its header's line, its kind, and whether it
+    // has no header (the text above the first header, if not blank; or
+    // the whole text, if it has no header at all).
+    let mut starts: Vec<(usize, CellKind, bool)> = Vec::new();
     for (idx, (line, _, _)) in lines.iter().enumerate() {
         if let Some(kind) = parse_header_line(line) {
-            header_indices.push((idx, kind));
+            if starts.is_empty() && lines[..idx].iter().any(|l| !l.0.trim().is_empty()) {
+                starts.push((0, CellKind::Code, true));
+            }
+            starts.push((idx, kind, false));
         }
     }
-
-    if header_indices.is_empty() {
-        return vec![ParsedCell {
-            index: 0,
-            kind: CellKind::Code,
-            header_line: 0,
-            body_start_line: 0,
-            end_line: lines.len().saturating_sub(1),
-            start_byte: 0,
-            body_start_byte: 0,
-            end_byte: text.len(),
-            source: text.to_owned(),
-            sig: {
-                let mut h = SigHasher::new(CellKind::Code, false);
-                for &(line, _, _) in &lines {
-                    h.line(line);
-                }
-                h.finish()
-            },
-        }];
+    if starts.is_empty() {
+        starts.push((0, CellKind::Code, true));
     }
 
-    let mut cells = Vec::with_capacity(header_indices.len());
-    for (ci, &(h_line, kind)) in header_indices.iter().enumerate() {
-        let next_h = header_indices
-            .get(ci + 1)
-            .map(|&(l, _)| l)
-            .unwrap_or(lines.len());
+    let mut cells = Vec::with_capacity(starts.len());
+    for (ci, &(h_line, kind, headless)) in starts.iter().enumerate() {
+        let last = ci + 1 == starts.len();
+        let next_h = starts.get(ci + 1).map_or(lines.len(), |&(l, _, _)| l);
         let end_line = next_h.saturating_sub(1).max(h_line);
-        let body_start_line = (h_line + 1).min(end_line);
+        let first_body = if headless { h_line } else { h_line + 1 };
+        let body_start_line = first_body.min(end_line);
         let start_byte = lines[h_line].1;
-        let body_start_byte = lines.get(h_line + 1).map(|l| l.1).unwrap_or(lines[h_line].2);
+        let body_start_byte = if headless {
+            start_byte
+        } else {
+            lines.get(h_line + 1).map(|l| l.1).unwrap_or(lines[h_line].2)
+        };
         let end_byte = lines[end_line].2;
 
         let mut src_lines = Vec::new();
-        let mut sig = SigHasher::new(kind, false);
-        for &(line_str, _, _) in &lines[(h_line + 1)..next_h] {
+        let mut sig = SigHasher::new(kind);
+        for &(line_str, _, _) in &lines[first_body.min(next_h)..next_h] {
             sig.line(line_str);
             if kind == CellKind::Code {
                 src_lines.push(line_str);
@@ -922,12 +916,13 @@ fn parse_cells(text: &str) -> Vec<ParsedCell> {
             }
         }
         // Trim trailing empty separator line between cells
-        while src_lines.last() == Some(&"") && ci + 1 < header_indices.len() {
+        while src_lines.last() == Some(&"") && !last {
             src_lines.pop();
         }
         cells.push(ParsedCell {
             index: ci,
             kind,
+            headless,
             header_line: h_line,
             body_start_line,
             end_line,
@@ -1434,11 +1429,11 @@ fn notebook_json_of(nb: &Notebook, cells: &[ParsedCell]) -> Result<(String, Vec<
 /// Notebook `doc`'s `.ipynb` JSON for cell text `text`. Text that is
 /// still notebook JSON (an undo past the cell view) is written as it is.
 fn notebook_json(doc: u64, text: &str) -> Result<String, String> {
-    if text.trim_start().starts_with('{') {
-        let parsed: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        if parsed.get("cells").is_some_and(Value::is_array) {
-            return Ok(text.to_owned());
-        }
+    // (Only notebook JSON: a first cell of code can start with `{` too.)
+    if text.trim_start().starts_with('{')
+        && serde_json::from_str::<Value>(text).is_ok_and(|v| v.get("cells").is_some_and(Value::is_array))
+    {
+        return Ok(text.to_owned());
     }
     let cells = parse_cells(text);
     sync_cells(doc, &sigs_of(&cells));
@@ -1525,7 +1520,10 @@ fn insert_cell(kind: CellKind, below: bool) {
         d::selection_set(body_offset, body_offset);
     } else {
         let insert_at = cur.start_byte.min(text.len());
-        let full = format!("{snippet}\n");
+        // A cell with no header gets one, or its text would join the
+        // new cell's.
+        let header = if cur.headless { "# %% [code]\n" } else { "" };
+        let full = format!("{snippet}\n{header}");
         d::buffer_replace(insert_at, insert_at, &full);
         let body_offset = insert_at + snippet.find('\n').unwrap_or(0) + 1;
         d::selection_set(body_offset, body_offset);
@@ -1646,8 +1644,16 @@ fn move_current_cell(delta: isize) {
     // notebook (and the blank line after them) stays as it is.
     let (upper, lower) = (&cells[cur_idx.min(target_idx)], &cells[cur_idx.max(target_idx)]);
     let block = |c: &ParsedCell| text[c.start_byte..c.end_byte].trim_end_matches('\n');
-    let (up, low) = (block(upper), block(lower));
+    let low = block(lower);
     let tail = &text[lower.start_byte + low.len()..lower.end_byte];
+    // The text above the first header gets a header of its own, as it
+    // goes below another cell.
+    let up = if upper.headless {
+        format!("# %% [code]\n{}", block(upper))
+    } else {
+        block(upper).to_owned()
+    };
+    let up = up.as_str();
     d::buffer_replace(upper.start_byte, lower.end_byte, &format!("{low}\n\n{up}{tail}"));
     // The cursor goes with the cell, to its first line.
     let (at, moved) = if delta < 0 {
@@ -1853,6 +1859,8 @@ fn start_env_discovery() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CellBounds {
     kind: CellKind,
+    /// As [`ParsedCell::headless`].
+    headless: bool,
     header_line: usize,
     /// Inclusive.
     end_line: usize,
@@ -1865,8 +1873,10 @@ struct CellBounds {
 fn cell_bounds(text: &str) -> Vec<CellBounds> {
     let mut cells: Vec<CellBounds> = Vec::new();
     let mut line = 0usize;
-    // The lines before the first header, then each cell's.
-    let mut sig = SigHasher::new(CellKind::Code, false);
+    // The lines before the first header (a cell with no header if one is
+    // not blank), then each cell's.
+    let mut sig = SigHasher::new(CellKind::Code);
+    let mut text_above = false;
     for chunk in text.split_inclusive('\n') {
         let content = chunk.strip_suffix('\n').unwrap_or(chunk);
         let content = content.strip_suffix('\r').unwrap_or(content);
@@ -1878,14 +1888,29 @@ fn cell_bounds(text: &str) -> Vec<CellBounds> {
         };
         match header {
             Some(kind) => {
-                let done = std::mem::replace(&mut sig, SigHasher::new(kind, false)).finish();
-                if let Some(prev) = cells.last_mut() {
-                    prev.end_line = line.saturating_sub(1).max(prev.header_line);
-                    prev.sig = done;
+                let done = std::mem::replace(&mut sig, SigHasher::new(kind)).finish();
+                match cells.last_mut() {
+                    Some(prev) => {
+                        prev.end_line = line.saturating_sub(1).max(prev.header_line);
+                        prev.sig = done;
+                    }
+                    None if text_above => cells.push(CellBounds {
+                        kind: CellKind::Code,
+                        headless: true,
+                        header_line: 0,
+                        end_line: line - 1,
+                        sig: done,
+                    }),
+                    None => {}
                 }
-                cells.push(CellBounds { kind, header_line: line, end_line: line, sig: 0 });
+                cells.push(CellBounds { kind, headless: false, header_line: line, end_line: line, sig: 0 });
             }
-            None => sig.line(content),
+            None => {
+                if cells.is_empty() && !content.trim().is_empty() {
+                    text_above = true;
+                }
+                sig.line(content);
+            }
         }
         line += 1;
     }
@@ -1896,7 +1921,13 @@ fn cell_bounds(text: &str) -> Vec<CellBounds> {
             last.end_line = (lines - 1).max(last.header_line);
             last.sig = sig;
         }
-        None => cells.push(CellBounds { kind: CellKind::Code, header_line: 0, end_line: lines - 1, sig }),
+        None => cells.push(CellBounds {
+            kind: CellKind::Code,
+            headless: true,
+            header_line: 0,
+            end_line: lines - 1,
+            sig,
+        }),
     }
     cells
 }
@@ -2148,8 +2179,15 @@ fn decorations_json(
             format!("  ── Cell {}/{total} · {}", index + 1, cell.kind.label())
         };
         sep(&mut out);
+        // A cell with no header line (the text above the first header)
+        // shows its badge on its first line of code, without the bar.
+        let bar = if cell.headless {
+            String::new()
+        } else {
+            format!(",\"line_scope\":\"{header_scope}\"")
+        };
         out.push_str(&format!(
-            "{{\"line\":{},\"sign\":[\"{sign_ch}\",\"{sign_scope}\"],\"line_scope\":\"{header_scope}\",\"text\":[",
+            "{{\"line\":{},\"sign\":[\"{sign_ch}\",\"{sign_scope}\"]{bar},\"text\":[",
             cell.header_line
         ));
         push_json_str(&mut out, &badge);
