@@ -1062,7 +1062,6 @@ fn draw_view(
                 let paint = Paint {
                     matches,
                     occurrences: occ,
-                    cursor_at: head,
                     decorations,
                     syntax,
                     editor,
@@ -1160,7 +1159,6 @@ fn draw_view(
                     doc.revision(),
                     window,
                 ),
-                cursor_at: head,
                 decorations,
                 syntax,
                 editor,
@@ -1287,7 +1285,6 @@ fn is_line_break(b: u8) -> bool {
 struct Paint<'a> {
     matches: &'a [Span<usize>],
     occurrences: &'a [Span<usize>],
-    cursor_at: usize,
     decorations: &'a [Decoration],
     syntax: &'a [SyntaxSpan],
     /// For the highlights' scope styles (a table read each).

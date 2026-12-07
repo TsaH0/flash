@@ -796,6 +796,29 @@ fn a_replaced_call_is_cancelled_and_not_answered() {
     );
 }
 
+/// Review of the completion upgrade: a completion item's resolve is
+/// neither replaced by a later call nor by another resolve (an accepted
+/// item's auto-import waits on its answer).
+#[test]
+fn a_resolve_is_not_replaced() {
+    let options = Options {
+        timeout: Duration::from_secs(2),
+        ..options()
+    };
+    let mut h = harness_with("resolve", &["--delay-ms", "100"], "abc\n", options);
+    h.attached();
+    let resolve = |label: &str| CallKind::CompletionResolve {
+        item: Box::new(serde_json::json!({ "label": label })),
+    };
+    h.call(1, 0, resolve("a"));
+    h.call(2, 1, CallKind::Hover);
+    h.call(3, 0, resolve("b"));
+    // The fake server knows no resolve: its `null` is a failed answer.
+    assert!(matches!(h.reply(1), ReplyBody::Failed(_)));
+    assert!(matches!(h.reply(2), ReplyBody::Hover(_)));
+    assert!(matches!(h.reply(3), ReplyBody::Failed(_)));
+}
+
 /// Review: a crash ends the session in the editor at once (`Stopped`),
 /// before the restart attaches a new one.
 #[test]
