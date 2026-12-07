@@ -484,7 +484,7 @@ pub struct Editor {
     next_lsp_attachment: u64,
     lsp_call: Option<lsp::PendingCall>,
     /// In-flight `completionItem/resolve` (for lazy auto-imports & details).
-    lsp_resolve: Option<lsp::PendingResolve>,
+    lsp_resolve: Vec<lsp::PendingResolve>,
     popup: Option<crate::lsp::Popup>,
     lsp_goto: Option<lsp::PendingGoto>,
     /// A command waiting for the next key (`f`, `r`; Stage 11b-1).
@@ -640,7 +640,7 @@ impl Editor {
             next_lsp_call: 1,
             next_lsp_attachment: 1,
             lsp_call: None,
-            lsp_resolve: None,
+            lsp_resolve: Vec::new(),
             popup: None,
             lsp_goto: None,
             pending_input: None,

@@ -6,7 +6,8 @@
 //! ([`Editor::deadline`]) and reports with [`Editor::tick_at`]; an event
 //! arriving after it fires it first ([`Editor::handle_at`]), so a replay
 //! makes the same requests at the same times. Replies go through the
-//! usual stale rule (DECISIONS 062): session, revision, focus and cursor.
+//! usual stale rule (DECISIONS 062): session, focus and mode; a list that
+//! arrives after more of the same word was typed is re-filtered to it.
 
 use std::time::Duration;
 
@@ -187,16 +188,12 @@ impl Editor {
                 len > 0
                     && at >= len
                     && text.is_char_boundary(at - len)
-                    && text
-                        .slice(at - len..at)
-                        .is_ok_and(|s| s == trig.as_str())
+                    && text.slice(at - len..at).is_ok_and(|s| s == trig.as_str())
             })
         } else {
             at >= 1
                 && text.is_char_boundary(at - 1)
-                && text
-                    .slice(at - 1..at)
-                    .is_ok_and(|s| s == "." || s == ":")
+                && text.slice(at - 1..at).is_ok_and(|s| s == "." || s == ":")
         };
         if is_trigger {
             return Some(AutoCompletion {

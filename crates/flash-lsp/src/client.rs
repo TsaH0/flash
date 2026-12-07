@@ -1361,10 +1361,11 @@ impl Manager {
         };
         // The calls this one replaces: cancelled on their servers, never
         // answered. A plugin's call replaces none, and none replaces it
-        // (Stage 13c).
-        let plugin = call.kind.is_plugin();
-        let resolve = call.kind.is_resolve();
-        for s in self.servers.values_mut().filter(|_| !plugin) {
+        // (Stage 13c); nor a completion item's resolve: an accepted item's
+        // auto-import waits on its answer, and the editor drops answers it
+        // no longer wants.
+        let keeps_others = call.kind.is_plugin() || call.kind.is_resolve();
+        for s in self.servers.values_mut().filter(|_| !keeps_others) {
             let replaced: Vec<i64> = s
                 .pending
                 .iter()
@@ -1372,7 +1373,7 @@ impl Manager {
                     matches!(
                         p,
                         Pending::Call { call: prev, .. }
-                            if !prev.kind.is_plugin() && prev.kind.is_resolve() == resolve
+                            if !prev.kind.is_plugin() && !prev.kind.is_resolve()
                     )
                 })
                 .map(|(id, _)| *id)

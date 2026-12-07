@@ -808,6 +808,21 @@ pub fn matching(items: Vec<CompletionItem>, word: &str) -> Vec<CompletionItem> {
     ranked.into_iter().map(|(_, i)| i).collect()
 }
 
+/// [`matching`] over borrowed items: only the matches are cloned (a
+/// completion list re-filtered on each key keeps the server's full list).
+pub fn matching_cloned(items: &[CompletionItem], word: &str) -> Vec<CompletionItem> {
+    if word.is_empty() {
+        return items.to_vec();
+    }
+    let lower = word.to_lowercase();
+    let mut ranked: Vec<(u8, &CompletionItem)> = items
+        .iter()
+        .filter_map(|i| Some((match_rank(&i.filter, word, &lower)?, i)))
+        .collect();
+    ranked.sort_by_key(|(r, _)| *r);
+    ranked.into_iter().map(|(_, i)| i.clone()).collect()
+}
+
 /// [`matching`]'s group for filter text `filter` against `word` (`lower`:
 /// it lowercased): 0 starts with it, 1 in any case, 2 holds its letters
 /// in order; `None` does not match. An empty word matches all as 0.
