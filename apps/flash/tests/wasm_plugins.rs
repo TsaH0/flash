@@ -979,6 +979,39 @@ fn notebook_keys_work_when_jupyter_loads_after_the_keymap() {
     let _ = view;
 }
 
+/// Review of the notebook plugin: its keys are bound in every buffer, and
+/// the cell commands edited whatever buffer had the focus. In a plain
+/// file, `space n d` replaced the whole file with an empty cell, `space n
+/// t` commented every line out, and `space n n` added a `# %%` line. They
+/// leave a buffer that is not a notebook as it is now.
+#[test]
+fn notebook_cell_commands_leave_other_buffers_alone() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let body = "fn main() {\n    println!(\"hi\");\n}\n";
+    ed.open_document(Document::new(Text::from(body), Some("main.rs".into())));
+    for keys in ["space n d", "space n t", "space n n", "space n N", "space n m", "] x", "[ x"] {
+        press(&mut ed, keys);
+        assert_eq!(text(&ed), body, "{keys}");
+    }
+    for cmd in [
+        "nb-delete-cell",
+        "nb-toggle-cell-type",
+        "nb-new-cell-below",
+        "nb-new-cell-above",
+        "nb-new-markdown-cell",
+        "nb-move-cell-up",
+        "nb-move-cell-down",
+        "nb-clear-outputs",
+    ] {
+        let _ = ed.run_named(cmd, &Context::default());
+        assert_eq!(text(&ed), body, "{cmd}");
+    }
+    assert!(ed.message().contains("Not a notebook"), "{}", ed.message());
+}
+
 /// The file named on the command line opens before the plugins boot: a
 /// notebook there is shown as cells once jupyter loads.
 #[test]

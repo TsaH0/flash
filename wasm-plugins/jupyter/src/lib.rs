@@ -641,7 +641,24 @@ pub extern "C" fn flash_on_save(doc_id: i64) -> i64 {
 
 /// Whether the focused buffer is an open notebook (in the cell view).
 fn is_notebook_buffer() -> bool {
-    cur_doc().is_some_and(|doc| STATE.with(|st| st.borrow().notebooks.contains_key(&doc)))
+    notebook_doc().is_some()
+}
+
+/// The focused buffer's document, if it is an open notebook.
+fn notebook_doc() -> Option<u64> {
+    cur_doc().filter(|doc| STATE.with(|st| st.borrow().notebooks.contains_key(doc)))
+}
+
+const NOT_A_NOTEBOOK: &str = "Not a notebook buffer: open a .ipynb file or run :nb-open";
+
+/// [`notebook_doc`] for a cell command: the keys are bound in every
+/// buffer, and a cell command in another buffer changes nothing.
+fn notebook_doc_or_say() -> Option<u64> {
+    let doc = notebook_doc();
+    if doc.is_none() {
+        d::set_message(NOT_A_NOTEBOOK);
+    }
+    doc
 }
 
 /// Parses percent-format cell headers: `# %% [code]`, `# %% [markdown]`, `# %% [raw]`, or bare `# %%`.
@@ -1082,7 +1099,7 @@ fn source_to_json_lines(s: &str) -> Vec<String> {
 /// JSON, see [`flash_on_save`]).
 fn save_current_notebook(arg_path: &str) {
     if !is_notebook_buffer() {
-        d::notify("error", "Not a notebook buffer: open a .ipynb file or run :nb-open");
+        d::notify("error", NOT_A_NOTEBOOK);
         return;
     }
     d::run_command("save", arg_path);
@@ -1259,6 +1276,9 @@ fn notebook_json(doc: u64, text: &str) -> Result<String, String> {
 }
 
 fn jump_cell(delta: isize) {
+    if notebook_doc_or_say().is_none() {
+        return;
+    }
     let text = d::buffer_text();
     let cells = parse_cells(&text);
     if cells.is_empty() {
@@ -1284,7 +1304,7 @@ fn jump_cell(delta: isize) {
 }
 
 fn insert_cell(kind: CellKind, below: bool) {
-    let Some(doc) = cur_doc() else {
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
@@ -1322,7 +1342,7 @@ fn insert_cell(kind: CellKind, below: bool) {
 }
 
 fn delete_current_cell() {
-    let Some(doc) = cur_doc() else {
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
@@ -1357,6 +1377,9 @@ fn delete_current_cell() {
 }
 
 fn toggle_current_cell_type() {
+    if notebook_doc_or_say().is_none() {
+        return;
+    }
     let text = d::buffer_text();
     let cells = parse_cells(&text);
     if cells.is_empty() {
@@ -1401,7 +1424,7 @@ fn toggle_current_cell_type() {
 }
 
 fn move_current_cell(delta: isize) {
-    let Some(doc) = cur_doc() else {
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
@@ -1451,8 +1474,7 @@ fn move_current_cell(delta: isize) {
 }
 
 fn run_current_cell(advance: bool) {
-    let Some(doc) = cur_doc().filter(|_| is_notebook_buffer()) else {
-        d::set_message("Not a notebook buffer: open a .ipynb file or run :nb-open");
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
@@ -1478,8 +1500,7 @@ fn run_current_cell(advance: bool) {
 }
 
 fn run_all_cells() {
-    let Some(doc) = cur_doc().filter(|_| is_notebook_buffer()) else {
-        d::set_message("Not a notebook buffer: open a .ipynb file or run :nb-open");
+    let Some(doc) = notebook_doc_or_say() else {
         return;
     };
     let text = d::buffer_text();
@@ -1734,7 +1755,7 @@ fn schedule_refresh_in(ms: u64) {
 /// the cells found last are used, and a move into another cell schedules
 /// a redraw: a move copies no text and draws nothing.
 fn refresh_decorations(force: bool) {
-    if let Some(doc) = cur_doc().filter(|&doc| STATE.with(|st| st.borrow().notebooks.contains_key(&doc))) {
+    if let Some(doc) = notebook_doc() {
         refresh_notebook(doc, force);
     }
 }
@@ -2057,14 +2078,14 @@ fn toggle_output_panel() {
 }
 
 fn clear_outputs() {
-    let doc = cur_doc();
-    if let Some(doc) = doc {
-        with_nb(doc, |nb| {
-            nb.outputs.clear();
-            nb.exec_counter = 0;
-        });
-    }
-    update_output_panel(doc, false);
+    let Some(doc) = notebook_doc_or_say() else {
+        return;
+    };
+    with_nb(doc, |nb| {
+        nb.outputs.clear();
+        nb.exec_counter = 0;
+    });
+    update_output_panel(Some(doc), false);
     refresh_decorations(true);
     d::set_message("Cleared notebook outputs");
 }
