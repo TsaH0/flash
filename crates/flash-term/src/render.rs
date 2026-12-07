@@ -2273,9 +2273,9 @@ fn draw_completion_popup(
             0
         };
         let label_cap = if kind_w > 0 {
-            max_inner.saturating_sub(kind_w + 2).min(40).max(1)
+            max_inner.saturating_sub(kind_w + 2).clamp(1, 40)
         } else {
-            max_inner.min(44).max(1)
+            max_inner.clamp(1, 44)
         };
         let label_w = raw_label_w.min(label_cap);
         let used = label_w + if kind_w > 0 { 2 + kind_w } else { 0 };

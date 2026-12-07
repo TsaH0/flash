@@ -1,6 +1,9 @@
 //! Position conversion for one line (Stage 10.4).
 
-use super::{CompletionItem, has_lone_cr, lone_crs, lone_crs_after, matching, offset_of_position};
+use super::{
+    CompletionItem, has_lone_cr, lone_crs, lone_crs_after, matching, matching_cloned,
+    offset_of_position,
+};
 use crate::Text;
 use proptest::prelude::*;
 
@@ -199,6 +202,36 @@ fn item(label: &str) -> CompletionItem {
         label_description: None,
         resolve_data: None,
         resolved: true,
+    }
+}
+
+/// Review of the completion speedups (2026-12-08): live filtering runs
+/// on every key over the server's whole list. It ranks as [`matching`]
+/// does, and a kept item shares the server's raw JSON (kept for
+/// `completionItem/resolve`) with the list instead of copying it.
+#[test]
+fn matching_cloned_ranks_as_matching_and_shares_resolve_data() {
+    let items: Vec<CompletionItem> = ["len", "Length", "is_empty", "lean", "Ünïcode", "ünï"]
+        .into_iter()
+        .map(|label| {
+            let mut it = item(label);
+            it.resolve_data = Some(std::sync::Arc::new(serde_json::json!({ "label": label })));
+            it.resolved = false;
+            it
+        })
+        .collect();
+    for word in ["", "le", "LE", "ln", "ün", "ÜN", "x"] {
+        let kept = matching_cloned(&items, word);
+        assert_eq!(kept, matching(items.clone(), word), "word {word:?}");
+        for it in &kept {
+            let source = items.iter().find(|i| i.label == it.label).unwrap();
+            let (a, b) = (it.resolve_data.as_ref(), source.resolve_data.as_ref());
+            assert!(
+                std::sync::Arc::ptr_eq(a.unwrap(), b.unwrap()),
+                "{}",
+                it.label
+            );
+        }
     }
 }
 

@@ -1655,7 +1655,7 @@ impl Manager {
                     Some(mut item) => {
                         item.resolve_data = None;
                         item.resolved = true;
-                        ReplyBody::ResolvedCompletion(item)
+                        ReplyBody::ResolvedCompletion(Box::new(item))
                     }
                     None => ReplyBody::Failed("invalid resolved completion item".into()),
                 }
@@ -2438,7 +2438,7 @@ fn completion_item(
         .map(str::to_owned);
     let needs_resolve = additional.is_empty();
     let resolve_data = if needs_resolve {
-        Some(item.clone())
+        Some(Arc::new(item.clone()))
     } else {
         None
     };

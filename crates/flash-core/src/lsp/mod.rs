@@ -446,7 +446,8 @@ pub struct CompletionItem {
     pub label_description: Option<String>,
     /// Raw LSP `CompletionItem` JSON kept for lazy `completionItem/resolve`
     /// (auto-imports and details) when the server advertises `resolveProvider`.
-    pub resolve_data: Option<serde_json::Value>,
+    /// Shared: a list re-filtered on each key copies only the pointer.
+    pub resolve_data: Option<std::sync::Arc<serde_json::Value>>,
     /// Whether this item has already been resolved (or needs no resolution).
     pub resolved: bool,
 }
@@ -466,7 +467,8 @@ pub enum ReplyBody {
     Completion(Vec<CompletionItem>),
     /// The resolved completion item from `completionItem/resolve` (carrying
     /// lazy `additionalTextEdits` for auto-imports and extra details).
-    ResolvedCompletion(CompletionItem),
+    /// Boxed: an item is large, and every reply would carry its size.
+    ResolvedCompletion(Box<CompletionItem>),
     /// A plugin request's result as the server gave it (Stage 13c).
     Json(serde_json::Value),
     /// The server failed or restarted, or the call was stale or could
