@@ -63,6 +63,12 @@ pub(super) fn item(label: &str, replace: Option<(usize, usize)>) -> CompletionIt
         insert: label.into(),
         replace,
         additional: vec![],
+        kind: None,
+        detail: None,
+        label_detail: None,
+        label_description: None,
+        resolve_data: None,
+        resolved: true,
     }
 }
 
@@ -609,9 +615,14 @@ fn esc_dismisses_completion_and_other_keys_close_it_and_act() {
         ReplyBody::Completion(vec![item("vec!", None)]),
     ));
     assert!(ed.popup().is_some());
+    // Typing a matching word char live-filters the popup without closing it.
     press(&mut ed, "c");
-    assert!(ed.popup().is_none());
+    assert!(ed.popup().is_some());
     assert_eq!(text(&ed, doc), "let x = vec\n", "the key was typed");
+    // A non-word char closes the popup and is typed as usual.
+    press(&mut ed, "space");
+    assert!(ed.popup().is_none());
+    assert_eq!(text(&ed, doc), "let x = vec \n", "space closed popup");
 }
 
 /// Stage 10b (Stage 10 review): a chord in the completion layer that the

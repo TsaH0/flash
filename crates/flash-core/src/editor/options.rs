@@ -491,7 +491,7 @@ impl Options {
             ),
             (
                 "auto-completion",
-                "In insert mode, ask the language server for completions after a typing pause (auto-completion-delay-ms) once two word characters are before the cursor; C-space and C-x ask at once either way.",
+                "In insert mode, ask the language server for completions immediately on trigger characters or after a short typing pause (auto-completion-delay-ms) once two word characters are before the cursor; C-space and C-x ask at once either way.",
                 OptionKind::Bool,
                 OptionValue::Bool(false),
             ),
@@ -502,7 +502,7 @@ impl Options {
                     min: 0,
                     max: 60_000,
                 },
-                OptionValue::Int(250),
+                OptionValue::Int(40),
             ),
             (
                 "auto-pairs",

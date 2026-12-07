@@ -355,6 +355,17 @@ impl Backend {
             Msg::Syntax(done) => self.editor.syntax_done(done),
             Msg::Lsp(event) => match event {
                 LspEvent::Attached { doc, session } => self.editor.lsp_attached(doc, session),
+                LspEvent::Capabilities {
+                    doc,
+                    session,
+                    trigger_characters,
+                    resolve_provider,
+                } => self.editor.lsp_capabilities(
+                    doc,
+                    session,
+                    trigger_characters,
+                    resolve_provider,
+                ),
                 LspEvent::DiagnosticsReady => {
                     let batches = self.lsp.take_diagnostics();
                     batches.into_iter().fold(Effects::default(), |fx, batch| {

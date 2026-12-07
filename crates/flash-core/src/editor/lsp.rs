@@ -43,9 +43,27 @@ pub(crate) struct PendingCall {
     /// The view's mode when asked: hover and completion answers are shown
     /// only if it is still the view's mode.
     mode: ModeId,
+    /// The byte start of the word before `at` when `kind == Completion`.
+    word_start: usize,
     /// A workspace symbol call's picker and the source its answer fills
     /// (Stage 11c-2).
     picker: Option<(crate::picker::PickerId, u64)>,
+}
+
+/// An in-flight `completionItem/resolve` request (for lazy auto-import
+/// `additionalTextEdits` and detail resolution).
+#[derive(Debug, Clone)]
+pub(crate) struct PendingResolve {
+    id: u64,
+    view: ViewId,
+    doc: DocumentId,
+    revision: Revision,
+    session: u64,
+    attachment: u64,
+    label: String,
+    /// Set when the user already accepted the item before resolve returned,
+    /// so its `additionalTextEdits` (auto-import) apply on arrival.
+    apply_on_arrive: bool,
 }
 
 impl PendingCall {
@@ -167,6 +185,9 @@ impl Editor {
             if self.lsp_call.as_ref().is_some_and(|c| c.doc == doc) {
                 self.lsp_call = None;
             }
+            if self.lsp_resolve.as_ref().is_some_and(|r| r.doc == doc) {
+                self.lsp_resolve = None;
+            }
             if self.popup.as_ref().is_some_and(|p| p.doc == doc) {
                 self.close_popup();
             }
@@ -214,6 +235,25 @@ impl Editor {
         }
         lsp.session = Some(session);
         self.clear_diagnostics(doc)
+    }
+
+    /// Records the server's completion capabilities for `doc` on `session`
+    /// (`triggerCharacters` for immediate auto-completion, `resolveProvider`
+    /// for lazy auto-imports via `completionItem/resolve`).
+    pub fn lsp_capabilities(
+        &mut self,
+        doc: DocumentId,
+        session: u64,
+        trigger_characters: Vec<String>,
+        resolve_provider: bool,
+    ) -> Effects {
+        if let Some(lsp) = self.documents.get_mut(doc).and_then(|d| d.lsp_state_mut())
+            && lsp.session == Some(session)
+        {
+            lsp.trigger_characters = trigger_characters;
+            lsp.resolve_provider = resolve_provider;
+        }
+        Effects::default()
     }
 
     /// `doc`'s server gave up for good (`why`, already on the status
@@ -590,6 +630,7 @@ impl Editor {
         }
         let revision = document.revision();
         let text = document.text().clone();
+        let word_start = crate::lsp::word_start(&text, at);
         let lone_crs = document.lone_crs();
         let Some(lsp) = document.lsp_state_mut() else {
             return quiet(self, "no language server for this document");
@@ -632,6 +673,7 @@ impl Editor {
             attachment,
             auto,
             mode,
+            word_start,
             picker: None,
         });
         Effects {
@@ -651,6 +693,10 @@ impl Editor {
 
     /// [`Editor::lsp_reply`], also saying what became of the reply.
     pub fn lsp_reply_outcome(&mut self, reply: Reply) -> (Effects, ReplyOutcome) {
+        // A background `completionItem/resolve` reply (lazy auto-imports).
+        if self.lsp_resolve.as_ref().is_some_and(|r| r.id == reply.id) {
+            return self.handle_resolve_reply(reply);
+        }
         // A plugin's call is answered to its task (Stage 13c).
         let Some(reply) = self.plugin_lsp_reply(reply) else {
             return (Effects::default(), ReplyOutcome::Stale);
@@ -673,23 +719,30 @@ impl Editor {
             call.kind,
             CallKind::References | CallKind::DocumentSymbols | CallKind::WorkspaceSymbols { .. }
         );
-        let current = self.documents.get(call.doc).is_some_and(|d| {
-            (mapped || d.revision() == call.revision)
-                && d.lsp_state().map(|l| (l.session, l.attachment))
-                    == Some((Some(call.session), call.attachment))
+        let same_attachment = self.documents.get(call.doc).is_some_and(|d| {
+            d.lsp_state().map(|l| (l.session, l.attachment))
+                == Some((Some(call.session), call.attachment))
         });
-        if !current
+        if !same_attachment
             || reply.session != call.session
             || reply.doc != call.doc
             || reply.revision != call.revision
         {
             return stale;
         }
+        let exact_rev = self
+            .documents
+            .get(call.doc)
+            .is_some_and(|d| d.revision() == call.revision);
+        let is_completion = matches!(reply.body, ReplyBody::Completion(_));
+        if !mapped && !exact_rev && !is_completion {
+            return stale;
+        }
         // Not under a prompt or question: its keys are the prompt's.
-        let in_place = self.prompt.is_none()
+        let in_view_mode = self.prompt.is_none()
             && self.focus == Some(call.view)
-            && self.views.get(call.view).map(|v| v.mode) == Some(call.mode)
-            && self.cursor_position(call.view) == Some(call.at);
+            && self.views.get(call.view).map(|v| v.mode) == Some(call.mode);
+        let in_place = in_view_mode && exact_rev && self.cursor_position(call.view) == Some(call.at);
         use ReplyOutcome::{Empty, Failed, TimedOut, Used};
         // Nobody pressed a key for an automatic ask: nothing to report.
         if call.auto {
@@ -725,24 +778,87 @@ impl Editor {
                 None if symbols.is_empty() => (self.notify("no symbols found"), Empty),
                 None => (self.symbols_answered(symbols), Used),
             },
-            ReplyBody::Hover(_) | ReplyBody::Completion(_) if !in_place => stale,
+            ReplyBody::Hover(_) if !in_place => stale,
             ReplyBody::Hover(text) => match text.filter(|t| !t.trim().is_empty()) {
                 Some(text) => (self.show_popup(&call, PopupContent::Hover(text)), Used),
                 None => (self.notify("no hover information"), Empty),
             },
-            // Already matched against the word before the cursor (off the
-            // main thread); the reply is used only at the call's revision
-            // and cursor, so that word is still the same.
             ReplyBody::Completion(items) => {
-                if items.is_empty() {
-                    return (self.notify("no completions"), Empty);
-                }
                 debug_assert_eq!(call.kind, CallKind::Completion);
-                let fx = self.show_popup(&call, PopupContent::Completion { items, selected: 0 });
+                if !in_view_mode {
+                    return stale;
+                }
+                let Some(document) = self.documents.get(call.doc) else {
+                    return stale;
+                };
+                if document
+                    .selection(call.view)
+                    .is_none_or(|s| s.ranges().len() != 1)
+                {
+                    return stale;
+                }
+                let Some(cursor) = self.cursor_position(call.view) else {
+                    return stale;
+                };
+                let (cur_rev, cur_at, word_start, visible_items, all_items) = if in_place {
+                    (
+                        call.revision,
+                        call.at,
+                        call.word_start,
+                        items.clone(),
+                        items,
+                    )
+                } else {
+                    // User kept typing characters of the same word while the
+                    // server was computing: re-filter instead of dropping!
+                    let text = document.text();
+                    let cur_ws = crate::lsp::word_start(text, cursor);
+                    let mut mapped_ws = [call.word_start];
+                    let ws_ok = document
+                        .map_from(call.revision, &mut mapped_ws, Assoc::After)
+                        .is_ok()
+                        && mapped_ws[0] == cur_ws;
+                    if !ws_ok || cursor < call.at || cursor < cur_ws {
+                        return stale;
+                    }
+                    let word = text
+                        .slice(cur_ws..cursor)
+                        .map(|w| w.to_string())
+                        .unwrap_or_default();
+                    let filtered = crate::lsp::matching(items.clone(), &word);
+                    (document.revision(), cursor, cur_ws, filtered, items)
+                };
+                if visible_items.is_empty() {
+                    return if call.auto {
+                        (Effects::default(), Empty)
+                    } else {
+                        (self.notify("no completions"), Empty)
+                    };
+                }
+                self.popup = Some(Popup {
+                    view: call.view,
+                    doc: call.doc,
+                    revision: cur_rev,
+                    at: cur_at,
+                    mode: call.mode,
+                    content: PopupContent::Completion {
+                        items: visible_items,
+                        all_items,
+                        word_start,
+                        origin_revision: call.revision,
+                        origin_at: call.at,
+                        selected: 0,
+                    },
+                });
+                let fx = Effects {
+                    popup: true,
+                    ..Effects::default()
+                }
+                .or(self.request_completion_resolve());
                 (fx, Used)
             }
             // Only a plugin's call is answered so, and those go first.
-            ReplyBody::Json(_) => stale,
+            ReplyBody::Json(_) | ReplyBody::ResolvedCompletion(_) => stale,
         }
     }
 
@@ -828,7 +944,9 @@ impl Editor {
             return Effects::default();
         }
         if let Some(Popup {
-            content: PopupContent::Completion { items, selected },
+            content: PopupContent::Completion {
+                items, selected, ..
+            },
             ..
         }) = self.popup.as_mut()
         {
@@ -842,6 +960,271 @@ impl Editor {
         Effects {
             popup: true,
             ..Effects::default()
+        }
+        .or(self.request_completion_resolve())
+    }
+
+    /// Live-filters an open completion popup in place if the user typed or
+    /// backspaced within the same word. Returns whether the popup was updated.
+    pub(crate) fn update_completion_popup(&mut self) -> bool {
+        let Some(view) = self.popup.as_ref().map(|p| p.view) else {
+            return false;
+        };
+        let cursor_now = self.cursor_position(view);
+        let Some(popup) = self.popup.as_mut() else {
+            return false;
+        };
+        let PopupContent::Completion {
+            items,
+            all_items,
+            word_start,
+            selected,
+            ..
+        } = &mut popup.content
+        else {
+            return false;
+        };
+        if self.prompt.is_some()
+            || self.focus != Some(popup.view)
+            || self
+                .views
+                .get(popup.view)
+                .is_none_or(|v| v.doc != popup.doc || v.mode != popup.mode)
+        {
+            return false;
+        }
+        let Some(document) = self.documents.get(popup.doc) else {
+            return false;
+        };
+        if document.revision() == popup.revision {
+            return false;
+        }
+        if document
+            .selection(popup.view)
+            .is_none_or(|s| s.ranges().len() != 1)
+        {
+            return false;
+        }
+        let Some(cursor) = cursor_now else {
+            return false;
+        };
+        let text = document.text();
+        if cursor < *word_start || crate::lsp::word_start(text, cursor) != *word_start {
+            return false;
+        }
+        let word = text
+            .slice(*word_start..cursor)
+            .map(|w| w.to_string())
+            .unwrap_or_default();
+        let filtered = crate::lsp::matching(all_items.clone(), &word);
+        if filtered.is_empty() {
+            return false;
+        }
+        *items = filtered;
+        *selected = 0;
+        popup.revision = document.revision();
+        popup.at = cursor;
+        true
+    }
+
+    /// Fires a background `completionItem/resolve` for the currently selected
+    /// item if the server supports `resolveProvider` and the item has not
+    /// been resolved yet.
+    fn request_completion_resolve(&mut self) -> Effects {
+        let Some(popup) = self.popup() else {
+            return Effects::default();
+        };
+        let PopupContent::Completion {
+            items,
+            selected,
+            origin_revision,
+            origin_at,
+            ..
+        } = &popup.content
+        else {
+            return Effects::default();
+        };
+        let Some(item) = items.get(*selected) else {
+            return Effects::default();
+        };
+        if item.resolved || !item.additional.is_empty() {
+            return Effects::default();
+        }
+        let Some(raw) = item.resolve_data.clone() else {
+            return Effects::default();
+        };
+        let (view, doc, rev, at, label) = (
+            popup.view,
+            popup.doc,
+            *origin_revision,
+            *origin_at,
+            item.label.clone(),
+        );
+        if self
+            .lsp_resolve
+            .as_ref()
+            .is_some_and(|r| r.doc == doc && r.label == label && !r.apply_on_arrive)
+        {
+            return Effects::default();
+        }
+        let Some(document) = self.documents.get(doc) else {
+            return Effects::default();
+        };
+        let Some(lsp) = document.lsp_state() else {
+            return Effects::default();
+        };
+        let (Some(session), attachment, true) =
+            (lsp.session, lsp.attachment, lsp.resolve_provider)
+        else {
+            return Effects::default();
+        };
+        let id = self.next_lsp_call;
+        self.next_lsp_call += 1;
+        self.requests.push(Request::LspCall(Call {
+            id,
+            doc,
+            revision: rev,
+            offset: at,
+            kind: CallKind::CompletionResolve {
+                item: Box::new(raw),
+            },
+        }));
+        self.lsp_resolve = Some(PendingResolve {
+            id,
+            view,
+            doc,
+            revision: rev,
+            session,
+            attachment,
+            label,
+            apply_on_arrive: false,
+        });
+        Effects {
+            requests: true,
+            ..Effects::default()
+        }
+    }
+
+    fn handle_resolve_reply(&mut self, reply: Reply) -> (Effects, ReplyOutcome) {
+        let Some(resolve) = self.lsp_resolve.take_if(|r| r.id == reply.id) else {
+            return (Effects::default(), ReplyOutcome::Stale);
+        };
+        let same_attachment = self.documents.get(resolve.doc).is_some_and(|d| {
+            d.lsp_state().map(|l| (l.session, l.attachment))
+                == Some((Some(resolve.session), resolve.attachment))
+        });
+        if !same_attachment || reply.session != resolve.session || reply.doc != resolve.doc {
+            return (Effects::default(), ReplyOutcome::Stale);
+        }
+        let ReplyBody::ResolvedCompletion(resolved) = reply.body else {
+            return (Effects::default(), ReplyOutcome::Failed);
+        };
+        if resolve.apply_on_arrive {
+            if resolved.additional.is_empty() {
+                return (Effects::default(), ReplyOutcome::Empty);
+            }
+            let fx = self.apply_deferred_additional_edits(
+                resolve.view,
+                resolve.doc,
+                resolve.revision,
+                &resolved.additional,
+            );
+            return (fx, ReplyOutcome::Used);
+        }
+        if let Some(Popup {
+            doc,
+            content:
+                PopupContent::Completion {
+                    items, all_items, ..
+                },
+            ..
+        }) = self.popup.as_mut()
+            && *doc == resolve.doc
+        {
+            let patch = |target: &mut crate::lsp::CompletionItem| {
+                if target.label == resolve.label {
+                    if !resolved.additional.is_empty() {
+                        target.additional = resolved.additional.clone();
+                    }
+                    if resolved.detail.is_some() {
+                        target.detail = resolved.detail.clone();
+                    }
+                    if resolved.label_detail.is_some() {
+                        target.label_detail = resolved.label_detail.clone();
+                    }
+                    if resolved.label_description.is_some() {
+                        target.label_description = resolved.label_description.clone();
+                    }
+                    target.resolved = true;
+                }
+            };
+            for it in items.iter_mut() {
+                patch(it);
+            }
+            for it in all_items.iter_mut() {
+                patch(it);
+            }
+            return (
+                Effects {
+                    popup: true,
+                    ..Effects::default()
+                },
+                ReplyOutcome::Used,
+            );
+        }
+        (Effects::default(), ReplyOutcome::Stale)
+    }
+
+    /// Applies auto-import `additionalTextEdits` resolved just after the user
+    /// accepted a completion item, mapping their byte ranges forward to the
+    /// document's current revision without disturbing the user's cursor.
+    fn apply_deferred_additional_edits(
+        &mut self,
+        view: ViewId,
+        doc: DocumentId,
+        from_revision: Revision,
+        additional: &[(std::ops::Range<usize>, String)],
+    ) -> Effects {
+        let Some(document) = self.documents.get(doc) else {
+            return Effects::default();
+        };
+        let text = document.text();
+        let len = text.byte_len();
+        let mut mapped_edits: Vec<(std::ops::Range<usize>, String)> =
+            Vec::with_capacity(additional.len());
+        for (range, insert) in additional {
+            let mut pts = [range.start, range.end];
+            if document.revision() != from_revision
+                && document
+                    .map_from(from_revision, &mut pts, Assoc::After)
+                    .is_err()
+            {
+                return Effects::default();
+            }
+            let (s, e) = (pts[0], pts[1].max(pts[0]));
+            if e > len || !text.is_char_boundary(s) || !text.is_char_boundary(e) {
+                return Effects::default();
+            }
+            mapped_edits.push((s..e, insert.clone()));
+        }
+        let coalesced = coalesce_edits(mapped_edits);
+        let Ok(changes) = ChangeSet::from_edits(
+            len,
+            coalesced.iter().map(|(r, s)| (r.clone(), s.as_str())),
+        ) else {
+            return Effects::default();
+        };
+        if self
+            .commit(view, Transaction::new(changes, None))
+            .is_ok()
+        {
+            Effects {
+                text: true,
+                selection: true,
+                ..Effects::default()
+            }
+        } else {
+            Effects::default()
         }
     }
 
@@ -860,14 +1243,22 @@ impl Editor {
             popup: true,
             ..Effects::default()
         };
-        let PopupContent::Completion { items, selected } = popup.content else {
+        let PopupContent::Completion {
+            items,
+            selected,
+            origin_revision,
+            origin_at,
+            ..
+        } = popup.content
+        else {
             return fx;
         };
         let Some(item) = items.get(selected) else {
             return fx;
         };
         let view = popup.view;
-        let Some(document) = self.documents.get(popup.doc) else {
+        let doc = popup.doc;
+        let Some(document) = self.documents.get(doc) else {
             return fx;
         };
         let text = document.text();
@@ -877,33 +1268,70 @@ impl Editor {
         {
             return fx.or(self.notify("completion works with one cursor"));
         }
-        let (start, end) = item
-            .replace
-            .unwrap_or_else(|| (crate::lsp::word_start(text, popup.at), popup.at));
+        let rev_moved = document.revision() != origin_revision;
+        let (start, end) = match item.replace {
+            Some((rs, re)) if rev_moved => {
+                let mut pts = [rs, re];
+                if document
+                    .map_from(origin_revision, &mut pts, Assoc::After)
+                    .is_ok()
+                {
+                    let mapped_end = if re == origin_at {
+                        popup.at.max(pts[0])
+                    } else {
+                        pts[1].max(pts[0])
+                    };
+                    (pts[0], mapped_end)
+                } else {
+                    (crate::lsp::word_start(text, popup.at), popup.at)
+                }
+            }
+            Some((rs, re)) => (rs, re),
+            None => (crate::lsp::word_start(text, popup.at), popup.at),
+        };
+        let len = text.byte_len();
         let valid = start <= end
-            && end <= text.byte_len()
+            && end <= len
             && text.is_char_boundary(start)
             && text.is_char_boundary(end);
         if !valid {
             return fx.or(self.notify("the completion's range is outside the text"));
         }
-        let len = text.byte_len();
-        let mut edits = vec![(start..end, item.insert.as_str())];
+        let mut owned_edits: Vec<(std::ops::Range<usize>, String)> =
+            Vec::with_capacity(1 + item.additional.len());
+        owned_edits.push((start..end, item.insert.clone()));
         for (range, insert) in &item.additional {
-            if range.start > range.end
-                || range.end > len
-                || !text.is_char_boundary(range.start)
-                || !text.is_char_boundary(range.end)
+            let (rs, re) = if rev_moved {
+                let mut pts = [range.start, range.end];
+                if document
+                    .map_from(origin_revision, &mut pts, Assoc::After)
+                    .is_err()
+                {
+                    return fx.or(self.notify("the completion's range is outside the text"));
+                }
+                (pts[0], pts[1])
+            } else {
+                (range.start, range.end)
+            };
+            if rs > re
+                || re > len
+                || !text.is_char_boundary(rs)
+                || !text.is_char_boundary(re)
             {
                 return fx.or(self.notify("the completion's range is outside the text"));
             }
-            edits.push((range.clone(), insert.as_str()));
+            owned_edits.push((rs..re, insert.clone()));
         }
-        edits.sort_unstable_by_key(|(r, _)| r.start);
-        if edits.windows(2).any(|w| w[0].0.start == w[1].0.start) {
+        let edits = coalesce_edits(owned_edits);
+        if edits
+            .windows(2)
+            .any(|w| w[0].0.start == w[1].0.start || w[0].0.end > w[1].0.start)
+        {
             return fx.or(self.notify("completion edits overlap"));
         }
-        let Ok(changes) = ChangeSet::from_edits(len, edits.iter().cloned()) else {
+        let Ok(changes) =
+            ChangeSet::from_edits(len, edits.iter().map(|(r, s)| (r.clone(), s.as_str())))
+        else {
             return fx.or(self.notify("completion edits overlap"));
         };
         // Earlier edits move the primary insertion; later edits don't.
@@ -912,15 +1340,63 @@ impl Editor {
             after = after - r.len() + insert.len();
         }
         let cursor = Selection::point(after + item.insert.len());
+        // Check if we need a deferred auto-import resolve (user accepted
+        // before background `completionItem/resolve` finished).
+        let need_deferred_resolve =
+            item.additional.is_empty() && !item.resolved && item.resolve_data.is_some();
+        let resolve_info = need_deferred_resolve.then(|| {
+            (
+                item.label.clone(),
+                item.resolve_data.clone().unwrap(),
+            )
+        });
         let _ = self.checkpoint(view);
         let result = self.commit(view, Transaction::new(changes, Some(cursor)));
         let _ = self.checkpoint(view);
         match result {
-            Ok(_) => fx.or(Effects {
-                text: true,
-                selection: true,
-                ..Effects::default()
-            }),
+            Ok(_) => {
+                let mut out = fx.or(Effects {
+                    text: true,
+                    selection: true,
+                    ..Effects::default()
+                });
+                if let Some((label, raw)) = resolve_info {
+                    if let Some(r) = self.lsp_resolve.as_mut()
+                        && r.doc == doc
+                        && r.label == label
+                    {
+                        r.apply_on_arrive = true;
+                    } else if let Some(document) = self.documents.get(doc)
+                        && let Some(lsp) = document.lsp_state()
+                        && let (Some(session), attachment, true) =
+                            (lsp.session, lsp.attachment, lsp.resolve_provider)
+                    {
+                        let id = self.next_lsp_call;
+                        self.next_lsp_call += 1;
+                        self.requests.push(Request::LspCall(Call {
+                            id,
+                            doc,
+                            revision: origin_revision,
+                            offset: origin_at,
+                            kind: CallKind::CompletionResolve {
+                                item: Box::new(raw),
+                            },
+                        }));
+                        self.lsp_resolve = Some(PendingResolve {
+                            id,
+                            view,
+                            doc,
+                            revision: origin_revision,
+                            session,
+                            attachment,
+                            label,
+                            apply_on_arrive: true,
+                        });
+                        out.requests = true;
+                    }
+                }
+                out
+            }
             Err(e) => fx.or(self.notify(e)),
         }
     }
@@ -1191,4 +1667,27 @@ fn position_in(document: &Document, line: u32, character: u32, utf16: bool) -> u
         utf16,
         document.lone_crs() > 0,
     )
+}
+
+/// Sorts edits by start offset and merges adjacent pure insertions
+/// (`r.start == r.end`) at the same byte offset (for example, two auto-import
+/// lines inserted at offset 0) while leaving overlapping range edits intact
+/// so the caller rejects them.
+fn coalesce_edits(
+    mut edits: Vec<(std::ops::Range<usize>, String)>,
+) -> Vec<(std::ops::Range<usize>, String)> {
+    edits.sort_by_key(|(r, _)| (r.start, r.end));
+    let mut out: Vec<(std::ops::Range<usize>, String)> = Vec::with_capacity(edits.len());
+    for (r, text) in edits {
+        if let Some((prev_r, prev_text)) = out.last_mut()
+            && prev_r.start == prev_r.end
+            && r.start == r.end
+            && prev_r.start == r.start
+        {
+            prev_text.push_str(&text);
+        } else {
+            out.push((r, text));
+        }
+    }
+    out
 }

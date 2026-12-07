@@ -59,6 +59,7 @@ mod macros;
 mod markers;
 pub(crate) mod mode;
 mod occurrence;
+pub use occurrence::WordOccurrence;
 mod scratch;
 pub use scratch::ScratchSpec;
 mod panels;
@@ -482,6 +483,8 @@ pub struct Editor {
     /// The next language-server attachment's number.
     next_lsp_attachment: u64,
     lsp_call: Option<lsp::PendingCall>,
+    /// In-flight `completionItem/resolve` (for lazy auto-imports & details).
+    lsp_resolve: Option<lsp::PendingResolve>,
     popup: Option<crate::lsp::Popup>,
     lsp_goto: Option<lsp::PendingGoto>,
     /// A command waiting for the next key (`f`, `r`; Stage 11b-1).
@@ -637,6 +640,7 @@ impl Editor {
             next_lsp_call: 1,
             next_lsp_attachment: 1,
             lsp_call: None,
+            lsp_resolve: None,
             popup: None,
             lsp_goto: None,
             pending_input: None,
@@ -1646,6 +1650,9 @@ impl Editor {
             fx.scroll |= self.scroll(view);
         }
         fx.scroll |= self.sync_visible();
+        // Live-filter an open completion popup as the user continues typing
+        // or backspacing within the same word (zero-latency Helix feel).
+        fx.popup |= self.update_completion_popup();
         // A popup whose cursor, text, or view changed is gone.
         fx.popup |= self.drop_stale_popup();
         // A key awaited since an earlier event, whose document or
@@ -1715,7 +1722,16 @@ impl Editor {
                     self.keymap.cancel();
                 }
             }
-            fx.popup |= self.close_popup();
+            let keep_for_live_filter = match key.code {
+                KeyCode::Char(c) if !key.modifiers.ctrl && !key.modifiers.alt => {
+                    c.is_alphanumeric() || c == '_'
+                }
+                KeyCode::Backspace if !key.modifiers.ctrl && !key.modifiers.alt => true,
+                _ => false,
+            };
+            if !keep_for_live_filter {
+                fx.popup |= self.close_popup();
+            }
         }
         // The output pane's layer (Stage 11c-1) resolves before normal
         // mode, as the completion list's does; a key it does not bind acts

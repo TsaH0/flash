@@ -193,6 +193,12 @@ fn item(label: &str) -> CompletionItem {
         insert: label.into(),
         replace: None,
         additional: vec![],
+        kind: None,
+        detail: None,
+        label_detail: None,
+        label_description: None,
+        resolve_data: None,
+        resolved: true,
     }
 }
 

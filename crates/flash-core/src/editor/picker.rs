@@ -18,9 +18,9 @@ use crate::selection::{Range, Selection};
 /// What `space j` and the rest say during a macro replay (DECISIONS 103).
 pub(super) const REFUSED_IN_MACRO: &str = "pickers do not run in macros";
 
-/// How long a workspace symbol query rests before it is asked (Helix's
-/// dynamic query debounce).
-const REQUERY_DELAY: std::time::Duration = std::time::Duration::from_millis(275);
+/// How long a dynamic workspace symbol or global grep query rests before
+/// it is dispatched.
+const REQUERY_DELAY: std::time::Duration = std::time::Duration::from_millis(75);
 
 /// An accepted item whose file is loading: for navigation `visit`, from
 /// picker `picker`; `close`: the picker closes once it opens;
