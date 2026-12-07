@@ -18,7 +18,7 @@ use std::ops::Range as Span;
 
 use flash_core::search::Matcher;
 use flash_core::width::grapheme_width;
-use flash_core::{Direction, DocumentId, Revision, Text};
+use flash_core::{Direction, DocumentId, Revision, Text, WordOccurrence};
 
 /// Bytes read past a window, so a match starting on screen and running
 /// past its edge is underlined up to the edge (a longer one is cut); and
@@ -123,6 +123,59 @@ impl Highlights {
     }
 }
 
+/// Fast per-frame cache for whole-word cursor occurrences using
+/// [`WordOccurrence::find_in_span`] (SIMD substring scan, zero 1 KiB overrun).
+#[derive(Debug, Default)]
+pub(super) struct WordHighlights {
+    word: Option<String>,
+    last: HashMap<Key, Vec<Span<usize>>>,
+    this: HashMap<Key, Vec<Span<usize>>>,
+}
+
+impl WordHighlights {
+    pub(super) fn begin(&mut self, occurrence: Option<&WordOccurrence>) {
+        let word = occurrence.map(WordOccurrence::word);
+        if word != self.word.as_deref() {
+            self.word = word.map(str::to_owned);
+            self.last.clear();
+        }
+    }
+
+    pub(super) fn end(&mut self) {
+        std::mem::swap(&mut self.last, &mut self.this);
+        self.this.clear();
+    }
+
+    pub(super) fn matches(
+        &mut self,
+        occurrence: Option<&WordOccurrence>,
+        text: &Text,
+        doc: DocumentId,
+        revision: Revision,
+        window: Window,
+    ) -> &[Span<usize>] {
+        let Some(occurrence) = occurrence else {
+            return &[];
+        };
+        let key = (doc, revision, window);
+        if !self.this.contains_key(&key) {
+            let found = match self.last.remove(&key) {
+                Some(found) => found,
+                None => {
+                    let span = bytes_of(text, window);
+                    if span.is_empty() {
+                        Vec::new()
+                    } else {
+                        occurrence.find_in_span(text, span)
+                    }
+                }
+            };
+            self.this.insert(key, found);
+        }
+        &self.this[&key]
+    }
+}
+
 /// The bytes `window` covers: for a line, from its start byte to the end
 /// of the last grapheme at least partly visible. O(columns from `from` to
 /// the right edge).
@@ -138,6 +191,25 @@ pub(super) fn bytes_of(text: &Text, window: Window) -> Span<usize> {
             tab,
         } => {
             let right = left.saturating_add(width);
+            if from >= end || column >= right {
+                return from..from;
+            }
+            // Fast path: single-chunk printable ASCII (no tabs/combining marks)
+            // maps display columns 1:1 to bytes without grapheme iteration.
+            if let Some((chunk, chunk_start)) = text.chunk_containing(from) {
+                let chunk_end = chunk_start + chunk.len();
+                let want = (from + (right - column)).min(end);
+                if chunk_start <= from && chunk_end >= want {
+                    let rel_start = from - chunk_start;
+                    let rel_end = want - chunk_start;
+                    let slice = &chunk.as_bytes()[rel_start..rel_end];
+                    let next_ok = want >= text.byte_len()
+                        || (want < chunk_end && chunk.as_bytes()[rel_end].is_ascii());
+                    if next_ok && slice.iter().all(|&b| (0x20..=0x7E).contains(&b)) {
+                        return from..want;
+                    }
+                }
+            }
             let (mut column, mut pos) = (column, from);
             if let Ok(graphemes) = text.graphemes(from, Direction::Forward) {
                 for g in graphemes {

@@ -6,7 +6,8 @@
 //! ([`Editor::deadline`]) and reports with [`Editor::tick_at`]; an event
 //! arriving after it fires it first ([`Editor::handle_at`]), so a replay
 //! makes the same requests at the same times. Replies go through the
-//! usual stale rule (DECISIONS 062): session, revision, focus and cursor.
+//! usual stale rule (DECISIONS 062): session, focus and mode; a list that
+//! arrives after more of the same word was typed is re-filtered to it.
 
 use std::time::Duration;
 
@@ -172,13 +173,43 @@ impl Editor {
             return None;
         }
         let document = self.documents.get(doc)?;
-        document.lsp_state()?.session?;
+        let lsp = document.lsp_state()?;
+        lsp.session?;
         if document.selection(view)?.ranges().len() != 1 {
             return None;
         }
         let at = self.cursor_position(view)?;
-        let word = document
-            .text()
+        let text = document.text();
+        // Immediate 0ms trigger on server-advertised trigger characters
+        // (or `.` / `:` when the server did not advertise any).
+        let is_trigger = if !lsp.trigger_characters.is_empty() {
+            lsp.trigger_characters.iter().any(|trig| {
+                let len = trig.len();
+                len > 0
+                    && at >= len
+                    && text.is_char_boundary(at - len)
+                    && text.slice(at - len..at).is_ok_and(|s| s == trig.as_str())
+            })
+        } else {
+            at >= 1
+                && text.is_char_boundary(at - 1)
+                && text.slice(at - 1..at).is_ok_and(|s| s == "." || s == ":")
+        };
+        if is_trigger {
+            return Some(AutoCompletion {
+                view,
+                doc,
+                revision: document.revision(),
+                at,
+                due: self.now,
+            });
+        }
+        // If the completion popup is already open and live-filtering kept
+        // matching items on screen, avoid redundant roundtrips.
+        if self.completion_open() {
+            return None;
+        }
+        let word = text
             .graphemes(at, Direction::Backward)
             .ok()?
             .take(TRIGGER_LEN)
@@ -193,7 +224,7 @@ impl Editor {
                 .get(OptionId::AUTO_COMPLETION_DELAY_MS, Some(view), Some(doc))
             {
                 Some(OptionValue::Int(ms)) => u64::try_from(ms).unwrap_or(0),
-                _ => 250,
+                _ => 40,
             };
         Some(AutoCompletion {
             view,

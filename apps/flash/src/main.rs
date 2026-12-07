@@ -1415,6 +1415,12 @@ fn took(schedule: &mut RunSchedule, runner: &Runner, counts: &mut RunCounts) -> 
 fn lsp_event(editor: &mut Editor, lsp: &Lsp, times: &mut LspTimes, event: LspEvent) -> Effects {
     match event {
         LspEvent::Attached { doc, session } => editor.lsp_attached(doc, session),
+        LspEvent::Capabilities {
+            doc,
+            session,
+            trigger_characters,
+            resolve_provider,
+        } => editor.lsp_capabilities(doc, session, trigger_characters, resolve_provider),
         LspEvent::DiagnosticsReady => {
             let batches = lsp.take_diagnostics();
             times.diagnostics(batches.len());

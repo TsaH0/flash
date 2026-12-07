@@ -110,6 +110,12 @@ pub(crate) struct DocLsp {
     /// The latest batch that came while a view of the document was in an
     /// insert mode, shown once none is (owner, 2026-11-30).
     pub(crate) held: Option<Diagnostics>,
+    /// Completion trigger characters advertised by the server's
+    /// `completionProvider.triggerCharacters`.
+    pub(crate) trigger_characters: Vec<String>,
+    /// Whether the server supports `completionItem/resolve` (for lazy
+    /// auto-import `additionalTextEdits` and detail resolution).
+    pub(crate) resolve_provider: bool,
 }
 
 impl DocLsp {
@@ -131,6 +137,8 @@ impl DocLsp {
             failed: None,
             messages: Vec::new(),
             held: None,
+            trigger_characters: Vec::new(),
+            resolve_provider: false,
         }
     }
 
@@ -226,6 +234,11 @@ pub enum CallKind {
     Definition,
     Hover,
     Completion,
+    /// `completionItem/resolve` for lazy auto-import (`additionalTextEdits`)
+    /// and detail/documentation resolution.
+    CompletionResolve {
+        item: Box<serde_json::Value>,
+    },
     /// `textDocument/references` at the offset, the declaration included
     /// (Stage 11c-2, as Helix).
     References,
@@ -258,6 +271,12 @@ impl CallKind {
             self,
             CallKind::PluginSymbols | CallKind::PluginRequest { .. }
         )
+    }
+
+    /// A background `completionItem/resolve` call: replaces only another
+    /// resolve call, never clobbering `Completion`, `Hover`, or navigation.
+    pub fn is_resolve(&self) -> bool {
+        matches!(self, CallKind::CompletionResolve { .. })
     }
 }
 
@@ -350,6 +369,60 @@ pub fn symbol_kind_name(kind: u32) -> &'static str {
         .unwrap_or("symbol")
 }
 
+/// Helix-style display name for an LSP `CompletionItemKind` (1..=25).
+pub fn completion_kind_name(kind: u32) -> &'static str {
+    const NAMES: [&str; 25] = [
+        "text",
+        "method",
+        "function",
+        "constructor",
+        "field",
+        "variable",
+        "class",
+        "interface",
+        "module",
+        "property",
+        "unit",
+        "value",
+        "enum",
+        "keyword",
+        "snippet",
+        "color",
+        "file",
+        "reference",
+        "folder",
+        "enum_member",
+        "constant",
+        "struct",
+        "event",
+        "operator",
+        "type_param",
+    ];
+    kind.checked_sub(1)
+        .and_then(|i| NAMES.get(i as usize))
+        .copied()
+        .unwrap_or("")
+}
+
+/// Theme syntax scope for colorizing an LSP `CompletionItemKind` in the
+/// completion popup.
+pub fn completion_kind_scope(kind: u32) -> &'static str {
+    match kind {
+        2 => "syntax.function.method",
+        3 => "syntax.function",
+        4 => "syntax.constructor",
+        5 | 10 => "syntax.variable.other.member",
+        6 => "syntax.variable",
+        7 | 8 | 13 | 22 | 25 => "syntax.type",
+        9 => "syntax.namespace",
+        11 | 12 | 20 | 21 => "syntax.constant",
+        14 => "syntax.keyword",
+        15 => "syntax.special",
+        24 => "syntax.operator",
+        _ => "ui.popup",
+    }
+}
+
 /// A completion item, plain text (no snippets are asked for).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionItem {
@@ -361,8 +434,21 @@ pub struct CompletionItem {
     /// Bytes of the call's text the insertion replaces (the item's
     /// `textEdit` range), if the server gave one.
     pub replace: Option<(usize, usize)>,
-    /// Additional edits (e.g. imports), in the same snapshot as `replace`.
+    /// Additional edits (e.g. auto-imports), in the same snapshot as `replace`.
     pub additional: Vec<(std::ops::Range<usize>, String)>,
+    /// LSP `CompletionItemKind` (1..=25), e.g. 3 = function, 6 = variable.
+    pub kind: Option<u32>,
+    /// Optional short type signature or auto-import module path (`detail`).
+    pub detail: Option<String>,
+    /// Optional `labelDetails.detail` (e.g. `(use std::io::Write)` or `(&self)`).
+    pub label_detail: Option<String>,
+    /// Optional `labelDetails.description` (e.g. crate/module qualifier).
+    pub label_description: Option<String>,
+    /// Raw LSP `CompletionItem` JSON kept for lazy `completionItem/resolve`
+    /// (auto-imports and details) when the server advertises `resolveProvider`.
+    pub resolve_data: Option<serde_json::Value>,
+    /// Whether this item has already been resolved (or needs no resolution).
+    pub resolved: bool,
 }
 
 /// A call's answer.
@@ -378,6 +464,9 @@ pub enum ReplyBody {
     /// The items that match the word before the call's offset, in the
     /// order to show them ([`matching`]): the editor uses them as given.
     Completion(Vec<CompletionItem>),
+    /// The resolved completion item from `completionItem/resolve` (carrying
+    /// lazy `additionalTextEdits` for auto-imports and extra details).
+    ResolvedCompletion(CompletionItem),
     /// A plugin request's result as the server gave it (Stage 13c).
     Json(serde_json::Value),
     /// The server failed or restarted, or the call was stale or could
@@ -628,9 +717,15 @@ pub fn offset_of_position(
 pub enum PopupContent {
     /// Hover text, shown as written (Markdown is not rendered).
     Hover(String),
-    /// Completion items and the selected one.
+    /// Completion items (currently visible filtered slice, full server
+    /// list for instant client-side filtering while typing, original word
+    /// start offset, and the selected index).
     Completion {
         items: Vec<CompletionItem>,
+        all_items: Vec<CompletionItem>,
+        word_start: usize,
+        origin_revision: Revision,
+        origin_at: usize,
         selected: usize,
     },
 }
@@ -683,6 +778,16 @@ impl Popup {
             PopupContent::Hover(_) => None,
         }
     }
+
+    /// The completion items and selected index, if this is a completion popup.
+    pub fn completion_items(&self) -> Option<(&[CompletionItem], usize)> {
+        match &self.content {
+            PopupContent::Completion {
+                items, selected, ..
+            } => Some((items.as_slice(), *selected)),
+            PopupContent::Hover(_) => None,
+        }
+    }
 }
 
 /// The items whose filter text matches `word` (the word before the
@@ -703,12 +808,58 @@ pub fn matching(items: Vec<CompletionItem>, word: &str) -> Vec<CompletionItem> {
     ranked.into_iter().map(|(_, i)| i).collect()
 }
 
+/// [`matching`] over borrowed items: only the matches are cloned (a
+/// completion list re-filtered on each key keeps the server's full list).
+pub fn matching_cloned(items: &[CompletionItem], word: &str) -> Vec<CompletionItem> {
+    if word.is_empty() {
+        return items.to_vec();
+    }
+    let lower = word.to_lowercase();
+    let mut ranked: Vec<(u8, &CompletionItem)> = items
+        .iter()
+        .filter_map(|i| Some((match_rank(&i.filter, word, &lower)?, i)))
+        .collect();
+    ranked.sort_by_key(|(r, _)| *r);
+    ranked.into_iter().map(|(_, i)| i.clone()).collect()
+}
+
 /// [`matching`]'s group for filter text `filter` against `word` (`lower`:
 /// it lowercased): 0 starts with it, 1 in any case, 2 holds its letters
 /// in order; `None` does not match. An empty word matches all as 0.
 pub fn match_rank(filter: &str, word: &str, lower: &str) -> Option<u8> {
     if filter.starts_with(word) {
         return Some(0);
+    }
+    // Zero-allocation ASCII fast path (covers virtually all code identifiers).
+    if filter.is_ascii() && lower.is_ascii() {
+        let fb = filter.as_bytes();
+        let lb = lower.as_bytes();
+        if fb.len() < lb.len() {
+            return None;
+        }
+        if fb[..lb.len()]
+            .iter()
+            .zip(lb.iter())
+            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        {
+            return Some(1);
+        }
+        let mut idx = 0;
+        for &target in lb {
+            let mut found = false;
+            while idx < fb.len() {
+                let c = fb[idx].to_ascii_lowercase();
+                idx += 1;
+                if c == target {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return None;
+            }
+        }
+        return Some(2);
     }
     let f = filter.to_lowercase();
     if f.starts_with(lower) {

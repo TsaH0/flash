@@ -88,6 +88,7 @@ impl Grid {
         &self.cells[start..start + w]
     }
 
+    #[inline]
     fn index(&self, x: u16, y: u16) -> usize {
         usize::from(y) * usize::from(self.width) + usize::from(x)
     }
@@ -191,10 +192,19 @@ impl Grid {
     /// Sets one cell, blanking the rest of any wide grapheme it overwrites
     /// part of, however many cells that grapheme covers (owner review 5:
     /// an Indic conjunct can be three or more).
+    #[inline]
     fn set(&mut self, x: u16, y: u16, cell: Cell) {
         let i = self.index(x, y);
         let row_start = self.index(0, y);
         let row_end = row_start + usize::from(self.width);
+        // Fast path: overwriting a normal 1-cell glyph with no wide grapheme
+        // spanning across `i` (the common case for source code).
+        if !self.cells[i].is_continuation()
+            && (i + 1 >= row_end || !self.cells[i + 1].is_continuation())
+        {
+            self.cells[i] = cell;
+            return;
+        }
         // The first cell of the grapheme this cell is part of.
         let mut head = i;
         while head > row_start && self.cells[head].is_continuation() {
