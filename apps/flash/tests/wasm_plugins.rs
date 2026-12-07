@@ -1372,6 +1372,29 @@ fn stopping_another_colab_session_keeps_the_active_one() {
     assert_eq!(var(&ed, "jupyter.kernel"), "python3");
 }
 
+/// Review of the colab plugin: `:colab-run-selection` with no selection
+/// runs the cursor's line. Under the helix keymap the cursor is a
+/// one-character selection, which it ran instead: `x`.
+#[test]
+fn colab_run_selection_runs_the_line_under_a_bare_cursor() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let _ = ed.run_named("wasm-load", &Context { arg: Some("colab"), ..Context::default() });
+    ed.open_document(Document::new(Text::from("x = 1\ny = 2\n"), Some("s.py".into())));
+    press(&mut ed, "j");
+    let _ = ed.take_requests();
+    let _ = ed.run_named("colab-run-selection", &Context::default());
+    let runs = asked_runs(&mut ed);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].3.as_deref(), Some("y = 2"), "{:?}", runs[0]);
+    // A selection runs as it is.
+    press(&mut ed, "x");
+    let _ = ed.run_named("colab-run-selection", &Context::default());
+    let runs = asked_runs(&mut ed);
+    assert_eq!(runs[0].3.as_deref(), Some("y = 2\n"), "{:?}", runs[0]);
+}
+
 /// The statusline row of `ed`'s frame, as the terminal draws it.
 fn status_row(ed: &Editor) -> String {
     let mut renderer = flash_term::Renderer::new();

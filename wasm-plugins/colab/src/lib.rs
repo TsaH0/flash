@@ -691,8 +691,15 @@ fn run_selection(explicit_session: &str) {
     let Some(sel) = get_sel() else {
         return;
     };
-    let code = if sel.end > sel.start {
+    // A selection of one character is a cursor (the helix keymap's): the
+    // cursor's line runs, as with none.
+    let selected = if sel.end > sel.start {
         d::buffer_slice(sel.start, sel.end).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let code = if selected.chars().nth(1).is_some() {
+        selected
     } else {
         d::buffer_line(sel.line).unwrap_or_default()
     };
