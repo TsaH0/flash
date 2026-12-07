@@ -1396,6 +1396,74 @@ fn colab_run_selection_runs_the_line_under_a_bare_cursor() {
 }
 
 /// The statusline row of `ed`'s frame, as the terminal draws it.
+/// Review of the notebook plugin's environment picker: it listed the
+/// Python on `PATH` by its real path, past every symlink. A venv's
+/// `bin/python3` is a symlink to the Python it was made from, so with
+/// Flash started in an activated venv, picking "python3 (PATH)" ran
+/// cells on the base Python, without the venv's packages. It lists the
+/// path `PATH` finds now.
+#[test]
+fn the_environment_picker_keeps_a_venvs_python() {
+    let Some(python) = flash_app::procs::find_on_path("python3") else {
+        eprintln!("no python3 on PATH: skipped");
+        return;
+    };
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let _ = ed.take_requests();
+    let _ = ed.run_named("nb-pick-env", &Context::default());
+    let runs = asked_runs(&mut ed);
+    assert_eq!(runs.len(), 1);
+    let (by, ticket, cmd, _) = runs[0].clone();
+    assert_eq!(cmd[..2], ["python3", "-c"]);
+
+    // The script, run as from an activated venv: `PATH` finds the venv's
+    // python3, a symlink.
+    let dir = tempfile::tempdir().unwrap();
+    let venv_bin = dir.path().join("venv/bin");
+    std::fs::create_dir_all(&venv_bin).unwrap();
+    std::os::unix::fs::symlink(std::fs::canonicalize(&python).unwrap(), venv_bin.join("python3")).unwrap();
+    let out = std::process::Command::new(&python)
+        .arg("-I")
+        .arg("-c")
+        .arg(&cmd[2])
+        .current_dir(dir.path())
+        .env("PATH", &venv_bin)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let venv_python = venv_bin.join("python3").display().to_string();
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("python3\t"))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(line.rsplit('\t').next(), Some(venv_python.as_str()), "{stdout}");
+
+    // Picked, cells run on it.
+    finish_run(&mut ed, &wasm, by, ticket, 0, &stdout);
+    rank_picker(&mut ed);
+    let chosen = stdout.lines().position(|l| l.starts_with("python3\t")).unwrap();
+    for _ in 0..chosen {
+        press(&mut ed, "down");
+    }
+    press(&mut ed, "ret");
+    let _ = wasm.pump(&mut ed);
+    assert_eq!(ed.get_global_var("jupyter.backend"), Some(venv_python.as_str()));
+}
+
+/// Ranks the open picker's items, as the frontend's picker worker does.
+fn rank_picker(ed: &mut Editor) {
+    for request in ed.take_requests() {
+        if let flash_core::Request::PickerMatch(job) = request
+            && let Some(done) = flash_app::picker::run_match(&job)
+        {
+            let _ = ed.picker_matched(done);
+        }
+    }
+}
+
 fn status_row(ed: &Editor) -> String {
     let mut renderer = flash_term::Renderer::new();
     let (grid, _) = renderer.compose_grid(ed, 0, true).expect("a screen");
