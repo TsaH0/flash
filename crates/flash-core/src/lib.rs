@@ -66,7 +66,7 @@ pub use editor::{
     StatusSpan, StatuslineContext, StatuslineFn, StatuslineLayout, Separator, ShellAction, ShowAt, SignColumn,
     Size, StatuslineSeparator, Step, SuggestionKind, TOAST_DEFAULT, TOAST_MAX, Toast, ToastBorder,
     ToastError, ToastHistoryEntry, ToastIcons, ToastLevel, ToastPosition, View, ViewId,
-    ViewOptions, ViewStateError, bundled_source, file_lines, key_name, layout_docks, layout_float,
+    ViewOptions, ViewStateError, WordOccurrence, bundled_source, file_lines, key_name, layout_docks, layout_float,
     parse_key, parse_sequence, valid_secret_name,
 };
 pub use layout::{Layout, LayoutConfig, Location, Row};

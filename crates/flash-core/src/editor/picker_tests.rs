@@ -1060,15 +1060,15 @@ fn space_s_upper_reasks_after_the_debounce() {
     ed.lsp_reply(reply(&call, ReplyBody::Symbols(first)));
     settle(&mut ed);
     assert_eq!(labels(&ed), ["alpha"]);
-    // Typing: asked 275 ms after the last change, not before.
+    // Typing: asked 75 ms after the last change, not before.
     type_at(&mut ed, "b", ms(2_000));
-    type_at(&mut ed, "e", ms(2_100));
-    assert_eq!(ed.deadline(), Some(ms(2_375)));
-    ed.tick_at(ms(2_374));
+    type_at(&mut ed, "e", ms(2_050));
+    assert_eq!(ed.deadline(), Some(ms(2_125)));
+    ed.tick_at(ms(2_124));
     assert!(lsp_calls(&settle(&mut ed)).is_empty());
     // The query is the server's: rows are not filtered by it here.
     assert_eq!(labels(&ed), ["alpha"]);
-    ed.tick_at(ms(2_375));
+    ed.tick_at(ms(2_125));
     let call = lsp_calls(&ed.take_requests()).pop().expect("asked again");
     assert_eq!(call.kind, CallKind::WorkspaceSymbols { query: "be".into() });
     // `ret` before the answer waits for it.
@@ -1390,7 +1390,7 @@ fn hit(path: &str, line: u32) -> PickerItem {
 }
 
 #[test]
-fn the_query_reruns_after_275_ms() {
+fn the_query_reruns_after_requery_delay() {
     let (mut ed, docs, _) = three();
     type_at(&mut ed, "space /", ms(0));
     assert!(
@@ -1398,11 +1398,11 @@ fn the_query_reruns_after_275_ms() {
         "nothing for no query"
     );
     type_at(&mut ed, "t", ms(1_000));
-    type_at(&mut ed, "e", ms(1_100));
-    assert_eq!(ed.deadline(), Some(ms(1_375)));
-    ed.tick_at(ms(1_374));
+    type_at(&mut ed, "e", ms(1_050));
+    assert_eq!(ed.deadline(), Some(ms(1_125)));
+    ed.tick_at(ms(1_124));
     assert!(searches(&settle(&mut ed)).is_empty());
-    ed.tick_at(ms(1_375));
+    ed.tick_at(ms(1_125));
     let job = searches(&settle(&mut ed)).pop().expect("a search");
     // Smart case: no uppercase letter, any case; anchors at lines.
     assert_eq!(job.matcher.pattern(), "(?mR)(?i)te");

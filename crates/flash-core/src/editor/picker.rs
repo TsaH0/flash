@@ -18,9 +18,9 @@ use crate::selection::{Range, Selection};
 /// What `space j` and the rest say during a macro replay (DECISIONS 103).
 pub(super) const REFUSED_IN_MACRO: &str = "pickers do not run in macros";
 
-/// How long a workspace symbol query rests before it is asked (Helix's
-/// dynamic query debounce).
-const REQUERY_DELAY: std::time::Duration = std::time::Duration::from_millis(275);
+/// How long a dynamic workspace symbol or global grep query rests before
+/// it is dispatched.
+const REQUERY_DELAY: std::time::Duration = std::time::Duration::from_millis(75);
 
 /// An accepted item whose file is loading: for navigation `visit`, from
 /// picker `picker`; `close`: the picker closes once it opens;
@@ -422,7 +422,7 @@ impl Editor {
             p.query_changed();
             self.picker_accept_owed = None;
             // A workspace symbol picker asks its server again once the
-            // query has not changed for 275 ms (Helix's debounce).
+            // query has not changed for `REQUERY_DELAY`.
             if p.kind().is_dynamic() {
                 // A new source: an answer still due for the older query is
                 // dropped when it lands.
@@ -779,7 +779,7 @@ impl Editor {
     }
 
     /// `space /`: an empty global search picker; a query is searched for
-    /// 275 ms after it last changed.
+    /// [`REQUERY_DELAY`] after it last changed.
     fn open_global_search(&mut self) -> Effects {
         let fx = self.open_picker(PickerKind::GlobalSearch, Vec::new());
         // Nothing is asked for the empty query, and nothing will come.

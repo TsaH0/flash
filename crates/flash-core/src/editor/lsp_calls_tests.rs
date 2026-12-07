@@ -63,6 +63,12 @@ pub(super) fn item(label: &str, replace: Option<(usize, usize)>) -> CompletionIt
         insert: label.into(),
         replace,
         additional: vec![],
+        kind: None,
+        detail: None,
+        label_detail: None,
+        label_description: None,
+        resolve_data: None,
+        resolved: true,
     }
 }
 
@@ -609,9 +615,14 @@ fn esc_dismisses_completion_and_other_keys_close_it_and_act() {
         ReplyBody::Completion(vec![item("vec!", None)]),
     ));
     assert!(ed.popup().is_some());
+    // Typing a matching word char live-filters the popup without closing it.
     press(&mut ed, "c");
-    assert!(ed.popup().is_none());
+    assert!(ed.popup().is_some());
     assert_eq!(text(&ed, doc), "let x = vec\n", "the key was typed");
+    // A non-word char closes the popup and is typed as usual.
+    press(&mut ed, "space");
+    assert!(ed.popup().is_none());
+    assert_eq!(text(&ed, doc), "let x = vec \n", "space closed popup");
 }
 
 /// Stage 10b (Stage 10 review): a chord in the completion layer that the
@@ -923,4 +934,103 @@ fn a_plugin_call_is_answered_to_its_ticket_beside_the_editors_own() {
             (12, "no language server for this document".to_owned()),
         ]
     );
+}
+
+/// A completion item a server resolves lazily (`resolveProvider`).
+fn lazy_item(label: &str) -> CompletionItem {
+    let mut it = item(label, None);
+    it.resolve_data = Some(serde_json::json!({ "label": label }));
+    it.resolved = false;
+    it
+}
+
+fn resolve_calls(calls: &[Call]) -> Vec<Call> {
+    calls
+        .iter()
+        .filter(|c| c.kind.is_resolve())
+        .cloned()
+        .collect()
+}
+
+/// Review of the completion upgrade: a list asked for just after a
+/// trigger character (an empty word) and answered after more was typed is
+/// re-filtered, and accepting replaces what was typed.
+#[test]
+fn a_late_answer_after_a_trigger_character_is_refiltered() {
+    let (mut ed, doc, view) = attached_editor("x\n");
+    ed.set_selection(view, Selection::point(1)).unwrap();
+    press(&mut ed, "i .");
+    calls(&mut ed);
+    press(&mut ed, "C-space");
+    let call = one_call(&mut ed);
+    assert_eq!(call.offset, 2);
+    press(&mut ed, "l");
+    assert_eq!(text(&ed, doc), "x.l\n");
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![item("push", Some((2, 2))), item("len", Some((2, 2)))]),
+    ));
+    let labels: Vec<_> = ed
+        .popup()
+        .and_then(|p| p.completion_items())
+        .map(|(items, _)| items.iter().map(|i| i.label.clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(labels, ["len"]);
+    press(&mut ed, "tab");
+    assert_eq!(text(&ed, doc), "x.len\n");
+    assert_eq!(ed.cursor_position(view), Some(5));
+}
+
+/// An item accepted before its resolve answers gets its auto-import when
+/// the answer comes, even if another list asked for a resolve meanwhile.
+#[test]
+fn an_accepted_items_import_waits_for_its_resolve() {
+    let (mut ed, doc, view, call) = completing();
+    ed.lsp_capabilities(doc, 7, vec![], true);
+    ed.lsp_reply(reply(
+        &call,
+        ReplyBody::Completion(vec![lazy_item("vector")]),
+    ));
+    let first = resolve_calls(&calls(&mut ed));
+    assert_eq!(first.len(), 1, "the selected item is resolved");
+    press(&mut ed, "tab");
+    assert_eq!(text(&ed, doc), "let x = vector\n");
+    assert!(
+        resolve_calls(&calls(&mut ed)).is_empty(),
+        "the pending resolve is reused"
+    );
+    // A second list, and its own resolve, before the first answer.
+    press(&mut ed, "space v");
+    calls(&mut ed);
+    press(&mut ed, "C-space");
+    let second = one_call(&mut ed);
+    ed.lsp_reply(reply(
+        &second,
+        ReplyBody::Completion(vec![lazy_item("vec")]),
+    ));
+    assert_eq!(resolve_calls(&calls(&mut ed)).len(), 1);
+    press(&mut ed, "esc");
+    let mut resolved = item("vector", None);
+    resolved.additional = vec![(0..0, "use vector;\n".into())];
+    let fx = ed.lsp_reply(reply(&first[0], ReplyBody::ResolvedCompletion(resolved)));
+    assert!(fx.text);
+    assert_eq!(text(&ed, doc), "use vector;\nlet x = vector v\n");
+    assert!(ed.cursor_position(view).is_some());
+}
+
+/// A restarted server's capabilities are its own: the old session's
+/// trigger characters and resolve support do not carry over.
+#[test]
+fn a_new_session_forgets_the_old_servers_capabilities() {
+    let (mut ed, doc, _) = attached_editor("x\n");
+    ed.lsp_capabilities(doc, 7, vec![".".into()], true);
+    let lsp = ed.document(doc).unwrap().lsp_state().unwrap();
+    assert_eq!(
+        (lsp.trigger_characters.len(), lsp.resolve_provider),
+        (1, true)
+    );
+    ed.lsp_attached(doc, 8);
+    let lsp = ed.document(doc).unwrap().lsp_state().unwrap();
+    assert!(lsp.trigger_characters.is_empty());
+    assert!(!lsp.resolve_provider);
 }

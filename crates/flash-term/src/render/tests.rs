@@ -1813,6 +1813,12 @@ fn completion_cursor_shape_only_applies_while_list_is_open() {
         insert: "abc".into(),
         replace: None,
         additional: vec![],
+        kind: None,
+        detail: None,
+        label_detail: None,
+        label_description: None,
+        resolve_data: None,
+        resolved: true,
     };
     answer(&mut ed, "complete", ReplyBody::Completion(vec![item]));
     assert_eq!(ed.cursor_shape(Some(v)), flash_core::CursorShape::Underline);
@@ -1832,6 +1838,12 @@ fn the_completion_list_keeps_its_selected_item_in_view() {
             insert: format!("item{i:02}"),
             replace: None,
             additional: vec![],
+            kind: None,
+            detail: None,
+            label_detail: None,
+            label_description: None,
+            resolve_data: None,
+            resolved: true,
         })
         .collect();
     answer(&mut ed, "complete", ReplyBody::Completion(items));
@@ -1854,6 +1866,49 @@ fn the_completion_list_keeps_its_selected_item_in_view() {
     assert_eq!(s.row(11), "│ item11 │", "scrolled to the selected item");
     assert_eq!(s.row(2), "│ item02 │");
     assert!(s.reversed[11][1] && !s.reversed[10][1]);
+}
+
+#[test]
+fn completion_popup_shows_helix_style_kind_and_import_detail() {
+    use flash_core::lsp::{CompletionItem, ReplyBody};
+    let (mut ed, view) = lsp_editor("\n", 60, 10, 0);
+    ed.set_mode(view, flash_core::ModeId::INSERT);
+    let items = vec![
+        CompletionItem {
+            label: "HashMap".into(),
+            filter: "HashMap".into(),
+            insert: "HashMap".into(),
+            replace: None,
+            additional: vec![],
+            kind: Some(22), // struct
+            detail: None,
+            label_detail: Some(" (use std::collections::HashMap)".into()),
+            label_description: None,
+            resolve_data: None,
+            resolved: true,
+        },
+        CompletionItem {
+            label: "parse".into(),
+            filter: "parse".into(),
+            insert: "parse".into(),
+            replace: None,
+            additional: vec![],
+            kind: Some(3), // function
+            detail: Some("fn(&str) -> Result<T>".into()),
+            label_detail: None,
+            label_description: None,
+            resolve_data: None,
+            resolved: true,
+        },
+    ];
+    answer(&mut ed, "complete", ReplyBody::Completion(items));
+    let s = screen(&ed);
+    assert!(s.row(2).contains("HashMap"), "row: {}", s.row(2));
+    assert!(s.row(2).contains("struct"), "row: {}", s.row(2));
+    assert!(s.row(2).contains("use std::collections::HashMap"), "row: {}", s.row(2));
+    assert!(s.row(3).contains("parse"), "row: {}", s.row(3));
+    assert!(s.row(3).contains("function"), "row: {}", s.row(3));
+    assert!(s.row(3).contains("fn(&str) -> Result<T>"), "row: {}", s.row(3));
 }
 
 /// Stage 10b #11: in normal mode a secondary cursor is drawn on its
@@ -2437,7 +2492,11 @@ fn the_cursor_words_other_occurrences_are_drawn_after_the_pause() {
     let due = ed.deadline().unwrap();
     assert!(ed.tick_at(due).needs_redraw());
     let s = screen(&ed);
-    assert_eq!(&s.underlined[0][..5], &[false; 5], "not the cursor's own");
+    assert_eq!(
+        &s.underlined[0][..5],
+        &[true, true, true, false, false],
+        "highlights the current word under the cursor as well"
+    );
     assert_eq!(
         &s.underlined[1][..10],
         &[

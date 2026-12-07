@@ -37,7 +37,7 @@ fn the_word_shows_after_the_pause_and_stays_while_the_cursor_rests() {
     assert_eq!(pattern(&ed), None, "not on the key path");
     let due = ed.deadline().expect("the pause wakes the loop");
     assert_eq!(due, ms(1_000).saturating_add(occurrence::DELAY));
-    assert!(!ed.tick_at(ms(1_100)).needs_redraw(), "too early");
+    assert!(!ed.tick_at(ms(1_008)).needs_redraw(), "too early");
     assert_eq!(pattern(&ed), None);
     assert!(ed.tick_at(due).needs_redraw());
     assert_eq!(pattern(&ed), Some(r"\bfoo\b"));
@@ -113,4 +113,16 @@ fn off_nothing_is_scheduled() {
     assert_eq!(ed.deadline(), None);
     ed.tick_at(ms(1_000));
     assert_eq!(pattern(&ed), None);
+}
+
+#[test]
+fn moving_within_the_same_word_keeps_occurrences_without_flicker() {
+    let (mut ed, _) = editor("foobar bar foobar\n");
+    key_at(&mut ed, "l", ms(1_000));
+    ed.tick_at(ms(1_000).saturating_add(occurrence::DELAY));
+    assert_eq!(pattern(&ed), Some(r"\bfoobar\b"));
+    // Moving right inside the same word keeps it active immediately.
+    key_at(&mut ed, "l", ms(1_100));
+    assert_eq!(pattern(&ed), Some(r"\bfoobar\b"));
+    assert_eq!(ed.deadline(), None);
 }
