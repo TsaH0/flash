@@ -143,6 +143,7 @@ fn kind_of(body: &ReplyBody) -> String {
         | ReplyBody::Locations(_)
         | ReplyBody::Symbols(_) => "empty".into(),
         ReplyBody::Failed(m) => format!("failed: {m}"),
+        ReplyBody::ResolvedCompletion(_) => "resolved".into(),
         ReplyBody::TimedOut => "timed out".into(),
         ReplyBody::Json(_) => "json".into(),
     }

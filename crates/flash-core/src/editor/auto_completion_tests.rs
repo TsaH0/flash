@@ -62,12 +62,12 @@ fn a_pause_after_typing_asks_once() {
     let (mut ed, _, _) = typing(true);
     key_at(&mut ed, "v", ms(10));
     key_at(&mut ed, "e", ms(60));
-    // The default pause: 250 ms after the last key.
-    assert_eq!(ed.deadline(), Some(ms(310)));
-    let fx = ed.tick_at(ms(309));
+    // The default pause: 40 ms after the last key.
+    assert_eq!(ed.deadline(), Some(ms(100)));
+    let fx = ed.tick_at(ms(99));
     assert!(!fx.requests);
     assert_eq!(completions(&mut ed), [] as [usize; 0], "not yet");
-    let fx = ed.tick_at(ms(310));
+    let fx = ed.tick_at(ms(100));
     assert!(fx.requests);
     assert_eq!(completions(&mut ed), [10], "at the cursor");
     assert_eq!(ed.deadline(), None, "once");
@@ -79,9 +79,9 @@ fn a_pause_after_typing_asks_once() {
 fn typing_again_moves_the_deadline() {
     let (mut ed, _, _) = typing(true);
     key_at(&mut ed, "v e", ms(10));
-    key_at(&mut ed, "c", ms(200));
-    assert_eq!(ed.deadline(), Some(ms(450)));
-    ed.tick_at(ms(300));
+    key_at(&mut ed, "c", ms(30));
+    assert_eq!(ed.deadline(), Some(ms(70)));
+    ed.tick_at(ms(60));
     assert_eq!(completions(&mut ed), [] as [usize; 0]);
     // The option sets the pause.
     ed.set_option(

@@ -10,7 +10,7 @@
 //! queue: the main loop is woken once and takes the newest batch.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -38,6 +38,14 @@ pub enum LspEvent {
     Attached {
         doc: DocumentId,
         session: u64,
+    },
+    /// Completion capabilities negotiated during `initialize` for `doc`'s
+    /// server session (`triggerCharacters` and `resolveProvider`).
+    Capabilities {
+        doc: DocumentId,
+        session: u64,
+        trigger_characters: Vec<String>,
+        resolve_provider: bool,
     },
     /// Diagnostics are waiting ([`Lsp::take_diagnostics`]).
     DiagnosticsReady,
@@ -102,7 +110,7 @@ impl Default for Options {
 const QUEUE: usize = 1024;
 /// How soon a document that did not fit its server's writer is tried
 /// again.
-const RETRY: Duration = Duration::from_millis(20);
+const RETRY: Duration = Duration::from_millis(5);
 /// Messages queued for one server's writer, at most (by default).
 const OUTBOUND: usize = 1024;
 /// Text snapshots kept per document, to convert late positions.
@@ -485,6 +493,10 @@ enum State {
         sync: SyncKind,
         /// Whether the server wants `didOpen` and `didClose`.
         open_close: bool,
+        /// Server-advertised `completionProvider.triggerCharacters`.
+        trigger_characters: Vec<String>,
+        /// Server-advertised `completionProvider.resolveProvider`.
+        resolve_provider: bool,
     },
     /// Crashed; restarts at `at`.
     Waiting { at: Instant },
@@ -1162,7 +1174,24 @@ impl Manager {
                 }
                 d.synced = Synced::At(d.revision);
                 let session = server.session;
-                return self.emit(LspEvent::Attached { doc, session });
+                let (trigger_characters, resolve_provider) = match &server.state {
+                    State::Running {
+                        trigger_characters,
+                        resolve_provider,
+                        ..
+                    } => (trigger_characters.clone(), *resolve_provider),
+                    _ => (Vec::new(), false),
+                };
+                self.emit(LspEvent::Attached { doc, session });
+                if !trigger_characters.is_empty() || resolve_provider {
+                    self.emit(LspEvent::Capabilities {
+                        doc,
+                        session,
+                        trigger_characters,
+                        resolve_provider,
+                    });
+                }
+                return;
             }
         };
         if sync != SyncKind::None && !has_room(server) {
@@ -1269,11 +1298,13 @@ impl Manager {
         let State::Running { encoding, .. } = server.state else {
             return self.fail(&call, session, "the language server is not running");
         };
-        if d.revision != call.revision {
-            return self.fail(&call, session, "stale request");
-        }
-        if d.synced != Synced::At(call.revision) {
-            return self.fail(&call, session, "the language server is catching up");
+        if !call.kind.is_resolve() {
+            if d.revision != call.revision {
+                return self.fail(&call, session, "stale request");
+            }
+            if d.synced != Synced::At(call.revision) {
+                return self.fail(&call, session, "the language server is catching up");
+            }
         }
         // Nothing for this server's documents overtakes a didClose it
         // owes, calls included (owner review of 10b).
@@ -1290,6 +1321,7 @@ impl Manager {
             CallKind::Definition => ("textDocument/definition", position),
             CallKind::Hover => ("textDocument/hover", position),
             CallKind::Completion => ("textDocument/completion", position),
+            CallKind::CompletionResolve { item } => ("completionItem/resolve", (**item).clone()),
             // The declaration included, as Helix's default
             // (`goto-reference-include-declaration`).
             CallKind::References => {
@@ -1331,11 +1363,18 @@ impl Manager {
         // answered. A plugin's call replaces none, and none replaces it
         // (Stage 13c).
         let plugin = call.kind.is_plugin();
+        let resolve = call.kind.is_resolve();
         for s in self.servers.values_mut().filter(|_| !plugin) {
             let replaced: Vec<i64> = s
                 .pending
                 .iter()
-                .filter(|(_, p)| matches!(p, Pending::Call { call, .. } if !call.kind.is_plugin()))
+                .filter(|(_, p)| {
+                    matches!(
+                        p,
+                        Pending::Call { call: prev, .. }
+                            if !prev.kind.is_plugin() && prev.kind.is_resolve() == resolve
+                    )
+                })
                 .map(|(id, _)| *id)
                 .collect();
             for id in replaced {
@@ -1489,11 +1528,23 @@ impl Manager {
         }
         let encoding = Encoding::from_name(caps["positionEncoding"].as_str());
         let (sync, open_close) = sync_capability(&caps["textDocumentSync"]);
+        let comp = &caps["completionProvider"];
+        let trigger_characters = comp["triggerCharacters"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let resolve_provider = comp["resolveProvider"].as_bool().unwrap_or(false);
         server.state = State::Running {
             process,
             encoding,
             sync,
             open_close,
+            trigger_characters,
+            resolve_provider,
         };
         server.backoff = self.options.backoff_start;
         send_notification(server, "initialized", json!({}));
@@ -1511,7 +1562,12 @@ impl Manager {
         let Some(server) = self.servers.get(&d.server) else {
             return ReplyBody::Failed("no language server".into());
         };
-        let State::Running { encoding, .. } = server.state else {
+        let State::Running {
+            encoding,
+            resolve_provider,
+            ..
+        } = server.state
+        else {
             return ReplyBody::Failed("the language server stopped".into());
         };
         let Some((text, lone_cr)) = d.text_at(call.revision) else {
@@ -1584,7 +1640,24 @@ impl Manager {
                     .slice(flash_core::lsp::word_start(text, call.offset)..call.offset)
                     .map(|w| w.to_string())
                     .unwrap_or_default();
-                ReplyBody::Completion(completion_items(items, text, &word, encoding, lone_cr))
+                let mut parsed = completion_items(items, text, &word, encoding, lone_cr);
+                if !resolve_provider {
+                    for it in &mut parsed {
+                        it.resolve_data = None;
+                        it.resolved = true;
+                    }
+                }
+                ReplyBody::Completion(parsed)
+            }
+            CallKind::CompletionResolve { .. } => {
+                match completion_item(result, text, encoding, lone_cr) {
+                    Some(mut item) => {
+                        item.resolve_data = None;
+                        item.resolved = true;
+                        ReplyBody::ResolvedCompletion(item)
+                    }
+                    None => ReplyBody::Failed("invalid resolved completion item".into()),
+                }
             }
         }
     }
@@ -1900,7 +1973,15 @@ fn initialize_params(root: &Path) -> Value {
                 "publishDiagnostics": { "versionSupport": true },
                 "hover": { "contentFormat": ["markdown", "plaintext"] },
                 "definition": { "linkSupport": false },
-                "completion": { "completionItem": { "snippetSupport": false } },
+                "completion": {
+                    "completionItem": {
+                        "snippetSupport": false,
+                        "labelDetailsSupport": true,
+                        "resolveSupport": {
+                            "properties": ["documentation", "detail", "additionalTextEdits"]
+                        }
+                    }
+                },
             },
             "workspace": { "configuration": true, "workspaceFolders": true },
             "window": { "workDoneProgress": false },
@@ -1924,7 +2005,7 @@ fn spawn_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let mut stdin = child.stdin.take().expect("piped");
+    let stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");
     let capacity = outbound.max(1);
     let (writer, outbound) = mpsc::sync_channel::<Vec<u8>>(capacity);
@@ -1935,6 +2016,7 @@ fn spawn_process(
     if let Err(e) = thread::Builder::new()
         .name("flash-lsp-write".to_owned())
         .spawn(move || {
+            let mut stdin = BufWriter::with_capacity(64 << 10, stdin);
             for body in outbound {
                 taken.fetch_sub(1, Ordering::SeqCst);
                 if write_message(&mut stdin, &body).is_err() {
@@ -2336,12 +2418,41 @@ fn completion_item(
             additional.push((start..end, e["newText"].as_str()?.to_owned()));
         }
     }
+    let kind = item["kind"].as_u64().and_then(|k| u32::try_from(k).ok());
+    let detail = item["detail"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned);
+    let label_details = item.get("labelDetails");
+    let label_detail = label_details
+        .and_then(|d| d["detail"].as_str())
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned);
+    let label_description = label_details
+        .and_then(|d| d["description"].as_str())
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned);
+    let needs_resolve = additional.is_empty();
+    let resolve_data = if needs_resolve {
+        Some(item.clone())
+    } else {
+        None
+    };
     Some(CompletionItem {
         label,
         filter,
         insert,
         replace,
         additional,
+        kind,
+        detail,
+        label_detail,
+        label_description,
+        resolve_data,
+        resolved: !needs_resolve,
     })
 }
 

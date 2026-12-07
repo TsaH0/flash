@@ -43,7 +43,7 @@ pub(crate) fn highlight(
 ) -> Option<Vec<Span>> {
     let mut progress = stop_on(cancel);
     let mut out = Vec::new();
-    let mut captures: Vec<(usize, usize, u32, u32)> = Vec::new();
+    let mut captures: Vec<(usize, usize, u32, u32)> = Vec::with_capacity(256);
     let drawn: Vec<bool> = query
         .capture_names()
         .iter()
@@ -146,7 +146,7 @@ pub fn flatten(captures: &mut Vec<(usize, usize, u32, u32)>) -> Vec<Span> {
         }
     };
     // Open captures (end, capture), innermost last; `pos`: drawn up to.
-    let mut stack: Vec<(usize, u32)> = Vec::new();
+    let mut stack: Vec<(usize, u32)> = Vec::with_capacity(16);
     let mut pos = 0;
     for &(start, end, _, capture) in captures.iter() {
         while let Some(&(e, c)) = stack.last() {
