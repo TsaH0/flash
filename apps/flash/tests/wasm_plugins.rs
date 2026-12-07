@@ -1027,6 +1027,76 @@ fn a_notebook_opened_before_jupyter_loads_is_shown_as_cells() {
     assert!(ed.saves_claimed(doc));
 }
 
+/// The programs the plugins asked to run since the last call: who asked,
+/// the ticket, the command and its stdin. Nothing runs: the test answers
+/// with [`finish_run`].
+fn asked_runs(ed: &mut Editor) -> Vec<(flash_core::Owner, u64, Vec<String>, Option<String>)> {
+    ed.take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            flash_core::Request::PluginIo {
+                by,
+                ticket,
+                op: flash_core::PluginIoOp::Run(job),
+            } => Some((by, ticket, job.cmd, job.stdin)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Answers a run [`asked_runs`] saw: it exited with `code`, printing
+/// `stdout`.
+fn finish_run(ed: &mut Editor, wasm: &WasmPlugins, by: flash_core::Owner, ticket: u64, code: i32, stdout: &str) {
+    let out = flash_core::procjob::RunOutput {
+        code: Some(code),
+        signal: None,
+        stdout: stdout.to_owned(),
+        stderr: String::new(),
+        timed_out: false,
+        truncated: false,
+        ms: 5,
+    };
+    ed.deliver_plugin_io(by, ticket, flash_core::IoAnswer::Run(Ok(out)));
+    let _ = wasm.pump(ed);
+    let _ = ed.flush_events();
+}
+
+/// Review of the colab plugin: `:colab-stop <name>` of a session other
+/// than the active one cleared the active runtime (the statusline's
+/// ` Colab:… ` went) and moved the notebooks' kernel off it, though that
+/// runtime still ran. Only a stop of the active session does now.
+#[test]
+fn stopping_another_colab_session_keeps_the_active_one() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let _ = ed.run_named("wasm-load", &Context { arg: Some("colab"), ..Context::default() });
+    let _ = ed.run_named("colab-use-as-kernel", &Context::default());
+    assert_eq!(ed.get_global_var("jupyter.backend"), Some("colab:default"));
+    let var = |ed: &Editor, k: &str| ed.get_global_var(k).unwrap_or("").to_owned();
+
+    let _ = ed.run_named("colab-stop", &Context { arg: Some("other"), ..Context::default() });
+    let runs = asked_runs(&mut ed);
+    assert_eq!(runs.len(), 1);
+    let (by, ticket, cmd, _) = runs[0].clone();
+    assert_eq!(cmd, ["colab", "stop", "-s", "other"]);
+    finish_run(&mut ed, &wasm, by, ticket, 0, "stopped\n");
+    assert_eq!(var(&ed, "colab.active_session"), "default", "the active session stays");
+    assert_eq!(var(&ed, "colab.active_hw"), "Colab");
+    assert_eq!(var(&ed, "jupyter.backend"), "colab:default", "the kernel stays on it");
+
+    // The active session's own stop clears it, and the kernel goes back
+    // to the local Python.
+    let _ = ed.run_named("colab-stop", &Context::default());
+    let (by, ticket, cmd, _) = asked_runs(&mut ed).remove(0);
+    assert_eq!(cmd, ["colab", "stop"]);
+    finish_run(&mut ed, &wasm, by, ticket, 0, "");
+    assert_eq!(var(&ed, "colab.active_session"), "");
+    assert_eq!(var(&ed, "colab.active_hw"), "");
+    assert_eq!(var(&ed, "jupyter.backend"), "python3");
+    assert_eq!(var(&ed, "jupyter.kernel"), "python3");
+}
+
 /// The statusline row of `ed`'s frame, as the terminal draws it.
 fn status_row(ed: &Editor) -> String {
     let mut renderer = flash_term::Renderer::new();

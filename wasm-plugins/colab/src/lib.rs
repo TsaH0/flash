@@ -508,22 +508,30 @@ pub extern "C" fn flash_on_run(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32 
                 d::notify("error", &format!("Colab provision failed ({hw_short}) — see *colab-output*"));
             }
         }
-        PendingRun::Stop { .. } => {
+        PendingRun::Stop { session } => {
             if success {
-                STATE.with(|st| {
+                // Another session stopped (`:colab-stop <name>`): the
+                // active one, and the notebooks' kernel on it, stay.
+                let was_active = STATE.with(|st| {
                     let mut st = st.borrow_mut();
-                    st.active_session = None;
-                    st.active_hw = None;
+                    let active = st.active_session.as_deref().unwrap_or("default") == session;
+                    if active {
+                        st.active_session = None;
+                        st.active_hw = None;
+                    }
+                    active
                 });
-                d::set_global_var("colab.active_session", "");
-                d::set_global_var("colab.active_hw", "");
+                if was_active {
+                    d::set_global_var("colab.active_session", "");
+                    d::set_global_var("colab.active_hw", "");
+                }
                 if d::get_global_var("jupyter.backend")
-                    .is_some_and(|b| b.starts_with("colab:"))
+                    .is_some_and(|b| b == format!("colab:{session}"))
                 {
                     d::set_global_var("jupyter.backend", "python3");
                     d::set_global_var("jupyter.kernel", "python3");
                 }
-                d::notify("info", "Stopped Google Colab runtime");
+                d::notify("info", &format!("Stopped Google Colab runtime ({session})"));
             } else {
                 d::notify("error", "Failed to stop Colab runtime — see *colab-output*");
             }
