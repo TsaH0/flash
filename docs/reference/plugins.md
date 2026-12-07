@@ -914,23 +914,29 @@ type is its `[markdown]` (or `[md]`) or `[raw]` tag, also after a title
   save) writes notebook JSON, never the cells: jupyter claims the
   document's saves (`claim_saves`, see the WASM reference). Cell ids
   (nbformat 4.5), cell metadata, attachments and outputs are kept, and
-  follow cells inserted, deleted and moved. The format plugin leaves such
-  a buffer alone (`ed:saves_claimed`).
+  follow their cells as they are inserted, deleted, moved, retyped or
+  split by a header typed by hand, and back through an undo. Text above
+  the first header is a code cell of its own. The format plugin leaves
+  such a buffer alone (`ed:saves_claimed`).
 - **Speed:** a key or a cursor move in a notebook costs the plugin no
   copy of the buffer: the cells are found again and redrawn 150 ms after
   editing pauses, and 30 ms after the cursor enters another cell. A
   notebook is converted and drawn from timers, on the command fuel budget
   (a 400 KB notebook opens in about 50 ms).
 - **Running:** a cell runs as its own `python3` process (or `colab exec`
-  on a Colab runtime picked with `space n k`), with a 2-minute limit;
-  cells do not share state.
+  on a Colab runtime picked with `space n k`), with a 1-minute limit (2
+  minutes on Colab); cells do not share state. It runs in the notebook's
+  directory when that is inside Flash's start directory (else in the
+  start directory). Several cells can run at once, and each output goes
+  to its own cell, wherever the cell has moved meanwhile.
 - **Keys** (normal and extend modes): `] x` / `[ x` next / previous
   cell; `space n n` / `space n N` new code cell below / above; `space n
   m` new markdown cell; `space n d` delete; `space n t` code ⇄ markdown;
   `space n r` run; `space n R` run and go to the next; `space n a` run
   all; `space n k` pick the Python, Jupyter kernel or Colab runtime;
   `space n o` toggle the output panel; `space n c` clear outputs; `space
-  n s` save. `space C` opens the Colab menu.
+  n s` save. `space C` opens the Colab menu. The cell commands act only
+  in a notebook (elsewhere they say so).
 - **Commands:** `nb-open`, `nb-new`, `nb-save`, `nb-run-cell`,
   `nb-run-cell-and-next`, `nb-run-all`, `nb-pick-env`,
   `nb-toggle-output`, `nb-clear-outputs`, `nb-refresh`, the cell moves
