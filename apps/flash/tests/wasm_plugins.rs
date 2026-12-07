@@ -1206,6 +1206,14 @@ fn a_notebook_opened_before_jupyter_loads_is_shown_as_cells() {
 /// the ticket, the command and its stdin. Nothing runs: the test answers
 /// with [`finish_run`].
 fn asked_runs(ed: &mut Editor) -> Vec<(flash_core::Owner, u64, Vec<String>, Option<String>)> {
+    asked_run_jobs(ed)
+        .into_iter()
+        .map(|(by, ticket, job)| (by, ticket, job.cmd, job.stdin))
+        .collect()
+}
+
+/// [`asked_runs`], each with all of its job (its directory too).
+fn asked_run_jobs(ed: &mut Editor) -> Vec<(flash_core::Owner, u64, flash_core::procjob::RunJob)> {
     ed.take_requests()
         .into_iter()
         .filter_map(|r| match r {
@@ -1213,10 +1221,102 @@ fn asked_runs(ed: &mut Editor) -> Vec<(flash_core::Owner, u64, Vec<String>, Opti
                 by,
                 ticket,
                 op: flash_core::PluginIoOp::Run(job),
-            } => Some((by, ticket, job.cmd, job.stdin)),
+            } => Some((by, ticket, *job)),
             _ => None,
         })
         .collect()
+}
+
+/// The lines of the focused buffer that are cell headers.
+fn header_lines(ed: &Editor) -> Vec<usize> {
+    text(ed)
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("# %%"))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The `*notebook-output*` panel's text.
+fn output_panel(ed: &Editor) -> String {
+    ed.documents()
+        .map(|(_, d)| d.text().to_string())
+        .find(|t| t.starts_with("Jupyter Outputs"))
+        .unwrap_or_default()
+}
+
+/// Review of the notebook plugin's runs:
+/// - A cell ran in the directory Flash started in, not the notebook's: a
+///   notebook in a subdirectory that reads a file beside it (as Jupyter
+///   runs it) failed. It runs in the notebook's directory now, when that
+///   is inside Flash's (where the plugin may run programs).
+/// - With two cells running, the first to finish took the running sign
+///   off the other, which still ran.
+/// - A cell deleted while it ran left its output on no cell: the output
+///   panel listed it under a cell that no longer was, and an undo of
+///   the delete put it on whatever cell came back there. It is dropped.
+#[test]
+fn notebook_runs_go_to_their_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    let path = root.join("sub/nb.ipynb");
+    std::fs::write(&path, NOTEBOOK).unwrap();
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.set_working_dir(Some(root.clone()));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    load_jupyter(&mut ed);
+    let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some(path.clone())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    let _ = ed.take_requests();
+
+    // A second code cell below the first.
+    let code_at = text(&ed).find("print").unwrap();
+    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    let _ = ed.run_named("nb-new-cell-below", &Context::default());
+    press(&mut ed, "i");
+    type_text(&mut ed, "1 + 1");
+    press(&mut ed, "esc");
+    wait_ms(&mut ed, &wasm, 200);
+    let _ = ed.take_requests();
+
+    // Both run at once, in the notebook's directory.
+    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    let _ = ed.run_named("nb-run-cell", &Context::default());
+    let second_at = text(&ed).find("1 + 1").unwrap();
+    ed.set_selection(view, flash_core::Selection::point(second_at)).unwrap();
+    let _ = ed.run_named("nb-run-cell", &Context::default());
+    let runs = asked_run_jobs(&mut ed);
+    assert_eq!(runs.len(), 2);
+    for (_, _, job) in &runs {
+        assert_eq!(job.cwd.as_deref(), Some(root.join("sub").as_path()));
+    }
+    let headers = header_lines(&ed);
+    assert_eq!(headers.len(), 3);
+    assert_eq!(sign_on(&ed, headers[1]), Some('⟳'));
+    assert_eq!(sign_on(&ed, headers[2]), Some('⟳'));
+
+    // The first finishes: the second still shows it runs.
+    let (by, first, _) = runs[0].clone();
+    finish_run(&mut ed, &wasm, by, first, 0, "A-OUT\n");
+    assert_ne!(sign_on(&ed, headers[1]), Some('⟳'));
+    assert_eq!(sign_on(&ed, headers[2]), Some('⟳'), "the second cell still runs");
+
+    // The second cell deleted while it runs: its output goes nowhere,
+    // not even after an undo brings the cell back.
+    let _ = ed.run_named("nb-delete-cell", &Context::default());
+    let (by, second, _) = runs[1].clone();
+    finish_run(&mut ed, &wasm, by, second, 0, "B-OUT\n");
+    assert!(output_panel(&ed).contains("A-OUT"), "{}", output_panel(&ed));
+    assert!(!output_panel(&ed).contains("B-OUT"), "{}", output_panel(&ed));
+    let _ = ed.run_named("undo", &Context::default());
+    wait_ms(&mut ed, &wasm, 200);
+    let doc = ed.view(view).unwrap().doc();
+    let saved = notebook_saved(&mut ed, doc);
+    assert!(!saved.to_string().contains("B-OUT"), "{saved:#}");
+    assert!(saved.to_string().contains("A-OUT"), "{saved:#}");
 }
 
 /// Answers a run [`asked_runs`] saw: it exited with `code`, printing
