@@ -1123,6 +1123,70 @@ fn opening_a_notebook_keeps_the_colab_kernel_label() {
     assert!(panel.contains("(kernel: Colab:Colab)"), "{panel}");
 }
 
+/// Opens [`NOTEBOOK`] as cells, jupyter loaded.
+fn open_notebook(ed: &mut Editor, wasm: &mut WasmPlugins) -> (flash_core::ViewId, flash_core::DocumentId) {
+    wasm.boot(ed);
+    load_jupyter(ed);
+    let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let doc = ed.view(view).unwrap().doc();
+    let _ = ed.flush_events();
+    wait_ms(ed, wasm, 0);
+    assert!(text(ed).starts_with("# %% [markdown]"), "{}", text(ed));
+    (view, doc)
+}
+
+/// Review of the notebook plugin: text typed above the first `# %%`
+/// header belonged to no cell, and a save dropped it from the `.ipynb`
+/// without a word; with a `{` first (a dict, a set), every save failed.
+/// It is a code cell of its own now, which gets a header when a cell
+/// goes above it or it moves down.
+#[test]
+fn text_above_the_first_cell_header_is_saved_as_a_cell() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    let (view, doc) = open_notebook(&mut ed, &mut wasm);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    press(&mut ed, "i");
+    type_text(&mut ed, "import os\n\n");
+    press(&mut ed, "esc");
+    let saved = notebook_saved(&mut ed, doc);
+    let cells = saved_cells(&saved);
+    assert_eq!(cells.len(), 3, "{saved:#}");
+    assert_eq!(saved["cells"][0]["cell_type"], "code");
+    assert_eq!(saved["cells"][0]["source"], serde_json::json!(["import os"]));
+    assert_eq!(cells[1..], [("intro".to_owned(), true, 0), ("plot".to_owned(), false, 2)]);
+    let id = cells[0].0.clone();
+
+    // Moved down below the Markdown cell, it gets a header and keeps its id.
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    let _ = ed.run_named("nb-move-cell-down", &Context::default());
+    assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
+    assert!(text(&ed).contains("# %% [code]\nimport os\n"), "{}", text(&ed));
+    let saved = notebook_saved(&mut ed, doc);
+    assert_eq!(saved["cells"][1]["source"], serde_json::json!(["import os"]), "{saved:#}");
+    assert_eq!(saved_cells(&saved)[1].0, id);
+    assert_eq!(saved["cells"].as_array().unwrap().len(), 3);
+
+    // A first cell that starts with `{` saves too; a cell inserted above
+    // it leaves it a cell of its own.
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    let (view, doc) = open_notebook(&mut ed, &mut wasm);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    press(&mut ed, "i");
+    type_text(&mut ed, "{1, 2}\n");
+    press(&mut ed, "esc");
+    let saved = notebook_saved(&mut ed, doc);
+    assert_eq!(saved["cells"][0]["source"], serde_json::json!(["{1, 2}"]), "{saved:#}");
+    assert_eq!(saved["cells"].as_array().unwrap().len(), 3);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    let _ = ed.run_named("nb-new-cell-above", &Context::default());
+    let saved = notebook_saved(&mut ed, doc);
+    let sources: Vec<_> = saved["cells"].as_array().unwrap().iter().map(|c| c["source"].clone()).collect();
+    assert_eq!(sources[..2], [serde_json::json!([]), serde_json::json!(["{1, 2}"])], "{saved:#}");
+    assert_eq!(sources.len(), 4);
+}
+
 /// The file named on the command line opens before the plugins boot: a
 /// notebook there is shown as cells once jupyter loads.
 #[test]
