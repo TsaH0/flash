@@ -1011,8 +1011,12 @@ fn open_current_ipynb(notify_non_json: bool) {
     }
     d::set_buffer_language("python");
     d::set_buffer_var("jupyter.active", "1");
-    let kernel = STATE.with(|st| st.borrow().kernel_short.clone());
-    d::set_global_var("jupyter.kernel", &kernel);
+    // The label of the kernel the cells run on: a kernel picked already
+    // (`:colab-use-as-kernel` too) keeps its own.
+    if d::get_global_var("jupyter.kernel").is_none_or(|k| k.is_empty()) {
+        let kernel = STATE.with(|st| st.borrow().kernel_short.clone());
+        d::set_global_var("jupyter.kernel", &kernel);
+    }
     // Drawn from a timer: on its own fuel, as a large notebook's
     // conversion takes much of one budget.
     schedule_refresh_in(0);
@@ -2030,11 +2034,8 @@ fn refresh_notebook(doc: u64, force: bool) {
     let (kernel_label, running_cell, outputs) = STATE.with(|st| {
         let st = st.borrow();
         let nb = st.notebooks.get(&doc);
-        let k = d::get_global_var("jupyter.kernel")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| st.kernel_short.clone());
         (
-            k,
+            kernel_label(&st),
             nb.and_then(|nb| nb.running_cell),
             nb.map(|nb| nb.outputs.clone()).unwrap_or_default(),
         )
@@ -2042,6 +2043,14 @@ fn refresh_notebook(doc: u64, force: bool) {
     let json = decorations_json(&cells, active_idx, running_cell, &outputs, &kernel_label);
     d::overlay_clear(NS_CELLS);
     d::decorate_lines_json(NS_CELLS, &json);
+}
+
+/// The name of the kernel the cells run on: as the status line shows it
+/// (Colab's when `:colab-use-as-kernel` chose it), else the one picked.
+fn kernel_label(st: &State) -> String {
+    d::get_global_var("jupyter.kernel")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| st.kernel_short.clone())
 }
 
 /// `n` in decimal, without the formatting machinery (slow interpreted,
@@ -2188,7 +2197,7 @@ fn decorations_json(
 fn format_output_panel_text(doc: Option<u64>) -> String {
     STATE.with(|st| {
         let st = st.borrow();
-        let mut s = format!("Jupyter Outputs  (kernel: {})\n", st.kernel_short);
+        let mut s = format!("Jupyter Outputs  (kernel: {})\n", kernel_label(&st));
         s.push_str("────────────────────────────────────────────────────────\n");
         let outputs = doc.and_then(|doc| st.notebooks.get(&doc)).map(|nb| &nb.outputs);
         let Some(outputs) = outputs.filter(|o| !o.is_empty()) else {
