@@ -1188,6 +1188,27 @@ fn text_above_the_first_cell_header_is_saved_as_a_cell() {
     assert_eq!(sources.len(), 4);
 }
 
+/// Review of the notebook plugin: on a blank line above the first cell
+/// header (in no cell), the redraw showed the first cell active, but the
+/// cell commands acted on the last one: `space n d` there deleted the
+/// last cell. They act on the cell the redraw shows, the first.
+#[test]
+fn cell_commands_above_the_first_header_act_on_the_first_cell() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    let (view, _doc) = open_notebook(&mut ed, &mut wasm);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    press(&mut ed, "i");
+    type_text(&mut ed, "\n\n");
+    press(&mut ed, "esc");
+    wait_ms(&mut ed, &wasm, 200);
+    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    let _ = ed.run_named("nb-delete-cell", &Context::default());
+    let now = text(&ed);
+    assert!(now.contains("print('hi')"), "the last cell stays:\n{now}");
+    assert!(!now.contains("# Title"), "the first cell goes:\n{now}");
+}
+
 /// Review of the notebook plugin: a cell header's kind was its first
 /// word, so a code cell's title made it another kind: `# %% raw data
 /// cleanup` (as VS Code and Spyder percent scripts title cells) was a Raw
