@@ -1428,12 +1428,21 @@ fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
     assert!(!status_row(&ed).contains("Colab:"), "{}", status_row(&ed));
 }
 
-/// A notebook of `cells` code cells of `lines` lines each.
-fn big_notebook(cells: usize, lines: usize) -> String {
+/// A notebook of `cells` code cells of `lines` lines each, each with an
+/// image output of `image_kb` KB (none for 0).
+fn big_notebook(cells: usize, lines: usize, image_kb: usize) -> String {
     let body: Vec<String> = (0..lines).map(|i| format!("x_{i} = {i} * 2\n")).collect();
+    let outputs = if image_kb == 0 {
+        serde_json::json!([])
+    } else {
+        serde_json::json!([{
+            "output_type": "display_data", "metadata": {},
+            "data": {"image/png": "A".repeat(image_kb * 1024), "text/plain": ["<Figure>"]},
+        }])
+    };
     let cell = serde_json::json!({
         "cell_type": "code", "execution_count": null, "metadata": {},
-        "outputs": [], "source": body,
+        "outputs": outputs, "source": body,
     });
     serde_json::json!({
         "cells": vec![cell; cells],
@@ -1469,12 +1478,12 @@ fn sign_on(ed: &Editor, line: usize) -> Option<char> {
 #[test]
 fn large_notebooks_open_as_cells_and_keys_stay_fast() {
     let budget_us = if cfg!(debug_assertions) { 20_000 } else { 200 };
-    for (cells, lines) in [(200, 20), (500, 40)] {
+    for (cells, lines, image_kb) in [(200, 20, 0), (500, 40, 0), (100, 20, 16)] {
         let mut ed = Editor::new_minimal(120, 40);
         let mut wasm = WasmPlugins::new(Default::default(), None);
         wasm.boot(&mut ed);
         load_jupyter(&mut ed);
-        let json = big_notebook(cells, lines);
+        let json = big_notebook(cells, lines, image_kb);
         let view = ed.open_document(Document::new(Text::from(json.as_str()), Some("big.ipynb".into())));
         let doc = ed.view(view).unwrap().doc();
         let _ = ed.flush_events();
@@ -1530,8 +1539,18 @@ fn large_notebooks_open_as_cells_and_keys_stay_fast() {
         wait_ms(&mut ed, &wasm, 0);
         assert_eq!(sign_on(&ed, last_header + 1), Some('▌'), "{cells}x{lines}: redrawn on return");
         assert_eq!(sign_on(&ed, header + 1), Some('│'));
+        // The cursor rests in another cell, nothing edited: redrawn with
+        // it active.
+        let at = ed.document(doc).unwrap().text().line_range(1).unwrap().start;
+        ed.set_selection(view, flash_core::Selection::point(at)).unwrap();
+        let _ = ed.flush_events();
+        let t = Instant::now();
+        wait_ms(&mut ed, &wasm, 50);
+        let active = t.elapsed();
+        assert_eq!(sign_on(&ed, 1), Some('▌'), "{cells}x{lines}: the first cell active");
+        assert_eq!(sign_on(&ed, last_header + 1), Some('│'));
         println!(
-            "notebook {cells}x{lines} ({} KB): open {open:?}, move {per_move:?}, key {per_key:?}, redraw {redraw:?}",
+            "notebook {cells}x{lines}, {image_kb} KB images ({} KB): open {open:?}, move {per_move:?}, key {per_key:?}, redraw {redraw:?}, cell change {active:?}",
             json.len() / 1024
         );
         assert!(per_move.as_micros() < budget_us, "a move took {per_move:?}");
