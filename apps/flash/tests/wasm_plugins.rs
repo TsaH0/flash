@@ -1101,6 +1101,7 @@ fn cell_ids_and_outputs_follow_their_cells_through_undo_and_typing() {
 #[test]
 fn opening_a_notebook_keeps_the_colab_kernel_label() {
     let mut ed = Editor::new_minimal(100, 30);
+    register_languages(&mut ed);
     ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\", \"colab\"]\n"));
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
@@ -1464,6 +1465,14 @@ fn rank_picker(ed: &mut Editor) {
     }
 }
 
+/// Registers the languages the app does at startup (a notebook's buffer
+/// is Python).
+fn register_languages(ed: &mut Editor) {
+    for info in flash_syntax::languages() {
+        ed.register_language(info, flash_core::Owner::BUILTIN).unwrap();
+    }
+}
+
 fn status_row(ed: &Editor) -> String {
     let mut renderer = flash_term::Renderer::new();
     let (grid, _) = renderer.compose_grid(ed, 0, true).expect("a screen");
@@ -1479,6 +1488,7 @@ fn status_row(ed: &Editor) -> String {
 #[test]
 fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
     let mut ed = Editor::new_minimal(200, 30);
+    register_languages(&mut ed);
     ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\"]\n"));
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
@@ -1494,6 +1504,33 @@ fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
     assert!(status_row(&ed).contains(" Colab:T4 "), "{}", status_row(&ed));
     ed.set_global_var("colab.active_hw", "").unwrap();
     assert!(!status_row(&ed).contains("Colab:"), "{}", status_row(&ed));
+}
+
+/// Review of the statusline plugin: once a notebook had opened, every
+/// buffer showed its kernel (` py:python3 `), a Rust file's or a
+/// Markdown note's too, though the kernel runs only Python cells. It
+/// shows in Python buffers now, notebooks among them.
+#[test]
+fn the_notebook_kernel_shows_only_in_python_buffers() {
+    let mut ed = Editor::new_minimal(200, 30);
+    register_languages(&mut ed);
+    ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\"]\n"));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
+
+    ed.open_document(Document::new(Text::from("fn main() {}\n"), Some("main.rs".into())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    assert!(!status_row(&ed).contains(" py:"), "{}", status_row(&ed));
+
+    ed.open_document(Document::new(Text::from("print(1)\n"), Some("run.py".into())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
 }
 
 /// A notebook of `cells` code cells of `lines` lines each, each with an

@@ -72,6 +72,16 @@ fn mode_colors(mode: &str) -> (ColorSpec, ColorSpec) {
     }
 }
 
+/// The notebook kernel's name, for a Python buffer (a notebook is one):
+/// the kernel is the editor's, set once a notebook opens, and runs no
+/// other language's cells.
+fn notebook_kernel(ctx: &StatuslineContext) -> Option<&String> {
+    if ctx.language.as_deref() != Some("python") {
+        return None;
+    }
+    ctx.vars.get("jupyter.kernel").filter(|s| !s.is_empty())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
     let raw = d::read_slice(ctx_ptr, ctx_len);
@@ -110,7 +120,7 @@ pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
                 true,
             ));
         }
-        if let Some(kernel) = ctx.vars.get("jupyter.kernel").filter(|s| !s.is_empty()) {
+        if let Some(kernel) = notebook_kernel(&ctx) {
             right.push(StatusSpan::styled(
                 format!(" py:{kernel} "),
                 Some(ColorSpec::Rgb { r: 125, g: 207, b: 255 }),
@@ -204,7 +214,7 @@ pub extern "C" fn flash_render_statusline(ctx_ptr: i32, ctx_len: i32) -> i64 {
                 true,
             ));
         }
-        if let Some(kernel) = ctx.vars.get("jupyter.kernel").filter(|s| !s.is_empty()) {
+        if let Some(kernel) = notebook_kernel(&ctx) {
             right.push(StatusSpan::styled(
                 format!(" py:{kernel} "),
                 Some(ColorSpec::Rgb { r: 125, g: 207, b: 255 }),
