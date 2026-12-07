@@ -1188,6 +1188,41 @@ fn text_above_the_first_cell_header_is_saved_as_a_cell() {
     assert_eq!(sources.len(), 4);
 }
 
+/// Review of the notebook plugin: a cell header's kind was its first
+/// word, so a code cell's title made it another kind: `# %% raw data
+/// cleanup` (as VS Code and Spyder percent scripts title cells) was a Raw
+/// cell, `# %% markdown export` a Markdown one, and a save wrote the code
+/// as text that never runs. The kind is a `[tag]` now, also after a
+/// title (`# %% Notes [markdown]`, as jupytext writes it), or the whole
+/// header's one word.
+#[test]
+fn a_cell_title_does_not_change_the_cell_kind() {
+    let mut ed = Editor::new_minimal(100, 30);
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    let (view, doc) = open_notebook(&mut ed, &mut wasm);
+    let end = text(&ed).chars().count();
+    ed.set_selection(view, flash_core::Selection::point(end)).unwrap();
+    press(&mut ed, "i");
+    type_text(
+        &mut ed,
+        "\n# %% raw data cleanup\nx = 1\n\n# %% markdown export\ny = 2\n\n# %% Notes [markdown]\n# hello\n\n# %% md\n# bye\n",
+    );
+    press(&mut ed, "esc");
+    let saved = notebook_saved(&mut ed, doc);
+    let cells: Vec<(String, serde_json::Value)> = saved["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["cell_type"].as_str().unwrap().to_owned(), c["source"].clone()))
+        .collect();
+    let cell = |kind: &str, src: &str| (kind.to_owned(), serde_json::json!([src]));
+    assert_eq!(
+        cells[2..],
+        [cell("code", "x = 1"), cell("code", "y = 2"), cell("markdown", "hello"), cell("markdown", "bye")],
+        "{saved:#}"
+    );
+}
+
 /// The file named on the command line opens before the plugins boot: a
 /// notebook there is shown as cells once jupyter loads.
 #[test]

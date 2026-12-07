@@ -902,7 +902,10 @@ agent-shell. A dock on the right holds the conversation.
 opens as `# %%` cells, each with a gutter sign, a header naming its type,
 execution count and kernel, and its output at the end of its last line;
 the `*notebook-output*` panel holds each run's full output. A `.py` file
-already in `# %%` form gets the same cell view with `nb-open`.
+already in `# %%` form gets the same cell view with `nb-open`. A header's
+type is its `[markdown]` (or `[md]`) or `[raw]` tag, also after a title
+(`# %% Notes [markdown]`); other words after `# %%` title a code cell
+(`# %% raw data` is code).
 - **Off by default:** `[plugins] enabled = ["jupyter", "colab"]` in
   `config.toml` boots them (after the keymap, so their keys are bound
   over it), or `:wasm-load jupyter` for this session. Off, the default

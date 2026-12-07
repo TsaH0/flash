@@ -856,17 +856,21 @@ fn notebook_doc_or_say() -> Option<u64> {
 }
 
 /// Parses percent-format cell headers: `# %% [code]`, `# %% [markdown]`, `# %% [raw]`, or bare `# %%`.
+///
+/// The kind is a `[tag]` among the words after `# %%` (jupytext writes
+/// one after a title: `# %% Intro [markdown]`), or the one word there.
+/// Other words are a code cell's title: `# %% raw data` is code.
 fn parse_header_line(line: &str) -> Option<CellKind> {
-    let trimmed = line.trim();
-    let rest = trimmed.strip_prefix("# %%")?;
-    let rest = rest.trim();
-    if rest.starts_with("[markdown]") || rest.starts_with("markdown") {
-        Some(CellKind::Markdown)
-    } else if rest.starts_with("[raw]") || rest.starts_with("raw") {
-        Some(CellKind::Raw)
-    } else {
-        Some(CellKind::Code)
-    }
+    let rest = line.trim().strip_prefix("# %%")?.trim();
+    let kind = |word: &str| match word {
+        "markdown" | "md" => Some(CellKind::Markdown),
+        "raw" => Some(CellKind::Raw),
+        _ => None,
+    };
+    let tagged = rest
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix('[')?.strip_suffix(']').and_then(kind));
+    Some(tagged.or_else(|| kind(rest)).unwrap_or(CellKind::Code))
 }
 
 fn parse_cells(text: &str) -> Vec<ParsedCell> {
