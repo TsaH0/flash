@@ -1839,9 +1839,14 @@ const PY_DISCOVER_ENVS: &str = r#"
 import json, os, shutil, subprocess, sys
 seen = set()
 def emit(short, label, path):
-    if not path or path in seen or not os.path.isfile(path):
+    if not path or not os.path.isfile(path):
         return
-    seen.add(path)
+    # Not by its real path alone: a venv's python is a symlink to the one
+    # it was made from, and only its own directory makes it the venv's.
+    key = (os.path.realpath(os.path.dirname(path)), os.path.realpath(path))
+    if key in seen:
+        return
+    seen.add(key)
     print(f"{short}\t{label}\t{path}")
 
 cwd = os.getcwd()
@@ -1853,7 +1858,7 @@ for name in ('.venv', 'venv', 'env', '.env', '.conda'):
 for exe in ('python3', 'python'):
     p = shutil.which(exe)
     if p:
-        emit(exe, f"🐍 {exe} (PATH) — {p}", os.path.realpath(p))
+        emit(exe, f"🐍 {exe} (PATH) — {p}", p)
 
 conda_list = os.path.expanduser('~/.conda/environments.txt')
 if os.path.isfile(conda_list):
