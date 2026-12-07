@@ -939,7 +939,7 @@ fn a_plugin_call_is_answered_to_its_ticket_beside_the_editors_own() {
 /// A completion item a server resolves lazily (`resolveProvider`).
 fn lazy_item(label: &str) -> CompletionItem {
     let mut it = item(label, None);
-    it.resolve_data = Some(serde_json::json!({ "label": label }));
+    it.resolve_data = Some(serde_json::json!({ "label": label }).into());
     it.resolved = false;
     it
 }
@@ -1012,7 +1012,10 @@ fn an_accepted_items_import_waits_for_its_resolve() {
     press(&mut ed, "esc");
     let mut resolved = item("vector", None);
     resolved.additional = vec![(0..0, "use vector;\n".into())];
-    let fx = ed.lsp_reply(reply(&first[0], ReplyBody::ResolvedCompletion(resolved)));
+    let fx = ed.lsp_reply(reply(
+        &first[0],
+        ReplyBody::ResolvedCompletion(Box::new(resolved)),
+    ));
     assert!(fx.text);
     assert_eq!(text(&ed, doc), "use vector;\nlet x = vector v\n");
     assert!(ed.cursor_position(view).is_some());

@@ -63,7 +63,7 @@ pub(crate) struct PendingResolve {
     label: String,
     /// The item's `data` as sent: tells apart items that share a label
     /// (overloads), so only the asked one is patched.
-    data: serde_json::Value,
+    data: std::sync::Arc<serde_json::Value>,
     /// Set when the user already accepted the item before resolve returned,
     /// so its `additionalTextEdits` (auto-import) apply on arrival.
     apply_on_arrive: bool,
@@ -1115,7 +1115,7 @@ impl Editor {
         rev: Revision,
         at: usize,
         label: String,
-        raw: serde_json::Value,
+        raw: std::sync::Arc<serde_json::Value>,
         apply_on_arrive: bool,
     ) -> bool {
         /// More accepted-but-unresolved items than this drop the oldest.
@@ -1148,7 +1148,7 @@ impl Editor {
             revision: rev,
             offset: at,
             kind: CallKind::CompletionResolve {
-                item: Box::new(raw.clone()),
+                item: Box::new((*raw).clone()),
             },
         }));
         self.lsp_resolve.push(PendingResolve {
