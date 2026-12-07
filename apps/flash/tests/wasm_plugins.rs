@@ -1094,6 +1094,35 @@ fn cell_ids_and_outputs_follow_their_cells_through_undo_and_typing() {
     assert_ne!(cells[0].0, "plot");
 }
 
+/// Review of the notebook plugin: opening a notebook set the kernel
+/// label back to the local Python, though `:colab-use-as-kernel` had
+/// put the notebooks' kernel on Colab: the statusline said ` py:python3 `
+/// while cells ran on Colab. The label stays as the kernel is now.
+#[test]
+fn opening_a_notebook_keeps_the_colab_kernel_label() {
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\", \"colab\"]\n"));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let _ = ed.run_named("colab-use-as-kernel", &Context::default());
+    assert_eq!(ed.get_global_var("jupyter.kernel"), Some("Colab:Colab"));
+    ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
+    let _ = ed.flush_events();
+    wait_ms(&mut ed, &wasm, 0);
+    assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
+    assert_eq!(ed.get_global_var("jupyter.kernel"), Some("Colab:Colab"));
+    assert_eq!(ed.get_global_var("jupyter.backend"), Some("colab:default"));
+    assert!(status_row(&ed).contains(" py:Colab:Colab "), "{}", status_row(&ed));
+    // The output panel names it too.
+    let _ = ed.run_named("nb-toggle-output", &Context::default());
+    let panel = ed
+        .documents()
+        .find(|(_, d)| d.text().to_string().starts_with("Jupyter Outputs"))
+        .map(|(_, d)| d.text().to_string())
+        .expect("the output panel's text");
+    assert!(panel.contains("(kernel: Colab:Colab)"), "{panel}");
+}
+
 /// The file named on the command line opens before the plugins boot: a
 /// notebook there is shown as cells once jupyter loads.
 #[test]
