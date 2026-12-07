@@ -431,6 +431,9 @@ struct State {
     refresh_timer: Option<u64>,
     /// Whether that redraw is due at once.
     refresh_now: bool,
+    /// Whether that redraw only shows another cell active (the cursor
+    /// moved; nothing was edited): it draws the cells found last.
+    refresh_active: bool,
     /// A notebook to show as cells, and the timer that will.
     open_timer: Option<(u64, u64)>,
 }
@@ -450,6 +453,7 @@ impl State {
             bounds: None,
             refresh_timer: None,
             refresh_now: false,
+            refresh_active: false,
             open_timer: None,
         }
     }
@@ -576,7 +580,7 @@ pub extern "C" fn flash_on_event(cb_id: u32, _payload_ptr: i32, _payload_len: i3
             }
         }
         EV_EDIT if is_nb => schedule_refresh(),
-        EV_SELECTION if is_nb => refresh_notebook(doc, false),
+        EV_SELECTION if is_nb => refresh_notebook(doc, Redraw::Move),
         _ => {}
     }
     0
@@ -618,15 +622,17 @@ pub extern "C" fn flash_on_timer(timer_id: i64) -> i32 {
     }
     let refresh = STATE.with(|st| {
         let mut st = st.borrow_mut();
-        let due = st.refresh_timer == Some(id);
-        if due {
-            st.refresh_timer = None;
-            st.refresh_now = false;
+        if st.refresh_timer != Some(id) {
+            return None;
         }
-        due
+        st.refresh_timer = None;
+        st.refresh_now = false;
+        Some(if std::mem::take(&mut st.refresh_active) { Redraw::Active } else { Redraw::Full })
     });
-    if refresh {
-        refresh_decorations(true);
+    if let Some(how) = refresh
+        && let Some(doc) = notebook_doc()
+    {
+        refresh_notebook(doc, how);
     }
     0
 }
@@ -2018,6 +2024,7 @@ fn cancel_refresh() {
     let old = STATE.with(|st| {
         let mut st = st.borrow_mut();
         st.refresh_now = false;
+        st.refresh_active = false;
         st.refresh_timer.take()
     });
     if let Some(id) = old {
@@ -2041,6 +2048,23 @@ fn schedule_refresh_in(ms: u64) {
     }
 }
 
+/// The cursor rests in another cell: the cells found last are drawn
+/// again with it active, in [`ACTIVE_CELL_REDRAW_MS`] (a redraw waiting
+/// already does it).
+fn schedule_active_redraw() {
+    if STATE.with(|st| st.borrow().refresh_timer.is_some()) {
+        return;
+    }
+    let id = d::add_timer(ACTIVE_CELL_REDRAW_MS, false);
+    if id > 0 {
+        STATE.with(|st| {
+            let mut st = st.borrow_mut();
+            st.refresh_timer = Some(id as u64);
+            st.refresh_active = true;
+        });
+    }
+}
+
 /// Redraws the cell decorations of the focused buffer, if it is a notebook
 /// (only it: `decorate_lines` draws on the focused buffer). With `force`,
 /// the cells are found again in the text; without, as on a cursor move,
@@ -2048,69 +2072,88 @@ fn schedule_refresh_in(ms: u64) {
 /// a redraw: a move copies no text and draws nothing.
 fn refresh_decorations(force: bool) {
     if let Some(doc) = notebook_doc() {
-        refresh_notebook(doc, force);
+        refresh_notebook(doc, if force { Redraw::Full } else { Redraw::Move });
     }
 }
 
+/// What a redraw of a notebook's cells does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Redraw {
+    /// A cursor move: finds the cursor's cell in the cells found last, and
+    /// if it is another cell, schedules an [`Redraw::Active`] redraw.
+    Move,
+    /// Draws the cells found last (nothing was edited since), with the
+    /// cursor's cell active.
+    Active,
+    /// Finds the cells again in the text, and draws them.
+    Full,
+}
+
 /// [`refresh_decorations`] for `doc`, the focused buffer, a notebook.
-fn refresh_notebook(doc: u64, force: bool) {
-    let cached = if force {
-        None
-    } else {
-        STATE.with(|st| {
+fn refresh_notebook(doc: u64, how: Redraw) {
+    if how == Redraw::Move {
+        // No text copied, no cell found again: this runs on every key.
+        // An edit waits to be redrawn (typing): that redraw follows the
+        // cursor, and the cursor is not even asked for.
+        let (waiting, known) = STATE.with(|st| {
             let st = st.borrow();
-            // An edit waits to be redrawn: that redraw follows the cursor.
-            if st.refresh_timer.is_some() {
-                return Some(None);
+            (st.refresh_timer.is_some(), st.bounds.as_ref().is_some_and(|(d, _)| *d == doc))
+        });
+        if waiting {
+            return;
+        }
+        let line = if known { cur_cursor_line() } else { 0 };
+        let moved = STATE.with(|st| {
+            let mut guard = st.borrow_mut();
+            let st = &mut *guard;
+            let (d, cells) = st.bounds.as_ref()?;
+            if *d != doc {
+                return None;
             }
-            st.bounds.as_ref().filter(|(d, _)| *d == doc).map(|(_, b)| Some(b.clone()))
-        })
-    };
-    let cells = match cached {
-        Some(Some(cells)) => cells,
-        Some(None) => return,
-        None => {
-            cancel_refresh();
-            let cells = cell_bounds(&d::buffer_text());
-            sync_cells(doc, &cells.iter().map(|c| c.sig).collect::<Vec<_>>());
-            STATE.with(|st| st.borrow_mut().bounds = Some((doc, cells.clone())));
-            cells
+            let active = (doc, cell_at_line(cells, line));
+            let moved = st.last_active_cell != Some(active);
+            st.last_active_cell = Some(active);
+            Some(moved)
+        });
+        match moved {
+            // The cursor went into another cell: redrawn once it rests, so
+            // a held key through a long notebook does not redraw every cell
+            // it passes.
+            Some(true) => schedule_active_redraw(),
+            Some(false) => {}
+            // No cells found yet for this notebook: found on the command
+            // budget (an event's is for a frame).
+            None => schedule_refresh_in(0),
         }
-    };
-    let active_idx = cell_at_line(&cells, cur_cursor_line());
-
-    let unchanged = STATE.with(|st| {
-        let mut st = st.borrow_mut();
-        if !force && st.last_active_cell == Some((doc, active_idx)) {
-            true
-        } else {
-            st.last_active_cell = Some((doc, active_idx));
-            false
-        }
-    });
-    if unchanged {
         return;
     }
-    if !force {
-        // The cursor went into another cell: redrawn once it rests, so a
-        // held key through a long notebook does not redraw every cell
-        // it passes.
-        schedule_refresh_in(ACTIVE_CELL_REDRAW_MS);
-        return;
+    let line = cur_cursor_line();
+    let cached = how == Redraw::Active
+        && STATE.with(|st| st.borrow().bounds.as_ref().is_some_and(|(d, _)| *d == doc));
+    if !cached {
+        cancel_refresh();
+        let cells = cell_bounds(&d::buffer_text());
+        sync_cells(doc, &cells.iter().map(|c| c.sig).collect::<Vec<_>>());
+        STATE.with(|st| st.borrow_mut().bounds = Some((doc, cells)));
     }
-
-    let (kernel_label, running, outputs) = STATE.with(|st| {
-        let st = st.borrow();
-        let nb = st.notebooks.get(&doc);
-        (
-            kernel_label(&st),
-            running_cells(&st, doc),
-            nb.map(|nb| nb.outputs.clone()).unwrap_or_default(),
-        )
+    // Drawn from the state in place: a notebook's outputs (images too)
+    // are not copied for it.
+    let no_outputs = HashMap::new();
+    let json = STATE.with(|st| {
+        let mut guard = st.borrow_mut();
+        let st = &mut *guard;
+        let (_, cells) = st.bounds.as_ref()?;
+        let active = cell_at_line(cells, line);
+        st.last_active_cell = Some((doc, active));
+        let st = &*st;
+        let outputs = st.notebooks.get(&doc).map_or(&no_outputs, |nb| &nb.outputs);
+        let running = running_cells(st, doc);
+        Some(decorations_json(cells, active, &running, outputs, &kernel_label(st)))
     });
-    let json = decorations_json(&cells, active_idx, &running, &outputs, &kernel_label);
-    d::overlay_clear(NS_CELLS);
-    d::decorate_lines_json(NS_CELLS, &json);
+    if let Some(json) = json {
+        d::overlay_clear(NS_CELLS);
+        d::decorate_lines_json(NS_CELLS, &json);
+    }
 }
 
 /// The cells of notebook `doc` that run now (each run its own process,
