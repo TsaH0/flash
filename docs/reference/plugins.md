@@ -940,7 +940,8 @@ already in `# %%` form gets the same cell view with `nb-open`.
   `colab-console`, `colab-ssh`, `colab-install`, `colab-drivemount`,
   `colab-ls`, `colab-upload`, `colab-download`, `colab-url`,
   `colab-auth-gcp`, `colab-logout`, `colab-toggle-output`.
-- **The status line** shows ` py:<kernel> ` while a notebook is open, and
+- **The status line** shows ` py:<kernel> ` in a notebook (and any Python
+  buffer, once a notebook has opened), and
   ` Colab:<hardware> ` while a Colab runtime is connected.
 - **Grants:** `fs.read:.` and the programs each runs: `python3`,
   `python`, `colab` (jupyter); `colab`, `gcloud` (colab). Google's
