@@ -1,6 +1,5 @@
--- Noctalia's live colors (Stage 13d D5), as the owner's Neovim
--- `theme.lua`: the generated palette applied as this plugin's theme
--- layer, again 150 ms after the palette file changes and when the
+-- Noctalia's live colors: the generated palette applied as this plugin's
+-- theme layer, again 150 ms after the palette file changes and when the
 -- terminal regains the focus; a palette caught mid-write keeps the last
 -- good colors. `:noctalia-reload` forces it.
 

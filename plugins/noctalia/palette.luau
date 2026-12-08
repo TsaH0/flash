@@ -1,6 +1,5 @@
--- The Noctalia palette (Stage 13d D5): parsed from the generated
--- `palette.lua` (lines `key = "#rrggbb",`), and mapped onto Flash's
--- scopes as the Neovim colorscheme maps it onto highlight groups.
+-- Map the generated Noctalia `palette.lua` (lines `key = "#rrggbb",`)
+-- onto Flash's UI and syntax scopes.
 
 local M = {}
 
@@ -26,13 +25,15 @@ function M.parse(text: string): ({ [string]: string }?, string?)
     return c, nil
 end
 
--- `fg` over `bg` at `alpha`, as `#rrggbb`.
-function M.blend(fg: string, bg: string, alpha: number): string
+-- Move from `base` toward `target`; a negative amount extends the ramp
+-- in the opposite direction, clamping each channel at the RGB limits.
+local function tone(base: string, target: string, amount: number): string
     local out = "#"
     for i = 2, 6, 2 do
-        local f = tonumber(string.sub(fg, i, i + 1), 16)
-        local b = tonumber(string.sub(bg, i, i + 1), 16)
-        out ..= string.format("%02x", math.floor(f * alpha + b * (1 - alpha) + 0.5))
+        local b = tonumber(string.sub(base, i, i + 1), 16)
+        local t = tonumber(string.sub(target, i, i + 1), 16)
+        local channel = math.floor(b + (t - b) * amount + 0.5)
+        out ..= string.format("%02x", math.clamp(channel, 0, 255))
     end
     return out
 end
@@ -42,17 +43,19 @@ function M.scopes(c: { [string]: string })
     local function s(fg: string?, bg: string?, ...: string)
         return { fg = fg, bg = bg, modifiers = { ... } }
     end
+    -- Leave the canvas on the terminal background; tint selections and popups.
+    local highest = tone(c.high, c.surface, -1)
     return {
-        ["ui.text"] = s(c.fg, c.bg),
-        ["ui.selection"] = s(nil, M.blend(c.primary, c.bg, 0.25)),
-        ["ui.selection.primary"] = s(nil, M.blend(c.primary, c.bg, 0.35)),
-        ["ui.cursor"] = s(c.bg, c.primary),
+        ["ui.text"] = s(c.fg),
+        ["ui.selection"] = s(nil, highest),
+        ["ui.selection.primary"] = s(c.on_primary_container, c.primary_container),
+        ["ui.cursor"] = s(c.on_primary, c.primary),
         ["ui.search"] = s(c.on_secondary, c.secondary),
         ["ui.yank"] = s(c.on_tertiary, c.tertiary),
         ["ui.cursor-word"] = s(nil, c.surface),
-        ["ui.panel.border"] = s(c.border, c.low),
-        ["ui.panel.title"] = s(c.primary, c.low, "bold"),
-        ["ui.panel.footer"] = s(c.outline, c.low),
+        ["ui.panel.border"] = s(c.outline, c.surface),
+        ["ui.panel.title"] = s(c.primary, c.surface, "bold"),
+        ["ui.panel.footer"] = s(c.outline, c.surface),
         ["ui.cursor-line"] = s(nil, c.low),
         ["ui.sign.added"] = s(c.green),
         ["ui.sign.changed"] = s(c.primary),
@@ -67,12 +70,12 @@ function M.scopes(c: { [string]: string })
         ["ui.todo.note"] = s(c.primary, nil, "bold"),
         ["ui.compile.error"] = s(c.error, nil, "underline"),
         ["ui.compile.current"] = s(c.error, nil, "bold", "underline"),
-        ["ui.statusline"] = s(c.fg, c.surface),
-        ["ui.prompt"] = s(c.fg, c.bg),
+        ["ui.statusline"] = s(c.muted, c.surface),
+        ["ui.prompt"] = s(c.fg),
         ["ui.separator"] = s(c.border),
-        ["ui.popup"] = s(c.fg, c.low),
-        ["ui.popup.selected"] = s(c.on_primary, c.primary, "bold"),
-        ["ui.popup.border"] = s(c.border, c.low),
+        ["ui.popup"] = s(c.fg, c.surface),
+        ["ui.popup.selected"] = s(c.on_primary_container, c.primary_container, "bold"),
+        ["ui.popup.border"] = s(c.outline, c.surface),
         ["ui.linenr"] = s(c.outline),
         ["ui.linenr.selected"] = s(c.primary, nil, "bold"),
         ["ui.virtual.jump-label"] = s(c.on_tertiary, c.tertiary, "bold"),
@@ -81,33 +84,32 @@ function M.scopes(c: { [string]: string })
         ["diagnostic.warning"] = s(c.yellow),
         ["diagnostic.info"] = s(c.primary),
         ["diagnostic.hint"] = s(c.secondary),
-        ["syntax.keyword"] = s(c.secondary),
-        ["syntax.keyword.return"] = s(c.secondary, nil, "italic"),
+        ["syntax.keyword"] = s(c.primary, nil, "bold"),
+        ["syntax.keyword.conditional"] = s(c.tertiary, nil, "bold", "italic"),
         ["syntax.string"] = s(c.tertiary),
-        ["syntax.string.special.key"] = s(c.primary),
-        ["syntax.escape"] = s(c.secondary),
+        ["syntax.string.special.key"] = s(c.tertiary),
+        ["syntax.escape"] = s(c.tertiary),
         ["syntax.comment"] = s(c.outline, nil, "italic"),
-        ["syntax.function"] = s(c.primary),
-        ["syntax.function.builtin"] = s(c.primary, nil, "italic"),
+        ["syntax.function"] = s(c.tertiary),
+        ["syntax.function.builtin"] = s(c.tertiary),
         ["syntax.function.macro"] = s(c.tertiary),
         ["syntax.type"] = s(c.primary),
-        ["syntax.type.builtin"] = s(c.primary, nil, "italic"),
-        ["syntax.constructor"] = s(c.primary),
-        ["syntax.constant"] = s(c.tertiary),
-        ["syntax.constant.builtin"] = s(c.tertiary, nil, "bold"),
-        ["syntax.number"] = s(c.tertiary),
-        ["syntax.boolean"] = s(c.tertiary),
-        ["syntax.attribute"] = s(c.tertiary),
+        ["syntax.type.builtin"] = s(c.primary),
+        ["syntax.constructor"] = s(c.tertiary),
+        ["syntax.constant"] = s(c.secondary),
+        ["syntax.number"] = s(c.secondary),
+        ["syntax.boolean"] = s(c.secondary),
+        ["syntax.attribute"] = s(c.primary, nil, "bold"),
         ["syntax.label"] = s(c.secondary),
         ["syntax.variable"] = s(c.fg),
-        ["syntax.variable.builtin"] = s(c.error),
-        ["syntax.variable.parameter"] = s(c.secondary),
-        ["syntax.property"] = s(c.fg),
-        ["syntax.module"] = s(c.primary),
-        ["syntax.operator"] = s(c.secondary),
-        ["syntax.punctuation"] = s(c.muted),
-        ["syntax.punctuation.special"] = s(c.secondary),
-        ["syntax.tag"] = s(c.primary),
+        ["syntax.variable.builtin"] = s(c.secondary),
+        ["syntax.variable.parameter"] = s(c.muted, nil, "italic"),
+        ["syntax.property"] = s(c.primary),
+        ["syntax.module"] = s(c.secondary, nil, "italic"),
+        ["syntax.namespace"] = s(c.secondary, nil, "italic"),
+        ["syntax.operator"] = s(c.secondary, nil, "bold"),
+        ["syntax.punctuation"] = s(c.outline),
+        ["syntax.tag"] = s(c.secondary),
     }
 end
 
