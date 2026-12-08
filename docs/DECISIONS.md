@@ -203,3 +203,33 @@ stay off until asked for. `terminal_send` could otherwise type into the
 user's own shell, past the plugin's `run:` grants. The statusline memo is
 keyed on its context, so variables in the context keep an unchanged frame
 free of WASM calls and make a changed one render again.
+
+## ADR-014: Performance Budgets as Release-Mode Tests (2026-12-09)
+**Status:** Accepted
+**Decision:** `apps/flash/tests/budgets.rs` turns the guardrails into six
+tests that fail when a limit is exceeded. They measure process CPU time
+(`CLOCK_PROCESS_CPUTIME_ID` through rustix; wall-clock time where there is
+none) and the test thread's live heap bytes (a counting global allocator),
+and hold one lock so no other test's work lands in a sample. Limits are
+release-build limits: a debug build skips the tests.
+
+| Test | Limit |
+| --- | --- |
+| `budget_cold_boot_default_wasm` | minimal core + default WASM plugins + first frame, empty buffer and a 10,000-line Rust file: 15 ms each (target 10 ms) |
+| `budget_large_file_1m_lines` | 500 motions and 100 typed characters in a 1,000,000-line buffer, each handled and drawn: p99 200 µs; heap growth 4 MB |
+| `budget_large_file_100mb` | a 100 MB file: jumps to its middle and end, and 200 edits there: 1 ms each |
+| `budget_500_open_buffers` | switching buffers among 500: p99 200 µs; ranking the buffer picker per typed character: 5 ms |
+| `budget_session_leak_cycle` | 200 rounds of owner register → open → edit → undo/redo → split → close → `remove_owner`: 4 KB retained per round after warm-up |
+| `budget_highlight_20k_reparse` | an edit in a 20,000-line Rust file, re-parsed incrementally and its window re-highlighted: p95 8 ms |
+
+`FLASH_BUDGETS=report` prints every measurement against its limit; a
+failing test prints its table either way.
+**Rationale:** The benchmarks in `bench/` record what things cost but
+fail nothing, so a regression shows only when someone reads a table.
+Process CPU time does not grow when the machine is busy the way wall-clock
+time does, which keeps the limits tight without making the tests flaky.
+A keystroke here includes drawing its frame, because that is what the
+user waits for. The leak budget counts the bytes a round leaves allocated
+rather than RSS, which an allocator keeps after a free; what it finds
+today (about 20 B a round) is the owner table, whose numbers are never
+reused by design.

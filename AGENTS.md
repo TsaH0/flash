@@ -78,6 +78,14 @@ cargo test -p flash --test wasm_plugins --release -- --nocapture
 ```
 > Tip: If linking with full LTO is slow in constrained environments, use `--config 'profile.release.lto="thin"'`.
 
+### Run the performance budgets (release builds; ADR-014)
+```bash
+FLASH_BUDGETS=report cargo test -p flash --test budgets --release -- --nocapture
+```
+Process CPU-time and heap limits for boot, keystrokes on 1M-line and
+100 MB files, 500 buffers, incremental re-highlighting, and owner/buffer
+lifecycle leaks. A failing budget prints its table.
+
 ### Run unit tests across the workspace
 ```bash
 cargo test -p flash-core

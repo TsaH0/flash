@@ -43,5 +43,8 @@
   bundled WASM modules, keymap switching, owner cleanup, and Luau coexistence.
 - `cargo test --locked -p flash-syntax` checks grammars, query precedence,
   and highlight coverage.
+- `cargo test --locked -p flash --test budgets --release` fails when boot,
+  keystroke, large-file, many-buffer, re-highlight or leak budgets are
+  exceeded (ADR-014); `FLASH_BUDGETS=report` prints every measurement.
 - [Recorded benchmark results](../bench/results/README.md) describe the
   timing setup and baseline measurements; they are not release guarantees.
