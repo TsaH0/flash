@@ -310,8 +310,9 @@ fn line_ending_detection() {
     assert_eq!(detect("a\r\nb\r\nc\n"), LineEnding::Crlf);
     assert_eq!(detect("a\r\nb\n"), LineEnding::Lf, "ties go to LF");
     assert_eq!(detect("\r\r\n"), LineEnding::Crlf);
-    // Long enough that chunk boundaries fall between '\r' and '\n'
-    // (especially with `small-chunks`).
+    // Long enough to span many chunks (especially with `small-chunks`).
+    // Ropey never splits a CRLF pair between chunks, so detection need not
+    // see one split (it still handles a split if a rope ever makes one).
     let long = "abcdefg\r\n".repeat(500);
     assert_eq!(detect(&long), LineEnding::Crlf);
     let text = Text::from(long.as_str());
@@ -322,9 +323,7 @@ fn line_ending_detection() {
             Some(*end)
         })
         .any(|end| end < long.len() && long.as_bytes()[end - 1] == b'\r');
-    if cfg!(feature = "small-chunks") {
-        assert!(crlf_split, "fixture must split a CRLF across chunks");
-    }
+    assert!(!crlf_split, "ropey keeps each CRLF in one chunk");
     assert_eq!(LineEnding::Crlf.as_str(), "\r\n");
     assert_eq!(LineEnding::Lf.as_str(), "\n");
     assert_eq!(
