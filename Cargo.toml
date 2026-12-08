@@ -24,7 +24,7 @@ flash-lsp = { path = "crates/flash-lsp" }
 flash-pick = { path = "crates/flash-pick" }
 flash-plugin = { path = "crates/flash-plugin" }
 flash-wasm = { path = "crates/flash-wasm" }
-wasmi = "0.40"
+wasmi = "2.0.5"
 # Document text (flash_core::Text). Pinned exactly (a beta, and Text's
 # line model and validation are written against this version's behaviour,
 # docs/PLAN.md section 2.3). Only `'\n'` breaks a line (`metric_lines_lf`):
@@ -112,6 +112,25 @@ opt-level = 3
 debug-assertions = false
 
 [profile.dev.package.str_indices]
+opt-level = 3
+
+# WASM plugins are compiled when they load (flash-wasm: eager
+# translation) and run interpreted: unoptimized, a dev build's boot and
+# plugin hooks are several times slower than a release build's, enough to
+# trip the dev test suite's timing budgets.
+[profile.dev.package.wasmi]
+opt-level = 3
+
+[profile.dev.package.wasmi_core]
+opt-level = 3
+
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+
+[profile.dev.package.wasmi_collections]
+opt-level = 3
+
+[profile.dev.package.wasmparser]
 opt-level = 3
 
 [profile.bench]

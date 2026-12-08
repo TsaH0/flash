@@ -156,8 +156,9 @@ Notes on the v2 imports:
   chosen, a buffer shown), `buffer` (or `open`, `close`), `save`, `focus`
   (the terminal's focus), `resize`, `diagnostics`, `pending`, `plugin`.
 - Fuel: commands, timers, answers (`flash_on_pick`, `flash_on_run`, …) and
-  `flash_on_save` run on the command budget (50M instructions by default);
-  `flash_on_event` and the render callbacks run on the per-frame budget (2M).
+  `flash_on_save` run on the command budget (125M Wasm operators by
+  default); `flash_on_event` and the render callbacks run on the per-frame
+  budget (5M).
   An event fires on every key, and a trap there is silent: do heavy work
   (converting a whole buffer, redrawing every line) from a timer
   (`add_timer(0, false)`), as the jupyter plugin does.

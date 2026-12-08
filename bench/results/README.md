@@ -26,3 +26,29 @@ are machine-dependent and are not pass/fail thresholds.
 | WASM command-line render (1,000-call avg, cached) | 0.036 µs | Unchanged prompt kind and input: no WASM call |
 
 Raw structured numbers are stored in [`wasm-latency.json`](./wasm-latency.json).
+
+## wasmi 0.40 → 2.0.5
+
+Same machine, release builds of `main` (wasmi 0.40) and the upgrade
+(wasmi 2.0.5, eager compilation), alternated 7 times. Medians:
+
+| Metric | wasmi 0.40 | wasmi 2.0.5 | Change |
+| --- | ---: | ---: | ---: |
+| WASM statusline render (1,000-call avg, uncached) | 64.9 µs | 45.5 µs | −30% |
+| Neovim `dd` WASM command chain | 21 µs | 21 µs | same |
+| 6-plugin WASM boot | 6.8 ms | 8.1 ms | +18% |
+| WASM statusline render (first call) | 244 µs | 626 µs | one-time |
+| Notebook 500×40: open | 53.1 ms | 34.2 ms | −36% |
+| Notebook 500×40: redraw | 33.6 ms | 24.6 ms | −27% |
+| Notebook 500×40: cell change | 21.1 ms | 15.6 ms | −26% |
+| Notebook 100×20 with 16 KB images: open | 23.2 ms | 15.1 ms | −35% |
+
+wasmi 2 charges fuel per Wasm operator rather than per fused register
+instruction, so the same work costs about 2.5× the fuel. The heaviest call
+in the test suite used 28.4M of the 50M command budget on 0.40 and 71.2M on
+2.0. The default budgets were raised 2.5× (125M command, 5M render) to keep
+the same headroom.
+
+A dev build now compiles wasmi and its parser optimized. A debug build
+boots its plugins in 15–20 ms instead of 55 ms on 0.40 (84 ms on 2.0
+without the optimization).
