@@ -301,7 +301,8 @@ fn move_graphemes_across_chunks_with_long_context() {
 
 #[test]
 fn move_graphemes_after_edits() {
-    // Edits split and merge leaves; motion must cross every chunk edge.
+    // Edits split leaves into gap buffers with two chunks each; motion must
+    // see both sides.
     let mut s = "fn main() { println!(\"héllo 😀\"); }\n".repeat(400);
     let mut t = Text::from(s.as_str());
     for i in 0..50 {
@@ -344,59 +345,12 @@ fn chunks_cover_text_and_are_never_empty() {
     assert_eq!(sub.chunks().collect::<String>(), &s[5..s.len() - 4]);
 }
 
-/// Ropey's chunk iterator is a cursor, not double-ended: `Chunks` pairs a
-/// forward and a backward one. Mixed from both ends, on whole texts and on
-/// slices that start and end inside chunks, each byte comes out once.
-#[test]
-fn chunks_from_both_ends_meet_without_overlap() {
-    let mut s = "line one\né老😀\n".repeat(700);
-    let mut t = Text::from(s.as_str());
-    for i in 0..25 {
-        let at = (i * 3_331) % s.len();
-        let at = (0..=at).rev().find(|&o| s.is_char_boundary(o)).unwrap();
-        t.insert(at, "ab\r\n").unwrap();
-        s.insert_str(at, "ab\r\n");
-    }
-    let bound = |o: usize| (0..=o).rev().find(|&o| s.is_char_boundary(o)).unwrap();
-    let ranges = [
-        0..s.len(),
-        bound(5)..bound(s.len() - 7),
-        bound(1_000)..bound(1_003),
-    ];
-    for range in ranges {
-        let want = &s[range.clone()];
-        let slice = t.slice(range.clone()).unwrap();
-        for pattern in [&[true][..], &[false], &[true, false], &[false, false, true]] {
-            let mut chunks = slice.chunks();
-            let (mut front, mut back) = (String::new(), Vec::new());
-            for &forward in pattern.iter().cycle() {
-                let next = if forward {
-                    chunks.next()
-                } else {
-                    chunks.next_back()
-                };
-                match next {
-                    Some(c) if forward => front.push_str(c),
-                    Some(c) => back.push(c),
-                    None => break,
-                }
-            }
-            assert!(chunks.next().is_none() && chunks.next_back().is_none());
-            back.reverse();
-            front.push_str(&back.concat());
-            assert_eq!(front, want, "{range:?} {pattern:?}");
-        }
-    }
-    assert_eq!(Text::new().chunks().next_back(), None);
-    assert_eq!(Text::from("x").slice(1..1).unwrap().chunks().count(), 0);
-}
-
 #[test]
 fn chunk_at_returns_the_chunk_containing_each_byte() {
-    // Pins ropey's `chunk` lookup behind `Text::chunk_containing`,
-    // especially at leaf edges (a byte there is in the chunk it starts),
-    // so a ropey upgrade that changes it fails here rather than only
-    // through grapheme results. Edits split and merge leaves.
+    // Pins the vendored `Rope::chunk_at_byte` (DECISIONS 008), especially at
+    // leaf and gap edges, so a crop upgrade that changes its lookup fails
+    // here rather than only through grapheme results. Edits split leaves
+    // into gap buffers, whose two sides are separate chunks.
     let mut s = "line one\né老😀\n".repeat(1_500);
     let mut t = Text::from(s.as_str());
     for i in 0..40 {
@@ -558,9 +512,9 @@ fn error_messages() {
 }
 
 /// `Text::graphemes` from every char boundary, both directions, against the
-/// reference model's grapheme boundaries, on texts split into several
-/// chunks (one splits a regional-indicator pair). crop 0.4.3's
-/// `RopeSlice::graphemes`, Flash's earlier rope, failed both (DECISIONS 012).
+/// reference model's grapheme boundaries, on texts crop splits into several
+/// chunks (one splits a regional-indicator pair). crop 0.4.3's own
+/// `RopeSlice::graphemes` fails both (DECISIONS 012).
 #[test]
 fn graphemes_match_reference_boundaries() {
     use super::reference::{RefText, move_over_boundaries};
@@ -636,7 +590,7 @@ fn byte_chunks_are_the_bytes_of_any_range() {
 }
 
 /// Review: long ranges walk one slice iterator instead of a lookup per
-/// chunk. Over many leaves, some split by edits, every
+/// chunk. Over many leaves, some split by edits (gap buffers), every
 /// range gives exactly its bytes, from or to the inside of a char too.
 #[test]
 fn byte_chunks_of_long_ranges_across_leaves_and_gaps() {

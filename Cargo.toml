@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/flash-core", "crates/flash-term", "crates/flash-syntax", "crates/flash-lsp", "crates/flash-pick", "crates/flash-plugin", "crates/flash-wasm", "crates/flash-wasm-sdk", "apps/flash", "apps/flash-gui"]
-exclude = ["crates/flash-core/fuzz", "wasm-plugins"]
+# Vendored dependencies are patches, not workspace members.
+exclude = ["vendor", "crates/flash-core/fuzz", "wasm-plugins"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,11 +26,9 @@ flash-pick = { path = "crates/flash-pick" }
 flash-plugin = { path = "crates/flash-plugin" }
 flash-wasm = { path = "crates/flash-wasm" }
 wasmi = "0.40"
-# Document text (flash_core::Text). Pinned exactly (a beta, and Text's
-# line model and validation are written against this version's behaviour,
-# docs/PLAN.md section 2.3). Only `'\n'` breaks a line (`metric_lines_lf`):
-# a lone CR is content in Flash.
-ropey = { version = "=2.0.0-beta.1", default-features = false, features = ["metric_lines_lf", "simd"] }
+# Pinned exactly: Text's line model and validation are written against this
+# version's behaviour (docs/PLAN.md section 2.3).
+crop = { path = "vendor/crop", features = ["graphemes"] }
 unicode-segmentation = "1.13"
 # Helix's word categories (Stage 11a, owner approved 2026-11-21).
 unicode-general-category = "1.1.0"
@@ -49,8 +48,7 @@ criterion = "0.8"
 signal-hook = "0.3"
 tempfile = "3"
 rustix = { version = "1", features = ["pty", "termios", "fs"] }
-# Without its ropey 1 cursor: search reads Text through its own Cursor.
-regex-cursor = { version = "0.1.5", default-features = false, features = ["perf-inline"] }
+regex-cursor = "0.1.5"
 toml = { version = "1", default-features = false, features = ["parse", "std", "serde"] }
 # Stage 9 (DECISIONS 057): pinned exactly. Newer tree-sitter and
 # tree-sitter-language releases declare Rust 1.90; these declare 1.77, and
@@ -95,24 +93,18 @@ rustc-hash = "2"
 mimalloc = "0.1"
 memchr = "2"
 
+# [patch.crates-io]
+# crop 0.4.3 plus `Rope::line_breaks` (O(1)) and `Rope::chunk_at_byte` (O(log n), no allocation),
+# used by Text's grapheme queries. The full diff against the published crate
+# is vendor/crop-chunk-at-byte.patch (DECISIONS 008).
+# crop = { path = "vendor/crop" }
+
 # Whole-program optimisation for the shipped binary (owner audit). `panic`
 # stays "unwind": a worker thread's panic is caught and reported while the
 # editor keeps running (Stage 10b #7), which "abort" would end.
 [profile.release]
 lto = "fat"
 codegen-units = 1
-
-# In a debug build ropey re-checks a whole leaf (up to 1 KiB) is UTF-8 on
-# every chunk access (a debug_assert), and Text looks chunks up on every
-# grapheme step: built so, a dev build's editing and plugin hooks (1 ms
-# budget) ran several times slower than with crop. Flash's own code keeps
-# its debug assertions.
-[profile.dev.package.ropey]
-opt-level = 3
-debug-assertions = false
-
-[profile.dev.package.str_indices]
-opt-level = 3
 
 [profile.bench]
 debug = true

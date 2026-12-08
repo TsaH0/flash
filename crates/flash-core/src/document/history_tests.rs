@@ -637,9 +637,9 @@ fn sibling_branches_that_cancel_out_are_not_a_modification() {
 }
 
 /// Review: a document keeps the exact lone-CR count of its text (for LSP
-/// positions), updated from each change's edited bytes, also for a CR and
-/// LF placed where a rope chunk boundary falls, and through undo, redo and
-/// a jump of several steps.
+/// positions), updated from each change's edited bytes, also when the CR
+/// and its LF sit on two sides of a rope chunk boundary, and through
+/// undo, redo and a jump of several steps.
 #[test]
 fn the_lone_cr_count_follows_edits_at_a_chunk_boundary() {
     let n = 20_000;
@@ -647,10 +647,11 @@ fn the_lone_cr_count_follows_edits_at_a_chunk_boundary() {
     let b = probe.chunk_containing(0).unwrap().0.len();
     let s = format!("{}\r\n{}", "x".repeat(b - 1), "x".repeat(n - b - 1));
     let (mut doc, v) = doc_with_views(&s, 1);
-    // Ropey moves the chunk boundary rather than split the pair; the edits
-    // below still part and join them on either side of one.
     let (chunk, start) = doc.text().chunk_containing(b - 1).unwrap();
-    assert!(start + chunk.len() > b, "the CRLF is in one chunk");
+    assert_eq!(
+        (start + chunk.len(), chunk.as_bytes().last()),
+        (b, Some(&b'\r'))
+    );
     let recount = |doc: &Document| crate::lsp::lone_crs(doc.text(), 0..doc.text().byte_len());
     assert_eq!(doc.lone_crs(), 0);
     let edit = |doc: &mut Document, r: std::ops::Range<usize>, t: &str, want: usize| {

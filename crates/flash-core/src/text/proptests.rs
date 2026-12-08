@@ -10,7 +10,7 @@
 //! `FULL_CHECK_LEN` bytes every offset is checked; longer texts are checked on
 //! a stride plus the neighbourhood of each chunk boundary.
 //!
-//! Run with `--features small-chunks` as well: ropey then uses tiny leaves, so
+//! Run with `--features small-chunks` as well: crop then uses tiny leaves, so
 //! even short texts exercise multi-leaf and chunk-boundary code paths.
 
 #![allow(
