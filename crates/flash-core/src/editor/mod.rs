@@ -1001,6 +1001,7 @@ impl Editor {
             v.options = self.options.resolve(Some(new), Some(old.doc));
         }
         self.tiling.split(focus, new, vertical);
+        self.copy_jumps(focus, new);
         self.focus_to(Some(new));
         self.relayout();
         self.emit(EditorEvent::ViewOpened { view: new });

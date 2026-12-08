@@ -38,12 +38,27 @@ pub(crate) struct Jump {
     primary: usize,
 }
 
-/// A tile's jumplist.
+/// The documents a tile remembers having shown (ADR-017).
+pub(crate) const RECENT_CAPACITY: usize = 32;
+
+/// A tile's jumplist, and the documents it showed before its current one.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Jumps {
     list: VecDeque<Jump>,
     /// Where `C-o`/`C-i` move from; `list.len()` at the end.
     current: usize,
+    /// Documents the tile showed, the most recent last (`g a`).
+    recent: VecDeque<DocumentId>,
+}
+
+impl Jumps {
+    fn remember(&mut self, doc: DocumentId) {
+        self.recent.retain(|&d| d != doc);
+        if self.recent.len() == RECENT_CAPACITY {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(doc);
+    }
 }
 
 impl Jumps {
@@ -245,6 +260,7 @@ impl Editor {
     /// keeping each list's place (Helix's `JumpList::remove`).
     pub(crate) fn forget_jumps_in(&mut self, doc: DocumentId) {
         for (_, list) in self.jumps.iter_mut() {
+            list.recent.retain(|&d| d != doc);
             let before = list
                 .list
                 .iter()
@@ -257,14 +273,61 @@ impl Editor {
     }
 
     /// The tile showing `from` now shows `to`: the list goes with it, and
-    /// any list `to` had is dropped.
+    /// any list `to` had is dropped. The tile remembers `from`'s document.
     pub(crate) fn move_jumps(&mut self, from: ViewId, to: ViewId) {
-        let list = self.jumps.remove(from).unwrap_or_default();
+        let mut list = self.jumps.remove(from).unwrap_or_default();
+        let docs = (
+            self.views.get(from).map(|v| v.doc),
+            self.views.get(to).map(|v| v.doc),
+        );
+        if let (Some(a), Some(b)) = docs
+            && a != b
+        {
+            list.remember(a);
+        }
         if let Some(old) = self.jumps.insert(to, list) {
             for jump in old.list {
                 self.drop_jump(jump);
             }
         }
+    }
+
+    /// A new split `to` of `from`'s tile starts with a copy of its list
+    /// and its buffer history (ADR-017); then the two go their own ways.
+    pub(crate) fn copy_jumps(&mut self, from: ViewId, to: ViewId) {
+        let Some(list) = self.jumps.get(from) else {
+            return;
+        };
+        let entries: Vec<(DocumentId, Selection)> =
+            list.list.iter().filter_map(|j| self.resolve(j)).collect();
+        let (current, recent) = (list.current, list.recent.clone());
+        let mut copy = Jumps {
+            recent,
+            ..Jumps::default()
+        };
+        for (doc, selection) in entries {
+            if let Some(jump) = self.new_jump(doc, &selection) {
+                copy.list.push_back(jump);
+            }
+        }
+        copy.current = current.min(copy.list.len());
+        if let Some(old) = self.jumps.insert(to, copy) {
+            for jump in old.list {
+                self.drop_jump(jump);
+            }
+        }
+    }
+
+    /// The document `view`'s tile showed most recently other than
+    /// `current`, if still open.
+    pub(crate) fn last_accessed(&self, view: ViewId, current: DocumentId) -> Option<DocumentId> {
+        self.jumps
+            .get(view)?
+            .recent
+            .iter()
+            .rev()
+            .copied()
+            .find(|&d| d != current && self.documents.contains_key(d))
     }
 
     /// Shows `doc` with `selection` in `view`'s tile: `view` itself if it

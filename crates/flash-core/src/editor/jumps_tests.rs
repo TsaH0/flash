@@ -268,3 +268,89 @@ fn search_does_not_push() {
     press(&mut ed, "C-o");
     assert_eq!(spans(&ed, v), [(2, 3)]);
 }
+
+/// ADR-017: a split starts with a copy of its tile's jumplist, and the
+/// two lists go their own ways after.
+#[test]
+fn a_split_copies_the_jumplist_then_diverges() {
+    let (mut ed, v) = editor(&lines(30));
+    press(&mut ed, "5 G");
+    press(&mut ed, "1 0 G");
+    let before = ed.jump_count(v);
+    ed.split(false);
+    let w = ed.focus().unwrap();
+    assert_ne!(w, v);
+    assert_eq!(ed.jump_count(w), before);
+    press(&mut ed, "C-o");
+    assert_eq!(
+        spans(&ed, w),
+        line(4),
+        "the copy goes back like the original"
+    );
+    press(&mut ed, "2 0 G");
+    assert_eq!(ed.jump_count(v), before, "the original is its own");
+    ed.set_focus(v).unwrap();
+    press(&mut ed, "C-o");
+    assert_eq!(spans(&ed, v), line(4));
+}
+
+/// ADR-017: `g a` shows the buffer the tile showed before, per tile.
+#[test]
+fn goto_last_accessed_toggles_per_tile() {
+    let mut ed = Editor::new(80, 24);
+    let a = ed.open(Text::from("a\n"), None);
+    let b = ed.open(Text::from("b\n"), None);
+    let c = ed.open(Text::from("c\n"), None);
+    let va = ed.open_view(a).unwrap();
+    let doc_of = |ed: &Editor| ed.view(ed.focus().unwrap()).unwrap().doc();
+    press(&mut ed, "g a");
+    assert!(ed.message().contains("no other buffer"), "{}", ed.message());
+    ed.open_view(b).unwrap();
+    assert_eq!(doc_of(&ed), b);
+    press(&mut ed, "g a");
+    assert_eq!(doc_of(&ed), a);
+    press(&mut ed, "g a");
+    assert_eq!(doc_of(&ed), b);
+    // Select mode too.
+    press(&mut ed, "v g a");
+    assert_eq!(doc_of(&ed), a);
+    press(&mut ed, "esc g a");
+    assert_eq!(doc_of(&ed), b);
+    covers(&ed, &["normal g a", "select g a"]);
+    // A split remembers the same; then its own history diverges.
+    ed.split(true);
+    ed.open_view(c).unwrap();
+    press(&mut ed, "g a");
+    assert_eq!(doc_of(&ed), b);
+    let left = ed.tiles()[0].0;
+    ed.set_focus(left).unwrap();
+    assert_eq!(doc_of(&ed), b);
+    press(&mut ed, "g a");
+    assert_eq!(doc_of(&ed), a, "this tile never showed c");
+    // A closed buffer is forgotten.
+    let _ = va;
+    ed.close_document(b).unwrap();
+    press(&mut ed, "g a");
+    assert_ne!(doc_of(&ed), b);
+}
+
+/// ADR-017: a plugin's bindings for the picker and the prompt go through
+/// the one keymap, and go with the plugin.
+#[test]
+fn a_plugins_picker_and_prompt_keys_go_with_it() {
+    let mut ed = Editor::new(80, 24);
+    let bound = |ed: &Editor, mode: ModeId| {
+        ed.keymap
+            .bindings(mode)
+            .iter()
+            .any(|(seq, _)| seq.iter().map(|&k| key_name(k)).collect::<Vec<_>>() == ["C-j"])
+    };
+    let owner = ed.new_owner("keys").unwrap();
+    ed.bind_keys(owner, ModeId::PICKER, &[("C-j", "picker-next")])
+        .unwrap();
+    ed.bind_keys(owner, ModeId::PROMPT, &[("C-j", "prompt-accept")])
+        .unwrap();
+    assert!(bound(&ed, ModeId::PICKER) && bound(&ed, ModeId::PROMPT));
+    ed.remove_owner(owner);
+    assert!(!bound(&ed, ModeId::PICKER) && !bound(&ed, ModeId::PROMPT));
+}

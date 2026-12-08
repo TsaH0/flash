@@ -20,8 +20,9 @@ const HELIX: &str = include_str!("../../../../docs/reference/helix-25.07.1/keyma
 /// target and claimed by a behaviour test (Stage 11b-1 Task 6 replaced
 /// the per-task target list with the manifest's gate column; 11b-2 Task
 /// 6 added its own gate; 11c-1 Task 3 the runner's, whose rows its tasks
-/// claim as they bind them; 11c-2 Task 2 the pickers', likewise).
-const GATE: &[&str] = &["11b-1", "11b-2", "11c-1", "11c-2"];
+/// claim as they bind them; 11c-2 Task 2 the pickers', likewise;
+/// Stage 15 (ADR-017) bound `g a`).
+const GATE: &[&str] = &["11b-1", "11b-2", "11c-1", "11c-2", "15"];
 
 /// One manifest row.
 #[derive(Debug, Clone)]

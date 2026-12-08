@@ -322,3 +322,29 @@ change to the user, so it undoes as one; refusing a group step after
 another file moved on keeps undo from discarding work there. The
 document's modified flag already follows the history node it was saved
 at, so undoing a group back to a saved state clears it without new code.
+
+## ADR-017: Per-Tile Buffer History and One Keymap for Components (2026-12-09)
+**Status:** Accepted
+**Decision:** Each tile keeps, with its jumplist (Stage 11b-1), the
+documents it showed before its current one, newest last, at most 32: a
+tile that switches documents remembers the one it left, a closed
+document is forgotten. `goto-last-accessed` (`g a` in the default
+keymap and `helix-mode`, normal and select) shows the most recent other
+one, so pressing it again returns. A split starts with a copy of its
+tile's jumplist (new markers for each entry, same position) and buffer
+history; after that the two tiles' lists change on their own.
+
+Pickers, prompts, completion, questions, compilation and terminal panes
+already resolve keys through the one keymap as modes (`picker`,
+`prompt`, …), with the same tries, pending sequences, owner layers and
+`remove_owner` cleanup as the editing modes; panels and floats take
+view-local layers (`set_local_keymap`, `bind_local`). So plugins rebind
+picker and prompt navigation with `bind_key`/`bind` today, and a test now
+pins that their bindings leave with them. No separate `KeyScope` type
+was added.
+**Rationale:** The plan this follows asked to move the jumplist into
+each view, but it was already per tile; what was missing was a split
+inheriting it and a per-tile "previous buffer". The scoped-keymap
+refactor it described exists in substance as modes plus local layers;
+renaming that to scopes would churn every config and plugin without
+adding a capability.

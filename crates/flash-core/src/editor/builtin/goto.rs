@@ -7,7 +7,7 @@
 use std::num::NonZeroUsize;
 
 use super::super::mode::{self, ModeId};
-use super::super::{Editor, Effects, ViewId};
+use super::super::{DocumentId, Editor, Effects, ViewId};
 use super::{Body, on_view};
 use crate::changeset::{Assoc, Op};
 use crate::document::Document;
@@ -274,6 +274,24 @@ impl Editor {
         if target == current {
             return Effects::default();
         }
+        self.show_in_tile(target)
+    }
+
+    /// `g a`: the document this tile showed before the one it shows
+    /// (ADR-017), as `g n`/`g p` show one.
+    pub(crate) fn goto_last_accessed(&mut self, view: ViewId) -> Effects {
+        let Some(current) = self.views.get(view).map(|v| v.doc) else {
+            return Effects::default();
+        };
+        match self.last_accessed(view, current) {
+            Some(doc) => self.show_in_tile(doc),
+            None => self.notify("no other buffer shown here"),
+        }
+    }
+
+    /// Shows `target` in the focused tile: a view of it that is off
+    /// screen, else a new one.
+    fn show_in_tile(&mut self, target: DocumentId) -> Effects {
         let on_screen: Vec<ViewId> = self.tiles.iter().map(|&(v, _)| v).collect();
         let reuse = self
             .views
@@ -530,6 +548,11 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
         "goto-previous-buffer",
         "Show the previous document in this tile (g p).",
         |ed, cx| on_view(ed, cx, |ed, v| ed.goto_buffer(v, false, cx.count())),
+    ),
+    (
+        "goto-last-accessed",
+        "Show the buffer this tile showed before this one (g a).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.goto_last_accessed(v)),
     ),
     (
         "goto-last-modification",

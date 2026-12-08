@@ -42,7 +42,7 @@ normal	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (
 normal	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
 normal	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
 normal	g b	goto_window_bottom	S	goto-window-bottom	bound	11b-1	-
-normal	g a	goto_last_accessed_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	g a	goto_last_accessed_file	S	goto-last-accessed	bound	15	per tile (ADR-017)
 normal	g m	goto_last_modified_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
 normal	g n	goto_next_buffer	S	goto-next-buffer	bound	11b-1	-
 normal	g p	goto_previous_buffer	S	goto-previous-buffer	bound	11b-1	-
@@ -364,7 +364,7 @@ select	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (
 select	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
 select	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
 select	g b	goto_window_bottom	S	goto-window-bottom	bound	11b-1	-
-select	g a	goto_last_accessed_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	g a	goto_last_accessed_file	S	goto-last-accessed	bound	15	per tile (ADR-017)
 select	g m	goto_last_modified_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
 select	g n	goto_next_buffer	S	goto-next-buffer	bound	11b-1	-
 select	g p	goto_previous_buffer	S	goto-previous-buffer	bound	11b-1	-

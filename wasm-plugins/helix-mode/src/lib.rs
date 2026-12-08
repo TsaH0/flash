@@ -65,6 +65,7 @@ const SHARED_BINDS: &[(&str, &str)] = &[
     ("g d", "goto-definition"),
     ("g r", "goto-references"),
     ("g w", "goto-word"),
+    ("g a", "goto-last-accessed"),
     ("pageup", "page-up"),
     ("pagedown", "page-down"),
     ("C-u", "page-cursor-half-up"),
