@@ -31,16 +31,21 @@ use flash_core::{
 };
 use serde::{Deserialize, Serialize};
 use slotmap::{Key, KeyData};
-use wasmi::{Caller, Config, Engine, Linker, Memory, Module, Store, TypedFunc};
+use wasmi::{Caller, CompilationMode, Config, Engine, Linker, Memory, Module, Store, TypedFunc};
 
 /// The Flash WASM ABI version served by this runtime.
 pub const WASM_ABI_VERSION: u32 = 2;
 
-/// Default fuel budget for plugin initialization and commands (~50M instructions).
-pub const DEFAULT_COMMAND_FUEL: u64 = 50_000_000;
+/// Default fuel budget for plugin initialization and commands (~125M Wasm
+/// operators). wasmi 2 charges each Wasm operator (local and constant
+/// moves included) where wasmi 0.40 charged its fused register
+/// instructions: the same work costs about 2.5x the fuel, so the budgets
+/// are 2.5x wasmi 0.40's (50M and 2M), the same headroom and time.
+pub const DEFAULT_COMMAND_FUEL: u64 = 125_000_000;
 
-/// Default fuel budget for per-frame UI render callbacks (~2M instructions).
-pub const DEFAULT_RENDER_FUEL: u64 = 2_000_000;
+/// Default fuel budget for per-frame UI render callbacks (~5M Wasm
+/// operators).
+pub const DEFAULT_RENDER_FUEL: u64 = 5_000_000;
 
 /// Maximum re-entrant nesting depth across WASM -> Host -> WASM calls.
 pub const MAX_NESTING: u32 = 8;
@@ -202,6 +207,10 @@ impl WasmHost {
     pub fn new(limits: WasmLimits) -> Self {
         let mut cfg = Config::default();
         cfg.consume_fuel(true);
+        // Translated when loaded: lazy translation would charge a
+        // function's translation to the fuel of the call that first runs
+        // it (a render's small budget), and make first calls slow.
+        cfg.compilation_mode(CompilationMode::Eager);
         let engine = Engine::new(&cfg);
         Self {
             inner: Rc::new(RefCell::new(HostInner {
@@ -532,8 +541,7 @@ impl WasmHost {
             .map_err(|e| WasmError::Instantiate(e.to_string()))?;
 
         let instance = linker
-            .instantiate(&mut store, &module)
-            .and_then(|pre| pre.start(&mut store))
+            .instantiate_and_start(&mut store, &module)
             .map_err(|e| {
                 editor.remove_owner(owner);
                 WasmError::Instantiate(format!("{name}: {e}"))

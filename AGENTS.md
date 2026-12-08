@@ -22,7 +22,7 @@ This file provides architecture context, invariants, and working rules for AI co
 | Path | Responsibility |
 | --- | --- |
 | `crates/flash-core/` | Minimal editor kernel: rope/buffers, selections, transactions, undo, pane/panel layout, command registry, `Editor::new_minimal()`, `editor/minimal-config.toml`, and plugin UI providers (`editor/ui_providers.rs`, `editor/plugin_state.rs`). |
-| `crates/flash-wasm/` | WebAssembly plugin host (`wasmi 0.40`, fuel metering, persistent instances, panic-safe RAII scoped `&mut Editor` lending, Flash WASM ABI v2 in `src/lib.rs`, `WasmHost::pump()` for async plugin callbacks). |
+| `crates/flash-wasm/` | WebAssembly plugin host (`wasmi 2`, eager compilation, fuel metering, persistent instances, panic-safe RAII scoped `&mut Editor` lending, Flash WASM ABI v2 in `src/lib.rs`, `WasmHost::pump()` for async plugin callbacks). |
 | `crates/flash-wasm-sdk/` | Ergonomic Rust SDK (`flash_wasm_sdk`) used by WASM plugins to import host functions and export plugin lifecycle/UI callbacks (`src/lib.rs`). |
 | `crates/flash-plugin/` | Embedded Luau runtime and capability grants for quick scripts and `~/.config/flash/init.luau`. |
 | `crates/flash-term/` | Terminal renderer (`render.rs`, `render/cmdline.rs`) consuming plugin-provided `StatuslineLayout` and `CmdlineAppearance`. |
