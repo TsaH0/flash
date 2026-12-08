@@ -110,5 +110,4 @@ rustup target add wasm32-unknown-unknown
 ./wasm-plugins/build.sh
 ```
 
-Third-party license notices are in [`LICENSES/`](LICENSES/) and alongside the
-vendored code in [`vendor/`](vendor/).
+Third-party license notices are in [`LICENSES/`](LICENSES/).
