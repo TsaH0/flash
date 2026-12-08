@@ -308,6 +308,9 @@ pub struct UiStyles {
     pub indent_guide: Style,
     pub ruler: Style,
     pub whitespace: Style,
+    /// Inlays, block rows and fold placeholders (`ui.virtual-text`;
+    /// ADR-015), under their own scope's style.
+    pub virtual_text: Style,
 }
 
 /// The theme: default, built-in preset, plugin, and user layers, resolved.
@@ -544,6 +547,7 @@ impl Theme {
             whitespace: self
                 .get("ui.whitespace")
                 .unwrap_or_else(|| get("ui.linenr")),
+            virtual_text: get("ui.virtual-text"),
         };
     }
 }

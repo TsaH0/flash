@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod changeset;
+pub mod display;
 pub mod document;
 pub mod editor;
 pub mod file;
@@ -50,7 +51,7 @@ pub use document::{
 pub use editor::{
     Action, Bind, BindError, Capability, ClipboardReader, CmdlineBorder, 
     CommandError, CommandId, CommandInfo, CommandSuggestion, Commands, ConfigError,
-    Context, Continuation, CursorShape, DEFAULT_CONFIG, MINIMAL_CONFIG, DIR_LIST_MAX, DockLayout, DockSide,
+    Context, Continuation, CursorShape, DisplayApiError, DEFAULT_CONFIG, MINIMAL_CONFIG, DIR_LIST_MAX, DockLayout, DockSide,
     DocumentId, Editor, EditorError, EditorEvent, Effects, Event, EventKinds, FloatLayout, FsOp,
     Geometry, GrantDir, GrantSet, Gutter, HookFilter, HookId, InlineDiagnosticsMode,
     InlineDiagnosticsPrefix, IoAnswer, KeyCode, KeyError, KeyEvent, KeySeq, Keymap, Label, LineCol,

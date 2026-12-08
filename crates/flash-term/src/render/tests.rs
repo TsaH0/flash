@@ -3469,3 +3469,83 @@ fn inline_diagnostics_render_next_to_lines_like_helix() {
         "expected inline diagnostic hidden after toggle, got {row0_off:?}"
     );
 }
+
+/// ADR-015: a collapsed fold shows its first line with the placeholder,
+/// hides the rest; block rows and inlays are drawn where they belong,
+/// wrapped or not.
+fn displayed(wrap: bool) -> Editor {
+    use flash_core::display::{BlockPlacement, InlayKind, StyledText};
+    let text = "a0\na1\na2\na3\nlet x = 1;\nend\n";
+    let mut ed = if wrap {
+        soft_wrapped(text, 20, 8)
+    } else {
+        editor_with(text, 20, 8)
+    };
+    let view = ed.focus().unwrap();
+    let doc = ed.view(view).unwrap().doc();
+    let owner = ed.new_owner("display").unwrap();
+    // Lines 1..=3 folded: line 1 shows, 2 and 3 hide.
+    ed.add_fold(doc, owner, 3..11, None, true).unwrap();
+    // `let x = 1;` (line 4, offset 12) gets a type after `x` and a block
+    // row above it.
+    ed.set_inlays(
+        doc,
+        owner,
+        vec![(17, InlayKind::Type, StyledText::new(": i32", None))],
+    )
+    .unwrap();
+    ed.add_block(
+        doc,
+        owner,
+        12,
+        BlockPlacement::Above,
+        vec![vec![StyledText::new("-- note --", None)]],
+    )
+    .unwrap();
+    ed.set_selection(view, Selection::point(19)).unwrap();
+    ed.handle(&Event::Resize {
+        width: 20,
+        height: 8,
+    });
+    ed
+}
+
+#[test]
+fn folds_blocks_and_inlays_are_drawn() {
+    for wrap in [false, true] {
+        let ed = displayed(wrap);
+        let s = screen(&ed);
+        let rows: Vec<String> = (0..5).map(|y| s.row(y).trim_end().to_owned()).collect();
+        assert_eq!(
+            rows,
+            ["a0", "a1 ⋯", "-- note --", "let x: i32 = 1;", "end"].map(String::from),
+            "wrap {wrap}"
+        );
+        // The cursor on `=` (offset 19) is after the inlay's five cells.
+        assert_eq!(s.cursor, Some((7 + 5, 3)), "wrap {wrap}");
+    }
+}
+
+#[test]
+fn an_inlay_wraps_with_its_row() {
+    use flash_core::display::{InlayKind, StyledText};
+    let mut ed = soft_wrapped("abcdefgh\n", 6, 5);
+    let view = ed.focus().unwrap();
+    let doc = ed.view(view).unwrap().doc();
+    let owner = ed.new_owner("hints").unwrap();
+    // Four cells before `e`: `abcd` fills four, the inlay does not fit.
+    ed.set_inlays(
+        doc,
+        owner,
+        vec![(4, InlayKind::Custom, StyledText::new("<..>", None))],
+    )
+    .unwrap();
+    ed.handle(&Event::Resize {
+        width: 6,
+        height: 5,
+    });
+    let s = screen(&ed);
+    assert_eq!(s.row(0).trim_end(), "abcd");
+    assert_eq!(s.row(1).trim_end(), "<..>ef");
+    assert_eq!(s.row(2).trim_end(), "gh");
+}

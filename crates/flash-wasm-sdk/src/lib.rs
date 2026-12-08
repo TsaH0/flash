@@ -184,6 +184,24 @@ unsafe extern "C" {
     fn host_decorate_lines(ns_ptr: i32, ns_len: i32, items_ptr: i32, items_len: i32) -> i32;
     #[link_name = "set_buffer_language"]
     fn host_set_buffer_language(lang_ptr: i32, lang_len: i32) -> i32;
+    #[link_name = "inlay_set"]
+    fn host_inlay_set(items_ptr: i32, items_len: i32) -> i32;
+    #[link_name = "inlay_clear_owner"]
+    fn host_inlay_clear_owner() -> i32;
+    #[link_name = "fold_add"]
+    fn host_fold_add(start: i64, end: i64, collapsed: i32, ph_ptr: i32, ph_len: i32) -> i64;
+    #[link_name = "fold_remove"]
+    fn host_fold_remove(id: i64) -> i32;
+    #[link_name = "fold_toggle_at"]
+    fn host_fold_toggle_at(offset: i64) -> i32;
+    #[link_name = "fold_clear_owner"]
+    fn host_fold_clear_owner() -> i32;
+    #[link_name = "block_add"]
+    fn host_block_add(offset: i64, above: i32, rows_ptr: i32, rows_len: i32) -> i64;
+    #[link_name = "block_remove"]
+    fn host_block_remove(id: i64) -> i32;
+    #[link_name = "block_clear_owner"]
+    fn host_block_clear_owner() -> i32;
     #[link_name = "get_working_dir"]
     fn host_get_working_dir(out_ptr: i32, out_cap: i32) -> i32;
     #[link_name = "buffer_line_count"]
@@ -987,6 +1005,107 @@ pub fn decorate_lines_json(ns: &str, json: &str) -> bool {
             json.len() as i32,
         ) == 0
     }
+}
+
+/// One inlay for [`inlay_set`] (ABI v2.1): virtual text drawn before the
+/// grapheme at byte `offset` of the active buffer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InlaySpec {
+    pub offset: usize,
+    pub text: String,
+    /// `type`, `parameter`, `blame` or `custom` (the default). A
+    /// `parameter` inlay moves with text typed at its offset; the others
+    /// stay before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+/// One styled piece of a [`block_add`] row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StyledPiece {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+/// Replaces this plugin's inlays in the active buffer (ABI v2.1): all,
+/// or none if an offset is not a char boundary of the text. How many, or
+/// `-1`.
+pub fn inlay_set(items: &[InlaySpec]) -> i32 {
+    let Ok(json) = serde_json::to_vec(items) else {
+        return -1;
+    };
+    unsafe { host_inlay_set(json.as_ptr() as i32, json.len() as i32) }
+}
+
+/// Removes this plugin's inlays from every buffer; how many.
+pub fn inlay_clear_owner() -> i32 {
+    unsafe { host_inlay_clear_owner() }
+}
+
+/// Folds the lines of `start..end` in the active buffer (ABI v2.1): when
+/// collapsed, the first line shows with `placeholder` (`None`: ` ⋯ `)
+/// after it and the rest are hidden. The fold's ID, or `-1`.
+pub fn fold_add(start: usize, end: usize, collapsed: bool, placeholder: Option<&str>) -> i64 {
+    let ph = placeholder.unwrap_or("");
+    unsafe {
+        host_fold_add(
+            start as i64,
+            end as i64,
+            i32::from(collapsed),
+            ph.as_ptr() as i32,
+            ph.len() as i32,
+        )
+    }
+}
+
+/// Removes a fold this plugin added to the active buffer.
+pub fn fold_remove(id: i64) -> bool {
+    unsafe { host_fold_remove(id) == 0 }
+}
+
+/// Collapses or opens the innermost fold (anyone's) over the line holding
+/// `offset`: `Some(collapsed)` after, `None` if there is none.
+pub fn fold_toggle_at(offset: usize) -> Option<bool> {
+    match unsafe { host_fold_toggle_at(offset as i64) } {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// Removes this plugin's folds from every buffer; how many.
+pub fn fold_clear_owner() -> i32 {
+    unsafe { host_fold_clear_owner() }
+}
+
+/// Adds rows of virtual text above (or below) the line holding `offset`
+/// in the active buffer (ABI v2.1): at most 64 rows, each of styled
+/// pieces. The block's ID, or `-1`.
+pub fn block_add(offset: usize, above: bool, rows: &[Vec<StyledPiece>]) -> i64 {
+    let Ok(json) = serde_json::to_vec(rows) else {
+        return -1;
+    };
+    unsafe {
+        host_block_add(
+            offset as i64,
+            i32::from(above),
+            json.as_ptr() as i32,
+            json.len() as i32,
+        )
+    }
+}
+
+/// Removes a block this plugin added to the active buffer.
+pub fn block_remove(id: i64) -> bool {
+    unsafe { host_block_remove(id) == 0 }
+}
+
+/// Removes this plugin's blocks from every buffer; how many.
+pub fn block_clear_owner() -> i32 {
+    unsafe { host_block_clear_owner() }
 }
 
 /// Sets the Tree-sitter syntax language of the active buffer (empty clears it).

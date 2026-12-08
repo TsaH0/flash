@@ -12,3 +12,6 @@ wasmi.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 slotmap.workspace = true
+
+[dev-dependencies]
+wat = "1"

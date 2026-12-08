@@ -502,7 +502,30 @@ impl Editor {
                     windows.push(piece);
                 }
             };
-            if view.options.soft_wrap {
+            if !view.layout().is_plain() {
+                // Folds or blocks (ADR-015): the shown lines from the top,
+                // each whole, until their display rows fill the view.
+                let display = view.layout().display();
+                let mut rows_left = h;
+                let mut line = display.shown_at_or_before(top);
+                while rows_left > 0 && line <= last_line {
+                    let Ok(range) = text.line_range_with_terminator(line) else {
+                        break;
+                    };
+                    let (above, below) = display.block_rows(line);
+                    let rows = if view.options.soft_wrap {
+                        view.layout().rows(document, line, 0).count()
+                    } else {
+                        1
+                    };
+                    push(range.clone(), range.start, range.end);
+                    rows_left = rows_left.saturating_sub(above + rows.max(1) + below);
+                    match display.shown_at_or_after(line + 1, last_line + 1) {
+                        Some(next) => line = next,
+                        None => break,
+                    }
+                }
+            } else if view.options.soft_wrap {
                 // The rows the view shows, as the renderer lays them out
                 // (owner review 5: a guess of bytes per column fell short
                 // of a screen of emoji).

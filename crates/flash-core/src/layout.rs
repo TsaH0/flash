@@ -36,7 +36,9 @@
 //! last mark before it.
 
 use std::num::{NonZeroU8, NonZeroUsize};
+use std::sync::Arc;
 
+use crate::display::{DisplayLines, DisplayPoint};
 use crate::document::{Document, Revision};
 use crate::text::{Direction, Text};
 use crate::width::grapheme_width;
@@ -143,6 +145,14 @@ pub struct Layout {
     /// The last location found, as a starting point for the next query
     /// (kept across edits by the marks' rule).
     hot: Option<Hot>,
+    /// The document's inlays as `(offset, cells)`, sorted (ADR-015). A
+    /// line holding one is laid out from its start on every query: no
+    /// marks, no hot location.
+    inlays: Arc<[(usize, usize)]>,
+    /// The document's hidden lines and block rows.
+    display: Arc<DisplayLines>,
+    /// The display layers' epoch these were taken at.
+    epoch: u64,
 }
 
 /// The last location [`Layout::locate`] found.
@@ -172,6 +182,9 @@ impl Layout {
             clock: 0,
             scratch: Vec::new(),
             hot: None,
+            inlays: crate::display::no_inlays(),
+            display: crate::display::plain_lines(),
+            epoch: 0,
         }
     }
 
@@ -198,6 +211,26 @@ impl Layout {
     /// the rest. O(cached lines · log marks · log entries since).
     pub(crate) fn sync(&mut self, doc: &Document) {
         let (from, to) = (self.revision, doc.revision());
+        let epoch = doc.display().epoch();
+        if from != to || epoch != self.epoch {
+            let layers = doc.display();
+            self.inlays = if layers.inlays().is_empty() {
+                crate::display::no_inlays()
+            } else {
+                layers
+                    .inlays()
+                    .iter()
+                    .map(|i| (i.offset, i.width))
+                    .collect()
+            };
+            self.display = Arc::clone(layers.lines());
+            if epoch != self.epoch {
+                // Inlays came or went: no mark may count them.
+                self.epoch = epoch;
+                self.lines.clear();
+                self.hot = None;
+            }
+        }
         if from == to {
             return;
         }
@@ -265,9 +298,11 @@ impl Layout {
         let range = text.line_range(line).ok()?;
         let config = self.config;
         let (start, end) = (range.start, range.end);
+        let inlays = Arc::clone(&self.inlays);
+        let inl = inlays_in(&inlays, start, end);
         // The last location on this line, if any: usually next to this
-        // one (typing, moving by a grapheme).
-        let hot = self.hot.filter(|h| h.line_start == start);
+        // one (typing, moving by a grapheme). Not on a line with inlays.
+        let hot = self.hot.filter(|h| h.line_start == start && inl.is_empty());
         let marks = self.marks_mut(start, end);
         let (row_start, row_column, row, row_dep, column) = match config.wrap {
             Some(width) => {
@@ -278,14 +313,14 @@ impl Layout {
                     (s, c, row, dep) = (h.row_start, h.row_column, h.row, h.row_dep);
                 }
                 loop {
-                    let r = lay_row(text, end, s, c, config.tab_width, width.get())?;
+                    let r = lay_row(text, end, s, c, config.tab_width, width.get(), inl)?;
                     if r.last || offset < r.end {
                         break;
                     }
                     extend(marks, r.end, r.end_col, row + 1, r.read);
                     (s, c, row, dep) = (r.end, r.end_col, row + 1, r.read);
                 }
-                let column = walk(text, (s, c), offset, config.tab_width, None)?;
+                let column = walk(text, (s, c), offset, config.tab_width, None, inl)?;
                 (s, c, row, dep, column)
             }
             None => {
@@ -302,7 +337,7 @@ impl Layout {
                 }
                 let column = match back {
                     Some(column) => column,
-                    None => walk(text, from, offset, config.tab_width, Some(marks))?,
+                    None => walk(text, from, offset, config.tab_width, Some(marks), inl)?,
                 };
                 (start, 0, 0, start, column)
             }
@@ -338,12 +373,14 @@ impl Layout {
         let width = self.config.wrap?;
         let range = text.line_range(line).ok()?;
         let tab = self.config.tab_width;
+        let inlays = Arc::clone(&self.inlays);
+        let inl = inlays_in(&inlays, range.start, range.end);
         let marks = self.marks_mut(range.start, range.end);
         let i = marks.partition_point(|m| m.row <= row) - 1;
         let m = marks[i];
         let (mut s, mut c, mut index) = (m.offset, m.column, m.row);
         loop {
-            let r = lay_row(text, range.end, s, c, tab, width.get())?;
+            let r = lay_row(text, range.end, s, c, tab, width.get(), inl)?;
             if r.last || index == row {
                 return Some(Row {
                     index,
@@ -366,11 +403,13 @@ impl Layout {
         };
         let range = text.line_range(line).ok()?;
         let tab = self.config.tab_width;
+        let inlays = Arc::clone(&self.inlays);
+        let inl = inlays_in(&inlays, range.start, range.end);
         let marks = self.marks_mut(range.start, range.end);
         let m = marks[marks.len() - 1];
         let (mut s, mut c, mut row) = (m.offset, m.column, m.row);
         loop {
-            let r = lay_row(text, range.end, s, c, tab, width.get())?;
+            let r = lay_row(text, range.end, s, c, tab, width.get(), inl)?;
             if r.last {
                 return Some(row + 1);
             }
@@ -402,7 +441,9 @@ impl Layout {
         let Ok(range) = text.line_range(line) else {
             return;
         };
-        if range.end - range.start < LONG {
+        if range.end - range.start < LONG
+            || !inlays_in(&self.inlays, range.start, range.end).is_empty()
+        {
             return;
         }
         let tab = self.config.tab_width;
@@ -455,15 +496,22 @@ impl Layout {
         let range = text.line_range(line).ok()?;
         self.extend_to_column(text, line, column);
         let tab = self.config.tab_width;
+        let inlays = Arc::clone(&self.inlays);
+        let inl = inlays_in(&inlays, range.start, range.end);
         let marks = self.marks_mut(range.start, range.end);
         let i = marks.partition_point(|m| m.column <= column);
         let m = marks[i.saturating_sub(1)];
         let (mut pos, mut col) = (m.offset, m.column);
+        let mut k = inl.partition_point(|i| i.0 < pos);
         for g in text.graphemes(pos, Direction::Forward).ok()? {
             if pos >= range.end {
                 break;
             }
             walked();
+            while k < inl.len() && inl[k].0 <= pos {
+                col += inl[k].1;
+                k += 1;
+            }
             let w = grapheme_width(&g, col, tab);
             if col + w > column {
                 break;
@@ -522,6 +570,13 @@ impl Layout {
                 i.checked_sub(1).map(|i| marks[i])
             })
             .map_or((range.start, 0, 0), |m| (m.offset, m.column, m.row));
+        let inlays = doc.display().inlays_in(range.clone());
+        let first = if inlays.is_empty() {
+            first
+        } else {
+            // Marks never count inlays: lay such a line out from its start.
+            (range.start, 0, 0)
+        };
         Rows {
             text,
             end: range.end,
@@ -529,6 +584,7 @@ impl Layout {
             wrap,
             next: Some(first),
             skip_to: from,
+            inlays: inlays.iter().map(|i| (i.offset, i.width)).collect(),
         }
     }
 
@@ -541,6 +597,10 @@ impl Layout {
             return (0, 0);
         };
         if self.config.wrap.is_some() {
+            return (start, 0);
+        }
+        let end = doc.text().line_range(line).map_or(start, |r| r.end);
+        if !doc.display().inlays_in(start..end).is_empty() {
             return (start, 0);
         }
         self.marks(doc, start)
@@ -572,7 +632,7 @@ impl Layout {
             row: 0,
             dep: start,
         };
-        if end - start < LONG {
+        if end - start < LONG || !inlays_in(&self.inlays, start, end).is_empty() {
             self.scratch.clear();
             self.scratch.push(first);
             return &mut self.scratch;
@@ -632,6 +692,7 @@ impl crate::motion::Columns for Layout {
         let loc = self.locate(text, head)?;
         let goal = goal.unwrap_or(loc.visual_column());
         let (mut line, mut row) = (loc.line, loc.row);
+        let lines = text.line_count();
         for _ in 0..count {
             match direction {
                 Direction::Forward => {
@@ -639,8 +700,8 @@ impl crate::motion::Columns for Layout {
                     // as far as it, not to the line's end (owner audit).
                     if !self.row_at(text, line, row)?.last {
                         row += 1;
-                    } else if line + 1 < text.line_count() {
-                        (line, row) = (line + 1, 0);
+                    } else if let Some(next) = self.display.shown_at_or_after(line + 1, lines) {
+                        (line, row) = (next, 0);
                     } else {
                         break;
                     }
@@ -649,7 +710,7 @@ impl crate::motion::Columns for Layout {
                     if row > 0 {
                         row -= 1;
                     } else if line > 0 {
-                        line -= 1;
+                        line = self.display.shown_at_or_before(line - 1);
                         row = self.row_count(text, line)? - 1;
                     } else {
                         break;
@@ -661,9 +722,16 @@ impl crate::motion::Columns for Layout {
         let tab = self.config.tab_width;
         let (mut pos, mut column) = (r.start, r.column);
         let mut last = r.start;
+        let inlays = Arc::clone(&self.inlays);
+        let inl = inlays_in(&inlays, r.start, r.end);
+        let mut k = 0;
         for g in text.graphemes(r.start, Direction::Forward).ok()? {
             if pos >= r.end {
                 break;
+            }
+            while k < inl.len() && inl[k].0 <= pos {
+                column += inl[k].1;
+                k += 1;
             }
             let w = grapheme_width(&g, column, tab);
             let visual = column - r.column;
@@ -675,6 +743,202 @@ impl crate::motion::Columns for Layout {
             pos += g.len();
         }
         Some((if r.last { r.end } else { last }, goal))
+    }
+
+    fn step_line(
+        &mut self,
+        text: &Text,
+        line: usize,
+        count: usize,
+        direction: Direction,
+    ) -> Option<usize> {
+        if self.display.hidden().is_empty() {
+            return None;
+        }
+        let forward = direction == Direction::Forward;
+        Some(
+            self.display
+                .step_shown(line, count, forward, text.line_count()),
+        )
+    }
+
+    fn target(&mut self, text: &Text, line: usize, goal: usize) -> Option<usize> {
+        let range = text.line_range(line).ok()?;
+        let inlays = Arc::clone(&self.inlays);
+        let inl = inlays_in(&inlays, range.start, range.end);
+        if inl.is_empty() {
+            return None;
+        }
+        let tab = self.config.tab_width;
+        let (mut pos, mut column, mut k) = (range.start, 0, 0);
+        for g in text.graphemes(pos, Direction::Forward).ok()? {
+            if pos >= range.end {
+                break;
+            }
+            while k < inl.len() && inl[k].0 <= pos {
+                column += inl[k].1;
+                k += 1;
+            }
+            let w = grapheme_width(&g, column, tab);
+            if w > 0 && column <= goal && goal < column + w {
+                return Some(pos);
+            }
+            column += w;
+            pos += g.len();
+        }
+        Some(range.end)
+    }
+}
+
+/// Hidden lines and block rows (ADR-015): what the view shows of its
+/// document's lines. [`Layout::row_count`] and friends count a line's
+/// text rows only; these add the rest.
+impl Layout {
+    /// The document's hidden lines and block rows, as of the last
+    /// [`sync`](Self::sync).
+    pub fn display(&self) -> &Arc<DisplayLines> {
+        &self.display
+    }
+
+    /// Whether no line is hidden and none has block rows: display rows
+    /// are text rows.
+    pub fn is_plain(&self) -> bool {
+        self.display.is_plain()
+    }
+
+    /// Display rows of `line`: 0 if hidden, else its block rows above,
+    /// its text rows and its block rows below.
+    pub(crate) fn display_rows(&mut self, text: &Text, line: usize) -> Option<usize> {
+        if self.display.is_hidden(line) {
+            return Some(0);
+        }
+        let (above, below) = self.display.block_rows(line);
+        Some(above + self.row_count(text, line)? + below)
+    }
+
+    /// The display row of text row `row` of `line`.
+    pub fn display_row(&self, line: usize, row: usize) -> usize {
+        self.display.block_rows(line).0 + row
+    }
+
+    /// `at` (line, display row) moved by `delta` display rows, skipping
+    /// hidden lines, stopping at the first and last rows. A hidden
+    /// `at.0` counts as the shown line before it.
+    pub(crate) fn step_display(
+        &mut self,
+        text: &Text,
+        at: (usize, usize),
+        delta: isize,
+    ) -> (usize, usize) {
+        let lines = text.line_count();
+        let mut at = if self.display.is_hidden(at.0) {
+            (self.display.shown_at_or_before(at.0), 0)
+        } else {
+            at
+        };
+        for _ in 0..delta.unsigned_abs() {
+            if delta > 0 {
+                let rows = self.display_rows(text, at.0).unwrap_or(1).max(1);
+                if at.1 + 1 < rows {
+                    at.1 += 1;
+                } else if let Some(next) = self.display.shown_at_or_after(at.0 + 1, lines) {
+                    at = (next, 0);
+                } else {
+                    break;
+                }
+            } else if at.1 > 0 {
+                at.1 -= 1;
+            } else if at.0 > 0 {
+                let line = self.display.shown_at_or_before(at.0 - 1);
+                let rows = self.display_rows(text, line).unwrap_or(1).max(1);
+                at = (line, rows - 1);
+            } else {
+                break;
+            }
+        }
+        at
+    }
+
+    /// Where `offset` is drawn. An offset on a hidden line is drawn as the
+    /// end of the shown line before its run (where the fold's placeholder
+    /// is). `None` if `offset` is not valid. The layout must be synced.
+    pub fn to_display(&mut self, text: &Text, offset: usize) -> Option<DisplayPoint> {
+        let line = text.line_of_offset(offset).ok()?;
+        let target = if self.display.is_hidden(line) {
+            let shown = self.display.shown_at_or_before(line);
+            text.line_range(shown).ok()?.end
+        } else {
+            offset
+        };
+        let loc = self.locate(text, target)?;
+        Some(DisplayPoint {
+            line: loc.line,
+            row: self.display_row(loc.line, loc.row),
+            column: loc.visual_column(),
+        })
+    }
+
+    /// The offset drawn at `point`: on its row, the grapheme whose cells
+    /// cover `point.column`, else the row's last position. A hidden line
+    /// counts as the shown line before it; a block row above the text as
+    /// the line's start, one below as its end. Always a char boundary in
+    /// `0..=len`. The layout must be synced.
+    pub fn to_buffer(&mut self, text: &Text, point: DisplayPoint) -> usize {
+        let last = text.line_count().saturating_sub(1);
+        let line = self.display.shown_at_or_before(point.line.min(last));
+        let Ok(range) = text.line_range(line) else {
+            return text.byte_len();
+        };
+        let (above, _) = self.display.block_rows(line);
+        if point.row < above {
+            return range.start;
+        }
+        let rows = self.row_count(text, line).unwrap_or(1).max(1);
+        let row = point.row - above;
+        if row >= rows {
+            return range.end;
+        }
+        let (start, end, column, last_row) = match self.config.wrap {
+            Some(_) => match self.row_at(text, line, row) {
+                Some(r) => (r.start, r.end, r.column, r.last),
+                None => (range.start, range.end, 0, true),
+            },
+            None => (range.start, range.end, 0, true),
+        };
+        let tab = self.config.tab_width;
+        let inlays = Arc::clone(&self.inlays);
+        let inl = inlays_in(&inlays, start, end);
+        let goal = column + point.column;
+        let (mut pos, mut col, mut k) = (start, column, 0);
+        let mut prev = start;
+        if let Ok(graphemes) = text.graphemes(start, Direction::Forward) {
+            for g in graphemes {
+                if pos >= end {
+                    break;
+                }
+                while k < inl.len() && inl[k].0 <= pos {
+                    col += inl[k].1;
+                    k += 1;
+                }
+                let w = grapheme_width(&g, col, tab);
+                if w > 0 && goal < col + w {
+                    return pos;
+                }
+                prev = pos;
+                col += w;
+                pos += g.len();
+            }
+        }
+        if last_row { end } else { prev }
+    }
+
+    /// The text row shown at display row `row` of `line`: a block row
+    /// above the text counts as its first text row, one below as its
+    /// last.
+    pub(crate) fn text_row(&mut self, text: &Text, line: usize, row: usize) -> usize {
+        let above = self.display.block_rows(line).0;
+        let rows = self.row_count(text, line).unwrap_or(1).max(1);
+        row.saturating_sub(above).min(rows - 1)
     }
 }
 
@@ -708,24 +972,47 @@ fn extend(marks: &mut Vec<Mark>, offset: usize, column: usize, row: usize, read:
     }
 }
 
+/// The inlays of `inlays` at offsets in `start..=end` (a line's: one at
+/// its end is drawn after its last grapheme).
+fn inlays_in(inlays: &[(usize, usize)], start: usize, end: usize) -> &[(usize, usize)] {
+    if inlays.is_empty() {
+        return inlays;
+    }
+    let a = inlays.partition_point(|i| i.0 < start);
+    let b = inlays.partition_point(|i| i.0 <= end);
+    &inlays[a..b.max(a)]
+}
+
 /// The logical column of `to`, walking from `from` (a grapheme boundary
-/// at or before `to` on its line, at that column). With `marks` (no
-/// wrapping), appends marks passed beyond the last one.
+/// at or before `to` on its line, at that column, before any inlay
+/// there). Inlays at offsets up to `to` count: a position is drawn after
+/// the inlays at it. With `marks` (no wrapping), appends marks passed
+/// beyond the last one.
 fn walk(
     text: &Text,
     from: (usize, usize),
     to: usize,
     tab: NonZeroU8,
     mut marks: Option<&mut Vec<Mark>>,
+    inlays: &[(usize, usize)],
 ) -> Option<usize> {
     let (mut pos, mut column) = from;
+    let mut k = inlays.partition_point(|i| i.0 < pos);
+    let mut take = |at: usize, column: &mut usize| {
+        while k < inlays.len() && inlays[k].0 <= at {
+            *column += inlays[k].1;
+            k += 1;
+        }
+    };
     if pos == to {
+        take(to, &mut column);
         return Some(column);
     }
     for g in text.graphemes(pos, Direction::Forward).ok()? {
         if pos + g.len() > to {
             break;
         }
+        take(pos, &mut column);
         walked();
         column += grapheme_width(&g, column, tab);
         pos += g.len();
@@ -733,6 +1020,7 @@ fn walk(
             extend(marks, pos, column, 0, pos);
         }
     }
+    take(to, &mut column);
     Some(column)
 }
 
@@ -765,8 +1053,11 @@ struct RowEnd {
     last: bool,
 }
 
-/// Lays out the row starting at `start` (logical column `col0`) of a line
-/// whose content ends at `line_end`: at most `width` cells.
+/// Lays out the row starting at `start` (logical column `col0`, before
+/// any inlay at `start`) of a line whose content ends at `line_end`: at
+/// most `width` cells. `inlays` are the line's: an inlay goes on the row
+/// of the grapheme after it and is never split; a row breaks before one
+/// that does not fit.
 fn lay_row(
     text: &Text,
     line_end: usize,
@@ -774,7 +1065,12 @@ fn lay_row(
     col0: usize,
     tab: NonZeroU8,
     width: usize,
+    inlays: &[(usize, usize)],
 ) -> Option<RowEnd> {
+    let inlays = inlays_in(inlays, start, line_end);
+    if !inlays.is_empty() {
+        return lay_row_inlays(text, line_end, start, col0, tab, width, inlays);
+    }
     let len = line_end.saturating_sub(start);
     if len > 0 && len < width {
         let mut ascii = true;
@@ -843,6 +1139,78 @@ fn lay_row(
     })
 }
 
+/// [`lay_row`] for a row whose line has inlays (`inlays`: those at
+/// `start..=line_end`, not empty). Breaks at the last space or tab, as
+/// [`lay_row`]; marks are never kept for such a line, so `read` is not
+/// needed and set to the line's end.
+fn lay_row_inlays(
+    text: &Text,
+    line_end: usize,
+    start: usize,
+    col0: usize,
+    tab: NonZeroU8,
+    width: usize,
+    inlays: &[(usize, usize)],
+) -> Option<RowEnd> {
+    let (mut pos, mut col) = (start, col0);
+    let mut brk: Option<(usize, usize)> = None;
+    let mut k = 0;
+    let row_end = |end: usize, end_col: usize| RowEnd {
+        end,
+        end_col,
+        read: line_end + 1,
+        last: false,
+    };
+    // The inlays at `pos`: a row ends before the first that does not fit
+    // (unless the row is still empty). A row ending at `pos` ends before
+    // all of them: they open the next row, whose start column leaves them
+    // out. The column before them.
+    macro_rules! inlays_at {
+        ($pos:expr) => {{
+            let base = col;
+            while k < inlays.len() && inlays[k].0 <= $pos {
+                let w = inlays[k].1;
+                if col + w - col0 > width && $pos > start {
+                    let (end, end_col) = brk.filter(|b| b.0 < $pos).unwrap_or(($pos, base));
+                    return Some(row_end(end, end_col));
+                }
+                col += w;
+                k += 1;
+            }
+            base
+        }};
+    }
+    if start < line_end {
+        for g in text.graphemes(start, Direction::Forward).ok()? {
+            if pos >= line_end {
+                break;
+            }
+            let base = inlays_at!(pos);
+            walked();
+            let w = grapheme_width(&g, col, tab);
+            if col + w - col0 > width && pos > start {
+                let (end, end_col) = brk.unwrap_or((pos, base));
+                return Some(row_end(end, end_col));
+            }
+            pos += g.len();
+            col += w;
+            if g == " " || g == "\t" {
+                brk = Some((pos, col));
+            }
+        }
+    }
+    let base = inlays_at!(pos);
+    if col + 1 - col0 > width && pos > start {
+        return Some(row_end(pos, base));
+    }
+    Some(RowEnd {
+        end: line_end,
+        end_col: col,
+        read: line_end,
+        last: true,
+    })
+}
+
 /// Rows of a line, from [`Layout::rows`].
 pub struct Rows<'a> {
     text: &'a Text,
@@ -853,6 +1221,8 @@ pub struct Rows<'a> {
     next: Option<(usize, usize, usize)>,
     /// Rows before this index are laid out but not yielded.
     skip_to: usize,
+    /// The line's inlays, `(offset, cells)`.
+    inlays: Vec<(usize, usize)>,
 }
 
 impl<'a> Rows<'a> {
@@ -864,6 +1234,7 @@ impl<'a> Rows<'a> {
             wrap: None,
             next: None,
             skip_to: 0,
+            inlays: Vec::new(),
         }
     }
 }
@@ -883,7 +1254,15 @@ impl Iterator for Rows<'_> {
                     last: true,
                 },
                 Some(width) => {
-                    let r = lay_row(self.text, self.end, start, column, self.tab, width.get())?;
+                    let r = lay_row(
+                        self.text,
+                        self.end,
+                        start,
+                        column,
+                        self.tab,
+                        width.get(),
+                        &self.inlays,
+                    )?;
                     if !r.last {
                         self.next = Some((r.end, r.end_col, index + 1));
                     }

@@ -8,7 +8,7 @@
   (`take_plugin_answers_where`, `take_fired_timers_where`), and memoized
   `StatuslineProvider` / `CmdlineProvider`.
 - **WASM Runtime (`flash-wasm` + `flash-wasm-sdk`)**: Fuel-metered `wasmi`
-  host with Flash WASM ABI v2 supporting modes, keymaps (global and
+  host with Flash WASM ABI v2 (v2.1 adds display layers) supporting modes, keymaps (global and
   buffer/view-local), commands, command overrides, event hooks, buffer text
   reads and edits, selections, buffers/views, buffer variables, styled range
   overlays, registers, options, panes, scratch buffers, panels (float/dock),
@@ -16,6 +16,11 @@
   and command-line rendering, and toasts. `WasmHost::pump()` delivers picker,
   prompt, confirmation, and timer callbacks in both frontends' event loops,
   before Luau callbacks.
+- **Display Layers (`flash-core/src/display/`)**: Owner-scoped inlays,
+  line folds and virtual block rows per document (ADR-015), drawn by both
+  frontends and laid out with wrapping; motions, scrolling and jump labels
+  work in display rows. Fold commands (`fold-toggle`, `fold-selection`, …),
+  WASM ABI v2.1 imports (`inlay_*`, `fold_*`, `block_*`) and Luau methods.
 - **GUI (`apps/flash-gui`)**: `winit`, `wgpu`, and `cosmic-text` frontend
   booting `Editor::new_minimal` and the same WASM plugin suite as the terminal,
   with floating pickers and hints derived from the current key bindings.

@@ -433,6 +433,7 @@ impl Editor {
         self.options.remove_owner(owner);
         self.hooks.remove_owner(owner);
         self.remove_markers_of(owner);
+        self.remove_display_of(owner);
         self.remove_languages_of(owner);
         self.remove_plugin_work(owner);
         self.close_panels_of(owner);

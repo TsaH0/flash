@@ -160,14 +160,19 @@ impl Screen {
         let (left, width) = (v.left, usize::from(v.geometry(document).text_width));
         let first = (v.top, v.top_row);
         let mut last = first;
-        for _ in 1..height {
-            let rows = v.layout.row_count(text, last.0).unwrap_or(1);
-            if last.1 + 1 < rows {
-                last.1 += 1;
-            } else if last.0 + 1 < text.line_count() {
-                last = (last.0 + 1, 0);
-            } else {
-                break;
+        if !v.layout.is_plain() {
+            // Folds or blocks (ADR-015): positions are display rows.
+            last = v.layout.step_display(text, first, height as isize - 1);
+        } else {
+            for _ in 1..height {
+                let rows = v.layout.row_count(text, last.0).unwrap_or(1);
+                if last.1 + 1 < rows {
+                    last.1 += 1;
+                } else if last.0 + 1 < text.line_count() {
+                    last = (last.0 + 1, 0);
+                } else {
+                    break;
+                }
             }
         }
         Screen {
@@ -196,7 +201,10 @@ impl Screen {
             wrap,
         } = *self;
         let loc = layout.locate(text, at)?;
-        let row = (loc.line, loc.row);
+        let row = (loc.line, layout.display_row(loc.line, loc.row));
+        if layout.display().is_hidden(loc.line) {
+            return None;
+        }
         let (before, after) = (loc.column < left, loc.column >= left + width);
         // Forward: below the last row, or right of the last line's
         // edge; backward: above the first, or left of its edge.

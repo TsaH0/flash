@@ -383,6 +383,40 @@ fn marks_decorate_and_unmark_removes_them() {
     assert_eq!(ed.view_document(v).unwrap().1.markers().len(), 0);
 }
 
+/// ADR-015: a plugin's inlays, folds and blocks, gone when it unloads.
+#[test]
+fn inlays_folds_and_blocks_belong_to_the_plugin() {
+    let (mut ed, v) = editor("a\nb\nc\nd\n");
+    let mut h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:command("t", "", function(ed)
+            local v = ed:focus()
+            local n = ed:inlays(v, { { offset = 0, text = "> ", kind = "type" } })
+            local f = ed:fold(v, 2, 6, { placeholder = "..." })
+            local b = ed:block(v, 0, "below", { "one", { { text = "two", scope = "ui.selection" } } })
+            ed:notify(n .. " " .. tostring(ed:toggle_fold(v, 2)) .. " " .. tostring(ed:toggle_fold(v, 2)))
+        end)
+        ed:command("u", "", function(ed)
+            ed:notify("cleared " .. ed:clear_display("blocks"))
+        end)
+        "#,
+    );
+    let fx = ed.run_named("t", &Context::default());
+    assert_eq!(ed.message(), "1 false true");
+    assert!(fx.markers && fx.scroll, "{fx:?}");
+    let d = ed.view_document(v).unwrap().1.display();
+    assert_eq!(d.inlays().len(), 1);
+    assert_eq!(d.folds()[0].placeholder.text, "...");
+    assert_eq!(d.lines().hidden(), &[(2, 2)]);
+    assert_eq!(d.blocks()[0].lines.len(), 2);
+    ed.run_named("u", &Context::default());
+    assert_eq!(ed.message(), "cleared 1");
+    h.unload(&mut ed, "p");
+    assert!(ed.view_document(v).unwrap().1.display().is_empty());
+}
+
 #[test]
 fn hooks_get_one_table_per_event() {
     let (mut ed, _) = editor("abc");

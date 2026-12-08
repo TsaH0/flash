@@ -2063,6 +2063,165 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
             Ok(n)
         },
     );
+    // Inlays, folds and blocks (ADR-015), in the view's document, owned
+    // by the plugin (gone with it).
+    fn display_noted(lua: &Lua) {
+        noted(
+            lua,
+            Effects {
+                markers: true,
+                scroll: true,
+                ..Effects::default()
+            },
+        );
+    }
+    fn view_doc(ed: &Editor, view: &AnyUserData) -> mlua::Result<flash_core::DocumentId> {
+        let view = view_of(view)?;
+        Ok(ed.view(view).ok_or_else(|| err("no such view"))?.doc())
+    }
+    // `ed:inlays(v, {{offset, text, kind?, scope?}, ...})`: replaces the
+    // plugin's inlays; a count.
+    reg.add_method_mut("inlays", |lua, ed, (view, items): (AnyUserData, Table)| {
+        use flash_core::display::InlayKind;
+        let doc = view_doc(ed, &view)?;
+        let mut list = Vec::new();
+        for item in bulk(&items, "inlays")? {
+            let Value::Table(t) = item else {
+                return Err(err("inlays: each item is a table {offset, text, ...}"));
+            };
+            let offset = whole(&t.get::<Value>("offset")?)?;
+            let text: String = t.get("text")?;
+            let kind = match t.get::<Option<String>>("kind")? {
+                None => InlayKind::Custom,
+                Some(k) => InlayKind::parse(&k)
+                    .ok_or_else(|| err("inlays: kind is type, parameter, blame or custom"))?,
+            };
+            let scope = t.get::<Option<String>>("scope")?;
+            let text = ed.plugin_styled(&text, scope.as_deref()).map_err(err)?;
+            list.push((offset, kind, text));
+        }
+        let owner = ed.acting();
+        let n = ed.set_inlays(doc, owner, list).map_err(ext)?.len();
+        display_noted(lua);
+        Ok(n)
+    });
+    // `ed:fold(v, start, end, {collapsed?, placeholder?})`: folds the
+    // lines of `start..end` (collapsed unless `collapsed = false`); its ID.
+    reg.add_method_mut(
+        "fold",
+        |lua, ed, (view, start, end, opts): (AnyUserData, Value, Value, Option<Table>)| {
+            let doc = view_doc(ed, &view)?;
+            let (start, end) = (whole(&start)?, whole(&end)?);
+            let (collapsed, placeholder) = match &opts {
+                Some(o) => (
+                    o.get::<Option<bool>>("collapsed")?.unwrap_or(true),
+                    o.get::<Option<String>>("placeholder")?,
+                ),
+                None => (true, None),
+            };
+            let placeholder = match placeholder {
+                Some(p) => Some(ed.plugin_styled(&p, None).map_err(err)?),
+                None => None,
+            };
+            let owner = ed.acting();
+            let id = ed
+                .add_fold(doc, owner, start..end, placeholder, collapsed)
+                .map_err(ext)?;
+            display_noted(lua);
+            Ok(id.0)
+        },
+    );
+    // `ed:unfold(v, id)`: removes one of the plugin's folds; whether it was.
+    reg.add_method_mut("unfold", |lua, ed, (view, id): (AnyUserData, u64)| {
+        let doc = view_doc(ed, &view)?;
+        let owner = ed.acting();
+        let removed = ed.remove_fold_of(doc, owner, flash_core::display::FoldId(id));
+        if removed {
+            display_noted(lua);
+        }
+        Ok(removed)
+    });
+    // `ed:toggle_fold(v, offset)`: collapses or opens the innermost fold
+    // over the line holding `offset`; collapsed after, or nil if none.
+    reg.add_method_mut(
+        "toggle_fold",
+        |lua, ed, (view, offset): (AnyUserData, Value)| {
+            let doc = view_doc(ed, &view)?;
+            let collapsed = ed.toggle_fold_at(doc, whole(&offset)?);
+            if collapsed.is_some() {
+                display_noted(lua);
+            }
+            Ok(collapsed)
+        },
+    );
+    // `ed:block(v, offset, "above"|"below", rows)`: rows of virtual text
+    // at the line holding `offset`; each row a string or a sequence of
+    // `{text, scope?}`. Its ID.
+    reg.add_method_mut(
+        "block",
+        |lua, ed, (view, offset, placement, rows): (AnyUserData, Value, String, Table)| {
+            use flash_core::display::BlockPlacement;
+            let doc = view_doc(ed, &view)?;
+            let placement = BlockPlacement::parse(&placement)
+                .ok_or_else(|| err("block: placement is above or below"))?;
+            let mut lines = Vec::new();
+            for row in bulk(&rows, "block")? {
+                let pieces = match row {
+                    Value::String(s) => vec![ed.plugin_styled(&s.to_str()?, None).map_err(err)?],
+                    Value::Table(pieces) => {
+                        let mut out = Vec::new();
+                        for piece in bulk(&pieces, "block")? {
+                            let Value::Table(p) = piece else {
+                                return Err(err("block: a piece is a table {text, scope?}"));
+                            };
+                            let text: String = p.get("text")?;
+                            let scope = p.get::<Option<String>>("scope")?;
+                            out.push(ed.plugin_styled(&text, scope.as_deref()).map_err(err)?);
+                        }
+                        out
+                    }
+                    _ => return Err(err("block: a row is a string or a sequence of pieces")),
+                };
+                lines.push(pieces);
+            }
+            let owner = ed.acting();
+            let id = ed
+                .add_block(doc, owner, whole(&offset)?, placement, lines)
+                .map_err(ext)?;
+            display_noted(lua);
+            Ok(id.0)
+        },
+    );
+    // `ed:unblock(v, id)`: removes one of the plugin's blocks.
+    reg.add_method_mut("unblock", |lua, ed, (view, id): (AnyUserData, u64)| {
+        let doc = view_doc(ed, &view)?;
+        let owner = ed.acting();
+        let removed = ed.remove_block_of(doc, owner, flash_core::display::BlockId(id));
+        if removed {
+            display_noted(lua);
+        }
+        Ok(removed)
+    });
+    // `ed:clear_display(kind?)`: removes the plugin's inlays, folds or
+    // blocks (`kind` "inlays", "folds", "blocks"; nil: all) from every
+    // buffer; how many.
+    reg.add_method_mut("clear_display", |lua, ed, kind: Option<String>| {
+        use flash_core::display::DisplayKind;
+        let kinds: &[DisplayKind] = match kind.as_deref() {
+            None => &[DisplayKind::Inlays, DisplayKind::Folds, DisplayKind::Blocks],
+            Some("inlays") => &[DisplayKind::Inlays],
+            Some("folds") => &[DisplayKind::Folds],
+            Some("blocks") => &[DisplayKind::Blocks],
+            Some(_) => return Err(err("clear_display: kind is inlays, folds or blocks")),
+        };
+        let owner = ed.acting();
+        let n: usize = kinds
+            .iter()
+            .map(|&k| ed.clear_display(None, owner, k))
+            .sum();
+        display_noted(lua);
+        Ok(n)
+    });
     // Removes the plugin's markers from the view's document.
     reg.add_method_mut("unmark", |lua, ed, view: AnyUserData| {
         let view = view_of(&view)?;

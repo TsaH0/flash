@@ -23,8 +23,12 @@ pub(crate) enum Align {
     Bottom,
 }
 
-/// `at` (line, row) moved by `delta` visual rows, inside the text.
+/// `at` (line, row) moved by `delta` visual rows, inside the text. With
+/// folds or blocks, rows are display rows (ADR-015).
 fn step(layout: &mut Layout, text: &Text, mut at: (usize, usize), delta: isize) -> (usize, usize) {
+    if !layout.is_plain() {
+        return layout.step_display(text, at, delta);
+    }
     let lines = text.line_count();
     for _ in 0..delta.unsigned_abs() {
         if delta > 0 {
@@ -48,10 +52,16 @@ fn step(layout: &mut Layout, text: &Text, mut at: (usize, usize), delta: isize) 
     at
 }
 
-/// The offset where row `at` starts.
-fn row_start(layout: &Layout, doc: &Document, at: (usize, usize)) -> usize {
+/// The offset where row `at` starts (a block row: its line's nearest
+/// text row's).
+fn row_start(layout: &mut Layout, doc: &Document, at: (usize, usize)) -> usize {
+    let row = if layout.is_plain() {
+        at.1
+    } else {
+        layout.text_row(doc.text(), at.0, at.1)
+    };
     layout
-        .rows(doc, at.0, at.1)
+        .rows(doc, at.0, row)
         .next()
         .map_or_else(|| doc.text().line_start(at.0).unwrap_or(0), |r| r.start)
 }
@@ -316,7 +326,7 @@ impl Editor {
         }
         .min(last);
         let row = step(&mut v.layout, text, top, index as isize);
-        let pos = row_start(&v.layout, doc, row);
+        let pos = row_start(&mut v.layout, doc, row);
         self.put_each(view, extend, |_, _| Ok(Some(pos)))
     }
 
@@ -363,7 +373,7 @@ impl Editor {
             return fx.or(self.mode_motion(view, motion, extend));
         }
         let head = if rows >= 0 {
-            let first = row_start(&v.layout, doc, top);
+            let first = row_start(&mut v.layout, doc, top);
             if first <= cursor {
                 return fx;
             }
@@ -372,11 +382,14 @@ impl Editor {
             let bottom = step(&mut v.layout, text, top, height as isize - 1);
             // Rows, not offsets: a cursor inside the bottom row is still
             // visible (backlog B05).
-            let at = v.layout.locate(text, cursor).map(|l| (l.line, l.row));
+            let at = v
+                .layout
+                .locate(text, cursor)
+                .map(|l| (l.line, v.layout.display_row(l.line, l.row)));
             if at.is_some_and(|at| at <= bottom) {
                 return fx;
             }
-            row_start(&v.layout, doc, bottom)
+            row_start(&mut v.layout, doc, bottom)
         };
         let Some(selection) = self.selection(view).cloned() else {
             return fx;
@@ -415,12 +428,8 @@ impl Editor {
             Align::Top => 0,
             Align::Bottom => last,
         };
-        (v.top, v.top_row) = step(
-            &mut v.layout,
-            text,
-            (loc.line, loc.row),
-            -(relative as isize),
-        );
+        let row = v.layout.display_row(loc.line, loc.row);
+        (v.top, v.top_row) = step(&mut v.layout, text, (loc.line, row), -(relative as isize));
         Effects {
             scroll: true,
             ..Effects::default()

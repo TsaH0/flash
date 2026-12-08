@@ -121,6 +121,26 @@ pub trait Columns {
         let _ = (text, head, count, direction, goal);
         None
     }
+    /// The line `count` lines from `line` in `direction`, counting only
+    /// lines the view shows (folds hide some). `None`: every line shows.
+    fn step_line(
+        &mut self,
+        text: &Text,
+        line: usize,
+        count: usize,
+        direction: Direction,
+    ) -> Option<usize> {
+        let _ = (text, line, count, direction);
+        None
+    }
+    /// On a line whose display columns are not its text's alone (it has
+    /// inlays): the offset of the grapheme drawn over display column
+    /// `goal`, or the line's end. `None`: the text's columns are the
+    /// display's.
+    fn target(&mut self, text: &Text, line: usize, goal: usize) -> Option<usize> {
+        let _ = (text, line, goal);
+        None
+    }
 }
 
 /// No hints: walk every line from its start.
@@ -322,10 +342,16 @@ fn vertical(
     };
     let line = text.line_of_offset(head)?;
     let last = text.line_count() - 1;
-    let target = match direction {
-        Direction::Forward => line.saturating_add(count).min(last),
-        Direction::Backward => line.saturating_sub(count),
+    let target = match columns.step_line(text, line, count, direction) {
+        Some(target) => target.min(last),
+        None => match direction {
+            Direction::Forward => line.saturating_add(count).min(last),
+            Direction::Backward => line.saturating_sub(count),
+        },
     };
+    if let Some(pos) = columns.target(text, target, goal) {
+        return Ok((pos, goal));
+    }
     let content = text.line_range(target)?;
     // A grapheme covering `goal` cannot start before a boundary whose
     // column is at most `goal`: the scan may start at one.

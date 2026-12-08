@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 78a9fced982d1f0de33f9895d8e4beb4bf5e47864b43afa59165074428b2474e # shrinks to s = Scene { text: "\raa老虎老虎aa\u{200d}é\u{301}\r\na\u{301}éaaa\n老\néaaéa老老\néa\naééa\naaa老ééaa\n老aaéaaéa\né\naé老aé\na\naaé老\n老老\n\naa\naa\n\n老老aaé\n老老\naaaaaa老é老éé\na老a老\na\né\n\né老a老a\n\néa老aa\n\n老老\n老éaaaééééé\n\n\n\n老é\néé\naa老éa老老\naa老老é老老\n\néa老é老a\na\naaaé", inlays: [], folds: [(67, 160, true)], blocks: [], wrap: None, tab: 1 }, edits = [(2116066027585056428, 6639524249165294231, "  a"), (12689927894279825240, 16791793750428525248, "")]

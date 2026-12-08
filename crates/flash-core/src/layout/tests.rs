@@ -28,7 +28,7 @@ fn rows_from_start(text: &Text, line: usize, c: LayoutConfig) -> Vec<(usize, usi
     let mut rows = Vec::new();
     let (mut s, mut col) = (range.start, 0);
     loop {
-        let r = lay_row(text, range.end, s, col, c.tab_width, width.get()).unwrap();
+        let r = lay_row(text, range.end, s, col, c.tab_width, width.get(), &[]).unwrap();
         rows.push((s, r.end, col));
         if r.last {
             return rows;

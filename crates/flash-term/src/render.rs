@@ -20,6 +20,7 @@ use std::io::{self, Write};
 use std::num::NonZeroU8;
 use std::ops::Range as Span;
 
+use flash_core::display::{BlockPlacement, DisplayLayers, DisplayLines, Inlay, StyledText};
 use flash_core::lsp::{
     CompletionItem, Severity, completion_kind_name, completion_kind_scope,
 };
@@ -1007,11 +1008,29 @@ fn draw_view(
         tab,
         from,
     };
-    // Decorated lines on screen (Stage 13c): each line takes at least a
-    // row, so the screen's height in lines bounds them.
-    let decor = line_decor(editor, doc, view.top()..view.top() + height);
+    // Folds hide lines and blocks add rows (ADR-015); inlays sit in rows.
+    let layers = doc.display();
+    let display: &DisplayLines = layers.lines();
+    let plain = display.is_plain();
+    let inlays = layers.inlays();
+    let line_count = text.line_count();
+    // Past the last line on screen: each shown line takes at least a row.
+    let shown_end = if plain {
+        view.top() + height
+    } else {
+        let (mut l, mut n) = (view.top(), 0);
+        while n < height {
+            match display.shown_at_or_after(l, line_count) {
+                Some(s) => (l, n) = (s + 1, n + 1),
+                None => break,
+            }
+        }
+        l
+    };
+    // Decorated lines on screen (Stage 13c).
+    let decor = line_decor(editor, doc, view.top()..shown_end);
     // Helix-style inline diagnostics and gutter signs for visible lines.
-    let line_diags = editor.line_diagnostics(view.doc(), view.top()..view.top() + height);
+    let line_diags = editor.line_diagnostics(view.doc(), view.top()..shown_end);
     let cursor_line = cursor_at.map(|c| c.line);
     let view_opts = *view.options();
     let mut cell = None;
@@ -1019,9 +1038,32 @@ fn draw_view(
         let mut y = 0;
         let mut line = view.top();
         let mut first = view.top_row();
-        while y < height && line < text.line_count() {
+        while y < height && line < line_count {
+            // Display rows (ADR-015): a hidden line has none; a shown
+            // one its block rows above, its text rows, its rows below.
+            if !plain {
+                match display.shown_at_or_after(line, line_count) {
+                    Some(l) if l != line => (line, first) = (l, 0),
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+            let (above, below) = display.block_rows(line);
+            let at = BlockAt {
+                layers,
+                lines: display,
+                line,
+                rect,
+                left: 0,
+                ui,
+            };
+            if first < above {
+                at.draw(grid, BlockPlacement::Above, first, &mut y, height);
+                first = above;
+            }
+            let text_first = first - above;
             rows.clear();
-            rows.extend(layout.rows(doc, line, first).take(height - y));
+            rows.extend(layout.rows(doc, line, text_first).take(height - y));
             let window = match (rows.first(), rows.last()) {
                 (Some(a), Some(b)) => Window::Rows {
                     start: a.start,
@@ -1073,7 +1115,10 @@ fn draw_view(
                     indent_guides: view_opts.indent_guides && r.index == 0,
                     render_whitespace: view_opts.render_whitespace,
                 };
-                let eol_col = draw_span(grid, text, selection, &paint, &s, ui);
+                let mut eol_col = draw_row(grid, text, selection, &paint, &s, inlays, ui);
+                if r.last {
+                    eol_col = draw_placeholder(grid, display, line, &s, eol_col, editor, ui);
+                }
                 let row_y = rect.y + y as u16;
                 if let Some(bg) = d.and_then(|d| d.background) {
                     grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
@@ -1109,15 +1154,64 @@ fn draw_view(
                 }
                 y += 1;
             }
+            if below > 0 && y < height {
+                // Past every text row: the rows below, from where the
+                // view starts in them.
+                let skip = if rows.is_empty() {
+                    text_first.saturating_sub(layout.rows(doc, line, 0).count())
+                } else {
+                    0
+                };
+                at.draw(grid, BlockPlacement::Below, skip, &mut y, height);
+            }
             line += 1;
             first = 0;
         }
     } else {
-        for row in 0..height {
-            let line = view.top() + row;
+        let mut y = 0;
+        let mut line = view.top();
+        // Where the view starts in its top line's display rows.
+        let mut first = if plain { 0 } else { view.top_row() };
+        while y < height {
+            if !plain {
+                match display.shown_at_or_after(line, line_count) {
+                    Some(l) if l != line => (line, first) = (l, 0),
+                    Some(_) => {}
+                    None => break,
+                }
+            }
             let Ok(content) = text.line_range(line) else {
                 break;
             };
+            let (above, below) = display.block_rows(line);
+            let at = BlockAt {
+                layers,
+                lines: display,
+                line,
+                rect,
+                left: view.left(),
+                ui,
+            };
+            if first < above {
+                at.draw(grid, BlockPlacement::Above, first, &mut y, height);
+                first = above;
+            }
+            if y >= height {
+                break;
+            }
+            if first > above {
+                // The view starts in the rows below.
+                at.draw(
+                    grid,
+                    BlockPlacement::Below,
+                    first - above - 1,
+                    &mut y,
+                    height,
+                );
+                (line, first) = (line + 1, 0);
+                continue;
+            }
+            let row = y;
             let d = decor.get(&line);
             let sign = d
                 .and_then(|d| d.sign)
@@ -1170,7 +1264,13 @@ fn draw_view(
                 indent_guides: view_opts.indent_guides,
                 render_whitespace: view_opts.render_whitespace,
             };
-            let eol_col = draw_span(grid, text, selection, &paint, &s, ui);
+            let eol_col = draw_row(grid, text, selection, &paint, &s, inlays, ui);
+            let eol_col = draw_placeholder(grid, display, line, &s, eol_col, editor, ui);
+            if let Some(c) = cursor_at.filter(|c| c.line == line)
+                && let Some(x) = c.column.checked_sub(view.left()).filter(|&x| x < cols)
+            {
+                cell = Some((rect.x + x as u16, rect.y + row as u16));
+            }
             let row_y = rect.y + row as u16;
             if let Some(bg) = d.and_then(|d| d.background) {
                 grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
@@ -1203,16 +1303,221 @@ fn draw_view(
             if let (Some((t, style)), Some(x)) = (eol_text, eol_col) {
                 draw_eol_text(grid, rect.x, row_y, x, rect.x + rect.width, t, style);
             }
-        }
-        if let Some(c) = cursor_at {
-            let x = c.column.checked_sub(view.left()).filter(|&x| x < cols);
-            let y = c.line.checked_sub(view.top()).filter(|&y| y < height);
-            if let (Some(x), Some(y)) = (x, y) {
-                cell = Some((rect.x + x as u16, rect.y + y as u16));
+            y += 1;
+            if below > 0 {
+                at.draw(grid, BlockPlacement::Below, 0, &mut y, height);
             }
+            (line, first) = (line + 1, 0);
         }
     }
     cell
+}
+
+/// Where a line's block rows are drawn (ADR-015).
+struct BlockAt<'a> {
+    layers: &'a DisplayLayers,
+    lines: &'a DisplayLines,
+    line: usize,
+    rect: Rect,
+    /// The first column shown (horizontal scroll).
+    left: usize,
+    ui: &'a UiStyles,
+}
+
+impl BlockAt<'_> {
+    /// Draws the line's block rows placed `placement`, from the `skip`th,
+    /// at row `*y` on, while `*y < height`.
+    fn draw(
+        &self,
+        grid: &mut Grid,
+        placement: BlockPlacement,
+        mut skip: usize,
+        y: &mut usize,
+        height: usize,
+    ) {
+        let cols = usize::from(self.rect.width);
+        for (p, id) in self.lines.blocks_of(self.line) {
+            let Some(block) = self.layers.block(id).filter(|_| p == placement) else {
+                continue;
+            };
+            for row in block.lines.iter() {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                if *y >= height {
+                    return;
+                }
+                let at_y = self.rect.y + *y as u16;
+                let mut col = 0;
+                for piece in row {
+                    let start = col;
+                    col += flash_core::display::text_width(&piece.text);
+                    if col <= self.left {
+                        continue;
+                    }
+                    let x = start.saturating_sub(self.left);
+                    if x >= cols {
+                        break;
+                    }
+                    let skip_cells = self.left.saturating_sub(start);
+                    let style = virtual_style(piece, None, self.ui);
+                    let x = self.rect.x + x as u16;
+                    put_text(
+                        grid,
+                        x,
+                        at_y,
+                        (cols - (x - self.rect.x) as usize) as u16,
+                        &piece.text,
+                        skip_cells,
+                        style,
+                    );
+                }
+                *y += 1;
+            }
+        }
+    }
+}
+
+/// The style of virtual text: `ui.virtual-text` under its scope's.
+fn virtual_style(t: &StyledText, editor: Option<&Editor>, ui: &UiStyles) -> Style {
+    let base = ui.text.patch(ui.virtual_text);
+    match (t.scope, editor) {
+        (Some(scope), Some(editor)) => base.patch(editor.scope_style(scope)),
+        _ => base,
+    }
+}
+
+/// The placeholder of a collapsed fold starting on `line`, after its text
+/// (at `eol`, the column after the row's text); the column after it.
+fn draw_placeholder(
+    grid: &mut Grid,
+    lines: &DisplayLines,
+    line: usize,
+    s: &Span_,
+    eol: Option<usize>,
+    editor: &Editor,
+    ui: &UiStyles,
+) -> Option<usize> {
+    let (Some((_, text)), Some(x)) = (lines.fold_head(line), eol) else {
+        return eol;
+    };
+    if x < s.width {
+        let style = virtual_style(text, Some(editor), ui);
+        put_text(
+            grid,
+            s.at.0 + x as u16,
+            s.at.1,
+            (s.width - x) as u16,
+            &text.text,
+            0,
+            style,
+        );
+    }
+    Some(x + flash_core::display::text_width(&text.text))
+}
+
+/// Draws `s` with the document's inlays in it (ADR-015): the text
+/// between them through [`draw_span`], each inlay's text in the cells it
+/// takes before the grapheme at its offset. On a wrapped row, the inlays
+/// at its start are its own; at its end, the next row's (the line end's
+/// are the last row's). The column after the row, as `draw_span`'s.
+fn draw_row(
+    grid: &mut Grid,
+    text: &Text,
+    selection: &Selection,
+    paint: &Paint<'_>,
+    s: &Span_,
+    inlays: &[Inlay],
+    ui: &UiStyles,
+) -> Option<usize> {
+    let content = s.content.clone();
+    let a = inlays.partition_point(|i| i.offset < s.from.0.max(content.start));
+    let mine = &inlays[a..];
+    let n = mine
+        .iter()
+        .take_while(|i| i.offset < content.end || (s.eol && i.offset == content.end))
+        .count();
+    if n == 0 {
+        return draw_span(grid, text, selection, paint, s, ui);
+    }
+    let (mut seg, mut col) = s.from;
+    let right = s.left + s.width;
+    let part = |content: Span<usize>, eol: bool, from: (usize, usize)| Span_ {
+        content,
+        eol,
+        at: s.at,
+        left: s.left,
+        width: s.width,
+        tab: s.tab,
+        from,
+    };
+    for inlay in &mine[..n] {
+        if inlay.offset > seg {
+            let p = Paint {
+                indent_guides: paint.indent_guides && seg == content.start,
+                render_whitespace: match paint.render_whitespace {
+                    // Not the row's end: no trailing whitespace here.
+                    RenderWhitespace::Trailing => RenderWhitespace::None,
+                    w => w,
+                },
+                ..*paint
+            };
+            draw_span(
+                grid,
+                text,
+                selection,
+                &p,
+                &part(seg..inlay.offset, false, (seg, col)),
+                ui,
+            );
+            col = advance(text, seg, inlay.offset, col, s.tab);
+            seg = inlay.offset;
+        }
+        if col < right && col + inlay.width > s.left {
+            let x = col.max(s.left) - s.left;
+            let style = virtual_style(&inlay.text, Some(paint.editor), ui);
+            let skip = s.left.saturating_sub(col);
+            put_text(
+                grid,
+                s.at.0 + x as u16,
+                s.at.1,
+                (s.width - x) as u16,
+                &inlay.text.text,
+                skip,
+                style,
+            );
+        }
+        col += inlay.width;
+    }
+    let p = Paint {
+        indent_guides: paint.indent_guides && seg == content.start,
+        ..*paint
+    };
+    draw_span(
+        grid,
+        text,
+        selection,
+        &p,
+        &part(seg..content.end, s.eol, (seg, col)),
+        ui,
+    )
+}
+
+/// The column after `from..to` (graphemes of one line) starting at `col`.
+fn advance(text: &Text, from: usize, to: usize, mut col: usize, tab: NonZeroU8) -> usize {
+    let Ok(graphemes) = text.graphemes(from, Direction::Forward) else {
+        return col;
+    };
+    let mut pos = from;
+    for g in graphemes {
+        if pos >= to {
+            break;
+        }
+        col += grapheme_width(&g, col, tab);
+        pos += g.len();
+    }
+    col
 }
 
 /// One span to draw: a line's content or one wrapped row.

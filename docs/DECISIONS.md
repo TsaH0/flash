@@ -233,3 +233,55 @@ user waits for. The leak budget counts the bytes a round leaves allocated
 rather than RSS, which an allocator keeps after a free; what it finds
 today (about 20 B a round) is the owner table, whose numbers are never
 reused by design.
+
+## ADR-015: Display Layers: Inlays, Folds and Blocks (2026-12-09)
+**Status:** Accepted
+**Decision:** A document carries `DisplayLayers` (`flash-core/src/display/`):
+inlays (virtual text before the grapheme at an offset, with a kind:
+`type`, `parameter`, `blame`, `custom`), folds (a byte range whose lines
+after the first hide while it is collapsed, with a placeholder after the
+first) and blocks (rows of styled virtual text above or below a line).
+Each item has an owner; `Editor::remove_owner` removes an owner's items
+from every document. Positions follow each commit as markers do: inlays by
+their kind's gravity (a parameter name moves with text typed at its
+offset), folds by both ends (one whose text is deleted goes), blocks to
+their line's start. From them a document derives `DisplayLines`, which
+lines are hidden, where fold placeholders go and how many block rows a
+line has, rebuilt when the folds or blocks change.
+
+The view's `Layout` (tab expansion, wrapping, the per-line cache) reads
+inlays and `DisplayLines` at each sync. Inlays take columns and wrap with
+their row; a row cut at an inlay ends before it. When a document has no
+hidden line and no block, display rows are text rows and every existing
+path runs as before, without allocating. Otherwise view positions (`top`,
+`top_row`) count display rows, and scrolling, `j`/`k` (in display space:
+over a collapsed fold and past block rows), paging, `z` alignment, jump
+labels, the syntax window and the renderer (both wrapped and unwrapped)
+skip hidden lines and count block rows. `Layout::to_display` and
+`to_buffer` map offsets to (line, display row, column) and back. A cursor
+that lands on a hidden line opens the folds hiding it; collapsing a fold
+moves cursors on its hidden lines to its first line.
+
+Commands: `fold-toggle`, `fold-close`, `fold-open`, `fold-close-all`,
+`fold-open-all`, `fold-selection`, `fold-remove`. Plugins: WASM ABI v2.1
+adds `inlay_set`, `inlay_clear_owner`, `fold_add`, `fold_remove`,
+`fold_toggle_at`, `fold_clear_owner`, `block_add`, `block_remove`,
+`block_clear_owner` (additive: v2 modules load unchanged), wrapped in the
+SDK; Luau gets `inlays`, `fold`, `unfold`, `toggle_fold`, `block`,
+`unblock`, `clear_display`. Virtual text is one line of at most 512
+bytes (control characters drawn as spaces), a block at most 64 rows, a
+document at most 100,000 items of a kind.
+**Rationale:** The plan this implements described a chain of separate
+maps (inlay → fold → tab → wrap → block) synced lazily through the
+revision log. Flash already had the tab and wrap stages as `Layout`, with
+a cache tuned for long lines and covered by the alloc and budget tests,
+so the layers feed that layout instead of replacing it. Items are mapped
+eagerly on commit, the way markers are, which keeps their positions valid
+for any reader without a sync step. Folds hide whole lines (a fold's
+first line shows; its end's line hides): a fold inside a line would put
+two buffer lines on one display line, which no current user needs and
+every line-indexed path (gutter, diagnostics, decorations) would have to
+learn. The property tests (`display/proptests.rs`) check that offset →
+display is monotone, that display → offset lands on a char boundary and
+returns a shown grapheme to itself, and that random edits keep every item
+valid.

@@ -22,6 +22,7 @@ use slotmap::SecondaryMap;
 use smallvec::SmallVec;
 
 use crate::changeset::{Assoc, ChangeSet, ChangeSetBuilder, ChangeSetError, Op};
+use crate::display::DisplayLayers;
 use crate::editor::ViewId;
 use crate::file::{DiskState, Loaded};
 use crate::lsp::{Change, DocLsp};
@@ -172,6 +173,8 @@ pub struct Document {
     saving: Vec<NodeId>,
     /// Ranges that follow the text's edits (Stage 8).
     markers: Markers,
+    /// Inlays, folds and blocks (ADR-015); they follow the edits too.
+    display: DisplayLayers,
     /// The document's language (detected or chosen), whether or not it
     /// is highlighted (Stage 9; LSP keys on it too).
     language: Option<LanguageId>,
@@ -252,6 +255,7 @@ impl Document {
             saved: NodeId::ROOT,
             saving: Vec::new(),
             markers: Markers::default(),
+            display: DisplayLayers::default(),
             language: None,
             syntax: None,
             lsp: None,
@@ -605,6 +609,17 @@ impl Document {
         self.markers.remove_where(remove)
     }
 
+    /// The document's inlays, folds and blocks (ADR-015).
+    pub fn display(&self) -> &DisplayLayers {
+        &self.display
+    }
+
+    /// The display layers to change, with the text they must be valid
+    /// for.
+    pub fn display_mut(&mut self) -> (&mut DisplayLayers, &Text) {
+        (&mut self.display, &self.text)
+    }
+
     /// The views showing this document.
     pub fn views(&self) -> impl Iterator<Item = ViewId> + '_ {
         self.selections.keys()
@@ -814,11 +829,14 @@ impl Document {
             // jump maps them through each step, in order.
             if marker_steps.is_empty() {
                 self.markers.map(&changes);
+                self.display.map(&changes);
             } else {
                 for step in &marker_steps {
                     self.markers.map(step);
+                    self.display.map(step);
                 }
             }
+            self.display.settle(&self.text);
             if let Some(syntax) = &mut self.syntax {
                 syntax.record(&before, &changes, &self.text);
             }
@@ -1036,6 +1054,8 @@ impl Document {
             self.selections[id] = selection;
         }
         self.markers.map(&changes);
+        self.display.map(&changes);
+        self.display.settle(&self.text);
         if let Some(syntax) = &mut self.syntax {
             syntax.record(&before, &changes, &self.text);
         }

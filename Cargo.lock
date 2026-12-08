@@ -1011,6 +1011,7 @@ dependencies = [
  "serde_json",
  "slotmap",
  "wasmi",
+ "wat",
 ]
 
 [[package]]
@@ -3921,6 +3922,7 @@ checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
 dependencies = [
  "bitflags 2.13.2",
  "indexmap",
+ "semver",
 ]
 
 [[package]]

@@ -132,6 +132,7 @@ changes outside a WASM command. WASM command dispatch and
 - **Async I/O, Processes & Terminals:** `run_process`, `fs_read`, `fs_write`, `fs_list`, `open_terminal`, `terminal_send`, `get_working_dir`
 - **Saves:** `claim_saves`, `release_saves`
 - **Options & Feedback:** `set_option`, `get_option`, `set_buffer_option`, `set_message`, `notify`
+- **Display (ABI v2.1):** `inlay_set`, `inlay_clear_owner`, `fold_add`, `fold_remove`, `fold_toggle_at`, `fold_clear_owner`, `block_add`, `block_remove`, `block_clear_owner`
 
 Notes on the v2 imports:
 
@@ -166,6 +167,23 @@ Notes on the v2 imports:
   the items already written as their JSON array, for a plugin that
   decorates many lines: building and serializing a `LineDecorSpec` per line
   costs more, interpreted, than the host's work.
+- ABI v2.1 adds the display imports (ADR-015) without changing any v2
+  import: a module that does not import them loads as before. All act on
+  the focused buffer, and everything a plugin adds goes when it unloads.
+  `inlay_set(json_ptr, json_len) -> i32` replaces the plugin's inlays with
+  a JSON array of `{offset, text, kind?, scope?}` (`kind`: `type`,
+  `parameter`, `blame`, `custom`; all or none) and returns the count.
+  `fold_add(start: i64, end: i64, collapsed: i32, ph_ptr, ph_len) -> i64`
+  folds the lines of `start..end` (an empty placeholder: ` ⋯ `) and returns
+  its ID; `fold_toggle_at(offset: i64) -> i32` collapses (`1`) or opens
+  (`0`) the innermost fold over that line, anyone's. `block_add(offset:
+  i64, above: i32, json_ptr, json_len) -> i64` adds rows above or below the
+  offset's line: a JSON array of rows, each a string or an array of
+  `{text, scope?}` (at most 64). `fold_remove`/`block_remove(id: i64)`
+  remove only the plugin's own (`0`, else `-1`); the `*_clear_owner()`
+  imports remove the plugin's items of that kind from every buffer and
+  return the count. Virtual text is one line of at most 512 bytes. The
+  SDK wraps them as `inlay_set`, `fold_add`, `block_add`, … .
 - `terminal_send` writes only to a terminal the plugin opened itself
   (`open_terminal`); any other terminal returns `-1` (ADR-013).
 - `claim_saves(doc_id: i64) -> i64` makes every save of document `doc_id`

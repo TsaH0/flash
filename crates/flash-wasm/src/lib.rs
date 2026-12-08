@@ -19,6 +19,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
+use flash_core::display::{BlockId, BlockPlacement, DisplayKind, FoldId, InlayKind};
 use flash_core::fsjob::{FsOpKind, FsResult, MAX_READ, encode_path};
 use flash_core::marker::{Decor, MarkerSpec, Namespace, Sign};
 use flash_core::procjob::{DEFAULT_OUTPUT, DEFAULT_TIMEOUT, MAX_TIMEOUT, RunJob};
@@ -3033,6 +3034,228 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
         },
     )?;
 
+    // --- ABI v2.1 (ADR-015): inlays, folds and blocks in the focused buffer ---
+    fn focused_doc(ed: &Editor) -> Option<DocumentId> {
+        Some(ed.view(ed.focus()?)?.doc())
+    }
+    fn display_changed(caller: &mut Caller<'_, PluginStoreData>) {
+        let fx = &mut caller.data_mut().effects;
+        fx.markers = true;
+        fx.scroll = true;
+    }
+
+    linker.func_wrap(
+        "flash",
+        "inlay_set",
+        |mut caller: Caller<'_, PluginStoreData>, items_ptr: i32, items_len: i32| -> i32 {
+            let Some(raw) = read_str(&caller, items_ptr, items_len) else {
+                return -1;
+            };
+            let Ok(specs): Result<Vec<WasmInlay>, _> = serde_json::from_str(&raw) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let doc = focused_doc(ed)?;
+                let mut items = Vec::with_capacity(specs.len());
+                for s in specs {
+                    let kind = match s.kind.as_deref() {
+                        None => InlayKind::Custom,
+                        Some(k) => InlayKind::parse(k)?,
+                    };
+                    let text = ed.plugin_styled(&s.text, s.scope.as_deref()).ok()?;
+                    items.push((s.offset, kind, text));
+                }
+                ed.set_inlays(doc, owner, items).ok().map(|ids| ids.len())
+            });
+            match res {
+                Some(Some(n)) => {
+                    display_changed(&mut caller);
+                    i32::try_from(n).unwrap_or(i32::MAX)
+                }
+                _ => -1,
+            }
+        },
+    )?;
+
+    for (name, kind) in [
+        ("inlay_clear_owner", DisplayKind::Inlays),
+        ("fold_clear_owner", DisplayKind::Folds),
+        ("block_clear_owner", DisplayKind::Blocks),
+    ] {
+        linker.func_wrap(
+            "flash",
+            name,
+            move |mut caller: Caller<'_, PluginStoreData>| -> i32 {
+                let owner = caller.data().owner;
+                let n = caller
+                    .data()
+                    .editor_cell
+                    .with_editor(|ed| ed.clear_display(None, owner, kind));
+                match n {
+                    Some(n) => {
+                        display_changed(&mut caller);
+                        i32::try_from(n).unwrap_or(i32::MAX)
+                    }
+                    None => -1,
+                }
+            },
+        )?;
+    }
+
+    linker.func_wrap(
+        "flash",
+        "fold_add",
+        |mut caller: Caller<'_, PluginStoreData>,
+         start: i64,
+         end: i64,
+         collapsed: i32,
+         ph_ptr: i32,
+         ph_len: i32|
+         -> i64 {
+            let placeholder = if ph_len > 0 {
+                match read_str(&caller, ph_ptr, ph_len) {
+                    Some(p) => Some(p),
+                    None => return -1,
+                }
+            } else {
+                None
+            };
+            let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let doc = focused_doc(ed)?;
+                let placeholder = match placeholder {
+                    Some(p) => Some(ed.plugin_styled(&p, None).ok()?),
+                    None => None,
+                };
+                ed.add_fold(doc, owner, start..end, placeholder, collapsed != 0)
+                    .ok()
+            });
+            match res {
+                Some(Some(id)) => {
+                    display_changed(&mut caller);
+                    i64::try_from(id.0).unwrap_or(-1)
+                }
+                _ => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "fold_remove",
+        |mut caller: Caller<'_, PluginStoreData>, id: i64| -> i32 {
+            let Ok(id) = u64::try_from(id) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let removed = caller.data().editor_cell.with_editor(|ed| {
+                let doc = focused_doc(ed)?;
+                Some(ed.remove_fold_of(doc, owner, FoldId(id)))
+            });
+            if removed == Some(Some(true)) {
+                display_changed(&mut caller);
+                0
+            } else {
+                -1
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "fold_toggle_at",
+        |mut caller: Caller<'_, PluginStoreData>, offset: i64| -> i32 {
+            let Ok(offset) = usize::try_from(offset) else {
+                return -1;
+            };
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let doc = focused_doc(ed)?;
+                ed.toggle_fold_at(doc, offset)
+            });
+            match res {
+                Some(Some(collapsed)) => {
+                    display_changed(&mut caller);
+                    i32::from(collapsed)
+                }
+                _ => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "block_add",
+        |mut caller: Caller<'_, PluginStoreData>,
+         offset: i64,
+         above: i32,
+         rows_ptr: i32,
+         rows_len: i32|
+         -> i64 {
+            let Some(raw) = read_str(&caller, rows_ptr, rows_len) else {
+                return -1;
+            };
+            let Ok(rows): Result<Vec<WasmBlockRow>, _> = serde_json::from_str(&raw) else {
+                return -1;
+            };
+            let Ok(offset) = usize::try_from(offset) else {
+                return -1;
+            };
+            let placement = if above != 0 {
+                BlockPlacement::Above
+            } else {
+                BlockPlacement::Below
+            };
+            let owner = caller.data().owner;
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let doc = focused_doc(ed)?;
+                let mut lines = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let pieces = match row {
+                        WasmBlockRow::Plain(text) => vec![ed.plugin_styled(&text, None).ok()?],
+                        WasmBlockRow::Styled(pieces) => pieces
+                            .iter()
+                            .map(|p| ed.plugin_styled(&p.text, p.scope.as_deref()).ok())
+                            .collect::<Option<Vec<_>>>()?,
+                    };
+                    lines.push(pieces);
+                }
+                ed.add_block(doc, owner, offset, placement, lines).ok()
+            });
+            match res {
+                Some(Some(id)) => {
+                    display_changed(&mut caller);
+                    i64::try_from(id.0).unwrap_or(-1)
+                }
+                _ => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "block_remove",
+        |mut caller: Caller<'_, PluginStoreData>, id: i64| -> i32 {
+            let Ok(id) = u64::try_from(id) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let removed = caller.data().editor_cell.with_editor(|ed| {
+                let doc = focused_doc(ed)?;
+                Some(ed.remove_block_of(doc, owner, BlockId(id)))
+            });
+            if removed == Some(Some(true)) {
+                display_changed(&mut caller);
+                0
+            } else {
+                -1
+            }
+        },
+    )?;
+
     linker.func_wrap(
         "flash",
         "set_buffer_language",
@@ -3264,6 +3487,33 @@ struct WasmTerminalSpec {
     enter: bool,
 }
 
+/// One inlay of `inlay_set` (ADR-015).
+#[derive(Debug, Deserialize)]
+struct WasmInlay {
+    offset: usize,
+    text: String,
+    /// `type`, `parameter`, `blame` or `custom` (the default).
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+/// One row of `block_add`: a string, or styled pieces.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum WasmBlockRow {
+    Plain(String),
+    Styled(Vec<WasmPiece>),
+}
+
+#[derive(Debug, Deserialize)]
+struct WasmPiece {
+    text: String,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct WasmLineDecor {
     line: usize,
@@ -3407,5 +3657,65 @@ mod event_kind_tests {
         assert_eq!(parse_event_kind("view-focus"), Some(EventKinds::VIEW_FOCUS));
         assert_eq!(parse_event_kind("focus"), Some(EventKinds::FOCUS));
         assert_eq!(parse_event_kind("view_focus"), None);
+    }
+}
+
+/// ABI v2.1 (ADR-015): inlays, folds and blocks from a module, gone when
+/// it unloads.
+#[cfg(test)]
+mod display_abi_tests {
+    use super::{WasmHost, WasmLimits};
+    use flash_core::{Editor, Text};
+
+    const MODULE: &str = r#"
+    (module
+      (import "flash" "inlay_set" (func $inlay_set (param i32 i32) (result i32)))
+      (import "flash" "fold_add" (func $fold_add (param i64 i64 i32 i32 i32) (result i64)))
+      (import "flash" "fold_toggle_at" (func $fold_toggle_at (param i64) (result i32)))
+      (import "flash" "fold_remove" (func $fold_remove (param i64) (result i32)))
+      (import "flash" "block_add" (func $block_add (param i64 i32 i32 i32) (result i64)))
+      (import "flash" "block_clear_owner" (func $block_clear_owner (result i32)))
+      (memory (export "memory") 1)
+      (global $result (export "result") (mut i32) (i32.const 0))
+      (data (i32.const 0) "[{\"offset\":1,\"text\":\": T\",\"kind\":\"type\"}]")
+      (data (i32.const 100) "...")
+      (data (i32.const 200) "[\"plain\",[{\"text\":\"styled\",\"scope\":\"ui.selection\"}]]")
+      (func (export "flash_alloc") (param i32) (result i32) (i32.const 1024))
+      (func (export "flash_dealloc") (param i32 i32))
+      (func (export "flash_init") (result i32)
+        (local $fold i64)
+        ;; One inlay; a collapsed fold over lines 1..=2; a block.
+        (if (i32.ne (call $inlay_set (i32.const 0) (i32.const 41)) (i32.const 1))
+          (then (return (i32.const 1))))
+        (local.set $fold (call $fold_add (i64.const 2) (i64.const 7) (i32.const 1) (i32.const 100) (i32.const 3)))
+        (if (i64.lt_s (local.get $fold) (i64.const 0)) (then (return (i32.const 2))))
+        (if (i64.lt_s (call $block_add (i64.const 0) (i32.const 0) (i32.const 200) (i32.const 52)) (i64.const 0))
+          (then (return (i32.const 3))))
+        ;; Toggled open (0), then closed (1); a removed id fails.
+        (if (i32.ne (call $fold_toggle_at (i64.const 3)) (i32.const 0)) (then (return (i32.const 4))))
+        (if (i32.ne (call $fold_toggle_at (i64.const 3)) (i32.const 1)) (then (return (i32.const 5))))
+        (if (i32.ne (call $fold_remove (i64.const 999)) (i32.const -1)) (then (return (i32.const 6))))
+        (i32.const 0))
+    )"#;
+
+    #[test]
+    fn a_module_adds_inlays_folds_and_blocks_its_unload_removes() {
+        let mut ed = Editor::new(40, 10);
+        let doc = ed.open(Text::from("a\nb\nc\nd\n"), None);
+        ed.open_view(doc).unwrap();
+        let plugins = WasmHost::new(WasmLimits::default());
+        let bytes = wat::parse_str(MODULE).unwrap();
+        plugins
+            .load_bytes(&mut ed, "display", &bytes, None)
+            .unwrap();
+        let d = ed.document(doc).unwrap().display();
+        assert_eq!(d.inlays().len(), 1);
+        assert_eq!(d.inlays()[0].text.text, ": T");
+        assert_eq!(d.folds()[0].placeholder.text, "...");
+        assert!(d.folds()[0].collapsed);
+        assert_eq!(d.lines().hidden(), &[(2, 3)]);
+        assert_eq!(d.blocks()[0].lines.len(), 2);
+        plugins.unload(&mut ed, "display").unwrap();
+        assert!(ed.document(doc).unwrap().display().is_empty());
     }
 }

@@ -24,6 +24,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::num::{NonZeroU8, NonZeroUsize};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slotmap::SlotMap;
@@ -45,6 +46,7 @@ mod commands;
 mod comments;
 mod compile;
 mod config;
+mod display;
 mod event;
 mod filter;
 mod find;
@@ -124,6 +126,7 @@ pub use keymap::{
 };
 pub use labels::{FIND_LABEL_ALPHABET, JUMP_LABEL_ALPHABET, JumpLabels};
 pub use lsp::{LSP_NAMESPACE, LineDiagnostic};
+pub use display::DisplayApiError;
 pub use markers::{MARK_NAMESPACE, MARK_SCOPE, MarkerApiError};
 pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};
 pub use options::{
@@ -157,6 +160,8 @@ mod comments_tests;
 mod compile_tests;
 #[cfg(test)]
 mod diagnostics_tests;
+#[cfg(test)]
+mod display_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
@@ -2288,6 +2293,18 @@ impl Editor {
         let Some(head) = self.cursor_position(view) else {
             return false;
         };
+        // A cursor on a hidden line opens the folds hiding it (ADR-015).
+        if let Some(doc) = self
+            .views
+            .get(view)
+            .and_then(|v| self.documents.get_mut(v.doc))
+            && !doc.display().lines().hidden().is_empty()
+        {
+            let (layers, text) = doc.display_mut();
+            if let Ok(line) = text.line_of_offset(head) {
+                layers.reveal_line(text, line);
+            }
+        }
         let Some(v) = self.views.get_mut(view) else {
             return false;
         };
@@ -2300,16 +2317,30 @@ impl Editor {
         let Some(loc) = v.layout.locate(text, head) else {
             return false;
         };
+        let plain = v.layout.is_plain();
         // The text area: the gutter takes the columns left of it.
         let width = usize::from(v.geometry(doc).text_width);
         let height = usize::from(v.height);
         let (old_top, old_row, old_left) = (v.top, v.top_row, v.left);
-        if v.options.soft_wrap {
-            v.left = 0;
+        if !plain {
+            // Folds or blocks: scroll by display rows, wrapped or not.
+            if v.options.soft_wrap {
+                v.left = 0;
+            }
             let margin = usize::from(v.options.scrolloff).min(height.saturating_sub(1) / 2);
-            v.scroll_rows(text, (loc.line, loc.row), height, margin);
+            let row = v.layout.display_row(loc.line, loc.row);
+            v.scroll_display(text, (loc.line, row), height, margin);
+        }
+        if v.options.soft_wrap {
+            if plain {
+                v.left = 0;
+                let margin = usize::from(v.options.scrolloff).min(height.saturating_sub(1) / 2);
+                v.scroll_rows(text, (loc.line, loc.row), height, margin);
+            }
         } else {
-            v.top_row = 0;
+            if plain {
+                v.top_row = 0;
+            }
             let column = loc.column;
             // The whole cursor grapheme, not just its first column: a
             // grapheme cut by the edge is drawn as blanks (a review on
@@ -2323,7 +2354,7 @@ impl Editor {
                     v.left = (column + cells - width).min(column);
                 }
             }
-            if height > 0 {
+            if height > 0 && plain {
                 let margin = usize::from(v.options.scrolloff).min(height.saturating_sub(1) / 2);
                 if loc.line < v.top + margin {
                     v.top = loc.line.saturating_sub(margin);
@@ -2372,6 +2403,46 @@ impl View {
                 None
             },
         }
+    }
+
+    /// With folds or blocks (ADR-015): scrolls by display rows so display
+    /// row `cursor` (line, row) is one of the `height` rows from `(top,
+    /// top_row)`, with `margin` rows around it where the text has them.
+    fn scroll_display(
+        &mut self,
+        text: &Text,
+        cursor: (usize, usize),
+        height: usize,
+        margin: usize,
+    ) {
+        if height == 0 {
+            return;
+        }
+        let lines = text.line_count();
+        let display = Arc::clone(self.layout.display());
+        self.top = display.shown_at_or_before(self.top.min(lines.saturating_sub(1)));
+        let rows = self.layout.display_rows(text, self.top).unwrap_or(1).max(1);
+        self.top_row = self.top_row.min(rows - 1);
+        let above = self.layout.step_display(text, cursor, -(margin as isize));
+        if above < (self.top, self.top_row) {
+            (self.top, self.top_row) = above;
+            return;
+        }
+        let below = self.layout.step_display(text, cursor, margin as isize);
+        let mut at = (self.top, self.top_row);
+        for _ in 0..height {
+            if at >= below {
+                return;
+            }
+            let next = self.layout.step_display(text, at, 1);
+            if next == at {
+                return;
+            }
+            at = next;
+        }
+        (self.top, self.top_row) = self
+            .layout
+            .step_display(text, below, -(height as isize - 1));
     }
 
     /// Wrapped: scrolls by whole rows so row `cursor` (line, row) is one of
