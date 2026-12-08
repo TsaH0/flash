@@ -25,10 +25,11 @@ use flash_core::marker::{Decor, MarkerSpec, Namespace, Sign};
 use flash_core::procjob::{DEFAULT_OUTPUT, DEFAULT_TIMEOUT, MAX_TIMEOUT, RunJob};
 use flash_core::term::TermJob;
 use flash_core::{
-    ChangeSetBuilder, CmdlineAppearance, Context, CursorShape, DockSide, DocumentId, Editor,
-    Effects, EventKinds, IoAnswer, LocalTarget, ModeFlags, Owner, PaneSpec, PanelId, PanelKind,
-    PanelSpec, Place, PluginIoOp, Range, Scope, ScratchSpec, Selection, ShowAt, Size,
-    StatuslineContext, StatuslineLayout, Text, ToastLevel, Transaction, ViewId,
+    BatchProposeError, ChangeSet, ChangeSetBuilder, CmdlineAppearance, Context, CursorShape,
+    DocProposal, DockSide, DocumentId, Editor, Effects, EventKinds, IoAnswer, LocalTarget,
+    ModeFlags, Owner, PaneSpec, PanelId, PanelKind, PanelSpec, Place, PluginIoOp, ProposalMode,
+    ProposeError, Range, Revision, Scope, ScratchSpec, Selection, ShowAt, Size, StatuslineContext,
+    StatuslineLayout, Text, ToastLevel, Transaction, ViewId,
 };
 use serde::{Deserialize, Serialize};
 use slotmap::{Key, KeyData};
@@ -3034,6 +3035,126 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
         },
     )?;
 
+    // --- ABI v2.1 (ADR-016): revision-checked proposals ---
+    fn proposal_doc(ed: &Editor, id: i64) -> Option<DocumentId> {
+        if id == 0 {
+            Some(ed.view(ed.focus()?)?.doc())
+        } else {
+            let doc = DocumentId::from(KeyData::from_ffi(id as u64));
+            ed.document(doc).is_some().then_some(doc)
+        }
+    }
+    /// `-1` bad input, `-2` stale, `-3` conflict.
+    fn propose_code(e: &ProposeError) -> i64 {
+        match e {
+            ProposeError::Stale { .. } => -2,
+            ProposeError::Conflict { .. } => -3,
+            ProposeError::Editor(_) => -1,
+        }
+    }
+    fn proposal_of(ed: &Editor, p: WasmProposal) -> Result<DocProposal, i64> {
+        let doc = proposal_doc(ed, p.doc).ok_or(-1)?;
+        let expected = Revision::from_raw(p.revision);
+        let len = ed
+            .document(doc)
+            .and_then(|d| d.text_len_at(expected))
+            .ok_or(-2)?;
+        let changes =
+            ChangeSet::from_edits(len, p.edits.iter().map(|(a, b, t)| (*a..*b, t.as_str())))
+                .map_err(|_| -1)?;
+        Ok(DocProposal {
+            doc,
+            expected,
+            changes,
+        })
+    }
+    fn wasm_mode(mode: Option<&str>) -> Option<ProposalMode> {
+        mode.map_or(Some(ProposalMode::Strict), ProposalMode::parse)
+    }
+
+    linker.func_wrap(
+        "flash",
+        "buffer_revision",
+        |caller: Caller<'_, PluginStoreData>| -> i64 {
+            caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| {
+                    let doc = proposal_doc(ed, 0)?;
+                    i64::try_from(ed.document(doc)?.revision().get()).ok()
+                })
+                .flatten()
+                .unwrap_or(-1)
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "propose",
+        |mut caller: Caller<'_, PluginStoreData>, json_ptr: i32, json_len: i32| -> i64 {
+            let Some(raw) = read_str(&caller, json_ptr, json_len) else {
+                return -1;
+            };
+            let Ok(p): Result<WasmProposal, _> = serde_json::from_str(&raw) else {
+                return -1;
+            };
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let mode = wasm_mode(p.mode.as_deref()).ok_or(-1)?;
+                let view = ed.focus().ok_or(-1)?;
+                let p = proposal_of(ed, WasmProposal { doc: 0, ..p })?;
+                ed.propose_with(view, p.expected, Transaction::new(p.changes, None), mode)
+                    .map_err(|e| propose_code(&e))
+                    .map(|r| i64::try_from(r.get()).unwrap_or(i64::MAX))
+            });
+            match res {
+                Some(Ok(r)) => {
+                    let fx = &mut caller.data_mut().effects;
+                    fx.text = true;
+                    fx.selection = true;
+                    r
+                }
+                Some(Err(code)) => code,
+                None => -1,
+            }
+        },
+    )?;
+
+    linker.func_wrap(
+        "flash",
+        "propose_batch",
+        |mut caller: Caller<'_, PluginStoreData>, json_ptr: i32, json_len: i32| -> i64 {
+            let Some(raw) = read_str(&caller, json_ptr, json_len) else {
+                return -1;
+            };
+            let Ok(batch): Result<WasmBatch, _> = serde_json::from_str(&raw) else {
+                return -1;
+            };
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let mode = wasm_mode(batch.mode.as_deref()).ok_or(-1)?;
+                let proposals = batch
+                    .docs
+                    .into_iter()
+                    .map(|p| proposal_of(ed, p))
+                    .collect::<Result<Vec<_>, i64>>()?;
+                match ed.propose_batch(proposals, mode) {
+                    Ok(group) => Ok(i64::try_from(group.0).unwrap_or(i64::MAX)),
+                    Err(BatchProposeError::Proposal { error, .. }) => Err(propose_code(&error)),
+                    Err(_) => Err(-1),
+                }
+            });
+            match res {
+                Some(Ok(group)) => {
+                    let fx = &mut caller.data_mut().effects;
+                    fx.text = true;
+                    fx.selection = true;
+                    group
+                }
+                Some(Err(code)) => code,
+                None => -1,
+            }
+        },
+    )?;
+
     // --- ABI v2.1 (ADR-015): inlays, folds and blocks in the focused buffer ---
     fn focused_doc(ed: &Editor) -> Option<DocumentId> {
         Some(ed.view(ed.focus()?)?.doc())
@@ -3487,6 +3608,26 @@ struct WasmTerminalSpec {
     enter: bool,
 }
 
+/// One document's proposal (`propose`, `propose_batch`; ADR-016).
+#[derive(Debug, Deserialize)]
+struct WasmProposal {
+    /// `0` (or absent): the focused buffer.
+    #[serde(default)]
+    doc: i64,
+    revision: u64,
+    /// `[start, end, text]`, sorted, not overlapping.
+    edits: Vec<(usize, usize, String)>,
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WasmBatch {
+    #[serde(default)]
+    mode: Option<String>,
+    docs: Vec<WasmProposal>,
+}
+
 /// One inlay of `inlay_set` (ADR-015).
 #[derive(Debug, Deserialize)]
 struct WasmInlay {
@@ -3717,5 +3858,48 @@ mod display_abi_tests {
         assert_eq!(d.blocks()[0].lines.len(), 2);
         plugins.unload(&mut ed, "display").unwrap();
         assert!(ed.document(doc).unwrap().display().is_empty());
+    }
+}
+
+/// ABI v2.1 (ADR-016): proposals from a module.
+#[cfg(test)]
+mod propose_abi_tests {
+    use super::{WasmHost, WasmLimits};
+    use flash_core::{Editor, Text};
+
+    const MODULE: &str = r##"
+    (module
+      (import "flash" "buffer_revision" (func $rev (result i64)))
+      (import "flash" "propose" (func $propose (param i32 i32) (result i64)))
+      (import "flash" "propose_batch" (func $batch (param i32 i32) (result i64)))
+      (memory (export "memory") 1)
+      (data (i32.const 0) "{\"revision\":0,\"edits\":[[0,0,\"x\"]]}")
+      (data (i32.const 100) "{\"revision\":0,\"edits\":[[3,3,\"y\"]],\"mode\":\"map\"}")
+      (data (i32.const 200) "{\"docs\":[{\"revision\":2,\"edits\":[[0,0,\"#\"]]}]}")
+      (func (export "flash_alloc") (param i32) (result i32) (i32.const 1024))
+      (func (export "flash_dealloc") (param i32 i32))
+      (func (export "flash_init") (result i32)
+        (if (i64.ne (call $rev) (i64.const 0)) (then (return (i32.const 1))))
+        ;; At revision 0: commits (revision 1); again, strict: stale (-2).
+        (if (i64.ne (call $propose (i32.const 0) (i32.const 34)) (i64.const 1)) (then (return (i32.const 2))))
+        (if (i64.ne (call $propose (i32.const 0) (i32.const 34)) (i64.const -2)) (then (return (i32.const 3))))
+        ;; Mapped over the insertion before it: commits (revision 2).
+        (if (i64.ne (call $propose (i32.const 100) (i32.const 47)) (i64.const 2)) (then (return (i32.const 4))))
+        ;; A batch of one: group 1.
+        (if (i64.ne (call $batch (i32.const 200) (i32.const 45)) (i64.const 1)) (then (return (i32.const 5))))
+        (i32.const 0))
+    )"##;
+
+    #[test]
+    fn a_module_proposes_strict_mapped_and_batched() {
+        let mut ed = Editor::new(40, 10);
+        let doc = ed.open(Text::from("abc"), None);
+        ed.open_view(doc).unwrap();
+        let plugins = WasmHost::new(WasmLimits::default());
+        let bytes = wat::parse_str(MODULE).unwrap();
+        plugins
+            .load_bytes(&mut ed, "propose", &bytes, None)
+            .unwrap();
+        assert_eq!(ed.document(doc).unwrap().text().to_string(), "#xabcy");
     }
 }

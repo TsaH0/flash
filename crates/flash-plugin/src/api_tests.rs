@@ -383,6 +383,54 @@ fn marks_decorate_and_unmark_removes_them() {
     assert_eq!(ed.view_document(v).unwrap().1.markers().len(), 0);
 }
 
+/// ADR-016: a mapped proposal survives an edit elsewhere; a batch to two
+/// buffers commits together and undoes together.
+#[test]
+fn mapped_and_batched_proposals() {
+    let (mut ed, v) = editor("abc def");
+    let other = ed.open(Text::from("xyz"), None);
+    let w = ed.open_view(other).unwrap();
+    ed.set_focus(v).unwrap();
+    let _h = plugin(
+        &mut ed,
+        r##"
+        local ed = ...
+        ed:command("t", "", function(ed)
+            local v = ed:focus()
+            local r0 = ed:revision(v)
+            ed:propose(v, r0, { 0, 0, ">" })
+            local _, stale = ed:propose(v, r0, { 4, 7, "DEF" })
+            local r2 = ed:propose(v, r0, { 4, 7, "DEF" }, "map")
+            local _, conflict = ed:propose(v, r0, { 0, 1, "A" }, "map")
+            ed:notify(stale .. " " .. tostring(r2 ~= nil) .. " " .. conflict)
+        end)
+        ed:command("b", "", function(ed, arg)
+            local views = ed:views()
+            local items = {}
+            for i, v in ipairs(views) do
+                items[i] = { v, ed:revision(v), { 0, 0, "#" } }
+            end
+            ed:notify("group " .. tostring(ed:propose_batch(items)))
+        end)
+        "##,
+    );
+    ed.run_named("t", &Context::default());
+    assert_eq!(ed.message(), "stale true conflict");
+    assert_eq!(
+        ed.view_document(v).unwrap().1.text().to_string(),
+        ">abc DEF"
+    );
+    ed.run_named("b", &Context::default());
+    assert!(ed.message().starts_with("group "), "{}", ed.message());
+    assert_eq!(ed.view_document(w).unwrap().1.text().to_string(), "#xyz");
+    ed.run_named("undo", &Context::default());
+    assert_eq!(ed.view_document(w).unwrap().1.text().to_string(), "xyz");
+    assert_eq!(
+        ed.view_document(v).unwrap().1.text().to_string(),
+        ">abc DEF"
+    );
+}
+
 /// ADR-015: a plugin's inlays, folds and blocks, gone when it unloads.
 #[test]
 fn inlays_folds_and_blocks_belong_to_the_plugin() {

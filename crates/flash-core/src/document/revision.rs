@@ -246,6 +246,82 @@ impl RevisionLog {
     }
 }
 
+impl RevisionLog {
+    /// Maps each of `spans` (sorted, not overlapping `start..end` ranges
+    /// in the text at revision `from`) to the text at `current`, if no
+    /// logged change after `from` touched it (ADR-016): nothing deleted
+    /// over or next to it, nothing inserted at its start or inside it
+    /// ([`ChangeSet::map_untouched`]). Text inserted elsewhere, before or
+    /// after, only shifts it. The first span touched is
+    /// [`NonOverlapError::Conflict`]; an evicted or future `from`, an
+    /// error of its own. O(spans · ops after `from`).
+    pub fn map_non_overlapping(
+        &self,
+        from: Revision,
+        current: Revision,
+        spans: &[(usize, usize)],
+    ) -> Result<Vec<(usize, usize)>, NonOverlapError> {
+        if from > current {
+            return Err(NonOverlapError::Map(MapError::Future { from, current }));
+        }
+        let oldest = self.oldest(current);
+        if from < oldest {
+            return Err(NonOverlapError::Map(MapError::Evicted { from, oldest }));
+        }
+        spans
+            .iter()
+            .map(|&(start, end)| {
+                self.map_untouched(from, current, start, end)
+                    .ok_or(NonOverlapError::Conflict { start, end })
+            })
+            .collect()
+    }
+}
+
+/// Why [`RevisionLog::map_non_overlapping`] could not map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NonOverlapError {
+    /// A change since touched `start..end` (offsets at `from`).
+    Conflict {
+        start: usize,
+        end: usize,
+    },
+    Map(MapError),
+}
+
+impl fmt::Display for NonOverlapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict { start, end } => {
+                write!(f, "the text at {start}..{end} changed since")
+            }
+            Self::Map(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for NonOverlapError {}
+
+/// A position that survives edits (ADR-016): an offset in the text at
+/// `revision`, mapped to the current text when resolved. `assoc` says
+/// which side of text inserted right at it the position ends up on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Anchor {
+    pub revision: Revision,
+    pub offset: usize,
+    pub assoc: Assoc,
+}
+
+/// A range that survives edits: its start sticks to the text after it
+/// and its end to the text before, so text typed at either edge stays
+/// outside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AnchorRange {
+    pub revision: Revision,
+    pub start: usize,
+    pub end: usize,
+}
+
 impl Default for RevisionLog {
     fn default() -> Self {
         RevisionLog::new()

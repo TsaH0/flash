@@ -68,7 +68,8 @@ refused with `offsets are whole numbers`.
 | `move_graphemes(v, offset, count)` | offset | `count` grapheme clusters on, or back if negative; stops at either end. A block cursor's cluster starts at `move_graphemes(v, head, -1)`. |
 | `ranges(v)` | `anchor, head` pairs | Every range of the selection. |
 | `set_ranges(v, flat, primary?)` | | `primary` is 1-based, default 1. |
-| `propose(v, revision, edits)` | new revision, or `nil, "stale"` | Edits sorted and not overlapping. Commits only if the document is still at `revision`; otherwise nothing changes; re-read and retry. One proposal is one undo step. |
+| `propose(v, revision, edits, mode?)` | new revision, or `nil, "stale"` / `nil, "conflict"` | Edits sorted and not overlapping. Commits only if the document is still at `revision`; otherwise nothing changes; re-read and retry. With `mode` `"map"` (ADR-016), edits that no change since touched move with the text and commit; one a change touched is `"conflict"`; a revision too old to map is `"stale"`. One proposal is one undo step. |
+| `propose_batch(items, mode?)` | group number, or `nil, "stale"` / `nil, "conflict"` | `items` `{{v, revision, edits}, ...}`, one per buffer: all commit or none (every one is checked first). The steps form a group: `undo` or `redo` in any of those buffers moves all of them; refused while another of them has been edited past it (`undo-local` then undoes one buffer alone). |
 | `state(v, key)` / `state(v, key, value)` | the value | Per view and plugin; at most 256 keys per view. |
 | `clear_state(v, key)` | | |
 | `command(name, doc, fn)` | | `fn(ed, arg, count)`. Names are unique and contain no whitespace. |

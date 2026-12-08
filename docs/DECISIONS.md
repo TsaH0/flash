@@ -285,3 +285,40 @@ learn. The property tests (`display/proptests.rs`) check that offset →
 display is monotone, that display → offset lands on a char boundary and
 returns a shown grapheme to itself, and that random edits keep every item
 valid.
+
+## ADR-016: Anchors, Mapped Proposals and Multi-Buffer Undo Groups (2026-12-09)
+**Status:** Accepted
+**Decision:** Proposals (Stage 12a, DECISIONS 125) gain a mode.
+`ProposalMode::Strict`, the default, is unchanged: a proposal commits only
+at the revision it was built at. `ProposalMode::MapNonOverlapping` moves a
+proposal built at an older revision to the current text when no change
+since touched any of its edits (`RevisionLog::map_non_overlapping`, over
+`ChangeSet::map_untouched`: nothing deleted over or next to an edit,
+nothing inserted at its start or inside it); text inserted or deleted
+elsewhere only shifts it. One a change touched is
+`ProposeError::Conflict` and changes nothing; one older than the revision
+log is `Stale`. A mapped proposal's own selection is dropped (the view's
+is mapped through it).
+
+`Editor::propose_batch` takes proposals to several documents and checks
+every one (revision or mapping, read-only text and ranges, fit) before
+committing any, so it commits all or none. Each commit is one undo step
+tagged with an `UndoGroupId` (`history::Node::batch`). `undo` and `redo`
+on a step in a group move that step in every document of the group,
+refusing while another of them has moved past it; `undo-local` and
+`redo-local` move one document alone. The newest 256 groups are
+remembered; an older group's steps undo one document at a time.
+`Anchor` and `AnchorRange` name a position or range at a revision;
+`Document::resolve_anchor` and `resolve_range` map them to the current
+text. Plugins: Luau `propose(v, rev, edits, "map")` and `propose_batch`;
+WASM ABI v2.1 `buffer_revision`, `propose`, `propose_batch`.
+**Rationale:** A formatter or language server that answers a moment
+later used to lose its whole result to one typed character anywhere in
+the file. Mapping only edits nothing touched keeps the guarantee that a
+proposal never overwrites text its author did not see; touching (an
+insert right at an edit's edge) counts as a conflict, because which side
+the typed text belongs on cannot be known. A rename across files is one
+change to the user, so it undoes as one; refusing a group step after
+another file moved on keeps undo from discarding work there. The
+document's modified flag already follows the history node it was saved
+at, so undoing a group back to a saved state clears it without new code.

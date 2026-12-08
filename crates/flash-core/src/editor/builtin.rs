@@ -208,12 +208,26 @@ static COMMANDS: &[(&str, &str, Body)] = &[
             })
         },
     ),
-    ("undo", "Undo the last change.", |ed, cx| {
-        on_view(ed, cx, |ed, v| ed.history_step(v, false))
-    }),
-    ("redo", "Redo the last undone change.", |ed, cx| {
-        on_view(ed, cx, |ed, v| ed.history_step(v, true))
-    }),
+    (
+        "undo",
+        "Undo the last change (a change to several buffers, in all of them).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.history_command(v, false, false)),
+    ),
+    (
+        "redo",
+        "Redo the last undone change (a change to several buffers, in all of them).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.history_command(v, true, false)),
+    ),
+    (
+        "undo-local",
+        "Undo the last change in this buffer alone.",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.history_command(v, false, true)),
+    ),
+    (
+        "redo-local",
+        "Redo the last undone change in this buffer alone.",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.history_command(v, true, true)),
+    ),
     (
         "copy",
         "Yank every selection to the register (\"x for register x; Helix's yank).",

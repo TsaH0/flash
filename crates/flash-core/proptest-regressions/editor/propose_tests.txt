@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8dbddc96c7ef6d317ec292a54529778cf56a94c60e3c735f108b9028a51964c9 # shrinks to s = "aa", a = (13706367163879867003, 14470601104852008031, ""), b = (4392045467258057312, 8273217809031882744, "")
+cc 435f388592a66cfb2556a9ce169ba53ad9ec526beb7515b77afccb2d8b5ed6b0 # shrinks to s = "\naa\n\na\n\na", a = (116565689862459256, 4721057717343719340, ""), b = (9418258982345689925, 5529730634944800315, "")

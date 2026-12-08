@@ -184,6 +184,12 @@ unsafe extern "C" {
     fn host_decorate_lines(ns_ptr: i32, ns_len: i32, items_ptr: i32, items_len: i32) -> i32;
     #[link_name = "set_buffer_language"]
     fn host_set_buffer_language(lang_ptr: i32, lang_len: i32) -> i32;
+    #[link_name = "buffer_revision"]
+    fn host_buffer_revision() -> i64;
+    #[link_name = "propose"]
+    fn host_propose(json_ptr: i32, json_len: i32) -> i64;
+    #[link_name = "propose_batch"]
+    fn host_propose_batch(json_ptr: i32, json_len: i32) -> i64;
     #[link_name = "inlay_set"]
     fn host_inlay_set(items_ptr: i32, items_len: i32) -> i32;
     #[link_name = "inlay_clear_owner"]
@@ -1005,6 +1011,90 @@ pub fn decorate_lines_json(ns: &str, json: &str) -> bool {
             json.len() as i32,
         ) == 0
     }
+}
+
+/// The focused buffer's revision: it grows with every change to its text.
+/// Read it with the text a [`propose`] is built from.
+pub fn buffer_revision() -> Option<u64> {
+    u64::try_from(unsafe { host_buffer_revision() }).ok()
+}
+
+/// Why a proposal did not commit (ABI v2.1). Nothing changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposeFail {
+    /// The edits do not fit, or no such buffer.
+    Invalid,
+    /// The buffer changed since the revision (strict), or too long ago.
+    Stale,
+    /// A change since touched one of the edits (`map`).
+    Conflict,
+}
+
+fn propose_result(r: i64) -> Result<u64, ProposeFail> {
+    match r {
+        -2 => Err(ProposeFail::Stale),
+        -3 => Err(ProposeFail::Conflict),
+        r => u64::try_from(r).map_err(|_| ProposeFail::Invalid),
+    }
+}
+
+/// One buffer's edits for [`propose_batch`]: `doc` `0` is the focused
+/// buffer; `edits` are `(start, end, text)`, sorted, not overlapping, in
+/// its text at `revision`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProposalSpec {
+    pub doc: i64,
+    pub revision: u64,
+    pub edits: Vec<(usize, usize, String)>,
+}
+
+#[derive(Serialize)]
+struct ProposalJson<'a> {
+    revision: u64,
+    edits: &'a [(usize, usize, String)],
+    mode: &'static str,
+}
+
+#[derive(Serialize)]
+struct BatchJson<'a> {
+    docs: &'a [ProposalSpec],
+    mode: &'static str,
+}
+
+fn mode_name(map: bool) -> &'static str {
+    if map { "map" } else { "strict" }
+}
+
+/// Commits `edits` to the focused buffer if it is still at `revision`
+/// (or, with `map`, if no change since touched them: they move with the
+/// text). One undo step; the new revision.
+pub fn propose(
+    revision: u64,
+    edits: &[(usize, usize, String)],
+    map: bool,
+) -> Result<u64, ProposeFail> {
+    let json = ProposalJson {
+        revision,
+        edits,
+        mode: mode_name(map),
+    };
+    let Ok(bytes) = serde_json::to_vec(&json) else {
+        return Err(ProposeFail::Invalid);
+    };
+    propose_result(unsafe { host_propose(bytes.as_ptr() as i32, bytes.len() as i32) })
+}
+
+/// Proposals to several buffers, all committed or none; undone and redone
+/// together. The group's number.
+pub fn propose_batch(docs: &[ProposalSpec], map: bool) -> Result<u64, ProposeFail> {
+    let json = BatchJson {
+        docs,
+        mode: mode_name(map),
+    };
+    let Ok(bytes) = serde_json::to_vec(&json) else {
+        return Err(ProposeFail::Invalid);
+    };
+    propose_result(unsafe { host_propose_batch(bytes.as_ptr() as i32, bytes.len() as i32) })
 }
 
 /// One inlay for [`inlay_set`] (ABI v2.1): virtual text drawn before the

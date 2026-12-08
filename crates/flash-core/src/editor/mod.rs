@@ -141,7 +141,7 @@ pub use plugin_state::{
     bundled_source, valid_secret_name,
 };
 pub use prompt::{CommandSuggestion, Prompt, PromptKind, ShellAction, SuggestionKind};
-pub use propose::ProposeError;
+pub use propose::{BatchProposeError, DocProposal, GroupStepError, ProposalMode, ProposeError};
 pub use registers::{ClipboardReader, DEFAULT_REGISTER, RegisterError, Registers};
 pub use select::RegexAction;
 pub use tiles::{Rect, Separator};
@@ -589,6 +589,10 @@ pub struct Editor {
     /// The selection filters running, at most one per document (Stage
     /// 11c-1 Task 5).
     filters: Vec<filter::FilterCapture>,
+    /// The documents of the newest multi-document proposals, by group
+    /// (ADR-016), and the next group's number.
+    undo_groups: std::collections::VecDeque<(crate::document::UndoGroupId, Vec<DocumentId>)>,
+    next_undo_group: u64,
 }
 
 impl Editor {
@@ -694,6 +698,8 @@ impl Editor {
             focus_clock: 0,
             navigation: 0,
             filters: Vec::new(),
+            undo_groups: std::collections::VecDeque::new(),
+            next_undo_group: 0,
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();

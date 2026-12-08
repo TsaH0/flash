@@ -13,8 +13,9 @@ use std::sync::Arc;
 use flash_core::fsjob::FsOpKind;
 use flash_core::marker::MarkerSpec;
 use flash_core::{
-    ChangeSet, Context, CursorShape, Editor, Effects, ModeFlags, OptionKind, OptionValue,
-    ProposeError, Range, Revision, Scope, Selection, Transaction, ViewId,
+    BatchProposeError, ChangeSet, Context, CursorShape, DocProposal, Editor, Effects, ModeFlags,
+    OptionKind, OptionValue, ProposalMode, ProposeError, Range, Revision, Scope, Selection,
+    Transaction, ViewId,
 };
 use mlua::{AnyUserData, Function, Lua, Table, UserDataMethods, Value};
 
@@ -218,6 +219,55 @@ fn bulk(t: &Table, what: &str) -> mlua::Result<Vec<Value>> {
 
 fn wholes(t: &Table, what: &str) -> mlua::Result<Vec<usize>> {
     bulk(t, what)?.iter().map(whole).collect()
+}
+
+fn proposal_mode(mode: Option<String>) -> mlua::Result<ProposalMode> {
+    match mode.as_deref() {
+        None => Ok(ProposalMode::Strict),
+        Some(m) => ProposalMode::parse(m).ok_or_else(|| err("mode is strict or map")),
+    }
+}
+
+/// The length of `doc`'s text at `revision` (`None`: no longer known).
+fn proposal_len(doc: &flash_core::Document, revision: u64) -> Option<usize> {
+    doc.text_len_at(Revision::from_raw(revision))
+}
+
+/// Edits as a flat array: from, to, text, ... (sorted, not overlapping),
+/// against a text of `len` bytes.
+fn proposal_changes(lua: &Lua, len: usize, edits: &Table) -> mlua::Result<ChangeSet> {
+    let values = bulk(edits, "propose")?;
+    if !values.len().is_multiple_of(3) {
+        return Err(err("edits: from, to, text triples"));
+    }
+    // The replacement text is copied out of the VM: bounded, before any
+    // of it is, by the VM's own memory limit.
+    let cap = shared_of(lua)?.limits().memory;
+    let mut bytes = 0usize;
+    for edit in values.chunks(3) {
+        match &edit[2] {
+            Value::String(s) => bytes = bytes.saturating_add(s.as_bytes().len()),
+            _ => return Err(err("edits: `text` is a string")),
+        }
+    }
+    if bytes > cap {
+        return Err(err(format!(
+            "propose: at most {cap} bytes of text (plugin-memory-mib)"
+        )));
+    }
+    let mut triples = Vec::with_capacity(values.len() / 3);
+    for edit in values.chunks(3) {
+        let (from, to) = (whole(&edit[0])?, whole(&edit[1])?);
+        let text = match &edit[2] {
+            Value::String(s) => s.to_str()?.to_owned(),
+            _ => return Err(err("edits: `text` is a string")),
+        };
+        if to < from {
+            return Err(err("edits: from <= to"));
+        }
+        triples.push((from..to, text));
+    }
+    ChangeSet::from_edits(len, triples).map_err(ext)
 }
 
 fn sequence(lua: &Lua, values: impl ExactSizeIterator<Item = usize>) -> mlua::Result<Table> {
@@ -539,61 +589,77 @@ fn selections_and_edits(reg: &mut mlua::UserDataRegistry<Editor>) {
         },
     );
     // Edits as one flat array: from, to, text, from, to, text, ... (sorted,
-    // not overlapping). The new revision, or nil and "stale".
+    // not overlapping). The new revision, or nil and "stale" (or, with
+    // mode "map", "conflict": ADR-016).
     reg.add_method_mut(
         "propose",
-        |lua, ed, (view, revision, edits): (AnyUserData, Value, Table)| {
+        |lua, ed, (view, revision, edits, mode): (AnyUserData, Value, Table, Option<String>)| {
             let view = view_of(&view)?;
             let revision = whole(&revision)? as u64;
+            let mode = proposal_mode(mode)?;
             let doc = document(ed, view)?;
             // Stale first: the offsets were for a text that is gone, so
             // they are not checked against this one (owner review of 12c).
-            if doc.revision().get() != revision {
+            if mode == ProposalMode::Strict && doc.revision().get() != revision {
                 return Ok((None, Some("stale")));
             }
-            let len = doc.text().byte_len();
-            let values = bulk(&edits, "propose")?;
-            if !values.len().is_multiple_of(3) {
-                return Err(err("edits: from, to, text triples"));
-            }
-            // The replacement text is copied out of the VM: bounded, before
-            // any of it is, by the VM's own memory limit.
-            let cap = shared_of(lua)?.limits().memory;
-            let mut bytes = 0usize;
-            for edit in values.chunks(3) {
-                match &edit[2] {
-                    Value::String(s) => bytes = bytes.saturating_add(s.as_bytes().len()),
-                    _ => return Err(err("edits: `text` is a string")),
-                }
-            }
-            if bytes > cap {
-                return Err(err(format!(
-                    "propose: at most {cap} bytes of text (plugin-memory-mib)"
-                )));
-            }
-            let mut triples = Vec::with_capacity(values.len() / 3);
-            for edit in values.chunks(3) {
-                let (from, to) = (whole(&edit[0])?, whole(&edit[1])?);
-                let text = match &edit[2] {
-                    Value::String(s) => s.to_str()?.to_owned(),
-                    _ => return Err(err("edits: `text` is a string")),
-                };
-                if to < from {
-                    return Err(err("edits: from <= to"));
-                }
-                triples.push((from..to, text));
-            }
-            let changes = ChangeSet::from_edits(len, triples).map_err(ext)?;
-            match ed.propose(
+            let len = proposal_len(doc, revision);
+            let Some(len) = len else {
+                return Ok((None, Some("stale")));
+            };
+            let changes = proposal_changes(lua, len, &edits)?;
+            match ed.propose_with(
                 view,
                 Revision::from_raw(revision),
                 Transaction::new(changes, None),
+                mode,
             ) {
                 Ok(r) => {
                     noted(lua, redraw());
                     Ok((Some(r.get()), None))
                 }
                 Err(ProposeError::Stale { .. }) => Ok((None, Some("stale"))),
+                Err(ProposeError::Conflict { .. }) => Ok((None, Some("conflict"))),
+                Err(e) => Err(ext(e)),
+            }
+        },
+    );
+    // `ed:propose_batch({{v, revision, edits}, ...}, mode?)`: proposals
+    // to several buffers, all committed or none, undone together
+    // (ADR-016). The group's number, or nil and "stale" or "conflict".
+    reg.add_method_mut(
+        "propose_batch",
+        |lua, ed, (items, mode): (Table, Option<String>)| {
+            let mode = proposal_mode(mode)?;
+            let mut batch = Vec::new();
+            for item in bulk(&items, "propose_batch")? {
+                let Value::Table(t) = item else {
+                    return Err(err("propose_batch: each item is {view, revision, edits}"));
+                };
+                let view = view_of(&t.raw_get::<AnyUserData>(1)?)?;
+                let revision = whole(&t.raw_get::<Value>(2)?)? as u64;
+                let edits: Table = t.raw_get(3)?;
+                let doc = document(ed, view)?;
+                let Some(len) = proposal_len(doc, revision) else {
+                    return Ok((None, Some("stale")));
+                };
+                let changes = proposal_changes(lua, len, &edits)?;
+                batch.push(DocProposal {
+                    doc: ed.view(view).ok_or_else(|| err("no such view"))?.doc(),
+                    expected: Revision::from_raw(revision),
+                    changes,
+                });
+            }
+            match ed.propose_batch(batch, mode) {
+                Ok(group) => {
+                    noted(lua, redraw());
+                    Ok((Some(group.0), None))
+                }
+                Err(BatchProposeError::Proposal { error, .. }) => match error {
+                    ProposeError::Stale { .. } => Ok((None, Some("stale"))),
+                    ProposeError::Conflict { .. } => Ok((None, Some("conflict"))),
+                    e => Err(ext(e)),
+                },
                 Err(e) => Err(ext(e)),
             }
         },

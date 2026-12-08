@@ -36,9 +36,9 @@ mod history;
 mod revision;
 
 pub(crate) use history::ReplayId;
-pub use history::{History, Node, NodeId, Record, Timestamp};
+pub use history::{History, Node, NodeId, Record, Timestamp, UndoGroupId};
 use history::{Path as HistoryPath, Plan, edit_bytes};
-pub use revision::{MapError, Revision, RevisionLog};
+pub use revision::{Anchor, AnchorRange, MapError, NonOverlapError, Revision, RevisionLog};
 
 #[cfg(test)]
 mod history_proptests;
@@ -980,6 +980,81 @@ impl Document {
         Ok(())
     }
 
+    /// The length of the text at revision `from`, while the log holds it
+    /// (or `from` is the current revision).
+    pub fn text_len_at(&self, from: Revision) -> Option<usize> {
+        self.text_at(from).map(Text::byte_len)
+    }
+
+    /// Where `anchor` is in the current text ([`map_from`](Self::map_from)
+    /// of its offset, with its gravity). ADR-016.
+    pub fn resolve_anchor(&self, anchor: Anchor) -> Result<usize, MapError> {
+        let mut at = [anchor.offset];
+        self.map_from(anchor.revision, &mut at, anchor.assoc)?;
+        Ok(at[0])
+    }
+
+    /// Where `range` is in the current text: text inserted at either edge
+    /// stays outside it; deleted over whole, it is empty.
+    pub fn resolve_range(&self, range: AnchorRange) -> Result<(usize, usize), MapError> {
+        let (mut start, mut end) = ([range.start], [range.end]);
+        self.map_from(range.revision, &mut start, Assoc::After)?;
+        self.map_from(range.revision, &mut end, Assoc::Before)?;
+        Ok((start[0], end[0].max(start[0])))
+    }
+
+    /// `changes`, built against the text at revision `from`, moved to the
+    /// current text if no change since touched any of its edits
+    /// ([`RevisionLog::map_non_overlapping`]): each edit keeps its text and
+    /// shifts with what was inserted or deleted before it. ADR-016.
+    pub fn map_changes_from(
+        &self,
+        from: Revision,
+        changes: &ChangeSet,
+    ) -> Result<ChangeSet, NonOverlapError> {
+        if from == self.revision {
+            return Ok(changes.clone());
+        }
+        let old = self
+            .text_at(from)
+            .ok_or(NonOverlapError::Map(MapError::Evicted {
+                from,
+                oldest: self.log.oldest(self.revision),
+            }))?;
+        let invalid = |e| NonOverlapError::Map(MapError::ChangeSet(e));
+        changes.validate(old).map_err(invalid)?;
+        let edits = edits_of(changes);
+        let spans: Vec<(usize, usize)> = edits.iter().map(|e| (e.0, e.1)).collect();
+        let mapped = self.log.map_non_overlapping(from, self.revision, &spans)?;
+        ChangeSet::from_edits(
+            self.text.byte_len(),
+            mapped
+                .iter()
+                .zip(&edits)
+                .map(|(&(a, b), e)| (a..b, e.2.as_str())),
+        )
+        .map_err(invalid)
+    }
+
+    /// Whether committing `txn` for `view` would succeed, without changing
+    /// anything: the checks [`commit`](Self::commit) makes before it
+    /// changes the text.
+    pub fn check_commit(&self, view: ViewId, txn: &Transaction) -> Result<(), CommitError> {
+        self.check_writable(view)?;
+        let current = &self.selections[view];
+        txn.prepare(&self.text, current)?;
+        if self.markers.blocks(txn.changes()) {
+            return Err(CommitError::ReadOnlyRange);
+        }
+        Ok(())
+    }
+
+    /// Puts the history's head in `batch` if a commit since the history
+    /// had `len` nodes recorded it.
+    pub(crate) fn tag_batch(&mut self, len: usize, batch: UndoGroupId) -> bool {
+        self.history.tag_new_head(len, batch)
+    }
+
     /// Appends `piece` at the end without a view and without history; maps
     /// the markers; advances the revision. Every view's selection stays
     /// where it was, a cursor at the very end included: an output pane
@@ -1167,4 +1242,35 @@ impl std::error::Error for CommitError {
             }
         }
     }
+}
+
+/// The edits of `changes`: `(start, end, text)` in the text before it,
+/// sorted, a deletion and an insertion at one place joined.
+fn edits_of(changes: &ChangeSet) -> Vec<(usize, usize, compact_str::CompactString)> {
+    let mut out: Vec<(usize, usize, compact_str::CompactString)> = Vec::new();
+    let (mut pos, mut open) = (0, false);
+    for op in changes.ops() {
+        match op {
+            Op::Retain(n) => {
+                pos += n;
+                open = false;
+            }
+            Op::Delete(n) => {
+                match out.last_mut().filter(|_| open) {
+                    Some(e) => e.1 += n,
+                    None => out.push((pos, pos + n, Default::default())),
+                }
+                pos += n;
+                open = true;
+            }
+            Op::Insert(t) => {
+                match out.last_mut().filter(|_| open) {
+                    Some(e) => e.2.push_str(t),
+                    None => out.push((pos, pos, t.clone())),
+                }
+                open = true;
+            }
+        }
+    }
+    out
 }

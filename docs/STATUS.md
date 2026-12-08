@@ -16,6 +16,10 @@
   and command-line rendering, and toasts. `WasmHost::pump()` delivers picker,
   prompt, confirmation, and timer callbacks in both frontends' event loops,
   before Luau callbacks.
+- **Proposals & Undo Groups**: Revision-checked proposals, strict or
+  mapped over edits that did not touch them, and multi-buffer batches
+  committed all-or-nothing and undone together (`undo-local` for one
+  buffer); durable anchors (ADR-016).
 - **Display Layers (`flash-core/src/display/`)**: Owner-scoped inlays,
   line folds and virtual block rows per document (ADR-015), drawn by both
   frontends and laid out with wrapping; motions, scrolling and jump labels

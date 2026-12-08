@@ -132,6 +132,7 @@ changes outside a WASM command. WASM command dispatch and
 - **Async I/O, Processes & Terminals:** `run_process`, `fs_read`, `fs_write`, `fs_list`, `open_terminal`, `terminal_send`, `get_working_dir`
 - **Saves:** `claim_saves`, `release_saves`
 - **Options & Feedback:** `set_option`, `get_option`, `set_buffer_option`, `set_message`, `notify`
+- **Proposals (ABI v2.1):** `buffer_revision`, `propose`, `propose_batch`
 - **Display (ABI v2.1):** `inlay_set`, `inlay_clear_owner`, `fold_add`, `fold_remove`, `fold_toggle_at`, `fold_clear_owner`, `block_add`, `block_remove`, `block_clear_owner`
 
 Notes on the v2 imports:
@@ -167,6 +168,16 @@ Notes on the v2 imports:
   the items already written as their JSON array, for a plugin that
   decorates many lines: building and serializing a `LineDecorSpec` per line
   costs more, interpreted, than the host's work.
+- ABI v2.1 adds revision-checked proposals (ADR-016): `buffer_revision()
+  -> i64` is the focused buffer's revision; `propose(json_ptr, json_len) ->
+  i64` takes `{"revision", "edits": [[start, end, text], ...], "mode"?}`
+  for the focused buffer and returns the new revision; `propose_batch`
+  takes `{"docs": [{"doc"?, "revision", "edits"}], "mode"?}` (`doc` `0` or
+  absent: the focused buffer) and returns the group's number: all commit
+  or none, and undo or redo in one of them moves all. `-1` is bad input,
+  `-2` stale, `-3` a conflict. `mode` `"strict"` (the default) needs the
+  revision to be current; `"map"` moves edits no change since touched.
+  The SDK wraps them as `buffer_revision`, `propose`, `propose_batch`.
 - ABI v2.1 adds the display imports (ADR-015) without changing any v2
   import: a module that does not import them loads as before. All act on
   the focused buffer, and everything a plugin adds goes when it unloads.

@@ -102,6 +102,11 @@ impl Record {
     }
 }
 
+/// The undo steps of one multi-document proposal (ADR-016): undone and
+/// redone together, in every document that took part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UndoGroupId(pub u64);
+
 /// One undo step: the change from its parent's text to its own.
 #[derive(Debug, Clone)]
 pub struct Node {
@@ -113,6 +118,8 @@ pub struct Node {
     before: Selection,
     after: Selection,
     time: Timestamp,
+    /// The multi-document group this step belongs to, if any.
+    batch: Option<UndoGroupId>,
 }
 
 impl Node {
@@ -155,6 +162,11 @@ impl Node {
 
     /// When the node's last edit happened. Never decreases in creation
     /// order.
+    /// The multi-document group this step belongs to (ADR-016).
+    pub fn batch(&self) -> Option<UndoGroupId> {
+        self.batch
+    }
+
     pub fn time(&self) -> Timestamp {
         self.time
     }
@@ -349,6 +361,7 @@ impl History {
                 before: Selection::point(0),
                 after: Selection::point(0),
                 time: Timestamp::ZERO,
+                batch: None,
             }),
             head: NodeId::ROOT,
             open: None,
@@ -499,6 +512,17 @@ impl History {
         self.replay.is_some_and(|r| r.snapshot.is_some())
     }
 
+    /// Puts the head node in group `batch` if it is a node newer than
+    /// the first `len` (one just recorded). Whether it was.
+    pub(crate) fn tag_new_head(&mut self, len: usize, batch: UndoGroupId) -> bool {
+        if self.head.0 < len {
+            return false;
+        }
+        let head = self.head.0;
+        self.nodes[head].batch = Some(batch);
+        true
+    }
+
     pub(crate) fn head_node(&self) -> &Node {
         &self.nodes[self.head.0]
     }
@@ -611,6 +635,7 @@ impl History {
                     before,
                     after,
                     time,
+                    batch: None,
                 });
                 self.nodes[parent.0].last_child = Some(id);
                 self.head = id;
