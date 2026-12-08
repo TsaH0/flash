@@ -401,7 +401,15 @@ impl Editor {
     pub fn flush_events(&mut self) -> Effects {
         // A shown key sequence extended or ended (Stage 13c).
         self.note_pending_keys();
+        // Multibuffers and their sources in step (ADR-018), before and
+        // after subscribers, who may edit either.
+        let excerpts = self.sync_multibuffers();
         let mut fx = self.deliver_queued();
+        if self.sync_multibuffers() {
+            fx = fx.or(self.deliver_queued());
+            fx.text = true;
+        }
+        fx.text |= excerpts;
         fx.scroll |= self.sync_visible();
         // What is on screen, for hooks that decorate it (Stage 13c): one
         // more round, only if some hook wants it and a view changed.

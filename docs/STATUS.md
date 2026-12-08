@@ -16,6 +16,9 @@
   and command-line rendering, and toasts. `WasmHost::pump()` delivers picker,
   prompt, confirmation, and timer callbacks in both frontends' event loops,
   before Luau callbacks.
+- **Multibuffers**: Editable excerpts of several files in one buffer,
+  edits committed to the sources as one undo group, `A-e` in pickers,
+  `ret` to the source (ADR-018).
 - **Per-Tile History**: Each tile's jumplist and buffer history (`g a`,
   `goto-last-accessed`); a split starts with copies of both (ADR-017).
 - **Proposals & Undo Groups**: Revision-checked proposals, strict or

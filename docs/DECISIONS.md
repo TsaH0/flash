@@ -348,3 +348,49 @@ inheriting it and a per-tile "previous buffer". The scoped-keymap
 refactor it described exists in substance as modes plus local layers;
 renaming that to scopes would churn every config and plugin without
 adding a capability.
+
+## ADR-018: Multibuffers as Projected Scratch Buffers (2026-12-09)
+**Status:** Accepted
+**Decision:** A multibuffer is a scratch document whose text is its
+excerpts' contents, each followed by one separator line break
+(`crate::multibuffer`: `route`, `join`, `diff`). Views do not gain a
+second kind of target: every view, motion, selection, search, renderer
+and plugin API keeps working on it unchanged. Each excerpt is whole lines
+of a source document, mapped through that document's revision log
+(start inclusive, end exclusive unless it reaches a text without a final
+line break); a span touching one of the same document's widens it.
+
+- Each separator is covered by a read-only marker (namespace
+  `multibuffer`), so the document's own commit check refuses any edit
+  that would join or cross excerpts, by any path (`ReadOnlyRange`).
+- At the end of every operation (`flush_events`, before and after
+  subscribers) the multibuffer's change sets since it was last in step
+  are routed to their excerpts and committed to the sources through
+  `propose_batch` (strict): one undo group, so undo in any source undoes
+  every file, and the multibuffer follows. Undo in the multibuffer
+  commits the inverse to the sources the same way.
+- A source edited elsewhere, an edit past the last separator, a failed
+  proposal (a read-only source) or a changed excerpt list sets the
+  multibuffer's text from its sources (smallest replacement; sources
+  win), then its separators and its header blocks (`file:line`, ADR-015
+  blocks) anew.
+- `ExcerptSource::Path` loads a file not open in the background
+  (`Place::Background`: a view off screen); the excerpt shows once it is.
+  Plugins excerpt open buffers only, as they may not open files that way.
+- `picker-multibuffer` (`A-e` in pickers; the `pickers` plugin binds it
+  too) turns the rows' places (search matches, references, diagnostics)
+  into excerpts with a line of context; `multibuffer-goto-source` (`ret`
+  in a multibuffer, a local binding its owner may override) shows a
+  line's source.
+- Luau `multibuffer`, `excerpt`, `clear_multibuffer`, `show_multibuffer`;
+  WASM ABI v2.1 `multibuffer_create`, `multibuffer_push`,
+  `multibuffer_clear`, `multibuffer_show`. A multibuffer goes with its
+  owner, or when its buffer closes; excerpts of a closed document go.
+**Rationale:** Routing through a projected document reuses the whole
+editing core instead of teaching every view path a second buffer kind,
+and the read-only separators give the plan's refusal of a
+boundary-crossing edit at commit time for free. Edits in the multibuffer
+are recorded in its own history as well as the sources' (each source step
+is one keystroke's); a change made elsewhere and shown there is too, so
+undo in the multibuffer undoes what it last showed. Each source is saved
+on its own; the multibuffer itself has no file.

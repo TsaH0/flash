@@ -18,6 +18,7 @@ pub mod layout;
 pub mod lsp;
 pub mod marker;
 pub mod motion;
+pub mod multibuffer;
 pub mod netjob;
 pub mod picker;
 pub mod procjob;
@@ -52,7 +53,9 @@ pub use editor::{
     Action, Bind, BindError, Capability, ClipboardReader, CmdlineBorder, 
     CommandError, CommandId, CommandInfo, CommandSuggestion, Commands, ConfigError,
     Context, Continuation, CursorShape, DisplayApiError, DEFAULT_CONFIG, MINIMAL_CONFIG, DIR_LIST_MAX, DockLayout, DockSide,
-    DocumentId, Editor, EditorError, EditorEvent, Effects, Event, EventKinds, FloatLayout, FsOp,
+    DocumentId, Editor, EditorError, EditorEvent, Effects, Event, EventKinds, ExcerptId,
+    ExcerptSource, FloatLayout, FsOp, MAX_EXCERPTS, MULTIBUFFER_NAMESPACE, MultiBufferError,
+    MultiBufferId,
     Geometry, GrantDir, GrantSet, Gutter, HookFilter, HookId, InlineDiagnosticsMode,
     InlineDiagnosticsPrefix, IoAnswer, KeyCode, KeyError, KeyEvent, KeySeq, Keymap, Label, LineCol,
     LineDiagnostic, LineNumbers, LocalTarget, MAX_PANES, MAX_PICK_ITEMS, MAX_PLUGIN_EVENTS,

@@ -135,6 +135,9 @@ pub enum Place {
         vertical: bool,
     },
     Above,
+    /// Loaded, shown nowhere: a view off screen (a multibuffer's excerpt
+    /// of a file not open, ADR-018).
+    Background,
 }
 
 /// Something the editor needs the frontend to do.
@@ -444,6 +447,7 @@ impl Editor {
                     None => self.open_view(doc),
                 }
             }
+            Place::Background => self.new_view(doc),
             Place::Split { .. } | Place::Above => {
                 let (vertical, above) = match target.place {
                     Place::Split { vertical } => (vertical, false),

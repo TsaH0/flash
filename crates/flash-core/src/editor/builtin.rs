@@ -1245,6 +1245,7 @@ pub(crate) fn register(ed: &mut Editor) {
         .chain(super::labels::COMMANDS)
         .chain(super::comments::COMMANDS)
         .chain(super::display::COMMANDS)
+        .chain(super::multibuffer::COMMANDS)
         .chain(super::compile::COMMANDS)
         .chain(super::filter::COMMANDS)
         .chain(super::lsp::DIAGNOSTIC_COMMANDS)

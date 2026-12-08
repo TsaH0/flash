@@ -69,6 +69,10 @@ refused with `offsets are whole numbers`.
 | `ranges(v)` | `anchor, head` pairs | Every range of the selection. |
 | `set_ranges(v, flat, primary?)` | | `primary` is 1-based, default 1. |
 | `propose(v, revision, edits, mode?)` | new revision, or `nil, "stale"` / `nil, "conflict"` | Edits sorted and not overlapping. Commits only if the document is still at `revision`; otherwise nothing changes; re-read and retry. With `mode` `"map"` (ADR-016), edits that no change since touched move with the text and commit; one a change touched is `"conflict"`; a revision too old to map is `"stale"`. One proposal is one undo step. |
+| `multibuffer(title)` | ID | A new, empty multibuffer (ADR-018): one buffer of editable excerpts of other buffers, the plugin's until it unloads. Its edits go to their sources as one undo group; `ret` in it shows a line's source. |
+| `excerpt(mb, v, first, last, context?)` | excerpt ID | Lines `first..=last` (0-based) of `v`'s buffer, `context` more around them, at the end of `mb`; a span touching one of the same buffer's widens that one. |
+| `clear_multibuffer(mb)` | — | Removes every excerpt. |
+| `show_multibuffer(mb)` | view | Shows it in the focused tile. |
 | `propose_batch(items, mode?)` | group number, or `nil, "stale"` / `nil, "conflict"` | `items` `{{v, revision, edits}, ...}`, one per buffer: all commit or none (every one is checked first). The steps form a group: `undo` or `redo` in any of those buffers moves all of them; refused while another of them has been edited past it (`undo-local` then undoes one buffer alone). |
 | `state(v, key)` / `state(v, key, value)` | the value | Per view and plugin; at most 256 keys per view. |
 | `clear_state(v, key)` | | |

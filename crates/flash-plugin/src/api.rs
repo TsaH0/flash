@@ -2288,6 +2288,56 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
         display_noted(lua);
         Ok(n)
     });
+    // Multibuffers (ADR-018): `ed:multibuffer(title)` an ID;
+    // `ed:excerpt(mb, v, first, last, context?)` lines of `v`'s buffer
+    // (0-based, `context` more around), an excerpt ID;
+    // `ed:clear_multibuffer(mb)`; `ed:show_multibuffer(mb)` its view.
+    fn multibuffer_id(id: &Value) -> mlua::Result<flash_core::MultiBufferId> {
+        use slotmap::KeyData;
+        Ok(flash_core::MultiBufferId::from(KeyData::from_ffi(
+            whole(id)? as u64,
+        )))
+    }
+    reg.add_method_mut("multibuffer", |_, ed, title: String| {
+        use slotmap::Key;
+        let mb = ed.create_multibuffer(ed.acting(), &title).map_err(ext)?;
+        Ok(mb.data().as_ffi())
+    });
+    reg.add_method_mut(
+        "excerpt",
+        |lua, ed, (mb, view, first, last, context): (Value, AnyUserData, Value, Value, Option<Value>)| {
+            let mb = multibuffer_id(&mb)?;
+            let doc = view_doc(ed, &view)?;
+            let context = context.as_ref().map(whole).transpose()?.unwrap_or(0);
+            let (id, fx) = ed
+                .push_excerpt(
+                    mb,
+                    ed.acting(),
+                    flash_core::ExcerptSource::Document(doc),
+                    whole(&first)?,
+                    whole(&last)?,
+                    context,
+                )
+                .map_err(ext)?;
+            noted(lua, fx.or(redraw()));
+            Ok(id.0)
+        },
+    );
+    reg.add_method_mut("clear_multibuffer", |lua, ed, mb: Value| {
+        let mb = multibuffer_id(&mb)?;
+        let fx = ed.clear_multibuffer(mb, ed.acting()).map_err(ext)?;
+        noted(lua, fx.or(redraw()));
+        Ok(())
+    });
+    reg.add_method_mut("show_multibuffer", |lua, ed, mb: Value| {
+        let mb = multibuffer_id(&mb)?;
+        let doc = ed
+            .multibuffer_document(mb)
+            .ok_or_else(|| err("no such multibuffer"))?;
+        let view = ed.open_view(doc).map_err(ext)?;
+        noted(lua, redraw());
+        view_object(lua, ed, view)
+    });
     // Removes the plugin's markers from the view's document.
     reg.add_method_mut("unmark", |lua, ed, view: AnyUserData| {
         let view = view_of(&view)?;

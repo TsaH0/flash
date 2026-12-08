@@ -3155,6 +3155,112 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
         },
     )?;
 
+    // --- ABI v2.1 (ADR-018): multibuffers ---
+    fn multibuffer_of_ffi(id: i64) -> flash_core::MultiBufferId {
+        flash_core::MultiBufferId::from(KeyData::from_ffi(id as u64))
+    }
+    linker.func_wrap(
+        "flash",
+        "multibuffer_create",
+        |caller: Caller<'_, PluginStoreData>, title_ptr: i32, title_len: i32| -> i64 {
+            let Some(title) = read_str(&caller, title_ptr, title_len) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.create_multibuffer(owner, &title).ok())
+                .flatten()
+                .map_or(-1, |mb| mb.data().as_ffi() as i64)
+        },
+    )?;
+    linker.func_wrap(
+        "flash",
+        "multibuffer_push",
+        |mut caller: Caller<'_, PluginStoreData>,
+         mb: i64,
+         doc: i64,
+         first: i64,
+         last: i64,
+         context: i64|
+         -> i64 {
+            let (Ok(first), Ok(last), Ok(context)) = (
+                usize::try_from(first),
+                usize::try_from(last),
+                usize::try_from(context),
+            ) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let res = caller.data().editor_cell.with_editor(|ed| {
+                let doc = proposal_doc(ed, doc)?;
+                ed.push_excerpt(
+                    multibuffer_of_ffi(mb),
+                    owner,
+                    flash_core::ExcerptSource::Document(doc),
+                    first,
+                    last,
+                    context,
+                )
+                .ok()
+            });
+            match res.flatten() {
+                Some((id, fx)) => {
+                    let all = caller.data().effects.or(fx);
+                    caller.data_mut().effects = all;
+                    caller.data_mut().effects.text = true;
+                    i64::try_from(id.0).unwrap_or(i64::MAX)
+                }
+                None => -1,
+            }
+        },
+    )?;
+    linker.func_wrap(
+        "flash",
+        "multibuffer_clear",
+        |mut caller: Caller<'_, PluginStoreData>, id: i64| -> i32 {
+            let owner = caller.data().owner;
+            let res = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.clear_multibuffer(multibuffer_of_ffi(id), owner).ok())
+                .flatten();
+            match res {
+                Some(fx) => {
+                    let all = caller.data().effects.or(fx);
+                    caller.data_mut().effects = all;
+                    caller.data_mut().effects.text = true;
+                    0
+                }
+                None => -1,
+            }
+        },
+    )?;
+    linker.func_wrap(
+        "flash",
+        "multibuffer_show",
+        |mut caller: Caller<'_, PluginStoreData>, id: i64| -> i32 {
+            let shown = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| {
+                    let doc = ed.multibuffer_document(multibuffer_of_ffi(id))?;
+                    ed.open_view(doc).ok()
+                })
+                .flatten();
+            if shown.is_none() {
+                return -1;
+            }
+            let fx = &mut caller.data_mut().effects;
+            fx.text = true;
+            fx.selection = true;
+            fx.scroll = true;
+            fx.resize = true;
+            0
+        },
+    )?;
+
     // --- ABI v2.1 (ADR-015): inlays, folds and blocks in the focused buffer ---
     fn focused_doc(ed: &Editor) -> Option<DocumentId> {
         Some(ed.view(ed.focus()?)?.doc())
@@ -3858,6 +3964,50 @@ mod display_abi_tests {
         assert_eq!(d.blocks()[0].lines.len(), 2);
         plugins.unload(&mut ed, "display").unwrap();
         assert!(ed.document(doc).unwrap().display().is_empty());
+    }
+}
+
+/// ABI v2.1 (ADR-018): a multibuffer from a module.
+#[cfg(test)]
+mod multibuffer_abi_tests {
+    use super::{WasmHost, WasmLimits};
+    use flash_core::{Editor, Text};
+
+    const MODULE: &str = r##"
+    (module
+      (import "flash" "multibuffer_create" (func $create (param i32 i32) (result i64)))
+      (import "flash" "multibuffer_push" (func $push (param i64 i64 i64 i64 i64) (result i64)))
+      (import "flash" "multibuffer_show" (func $show (param i64) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 0) "[m]")
+      (global $mb (mut i64) (i64.const 0))
+      (func (export "flash_alloc") (param i32) (result i32) (i32.const 1024))
+      (func (export "flash_dealloc") (param i32 i32))
+      (func (export "flash_init") (result i32)
+        (global.set $mb (call $create (i32.const 0) (i32.const 3)))
+        (if (i64.lt_s (global.get $mb) (i64.const 0)) (then (return (i32.const 1))))
+        ;; Line 2 of the focused buffer.
+        (if (i64.lt_s (call $push (global.get $mb) (i64.const 0) (i64.const 2) (i64.const 2) (i64.const 0)) (i64.const 1)) (then (return (i32.const 2))))
+        ;; A line past the end is refused.
+        (if (i64.ne (call $push (global.get $mb) (i64.const 0) (i64.const 9) (i64.const 9) (i64.const 0)) (i64.const -1)) (then (return (i32.const 3))))
+        (if (i32.ne (call $show (global.get $mb)) (i32.const 0)) (then (return (i32.const 4))))
+        (i32.const 0))
+    )"##;
+
+    #[test]
+    fn a_module_builds_and_shows_a_multibuffer() {
+        let mut ed = Editor::new(40, 10);
+        let doc = ed.open(Text::from("a\nb\nc\n"), None);
+        ed.open_view(doc).unwrap();
+        let plugins = WasmHost::new(WasmLimits::default());
+        let bytes = wat::parse_str(MODULE).unwrap();
+        plugins
+            .load_bytes(&mut ed, "excerpts", &bytes, None)
+            .unwrap();
+        let v = ed.focus().unwrap();
+        let shown = ed.view(v).unwrap().doc();
+        assert!(ed.multibuffer_of(shown).is_some());
+        assert_eq!(ed.document(shown).unwrap().text().to_string(), "c\n");
     }
 }
 

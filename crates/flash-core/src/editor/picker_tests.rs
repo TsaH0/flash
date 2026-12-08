@@ -2026,3 +2026,66 @@ fn key_for_follows_the_keymap() {
     assert_eq!(ed.config_errors(), []);
     assert_eq!(ed.key_for(ModeId::PICKER, "picker-toggle-preview"), None);
 }
+
+/// ADR-018: `A-e` turns a search's rows into excerpts of one editable
+/// multibuffer; a file not open joins once loaded in the background.
+#[test]
+fn alt_e_opens_the_rows_in_a_multibuffer() {
+    let (mut ed, docs, _) = three();
+    type_at(&mut ed, "space /", ms(0));
+    type_at(&mut ed, "x", ms(10));
+    ed.tick_at(ms(285));
+    let job = searches(&settle(&mut ed)).pop().unwrap();
+    let text = ed.document(docs[1]).unwrap().text().clone();
+    let in_b = PickerItem {
+        label: "b.rs:1".into(),
+        detail: "b text".into(),
+        target: PickTarget::Place {
+            path: PathBuf::from("/w/b.rs"),
+            open: Some((docs[1], ed.document(docs[1]).unwrap().revision())),
+            range: text.line_range_with_terminator(0).unwrap(),
+            line_col: None,
+        },
+    };
+    ed.picker_items(job.picker, job.source, vec![in_b, hit("/w/far.rs", 1)]);
+    ed.picker_listed(job.picker, job.source);
+    settle(&mut ed);
+    let reqs = key(&mut ed, "A-e");
+    assert!(ed.picker().is_none());
+    let v = ed.focus().unwrap();
+    let m = ed.view(v).unwrap().doc;
+    assert!(ed.multibuffer_of(m).is_some());
+    assert_eq!(ed.document(m).unwrap().text().to_string(), "b text\n");
+    let target = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::Open { path, target } if path == Path::new("/w/far.rs") => Some(*target),
+            _ => None,
+        })
+        .expect("a background load");
+    assert_eq!(target.place, Place::Background);
+    let far = "zero\none\ntwo\n";
+    ed.opened_at(
+        PathBuf::from("/w/far.rs"),
+        target,
+        Ok(crate::file::Loaded {
+            text: Text::from(far),
+            bom: false,
+            lone_crs: 0,
+            crs: 0,
+            line_ending: crate::LineEnding::Lf,
+            disk: crate::file::DiskState {
+                size: far.len() as u64,
+                modified: None,
+                hash: 1,
+            },
+        }),
+    );
+    ed.flush_events();
+    assert_eq!(ed.focus(), Some(v), "the load shows nothing");
+    assert_eq!(
+        ed.document(m).unwrap().text().to_string(),
+        "b text\nzero\none\ntwo\n",
+        "line 1 and a line of context around it"
+    );
+}

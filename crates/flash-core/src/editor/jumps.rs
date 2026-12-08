@@ -364,7 +364,7 @@ impl Editor {
     }
 
     /// `view`'s document and selection.
-    fn view_selection(&self, view: ViewId) -> Option<(DocumentId, Selection)> {
+    pub(crate) fn view_selection(&self, view: ViewId) -> Option<(DocumentId, Selection)> {
         let doc = self.views.get(view)?.doc;
         let selection = self.documents.get(doc)?.selection(view)?.clone();
         Some((doc, selection))

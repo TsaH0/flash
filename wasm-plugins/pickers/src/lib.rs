@@ -38,6 +38,8 @@ pub extern "C" fn flash_init() -> i32 {
         d::bind_key("normal", key, name);
         d::bind_key("extend", key, name);
     }
+    // In any picker: its rows' places as one editable multibuffer.
+    d::bind_key("picker", "A-e", "picker-multibuffer");
     0
 }
 

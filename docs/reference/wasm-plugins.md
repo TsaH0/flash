@@ -133,6 +133,7 @@ changes outside a WASM command. WASM command dispatch and
 - **Saves:** `claim_saves`, `release_saves`
 - **Options & Feedback:** `set_option`, `get_option`, `set_buffer_option`, `set_message`, `notify`
 - **Proposals (ABI v2.1):** `buffer_revision`, `propose`, `propose_batch`
+- **Multibuffers (ABI v2.1):** `multibuffer_create`, `multibuffer_push`, `multibuffer_clear`, `multibuffer_show`
 - **Display (ABI v2.1):** `inlay_set`, `inlay_clear_owner`, `fold_add`, `fold_remove`, `fold_toggle_at`, `fold_clear_owner`, `block_add`, `block_remove`, `block_clear_owner`
 
 Notes on the v2 imports:
@@ -178,6 +179,16 @@ Notes on the v2 imports:
   `-2` stale, `-3` a conflict. `mode` `"strict"` (the default) needs the
   revision to be current; `"map"` moves edits no change since touched.
   The SDK wraps them as `buffer_revision`, `propose`, `propose_batch`.
+- ABI v2.1 adds multibuffers (ADR-018): one buffer of editable excerpts
+  of other buffers, its edits committed to them as one undo group.
+  `multibuffer_create(title_ptr, title_len) -> i64` returns its ID;
+  `multibuffer_push(mb, doc, first, last, context: i64) -> i64` adds lines
+  `first..=last` (0-based; `doc` `0` is the focused buffer) with `context`
+  lines around them and returns the excerpt's ID (a span touching one of
+  the same buffer's widens it); `multibuffer_clear(mb) -> i32`;
+  `multibuffer_show(mb) -> i32` shows it in the focused tile. `-1` is
+  refused: not the plugin's, no such buffer or line. The multibuffer and
+  its buffer go when the plugin unloads.
 - ABI v2.1 adds the display imports (ADR-015) without changing any v2
   import: a module that does not import them loads as before. All act on
   the focused buffer, and everything a plugin adds goes when it unloads.

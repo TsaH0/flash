@@ -1246,7 +1246,7 @@ impl std::error::Error for CommitError {
 
 /// The edits of `changes`: `(start, end, text)` in the text before it,
 /// sorted, a deletion and an insertion at one place joined.
-fn edits_of(changes: &ChangeSet) -> Vec<(usize, usize, compact_str::CompactString)> {
+pub(crate) fn edits_of(changes: &ChangeSet) -> Vec<(usize, usize, compact_str::CompactString)> {
     let mut out: Vec<(usize, usize, compact_str::CompactString)> = Vec::new();
     let (mut pos, mut open) = (0, false);
     for op in changes.ops() {

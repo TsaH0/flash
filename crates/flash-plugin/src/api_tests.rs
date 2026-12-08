@@ -660,3 +660,37 @@ fn view_focus_hooks_hear_each_focus_change() {
     ed.run_named("n", &Context::default());
     assert_eq!(ed.message(), "2");
 }
+
+/// ADR-018: a plugin's multibuffer, its edits reaching the source, and
+/// gone with the plugin.
+#[test]
+fn a_plugins_multibuffer_edits_its_source() {
+    let (mut ed, v) = editor("a\nb\nc\nd\n");
+    let src = ed.view(v).unwrap().doc();
+    let mut h = plugin(
+        &mut ed,
+        r#"
+        local ed = ...
+        ed:command("m", "", function(ed)
+            local v = ed:focus()
+            local mb = ed:multibuffer("[mine]")
+            ed:excerpt(mb, v, 1, 1)
+            ed:excerpt(mb, v, 3, 3)
+            local w = ed:show_multibuffer(mb)
+            ed:notify(ed:text(w, 0, 4))
+        end)
+        "#,
+    );
+    ed.run_named("m", &Context::default());
+    assert_eq!(ed.message(), "b\nd\n");
+    let w = ed.focus().unwrap();
+    let m = ed.view(w).unwrap().doc();
+    assert_ne!(m, src);
+    let edit = flash_core::ChangeSet::from_edits(4, [(2..3, "D")]).unwrap();
+    ed.commit(w, flash_core::Transaction::new(edit, None))
+        .unwrap();
+    ed.flush_events();
+    assert_eq!(ed.document(src).unwrap().text().to_string(), "a\nb\nc\nD\n");
+    h.unload(&mut ed, "p");
+    assert!(ed.document(m).is_none());
+}

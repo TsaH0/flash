@@ -190,6 +190,14 @@ unsafe extern "C" {
     fn host_propose(json_ptr: i32, json_len: i32) -> i64;
     #[link_name = "propose_batch"]
     fn host_propose_batch(json_ptr: i32, json_len: i32) -> i64;
+    #[link_name = "multibuffer_create"]
+    fn host_multibuffer_create(ptr: i32, len: i32) -> i64;
+    #[link_name = "multibuffer_push"]
+    fn host_multibuffer_push(mb: i64, doc: i64, first: i64, last: i64, context: i64) -> i64;
+    #[link_name = "multibuffer_clear"]
+    fn host_multibuffer_clear(id: i64) -> i32;
+    #[link_name = "multibuffer_show"]
+    fn host_multibuffer_show(id: i64) -> i32;
     #[link_name = "inlay_set"]
     fn host_inlay_set(items_ptr: i32, items_len: i32) -> i32;
     #[link_name = "inlay_clear_owner"]
@@ -1095,6 +1103,37 @@ pub fn propose_batch(docs: &[ProposalSpec], map: bool) -> Result<u64, ProposeFai
         return Err(ProposeFail::Invalid);
     };
     propose_result(unsafe { host_propose_batch(bytes.as_ptr() as i32, bytes.len() as i32) })
+}
+
+/// A new, empty multibuffer titled `title` (ABI v2.1, ADR-018): one
+/// buffer of editable excerpts of other buffers. Its ID.
+pub fn multibuffer_create(title: &str) -> Option<i64> {
+    let id = unsafe { host_multibuffer_create(title.as_ptr() as i32, title.len() as i32) };
+    (id >= 0).then_some(id)
+}
+
+/// Adds lines `first..=last` (0-based) of buffer `doc` (`0`: the focused
+/// one), `context` more lines around them, to multibuffer `mb`. Edits in
+/// the multibuffer go to that buffer. The excerpt's ID.
+pub fn multibuffer_push(
+    mb: i64,
+    doc: i64,
+    first: usize,
+    last: usize,
+    context: usize,
+) -> Option<u64> {
+    let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
+    u64::try_from(unsafe { host_multibuffer_push(mb, doc, n(first), n(last), n(context)) }).ok()
+}
+
+/// Removes every excerpt of multibuffer `mb`.
+pub fn multibuffer_clear(mb: i64) -> bool {
+    unsafe { host_multibuffer_clear(mb) == 0 }
+}
+
+/// Shows multibuffer `mb` in the focused tile.
+pub fn multibuffer_show(mb: i64) -> bool {
+    unsafe { host_multibuffer_show(mb) == 0 }
 }
 
 /// One inlay for [`inlay_set`] (ABI v2.1): virtual text drawn before the

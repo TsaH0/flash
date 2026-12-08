@@ -59,6 +59,10 @@ mod labels;
 mod lsp;
 mod macros;
 mod markers;
+mod multibuffer;
+pub use multibuffer::{
+    ExcerptId, ExcerptSource, MAX_EXCERPTS, MULTIBUFFER_NAMESPACE, MultiBufferError, MultiBufferId,
+};
 pub(crate) mod mode;
 mod occurrence;
 pub use occurrence::WordOccurrence;
@@ -191,6 +195,8 @@ mod lsp_tests;
 mod macros_tests;
 #[cfg(test)]
 mod markers_tests;
+#[cfg(test)]
+mod multibuffer_tests;
 #[cfg(test)]
 mod objects_tests;
 #[cfg(test)]
@@ -593,6 +599,8 @@ pub struct Editor {
     /// (ADR-016), and the next group's number.
     undo_groups: std::collections::VecDeque<(crate::document::UndoGroupId, Vec<DocumentId>)>,
     next_undo_group: u64,
+    /// Buffers of excerpts of other documents (ADR-018).
+    multibuffers: multibuffer::MultiBuffers,
 }
 
 impl Editor {
@@ -700,6 +708,7 @@ impl Editor {
             filters: Vec::new(),
             undo_groups: std::collections::VecDeque::new(),
             next_undo_group: 0,
+            multibuffers: multibuffer::MultiBuffers::default(),
         };
         builtin::register(&mut editor);
         editor.register_builtin_modes();
@@ -714,6 +723,8 @@ impl Editor {
         debug_assert!(jumps.is_ok());
         let compile = editor.register_namespace(compile::COMPILE_NAMESPACE, Owner::BUILTIN);
         debug_assert!(compile.is_ok());
+        let excerpts = editor.register_namespace(MULTIBUFFER_NAMESPACE, Owner::BUILTIN);
+        debug_assert!(excerpts.is_ok());
         // The native hook consumer: when a view closes, a key sequence or
         // count typed for it does not carry over to the next view.
         let hook = editor.subscribe(EventKinds::VIEW, Owner::BUILTIN, |ed, events| {
