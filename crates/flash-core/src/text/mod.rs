@@ -1,5 +1,4 @@
-//! Document text storage: a validating wrapper around [`ropey::Rope`]
-//! (ropey 2, byte-indexed).
+//! Document text storage: a validating wrapper around [`crop::Rope`].
 //!
 //! # Coordinates
 //!
@@ -10,13 +9,12 @@
 //!
 //! An offset is *valid* when it is in bounds and lies on a `char` boundary.
 //! Every method that takes an offset or a range validates it and returns
-//! [`TextError`] instead of panicking; ropey itself panics on bad offsets,
-//! so no ropey call in this module is reachable with an unvalidated offset.
+//! [`TextError`] instead of panicking; crop itself panics on bad offsets, so
+//! no crop call in this module is reachable with an unvalidated offset.
 //!
 //! # Line model
 //!
-//! Lines are *cursor rows*: ropey's [`LineType::LF`] lines, which count a
-//! `'\n'` (alone or after a `'\r'`) as the only break:
+//! Lines are *cursor rows*, which differs from crop's `line_len()`:
 //!
 //! | text      | `line_count()` | rows                         |
 //! |-----------|----------------|------------------------------|
@@ -42,13 +40,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
-use ropey::{LineType, Rope, RopeBuilder, RopeSlice};
+use crop::{Rope, RopeBuilder, RopeSlice};
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
-
-/// The line model ropey counts in (see the module docs): only `'\n'`
-/// breaks a line, so a CR before it is part of the line's terminator and
-/// a lone CR is content.
-const LINES: LineType = LineType::LF;
 
 #[cfg(test)]
 mod proptests;
@@ -218,12 +211,12 @@ impl Text {
 
     /// Byte length. O(1).
     pub fn byte_len(&self) -> usize {
-        self.rope.len()
+        self.rope.byte_len()
     }
 
     /// Whether the text is empty. O(1).
     pub fn is_empty(&self) -> bool {
-        self.rope.len() == 0
+        self.rope.is_empty()
     }
 
     /// An immutable, independent copy of the current text. O(1).
@@ -246,7 +239,11 @@ impl Text {
     /// character it falls inside. Never panics. O(log n); at most three
     /// steps back, since a UTF-8 character is at most four bytes.
     pub fn floor_char_boundary(&self, offset: usize) -> usize {
-        self.rope.floor_char_boundary(offset.min(self.byte_len()))
+        let mut at = offset.min(self.byte_len());
+        while !self.rope.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
     }
 
     /// Returns `Ok(())` if `offset` is a valid position. O(log n).
@@ -282,8 +279,9 @@ impl Text {
     /// bytes except in pathological runs (e.g. thousands of consecutive
     /// regional-indicator symbols).
     ///
-    /// Ropey has no grapheme support of its own: the query runs
-    /// unicode-segmentation's cursor over the rope's chunks.
+    /// This deliberately does not call crop's `Rope::is_grapheme_boundary`:
+    /// in crop 0.4.3 that walks chunks backwards from the end of the rope to
+    /// the offset, which is O(document length).
     pub fn is_grapheme_boundary(&self, offset: usize) -> bool {
         if !self.is_char_boundary(offset) {
             return false;
@@ -383,9 +381,9 @@ impl Text {
     /// O(log n) across one, like [`Text::move_graphemes`]. An item is
     /// borrowed unless it spans two chunks. Never panics.
     ///
-    /// Ropey has no grapheme iterator; this one walks unicode-segmentation's
-    /// cursor over the rope's chunks (see DECISIONS 012 for why a chunked
-    /// walk needs the care it takes).
+    /// crop's own `RopeSlice::graphemes` is not used: in crop 0.4.3 it
+    /// mis-tracks chunk offsets going backward and splits regional-indicator
+    /// pairs that cross a chunk boundary (DECISIONS 012).
     pub fn graphemes(
         &self,
         offset: usize,
@@ -422,14 +420,7 @@ impl Text {
     /// The chunk containing byte `byte` and its start offset, or `None` if
     /// `byte >= byte_len()`. O(log n), no allocation.
     pub fn chunk_containing(&self, byte: usize) -> Option<(&str, usize)> {
-        // Ropey answers one past the end with the last chunk; that byte is
-        // in none. Below the end, its lookup takes the chunk that starts at
-        // a boundary, not the one that ends there, and no chunk but an
-        // empty rope's is empty.
-        if byte >= self.byte_len() {
-            return None;
-        }
-        Some(self.rope.chunk(byte))
+        self.rope.chunk_at_byte(byte)
     }
 
     /// The bytes of `range` (clamped to the text), chunk by chunk, with no
@@ -536,7 +527,7 @@ impl Text {
 
     /// Number of cursor rows: `'\n'` count + 1. Never zero. O(1).
     pub fn line_count(&self) -> usize {
-        self.rope.len_lines(LINES)
+        self.rope.line_breaks() + 1
     }
 
     /// The line containing `offset`: the number of `'\n'` bytes before it.
@@ -544,16 +535,16 @@ impl Text {
     /// terminates. O(log n).
     pub fn line_of_offset(&self, offset: usize) -> Result<usize, TextError> {
         self.check_offset(offset)?;
-        Ok(self.rope.byte_to_line_idx(offset, LINES))
+        Ok(self.rope.line_of_byte(offset))
     }
 
     /// Byte offset where `line` starts. O(log n).
     pub fn line_start(&self, line: usize) -> Result<usize, TextError> {
         self.check_line(line)?;
-        // Invariant: line < line_count == ropey's len_lines, so
-        // line_to_byte_idx cannot panic, and returns the offset just after
-        // the line-th '\n'.
-        Ok(self.rope.line_to_byte_idx(line, LINES))
+        // Invariant: line <= newline_count <= crop's line_len, so crop's
+        // byte_of_line cannot panic, and for line <= newline_count it returns
+        // the offset just after the line-th '\n'.
+        Ok(self.rope.byte_of_line(line))
     }
 
     /// Byte range of `line`'s content, excluding its terminator. O(log n).
@@ -606,7 +597,7 @@ impl Text {
     pub fn line_range_with_terminator(&self, line: usize) -> Result<Range<usize>, TextError> {
         let start = self.line_start(line)?;
         let end = if line + 1 < self.line_count() {
-            self.rope.line_to_byte_idx(line + 1, LINES)
+            self.rope.byte_of_line(line + 1)
         } else {
             self.byte_len()
         };
@@ -617,7 +608,7 @@ impl Text {
     pub fn line(&self, line: usize) -> Result<TextSlice<'_>, TextError> {
         let range = self.line_range(line)?;
         Ok(TextSlice {
-            slice: self.rope.slice(range),
+            slice: self.rope.byte_slice(range),
         })
     }
 
@@ -625,7 +616,7 @@ impl Text {
     pub fn line_with_terminator(&self, line: usize) -> Result<TextSlice<'_>, TextError> {
         let range = self.line_range_with_terminator(line)?;
         Ok(TextSlice {
-            slice: self.rope.slice(range),
+            slice: self.rope.byte_slice(range),
         })
     }
 
@@ -639,27 +630,11 @@ impl Text {
 
     /// Length of the terminator ending `full` (0, 1, or 2). `full` must be a
     /// line range with terminator produced by this text.
-    ///
-    /// One chunk lookup: ropey never puts a CR and the LF after it in two
-    /// chunks, so a CR before the LF is in the LF's chunk unless that
-    /// chunk starts at the LF.
     fn terminator_len_at(&self, full: Range<usize>) -> usize {
-        let Some(last) = full.end.checked_sub(1).filter(|_| !full.is_empty()) else {
-            return 0;
-        };
-        let Some((chunk, start)) = self.chunk_containing(last) else {
-            return 0;
-        };
-        let bytes = chunk.as_bytes();
-        let i = last - start;
-        if bytes[i] != b'\n' {
+        if full.is_empty() || self.rope.byte(full.end - 1) != b'\n' {
             return 0;
         }
-        let cr = match i.checked_sub(1) {
-            Some(before) => bytes[before] == b'\r',
-            None => last > 0 && self.rope.byte(last - 1) == b'\r',
-        };
-        if cr && full.end - full.start >= 2 {
+        if full.end - full.start >= 2 && self.rope.byte(full.end - 2) == b'\r' {
             2
         } else {
             1
@@ -674,24 +649,22 @@ impl Text {
     pub fn slice(&self, range: Range<usize>) -> Result<TextSlice<'_>, TextError> {
         self.check_range(&range)?;
         Ok(TextSlice {
-            slice: self.rope.slice(range),
+            slice: self.rope.byte_slice(range),
         })
     }
 
     /// The whole text as a slice.
     pub fn as_slice(&self) -> TextSlice<'_> {
         TextSlice {
-            slice: self.rope.slice(..),
+            slice: self.rope.byte_slice(..),
         }
     }
 
     /// Iterates the text's chunks in order. Never yields an empty string.
     pub fn chunks(&self) -> Chunks<'_> {
-        Chunks::new(
-            self.rope.chunks(),
-            self.rope.chunks_at(self.byte_len()).0,
-            self.byte_len(),
-        )
+        Chunks {
+            inner: self.rope.chunks(),
+        }
     }
 
     // ----------------------------------------------------------------------
@@ -711,7 +684,7 @@ impl Text {
     pub(crate) fn delete(&mut self, range: Range<usize>) -> Result<(), TextError> {
         self.check_range(&range)?;
         if !range.is_empty() {
-            self.rope.remove(range);
+            self.rope.delete(range);
         }
         Ok(())
     }
@@ -720,11 +693,8 @@ impl Text {
     /// unchanged.
     pub(crate) fn replace(&mut self, range: Range<usize>, s: &str) -> Result<(), TextError> {
         self.check_range(&range)?;
-        if !range.is_empty() {
-            self.rope.remove(range.clone());
-        }
-        if !s.is_empty() {
-            self.rope.insert(range.start, s);
+        if !range.is_empty() || !s.is_empty() {
+            self.rope.replace(range, s);
         }
         Ok(())
     }
@@ -754,27 +724,8 @@ impl fmt::Display for Text {
 
 impl fmt::Debug for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Text(")?;
-        debug_chunks(self.chunks(), f)?;
-        f.write_str(")")
+        fmt::Debug::fmt(&self.rope, f)
     }
-}
-
-/// Writes `chunks` as one quoted, escaped string, whatever the chunking.
-fn debug_chunks(chunks: Chunks<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    use fmt::Write;
-    f.write_char('"')?;
-    for chunk in chunks {
-        for c in chunk.chars() {
-            // `'` needs no escape inside a double-quoted string.
-            if c == '\'' {
-                f.write_char(c)?;
-            } else {
-                write!(f, "{}", c.escape_debug())?;
-            }
-        }
-    }
-    f.write_char('"')
 }
 
 /// Content equality. O(n).
@@ -818,7 +769,7 @@ impl TextBuilder {
 
     pub fn build(self) -> Text {
         Text {
-            rope: self.builder.finish(),
+            rope: self.builder.build(),
         }
     }
 }
@@ -831,23 +782,23 @@ pub struct TextSlice<'a> {
 
 impl<'a> TextSlice<'a> {
     pub fn len(&self) -> usize {
-        self.slice.len()
+        self.slice.byte_len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.slice.len() == 0
+        self.slice.is_empty()
     }
 
     /// Iterates the slice's chunks in order. Never yields an empty string.
     pub fn chunks(&self) -> Chunks<'a> {
-        let len = self.slice.len();
-        Chunks::new(self.slice.chunks(), self.slice.chunks_at(len).0, len)
+        Chunks {
+            inner: self.slice.chunks(),
+        }
     }
 }
 
 /// The rest of a [`ByteChunks`] range past which its chunks come from one
-/// slice iterator, not a lookup each: a few of ropey's leaves (at most
-/// 1 KiB each).
+/// slice iterator, not a lookup each: two of crop's 2 KiB leaves.
 const MIDDLE_MIN: usize = 4096;
 
 /// [`Text::byte_chunks`]: the bytes of a range, chunk by chunk.
@@ -862,7 +813,7 @@ pub struct ByteChunks<'a> {
     /// boundary at or before `end`.
     /// Boxed: most ranges (a tree-sitter node's) never need it, and a
     /// small iterator is cheaper to make.
-    middle: Option<Box<ropey::iter::Chunks<'a>>>,
+    middle: Option<Box<crop::iter::Chunks<'a>>>,
 }
 
 impl fmt::Debug for ByteChunks<'_> {
@@ -898,7 +849,7 @@ impl<'a> Iterator for ByteChunks<'a> {
             // few lookups' cost) only for more than a few chunks.
             if self.end - self.at > MIDDLE_MIN && self.at == start + bytes.len() {
                 let aligned = self.text.floor_char_boundary(self.end);
-                let chunks = self.text.rope.slice(self.at..aligned).chunks();
+                let chunks = self.text.rope.byte_slice(self.at..aligned).chunks();
                 self.middle = Some(Box::new(chunks));
             }
             return Some(slice);
@@ -915,9 +866,7 @@ impl fmt::Display for TextSlice<'_> {
 
 impl fmt::Debug for TextSlice<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("TextSlice(")?;
-        debug_chunks(self.chunks(), f)?;
-        f.write_str(")")
+        fmt::Debug::fmt(&self.slice, f)
     }
 }
 
@@ -934,58 +883,21 @@ impl PartialEq<&str> for TextSlice<'_> {
 }
 
 /// Iterator over a text's chunks. Double-ended; never yields `""`.
-///
-/// Ropey's chunk iterator is a cursor (`next` and `prev` from one
-/// position), not double-ended: the front walks forward from the start, the
-/// back walks backward from the end, and they stop once the bytes between
-/// them are all out.
 #[derive(Clone)]
 pub struct Chunks<'a> {
-    front: ropey::iter::Chunks<'a>,
-    back: ropey::iter::Chunks<'a>,
-    /// Bytes not yet yielded from either end.
-    left: usize,
-}
-
-impl<'a> Chunks<'a> {
-    fn new(front: ropey::iter::Chunks<'a>, back: ropey::iter::Chunks<'a>, len: usize) -> Self {
-        Self {
-            front,
-            back,
-            left: len,
-        }
-    }
-
-    fn take(&mut self, chunk: &'a str) -> &'a str {
-        // Chunks tile the text, so the two ends meet on a chunk edge.
-        debug_assert!(chunk.len() <= self.left, "chunk ends crossed");
-        self.left -= chunk.len().min(self.left);
-        chunk
-    }
+    inner: crop::iter::Chunks<'a>,
 }
 
 impl<'a> Iterator for Chunks<'a> {
     type Item = &'a str;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.left > 0 {
-            let chunk = self.front.next()?;
-            if !chunk.is_empty() {
-                return Some(self.take(chunk));
-            }
-        }
-        None
+        self.inner.find(|c| !c.is_empty())
     }
 }
 
 impl DoubleEndedIterator for Chunks<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
-        while self.left > 0 {
-            let chunk = self.back.prev()?;
-            if !chunk.is_empty() {
-                return Some(self.take(chunk));
-            }
-        }
-        None
+        self.inner.by_ref().rev().find(|c| !c.is_empty())
     }
 }

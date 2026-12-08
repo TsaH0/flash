@@ -142,17 +142,22 @@ fn queries(c: &mut Criterion) {
     }
 }
 
-/// A grapheme boundary check near the start of texts of each size: its
-/// cost must not grow with the text (it reads only the chunks around the
-/// offset).
-fn grapheme_boundary(c: &mut Criterion) {
+/// Documents why Text does not use crop's grapheme check: crop's cost grows
+/// with the distance from the offset to the end of the rope.
+fn grapheme_crop_comparison(c: &mut Criterion) {
     let mut g = c.benchmark_group("grapheme_boundary_at_start");
     for fx in [common::small(), common::medium(), common::large()] {
+        let rope = crop::Rope::from(fx.content.as_str());
         let text = Text::from(fx.content.as_str());
         let offset = 10;
         g.bench_with_input(BenchmarkId::new("flash Text", fx.name), &offset, |b, &o| {
             b.iter(|| text.is_grapheme_boundary(black_box(o)))
         });
+        if fx.name != "large" {
+            g.bench_with_input(BenchmarkId::new("crop Rope", fx.name), &offset, |b, &o| {
+                b.iter(|| rope.is_grapheme_boundary(black_box(o)))
+            });
+        }
     }
     g.finish();
 }
@@ -358,6 +363,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = edits, queries, grapheme_boundary, traversal, build, completion_prefix, indent_first_line, enter_auto_indent, align_two_rows, lsp_position
+    targets = edits, queries, grapheme_crop_comparison, traversal, build, completion_prefix, indent_first_line, enter_auto_indent, align_two_rows, lsp_position
 }
 criterion_main!(benches);

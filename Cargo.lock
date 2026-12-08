@@ -634,6 +634,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crop"
+version = "0.4.3"
+dependencies = [
+ "str_indices",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -891,11 +899,11 @@ dependencies = [
  "arbitrary",
  "compact_str",
  "criterion",
+ "crop",
  "flash-pick",
  "memchr",
  "proptest",
  "regex-cursor",
- "ropey",
  "rustc-hash 2.1.3",
  "rustix 1.1.6",
  "serde",
@@ -2653,6 +2661,7 @@ dependencies = [
  "memchr",
  "regex-automata",
  "regex-syntax",
+ "ropey",
 ]
 
 [[package]]
@@ -2760,10 +2769,11 @@ dependencies = [
 
 [[package]]
 name = "ropey"
-version = "2.0.0-beta.1"
+version = "1.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4045a00dc327d084a2bbf126976e14125b54f23bd30511d45b842eba76c52d74"
+checksum = "93411e420bcd1a75ddd1dc3caf18c23155eda2c090631a85af21ba19e97093b5"
 dependencies = [
+ "smallvec",
  "str_indices",
 ]
 
