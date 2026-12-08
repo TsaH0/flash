@@ -43,6 +43,9 @@ serde_json = "1"
 jiff = { version = "0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 unicode-width = "0.2"
 crossterm = "0.29"
+# flash-term's ratatui output path (`FLASH_RENDER=ratatui`): its Buffer diff
+# and crossterm backend, compared with Flash's own emitter.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 arbitrary = "1"
 proptest = "1.12"
 criterion = "0.8"

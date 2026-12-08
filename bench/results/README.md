@@ -26,3 +26,43 @@ are machine-dependent and are not pass/fail thresholds.
 | WASM command-line render (1,000-call avg, cached) | 0.036 µs | Unchanged prompt kind and input: no WASM call |
 
 Raw structured numbers are stored in [`wasm-latency.json`](./wasm-latency.json).
+
+## Terminal output: Flash's emitter vs ratatui
+
+`FLASH_RENDER=ratatui` writes frames through ratatui 0.30 (its `Buffer`
+diff and `CrosstermBackend`) instead of Flash's emitter
+(`crates/flash-term/src/emit.rs`). The drawing is the same: both start
+from the same composed grid, which is copied into a ratatui `Buffer`.
+Reproduce with:
+
+```sh
+FLASH_BENCH_ONLY=frontend cargo bench -p flash --bench editor
+```
+
+Per event, release build, two runs agreeing within noise. The *compose*
+column is the shared grid composition alone. The *write* columns are
+each strategy's whole frame minus that.
+
+| Fixture, viewport, workload | compose p50 | Flash write p50 | ratatui write p50 | Flash B p50 / p99 | ratatui B p50 / p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| medium 80×24, typing | 27.7 µs | 11 µs | 36 µs | 436 / 659 | 487 / 1,469 |
+| medium 200×60, typing | 84 µs | 66 µs | 239 µs | 766 / 1,683 | 848 / 3,440 |
+| medium 80×24, page up/down | 38 µs | 17 µs | 52 µs | 775 / 869 | 1,515 / 1,671 |
+| unicode 80×24, page up/down | 36 µs | 15 µs | 59 µs | 1,669 / 2,210 | 4,697 / 6,718 |
+| unicode 200×60, page up/down | 117 µs | 69 µs | 300 µs | 3,862 / 4,911 | 11,499 / 15,426 |
+| Rust, highlighted, 80×24, typing | 33 µs | 12 µs | 39 µs | 520 / 1,348 | 575 / 2,370 |
+| Rust, highlighted, 200×60, page up/down | 143 µs | 76 µs | 286 µs | 5,017 / 7,273 | 8,404 / 12,123 |
+
+The ratatui path costs about 3–4× Flash's emitter to write a frame and
+writes 1.1–3× the bytes. The time goes to three places:
+
+- copying the grid into ratatui cells and diffing them. An unchanged
+  80×24 frame takes about 30 µs, against about 9 µs for the emitter's row
+  comparison;
+- crossterm's per-command formatting;
+- one SGR command per changed attribute and color, with named colors
+  written as 256-color indexes.
+
+Flash's emitter also joins nearby runs and erases trailing blanks with
+`\e[K`. ratatui does neither, so frames that blank wide areas (scrolling,
+wide characters) carry the largest byte overhead.

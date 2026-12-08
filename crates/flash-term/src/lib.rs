@@ -3,6 +3,7 @@
 //! - [`input`]: crossterm events to core [`flash_core::Event`]s.
 //! - [`render`]: frames of the focused view, status line, and prompt.
 //! - [`osc52`]: the system clipboard escape.
+//! - [`tui`]: frames written through ratatui instead (`FLASH_RENDER=ratatui`).
 //! - [`terminal`]: raw mode, alternate screen, bracketed paste, and their
 //!   restoration (on drop, from a panic hook, around a suspend).
 //!
@@ -18,6 +19,7 @@ pub mod input;
 pub mod osc52;
 pub mod render;
 pub mod terminal;
+pub mod tui;
 
 pub use emit::Strategy;
 pub use input::convert;

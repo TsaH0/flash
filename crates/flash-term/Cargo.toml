@@ -9,6 +9,9 @@ description = "Flash terminal frontend: crossterm input, rendering, terminal lif
 [dependencies]
 flash-core.workspace = true
 crossterm.workspace = true
+# `Strategy::Ratatui`: frames written through ratatui's Buffer diff and
+# crossterm backend.
+ratatui.workspace = true
 # Inline (heap-free) graphemes in grid cells.
 compact_str.workspace = true
 # Status and prompt text drawn by grapheme cluster, as the text area is.

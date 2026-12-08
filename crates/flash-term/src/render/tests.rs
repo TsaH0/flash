@@ -863,7 +863,7 @@ fn random_events_render_cleanly() {
         Modifiers::CTRL,
         Modifiers::ALT,
     ];
-    for run in 0..150 {
+    for run in 0..200 {
         let text: String = (0..next(40))
             .map(|_| PIECES[next(PIECES.len() as u64)])
             .collect();
@@ -878,7 +878,14 @@ fn random_events_render_cleanly() {
         }
         let mut renderer = Renderer::new();
         // Every strategy keeps the screen right.
-        renderer.set_strategy([Strategy::Cells, Strategy::Rows, Strategy::Full][run % 3]);
+        renderer.set_strategy(
+            [
+                Strategy::Cells,
+                Strategy::Rows,
+                Strategy::Full,
+                Strategy::Ratatui,
+            ][run % 4],
+        );
         if next(3) == 0 {
             ed.run_named(
                 if next(2) == 0 { "split" } else { "vsplit" },
@@ -942,7 +949,7 @@ fn random_events_render_cleanly() {
                     "cursor full {:?} diffed {:?}; strategy {}; frame {:?}",
                     full.cursor,
                     screen.cursor,
-                    run % 3,
+                    run % 4,
                     String::from_utf8_lossy(&bytes)
                 );
                 panic!(
@@ -3468,4 +3475,85 @@ fn inline_diagnostics_render_next_to_lines_like_helix() {
         !row0_off.contains("cannot find value `b`"),
         "expected inline diagnostic hidden after toggle, got {row0_off:?}"
     );
+}
+
+/// Frames written through ratatui (`Strategy::Ratatui`) leave the same
+/// screen as Flash's emitter, frame after frame, on a terminal that joins
+/// clusters and on one that draws them per char.
+#[test]
+fn ratatui_frames_show_what_the_emitter_shows() {
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    let text = format!(
+        "plain ascii line\nc{family}x and 漢字 wide\n\u{1F1FA}\u{1F1F8} flag e\u{301} mark\n\ttab\there\n{family}{family} end\n"
+    );
+    let keys = [
+        plain(KeyCode::Down),
+        plain(KeyCode::Right),
+        plain(KeyCode::Char('x')),
+        plain(KeyCode::Down),
+        plain(KeyCode::Char('漢')),
+        plain(KeyCode::Backspace),
+        plain(KeyCode::Home),
+        plain(KeyCode::Delete),
+        plain(KeyCode::Down),
+        plain(KeyCode::Delete),
+        plain(KeyCode::Enter),
+        plain(KeyCode::End),
+        plain(KeyCode::Char('é')),
+    ];
+    for per_char in [false, true] {
+        let mut ed = editor_with(&text, 24, 6);
+        let (mut flash, mut tui) = (Renderer::new(), Renderer::new());
+        tui.set_strategy(Strategy::Ratatui);
+        let mut a = Screen::new(24, 6, per_char);
+        let mut b = Screen::new(24, 6, per_char);
+        for (i, key) in std::iter::once(None)
+            .chain(keys.iter().map(Some))
+            .enumerate()
+        {
+            if let Some(key) = key {
+                ed.handle(key);
+            }
+            a.apply(flash.frame(&ed, 0));
+            b.apply(tui.frame(&ed, 0));
+            assert_eq!(a.shows(), b.shows(), "frame {i}, per_char {per_char}");
+        }
+        // Nothing changed: ratatui writes nothing either.
+        assert!(tui.frame(&ed, 0).is_empty());
+        assert_eq!(tui.stats().cells, 0);
+    }
+}
+
+/// The ratatui path repaints what a disputed cluster overdraws, as the
+/// emitter does (see `an_incremental_frame_repairs_what_a_disputed_cluster_overdraws`).
+#[test]
+fn ratatui_repairs_what_a_disputed_cluster_overdraws() {
+    use crate::grid::Grid;
+    use crate::tui::TuiEmitter;
+    use flash_core::theme::Style;
+    let style = Style::default();
+    let mut prev = Grid::new(10, 2);
+    for (x, c) in "abcd|RIGHT".chars().enumerate() {
+        prev.put(x as u16, 0, 10, c.encode_utf8(&mut [0; 4]), 1, style, false);
+    }
+    let mut next = prev.clone();
+    next.put_disputed(2, 0, 10, "\u{1F469}\u{200D}\u{1F4BB}", 2, style, 2);
+    for per_char in [false, true] {
+        let mut tui = TuiEmitter::default();
+        let mut first = Vec::new();
+        tui.frame(&mut first, &prev, None);
+        let mut second = Vec::new();
+        tui.frame(&mut second, &next, None);
+        let mut incremental = Screen::new(10, 2, per_char);
+        incremental.apply(&first);
+        incremental.apply(&second);
+        let mut fresh = Vec::new();
+        TuiEmitter::default().frame(&mut fresh, &next, None);
+        let fresh = Screen::emulate(&fresh, 10, 2, per_char);
+        assert_eq!(
+            outside(&incremental, 0, 2..4),
+            outside(&fresh, 0, 2..4),
+            "per_char {per_char}"
+        );
+    }
 }

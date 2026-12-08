@@ -688,6 +688,11 @@ fn main() {
         syntax_case(&mut json, &idle, &fx, SyntaxMode::Default);
         return;
     }
+    // `FLASH_BENCH_ONLY=frontend`: only Flash's emitter against ratatui's.
+    if std::env::var("FLASH_BENCH_ONLY").is_ok_and(|v| v == "frontend") {
+        frontend_cases();
+        return;
+    }
     // `FLASH_BENCH_ONLY=panels`: only Stage 13a-1's panel case.
     if std::env::var("FLASH_BENCH_ONLY").is_ok_and(|v| v == "panels") {
         panel_case(&mut json, &idle, false);
@@ -724,6 +729,7 @@ fn main() {
                 ("full", Strategy::Full),
                 ("rows", Strategy::Rows),
                 ("cells", Strategy::Cells),
+                ("ratatui", Strategy::Ratatui),
             ] {
                 let (times, bytes, cells) = run(fx, w, h, strategy);
                 let s = summarize(&times).expect("trace is non-empty");
@@ -760,4 +766,181 @@ fn main() {
     panel_case(&mut json, &idle, false);
     panel_case(&mut json, &idle, true);
     syntax_cases(&mut json, &idle, false);
+}
+
+/// What a frontend case does to the editor between frames.
+#[derive(Clone, Copy)]
+enum Workload {
+    /// The key pattern, in insert mode on the middle line.
+    Type,
+    /// Pages down and back up in normal mode: every frame a new screen.
+    Scroll,
+}
+
+/// Flash's emitter (`Strategy::Cells`) against ratatui's buffer diff and
+/// crossterm backend (`Strategy::Ratatui`) on the same frames: per event,
+/// the time to compose the grid alone (what both share), each strategy's
+/// whole frame (compose + write), and the bytes each writes. The three
+/// renderers run in a rotating order so none always meets the views'
+/// layout caches cold.
+fn frontend_cases() {
+    let rust = rust_sources();
+    let cases: [(&Fixture, Workload, &str, bool); 6] = [
+        (&common::medium(), Workload::Type, "type", false),
+        (&common::medium(), Workload::Scroll, "scroll", false),
+        (&common::unicode(), Workload::Type, "type", false),
+        (&common::unicode(), Workload::Scroll, "scroll", false),
+        (&rust, Workload::Type, "type+hl", true),
+        (&rust, Workload::Scroll, "scroll+hl", true),
+    ];
+    println!(
+        "{:<9} {:<8} {:<10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>8} {:>8} {:>8} {:>8}",
+        "fixture",
+        "viewport",
+        "workload",
+        "compose50",
+        "flash50",
+        "tui50",
+        "compose99",
+        "flash99",
+        "tui99",
+        "flashB50",
+        "tuiB50",
+        "flashB99",
+        "tuiB99",
+    );
+    for (fx, workload, name, syntax) in cases {
+        for (w, h) in [(80u16, 24u16), (200, 60)] {
+            let [compose, flash, tui, flash_bytes, tui_bytes] =
+                frontend_run(fx, w, h, workload, syntax);
+            let s = |v: &[u64]| summarize(v).expect("events");
+            let (c, f, t, fb, tb) = (
+                s(&compose),
+                s(&flash),
+                s(&tui),
+                s(&flash_bytes),
+                s(&tui_bytes),
+            );
+            println!(
+                "{:<9} {:<8} {:<10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>8} {:>8} {:>8} {:>8}",
+                fx.name,
+                format!("{w}x{h}"),
+                name,
+                c.p50,
+                f.p50,
+                t.p50,
+                c.p99,
+                f.p99,
+                t.p99,
+                fb.p50,
+                tb.p50,
+                fb.p99,
+                tb.p99
+            );
+        }
+    }
+}
+
+fn frontend_run(
+    fx: &Fixture,
+    width: u16,
+    height: u16,
+    workload: Workload,
+    syntax: bool,
+) -> [Vec<u64>; 5] {
+    use flash_core::Request;
+    let mut editor = Editor::new(width, height);
+    if syntax {
+        for info in flash_syntax::languages() {
+            editor
+                .register_language(info, Owner::BUILTIN)
+                .expect("the built-in owner is never retired");
+        }
+    }
+    bind_pattern(&mut editor, "");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = flash_syntax::SyntaxWorker::spawn(move |done| tx.send(done).is_ok()).unwrap();
+    let doc = editor.open(Text::from(fx.content.as_str()), Some("bench.rs".into()));
+    let view = editor.open_view(doc).unwrap();
+    let text = editor.document(doc).unwrap().text().snapshot();
+    let middle = text.line_start(text.line_count() / 2).unwrap();
+    editor
+        .set_selection(view, flash_core::Selection::point(middle))
+        .unwrap();
+    // Requests go to the worker; results are installed (waiting for the
+    // first, so highlighted cases are highlighted from the start).
+    let route = |editor: &mut Editor, wait: bool| {
+        for r in editor.take_requests() {
+            match r {
+                Request::Syntax(job) => worker.submit(job),
+                Request::SyntaxClose(d) => worker.close(d),
+                _ => {}
+            }
+        }
+        let mut got = false;
+        while let Ok(done) = if wait && !got {
+            rx.recv_timeout(std::time::Duration::from_secs(30))
+                .map_err(|_| std::sync::mpsc::TryRecvError::Empty)
+        } else {
+            rx.try_recv()
+        } {
+            editor.syntax_done(done);
+            got = true;
+        }
+    };
+    route(&mut editor, syntax);
+    let mut t = 0u64;
+    let events: Vec<Event> = match workload {
+        Workload::Type => {
+            editor.handle_at(
+                &Event::Key(KeyEvent::plain(KeyCode::Char('i'))),
+                Timestamp::ZERO,
+            );
+            pattern()
+                .into_iter()
+                .cycle()
+                .take(pattern().len() * REPEATS)
+                .collect()
+        }
+        Workload::Scroll => {
+            let page = |code| Event::Key(KeyEvent::plain(code));
+            let mut v = Vec::new();
+            for _ in 0..REPEATS / 4 {
+                v.extend(std::iter::repeat_n(page(KeyCode::PageDown), 10));
+                v.extend(std::iter::repeat_n(page(KeyCode::PageUp), 10));
+            }
+            v
+        }
+    };
+    let mut renderers = [Renderer::new(), Renderer::new(), Renderer::new()];
+    renderers[1].set_strategy(Strategy::Cells);
+    renderers[2].set_strategy(Strategy::Ratatui);
+    let mut sink: Vec<u8> = Vec::with_capacity(1 << 16);
+    for r in &mut renderers[1..] {
+        r.render(&editor, 0, &mut sink).unwrap();
+    }
+    renderers[0].compose_grid(&editor, 0, false);
+    let mut out: [Vec<u64>; 5] = Default::default();
+    for (i, event) in events.iter().enumerate() {
+        t += 100_000_000;
+        editor.handle_at(event, Timestamp::from_nanos(t));
+        route(&mut editor, false);
+        for k in 0..3 {
+            let which = (i + k) % 3;
+            let r = &mut renderers[which];
+            sink.clear();
+            let start = Instant::now();
+            if which == 0 {
+                black_box(r.compose_grid(&editor, 0, false));
+            } else {
+                r.render(&editor, 0, &mut sink).unwrap();
+                black_box(&sink);
+            }
+            out[which].push(start.elapsed().as_nanos() as u64);
+            if which > 0 {
+                out[which + 2].push(sink.len() as u64);
+            }
+        }
+    }
+    out
 }

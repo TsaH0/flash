@@ -40,6 +40,15 @@ impl Cell {
     }
 }
 
+/// How many cells the grapheme starting at `x` of `row` covers: its own
+/// and every continuation after it (a grapheme may be wider than two).
+pub(crate) fn cells_at(row: &[Cell], x: usize) -> usize {
+    1 + row[x + 1..]
+        .iter()
+        .take_while(|c| c.is_continuation())
+        .count()
+}
+
 /// A `width` × `height` screen of cells, row-major.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grid {

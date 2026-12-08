@@ -13,6 +13,9 @@
 //!   cluster terminals disagree on also repaints the cells after it that
 //!   a terminal drawing it per char overdraws ([`Cell::spill`]).
 //!
+//! A fourth, [`Strategy::Ratatui`], hands the grid to ratatui instead
+//! ([`crate::tui`]); [`Emitter`] writes it as [`Strategy::Cells`].
+//!
 //! Styles are written only when they change (one SGR sequence with every
 //! attribute, so no state is assumed). The cursor is moved only where the
 //! next write is not where the terminal's cursor already is; after a
@@ -23,7 +26,7 @@
 
 use flash_core::theme::{Attributes, Color, Style};
 
-use crate::grid::{Cell, Grid};
+use crate::grid::{Cell, Grid, cells_at as cells_of};
 
 /// How a frame is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,15 +35,18 @@ pub enum Strategy {
     Rows,
     #[default]
     Cells,
+    /// ratatui's buffer diff and crossterm backend ([`crate::tui`]).
+    Ratatui,
 }
 
 impl Strategy {
-    /// `full`, `rows`, or `cells`.
+    /// `full`, `rows`, `cells`, or `ratatui`.
     pub fn parse(s: &str) -> Option<Strategy> {
         match s {
             "full" => Some(Strategy::Full),
             "rows" => Some(Strategy::Rows),
             "cells" => Some(Strategy::Cells),
+            "ratatui" => Some(Strategy::Ratatui),
             _ => None,
         }
     }
@@ -126,8 +132,9 @@ impl Emitter {
                 let row = next.row(y);
                 let old = prev.map(|p| p.row(y));
                 match (strategy, old) {
-                    (Strategy::Cells | Strategy::Rows, Some(old)) if old == row => {}
-                    (Strategy::Cells, Some(old)) => w.row_cells(y, old, row),
+                    (Strategy::Cells | Strategy::Rows | Strategy::Ratatui, Some(old))
+                        if old == row => {}
+                    (Strategy::Cells | Strategy::Ratatui, Some(old)) => w.row_cells(y, old, row),
                     _ => w.row_full(y, row),
                 }
             }
@@ -342,15 +349,6 @@ fn overdraw(row: &[Cell], from: usize, to: usize) -> usize {
         }
     }
     reach
-}
-
-/// How many cells the grapheme starting at `x` of `row` covers: its own
-/// and every continuation after it (a grapheme may be wider than two).
-fn cells_of(row: &[Cell], x: usize) -> usize {
-    1 + row[x + 1..]
-        .iter()
-        .take_while(|c| c.is_continuation())
-        .count()
 }
 
 /// The index of the first cell of `row`'s trailing run of default blanks

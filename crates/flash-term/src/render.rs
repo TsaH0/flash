@@ -35,6 +35,7 @@ use flash_core::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::emit::{CursorState, Emitter, Shape, Stats, Strategy};
+use crate::tui::TuiEmitter;
 use crate::grid::Grid;
 use highlight::{Highlights, Window, WordHighlights};
 
@@ -64,6 +65,8 @@ pub struct Renderer {
     shown: Grid,
     shown_valid: bool,
     emitter: Emitter,
+    /// Writes frames under [`Strategy::Ratatui`].
+    tui: TuiEmitter,
     stats: Stats,
     /// Buffers composing reuses, and search matches kept between frames.
     scratch: Scratch,
@@ -102,6 +105,7 @@ impl Renderer {
             shown: Grid::default(),
             shown_valid: false,
             emitter: Emitter::default(),
+            tui: TuiEmitter::default(),
             stats: Stats::default(),
             scratch: Scratch::default(),
         }
@@ -109,6 +113,11 @@ impl Renderer {
 
     /// How frames are written (default [`Strategy::Cells`]).
     pub fn set_strategy(&mut self, strategy: Strategy) {
+        // Each writer knows only what it wrote: switching between Flash's
+        // and ratatui's starts from a cleared screen.
+        if (strategy == Strategy::Ratatui) != (self.strategy == Strategy::Ratatui) {
+            self.invalidate();
+        }
         self.strategy = strategy;
     }
 
@@ -118,6 +127,7 @@ impl Renderer {
     pub fn invalidate(&mut self) {
         self.shown_valid = false;
         self.emitter.reset();
+        self.tui.reset();
     }
 
     /// Bytes the last frame searched for matches to underline (0 when
@@ -151,9 +161,15 @@ impl Renderer {
         }
         let cursor = self.compose_next(editor, (width, height), latency_ns, false);
         let prev = self.shown_valid.then_some(&self.shown);
-        self.stats = self
-            .emitter
-            .frame(&mut self.buf, prev, &self.next, cursor, self.strategy);
+        self.stats = if self.strategy == Strategy::Ratatui {
+            if prev.is_none() {
+                self.tui.reset();
+            }
+            self.tui.frame(&mut self.buf, &self.next, cursor)
+        } else {
+            self.emitter
+                .frame(&mut self.buf, prev, &self.next, cursor, self.strategy)
+        };
         std::mem::swap(&mut self.next, &mut self.shown);
         self.shown_valid = true;
         &self.buf
