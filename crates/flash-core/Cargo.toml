@@ -11,18 +11,18 @@ description = "Flash editing core: text storage, editing algebra, documents, his
 # Editor code must never enable this: document text changes go through
 # transactions (docs/PLAN.md 2.2, 2.6).
 internals = []
-# Forwards crop's UTF-16 metric so its overhead can be measured (PLAN 2.3).
-utf16 = ["crop/utf16-metric"]
+# Forwards ropey's UTF-16 metric so its overhead can be measured (PLAN 2.3).
+utf16 = ["ropey/metric_utf16"]
 # Test-only: tiny rope leaves so small inputs build multi-leaf trees and
 # exercise chunk-boundary code paths.
-small-chunks = ["crop/small_chunks"]
+small-chunks = ["ropey/__dev__small_chunks"]
 # Exposes `flash_core::fuzzing` for the cargo-fuzz crate in `fuzz/`.
 fuzzing = ["dep:arbitrary"]
 
 [dependencies]
-crop.workspace = true
-# Used directly because crop's own grapheme-boundary check is O(document):
-# see Text::is_grapheme_boundary.
+ropey.workspace = true
+# Grapheme clusters over the rope's chunks (ropey has none of its own): see
+# Text::is_grapheme_boundary.
 unicode-segmentation.workspace = true
 unicode-general-category.workspace = true
 # Inline (heap-free) storage for short inserted strings in ChangeSet ops.
