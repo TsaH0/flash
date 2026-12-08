@@ -1149,12 +1149,11 @@ fn run_loop(
                     done.ticket,
                     flash_core::IoAnswer::Fs(done.result),
                 ),
-                Msg::Procs(done) => workers.plugins.deliver_for(
-                    editor,
-                    done.owner,
-                    done.ticket,
-                    done.answer,
-                ),
+                Msg::Procs(done) => {
+                    workers
+                        .plugins
+                        .deliver_for(editor, done.owner, done.ticket, done.answer)
+                }
                 Msg::Job(owner, id, event) => workers.plugins.job_event(owner, id, event),
                 Msg::Watch(owner, id, events) => workers.plugins.watch_event(owner, id, events),
                 // Drawn at the frame's refresh.

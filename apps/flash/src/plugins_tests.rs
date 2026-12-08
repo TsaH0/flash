@@ -4503,16 +4503,31 @@ fn text_colors(ed: &Editor) -> (flash_core::theme::Color, flash_core::theme::Col
 
 #[test]
 fn noctalia_applies_the_palette() {
-    use flash_core::theme::Color;
+    use flash_core::theme::{Attributes, Color};
     let (_d, _t, ed, _p, _rx) = noctalia_session(false);
+    let style = |scope| ed.theme().get(scope).unwrap();
     assert_eq!(
         text_colors(&ed),
-        (Color::Rgb(0xde, 0xe3, 0xe5), Color::Rgb(0x0e, 0x14, 0x16))
+        (Color::Rgb(0xde, 0xe3, 0xe5), Color::Reset)
     );
-    assert_eq!(
-        ed.theme().get("syntax.comment").unwrap().fg,
-        Color::Rgb(0x89, 0x92, 0x95)
-    );
+    assert_eq!(style("ui.prompt").bg, Color::Reset);
+    let selection = style("ui.selection.primary");
+    assert_eq!(selection.fg, Color::Rgb(0xa1, 0xef, 0xff));
+    assert_eq!(selection.bg, Color::Rgb(0x00, 0x4e, 0x59));
+    assert_eq!(style("ui.selection").bg, Color::Rgb(0x2f, 0x35, 0x36));
+    assert_eq!(style("ui.popup.selected").bg, selection.bg);
+    assert_eq!(style("ui.popup").bg, Color::Rgb(0x1b, 0x21, 0x22));
+    let ui = ed.theme().ui();
+    assert_eq!(ui.linenr.bg, ui.text.bg);
+    assert_eq!(ui.linenr.fg, Color::Rgb(0x89, 0x92, 0x95));
+    assert_eq!(ui.linenr_selected.bg, ui.text.bg);
+    assert_eq!(ui.linenr_selected.fg, Color::Rgb(0x83, 0xd3, 0xe3));
+    assert_eq!(style("syntax.comment").fg, Color::Rgb(0x89, 0x92, 0x95));
+    let keyword = style("syntax.keyword");
+    assert_eq!(keyword.fg, Color::Rgb(0x83, 0xd3, 0xe3));
+    assert!(keyword.attributes.contains(Attributes::BOLD));
+    assert_eq!(style("syntax.function").fg, Color::Rgb(0xbc, 0xc5, 0xeb));
+    assert_eq!(style("syntax.constant").fg, Color::Rgb(0xb1, 0xcb, 0xd1));
 }
 
 #[test]
@@ -4531,7 +4546,7 @@ fn noctalia_reapplies_after_the_palette_changes() {
     use flash_core::theme::Color;
     let (_d, t, mut ed, mut plugins, rx) = noctalia_session(true);
     let rx = rx.unwrap();
-    let new = PALETTE.replace("bg = \"#0e1416\"", "bg = \"#101010\"");
+    let new = PALETTE.replace("#dee3e5", "#feefea");
     // Writes until the watch (added on its thread) sees one.
     let mut got = None;
     for _ in 0..50 {
@@ -4545,14 +4560,17 @@ fn noctalia_reapplies_after_the_palette_changes() {
     plugins.watch_event(o, id, events);
     pump(&mut ed, &mut plugins);
     assert_eq!(
-        text_colors(&ed).1,
-        Color::Rgb(0x0e, 0x14, 0x16),
+        text_colors(&ed).0,
+        Color::Rgb(0xde, 0xe3, 0xe5),
         "not before 150 ms"
     );
     let later = ed.now().saturating_add(Duration::from_millis(200));
     ed.tick_at(later);
     pump(&mut ed, &mut plugins);
-    assert_eq!(text_colors(&ed).1, Color::Rgb(0x10, 0x10, 0x10));
+    assert_eq!(
+        text_colors(&ed),
+        (Color::Rgb(0xfe, 0xef, 0xea), Color::Reset)
+    );
 }
 
 // ---- Stage 13d-2 T7: ed:terminal ----
