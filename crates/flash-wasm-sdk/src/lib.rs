@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod service;
+pub mod ui;
 
 /// Mode flag bitmask values for [`register_mode`].
 pub const MODE_INSERT_UNBOUND: u32 = 1;

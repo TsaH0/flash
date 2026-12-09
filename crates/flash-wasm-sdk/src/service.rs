@@ -58,9 +58,11 @@ pub enum Value {
     Doc(u64),
     /// A buffer revision (as [`buffer_revision`](crate::buffer_revision)).
     Revision(u64),
+    /// A panel's number (`core.ui`'s surfaces, ADR-020).
+    Panel(u64),
 }
 
-const TAGS: [&str; 5] = ["$bytes", "$view", "$doc", "$rev", "$map"];
+const TAGS: [&str; 6] = ["$bytes", "$view", "$doc", "$rev", "$panel", "$map"];
 
 impl Value {
     pub fn as_int(&self) -> Option<i64> {
@@ -106,6 +108,7 @@ impl Value {
             Value::View(id) => json!({ "$view": id }),
             Value::Doc(id) => json!({ "$doc": id }),
             Value::Revision(r) => json!({ "$rev": r }),
+            Value::Panel(p) => json!({ "$panel": p }),
         }
     }
 
@@ -133,6 +136,7 @@ impl Value {
                         "$view" => Value::View(v.as_u64()?),
                         "$doc" => Value::Doc(v.as_u64()?),
                         "$rev" => Value::Revision(v.as_u64()?),
+                        "$panel" => Value::Panel(v.as_u64()?),
                         _ => Value::Map(map_of(v.as_object()?)?),
                     },
                     None => Value::Map(map_of(map)?),

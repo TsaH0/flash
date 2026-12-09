@@ -21,11 +21,12 @@ built; where it differs from the specification below, the ADR wins.
 | 1C | Done | `7db35ac` | Jumplists were already per tile; added per-tile buffer history (`g a`, `goto-last-accessed`) and split inheritance. Component keymaps already exist as keymap modes (`picker`, `prompt`, …) plus local layers, so no `KeyScope` type was added (ADR-017). |
 | 2A | Done | `baa622b` | Multibuffer = projected scratch buffer with read-only separator markers; edits routed to sources through `propose_batch`; `A-e` in pickers; `ret` goes to source; background file loads via `Place::Background`; Luau + WASM v2.1 (ADR-018). Views did not gain a `BufferTarget` enum. |
 | ADR-019 | Done | (the commit after `16b10ca`) | Inserted ahead of 2B at the owner's request: one typed service registry and capability gate in `crates/flash-core/src/service/` for the core's, Luau and WASM services (`core.buffer`, `core.fs`, `core.proc`; `LuauServiceBridge`; ABI v2.1 `service_*` imports, `flash_service_invoke`, `WasmServiceBridge`); grant checks moved to `flash_core::grant`, and modules' `fs_*`/`run_process` gated in the core for both frontends; `service_dispatch` budget. |
+| ADR-020 | Done | (the commits after `d2e9934`) | Inserted ahead of 2B at the owner's request: declarative UI surfaces (`crates/flash-core/src/ui/`: `UiNode`, pure memoized layout into draw ops), surface panels with a `surface` key mode, owner-scoped `core.ui` plugin events, the `core.ui` service, WASM `flash_on_ui` and `$panel`, SDK `ui`, `flash-term` drawing for both frontends, `ui_surface_render` budget; Luau tasks await pending service answers. |
 | 2B | Next | — | See notes below. |
 | 3A–5C | Not started | — | — |
 
-ADR numbers from here on shift by one: the plan's 3A is ADR-020, 3B
-ADR-021, and so on (the specifications below keep their old numbers).
+ADR numbers from here on shift by two: the plan's 3A is ADR-021, 3B
+ADR-022, and so on (the specifications below keep their old numbers).
 
 Verification of ADR-019: `cargo clippy --workspace --all-targets` clean;
 `cargo test --workspace` passing (flash-core 1310 tests) except the
@@ -38,6 +39,15 @@ against 200) and `500_open_buffers` (about 210–230 µs against 200). Both
 are equally over on this container with the `7db35ac` build, before 2A,
 so the cause is the machine, not 2A or ADR-019. Rerun them on a quieter
 machine before treating either as a regression.
+
+Verification of ADR-020: `cargo clippy --workspace --all-targets` clean;
+`cargo test --workspace` passing (flash-core 1330 tests) except the same
+container-only failures (and, under load, an occasional hook-budget or
+PTY timing test that passes rerun); `cargo test -p flash --test
+wasm_plugins --release` passing (42 tests); `budgets --release`:
+`ui_surface_render` well inside its limits (layout p99 about 44 µs,
+update + layout + frame about 280 µs, memoized 0.2 µs), and only
+`large_file_1m_lines` over (218 µs against 200), as before ADR-019.
 
 ### Notes for the next phases
 
@@ -66,10 +76,13 @@ machine before treating either as a regression.
   Expose them over the socket rather than inventing new edit commands.
   The service registry (ADR-019) is the natural surface for agents too:
   `call_service` already checks the caller's grants.
-- **ADR-019 follow-ups (optional):** a Luau task could await a pending
-  `core.fs`/`core.proc` answer (the proxy returns `{ticket = n}` today);
-  a WASM provider cannot answer later yet; panels and markers do not
-  cross into modules.
+- **ADR-019 follow-ups (optional):** a WASM provider cannot answer later
+  yet; markers do not cross into modules. (Luau tasks now await pending
+  answers, and panels cross as numbers: ADR-020.)
+- **ADR-020 follow-ups (optional):** floats take no size of their own;
+  a tree sent through a call nests at most 15 levels (values nest 32);
+  no mouse on surfaces; 3B's debugger panels (variables, call stack) are
+  natural `core.ui` surfaces.
 
 ### Working conventions (keep these)
 

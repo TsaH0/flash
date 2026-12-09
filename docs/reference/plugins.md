@@ -615,15 +615,30 @@ Luau plugin supplies the `:terminal-toggle` command.
   (`version` a major number or `{major, minor}`, `{1, 0}` if left out),
   so WebAssembly plugins and the core can call it; its functions take
   any arguments. `ed:service(name)` gives, for the core's services
-  (`core.buffer`, `core.fs`, `core.proc`) and WebAssembly plugins', a
-  frozen table of the same shape: `svc.method(ed, ...)` calls it as the
-  calling plugin, under the calling plugin's grants, and returns one
-  value (`{ticket = n}` for an asynchronous method's later answer) or
-  raises. Values cross as for a Luau service, except that a table is a
+  (`core.buffer`, `core.fs`, `core.proc`, `core.ui`) and WebAssembly
+  plugins', a frozen table of the same shape: `svc.method(ed, ...)` calls
+  it as the calling plugin, under the calling plugin's grants, and
+  returns one value or raises. An asynchronous method's later answer is
+  awaited in a task (`ed:task`), as a file or process call is; outside a
+  task the call returns `{ticket = n}`. Values cross as for a Luau service, except that a table is a
   list (keys `1..n`) or a map (string keys), and revisions are numbers.
   A name another runtime's plugin holds cannot be provided; a name the
   registry refuses (one starting `core.`) stays among Luau plugins, as
   before.
+- **`core.ui`** (ADR-020) shows a tree of widgets on a panel the core
+  lays out, draws and answers keys on: `ui.open_surface(ed, {kind =
+  "float" | "dock", side?, width?, height?, title?, header?, footer?,
+  focus?, tree})` returns the panel; `ui.update_surface(ed, panel,
+  tree)`, `ui.close_surface(ed, panel)` and `ui.focus_surface(ed, panel)`
+  return whether the plugin had it. Nodes are tables with a `type`
+  (`row`, `column`, `text`, `list`, `table`, `badge`, `divider`,
+  `progress`, `input`, `spacer`) and the fields the WebAssembly reference
+  lists. What the user does on a surface comes to the plugin's hooks as
+  the plugin event `core.ui` (`ed:on("plugin", {name = "core.ui"}, fn)`),
+  seen by no other plugin: `e.data` is `{panel, type, widget?, key?,
+  index?, value?, action?}`, `panel` the handle `open_surface` returned
+  (panels compare with `==`; `panel.id` is the number). A plugin's
+  surfaces close when it unloads.
 - **`ed:emit(name, data)`** sends `{kind = "plugin", name =
   "<plugin>:<name>", from, data}` to hooks on `ed:on("plugin", {name =
   "git:changed"}, fn)`, at the end of the operation. The name is

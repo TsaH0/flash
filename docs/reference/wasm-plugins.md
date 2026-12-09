@@ -108,6 +108,7 @@ from the user plugin directory, skip `:wasm-load`.
 | `flash_on_fs` | `(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32` | Receives JSON `FsOutput` for an async `fs_read`, `fs_write`, or `fs_list` ticket |
 | `flash_on_save` | `(doc_id: i64) -> i64` | For a document whose saves the plugin claimed (`claim_saves`): returns the text the save writes, as a packed `(ptr << 32) \| len` buffer (`return_text`); `0` fails the save |
 | `flash_service_invoke` | `(req_ptr: i32, req_len: i32) -> i64` | ABI v2.1: answers a call to a service the module registered (`service_register`) with a packed `(ptr << 32) \| len` JSON reply (`flash_wasm_sdk::service::answer`) |
+| `flash_on_ui` | `(ptr: i32, len: i32) -> i32` | ABI v2.1: receives each event of the module's `core.ui` surfaces as JSON (`flash_wasm_sdk::ui::event`), under the command fuel budget |
 
 Answers and timers reach a plugin through `WasmHost::pump()`, which both
 frontends call in their event loops before servicing Luau callbacks.
@@ -234,8 +235,10 @@ Notes on the v2 imports:
   capability against the *caller's* grants; the provider then runs as
   itself. Values are JSON: integers are `int`s, other numbers `float`s;
   `{"$bytes": [..]}`, `{"$view": id}`, `{"$doc": id}`, `{"$rev": n}`
-  carry the rest, and a map whose one key is a tag is spelled `{"$map":
-  {..}}`. Panels and markers do not cross into a module.
+  carry the rest, as does `{"$panel": n}`, a panel's number (ADR-020; a
+  plain integer is accepted where a panel is expected); a map whose one
+  key is a tag is spelled `{"$map": {..}}`. Markers do not cross into a
+  module.
   `flash_service_invoke` gets `{"service", "method", "args", "caller"}`
   and answers `{"ok": value}` or `{"err": "why"}`; it runs on the
   module's instance with the command fuel budget. `core.fs` (`read`,
@@ -244,6 +247,34 @@ Notes on the v2 imports:
   services go when it unloads (`:wasm-unload`); a call then finds none.
   The SDK wraps all of it in `flash_wasm_sdk::service` (`register`,
   `discover`, `list`, `call`, `answer`, `Value`).
+- `core.ui` (ADR-020) shows a tree of widgets on a panel the core lays
+  out, draws (in both frontends, in theme styles) and answers keys on:
+  `open_surface({"kind": "float" | "dock", "side"?, "width"?, "height"?,
+  "title"?, "header"?, "footer"?, "focus"?, "tree"})` returns the panel
+  (`{"$panel": n}`); `update_surface(panel, tree)`, `close_surface(panel)`
+  and `focus_surface(panel)` return whether the module had that surface.
+  A dock's size is cells or `"30%"` (the default); a float lies over the
+  text area less a margin. A node is `{"type": ..}` with its fields:
+  `row`/`column` (`gap`, `children`), `text` (`text` or `spans`, each a
+  string or `{text, fg?, bg?, bold?, dim?, italic?, underline?,
+  reverse?}` with colors `"#rrggbb"`, `"reset"` or 0–255; `wrap`), `list`
+  (`id`, `items`: strings or `{key, text | spans, action?}`, `selected`,
+  `scroll`), `table` (`id`, `headers`, `rows`: arrays of cells or `{key,
+  cells, action?}`, `selected`), `badge` (`label`, `scope`, a theme
+  scope), `divider` (`title`), `progress` (`fraction`, `label`), `input`
+  (`id`, `value`, `placeholder`, `focused`) and `spacer` (`flex`). A tree
+  nests at most 32 levels (15 through a call, whose values nest at most
+  32) and holds at most 4,096 nodes, items and rows. While a surface has
+  the keys (`[keys.surface]`: arrows, `pageup`/`pagedown`, `home`/`end`,
+  `ret`, `tab`, `backspace`, `esc`), the core moves a list's or table's
+  selection and edits a focused input itself, and the module's
+  `flash_on_ui` export gets `{"panel", "type", "widget"?, "key"?,
+  "index"?, "value"?, "action"?}` with `type` one of `select`,
+  `activate`, `input_changed`, `input_submit`, `key` (a key the layer
+  leaves unbound, by name) and `closed` (`esc` closed a float). No other
+  plugin sees them. Its surfaces close when it unloads. The SDK wraps it
+  in `flash_wasm_sdk::ui` (`open_surface`, `update_surface`, `event`, and
+  builders: `column`, `list`, `item`, `badge`, …).
 - `run_process`, `fs_read`, `fs_write` and `fs_list` pass the core's
   capability gate (ADR-019) before any frontend sees them: a program or
   path the plugin's grants do not cover is answered at once with the

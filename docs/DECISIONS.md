@@ -464,3 +464,79 @@ bounds a call's cost: p99 under 10 µs for a core service and under
 Asynchronous answers to a Luau caller are not yet awaited in a task:
 the proxy returns `{ticket = n}` and Luau plugins keep their own file
 and process calls.
+
+## ADR-020: Declarative Plugin UI Surfaces (2026-12-09)
+**Status:** Accepted
+**Decision:** A plugin can describe what a panel shows as a tree of
+widgets, and the core lays it out, draws it and answers keys on it; the
+plugin hears what happened as events. Panels of panes stay as they were.
+
+- `crates/flash-core/src/ui/`: `UiNode` is `Row`/`Column` (`gap`,
+  children), `Text` (`StatusSpan`s, `wrap`), `List` (`id`, `ListItem`s
+  with a plugin `key`, spans and an optional `action_id`; `selected`,
+  `scroll`), `Table` (`id`, headers, `TableRow`s, `selected`), `Badge`
+  (label, theme scope), `Divider` (title), `Progress` (fraction, label),
+  `Input` (`id`, value, placeholder, `focused`) and `Spacer` (`flex`). A
+  tree nests at most 32 levels and holds at most 4,096 nodes, items and
+  rows (64 spans a text, 1 MiB of text), checked without recursion;
+  `UiNode::from_value` parses a service value and stops as soon as a
+  bound is passed.
+- `ui::layout(tree, rect, focused)` is pure: fixed children take their
+  natural size, flexible ones (spacers by weight; lists, tables and
+  flexible containers; dividers, progress bars and inputs across a row)
+  share the rest; arithmetic saturates and every draw operation lies in
+  the rectangle, whatever its size. It returns `DrawOp`s (`Fill`, `Text`,
+  `Repeat`) in symbolic `Role`s plus a span's own style, and the cursor
+  of the focused input. A list or table scrolls as little as keeps its
+  selection in view.
+- A panel holds either views (as before) or a `UiSurface` (owner, tree,
+  revision, focused widget). A surface panel has one view-less pane, the
+  content rectangle, laid out as any float or dock. Its layout is
+  memoized on `(rectangle, revision)`: a frame of an unchanged surface
+  costs a comparison. `PanelShown` gained `surface: Option<&UiLayout>`;
+  `remove_owner` closes the owner's surfaces with its other panels.
+- Keys: a focused surface (`Editor::focus_surface`) puts input in the new
+  built-in `surface` mode (`ModeId::SURFACE`, index 9), bound in
+  `[keys.surface]` to `ui-*` commands (select next/previous/first/last,
+  page, activate, focus next/previous widget, backspace, escape). The
+  core moves a selection and edits an input itself; an unbound printable
+  key types into a focused input, any other goes to the owner as a `key`
+  event; `esc` closes a float (`closed`) and gives a dock's keys back. A
+  view taking the focus takes the keys back too.
+- Events: `UiEvent` (`Select`, `Activate`, `InputChanged`,
+  `InputSubmit`, `Key`, `Closed`) is sent as the plugin event `core.ui`
+  (JSON `{panel, type, widget?, key?, index?, value?, action?}`, `panel`
+  the panel's number) through the existing hooks, scoped to the owner
+  (`emit_plugin_event_to`): delivery skips every other owner's hooks.
+  Plugins cannot spoof it: their own events are named `<plugin>:<name>`.
+  Luau hooks get the panel as its handle; panels now compare with `==`
+  and give `p.id`. A module's optional export `flash_on_ui(ptr, len)`
+  gets each event's JSON, under the command fuel budget.
+- `core.ui` (in the ADR-019 registry): `open_surface(spec) -> panel`,
+  `update_surface(panel, tree) -> bool`, `close_surface(panel) -> bool`,
+  `focus_surface(panel) -> bool`, the surface the caller's. A panel
+  crosses into modules as `{"$panel": n}`, and an integer is taken where
+  a panel is expected (as for revisions). The SDK adds `Value::Panel`
+  and a `ui` module (wrappers, builders, `event`).
+- Rendering is `flash-term`'s `draw_surface`, which the GUI's grid
+  shares: the surface over the float's `ui.popup` (a dock's `ui.text`),
+  roles in `ui.popup.selected`, `ui.panel.title`, `ui.panel.border`,
+  `ui.panel.footer`, `ui.input`/`ui.progress` if the theme has them, and
+  a badge in its scope's style, reversed when that sets no background.
+  The frame and title are the panel's, as for every float and dock.
+- Luau tasks await pending service answers (closing ADR-019's gap): a
+  proxy method that answers `Pending(ticket)` inside a task yields the
+  task on the core's ticket and resumes it with the answer.
+**Rationale:** Sending a tree and getting events back keeps layout,
+clipping, scrolling and theming in one place, the same for every
+runtime and frontend, and keeps a plugin's code to what it shows and
+what it does on a choice. Layout is pure and memoized, so a frame costs
+nothing until the tree or the panel changes. Keys stay keymap-driven
+(PLAN 2.11): `[keys.surface]` is rebindable like any mode. Scoped
+delivery through the existing hooks needed no new queue and keeps one
+plugin's choices from another. `budget_ui_surface_render` bounds it: a
+100-row list's layout p99 under 250 µs, an update laid out and drawn into
+a 120×40 frame under 1 ms, an unchanged surface's layout under 5 µs
+(about 44 µs, 280 µs and 0.2 µs measured).
+A tree through a call nests at most 15 levels, as a value nests at most
+32 and each level is a map and a list; floats do not take a size yet.

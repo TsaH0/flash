@@ -387,6 +387,14 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
             Ok(())
         });
     })?;
+    // Panels compare by ID, and give their number (`p.id`), which a
+    // surface's events carry (ADR-020).
+    lua.register_userdata_type::<Panel>(|reg| {
+        reg.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
+            Ok(other.borrow::<Panel>().is_ok_and(|o| o.0 == this.0))
+        });
+        mlua::UserDataFields::add_field_method_get(reg, "id", |_, this| Ok(this.0.to_raw()));
+    })?;
     lua.register_userdata_type::<Buffer>(|reg| {
         reg.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
             Ok(other.borrow::<Buffer>().is_ok_and(|o| o.0 == this.0))
@@ -1129,7 +1137,16 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
                 t.raw_set(&n.name, name)?;
                 t.raw_set(&n.from, name.split(':').next().unwrap_or(""))?;
                 let null = crate::services::json_null(lua)?;
-                t.raw_set(&n.data, crate::libs::from_json(lua, data, &null, 0)?)?;
+                let data_value = crate::libs::from_json(lua, data, &null, 0)?;
+                // A surface's event names its panel by handle (ADR-020).
+                if name == flash_core::UI_EVENT
+                    && let Value::Table(d) = &data_value
+                    && let Some(raw) = data.get("panel").and_then(serde_json::Value::as_u64)
+                {
+                    let panel = Panel(flash_core::PanelId::from_raw(raw));
+                    d.raw_set("panel", lua.create_any_userdata(panel)?)?;
+                }
+                t.raw_set(&n.data, data_value)?;
             }
             _ => continue,
         }

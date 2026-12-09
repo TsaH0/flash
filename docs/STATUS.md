@@ -23,6 +23,14 @@
   `ed:provide`/`ed:service` reach it; WASM ABI v2.1 `service_*` imports
   and `flash_service_invoke`; modules' file and process requests pass
   the core's capability gate in both frontends (ADR-019).
+- **Declarative UI Surfaces (`flash-core/src/ui/`)**: Plugins send a
+  tree of widgets (rows, columns, text, lists, tables, badges, dividers,
+  progress bars, inputs, spacers) through `core.ui`; the core lays it out
+  (pure, memoized on rectangle and revision), draws it in a float or
+  dock with theme styles in both frontends, answers keys on it in the
+  `surface` mode, and tells the owner alone what happened (`core.ui`
+  plugin events; WASM `flash_on_ui`). Luau tasks await pending service
+  answers (ADR-020).
 - **Multibuffers**: Editable excerpts of several files in one buffer,
   edits committed to the sources as one undo group, `A-e` in pickers,
   `ret` to the source (ADR-018).
@@ -65,7 +73,7 @@
 - `cargo test --locked -p flash-syntax` checks grammars, query precedence,
   and highlight coverage.
 - `cargo test --locked -p flash --test budgets --release` fails when boot,
-  keystroke, large-file, many-buffer, re-highlight, service-dispatch or
-  leak budgets are exceeded (ADR-014); `FLASH_BUDGETS=report` prints every measurement.
+  keystroke, large-file, many-buffer, re-highlight, service-dispatch,
+  UI-surface or leak budgets are exceeded (ADR-014); `FLASH_BUDGETS=report` prints every measurement.
 - [Recorded benchmark results](../bench/results/README.md) describe the
   timing setup and baseline measurements; they are not release guarantees.

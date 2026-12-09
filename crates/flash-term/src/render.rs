@@ -878,6 +878,17 @@ fn draw_panels(
                 }
             }
         }
+        // A declarative surface's widgets (ADR-020).
+        if let Some(layout) = panel.surface {
+            let base = match panel.kind {
+                flash_core::PanelKind::Float { .. } => ui.popup,
+                flash_core::PanelKind::Dock { .. } => ui.text,
+            };
+            draw_surface(grid, editor, layout, base, ui, rows);
+            if panel.focused && layout.cursor.is_some_and(|(_, y)| y < rows) {
+                cursor = layout.cursor;
+            }
+        }
         for &(id, rect) in panel.panes {
             let Some(rect) = rect else {
                 continue;
@@ -893,6 +904,84 @@ fn draw_panels(
         }
     }
     cursor
+}
+
+/// A surface's laid-out widgets (ADR-020) over `base`, clipped above row
+/// `rows`: each role in the theme's style for it (a badge in its own
+/// scope's, reversed if that sets no background), each span's colors
+/// and attributes over it.
+fn draw_surface(
+    grid: &mut Grid,
+    editor: &Editor,
+    layout: &flash_core::ui::UiLayout,
+    base: Style,
+    ui: &UiStyles,
+    rows: u16,
+) {
+    use flash_core::ui::{DrawOp, Role};
+    let theme = editor.theme();
+    let style_of = |role: &Role| match role {
+        Role::Text => base,
+        Role::Muted => base.patch(ui.panel_footer),
+        Role::Selected => base.patch(ui.popup_selected),
+        Role::Accent => base.patch(ui.panel_title),
+        Role::Border => base.patch(ui.panel_border),
+        Role::Input => base.patch(theme.get("ui.input").unwrap_or(ui.cursor_line)),
+        Role::Bar => base.patch(theme.get("ui.progress").unwrap_or(ui.panel_title)),
+        Role::Badge(scope) => {
+            let s = theme.get(scope).unwrap_or(ui.panel_title);
+            if s.bg == Color::Reset {
+                base.patch(s).patch(Style {
+                    attributes: Attributes::REVERSE,
+                    ..Style::default()
+                })
+            } else {
+                base.patch(s)
+            }
+        }
+    };
+    let r = layout.rect;
+    for y in r.y..(r.y + r.height).min(rows) {
+        grid.fill(r.x, y, r.x + r.width, base);
+    }
+    let mut glyph = [0u8; 4];
+    for op in &layout.ops {
+        match op {
+            DrawOp::Fill { rect, role } => {
+                let style = style_of(role);
+                for y in rect.y..(rect.y + rect.height).min(rows) {
+                    grid.fill(rect.x, y, rect.x + rect.width, style);
+                }
+            }
+            DrawOp::Text {
+                x,
+                y,
+                width,
+                text,
+                role,
+                span,
+            } if *y < rows => {
+                let style = style_of(role);
+                let style = span.map_or(style, |s| s.to_style(style));
+                put_text(grid, *x, *y, *width, text, 0, style);
+            }
+            DrawOp::Repeat {
+                x,
+                y,
+                width,
+                glyph: g,
+                role,
+            } if *y < rows => {
+                let style = style_of(role);
+                let g: &str = g.encode_utf8(&mut glyph);
+                let right = x + width;
+                for cx in *x..right {
+                    grid.put(cx, *y, right, g, 1, style, false);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `─ title ─ header ` from `x` in row `y`, clipped before `right`: the

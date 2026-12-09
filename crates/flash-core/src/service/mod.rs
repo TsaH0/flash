@@ -34,6 +34,7 @@
 //! [`ServiceError::ProviderWithdrawn`].
 
 mod builtin;
+mod ui;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +52,7 @@ pub(crate) use builtin::register as register_builtin;
 pub use builtin::{CORE_BUFFER, CORE_FS, CORE_PROC};
 /// Names and map keys (re-exported for the runtimes' bridges).
 pub use compact_str::CompactString as Name;
+pub use ui::CORE_UI;
 
 /// How deep a value may nest (lists and maps in lists and maps).
 pub const MAX_SERVICE_DEPTH: usize = 32;
@@ -152,6 +154,16 @@ impl ServiceValue {
         }
     }
 
+    /// A panel, or its number ([`PanelId::to_raw`]; runtimes without
+    /// handles pass panels as non-negative integers, ADR-020).
+    pub fn as_panel(&self) -> Option<PanelId> {
+        match self {
+            ServiceValue::Panel(p) => Some(*p),
+            ServiceValue::Int(n) => u64::try_from(*n).ok().map(PanelId::from_raw),
+            _ => None,
+        }
+    }
+
     /// A revision, or the number of one (runtimes without the type pass
     /// revisions as non-negative integers).
     pub fn as_revision(&self) -> Option<Revision> {
@@ -213,6 +225,7 @@ impl ValueType {
                 matches!(value, ServiceValue::Int(_) | ServiceValue::Float(_))
             }
             ValueType::Revision => value.as_revision().is_some(),
+            ValueType::Panel => value.as_panel().is_some(),
             t => value.value_type() == t,
         }
     }

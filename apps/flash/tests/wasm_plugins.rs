@@ -1850,3 +1850,196 @@ fn services_cross_between_wasm_luau_and_the_core_under_the_callers_grants() {
         "{said}"
     );
 }
+
+// ---- ADR-020: declarative plugin UI ----
+
+/// `s` as the inside of a WAT string.
+fn wat_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// At init, opens a float through `core.ui` (a divider, a list whose
+/// first item activates as `open`, a badge) and keeps the panel's number
+/// from the answer; on an `activate` event, replaces the tree.
+fn ui_demo_module() -> Vec<u8> {
+    let open = r#"{"service":"core.ui","method":"open_surface","args":[{"kind":"float","title":"Demo","tree":{"type":"column","children":[{"type":"divider","title":"Files"},{"type":"list","id":"files","items":[{"key":"a","text":"alpha","action":"open"},{"key":"b","text":"beta"}]},{"type":"badge","label":"2 files","scope":"diagnostic.info"}]}}]}"#;
+    let prefix = r#"{"service":"core.ui","method":"update_surface","args":["#;
+    let suffix = r#",{"type":"column","children":[{"type":"divider","title":"Opened"},{"type":"list","id":"files","items":[{"key":"a","text":"alpha (open)"}]},{"type":"badge","label":"done","scope":"diagnostic.info"}]}]}"#;
+    let wat = format!(
+        r#"(module
+  (import "flash" "service_call" (func $call (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (global $plen (mut i32) (i32.const 0))
+  (data (i32.const 0) "{open}")
+  (data (i32.const 2000) "{prefix}")
+  (data (i32.const 2200) "{suffix}")
+  (func (export "flash_alloc") (param i32) (result i32) (i32.const 16384))
+  (func (export "flash_dealloc") (param i32 i32))
+  ;; Copies the digits at $src to $dst: how many.
+  (func $digits (param $src i32) (param $dst i32) (result i32)
+    (local $i i32) (local $c i32)
+    (block $done
+      (loop $next
+        (local.set $c (i32.load8_u (i32.add (local.get $src) (local.get $i))))
+        (br_if $done (i32.ge_u (i32.sub (local.get $c) (i32.const 48)) (i32.const 10)))
+        (i32.store8 (i32.add (local.get $dst) (local.get $i)) (local.get $c))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (local.get $i))
+  (func $copy (param $src i32) (param $dst i32) (param $n i32)
+    (local $i i32)
+    (block $done
+      (loop $next
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (i32.store8 (i32.add (local.get $dst) (local.get $i))
+          (i32.load8_u (i32.add (local.get $src) (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next))))
+  (func (export "flash_init") (result i32)
+    (if (i32.le_s (call $call (i32.const 0) (i32.const {open_len}) (i32.const 8192) (i32.const 2048)) (i32.const 0))
+      (then (return (i32.const 1))))
+    ;; {{"ok":{{"$panel":N}}}}: the number from byte 16.
+    (global.set $plen (call $digits (i32.const 8208) (i32.const 6000)))
+    (if (i32.eqz (global.get $plen)) (then (return (i32.const 2))))
+    (i32.const 0))
+  (func (export "flash_on_ui") (param $ptr i32) (param $len i32) (result i32)
+    ;; Only an activated item's event starts {{"action":
+    (if (i64.ne (i64.load (local.get $ptr)) (i64.const 0x6E6F69746361227B))
+      (then (return (i32.const 0))))
+    (call $copy (i32.const 2000) (i32.const 4000) (i32.const {prefix_len}))
+    (call $copy (i32.const 6000) (i32.add (i32.const 4000) (i32.const {prefix_len})) (global.get $plen))
+    (call $copy (i32.const 2200)
+      (i32.add (i32.add (i32.const 4000) (i32.const {prefix_len})) (global.get $plen))
+      (i32.const {suffix_len}))
+    (drop (call $call (i32.const 4000)
+      (i32.add (i32.const {fixed_len}) (global.get $plen)) (i32.const 8192) (i32.const 2048)))
+    (i32.const 0))
+)"#,
+        open = wat_str(open),
+        prefix = wat_str(prefix),
+        suffix = wat_str(suffix),
+        open_len = open.len(),
+        prefix_len = prefix.len(),
+        suffix_len = suffix.len(),
+        fixed_len = prefix.len() + suffix.len(),
+    );
+    wat::parse_str(&wat).unwrap()
+}
+
+/// The text of rows `0..height` of the frame, one string a row.
+fn screen_rows(ed: &Editor) -> Vec<String> {
+    let mut renderer = flash_term::Renderer::new();
+    let (grid, _) = renderer.compose_grid(ed, 0, true).expect("a screen");
+    (0..grid.height())
+        .map(|y| grid.row(y).iter().map(|c| c.symbol.as_str()).collect())
+        .collect()
+}
+
+fn surface_tree(ed: &Editor) -> flash_core::ui::UiNode {
+    let (_, s) = ed.surfaces().next().expect("a surface");
+    s.tree.clone()
+}
+
+#[test]
+fn a_wasm_plugin_composes_a_float_and_answers_its_events() {
+    use flash_core::ui::UiNode;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ed = Editor::new_minimal(80, 24);
+    ed.open_document(Document::new(Text::from("abc\n"), None));
+    let mut wasm = WasmPlugins::new(flash_wasm::WasmLimits::default(), None);
+    let _ = wasm.boot(&mut ed);
+    let path = dir.path().join("uidemo.wasm");
+    std::fs::write(&path, ui_demo_module()).unwrap();
+    run_arg(&mut ed, "wasm-load", &path.display().to_string());
+    assert!(ed.message().contains("loaded"), "{}", ed.message());
+
+    // The float, its widgets laid out and drawn in a frame.
+    let (id, surface) = ed.surfaces().next().expect("the module's surface");
+    assert_eq!(ed.owner_name(surface.owner), Some("wasm:uidemo"));
+    assert_eq!(ed.focused_surface(), Some(id));
+    let rows = screen_rows(&ed);
+    let all = rows.join("\n");
+    assert!(rows.iter().any(|r| r.contains("╭─ Demo")), "{all}");
+    assert!(rows.iter().any(|r| r.contains("── Files ──")), "{all}");
+    assert!(rows.iter().any(|r| r.contains("alpha")), "{all}");
+    assert!(rows.iter().any(|r| r.contains(" 2 files ")), "{all}");
+    assert!(rows.iter().any(|r| r.contains('╰')), "{all}");
+
+    // `ret` activates the selected item; the module's answer replaces the
+    // tree, laid out again.
+    press(&mut ed, "ret");
+    let UiNode::Column { children, .. } = surface_tree(&ed) else {
+        panic!("{:?}", surface_tree(&ed));
+    };
+    assert_eq!(
+        children[0],
+        UiNode::Divider {
+            title: Some("Opened".into())
+        }
+    );
+    assert!(screen_rows(&ed).iter().any(|r| r.contains("alpha (open)")));
+    assert_eq!(ed.focused_surface(), Some(id), "the focus stays");
+
+    // `:wasm-unload` takes the surface with it.
+    run_arg(&mut ed, "wasm-unload", "uidemo");
+    assert_eq!(ed.surfaces().count(), 0);
+    assert_eq!(ed.panels().count(), 0);
+    assert_eq!(ed.focused_surface(), None);
+    assert!(!screen_rows(&ed).join("\n").contains("alpha"));
+}
+
+#[test]
+fn a_luau_plugin_docks_a_table_through_core_ui() {
+    let mut ed = Editor::new_minimal(80, 24);
+    ed.open_document(Document::new(Text::from("abc\n"), None));
+    let mut luau = LuauHost::new(LuauLimits::default()).unwrap();
+    luau.load(
+        &mut ed,
+        "jobs",
+        r#"local ed = ...
+        GOT = {}
+        ed:on("plugin", { name = "core.ui" }, function(ed, events)
+            for _, e in ipairs(events) do
+                GOT[#GOT + 1] = e.data.type .. ":" .. tostring(e.data.key)
+                    .. ":" .. tostring(e.data.panel == PANEL)
+            end
+        end)
+        ed:command("jobs", "", function(ed)
+            local ui = ed:service("core.ui")
+            PANEL = ui.open_surface(ed, {
+                kind = "dock", side = "bottom", height = 6, title = "Jobs",
+                tree = {
+                    type = "table", id = "jobs", headers = { "Name", "State" },
+                    rows = { { "build", "ok" }, { "test", "running" } },
+                },
+            })
+        end)
+        ed:command("got", "", function(ed) ed:notify(table.concat(GOT, ",")) end)"#,
+    )
+    .unwrap();
+    let _ = ed.run_named("jobs", &Context::default());
+    assert_eq!(ed.surfaces().count(), 1, "{}", ed.message());
+    let rows = screen_rows(&ed);
+    let all = rows.join("\n");
+    // The dock's title row, the header row and both rows, above the
+    // status line.
+    let title = rows
+        .iter()
+        .position(|r| r.starts_with("─ Jobs"))
+        .expect(&all);
+    assert_eq!(title, 24 - 1 - 6, "{all}");
+    assert!(rows[title + 1].starts_with("Name   State"), "{all}");
+    assert!(rows[title + 2].starts_with("build  ok"), "{all}");
+    assert!(rows[title + 3].starts_with("test   running"), "{all}");
+
+    // Its events reach the plugin, the panel as the handle it was given.
+    press(&mut ed, "down");
+    press(&mut ed, "ret");
+    let _ = ed.run_named("got", &Context::default());
+    assert_eq!(ed.message(), "select:test:true,activate:test:true");
+
+    // Unloading the plugin closes the dock; the tiles get their rows back.
+    let _ = luau.unload(&mut ed, "jobs");
+    assert_eq!(ed.surfaces().count(), 0);
+    assert_eq!(ed.tiles()[0].1.height, 23);
+}

@@ -96,7 +96,7 @@ fn ready(r: Result<ServiceOutcome, ServiceError>) -> ServiceValue {
 fn the_core_services_are_there_and_reserved() {
     let mut ed = Editor::new_minimal(80, 24);
     let names: Vec<&str> = ed.services().list().map(|d| d.name.as_str()).collect();
-    assert_eq!(names, [CORE_BUFFER, CORE_FS, CORE_PROC]);
+    assert_eq!(names, [CORE_BUFFER, CORE_FS, CORE_PROC, CORE_UI]);
     let p = plugin(&mut ed, "p", &[]);
     let refused = ed.register_service(desc("core.mine", p, vec![]), echo());
     assert!(matches!(refused, Err(RegisterError::Reserved(_))));
@@ -728,4 +728,87 @@ proptest! {
             });
         prop_assert_eq!(schema.check_args(&list(args)).is_ok(), model);
     }
+}
+
+fn map(pairs: &[(&str, ServiceValue)]) -> ServiceValue {
+    ServiceValue::Map(
+        pairs
+            .iter()
+            .map(|(k, v)| (Name::from(*k), v.clone()))
+            .collect(),
+    )
+}
+
+/// `core.ui` (ADR-020): surfaces are their caller's; a panel goes by
+/// handle or number; a malformed spec or tree is named.
+#[test]
+fn core_ui_opens_updates_and_closes_the_callers_surfaces() {
+    let mut ed = Editor::new_minimal(80, 24);
+    let doc = ed.open(Text::from("x\n"), None);
+    ed.open_view(doc).unwrap();
+    let p = plugin(&mut ed, "p", &[]);
+    let q = plugin(&mut ed, "q", &[]);
+    let tree = map(&[
+        ("type", ServiceValue::str("list")),
+        ("id", ServiceValue::str("l")),
+        ("items", list(vec![ServiceValue::str("a")])),
+    ]);
+    let spec = map(&[
+        ("kind", ServiceValue::str("dock")),
+        ("side", ServiceValue::str("left")),
+        ("width", ServiceValue::str("25%")),
+        ("focus", ServiceValue::Bool(false)),
+        ("tree", tree.clone()),
+    ]);
+    let call = |ed: &mut Editor, who: Owner, method: &str, args: Vec<ServiceValue>| {
+        ed.acting_as(who, |ed| ed.call_service(CORE_UI, 1, method, list(args)))
+    };
+    let ServiceValue::Panel(id) = ready(call(&mut ed, p, "open_surface", vec![spec])) else {
+        panic!("a panel");
+    };
+    assert_eq!(ed.surface(id).map(|s| s.owner), Some(p));
+    assert_eq!(ed.focused_surface(), None, "focus = false");
+    assert_eq!(
+        ed.tiles()[0].1.width,
+        80 - 20 - 1,
+        "a quarter, and its border"
+    );
+    // By number, as a module passes it; another plugin's is not its own.
+    let raw = ServiceValue::Int(id.to_raw() as i64);
+    let got = ready(call(
+        &mut ed,
+        q,
+        "update_surface",
+        vec![raw.clone(), tree.clone()],
+    ));
+    assert_eq!(got, ServiceValue::Bool(false));
+    let got = ready(call(&mut ed, p, "update_surface", vec![raw.clone(), tree]));
+    assert_eq!(got, ServiceValue::Bool(true));
+    assert_eq!(ed.surface(id).unwrap().revision, 2);
+    let got = ready(call(&mut ed, p, "focus_surface", vec![raw.clone()]));
+    assert_eq!(got, ServiceValue::Bool(true));
+    assert_eq!(ed.focused_surface(), Some(id));
+    // Mistakes are named.
+    let bad = map(&[("tree", map(&[("type", ServiceValue::str("blink"))]))]);
+    match call(&mut ed, p, "open_surface", vec![bad]) {
+        Err(ServiceError::InvalidArg(m)) => assert!(m.contains("blink"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let bad = map(&[
+        ("kind", ServiceValue::str("dock")),
+        ("height", ServiceValue::str("x")),
+    ]);
+    assert!(matches!(
+        call(&mut ed, p, "open_surface", vec![bad]),
+        Err(ServiceError::InvalidArg(_))
+    ));
+    assert!(matches!(
+        call(&mut ed, p, "close_surface", vec![ServiceValue::str("no")]),
+        Err(ServiceError::InvalidArg(_))
+    ));
+    let got = ready(call(&mut ed, p, "close_surface", vec![raw.clone()]));
+    assert_eq!(got, ServiceValue::Bool(true));
+    let got = ready(call(&mut ed, p, "close_surface", vec![raw]));
+    assert_eq!(got, ServiceValue::Bool(false));
+    assert_eq!(ed.surfaces().count(), 0);
 }

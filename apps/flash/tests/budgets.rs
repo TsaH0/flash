@@ -686,3 +686,109 @@ fn budget_service_dispatch() {
     }
     b.finish();
 }
+
+/// A declarative surface (ADR-020): a 100-row list in a float, laid out
+/// alone, then laid out and drawn into a frame after a change; and the
+/// memoized layout of an unchanged surface, what most frames cost.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release-build budgets")]
+fn budget_ui_surface_render() {
+    use flash_core::ui::{ListItem, UiNode, UiSurface, layout};
+    let _serial = serial();
+    let mut b = Budgets::new("budget_ui_surface_render");
+    let (mut ed, _wasm, _view) = booted(120, 40, Text::from(rust_source(1_000).as_str()), None);
+    let list = |selected: usize| UiNode::Column {
+        gap: 0,
+        children: vec![
+            UiNode::Divider {
+                title: Some("Files".into()),
+            },
+            UiNode::List {
+                id: "files".into(),
+                items: (0..100)
+                    .map(|i| ListItem {
+                        key: format!("k{i}").into(),
+                        spans: vec![
+                            flash_core::StatusSpan::plain(format!("src/module_{i}.rs")),
+                            flash_core::StatusSpan::plain("  modified"),
+                        ],
+                        action_id: None,
+                    })
+                    .collect(),
+                selected,
+                scroll: 0,
+            },
+            UiNode::Badge {
+                label: "100 files".into(),
+                scope: "diagnostic.info".into(),
+            },
+        ],
+    };
+    let owner = ed.new_owner("budget-ui").unwrap();
+    let id = ed
+        .open_surface(
+            owner,
+            flash_core::SurfaceSpec::float("Files"),
+            list(0),
+            true,
+        )
+        .unwrap();
+    let rect = flash_core::Rect {
+        x: 3,
+        y: 2,
+        width: 114,
+        height: 35,
+    };
+    let tree = list(57);
+    let mut samples = Vec::with_capacity(2000);
+    for _ in 0..2000 {
+        let (spent, l) = timed(|| layout(&tree, rect, None));
+        assert!(l.ops.len() > 30);
+        samples.push(spent);
+    }
+    b.limit(
+        "100-row list, layout, p99",
+        micros(percentile(&mut samples, 99)),
+        250.0,
+        "µs",
+    );
+    b.note(
+        "100-row list, layout, p50",
+        micros(percentile(&mut samples, 50)),
+        "µs",
+    );
+
+    let mut renderer = flash_term::Renderer::new();
+    let mut samples = Vec::with_capacity(500);
+    for i in 0..500 {
+        let (spent, ()) = timed(|| {
+            ed.update_surface(owner, id, list(i % 100)).unwrap();
+            let (grid, _) = renderer.compose_grid(&ed, 0, true).unwrap();
+            assert!(grid.height() == 40);
+        });
+        samples.push(spent);
+    }
+    b.limit(
+        "100-row list, update + layout + frame, p99",
+        micros(percentile(&mut samples, 99)),
+        1000.0,
+        "µs",
+    );
+    b.note("…, p50", micros(percentile(&mut samples, 50)), "µs");
+
+    let mut surface = UiSurface::new(owner, list(3));
+    let _ = surface.layout(rect);
+    let mut samples = Vec::with_capacity(5000);
+    for _ in 0..5000 {
+        let (spent, n) = timed(|| surface.layout(rect).ops.len());
+        assert!(n > 30);
+        samples.push(spent);
+    }
+    b.limit(
+        "unchanged surface, memoized layout, p99",
+        micros(percentile(&mut samples, 99)),
+        5.0,
+        "µs",
+    );
+    b.finish();
+}

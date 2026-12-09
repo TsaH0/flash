@@ -196,6 +196,8 @@ struct WasmPlugin {
     on_save: Option<TypedFunc<i64, i64>>,
     /// `flash_service_invoke`, for services the module provides (ADR-019).
     service_invoke: Option<TypedFunc<(i32, i32), i64>>,
+    /// `flash_on_ui(ptr, len) -> i32`: its surfaces' events (ADR-020).
+    on_ui: Option<TypedFunc<(i32, i32), i32>>,
 }
 
 struct HostInner {
@@ -614,6 +616,9 @@ impl WasmHost {
         let service_invoke = instance
             .get_typed_func::<(i32, i32), i64>(&store, "flash_service_invoke")
             .ok();
+        let on_ui = instance
+            .get_typed_func::<(i32, i32), i32>(&store, "flash_on_ui")
+            .ok();
 
         let plugin = Rc::new(RefCell::new(WasmPlugin {
             name: name.to_owned(),
@@ -636,10 +641,25 @@ impl WasmHost {
             on_fs,
             on_save,
             service_invoke,
+            on_ui,
         }));
 
         plugin.borrow_mut().store.data_mut().self_weak = Rc::downgrade(&plugin);
         self.inner.borrow_mut().plugins.push(Rc::clone(&plugin));
+        if on_ui.is_some() {
+            // Its surfaces' events come as plugin events scoped to it.
+            let plugin_weak = Rc::downgrade(&plugin);
+            let host_weak = Rc::downgrade(&self.inner);
+            let subscribed = editor.subscribe(EventKinds::PLUGIN, owner, move |ed, events| {
+                invoke_ui(&plugin_weak, &host_weak, ed, events)
+            });
+            if subscribed.is_err() {
+                self.unload_internal(editor, owner);
+                return Err(WasmError::Instantiate(format!(
+                    "{name}: its owner was removed"
+                )));
+            }
+        }
 
         let init_res = {
             let _guard = match editor_cell.enter(editor) {
@@ -970,6 +990,63 @@ fn invoke_save(
 }
 
 /// Invokes an event hook callback on a loaded WASM plugin.
+/// Gives a module its surfaces' events (ADR-020): each `core.ui` plugin
+/// event's data, as JSON, to `flash_on_ui`, under the command fuel.
+fn invoke_ui(
+    plugin_weak: &Weak<RefCell<WasmPlugin>>,
+    host_weak: &Weak<RefCell<HostInner>>,
+    editor: &mut Editor,
+    events: &[flash_core::EditorEvent],
+) -> Effects {
+    let payloads: Vec<Vec<u8>> = events
+        .iter()
+        .filter_map(|e| match e {
+            flash_core::EditorEvent::Plugin { id } => editor.plugin_event(*id),
+            _ => None,
+        })
+        .filter(|(name, _)| *name == flash_core::UI_EVENT)
+        .filter_map(|(_, data)| serde_json::to_vec(data).ok())
+        .collect();
+    if payloads.is_empty() {
+        return Effects::default();
+    }
+    let (Some(plugin_rc), Some(host_rc)) = (plugin_weak.upgrade(), host_weak.upgrade()) else {
+        return Effects::default();
+    };
+    let (editor_cell, fuel) = {
+        let h = host_rc.borrow();
+        (Rc::clone(&h.editor_cell), h.limits.command_fuel)
+    };
+    let Ok(guard) = editor_cell.enter(editor) else {
+        return Effects::default();
+    };
+    let Ok(mut plugin) = plugin_rc.try_borrow_mut() else {
+        return Effects::default();
+    };
+    let Some(func) = plugin.on_ui else {
+        return Effects::default();
+    };
+    plugin.store.data_mut().effects = Effects::default();
+    for payload in payloads {
+        let _ = plugin.store.set_fuel(fuel);
+        let Ok((ptr, len)) = write_guest(&mut plugin, &payload) else {
+            break;
+        };
+        let _ = func.call(&mut plugin.store, (ptr, len));
+        free_guest(&mut plugin, ptr, len);
+    }
+    let pending = std::mem::take(&mut plugin.store.data_mut().pending_binds);
+    let owner = plugin.owner;
+    let name = plugin.name.clone();
+    let fx = std::mem::take(&mut plugin.store.data_mut().effects);
+    drop(plugin);
+    drop(guard);
+    if pending.is_empty() {
+        return fx;
+    }
+    fx.or(apply_binds_reporting(editor, owner, &name, pending))
+}
+
 fn invoke_event(
     plugin_weak: &Weak<RefCell<WasmPlugin>>,
     host_weak: &Weak<RefCell<HostInner>>,

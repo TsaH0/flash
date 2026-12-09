@@ -18,8 +18,10 @@
 //!
 //! Values are JSON: integers are `int`s, other numbers `float`s; tagged
 //! objects carry the rest (`{"$bytes": [..]}`, `{"$view": id}`,
-//! `{"$doc": id}`, `{"$rev": n}`), and a map whose one key is a tag is
-//! spelled `{"$map": {..}}`. Panels and markers do not cross.
+//! `{"$doc": id}`, `{"$rev": n}`, `{"$panel": n}`), and a map whose one
+//! key is a tag is spelled `{"$map": {..}}`. Markers do not cross. A
+//! panel's number is the one its surface's events carry (ADR-020), and a
+//! plain integer is taken where a panel is expected.
 //!
 //! `flash_service_invoke(req_ptr, req_len) -> i64` gets
 //! `{"service", "method", "args", "caller"}` and answers, as a render
@@ -52,10 +54,9 @@ use super::{
 const MAX_REPLY: usize = 16 << 20;
 
 /// Tags of values JSON has no type for.
-const TAGS: [&str; 5] = ["$bytes", "$view", "$doc", "$rev", "$map"];
+const TAGS: [&str; 6] = ["$bytes", "$view", "$doc", "$rev", "$panel", "$map"];
 
-/// A value as JSON (see the module docs). Markers and panels are
-/// refused.
+/// A value as JSON (see the module docs). Markers are refused.
 pub(crate) fn to_json(v: &ServiceValue) -> Result<Json, String> {
     Ok(match v {
         ServiceValue::Null => Json::Null,
@@ -84,8 +85,9 @@ pub(crate) fn to_json(v: &ServiceValue) -> Result<Json, String> {
         ServiceValue::View(view) => json!({ "$view": view.data().as_ffi() }),
         ServiceValue::Doc(doc) => json!({ "$doc": doc.data().as_ffi() }),
         ServiceValue::Revision(r) => json!({ "$rev": r.get() }),
-        ServiceValue::Panel(_) | ServiceValue::Marker(_) => {
-            return Err("panels and markers do not cross into WebAssembly".into());
+        ServiceValue::Panel(panel) => json!({ "$panel": panel.to_raw() }),
+        ServiceValue::Marker(_) => {
+            return Err("markers do not cross into WebAssembly".into());
         }
     })
 }
@@ -123,6 +125,7 @@ pub(crate) fn from_json(v: &Json, depth: usize) -> Result<ServiceValue, String> 
                     "$view" => ServiceValue::View(ViewId::from(KeyData::from_ffi(id(v)?))),
                     "$doc" => ServiceValue::Doc(DocumentId::from(KeyData::from_ffi(id(v)?))),
                     "$rev" => ServiceValue::Revision(Revision::from_raw(id(v)?)),
+                    "$panel" => ServiceValue::Panel(flash_core::PanelId::from_raw(id(v)?)),
                     _ => {
                         let Json::Object(inner) = v else {
                             return Err("$map holds an object".into());
