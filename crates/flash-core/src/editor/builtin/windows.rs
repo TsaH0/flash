@@ -2,7 +2,9 @@
 //! scratch documents in a split) and opening the file named under the
 //! cursor in place or in a split (`g f`, `C-w f`, `C-w F`), as Helix
 //! 25.07.1 (`commands.rs.txt` `jump_view_*`, `hsplit_new`, `vsplit_new`,
-//! `goto_file*`; `tree.rs.txt` `find_split_in_direction`).
+//! `goto_file*`; `tree.rs.txt` `find_split_in_direction`). Swapping and
+//! transposing views (`C-w H J K L`, `C-w t`) are the 11b follow-up
+//! (`swap_split_in_direction`, `transpose`).
 
 use std::path::{Path, PathBuf};
 
@@ -62,6 +64,41 @@ impl Editor {
                 Err(e) => self.notify(e),
             },
             None => Effects::default(),
+        }
+    }
+
+    /// `C-w H J K L`: swap `view` with the view on that side (Helix's
+    /// `swap_split_in_direction`); the focus stays with `view`.
+    fn swap_view(&mut self, view: ViewId, side: Side) -> Effects {
+        let tiles = self.tiles.clone();
+        let Some(other) = self.tiling.find_split_in_direction(view, side, &tiles) else {
+            return Effects::default();
+        };
+        if !self.tiling.swap(view, other) {
+            return Effects::default();
+        }
+        self.relayout();
+        self.scroll(view);
+        self.scroll(other);
+        Effects {
+            resize: true,
+            ..Effects::default()
+        }
+    }
+
+    /// `C-w t`: the views beside `view` stack, or the stacked ones go side
+    /// by side (Helix's `transpose_view`).
+    fn transpose_view(&mut self, view: ViewId) -> Effects {
+        if !self.tiling.transpose(view) {
+            return Effects::default();
+        }
+        self.relayout();
+        for v in self.tiling.leaves() {
+            self.scroll(v);
+        }
+        Effects {
+            resize: true,
+            ..Effects::default()
         }
     }
 
@@ -186,6 +223,31 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
         "jump-view-down",
         "Focus the view below (C-w j).",
         |ed, cx| on_view(ed, cx, |ed, v| ed.jump_view(v, Side::Down)),
+    ),
+    (
+        "swap-view-left",
+        "Swap this view with the one on the left (C-w H).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.swap_view(v, Side::Left)),
+    ),
+    (
+        "swap-view-right",
+        "Swap this view with the one on the right (C-w L).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.swap_view(v, Side::Right)),
+    ),
+    (
+        "swap-view-up",
+        "Swap this view with the one above (C-w K).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.swap_view(v, Side::Up)),
+    ),
+    (
+        "swap-view-down",
+        "Swap this view with the one below (C-w J).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.swap_view(v, Side::Down)),
+    ),
+    (
+        "transpose-view",
+        "Turn the views beside this one into rows, or its rows into columns (C-w t).",
+        |ed, cx| on_view(ed, cx, Editor::transpose_view),
     ),
     (
         "hsplit-new",

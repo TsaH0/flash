@@ -14,6 +14,11 @@
 //! collapse when their text is deleted, so an entry follows edits and
 //! never points past the end. Dropping an entry removes its markers;
 //! closing a document drops its entries.
+//!
+//! The tile also keeps the documents it showed before (Helix's
+//! `View::docs_access_history`, for `g a`) and the last two it left after
+//! editing them (`View::last_modified_docs`, for `g m`), recorded when it
+//! moves to a view of another document.
 
 use std::collections::VecDeque;
 
@@ -44,6 +49,11 @@ pub(crate) struct Jumps {
     list: VecDeque<Jump>,
     /// Where `C-o`/`C-i` move from; `list.len()` at the end.
     current: usize,
+    /// The documents the tile showed before, the latest last.
+    accessed: Vec<DocumentId>,
+    /// The last two documents the tile left after they were edited, the
+    /// latest first.
+    modified: [Option<DocumentId>; 2],
 }
 
 impl Jumps {
@@ -244,7 +254,14 @@ impl Editor {
     /// Drops every entry in `doc` (it closed; its markers went with it),
     /// keeping each list's place (Helix's `JumpList::remove`).
     pub(crate) fn forget_jumps_in(&mut self, doc: DocumentId) {
+        self.modified_since_left.remove(doc);
         for (_, list) in self.jumps.iter_mut() {
+            list.accessed.retain(|&d| d != doc);
+            for m in &mut list.modified {
+                if *m == Some(doc) {
+                    *m = None;
+                }
+            }
             let before = list
                 .list
                 .iter()
@@ -256,10 +273,48 @@ impl Editor {
         }
     }
 
+    /// `g a`: takes the latest document `view`'s tile showed before, other
+    /// than `view`'s own, that is still open and listed (Helix's
+    /// `docs_access_history.pop()`); showing it records `view`'s.
+    pub(crate) fn take_last_accessed(&mut self, view: ViewId) -> Option<DocumentId> {
+        let current = self.views.get(view)?.doc;
+        loop {
+            let doc = self.jumps.get_mut(view)?.accessed.pop()?;
+            if doc != current && self.documents.contains_key(doc) && !self.scratch_unlisted(doc)
+            {
+                return Some(doc);
+            }
+        }
+    }
+
+    /// `g m`: the latest document `view`'s tile left after editing it,
+    /// other than `view`'s own (Helix's `last_modified_docs`).
+    pub(crate) fn last_modified(&self, view: ViewId) -> Option<DocumentId> {
+        let current = self.views.get(view)?.doc;
+        self.jumps.get(view)?.modified.into_iter().flatten().find(|&d| {
+            d != current && self.documents.contains_key(d) && !self.scratch_unlisted(d)
+        })
+    }
+
     /// The tile showing `from` now shows `to`: the list goes with it, and
-    /// any list `to` had is dropped.
+    /// any list `to` had is dropped. Leaving `from`'s document for another
+    /// records it as accessed, and as modified if it was edited since a
+    /// tile last left it (Helix's `Editor::switch` with `Action::Replace`).
     pub(crate) fn move_jumps(&mut self, from: ViewId, to: ViewId) {
-        let list = self.jumps.remove(from).unwrap_or_default();
+        let mut list = self.jumps.remove(from).unwrap_or_default();
+        let left = self.views.get(from).map(|v| v.doc);
+        let now = self.views.get(to).map(|v| v.doc);
+        if let (Some(left), Some(now)) = (left, now)
+            && left != now
+        {
+            list.accessed.retain(|&d| d != left);
+            list.accessed.push(left);
+            if self.modified_since_left.remove(left).is_some()
+                && list.modified[0] != Some(left)
+            {
+                list.modified = [Some(left), list.modified[0]];
+            }
+        }
         if let Some(old) = self.jumps.insert(to, list) {
             for jump in old.list {
                 self.drop_jump(jump);

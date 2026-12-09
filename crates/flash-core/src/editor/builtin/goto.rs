@@ -7,7 +7,7 @@
 use std::num::NonZeroUsize;
 
 use super::super::mode::{self, ModeId};
-use super::super::{Editor, Effects, ViewId};
+use super::super::{DocumentId, Editor, Effects, ViewId};
 use super::{Body, on_view};
 use crate::changeset::{Assoc, Op};
 use crate::document::Document;
@@ -264,15 +264,21 @@ impl Editor {
         if target == current {
             return Effects::default();
         }
+        self.show_here(target)
+    }
+
+    /// Shows `doc` in the focused tile: a view of it that is not on
+    /// screen, else a new one.
+    fn show_here(&mut self, doc: DocumentId) -> Effects {
         let on_screen: Vec<ViewId> = self.tiles.iter().map(|&(v, _)| v).collect();
         let reuse = self
             .views
             .iter()
-            .find(|(id, v)| v.doc == target && !on_screen.contains(id))
+            .find(|(id, v)| v.doc == doc && !on_screen.contains(id))
             .map(|(id, _)| id);
         let shown = match reuse {
             Some(v) => self.set_focus(v).map(|()| v),
-            None => self.open_view(target),
+            None => self.open_view(doc),
         };
         match shown {
             Ok(_) => Effects {
@@ -282,6 +288,24 @@ impl Editor {
                 ..Effects::default()
             },
             Err(e) => self.notify(e),
+        }
+    }
+
+    /// `g a`: the document this tile showed last (Helix's
+    /// `goto_last_accessed_file`); again comes back.
+    pub(crate) fn goto_last_accessed_file(&mut self, view: ViewId) -> Effects {
+        match self.take_last_accessed(view) {
+            Some(doc) => self.show_here(doc),
+            None => self.notify("no last accessed buffer"),
+        }
+    }
+
+    /// `g m`: the document this tile last left after editing it (Helix's
+    /// `goto_last_modified_file`).
+    pub(crate) fn goto_last_modified_file(&mut self, view: ViewId) -> Effects {
+        match self.last_modified(view) {
+            Some(doc) => self.show_here(doc),
+            None => self.notify("no last modified buffer"),
         }
     }
 
@@ -516,6 +540,16 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
         "goto-next-buffer",
         "Show the next document in this tile (g n).",
         |ed, cx| on_view(ed, cx, |ed, v| ed.goto_buffer(v, true, cx.count())),
+    ),
+    (
+        "goto-last-accessed-file",
+        "Show the document this tile showed last (g a).",
+        |ed, cx| on_view(ed, cx, Editor::goto_last_accessed_file),
+    ),
+    (
+        "goto-last-modified-file",
+        "Show the document this tile last left after editing it (g m).",
+        |ed, cx| on_view(ed, cx, Editor::goto_last_modified_file),
     ),
     (
         "goto-previous-buffer",

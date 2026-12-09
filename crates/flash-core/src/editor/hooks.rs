@@ -386,6 +386,8 @@ impl Editor {
             // A first line that names a language (a shebang) is detected
             // as it is typed (Stage 10b).
             self.redetect_after(doc, from, to);
+            // For `g m` (Helix's `modified_since_accessed`).
+            self.modified_since_left.insert(doc, ());
             self.emit(EditorEvent::DocumentChanged { doc, from, to });
         }
         if selection || from != to {

@@ -42,8 +42,8 @@ normal	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (
 normal	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
 normal	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
 normal	g b	goto_window_bottom	S	goto-window-bottom	bound	11b-1	-
-normal	g a	goto_last_accessed_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	g m	goto_last_modified_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	g a	goto_last_accessed_file	S	goto-last-accessed-file	build	11b-follow-up	-
+normal	g m	goto_last_modified_file	S	goto-last-modified-file	build	11b-follow-up	-
 normal	g n	goto_next_buffer	S	goto-next-buffer	bound	11b-1	-
 normal	g p	goto_previous_buffer	S	goto-previous-buffer	bound	11b-1	-
 normal	g k	move_line_up	S	move-line-up	bound	11b-1	-
@@ -161,8 +161,8 @@ normal	C-w C-s	hsplit	S	split	build	11b-1	-
 normal	C-w s	hsplit	S	split	build	11b-1	-
 normal	C-w C-v	vsplit	S	vsplit	build	11b-1	-
 normal	C-w v	vsplit	S	vsplit	build	11b-1	-
-normal	C-w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	C-w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	C-w C-t	transpose_view	S	transpose-view	build	11b-follow-up	-
+normal	C-w t	transpose_view	S	transpose-view	build	11b-follow-up	-
 normal	C-w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
 normal	C-w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
 normal	C-w C-q	wclose	S	close-view	build	11b-1	-
@@ -181,10 +181,10 @@ normal	C-w up	jump_view_up	S	jump-view-up	build	11b-1	-
 normal	C-w C-l	jump_view_right	S	jump-view-right	build	11b-1	-
 normal	C-w l	jump_view_right	S	jump-view-right	build	11b-1	-
 normal	C-w right	jump_view_right	S	jump-view-right	build	11b-1	-
-normal	C-w L	swap_view_right	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	C-w K	swap_view_up	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	C-w H	swap_view_left	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	C-w J	swap_view_down	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	C-w L	swap_view_right	S	swap-view-right	build	11b-follow-up	-
+normal	C-w K	swap_view_up	S	swap-view-up	build	11b-follow-up	-
+normal	C-w H	swap_view_left	S	swap-view-left	build	11b-follow-up	-
+normal	C-w J	swap_view_down	S	swap-view-down	build	11b-follow-up	-
 normal	C-w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
 normal	C-w n s	hsplit_new	S	hsplit-new	build	11b-1	-
 normal	C-w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
@@ -229,8 +229,8 @@ normal	space w C-s	hsplit	S	split	build	11b-1	-
 normal	space w s	hsplit	S	split	build	11b-1	-
 normal	space w C-v	vsplit	S	vsplit	build	11b-1	-
 normal	space w v	vsplit	S	vsplit	build	11b-1	-
-normal	space w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	space w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	space w C-t	transpose_view	S	transpose-view	build	11b-follow-up	-
+normal	space w t	transpose_view	S	transpose-view	build	11b-follow-up	-
 normal	space w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
 normal	space w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
 normal	space w C-q	wclose	S	close-view	build	11b-1	-
@@ -249,10 +249,10 @@ normal	space w up	jump_view_up	S	jump-view-up	build	11b-1	-
 normal	space w C-l	jump_view_right	S	jump-view-right	build	11b-1	-
 normal	space w l	jump_view_right	S	jump-view-right	build	11b-1	-
 normal	space w right	jump_view_right	S	jump-view-right	build	11b-1	-
-normal	space w H	swap_view_left	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	space w J	swap_view_down	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	space w K	swap_view_up	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-normal	space w L	swap_view_right	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+normal	space w H	swap_view_left	S	swap-view-left	build	11b-follow-up	-
+normal	space w J	swap_view_down	S	swap-view-down	build	11b-follow-up	-
+normal	space w K	swap_view_up	S	swap-view-up	build	11b-follow-up	-
+normal	space w L	swap_view_right	S	swap-view-right	build	11b-follow-up	-
 normal	space w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
 normal	space w n s	hsplit_new	S	hsplit-new	build	11b-1	-
 normal	space w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
@@ -364,8 +364,8 @@ select	g i	goto_implementation	D	-	unbound	-	LSP method not sent by the client (
 select	g t	goto_window_top	S	goto-window-top	bound	11b-1	-
 select	g c	goto_window_center	S	goto-window-center	bound	11b-1	-
 select	g b	goto_window_bottom	S	goto-window-bottom	bound	11b-1	-
-select	g a	goto_last_accessed_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	g m	goto_last_modified_file	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	g a	goto_last_accessed_file	S	goto-last-accessed-file	build	11b-follow-up	-
+select	g m	goto_last_modified_file	S	goto-last-modified-file	build	11b-follow-up	-
 select	g n	goto_next_buffer	S	goto-next-buffer	bound	11b-1	-
 select	g p	goto_previous_buffer	S	goto-previous-buffer	bound	11b-1	-
 select	g k	extend_line_up	S	extend-line-up	bound	11b-1	-
@@ -483,8 +483,8 @@ select	C-w C-s	hsplit	S	split	build	11b-1	-
 select	C-w s	hsplit	S	split	build	11b-1	-
 select	C-w C-v	vsplit	S	vsplit	build	11b-1	-
 select	C-w v	vsplit	S	vsplit	build	11b-1	-
-select	C-w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	C-w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	C-w C-t	transpose_view	S	transpose-view	build	11b-follow-up	-
+select	C-w t	transpose_view	S	transpose-view	build	11b-follow-up	-
 select	C-w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
 select	C-w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
 select	C-w C-q	wclose	S	close-view	build	11b-1	-
@@ -503,10 +503,10 @@ select	C-w up	jump_view_up	S	jump-view-up	build	11b-1	-
 select	C-w C-l	jump_view_right	S	jump-view-right	build	11b-1	-
 select	C-w l	jump_view_right	S	jump-view-right	build	11b-1	-
 select	C-w right	jump_view_right	S	jump-view-right	build	11b-1	-
-select	C-w L	swap_view_right	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	C-w K	swap_view_up	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	C-w H	swap_view_left	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	C-w J	swap_view_down	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	C-w L	swap_view_right	S	swap-view-right	build	11b-follow-up	-
+select	C-w K	swap_view_up	S	swap-view-up	build	11b-follow-up	-
+select	C-w H	swap_view_left	S	swap-view-left	build	11b-follow-up	-
+select	C-w J	swap_view_down	S	swap-view-down	build	11b-follow-up	-
 select	C-w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
 select	C-w n s	hsplit_new	S	hsplit-new	build	11b-1	-
 select	C-w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-
@@ -551,8 +551,8 @@ select	space w C-s	hsplit	S	split	build	11b-1	-
 select	space w s	hsplit	S	split	build	11b-1	-
 select	space w C-v	vsplit	S	vsplit	build	11b-1	-
 select	space w v	vsplit	S	vsplit	build	11b-1	-
-select	space w C-t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	space w t	transpose_view	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	space w C-t	transpose_view	S	transpose-view	build	11b-follow-up	-
+select	space w t	transpose_view	S	transpose-view	build	11b-follow-up	-
 select	space w f	goto_file_hsplit	P	goto-file-hsplit	build	11b-1	local files only; Helix also opens URLs
 select	space w F	goto_file_vsplit	P	goto-file-vsplit	build	11b-1	local files only; Helix also opens URLs
 select	space w C-q	wclose	S	close-view	build	11b-1	-
@@ -571,10 +571,10 @@ select	space w up	jump_view_up	S	jump-view-up	build	11b-1	-
 select	space w C-l	jump_view_right	S	jump-view-right	build	11b-1	-
 select	space w l	jump_view_right	S	jump-view-right	build	11b-1	-
 select	space w right	jump_view_right	S	jump-view-right	build	11b-1	-
-select	space w H	swap_view_left	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	space w J	swap_view_down	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	space w K	swap_view_up	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
-select	space w L	swap_view_right	D	-	unbound	-	owner 2026-11-21: a named follow-up after 11b (11b-follow-up)
+select	space w H	swap_view_left	S	swap-view-left	build	11b-follow-up	-
+select	space w J	swap_view_down	S	swap-view-down	build	11b-follow-up	-
+select	space w K	swap_view_up	S	swap-view-up	build	11b-follow-up	-
+select	space w L	swap_view_right	S	swap-view-right	build	11b-follow-up	-
 select	space w n C-s	hsplit_new	S	hsplit-new	build	11b-1	-
 select	space w n s	hsplit_new	S	hsplit-new	build	11b-1	-
 select	space w n C-v	vsplit_new	S	vsplit-new	build	11b-1	-

@@ -174,6 +174,89 @@ impl Tiling {
         }
     }
 
+    /// Shows `a` where `b` is and `b` where `a` is (Helix's
+    /// `Tree::swap_split_in_direction`). `false` unless both are shown and
+    /// differ.
+    pub(crate) fn swap(&mut self, a: ViewId, b: ViewId) -> bool {
+        fn walk(t: &mut Tile, a: ViewId, b: ViewId) {
+            match t {
+                Tile::View(v) if *v == a => *v = b,
+                Tile::View(v) if *v == b => *v = a,
+                Tile::View(_) => {}
+                Tile::Split { first, second, .. } => {
+                    walk(first, a, b);
+                    walk(second, a, b);
+                }
+            }
+        }
+        if a == b || !self.contains(a) || !self.contains(b) {
+            return false;
+        }
+        if let Some(root) = &mut self.root {
+            walk(root, a, b);
+        }
+        true
+    }
+
+    /// Turns the rows around `view` into columns or its columns into rows
+    /// (Helix's `Tree::transpose`, which flips the layout of the focused
+    /// view's container): the split holding `view` changes orientation,
+    /// with every split of its orientation that flattens into the same
+    /// container (see [`children`]). `false` if `view` is not shown or is
+    /// alone.
+    pub(crate) fn transpose(&mut self, view: ViewId) -> bool {
+        /// Flips `t` and the splits that flatten into it.
+        fn flip(t: &mut Tile, vertical: bool) {
+            if let Tile::Split {
+                vertical: v,
+                first,
+                second,
+            } = t
+                && *v == vertical
+            {
+                *v = !vertical;
+                flip(first, vertical);
+                flip(second, vertical);
+            }
+        }
+        // The way down (`true` for `second`) to the topmost split of the
+        // container that has `view` as a child.
+        let mut way = Vec::new();
+        let mut top = Vec::new();
+        let mut at = self.root.as_ref();
+        let mut container = None;
+        while let Some(Tile::Split {
+            vertical,
+            first,
+            second,
+        }) = at
+        {
+            if container != Some(*vertical) {
+                container = Some(*vertical);
+                top.clone_from(&way);
+            }
+            let into_second = !contains(first, view);
+            way.push(into_second);
+            at = Some(if into_second { second } else { first });
+        }
+        if at != Some(&Tile::View(view)) || container.is_none() {
+            return false;
+        }
+        let mut t = self.root.as_mut().expect("a split");
+        for into_second in top {
+            let Tile::Split { first, second, .. } = t else {
+                unreachable!("a split on the way");
+            };
+            t = if into_second { second } else { first };
+        }
+        let Tile::Split { vertical, .. } = t else {
+            unreachable!("a split");
+        };
+        let vertical = *vertical;
+        flip(t, vertical);
+        true
+    }
+
     /// Where each shown view and separator goes in `area`.
     pub(crate) fn layout(
         &self,
@@ -561,5 +644,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn swap_exchanges_two_shown_views() {
+        let v = ids(4);
+        let mut t = Tiling::default();
+        t.set_only(v[0]);
+        t.split(v[0], v[1], true);
+        t.split(v[1], v[2], false);
+        assert!(t.swap(v[0], v[2]));
+        assert_eq!(t.leaves(), [v[2], v[1], v[0]]);
+        assert!(!t.swap(v[0], v[0]));
+        assert!(!t.swap(v[0], v[3]));
+        assert_eq!(t.leaves(), [v[2], v[1], v[0]]);
+    }
+
+    #[test]
+    fn transpose_flips_the_container_holding_the_view() {
+        let v = ids(4);
+        let area = rect(0, 0, 80, 24);
+        let (mut views, mut seps) = (Vec::new(), Vec::new());
+        let mut t = Tiling::default();
+        t.set_only(v[0]);
+        assert!(!t.transpose(v[0]), "alone");
+        // Columns v0 | v1 | v2 (nested side-by-side splits flatten).
+        t.split(v[0], v[1], true);
+        t.split(v[1], v[2], true);
+        assert!(t.transpose(v[2]));
+        t.layout(area, &mut views, &mut seps);
+        assert!(views.iter().all(|(_, r)| r.x == 0 && r.width == 80));
+        assert!(seps.iter().all(|s| !s.vertical));
+        assert!(t.transpose(v[0]));
+        t.layout(area, &mut views, &mut seps);
+        assert!(views.iter().all(|(_, r)| r.y == 0 && r.height == 24));
+        // v0 | (v1 over v3): transposing v3 flips only the inner rows.
+        let mut t = Tiling::default();
+        t.set_only(v[0]);
+        t.split(v[0], v[1], true);
+        t.split(v[1], v[3], false);
+        assert!(t.transpose(v[3]));
+        t.layout(area, &mut views, &mut seps);
+        let at = |id| views.iter().find(|(w, _)| *w == id).unwrap().1;
+        assert_eq!(at(v[0]).height, 24);
+        assert_eq!((at(v[1]).height, at(v[3]).height), (24, 24));
+        assert!(at(v[1]).x < at(v[3]).x);
+        // Transposing v0 flips the outer columns into rows.
+        assert!(t.transpose(v[0]));
+        t.layout(area, &mut views, &mut seps);
+        let at = |id| views.iter().find(|(w, _)| *w == id).unwrap().1;
+        assert_eq!(at(v[0]).width, 80);
+        assert!(at(v[0]).y < at(v[1]).y);
+        assert!(!t.transpose(v[2]), "not shown");
     }
 }

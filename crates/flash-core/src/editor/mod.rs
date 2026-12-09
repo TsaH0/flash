@@ -237,6 +237,8 @@ mod tests;
 #[cfg(test)]
 mod toasts_tests;
 #[cfg(test)]
+mod view_history_tests;
+#[cfg(test)]
 mod windows_tests;
 #[cfg(test)]
 mod word_keys_tests;
@@ -502,6 +504,9 @@ pub struct Editor {
     macros: macros::Macros,
     /// Each tile's jumplist, on the view the tile shows (Stage 11b-1 T6).
     jumps: slotmap::SecondaryMap<ViewId, jumps::Jumps>,
+    /// Documents edited since a tile last left them (Helix's
+    /// `Document::modified_since_accessed`), for `g m`.
+    modified_since_left: slotmap::SecondaryMap<DocumentId, ()>,
     /// The tree-sitter object request waiting for the worker, and the
     /// next request's number (Stage 11b-2).
     object_request: Option<builtin::objects::PendingObjects>,
@@ -650,6 +655,7 @@ impl Editor {
             next_opened: 0,
             macros: macros::Macros::default(),
             jumps: slotmap::SecondaryMap::new(),
+            modified_since_left: slotmap::SecondaryMap::new(),
             object_request: None,
             next_object_request: 1,
             node_asks: Vec::new(),
