@@ -116,6 +116,8 @@ pub(crate) struct DocLsp {
     /// Whether the server supports `completionItem/resolve` (for lazy
     /// auto-import `additionalTextEdits` and detail resolution).
     pub(crate) resolve_provider: bool,
+    /// Semantic tokens, folding and linked editing (ADR-021).
+    pub(crate) features: ServerFeatures,
 }
 
 impl DocLsp {
@@ -139,6 +141,7 @@ impl DocLsp {
             held: None,
             trigger_characters: Vec::new(),
             resolve_provider: false,
+            features: ServerFeatures::default(),
         }
     }
 
@@ -262,6 +265,15 @@ pub enum CallKind {
         params: serde_json::Value,
         position: bool,
     },
+    /// `textDocument/semanticTokens/full`, or `full/delta` against the
+    /// server's last answer for the document when it offers deltas
+    /// (ADR-021; the offset is not used). Answered with the whole
+    /// document's tokens ([`ReplyBody::SemanticTokens`]) either way.
+    SemanticTokens,
+    /// `textDocument/foldingRange` (ADR-021; the offset is not used).
+    FoldingRanges,
+    /// `textDocument/linkedEditingRange` at the offset (ADR-021).
+    LinkedEditing,
 }
 
 impl CallKind {
@@ -278,6 +290,86 @@ impl CallKind {
     pub fn is_resolve(&self) -> bool {
         matches!(self, CallKind::CompletionResolve { .. })
     }
+
+    /// A call the editor makes on its own as text changes (ADR-021):
+    /// semantic tokens, folding ranges, linked editing ranges. One
+    /// replaces only an earlier call of its own kind for its document;
+    /// it neither cancels the user's calls nor is cancelled by them.
+    pub fn is_background(&self) -> bool {
+        matches!(
+            self,
+            CallKind::SemanticTokens | CallKind::FoldingRanges | CallKind::LinkedEditing
+        )
+    }
+}
+
+/// A server's semantic-token legend (`semanticTokensProvider.legend`):
+/// a token's type is an index into `types`, and its modifiers a bit set
+/// over `modifiers` (ADR-021).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SemanticLegend {
+    pub types: Vec<String>,
+    pub modifiers: Vec<String>,
+}
+
+/// What a server offers besides completion, as negotiated during
+/// `initialize` (ADR-021).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerFeatures {
+    /// `semanticTokensProvider` with `full`: its legend.
+    pub semantic_tokens: Option<std::sync::Arc<SemanticLegend>>,
+    /// `full.delta`: later answers come as edits to the last one.
+    pub semantic_delta: bool,
+    pub folding_ranges: bool,
+    pub linked_editing: bool,
+}
+
+impl ServerFeatures {
+    /// Whether the server offers any of them.
+    pub fn any(&self) -> bool {
+        self.semantic_tokens.is_some() || self.folding_ranges || self.linked_editing
+    }
+}
+
+/// The most semantic tokens kept from one answer (the rest are dropped).
+pub const MAX_SEMANTIC_TOKENS: usize = 500_000;
+
+/// One semantic token, in bytes of the text at its reply's revision:
+/// `ty` indexes the legend's types, `modifiers` is a bit set over its
+/// modifiers. Never empty; tokens come sorted and do not overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemanticToken {
+    pub start: usize,
+    pub end: usize,
+    pub ty: u32,
+    pub modifiers: u32,
+}
+
+/// A folding range, in bytes of the text at its reply's revision: from
+/// the end of its first line's content (or `startCharacter`) to the end
+/// of its last line's (or `endCharacter`), so a fold over it hides the
+/// lines after the first through the last (ADR-015).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldingRange {
+    pub start: usize,
+    pub end: usize,
+    /// `comment`, `imports`, `region`, or another the server names.
+    pub kind: Option<String>,
+    /// What to show for it collapsed (`collapsedText`), if the server
+    /// gave it.
+    pub collapsed_text: Option<String>,
+}
+
+/// The most folding ranges kept from one answer.
+pub const MAX_FOLDING_RANGES: usize = 20_000;
+
+/// Ranges that change together (`textDocument/linkedEditingRange`), in
+/// bytes of the text at the reply's revision, sorted and disjoint; and
+/// the pattern their content must keep matching, if the server gave one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkedRanges {
+    pub ranges: Vec<(usize, usize)>,
+    pub word_pattern: Option<String>,
 }
 
 /// A request to a document's server about the byte `offset` of its text
@@ -471,6 +563,17 @@ pub enum ReplyBody {
     ResolvedCompletion(Box<CompletionItem>),
     /// A plugin request's result as the server gave it (Stage 13c).
     Json(serde_json::Value),
+    /// The whole document's semantic tokens (ADR-021), decoded with the
+    /// server's legend, which comes along.
+    SemanticTokens {
+        legend: std::sync::Arc<SemanticLegend>,
+        tokens: Vec<SemanticToken>,
+    },
+    /// The document's folding ranges (ADR-021), in the server's order.
+    FoldingRanges(Vec<FoldingRange>),
+    /// The ranges linked with the call's offset (ADR-021); none if the
+    /// server found none.
+    LinkedEditing(LinkedRanges),
     /// The server failed or restarted, or the call was stale or could
     /// not be sent.
     Failed(String),

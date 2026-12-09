@@ -1355,3 +1355,171 @@ fn a_plugin_call_is_filled_in_and_neither_cancels_nor_is_cancelled() {
     assert!(matches!(h.reply(3), ReplyBody::Json(_)));
     assert!(matches!(h.reply(4), ReplyBody::Hover(_)));
 }
+
+/// The whole reply to call `id`.
+fn reply_of(h: &mut Harness, id: u64) -> flash_core::lsp::Reply {
+    match h.wait_for("a reply", |e| matches!(e, LspEvent::Reply(r) if r.id == id)) {
+        LspEvent::Reply(r) => r,
+        _ => unreachable!(),
+    }
+}
+
+/// The text of each token, with its type's name and modifiers.
+fn token_texts(h: &Harness, body: ReplyBody) -> Vec<(String, String, u32)> {
+    let ReplyBody::SemanticTokens { legend, tokens } = body else {
+        panic!("semantic tokens, not {body:?}");
+    };
+    let text = h.text();
+    tokens
+        .iter()
+        .map(|t| {
+            (
+                text[t.start..t.end].to_owned(),
+                legend.types[t.ty as usize].clone(),
+                t.modifiers,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn features_are_announced_and_semantic_tokens_come_whole_then_as_deltas() {
+    for encoding in ["utf-8", "utf-16"] {
+        let mut h = Harness::new(
+            &format!("semantic-{encoding}"),
+            &["--language-features", "--encoding", encoding],
+            "fn main() {\n    let é老 = 1;\n}\n",
+        );
+        let session = h.attached();
+        let LspEvent::Features {
+            session: s,
+            features,
+            ..
+        } = h.wait_for("features", |e| matches!(e, LspEvent::Features { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(s, session);
+        let legend = features.semantic_tokens.expect("a legend");
+        assert_eq!(legend.types, ["function", "variable", "keyword"]);
+        assert_eq!(legend.modifiers, ["readonly", "deprecated"]);
+        assert!(features.semantic_delta && features.folding_ranges && features.linked_editing);
+
+        let revision = h.ed.document(h.doc).unwrap().revision();
+        h.call(1, 0, CallKind::SemanticTokens);
+        let reply = reply_of(&mut h, 1);
+        assert_eq!((reply.revision, reply.session), (revision, session));
+        let want = |list: &[(&str, &str, u32)]| -> Vec<(String, String, u32)> {
+            list.iter()
+                .map(|(a, b, m)| ((*a).to_owned(), (*b).to_owned(), *m))
+                .collect()
+        };
+        assert_eq!(
+            token_texts(&h, reply.body),
+            want(&[
+                ("fn", "keyword", 0),
+                ("main", "function", 0),
+                ("let", "keyword", 0),
+                ("é老", "variable", 1),
+            ])
+        );
+
+        // An edit, then a delta against the first answer.
+        h.commit(&[(12..12, "    let x = 2;\n")]);
+        let revision = h.ed.document(h.doc).unwrap().revision();
+        h.call(2, 0, CallKind::SemanticTokens);
+        let reply = reply_of(&mut h, 2);
+        assert_eq!(reply.revision, revision, "stamped with the call's revision");
+        assert_eq!(
+            token_texts(&h, reply.body),
+            want(&[
+                ("fn", "keyword", 0),
+                ("main", "function", 0),
+                ("let", "keyword", 0),
+                ("x", "variable", 1),
+                ("let", "keyword", 0),
+                ("é老", "variable", 1),
+            ])
+        );
+        let log = h.lsp.debug_log(h.doc, WAIT).expect("the server answers");
+        let asked: Vec<&String> = log
+            .iter()
+            .filter(|l| l.starts_with("textDocument/semanticTokens"))
+            .collect();
+        assert_eq!(asked.len(), 2, "{log:?}");
+        assert!(asked[0].starts_with("textDocument/semanticTokens/full "));
+        assert!(asked[1].starts_with("textDocument/semanticTokens/full/delta "));
+    }
+}
+
+#[test]
+fn folding_and_linked_ranges_are_decoded() {
+    let text = "// a\n// b\nfn f() {\n    g(1);\n}\nfn g(n: u8) {}\n";
+    let mut h = Harness::new("folding", &["--language-features"], text);
+    h.attached();
+    h.call(1, 0, CallKind::FoldingRanges);
+    let ReplyBody::FoldingRanges(ranges) = h.reply(1) else {
+        panic!("folding ranges");
+    };
+    let lines = |r: &flash_core::lsp::FoldingRange| {
+        (
+            text[..r.start].matches('\n').count(),
+            text[..r.end].matches('\n').count(),
+        )
+    };
+    assert_eq!(ranges.len(), 2, "{ranges:?}");
+    let comment = ranges
+        .iter()
+        .find(|r| r.kind.as_deref() == Some("comment"))
+        .unwrap();
+    assert_eq!(lines(comment), (0, 1));
+    assert_eq!(comment.collapsed_text, None);
+    let block = ranges.iter().find(|r| r.kind.is_none()).unwrap();
+    assert_eq!(lines(block), (2, 4));
+    assert_eq!(block.collapsed_text.as_deref(), Some("{…}"));
+
+    // Linked ranges of `g` (in `g(1)`): both occurrences.
+    let at = text.find("g(1)").unwrap();
+    h.call(2, at, CallKind::LinkedEditing);
+    let ReplyBody::LinkedEditing(linked) = h.reply(2) else {
+        panic!("linked ranges");
+    };
+    let g = text.rfind("g(n").unwrap();
+    assert_eq!(linked.ranges, [(at, at + 1), (g, g + 1)]);
+    assert!(linked.word_pattern.is_some());
+}
+
+#[test]
+fn background_calls_replace_only_their_own_kind() {
+    let options = Options {
+        timeout: Duration::from_secs(5),
+        ..options()
+    };
+    let mut h = harness_with(
+        "background",
+        &["--language-features", "--delay-ms", "100"],
+        "fn a() {\n}\n",
+        options,
+    );
+    h.attached();
+    h.call(1, 0, CallKind::Hover);
+    h.call(2, 0, CallKind::SemanticTokens);
+    h.call(3, 0, CallKind::FoldingRanges);
+    // A second hover replaces the first, not the background calls; a
+    // second semantic tokens call replaces the first only.
+    h.call(4, 0, CallKind::Hover);
+    h.call(5, 0, CallKind::SemanticTokens);
+    assert!(matches!(h.reply(3), ReplyBody::FoldingRanges(r) if r.len() == 1));
+    assert!(matches!(h.reply(4), ReplyBody::Hover(Some(_))));
+    let ReplyBody::SemanticTokens { tokens, .. } = h.reply(5) else {
+        panic!("tokens");
+    };
+    assert_eq!(tokens.len(), 2);
+    // The replaced ones were cancelled on the server: the next hover
+    // counts them (hover 1 and tokens 2).
+    h.call(6, 0, CallKind::Hover);
+    let ReplyBody::Hover(Some(text)) = h.reply(6) else {
+        panic!("hover");
+    };
+    assert!(text.ends_with("cancelled 2"), "{text}");
+}

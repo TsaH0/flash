@@ -1420,6 +1420,11 @@ fn lsp_event(editor: &mut Editor, lsp: &Lsp, times: &mut LspTimes, event: LspEve
             trigger_characters,
             resolve_provider,
         } => editor.lsp_capabilities(doc, session, trigger_characters, resolve_provider),
+        LspEvent::Features {
+            doc,
+            session,
+            features,
+        } => editor.lsp_features(doc, session, features),
         LspEvent::DiagnosticsReady => {
             let batches = lsp.take_diagnostics();
             times.diagnostics(batches.len());

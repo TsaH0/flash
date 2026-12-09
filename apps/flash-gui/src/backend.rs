@@ -366,6 +366,11 @@ impl Backend {
                     trigger_characters,
                     resolve_provider,
                 ),
+                LspEvent::Features {
+                    doc,
+                    session,
+                    features,
+                } => self.editor.lsp_features(doc, session, features),
                 LspEvent::DiagnosticsReady => {
                     let batches = self.lsp.take_diagnostics();
                     batches.into_iter().fold(Effects::default(), |fx, batch| {

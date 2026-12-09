@@ -21,13 +21,14 @@ use std::time::{Duration, Instant};
 
 use flash_core::lsp::{
     Call, CallKind, CompletionItem, Diagnostic, Diagnostics, Location, LocationEnd,
-    MAX_DIAGNOSTICS, Reply, ReplyBody, ServerConfig, Severity, Symbol, Sync,
+    MAX_DIAGNOSTICS, Reply, ReplyBody, ServerConfig, ServerFeatures, Severity, Symbol, Sync,
 };
 use flash_core::{DocumentId, Request, Revision, Text};
 use serde_json::{Value, json};
 
 use crate::encoding::{Encoding, from_position, to_position};
 use crate::framing::{MAX_MESSAGE, read_message, write_message};
+use crate::semantic;
 use crate::sync::{content_changes, full_change};
 
 /// What the main loop is told.
@@ -46,6 +47,14 @@ pub enum LspEvent {
         session: u64,
         trigger_characters: Vec<String>,
         resolve_provider: bool,
+    },
+    /// What `doc`'s server session offers besides completion (ADR-021):
+    /// semantic tokens with their legend, folding ranges, linked editing.
+    /// Sent after [`LspEvent::Attached`], only when it offers any.
+    Features {
+        doc: DocumentId,
+        session: u64,
+        features: ServerFeatures,
     },
     /// Diagnostics are waiting ([`Lsp::take_diagnostics`]).
     DiagnosticsReady,
@@ -497,6 +506,8 @@ enum State {
         trigger_characters: Vec<String>,
         /// Server-advertised `completionProvider.resolveProvider`.
         resolve_provider: bool,
+        /// Semantic tokens, folding and linked editing (ADR-021).
+        features: ServerFeatures,
     },
     /// Crashed; restarts at `at`.
     Waiting { at: Instant },
@@ -663,6 +674,17 @@ struct Doc {
     /// start (owner review 5).
     lone_crs: usize,
     synced: Synced,
+    /// The server's last semantic tokens for the document (ADR-021): the
+    /// session they came from, their `resultId` (a delta is asked
+    /// against it) and the raw array a delta edits.
+    semantic: Option<SemanticState>,
+}
+
+/// A document's last semantic tokens answer, as the server sent it.
+struct SemanticState {
+    session: u64,
+    result_id: Option<String>,
+    data: Vec<u32>,
 }
 
 impl Doc {
@@ -960,6 +982,7 @@ impl Manager {
                 text,
                 history: VecDeque::new(),
                 synced: Synced::Closed,
+                semantic: None,
             },
         );
         if !self.servers.contains_key(&key) {
@@ -1174,13 +1197,21 @@ impl Manager {
                 }
                 d.synced = Synced::At(d.revision);
                 let session = server.session;
-                let (trigger_characters, resolve_provider) = match &server.state {
+                // A server forgets its answers for a closed document: the
+                // next semantic tokens are asked in full.
+                d.semantic = None;
+                let (trigger_characters, resolve_provider, features) = match &server.state {
                     State::Running {
                         trigger_characters,
                         resolve_provider,
+                        features,
                         ..
-                    } => (trigger_characters.clone(), *resolve_provider),
-                    _ => (Vec::new(), false),
+                    } => (
+                        trigger_characters.clone(),
+                        *resolve_provider,
+                        features.clone(),
+                    ),
+                    _ => (Vec::new(), false, ServerFeatures::default()),
                 };
                 self.emit(LspEvent::Attached { doc, session });
                 if !trigger_characters.is_empty() || resolve_provider {
@@ -1189,6 +1220,13 @@ impl Manager {
                         session,
                         trigger_characters,
                         resolve_provider,
+                    });
+                }
+                if features.any() {
+                    self.emit(LspEvent::Features {
+                        doc,
+                        session,
+                        features,
                     });
                 }
                 return;
@@ -1298,6 +1336,19 @@ impl Manager {
         let State::Running { encoding, .. } = server.state else {
             return self.fail(&call, session, "the language server is not running");
         };
+        // A delta against the server's last answer, if it offers deltas
+        // and gave that answer an ID in this session.
+        let previous = match (&server.state, &d.semantic) {
+            (
+                State::Running { features, .. },
+                Some(SemanticState {
+                    session: s,
+                    result_id: Some(id),
+                    ..
+                }),
+            ) if features.semantic_delta && *s == session => Some(id.clone()),
+            _ => None,
+        };
         if !call.kind.is_resolve() {
             if d.revision != call.revision {
                 return self.fail(&call, session, "stale request");
@@ -1312,11 +1363,13 @@ impl Manager {
             self.retry_soon();
             return self.fail(&call, session, "the language server is catching up");
         }
+        let d = &self.docs[&call.doc];
         let (line, character) = to_position(&d.text, call.offset, encoding, d.lone_cr());
         let position = json!({
             "textDocument": { "uri": d.uri },
             "position": { "line": line, "character": character },
         });
+        let document = json!({ "textDocument": { "uri": d.uri } });
         let (method, params) = match &call.kind {
             CallKind::Definition => ("textDocument/definition", position),
             CallKind::Hover => ("textDocument/hover", position),
@@ -1358,23 +1411,40 @@ impl Manager {
                 }
                 (method.as_str(), params)
             }
+            CallKind::SemanticTokens => match previous {
+                Some(id) => {
+                    let mut params = document;
+                    params["previousResultId"] = json!(id);
+                    ("textDocument/semanticTokens/full/delta", params)
+                }
+                None => ("textDocument/semanticTokens/full", document),
+            },
+            CallKind::FoldingRanges => ("textDocument/foldingRange", document),
+            CallKind::LinkedEditing => ("textDocument/linkedEditingRange", position),
         };
         // The calls this one replaces: cancelled on their servers, never
         // answered. A plugin's call replaces none, and none replaces it
         // (Stage 13c); nor a completion item's resolve: an accepted item's
         // auto-import waits on its answer, and the editor drops answers it
         // no longer wants.
+        // A background call (ADR-021) replaces only its own kind's call
+        // for its document, and nothing else replaces one.
         let keeps_others = call.kind.is_plugin() || call.kind.is_resolve();
+        let background = call.kind.is_background();
         for s in self.servers.values_mut().filter(|_| !keeps_others) {
             let replaced: Vec<i64> = s
                 .pending
                 .iter()
-                .filter(|(_, p)| {
-                    matches!(
-                        p,
-                        Pending::Call { call: prev, .. }
-                            if !prev.kind.is_plugin() && !prev.kind.is_resolve()
-                    )
+                .filter(|(_, p)| match p {
+                    Pending::Call { call: prev, .. } if background => {
+                        prev.doc == call.doc && prev.kind == call.kind
+                    }
+                    Pending::Call { call: prev, .. } => {
+                        !prev.kind.is_plugin()
+                            && !prev.kind.is_resolve()
+                            && !prev.kind.is_background()
+                    }
+                    Pending::Debug(_) => false,
                 })
                 .map(|(id, _)| *id)
                 .collect();
@@ -1476,12 +1546,23 @@ impl Manager {
         match server.pending.remove(&id) {
             Some(Pending::Call { call, .. }) => {
                 let body = match m.get("error") {
-                    Some(e) => ReplyBody::Failed(
-                        e["message"]
-                            .as_str()
-                            .unwrap_or("the server failed")
-                            .to_owned(),
-                    ),
+                    Some(e) => {
+                        // A refused delta is asked in full next time.
+                        if call.kind == CallKind::SemanticTokens
+                            && let Some(d) = self.docs.get_mut(&call.doc)
+                        {
+                            d.semantic = None;
+                        }
+                        ReplyBody::Failed(
+                            e["message"]
+                                .as_str()
+                                .unwrap_or("the server failed")
+                                .to_owned(),
+                        )
+                    }
+                    None if call.kind == CallKind::SemanticTokens => {
+                        self.semantic_tokens(&call, session, &m["result"])
+                    }
                     None => self.reply_body(&call, &m["result"]),
                 };
                 self.emit(LspEvent::Reply(Reply {
@@ -1539,6 +1620,7 @@ impl Manager {
             })
             .unwrap_or_default();
         let resolve_provider = comp["resolveProvider"].as_bool().unwrap_or(false);
+        let features = semantic::features(caps);
         server.state = State::Running {
             process,
             encoding,
@@ -1546,6 +1628,7 @@ impl Manager {
             open_close,
             trigger_characters,
             resolve_provider,
+            features,
         };
         server.backoff = self.options.backoff_start;
         send_notification(server, "initialized", json!({}));
@@ -1597,6 +1680,14 @@ impl Manager {
                 )
             }
             CallKind::PluginRequest { .. } => ReplyBody::Json(result.clone()),
+            CallKind::FoldingRanges => {
+                ReplyBody::FoldingRanges(semantic::folding_ranges(result, text, encoding, lone_cr))
+            }
+            CallKind::LinkedEditing => {
+                ReplyBody::LinkedEditing(semantic::linked_ranges(result, text, encoding, lone_cr))
+            }
+            // Answered by `semantic_tokens`, which keeps the array.
+            CallKind::SemanticTokens => ReplyBody::Failed("unexpected semantic tokens".into()),
             CallKind::DocumentSymbols
             | CallKind::WorkspaceSymbols { .. }
             | CallKind::PluginSymbols => {
@@ -1661,6 +1752,69 @@ impl Manager {
                 }
             }
         }
+    }
+
+    /// A semantic tokens answer (ADR-021): a full one (`data`) replaces
+    /// the document's array, a delta (`edits`) edits it; then the whole
+    /// array is decoded against the text at the call's revision. A delta
+    /// that does not apply drops the array, so the next call asks in full.
+    fn semantic_tokens(&mut self, call: &Call, session: u64, result: &Value) -> ReplyBody {
+        let Some(d) = self.docs.get_mut(&call.doc) else {
+            return ReplyBody::Failed("the document closed".into());
+        };
+        let Some(server) = self.servers.get(&d.server) else {
+            return ReplyBody::Failed("no language server".into());
+        };
+        let State::Running {
+            encoding,
+            ref features,
+            ..
+        } = server.state
+        else {
+            return ReplyBody::Failed("the language server stopped".into());
+        };
+        let Some(legend) = features.semantic_tokens.clone() else {
+            return ReplyBody::Failed("the server offers no semantic tokens".into());
+        };
+        let result_id = result["resultId"].as_str().map(str::to_owned);
+        let data = if let Some(edits) = result.get("edits") {
+            let base = d
+                .semantic
+                .take()
+                .filter(|s| s.session == session)
+                .map(|s| s.data);
+            let Some(mut data) = base else {
+                return ReplyBody::Failed("a semantic tokens delta without a base".into());
+            };
+            if let Err(why) = semantic::apply_edits(&mut data, edits) {
+                return ReplyBody::Failed(format!("semantic tokens delta: {why}"));
+            }
+            data
+        } else {
+            match result.get("data").and_then(semantic::data) {
+                Some(data) => data,
+                None if result.is_null() => Vec::new(),
+                None => {
+                    d.semantic = None;
+                    return ReplyBody::Failed("semantic tokens without data".into());
+                }
+            }
+        };
+        let tokens = match d.text_at(call.revision) {
+            Some((text, lone_cr)) => {
+                semantic::decode(&data, text, encoding, lone_cr, legend.types.len())
+            }
+            None => {
+                d.semantic = None;
+                return ReplyBody::Failed("stale reply".into());
+            }
+        };
+        d.semantic = Some(SemanticState {
+            session,
+            result_id,
+            data,
+        });
+        ReplyBody::SemanticTokens { legend, tokens }
     }
 
     /// A `Location` or `LocationLink` (a definition: its start only).
@@ -1962,7 +2116,7 @@ fn initialize_params(root: &Path) -> Value {
     let name = root
         .file_name()
         .map_or_else(|| "root".to_owned(), |n| n.to_string_lossy().into_owned());
-    json!({
+    let mut params = json!({
         "processId": std::process::id(),
         "rootUri": uri,
         "workspaceFolders": [{ "uri": uri, "name": name }],
@@ -1987,7 +2141,15 @@ fn initialize_params(root: &Path) -> Value {
             "workspace": { "configuration": true, "workspaceFolders": true },
             "window": { "workDoneProgress": false },
         },
-    })
+    });
+    // Semantic tokens, folding and linked editing ranges (ADR-021).
+    if let (Some(document), Value::Object(more)) = (
+        params["capabilities"]["textDocument"].as_object_mut(),
+        semantic::client_capabilities(),
+    ) {
+        document.extend(more);
+    }
+    params
 }
 
 /// Starts `config`'s process in `root` with a writer and a reader thread.

@@ -146,6 +146,9 @@ fn kind_of(body: &ReplyBody) -> String {
         ReplyBody::ResolvedCompletion(_) => "resolved".into(),
         ReplyBody::TimedOut => "timed out".into(),
         ReplyBody::Json(_) => "json".into(),
+        ReplyBody::SemanticTokens { tokens, .. } => format!("{} tokens", tokens.len()),
+        ReplyBody::FoldingRanges(r) => format!("{} folding ranges", r.len()),
+        ReplyBody::LinkedEditing(l) => format!("{} linked ranges", l.ranges.len()),
     }
 }
 

@@ -51,6 +51,15 @@
 //!   one diagnostic ("stale") under the version that URI had when it was
 //!   closed, instead of anything for the new open: a late publish from
 //!   before the reopen.
+//! - `--language-features` (ADR-021): offers semantic tokens with deltas
+//!   (legend `function`, `variable`, `keyword`; modifiers `readonly`,
+//!   `deprecated`): `fn` and `let` are keywords, the word after `fn` a
+//!   function, the word after `let` a readonly variable; a delta against
+//!   the last answer's `resultId` is one edit (the changed middle), any
+//!   other previous ID a full answer. Folding ranges: each `{` to its `}`
+//!   (`collapsedText` `{…}`), and each run of `//` lines (kind
+//!   `comment`, no text). Linked editing: every whole-word occurrence of
+//!   the word at the position, with a `wordPattern`.
 
 use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
@@ -81,6 +90,7 @@ struct Flags {
     then_stale: bool,
     shutdown_log: Option<String>,
     shutdown_reply: Duration,
+    language_features: bool,
 }
 
 fn flags() -> Flags {
@@ -113,6 +123,7 @@ fn flags() -> Flags {
             "--reject-init" => f.reject_init = true,
             "--no-init" => f.no_init = true,
             "--sync-none" => f.sync_none = true,
+            "--language-features" => f.language_features = true,
             "--stall-ms" => {
                 f.stall =
                     Duration::from_millis(args.next().and_then(|n| n.parse().ok()).unwrap_or(0))
@@ -250,6 +261,9 @@ fn main() {
     // The version each URI had when it was closed (`--stale-on-reopen`).
     let mut closed_at: HashMap<String, Value> = HashMap::new();
     let mut versions: HashMap<String, Value> = HashMap::new();
+    // The last semantic tokens sent for each URI, and their result ID.
+    let mut tokens_sent: HashMap<String, (String, Vec<u32>)> = HashMap::new();
+    let mut next_result = 0u64;
     while let Some(body) = next() {
         received += 1;
         if f.crash_after.is_some_and(|n| received > n) {
@@ -304,6 +318,17 @@ fn main() {
                 });
                 if let Some(e) = chosen {
                     caps["positionEncoding"] = json!(e);
+                }
+                if f.language_features {
+                    caps["semanticTokensProvider"] = json!({
+                        "legend": {
+                            "tokenTypes": ["function", "variable", "keyword"],
+                            "tokenModifiers": ["readonly", "deprecated"],
+                        },
+                        "full": { "delta": true },
+                    });
+                    caps["foldingRangeProvider"] = json!(true);
+                    caps["linkedEditingRangeProvider"] = json!(true);
                 }
                 send(
                     &mut out,
@@ -546,6 +571,58 @@ fn main() {
                     .collect();
                 json!(found)
             }
+            "textDocument/semanticTokens/full" | "textDocument/semanticTokens/full/delta" => {
+                let text = docs.get(uri).cloned().unwrap_or_default();
+                let data = semantic_tokens(&text, utf16);
+                next_result += 1;
+                let result_id = format!("r{next_result}");
+                let previous =
+                    tokens_sent.insert(uri.to_owned(), (result_id.clone(), data.clone()));
+                match previous {
+                    Some((prev_id, prev)) if params["previousResultId"] == json!(prev_id) => {
+                        let prefix = prev.iter().zip(&data).take_while(|(a, b)| a == b).count();
+                        let suffix = prev[prefix..]
+                            .iter()
+                            .rev()
+                            .zip(data[prefix..].iter().rev())
+                            .take_while(|(a, b)| a == b)
+                            .count();
+                        json!({ "resultId": result_id, "edits": [{
+                            "start": prefix,
+                            "deleteCount": prev.len() - prefix - suffix,
+                            "data": &data[prefix..data.len() - suffix],
+                        }]})
+                    }
+                    _ => json!({ "resultId": result_id, "data": data }),
+                }
+            }
+            "textDocument/foldingRange" => {
+                let text = docs.get(uri).cloned().unwrap_or_default();
+                json!(folding_ranges(&text))
+            }
+            "textDocument/linkedEditingRange" => {
+                let text = docs.get(uri).cloned().unwrap_or_default();
+                let at = offset(&text, &params["position"], utf16);
+                let word = |c: char| c.is_alphanumeric() || c == '_';
+                let start = text[..at]
+                    .char_indices()
+                    .rev()
+                    .find(|&(_, c)| !word(c))
+                    .map_or(0, |(i, c)| i + c.len_utf8());
+                let end = text[at..]
+                    .find(|c: char| !word(c))
+                    .map_or(text.len(), |i| at + i);
+                let name = &text[start..end];
+                let ranges: Vec<Value> = occurrences(&text, name)
+                    .into_iter()
+                    .map(|o| span(&text, o, o + name.len(), utf16))
+                    .collect();
+                if ranges.is_empty() {
+                    Value::Null
+                } else {
+                    json!({ "ranges": ranges, "wordPattern": "[A-Za-z_][A-Za-z0-9_]*" })
+                }
+            }
             "textDocument/definition" => json!({
                 "uri": uri,
                 "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
@@ -582,6 +659,74 @@ fn main() {
             std::thread::sleep(Duration::from_secs(60));
         }
     }
+}
+
+/// The semantic tokens of `text` (`--language-features`), relative.
+fn semantic_tokens(text: &str, utf16: bool) -> Vec<u32> {
+    let mut tokens: Vec<(usize, usize, u32, u32)> = Vec::new();
+    for (keyword, ty, modifiers) in [("fn ", 0, 0), ("let ", 1, 1)] {
+        for at in occurrences(text, keyword.trim_end()) {
+            if text[at..].starts_with(keyword) {
+                tokens.push((at, at + keyword.len() - 1, 2, 0));
+            }
+        }
+        for (at, word) in words_after(text, keyword) {
+            tokens.push((at, at + word.len(), ty, modifiers));
+        }
+    }
+    tokens.sort_unstable();
+    let (mut line, mut character) = (0u64, 0u64);
+    let mut data = Vec::new();
+    for (start, end, ty, modifiers) in tokens {
+        let p = position(text, start, utf16);
+        let q = position(text, end, utf16);
+        let (l, c) = (
+            p["line"].as_u64().unwrap(),
+            p["character"].as_u64().unwrap(),
+        );
+        let len = q["character"].as_u64().unwrap() - c;
+        let delta_start = if l == line { c - character } else { c };
+        data.extend([
+            (l - line) as u32,
+            delta_start as u32,
+            len as u32,
+            ty,
+            modifiers,
+        ]);
+        (line, character) = (l, c);
+    }
+    data
+}
+
+/// The folding ranges of `text` (`--language-features`).
+fn folding_ranges(text: &str) -> Vec<Value> {
+    let mut ranges = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    let mut comments: Option<(usize, usize)> = None;
+    for (n, line) in text.split('\n').enumerate() {
+        if line.trim_start().starts_with("//") {
+            comments = Some(comments.map_or((n, n), |(a, _)| (a, n)));
+        } else if let Some((a, b)) = comments.take()
+            && a < b
+        {
+            ranges.push(json!({ "startLine": a, "endLine": b, "kind": "comment" }));
+        }
+        for c in line.chars() {
+            match c {
+                '{' => open.push(n),
+                '}' => {
+                    if let Some(a) = open.pop()
+                        && a < n
+                    {
+                        ranges
+                            .push(json!({ "startLine": a, "endLine": n, "collapsedText": "{…}" }));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    ranges
 }
 
 /// `uri` with every percent-escape decoded except those a path needs kept

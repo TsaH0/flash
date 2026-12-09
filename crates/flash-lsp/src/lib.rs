@@ -10,6 +10,7 @@
 mod client;
 pub mod encoding;
 pub mod framing;
+pub mod semantic;
 pub mod sync;
 
 pub use client::{Handled, Lsp, LspEvent, Options, file_uri, uri_to_path, workspace_root};

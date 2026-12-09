@@ -239,6 +239,7 @@ impl Editor {
         // only when it advertises any).
         lsp.trigger_characters.clear();
         lsp.resolve_provider = false;
+        lsp.features = crate::lsp::ServerFeatures::default();
         self.clear_diagnostics(doc)
     }
 
@@ -257,6 +258,22 @@ impl Editor {
         {
             lsp.trigger_characters = trigger_characters;
             lsp.resolve_provider = resolve_provider;
+        }
+        Effects::default()
+    }
+
+    /// Records what `doc`'s server offers on `session` besides completion
+    /// (ADR-021): semantic tokens, folding ranges, linked editing.
+    pub fn lsp_features(
+        &mut self,
+        doc: DocumentId,
+        session: u64,
+        features: crate::lsp::ServerFeatures,
+    ) -> Effects {
+        if let Some(lsp) = self.documents.get_mut(doc).and_then(|d| d.lsp_state_mut())
+            && lsp.session == Some(session)
+        {
+            lsp.features = features;
         }
         Effects::default()
     }
@@ -869,7 +886,12 @@ impl Editor {
                 (fx, Used)
             }
             // Only a plugin's call is answered so, and those go first.
-            ReplyBody::Json(_) | ReplyBody::ResolvedCompletion(_) => stale,
+            // Background answers (ADR-021) are taken before this.
+            ReplyBody::Json(_)
+            | ReplyBody::ResolvedCompletion(_)
+            | ReplyBody::SemanticTokens { .. }
+            | ReplyBody::FoldingRanges(_)
+            | ReplyBody::LinkedEditing(_) => stale,
         }
     }
 
