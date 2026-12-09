@@ -105,9 +105,7 @@ pub fn check(
             .or_insert_with(|| find_on_path(name))
             .clone()
     };
-    let refuse = || {
-        format!("plugin {name} may not run {first}: add \"run:{first}\" to [plugins.{name}] allow")
-    };
+    let refuse = || flash_core::grant::run_refusal(&name, &first);
     // `run:<dir>/` grants every program under `<dir>` (Stage 13b).
     let run_dirs: Vec<PathBuf> = grants
         .iter()

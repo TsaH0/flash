@@ -107,6 +107,7 @@ from the user plugin directory, skip `:wasm-load`.
 | `flash_on_run` | `(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32` | Receives JSON `RunProcessOutput` for an async `run_process` ticket |
 | `flash_on_fs` | `(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32` | Receives JSON `FsOutput` for an async `fs_read`, `fs_write`, or `fs_list` ticket |
 | `flash_on_save` | `(doc_id: i64) -> i64` | For a document whose saves the plugin claimed (`claim_saves`): returns the text the save writes, as a packed `(ptr << 32) \| len` buffer (`return_text`); `0` fails the save |
+| `flash_service_invoke` | `(req_ptr: i32, req_len: i32) -> i64` | ABI v2.1: answers a call to a service the module registered (`service_register`) with a packed `(ptr << 32) \| len` JSON reply (`flash_wasm_sdk::service::answer`) |
 
 Answers and timers reach a plugin through `WasmHost::pump()`, which both
 frontends call in their event loops before servicing Luau callbacks.
@@ -135,6 +136,7 @@ changes outside a WASM command. WASM command dispatch and
 - **Proposals (ABI v2.1):** `buffer_revision`, `propose`, `propose_batch`
 - **Multibuffers (ABI v2.1):** `multibuffer_create`, `multibuffer_push`, `multibuffer_clear`, `multibuffer_show`
 - **Display (ABI v2.1):** `inlay_set`, `inlay_clear_owner`, `fold_add`, `fold_remove`, `fold_toggle_at`, `fold_clear_owner`, `block_add`, `block_remove`, `block_clear_owner`
+- **Services (ABI v2.1):** `service_register`, `service_discover`, `service_list`, `service_call`
 
 Notes on the v2 imports:
 
@@ -206,6 +208,46 @@ Notes on the v2 imports:
   imports remove the plugin's items of that kind from every buffer and
   return the count. Virtual text is one line of at most 512 bytes. The
   SDK wraps them as `inlay_set`, `fold_add`, `block_add`, … .
+- ABI v2.1 adds typed services (ADR-019): one registry in the core for
+  services of every runtime (the core's `core.buffer`, `core.fs`,
+  `core.proc`; Luau `ed:provide`; modules), each a name, a `(major,
+  minor)` version and typed methods. `service_register(spec_ptr,
+  spec_len) -> i32` publishes `{"name", "version": [major, minor],
+  "methods": [{"name", "params": [type, ...], "required"?, "variadic"?,
+  "returns", "capability"?}]}` (types: `any`, `null`, `bool`, `int`,
+  `float`, `number`, `bytes`, `str`, `list`, `map`, `view`, `doc`,
+  `panel`, `marker`, `revision`; `capability` a grant a caller needs, as
+  spelled in the config) and returns `0`, `-1` (malformed), `-2` (no
+  `flash_service_invoke` export) or `-3` (refused: a `core.` name,
+  another plugin's name, too many). `service_discover(name_ptr, name_len,
+  out_ptr, out_cap) -> i32` writes the descriptor (with its `provider`)
+  as JSON, `0` when there is no such service; `service_list(out_ptr,
+  out_cap) -> i32` writes `[{"name", "version", "provider"}]`.
+  `service_call(req_ptr, req_len, out_ptr, out_cap) -> i32` takes
+  `{"service", "major", "method", "args": [...]}` and writes `{"ok":
+  value}`, `{"pending": ticket}` or `{"err": {"kind", "message"}}`; when
+  the buffer is too small it returns `-needed` and keeps the reply, which
+  a call with `req_len` `0` then writes. The core checks a call before
+  the provider runs: the version's major, the arguments against the
+  method's types (at most 32 deep), at most 16 calls nested (a module
+  calling itself, or round a loop, is refused), and the method's
+  capability against the *caller's* grants; the provider then runs as
+  itself. Values are JSON: integers are `int`s, other numbers `float`s;
+  `{"$bytes": [..]}`, `{"$view": id}`, `{"$doc": id}`, `{"$rev": n}`
+  carry the rest, and a map whose one key is a tag is spelled `{"$map":
+  {..}}`. Panels and markers do not cross into a module.
+  `flash_service_invoke` gets `{"service", "method", "args", "caller"}`
+  and answers `{"ok": value}` or `{"err": "why"}`; it runs on the
+  module's instance with the command fuel budget. `core.fs` (`read`,
+  `write`, `list`) and `core.proc` (`run`) answer `pending` with a ticket
+  whose answer comes to `flash_on_fs` / `flash_on_run`. A module's
+  services go when it unloads (`:wasm-unload`); a call then finds none.
+  The SDK wraps all of it in `flash_wasm_sdk::service` (`register`,
+  `discover`, `list`, `call`, `answer`, `Value`).
+- `run_process`, `fs_read`, `fs_write` and `fs_list` pass the core's
+  capability gate (ADR-019) before any frontend sees them: a program or
+  path the plugin's grants do not cover is answered at once with the
+  refusal, through `flash_on_run` / `flash_on_fs`, in both frontends.
 - `terminal_send` writes only to a terminal the plugin opened itself
   (`open_terminal`); any other terminal returns `-1` (ADR-013).
 - `claim_saves(doc_id: i64) -> i64` makes every save of document `doc_id`

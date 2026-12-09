@@ -339,6 +339,8 @@ pub(crate) struct PluginState {
     pub(crate) lsp_call: Owner,
     pub(crate) auto_completion: Owner,
     pub(crate) yank_flash: Owner,
+    /// Where grant directories resolve (ADR-019), once the frontend says.
+    pub(crate) places: Option<crate::grant::PluginPlaces>,
 }
 
 impl Default for PluginState {
@@ -360,6 +362,7 @@ impl Default for PluginState {
             lsp_call: Owner::BUILTIN,
             auto_completion: Owner::BUILTIN,
             yank_flash: Owner::BUILTIN,
+            places: None,
         }
     }
 }
@@ -376,12 +379,22 @@ impl fmt::Debug for PluginState {
 
 impl Editor {
     /// Runs `f` with `owner` acting: work `f` starts is `owner`'s (see the
-    /// module docs). Nested calls restore the outer owner.
+    /// module docs). Nested calls restore the outer owner, also when `f`
+    /// panics (a provider's panic caught further out must not leave its
+    /// grants acting; ADR-019).
     pub fn acting_as<R>(&mut self, owner: Owner, f: impl FnOnce(&mut Editor) -> R) -> R {
+        struct Restore<'a> {
+            ed: &'a mut Editor,
+            outer: Owner,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.ed.plugins.acting = self.outer;
+            }
+        }
         let outer = std::mem::replace(&mut self.plugins.acting, owner);
-        let result = f(self);
-        self.plugins.acting = outer;
-        result
+        let restore = Restore { ed: self, outer };
+        f(restore.ed)
     }
 
     /// Makes `owner` the one acting and returns the one that was: for the
@@ -612,6 +625,119 @@ impl Editor {
     /// Where `[secrets]` says secret `name` is (Stage 13d).
     pub fn secret_source(&self, name: &str) -> Option<&SecretSource> {
         self.plugins.secrets.get(name)
+    }
+
+    /// Sets where grant directories resolve (ADR-019): the frontend's
+    /// home, starting and data directories. Until it is set, the core's
+    /// gate leaves path checks to the frontend's workers.
+    pub fn set_plugin_places(&mut self, places: crate::grant::PluginPlaces) {
+        self.plugins.places = Some(places);
+    }
+
+    /// Where grant directories resolve, if the frontend said.
+    pub fn plugin_places(&self) -> Option<&crate::grant::PluginPlaces> {
+        self.plugins.places.as_ref()
+    }
+
+    /// Whether `owner` may use `capability`, scopes included (ADR-019):
+    /// the core's one capability gate. Only plugins are checked; the
+    /// built-in, default-config and user-config owners may do anything.
+    ///
+    /// - `Fs { op, dir }` names a file or directory (`dir` absolute) whose
+    ///   contents are read or written: it must lie under a granted
+    ///   directory for `op`, or the plugin's own data directory
+    ///   ([`crate::grant`]). Without places (see
+    ///   [`set_plugin_places`](Self::set_plugin_places)) the frontend
+    ///   decides.
+    /// - `Open { dir }` likewise, against `open` grants.
+    /// - `Run { program }`: [`crate::grant::run_may`].
+    /// - `Net { host }`: the host exactly, or a `*.domain` grant for a
+    ///   subdomain.
+    /// - Anything else: granted exactly.
+    pub fn plugin_allows(&self, owner: Owner, capability: &Capability) -> bool {
+        use crate::grant;
+        if !super::owner::is_plugin(owner) {
+            return true;
+        }
+        let grants = self.plugin_grants(owner).caps;
+        let places = self.plugins.places.as_ref();
+        match capability {
+            Capability::Fs { op, dir } => {
+                let (GrantDir::Absolute(path), Some(_)) = (dir, places) else {
+                    return places.is_none() || grants.contains(capability);
+                };
+                let dirs = grant::fs_dirs(&grants, *op, self.owner_name(owner), places);
+                let dirs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+                grant::check_in(path, &dirs, *op != FsOp::Trash, |_| String::new()).is_ok()
+            }
+            Capability::Open { dir } => {
+                let (GrantDir::Absolute(path), Some(places)) = (dir, places) else {
+                    return places.is_none() || grants.contains(capability);
+                };
+                let dirs: Vec<PathBuf> = grants
+                    .iter()
+                    .filter_map(|c| match c {
+                        Capability::Open { dir } => Some(places.resolve(dir)),
+                        _ => None,
+                    })
+                    .collect();
+                let dirs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+                grant::check_in(path, &dirs, true, |_| String::new()).is_ok()
+            }
+            Capability::Run { program } => grant::run_may(&grants, program, places),
+            Capability::Net { host } => grants.iter().any(|c| match c {
+                Capability::Net { host: g } => {
+                    g == host
+                        || g.strip_prefix("*.").is_some_and(|domain| {
+                            host.len() > domain.len() + 1
+                                && host.ends_with(domain)
+                                && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+                        })
+                }
+                _ => false,
+            }),
+            other => grants.contains(other),
+        }
+    }
+
+    /// The core's check of a plugin's I/O request before it reaches the
+    /// frontend (ADR-019): files against `fs` grants (each path as the
+    /// file worker checks it), programs against `run` grants. `Err` is
+    /// the refusal to answer the plugin with. Other requests are checked
+    /// where they are served.
+    pub fn gate_plugin_io(&self, owner: Owner, op: &super::PluginIoOp) -> Result<(), String> {
+        use super::PluginIoOp;
+        use crate::grant;
+        if !super::owner::is_plugin(owner) {
+            return Ok(());
+        }
+        let name = self.owner_name(owner).unwrap_or("?");
+        match op {
+            PluginIoOp::Fs(kind) => {
+                let Some(places) = self.plugins.places.as_ref() else {
+                    return Ok(());
+                };
+                let grants = self.plugin_grants(owner).caps;
+                for (fs_op, path, follow) in grant::fs_checks(kind) {
+                    let dirs = grant::fs_dirs(&grants, fs_op, Some(name), Some(places));
+                    let dirs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+                    grant::check_in(path, &dirs, follow, |p| grant::fs_refusal(name, fs_op, p))?;
+                }
+                Ok(())
+            }
+            PluginIoOp::Run(job) | PluginIoOp::Spawn(job) => {
+                let Some(first) = job.cmd.first() else {
+                    return Err("run: cmd is empty".into());
+                };
+                let grants = self.plugin_grants(owner).caps;
+                if grant::run_may(&grants, first, self.plugins.places.as_ref()) {
+                    Ok(())
+                } else {
+                    Err(grant::run_refusal(name, first))
+                }
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether plugin `owner` has `capability` exactly (see

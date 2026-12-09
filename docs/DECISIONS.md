@@ -394,3 +394,73 @@ are recorded in its own history as well as the sources' (each source step
 is one keystroke's); a change made elsewhere and shown there is too, so
 undo in the multibuffer undoes what it last showed. Each source is saved
 on its own; the multibuffer itself has no file.
+
+## ADR-019: One Typed Service Registry and Capability Gate for Every Runtime (2026-12-09)
+**Status:** Accepted
+**Decision:** Services between plugins live in one registry in the core
+(`crates/flash-core/src/service/`), whatever runtime provides or calls
+them. A service is a name, a `(major, minor)` version, its provider's
+owner and typed methods (`MethodSchema`: parameter and result
+`ValueType`s, how many are required, variadic, asynchronous, an optional
+`Capability`). A provider is a `ServiceHandler` (`Send + Sync`); values
+are `ServiceValue`s (null, bool, int, float, bytes, string, list, map,
+and view, document, panel, marker and revision handles).
+
+- `Editor::call_service(service, major, method, args)` is the one way
+  in. In order: the service and method exist and the major version
+  matches; the arguments fit the method's types and are at most 32 deep;
+  at most 16 calls are in progress (a guard restores the count, also on
+  a panic); the method's static capability, and the provider's dynamic
+  one for these arguments, are checked against the **caller's** grants
+  (the owner acting), refusing with the same message a frontend gives;
+  then the provider runs as itself (`acting_as`, panic-safe). The result
+  is checked too: its depth, its type, and that only an asynchronous
+  method answers later (`ServiceOutcome::Pending(IoTicket)`).
+- The registry holds at most 512 services; names of 1 to 64 bytes;
+  `core.` is reserved to the core; a name is its provider's until the
+  provider withdraws it or its owner is removed (`remove_owner`), so an
+  unload withdraws every service of the plugin. Handles are generational
+  IDs: one kept past its document resolves to nothing.
+- The core provides `core.buffer` (`focused`, `text`, `revision`, `len`,
+  `path`, `propose`, `propose_batch`: ADR-016's proposals), `core.fs`
+  (`read`, `write`, `list`) and `core.proc` (`run`). The last two queue
+  the request the runtimes' own file and process calls queue and answer
+  `Pending`; the answer comes as those calls' answers do.
+- The grant checks behind `fs.*:`/`run:` (canonical paths, symlinks
+  resolved; program names, paths and `run:<dir>/`) moved from the
+  terminal app to `flash_core::grant`, and the frontends hand the core
+  their places (`Editor::set_plugin_places`). `Editor::gate_plugin_io`
+  then checks a module's `fs_read`, `fs_write`, `fs_list` and
+  `run_process` before they reach any frontend, answering a refusal
+  itself, so both frontends refuse the same requests. The frontends'
+  workers keep their own checks.
+- Luau: `ed:provide` also registers a `LuauServiceBridge` (methods
+  variadic, untyped; an optional version argument). `ed:service` returns
+  the Luau table for a Luau provider, as before (copying wrappers, any
+  key types, several results), and otherwise a frozen table of proxies
+  calling `call_service` as the calling plugin. A name another runtime
+  holds cannot be provided; one the registry refuses stays among Luau
+  plugins, as it was.
+- WASM ABI v2.1, additive: `service_register`, `service_discover`,
+  `service_list`, `service_call`, and the guest export
+  `flash_service_invoke`, served by a `WasmServiceBridge` on the
+  module's persistent instance under the command fuel budget. Values
+  are JSON with tags for what JSON lacks (`$bytes`, `$view`, `$doc`,
+  `$rev`, `$map`). The SDK's `service` module wraps them.
+- A provider's effects (a changed buffer, a request queued) reach the
+  caller through `note_service_effects` / `take_service_effects`.
+**Rationale:** A service is the narrowest cross-plugin contract: the
+core checks it once, the same way for every runtime, instead of each
+runtime re-deriving types and grants. Checking the caller's grants
+before running the provider as itself keeps grants from being lent or
+borrowed: a provider with `fs.read` cannot read for a caller without
+it unless it chooses to, by declaring no capability for that method.
+Bridges hold only an ID; the runtimes' objects (a Luau VM, a module
+instance) stay in thread-local tables keyed by it, so a handler is
+`Send + Sync` and a withdrawn provider is a missed lookup, not a
+dangling reference. `service_dispatch` in `apps/flash/tests/budgets.rs`
+bounds a call's cost: p99 under 10 µs for a core service and under
+50 µs through a Luau or WASM provider (about 1.5, 5 and 3.5 µs measured).
+Asynchronous answers to a Luau caller are not yet awaited in a task:
+the proxy returns `{ticket = n}` and Luau plugins keep their own file
+and process calls.

@@ -610,6 +610,20 @@ Luau plugin supplies the `:terminal-toggle` command.
   shared.
 - **An unload withdraws** the plugin's services. A table kept from
   before raises `service "x" was withdrawn`.
+- **One registry for every runtime** (ADR-019): `ed:provide(name, fns,
+  version)` also publishes the service in the editor's typed registry
+  (`version` a major number or `{major, minor}`, `{1, 0}` if left out),
+  so WebAssembly plugins and the core can call it; its functions take
+  any arguments. `ed:service(name)` gives, for the core's services
+  (`core.buffer`, `core.fs`, `core.proc`) and WebAssembly plugins', a
+  frozen table of the same shape: `svc.method(ed, ...)` calls it as the
+  calling plugin, under the calling plugin's grants, and returns one
+  value (`{ticket = n}` for an asynchronous method's later answer) or
+  raises. Values cross as for a Luau service, except that a table is a
+  list (keys `1..n`) or a map (string keys), and revisions are numbers.
+  A name another runtime's plugin holds cannot be provided; a name the
+  registry refuses (one starting `core.`) stays among Luau plugins, as
+  before.
 - **`ed:emit(name, data)`** sends `{kind = "plugin", name =
   "<plugin>:<name>", from, data}` to hooks on `ed:on("plugin", {name =
   "git:changed"}, fn)`, at the end of the operation. The name is

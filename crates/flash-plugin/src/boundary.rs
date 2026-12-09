@@ -170,6 +170,16 @@ impl Shared {
     pub(crate) fn limits(&self) -> Limits {
         self.limits.get()
     }
+
+    /// The effects noted so far in this entry, taken.
+    pub(crate) fn fx_take(&self) -> Effects {
+        self.fx.take()
+    }
+
+    /// The effects noted so far, replaced by `fx`.
+    pub(crate) fn fx_replace(&self, fx: Effects) -> Effects {
+        self.fx.replace(fx)
+    }
 }
 
 /// The error the interrupt raises when the deadline has passed.
@@ -785,7 +795,7 @@ pub(crate) fn settle(
 
 /// The focused view's text or selection, if they changed since `before`
 /// (and so its scroll).
-fn changed(ed: &Editor, before: Seen) -> Effects {
+pub(crate) fn changed(ed: &Editor, before: Seen) -> Effects {
     let after = seen(ed);
     let text = after.revision != before.revision || after.focus != before.focus;
     let selection = text || after.selection != before.selection;

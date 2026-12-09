@@ -46,6 +46,8 @@ rustix = { workspace = true, features = ["event", "pipe", "process"] }
 tempfile.workspace = true
 # Notebook JSON in the jupyter plugin tests.
 serde_json.workspace = true
+# Text-format modules for the service bridge tests (ADR-019).
+wat = "1"
 # Pseudo-terminals for the terminal-restore smoke tests; process CPU time
 # for the budget tests (ADR-014).
 rustix = { workspace = true, features = ["time"] }

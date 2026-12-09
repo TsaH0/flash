@@ -20,14 +20,24 @@ built; where it differs from the specification below, the ADR wins.
 | 1B | Done | `ff7be9c` | `Anchor`/`AnchorRange`, `ProposalMode::{Strict, MapNonOverlapping}`, `Editor::propose_batch` with `UndoGroupId` (undo in one buffer moves the group; `undo-local`/`redo-local`); Luau + WASM v2.1 (ADR-016). |
 | 1C | Done | `7db35ac` | Jumplists were already per tile; added per-tile buffer history (`g a`, `goto-last-accessed`) and split inheritance. Component keymaps already exist as keymap modes (`picker`, `prompt`, …) plus local layers, so no `KeyScope` type was added (ADR-017). |
 | 2A | Done | `baa622b` | Multibuffer = projected scratch buffer with read-only separator markers; edits routed to sources through `propose_batch`; `A-e` in pickers; `ret` goes to source; background file loads via `Place::Background`; Luau + WASM v2.1 (ADR-018). Views did not gain a `BufferTarget` enum. |
+| ADR-019 | Done | (the commit after `16b10ca`) | Inserted ahead of 2B at the owner's request: one typed service registry and capability gate in `crates/flash-core/src/service/` for the core's, Luau and WASM services (`core.buffer`, `core.fs`, `core.proc`; `LuauServiceBridge`; ABI v2.1 `service_*` imports, `flash_service_invoke`, `WasmServiceBridge`); grant checks moved to `flash_core::grant`, and modules' `fs_*`/`run_process` gated in the core for both frontends; `service_dispatch` budget. |
 | 2B | Next | — | See notes below. |
 | 3A–5C | Not started | — | — |
 
-Verification at `baa622b`: `cargo clippy --workspace --all-targets`
-clean; `cargo test --workspace` all passing (flash-core 1294 tests);
-`cargo test -p flash --test wasm_plugins --test budgets --release`
-passing at `7db35ac` (rerun after 2A pending at the time of writing; run
-it first).
+ADR numbers from here on shift by one: the plan's 3A is ADR-020, 3B
+ADR-021, and so on (the specifications below keep their old numbers).
+
+Verification of ADR-019: `cargo clippy --workspace --all-targets` clean;
+`cargo test --workspace` passing (flash-core 1310 tests) except the
+container-only failures: two read-only-directory saves (the container
+runs as root), three shell-tab/dock tests and the rust-analyzer PTY test;
+`cargo test -p flash --test wasm_plugins --release` passing (40 tests).
+`cargo test -p flash --test budgets --release`: `service_dispatch` and
+the others pass, except `large_file_1m_lines` (p99 about 210–360 µs
+against 200) and `500_open_buffers` (about 210–230 µs against 200). Both
+are equally over on this container with the `7db35ac` build, before 2A,
+so the cause is the machine, not 2A or ADR-019. Rerun them on a quieter
+machine before treating either as a regression.
 
 ### Notes for the next phases
 
@@ -54,6 +64,12 @@ it first).
   `propose` in `map` mode.
 - **4A/4C:** `propose_batch` and anchors are the agent-facing edit API.
   Expose them over the socket rather than inventing new edit commands.
+  The service registry (ADR-019) is the natural surface for agents too:
+  `call_service` already checks the caller's grants.
+- **ADR-019 follow-ups (optional):** a Luau task could await a pending
+  `core.fs`/`core.proc` answer (the proxy returns `{ticket = n}` today);
+  a WASM provider cannot answer later yet; panels and markers do not
+  cross into modules.
 
 ### Working conventions (keep these)
 

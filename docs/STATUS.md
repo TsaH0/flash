@@ -16,6 +16,13 @@
   and command-line rendering, and toasts. `WasmHost::pump()` delivers picker,
   prompt, confirmation, and timer callbacks in both frontends' event loops,
   before Luau callbacks.
+- **Typed Services (`flash-core/src/service/`)**: One registry for the
+  core's (`core.buffer`, `core.fs`, `core.proc`), Luau and WASM plugins'
+  services, with versioned, typed methods; every call is checked in the
+  core against the caller's grants, then runs as the provider. Luau
+  `ed:provide`/`ed:service` reach it; WASM ABI v2.1 `service_*` imports
+  and `flash_service_invoke`; modules' file and process requests pass
+  the core's capability gate in both frontends (ADR-019).
 - **Multibuffers**: Editable excerpts of several files in one buffer,
   edits committed to the sources as one undo group, `A-e` in pickers,
   `ret` to the source (ADR-018).
@@ -58,7 +65,7 @@
 - `cargo test --locked -p flash-syntax` checks grammars, query precedence,
   and highlight coverage.
 - `cargo test --locked -p flash --test budgets --release` fails when boot,
-  keystroke, large-file, many-buffer, re-highlight or leak budgets are
-  exceeded (ADR-014); `FLASH_BUDGETS=report` prints every measurement.
+  keystroke, large-file, many-buffer, re-highlight, service-dispatch or
+  leak budgets are exceeded (ADR-014); `FLASH_BUDGETS=report` prints every measurement.
 - [Recorded benchmark results](../bench/results/README.md) describe the
   timing setup and baseline measurements; they are not release guarantees.

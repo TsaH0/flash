@@ -1028,6 +1028,114 @@ fn a_service_runs_as_its_provider_on_copies_and_goes_with_it() {
     assert_eq!(run(&mut ed, "use-later"), "nil withdrawn");
 }
 
+/// A service of the core's or of another runtime (ADR-019), doubling.
+struct Double;
+
+impl flash_core::service::ServiceHandler for Double {
+    fn invoke(
+        &self,
+        _: &mut Editor,
+        _: flash_core::Owner,
+        _: &str,
+        args: flash_core::service::ServiceValue,
+    ) -> Result<flash_core::service::ServiceOutcome, flash_core::service::ServiceError> {
+        use flash_core::service::{ServiceOutcome, ServiceValue};
+        let n = args
+            .as_list()
+            .and_then(|a| a.first()?.as_int())
+            .unwrap_or(0);
+        Ok(ServiceOutcome::Ready(ServiceValue::Int(2 * n)))
+    }
+}
+
+#[test]
+fn luau_services_meet_the_editors_registry_both_ways() {
+    use flash_core::service::{
+        MethodSchema, ServiceDescriptor, ServiceError, ServiceOutcome, ServiceValue as V, ValueType,
+    };
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:provide("greet", {
+            hello = function(ed, who, n) ed:toast("from p"); return "hi " .. who, n + 1 end,
+            none = function(ed) end,
+            boom = function(ed) error("no") end,
+        }, {2, 3})"#,
+    )
+    .unwrap();
+    let p = h.owner("p").unwrap();
+    let desc = ed.services().get("greet").unwrap();
+    assert_eq!((desc.version, desc.owner), ((2, 3), p));
+    // The core (or another runtime's plugin) calls it: as the provider.
+    let args = V::List(vec![V::str("you"), V::Int(4)]);
+    assert_eq!(
+        ed.call_service("greet", 2, "hello", args),
+        Ok(ServiceOutcome::Ready(V::List(vec![
+            V::str("hi you"),
+            V::Int(5)
+        ])))
+    );
+    assert_eq!(ed.toasts()[0].owner, p, "the provider acted");
+    assert_eq!(
+        ed.call_service("greet", 2, "none", V::Null),
+        Ok(ServiceOutcome::Ready(V::Null))
+    );
+    assert!(matches!(
+        ed.call_service("greet", 2, "boom", V::Null),
+        Err(ServiceError::Runtime(m)) if m.contains("no")
+    ));
+    assert!(matches!(
+        ed.call_service("greet", 1, "none", V::Null),
+        Err(ServiceError::IncompatibleVersion { .. })
+    ));
+    // A plugin of another runtime's service, and the core's, from Luau.
+    let other = ed.new_owner("wasm:other").unwrap();
+    ed.register_service(
+        ServiceDescriptor {
+            name: "other.math".into(),
+            version: (1, 0),
+            owner: other,
+            methods: vec![MethodSchema::new(
+                "twice",
+                &[ValueType::Int],
+                ValueType::Int,
+            )],
+        },
+        std::sync::Arc::new(Double),
+    )
+    .unwrap();
+    h.load(
+        &mut ed,
+        "q",
+        r#"local ed = ...
+        ed:command("use", "", function(ed)
+            local buf = ed:service("core.buffer")
+            local text = buf.text(ed, buf.focused(ed))
+            local n = ed:service("other.math").twice(ed, 21)
+            local ok, e = pcall(buf.text, ed, "x")
+            local taken, why = pcall(ed.provide, ed, "other.math", {})
+            local mine = ed:service("greet").hello(ed, "q", 1)
+            ed:notify(text .. " " .. n .. " " .. tostring(e):match("invalid argument")
+                .. " " .. tostring(why):match("another plugin's") .. " " .. mine)
+        end)"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut ed, "use"),
+        "abc 42 invalid argument another plugin's hi q"
+    );
+    // The provider's unload withdraws it from the registry too.
+    h.unload(&mut ed, "p");
+    assert!(ed.services().get("greet").is_none());
+    assert!(matches!(
+        ed.call_service("greet", 2, "none", V::Null),
+        Err(ServiceError::NotFound(_))
+    ));
+}
+
 #[test]
 fn a_plugin_event_reaches_hooks_on_its_name_with_copied_data() {
     let (mut ed, _) = editor("abc");

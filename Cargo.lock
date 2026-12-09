@@ -890,6 +890,7 @@ dependencies = [
  "signal-hook 0.3.18",
  "tempfile",
  "toml",
+ "wat",
 ]
 
 [[package]]

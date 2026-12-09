@@ -435,6 +435,8 @@ pub struct Editor {
     owners: owner::Owners,
     /// Plugin view state, the acting owner, owned work (DECISIONS 126–127).
     plugins: plugin_state::PluginState,
+    /// Typed services between plugins and the core (ADR-019).
+    pub(crate) services: crate::service::ServiceRegistry,
     keymap: Keymap,
     /// A count typed before a command.
     count: Option<std::num::NonZeroUsize>,
@@ -629,6 +631,7 @@ impl Editor {
             modes: Modes::default(),
             owners: owner::Owners::default(),
             plugins: plugin_state::PluginState::default(),
+            services: crate::service::ServiceRegistry::default(),
             keymap: Keymap::default(),
             count: None,
             quit_after: None,
@@ -711,6 +714,7 @@ impl Editor {
             multibuffers: multibuffer::MultiBuffers::default(),
         };
         builtin::register(&mut editor);
+        crate::service::register_builtin(&mut editor);
         editor.register_builtin_modes();
         editor.keymap.set_expiring(ModeId::TERMINAL);
         // `mark`'s namespace is the built-ins' from the start, so no other

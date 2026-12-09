@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
@@ -140,12 +140,16 @@ impl Places {
     /// A grant's directory, absolute (resolved through links when it
     /// exists, as checked paths are).
     pub fn resolve(&self, dir: &GrantDir) -> PathBuf {
-        let p = match dir {
-            GrantDir::Home(rel) => self.home.join(rel),
-            GrantDir::Start(rel) => self.start.join(rel),
-            GrantDir::Absolute(p) => p.clone(),
-        };
-        fs::canonicalize(&p).unwrap_or(p)
+        self.to_core().resolve(dir)
+    }
+
+    /// The same places, for the core's capability gate (ADR-019).
+    pub fn to_core(&self) -> flash_core::grant::PluginPlaces {
+        flash_core::grant::PluginPlaces {
+            home: self.home.clone(),
+            start: self.start.clone(),
+            data: self.data(),
+        }
     }
 }
 
@@ -194,60 +198,9 @@ pub fn open_grants(editor: &Editor, owner: Owner, places: &Places) -> Vec<PathBu
 }
 
 /// `path` checked against `dirs`: the path it names (see the module
-/// docs), or the refusal. `follow` resolves its last part too.
-pub fn check_in(
-    path: &Path,
-    dirs: &[&Path],
-    follow: bool,
-    refuse: impl Fn(&Path) -> String,
-) -> Result<PathBuf, String> {
-    if !path.is_absolute() {
-        return Err(format!("{}: not an absolute path", path.display()));
-    }
-    let resolved = resolve(path, follow).ok_or_else(|| refuse(path))?;
-    if dirs.iter().any(|d| resolved.starts_with(d)) {
-        Ok(resolved)
-    } else {
-        Err(refuse(path))
-    }
-}
-
-/// `path` with its existing ancestors resolved through links (its last
-/// part too with `follow`), and `..` refused in the part that does not
-/// exist yet.
-fn resolve(path: &Path, follow: bool) -> Option<PathBuf> {
-    let (parent, last) = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(last)) => (parent, Some(last)),
-        // `/`, or a path ending in `..`: resolved whole.
-        _ => (path, None),
-    };
-    let mut base = parent.to_path_buf();
-    let mut rest = Vec::new();
-    while fs::symlink_metadata(&base).is_err() {
-        rest.push(base.file_name()?.to_owned());
-        base = base.parent()?.to_path_buf();
-    }
-    let mut out = fs::canonicalize(&base).ok()?;
-    for part in rest.into_iter().rev() {
-        if matches!(
-            Path::new(&part).components().next(),
-            Some(Component::Normal(_))
-        ) {
-            out.push(part);
-        } else {
-            return None;
-        }
-    }
-    if let Some(last) = last {
-        out.push(last);
-        if follow && fs::symlink_metadata(&out).is_ok() {
-            out = fs::canonicalize(&out).ok()?;
-        }
-    } else if path.components().next_back() == Some(Component::ParentDir) {
-        return None;
-    }
-    Some(out)
-}
+/// docs), or the refusal. `follow` resolves its last part too. The core's
+/// check, which its capability gate makes too (ADR-019).
+pub use flash_core::grant::check_in;
 
 /// `path` checked for `op` against `job`'s grants.
 pub fn check(job: &FsJob, op: FsOp, path: &Path, follow: bool) -> Result<PathBuf, String> {
@@ -262,16 +215,7 @@ pub fn check(job: &FsJob, op: FsOp, path: &Path, follow: bool) -> Result<PathBuf
 
 /// `plugin explorer may not write /etc/x: add "fs.write:/etc" to
 /// [plugins.explorer] allow`.
-pub fn refusal(plugin: &str, op: FsOp, path: &Path) -> String {
-    let dir = path.parent().unwrap_or(path);
-    format!(
-        "plugin {plugin} may not {} {}: add \"fs.{}:{}\" to [plugins.{plugin}] allow",
-        op.name(),
-        path.display(),
-        op.name(),
-        dir.display()
-    )
-}
+pub use flash_core::grant::fs_refusal as refusal;
 
 /// An I/O error at `p`, as a message.
 fn at(p: &Path) -> impl Fn(io::Error) -> String + '_ {

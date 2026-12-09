@@ -117,6 +117,11 @@ impl Editor {
         Ok(owner)
     }
 
+    /// Whether `owner` may still register (it was not removed).
+    pub(crate) fn owner_live(&self, owner: Owner) -> bool {
+        self.owners.check(owner).is_ok()
+    }
+
     /// The name `owner` was allocated with (the constants' are `builtin`,
     /// `defaults` and `config`); `None` once it is removed.
     pub fn owner_name(&self, owner: Owner) -> Option<&str> {

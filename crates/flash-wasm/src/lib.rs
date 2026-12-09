@@ -35,6 +35,8 @@ use serde::{Deserialize, Serialize};
 use slotmap::{Key, KeyData};
 use wasmi::{Caller, CompilationMode, Config, Engine, Linker, Memory, Module, Store, TypedFunc};
 
+mod services;
+
 /// The Flash WASM ABI version served by this runtime.
 pub const WASM_ABI_VERSION: u32 = 2;
 
@@ -168,6 +170,8 @@ struct PluginStoreData {
     next_ticket: u64,
     /// Registered marker/overlay namespaces by name.
     namespaces: HashMap<String, Namespace>,
+    /// A `service_call` reply its buffer was too small for (ADR-019).
+    service_reply: Option<Vec<u8>>,
 }
 
 struct WasmPlugin {
@@ -190,6 +194,8 @@ struct WasmPlugin {
     on_run: Option<TypedFunc<(i32, i32, i32, i32), i32>>,
     on_fs: Option<TypedFunc<(i32, i32, i32, i32), i32>>,
     on_save: Option<TypedFunc<i64, i64>>,
+    /// `flash_service_invoke`, for services the module provides (ADR-019).
+    service_invoke: Option<TypedFunc<(i32, i32), i64>>,
 }
 
 struct HostInner {
@@ -532,6 +538,7 @@ impl WasmHost {
                 next_panel: 1,
                 next_ticket: 1,
                 namespaces: HashMap::new(),
+                service_reply: None,
             },
         );
         store
@@ -604,6 +611,9 @@ impl WasmHost {
         let on_save = instance
             .get_typed_func::<i64, i64>(&store, "flash_on_save")
             .ok();
+        let service_invoke = instance
+            .get_typed_func::<(i32, i32), i64>(&store, "flash_service_invoke")
+            .ok();
 
         let plugin = Rc::new(RefCell::new(WasmPlugin {
             name: name.to_owned(),
@@ -625,6 +635,7 @@ impl WasmHost {
             on_run,
             on_fs,
             on_save,
+            service_invoke,
         }));
 
         plugin.borrow_mut().store.data_mut().self_weak = Rc::downgrade(&plugin);
@@ -697,6 +708,7 @@ impl WasmHost {
             .borrow_mut()
             .plugins
             .retain(|p| p.borrow().owner != owner);
+        services::prune();
     }
 }
 
@@ -893,6 +905,24 @@ fn invoke_command(
         fx = fx.or(editor.notify(format!("wasm:{name}: {e}")));
     }
     fx
+}
+
+/// Asks the frontend for `op` for `owner`'s `ticket`, once the core's
+/// capability gate let it through (ADR-019): a refused file or program is
+/// answered here, as the frontend would have answered it, and never
+/// reaches the frontend, so every frontend refuses the same requests.
+fn ask_gated_io(ed: &mut Editor, owner: Owner, ticket: u64, op: PluginIoOp) -> Effects {
+    match ed.gate_plugin_io(owner, &op) {
+        Ok(()) => ed.ask_plugin_io(owner, ticket, op),
+        Err(refusal) => {
+            let answer = match op {
+                PluginIoOp::Run(_) | PluginIoOp::Spawn(_) => IoAnswer::Run(Err(refusal)),
+                _ => IoAnswer::Fs(FsResult::Err(refusal)),
+            };
+            ed.deliver_plugin_io(owner, ticket, answer);
+            Effects::default()
+        }
+    }
 }
 
 /// Whether `doc` is a terminal `owner` opened: the only ones a plugin may
@@ -2770,9 +2800,10 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
                 timeout,
                 max_output: DEFAULT_OUTPUT,
             };
-            let fx = caller.data().editor_cell.with_editor(|ed| {
-                ed.ask_plugin_io(owner, ticket, PluginIoOp::Run(Box::new(job)))
-            });
+            let fx = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ask_gated_io(ed, owner, ticket, PluginIoOp::Run(Box::new(job))));
             match fx {
                 Some(fx) => {
                     caller.data_mut().effects = caller.data().effects.or(fx);
@@ -2800,7 +2831,7 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
             let fx = caller
                 .data()
                 .editor_cell
-                .with_editor(|ed| ed.ask_plugin_io(owner, ticket, op));
+                .with_editor(|ed| ask_gated_io(ed, owner, ticket, op));
             match fx {
                 Some(fx) => {
                     caller.data_mut().effects = caller.data().effects.or(fx);
@@ -2836,7 +2867,7 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
             let fx = caller
                 .data()
                 .editor_cell
-                .with_editor(|ed| ed.ask_plugin_io(owner, ticket, op));
+                .with_editor(|ed| ask_gated_io(ed, owner, ticket, op));
             match fx {
                 Some(fx) => {
                     caller.data_mut().effects = caller.data().effects.or(fx);
@@ -2864,7 +2895,7 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
             let fx = caller
                 .data()
                 .editor_cell
-                .with_editor(|ed| ed.ask_plugin_io(owner, ticket, op));
+                .with_editor(|ed| ask_gated_io(ed, owner, ticket, op));
             match fx {
                 Some(fx) => {
                     caller.data_mut().effects = caller.data().effects.or(fx);
@@ -3658,6 +3689,8 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
         },
     )?;
 
+    // ADR-019: typed services across runtimes.
+    services::register(linker)?;
     Ok(())
 }
 
@@ -4051,5 +4084,76 @@ mod propose_abi_tests {
             .load_bytes(&mut ed, "propose", &bytes, None)
             .unwrap();
         assert_eq!(ed.document(doc).unwrap().text().to_string(), "#xabcy");
+    }
+}
+
+/// ADR-019: files and programs pass the core's capability gate before
+/// any frontend sees them.
+#[cfg(test)]
+mod io_gate_tests {
+    use super::{WasmHost, WasmLimits};
+    use flash_core::fsjob::FsResult;
+    use flash_core::grant::PluginPlaces;
+    use flash_core::{Editor, IoAnswer, Request};
+    use std::path::PathBuf;
+
+    const MODULE: &str = r##"
+    (module
+      (import "flash" "fs_read" (func $read (param i32 i32) (result i32)))
+      (import "flash" "run_process" (func $run (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 0) "/etc/passwd")
+      (data (i32.const 100) "{\"cmd\":[\"sh\",\"-c\",\"true\"]}")
+      (data (i32.const 200) "{\"cmd\":[\"true\"]}")
+      (func (export "flash_alloc") (param i32) (result i32) (i32.const 1024))
+      (func (export "flash_dealloc") (param i32 i32))
+      (func (export "flash_init") (result i32)
+        (drop (call $read (i32.const 0) (i32.const 11)))
+        (drop (call $run (i32.const 100) (i32.const 26)))
+        (drop (call $run (i32.const 200) (i32.const 16)))
+        (i32.const 0))
+    )"##;
+
+    #[test]
+    fn an_ungranted_file_or_program_is_refused_in_the_core() {
+        let mut ed = Editor::new(40, 10);
+        ed.set_plugin_places(PluginPlaces {
+            home: PathBuf::from("/nonexistent/home"),
+            start: PathBuf::from("/nonexistent/home"),
+            data: PathBuf::from("/nonexistent/data"),
+        });
+        ed.load_config(
+            "test",
+            Some("[plugins.\"wasm:g\"]\npath = \"/cfg/g.wasm\"\nallow = [\"run:true\"]\n"),
+        );
+        let plugins = WasmHost::new(WasmLimits::default());
+        let bytes = wat::parse_str(MODULE).unwrap();
+        plugins
+            .load_bytes(&mut ed, "g", &bytes, Some(PathBuf::from("/cfg/g.wasm")))
+            .unwrap();
+        // Only the granted program reaches the frontend.
+        let asked: Vec<u64> = ed
+            .take_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::PluginIo { ticket, .. } => Some(ticket),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        // The other two are answered with the refusal, as a frontend would.
+        let answers = ed.take_plugin_answers_where(|_| true);
+        assert_eq!(answers.len(), 2);
+        let mut said = Vec::new();
+        for (_, ticket, answer) in answers {
+            assert!(!asked.contains(&ticket));
+            match answer {
+                IoAnswer::Fs(FsResult::Err(e)) => said.push(e),
+                IoAnswer::Run(Err(e)) => said.push(e),
+                other => panic!("not a refusal: {other:?}"),
+            }
+        }
+        assert!(said[0].contains("may not read /etc/passwd"), "{said:?}");
+        assert!(said[1].contains("may not run sh"), "{said:?}");
     }
 }

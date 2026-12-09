@@ -1718,3 +1718,135 @@ fn large_notebooks_open_as_cells_and_keys_stay_fast() {
         assert!(per_key.as_micros() < budget_us, "a key took {per_key:?}");
     }
 }
+
+// ---- ADR-019: typed services across runtimes ----
+
+/// Provides `wasm.greet` (`hello` answers "hello from wasm").
+const GREETER: &str = r##"
+(module
+  (import "flash" "service_register" (func $reg (param i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{\"name\":\"wasm.greet\",\"version\":[1,0],\"methods\":[{\"name\":\"hello\",\"params\":[\"str\"],\"returns\":\"str\"}]}")
+  (data (i32.const 1000) "{\"ok\":\"hello from wasm\"}")
+  (func (export "flash_alloc") (param i32) (result i32) (i32.const 4096))
+  (func (export "flash_dealloc") (param i32 i32))
+  (func (export "flash_init") (result i32)
+    (call $reg (i32.const 0) (i32.const 99)))
+  (func (export "flash_service_invoke") (param i32 i32) (result i64)
+    (i64.const 4294967296024))
+)"##;
+
+/// At init, calls the Luau `luau.shout` (which must answer "HI"), then
+/// the core's `core.fs` and `core.proc` without grants (both refused).
+const CALLER: &str = r##"
+(module
+  (import "flash" "service_call" (func $call (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{\"service\":\"luau.shout\",\"method\":\"shout\",\"args\":[\"hi\"]}")
+  (data (i32.const 100) "{\"service\":\"core.fs\",\"method\":\"read\",\"args\":[\"/etc/passwd\"]}")
+  (data (i32.const 200) "{\"service\":\"core.proc\",\"method\":\"run\",\"args\":[[\"sh\",\"-c\",\"true\"]]}")
+  (func (export "flash_alloc") (param i32) (result i32) (i32.const 4096))
+  (func (export "flash_dealloc") (param i32 i32))
+  (func (export "flash_init") (result i32)
+    (if (i32.le_s (call $call (i32.const 0) (i32.const 55) (i32.const 8192) (i32.const 2048)) (i32.const 0))
+      (then (return (i32.const 1))))
+    ;; {"ok":"HI"}
+    (if (i32.ne (i32.load (i32.const 8192)) (i32.const 0x6b6f227b)) (then (return (i32.const 2))))
+    (if (i32.ne (i32.load16_u (i32.const 8199)) (i32.const 0x4948)) (then (return (i32.const 3))))
+    ;; {"err":{"kind":"capability-denied", ...}}
+    (drop (call $call (i32.const 100) (i32.const 60) (i32.const 8192) (i32.const 2048)))
+    (if (i32.ne (i32.load (i32.const 8208)) (i32.const 0x61706163)) (then (return (i32.const 4))))
+    (drop (call $call (i32.const 200) (i32.const 66) (i32.const 8192) (i32.const 2048)))
+    (if (i32.ne (i32.load (i32.const 8208)) (i32.const 0x61706163)) (then (return (i32.const 5))))
+    (i32.const 0))
+)"##;
+
+fn run_arg(ed: &mut Editor, name: &str, arg: &str) {
+    let _ = ed.run_named(
+        name,
+        &Context {
+            arg: Some(arg),
+            ..Context::default()
+        },
+    );
+}
+
+#[test]
+fn services_cross_between_wasm_luau_and_the_core_under_the_callers_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.open_document(Document::new(Text::from("abc\n"), None));
+    // As a frontend does before plugins start: the gate checks paths.
+    ed.set_plugin_places(flash_core::grant::PluginPlaces {
+        home: root.join("home"),
+        start: root.join("home"),
+        data: root.join("data"),
+    });
+    let mut wasm = WasmPlugins::new(flash_wasm::WasmLimits::default(), None);
+    let _ = wasm.boot(&mut ed);
+    let mut luau = LuauHost::new(LuauLimits::default()).unwrap();
+    luau.load(
+        &mut ed,
+        "lp",
+        r#"local ed = ...
+        ed:provide("luau.shout", {
+            shout = function(ed, s) SHOUTED = s; return string.upper(s) end,
+        })
+        ed:command("greet", "", function(ed)
+            KEPT = ed:service("wasm.greet")
+            ed:notify(KEPT.hello(ed, "you"))
+        end)
+        ed:command("greet-later", "", function(ed)
+            local ok, e = pcall(KEPT.hello, ed, "you")
+            ed:notify(tostring(ed:service("wasm.greet")) .. " " .. tostring(ok) .. " " .. tostring(e))
+        end)
+        ed:command("shouted", "", function(ed) ed:notify(tostring(SHOUTED)) end)"#,
+    )
+    .unwrap();
+
+    // A module's service, called from Luau (the module loaded as a user
+    // would: `:wasm-load <path>`).
+    let path = root.join("greeter.wasm");
+    std::fs::write(&path, wat::parse_str(GREETER).unwrap()).unwrap();
+    run_arg(&mut ed, "wasm-load", &path.display().to_string());
+    assert!(ed.message().contains("loaded"), "{}", ed.message());
+    let greeter = ed.services().get("wasm.greet").map(|d| d.owner);
+    assert_eq!(greeter.and_then(|o| ed.owner_name(o)), Some("wasm:greeter"));
+    let _ = ed.run_named("greet", &Context::default());
+    assert_eq!(ed.message(), "hello from wasm");
+
+    // A Luau service, called from a module; the core's files and
+    // programs refused to a module without grants, before any frontend.
+    wasm.host()
+        .load_bytes(&mut ed, "caller", &wat::parse_str(CALLER).unwrap(), None)
+        .expect("the module's checks hold");
+    assert!(ed.message().contains("may not run sh"), "{}", ed.message());
+    let caller = wasm
+        .loaded()
+        .into_iter()
+        .find(|p| p.name == "caller")
+        .unwrap()
+        .owner;
+    assert!(
+        !ed.take_requests().iter().any(|r| matches!(
+            r,
+            flash_core::Request::PluginIo { by, .. } if *by == caller
+        )),
+        "nothing of the caller's reached the frontend"
+    );
+    let _ = ed.run_named("shouted", &Context::default());
+    assert_eq!(ed.message(), "hi");
+
+    // `:wasm-unload` withdraws the module's service.
+    run_arg(&mut ed, "wasm-unload", "greeter");
+    assert!(ed.services().get("wasm.greet").is_none());
+    let _ = ed.run_named("greet-later", &Context::default());
+    let said = ed.message().to_owned();
+    assert!(said.starts_with("nil false"), "{said}");
+    assert!(
+        said.contains("no service") || said.contains("withdrawn"),
+        "{said}"
+    );
+}

@@ -191,6 +191,9 @@ impl Plugins {
     /// failure is the editor's message; the editor goes on (§2.11). The
     /// plugins it asks for are queued as requests, served next.
     pub fn load_init(&mut self, editor: &mut Editor, path: Option<&Path>) -> Effects {
+        // The core's capability gate resolves grants where the workers do
+        // (ADR-019).
+        self.sync_places(editor);
         // The bundled plugins' stubs first: the init script may run them,
         // or load a plugin of the same name in their place.
         let bundled = self.register_bundled(editor);
@@ -637,6 +640,16 @@ impl Plugins {
         }
     }
 
+    /// Gives the editor the places plugin paths resolve under, so the
+    /// core's capability gate checks paths as the workers here do
+    /// (ADR-019).
+    pub fn sync_places(&mut self, editor: &mut Editor) {
+        let places = self.places().to_core();
+        if editor.plugin_places() != Some(&places) {
+            editor.set_plugin_places(places);
+        }
+    }
+
     /// Where plugin paths resolve (the environment's, unless set).
     pub fn places(&mut self) -> &crate::files::Places {
         self.places
@@ -792,6 +805,7 @@ impl Plugins {
         op: flash_core::PluginIoOp,
         worker: Option<&crate::files::Files>,
     ) -> Effects {
+        self.sync_places(editor);
         let places = self.places().clone();
         match op {
             flash_core::PluginIoOp::Fs(op) => {

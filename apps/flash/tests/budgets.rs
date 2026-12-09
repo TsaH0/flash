@@ -603,3 +603,86 @@ fn budget_highlight_20k_reparse() {
     b.note("…, p50", millis(percentile(&mut samples, 50)), "ms");
     b.finish();
 }
+
+/// Answers every call with `{"ok":7}`: a module's service at its
+/// cheapest, so the bridge's own cost is what is measured.
+const SEVEN: &str = r##"
+(module
+  (import "flash" "service_register" (func $reg (param i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{\"name\":\"wasm.seven\",\"version\":[1,0],\"methods\":[{\"name\":\"get\",\"params\":[\"int\"],\"returns\":\"int\"}]}")
+  (data (i32.const 1000) "{\"ok\":7}")
+  (func (export "flash_alloc") (param i32) (result i32) (i32.const 4096))
+  (func (export "flash_dealloc") (param i32 i32))
+  (func (export "flash_init") (result i32)
+    (call $reg (i32.const 0) (i32.const 97)))
+  (func (export "flash_service_invoke") (param i32 i32) (result i64)
+    (i64.const 4294967296008))
+)"##;
+
+/// One typed service call (ADR-019), from lookup to result: the core's
+/// own service, a Luau plugin's and a module's, each called as a plugin
+/// (the capability check runs).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release-build budgets")]
+fn budget_service_dispatch() {
+    use flash_core::service::{ServiceOutcome, ServiceValue as V};
+    let _serial = serial();
+    let mut b = Budgets::new("budget_service_dispatch");
+    let (mut ed, wasm, view) = booted(120, 40, Text::from(rust_source(1_000).as_str()), None);
+    let doc = ed.view(view).unwrap().doc();
+    let mut luau = flash_plugin::Host::new(flash_plugin::Limits::default()).unwrap();
+    luau.load(
+        &mut ed,
+        "echo",
+        r#"local ed = ...
+        ed:provide("luau.echo", { get = function(ed, n) return n + 1 end })"#,
+    )
+    .unwrap();
+    wasm.host()
+        .load_bytes(&mut ed, "seven", &wat::parse_str(SEVEN).unwrap(), None)
+        .unwrap();
+    let caller = ed.new_owner("budget-caller").unwrap();
+    let cases: [(&str, &str, &str, V, V); 3] = [
+        (
+            "core.buffer len",
+            "core.buffer",
+            "len",
+            V::Doc(doc),
+            V::Int(0),
+        ),
+        ("Luau provider", "luau.echo", "get", V::Int(1), V::Int(2)),
+        ("WASM provider", "wasm.seven", "get", V::Int(1), V::Int(7)),
+    ];
+    for (name, service, method, arg, want) in cases {
+        let mut samples = Vec::with_capacity(2000);
+        for _ in 0..2000 {
+            let (spent, out) = timed(|| {
+                ed.acting_as(caller, |ed| {
+                    ed.call_service(service, 1, method, V::List(vec![arg.clone()]))
+                })
+            });
+            match out {
+                Ok(ServiceOutcome::Ready(v)) if name.starts_with("core") => {
+                    assert!(v.as_int().is_some_and(|n| n > 0));
+                }
+                Ok(ServiceOutcome::Ready(v)) => assert_eq!(v, want),
+                other => panic!("{name}: {other:?}"),
+            }
+            samples.push(spent);
+        }
+        let limit = if name.starts_with("core") { 10.0 } else { 50.0 };
+        b.limit(
+            format!("{name}, p99"),
+            micros(percentile(&mut samples, 99)),
+            limit,
+            "µs",
+        );
+        b.note(
+            format!("{name}, p50"),
+            micros(percentile(&mut samples, 50)),
+            "µs",
+        );
+    }
+    b.finish();
+}
