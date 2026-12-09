@@ -246,6 +246,8 @@ pub(crate) struct Hooks {
     dispatching: bool,
     /// Plugin events' names and data, by ID, until the operation ends.
     payloads: Vec<(u64, Arc<str>, Arc<serde_json::Value>)>,
+    /// Plugin events for one owner's hooks only (ADR-020), by ID.
+    scoped: Vec<(u64, Owner)>,
     next_payload: u64,
     /// Delivery rounds so far: a round's subscribers see the same batch.
     rounds: u64,
@@ -422,6 +424,7 @@ impl Editor {
         // Plugin events are delivered: their data goes.
         if self.hooks.queue.is_empty() && !self.hooks.dispatching {
             self.hooks.payloads.clear();
+            self.hooks.scoped.clear();
         }
         fx
     }
@@ -441,6 +444,43 @@ impl Editor {
         self.hooks.payloads.push((id, name.into(), Arc::new(data)));
         self.emit(EditorEvent::Plugin { id });
         true
+    }
+
+    /// Sends plugin event `name` with `data` to `owner`'s hooks only
+    /// (ADR-020: a surface's events are its owner's); as
+    /// [`emit_plugin_event`](Self::emit_plugin_event) otherwise.
+    pub fn emit_plugin_event_to(
+        &mut self,
+        owner: Owner,
+        name: &str,
+        data: serde_json::Value,
+    ) -> bool {
+        if !self.hooks.wanted.intersects(EventKinds::PLUGIN) {
+            return true;
+        }
+        if self.hooks.payloads.len() >= MAX_PLUGIN_EVENTS {
+            return false;
+        }
+        self.hooks.next_payload += 1;
+        let id = self.hooks.next_payload;
+        self.hooks.payloads.push((id, name.into(), Arc::new(data)));
+        self.hooks.scoped.push((id, owner));
+        self.emit(EditorEvent::Plugin { id });
+        true
+    }
+
+    /// Whether `owner`'s hooks get `event`: all but another owner's
+    /// scoped plugin events.
+    fn delivered_to(&self, event: &EditorEvent, owner: Owner) -> bool {
+        match event {
+            EditorEvent::Plugin { id } => self
+                .hooks
+                .scoped
+                .iter()
+                .find(|(i, _)| i == id)
+                .is_none_or(|(_, o)| *o == owner),
+            _ => true,
+        }
     }
 
     /// Plugin event `id`'s name and data, while its operation lasts.
@@ -586,20 +626,24 @@ impl Editor {
             self.hooks.scanned = subscribers.len();
             for &id in &subscribers {
                 // Unsubscribed by an earlier subscriber: its key is stale.
-                let (body, filter) = match self.hooks.subs.get(id.0) {
+                let (body, filter, owner) = match self.hooks.subs.get(id.0) {
                     Some(s) if s.kinds.intersects(kinds) => {
                         let filter = (!s.filter.is_all()).then(|| s.filter.clone());
-                        (Arc::clone(&s.run), filter)
+                        (Arc::clone(&s.run), filter, s.owner)
                     }
                     _ => continue,
                 };
+                let scoped = !self.hooks.scoped.is_empty();
                 let matched: Vec<EditorEvent>;
                 let events: &[EditorEvent] = match &filter {
-                    None => &batch,
-                    Some(f) => {
+                    None if !scoped => &batch,
+                    _ => {
                         matched = batch
                             .iter()
-                            .filter(|e| self.event_matches(e, f))
+                            .filter(|e| {
+                                (!scoped || self.delivered_to(e, owner))
+                                    && filter.as_ref().is_none_or(|f| self.event_matches(e, f))
+                            })
                             .copied()
                             .collect();
                         if matched.is_empty() {

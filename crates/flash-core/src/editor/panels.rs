@@ -16,6 +16,7 @@ use super::owner::Owner;
 use super::slots::SlotKey;
 use super::tiles::Rect;
 use super::{DocumentId, Editor, EditorError, EditorEvent, ViewId};
+use crate::ui::{UiLayout, UiSurface};
 
 /// Panes in one panel, at most: each needs a column and a hairline, and
 /// a plugin's call is bounded (12c rule).
@@ -330,6 +331,9 @@ pub(crate) struct PanelEntry {
     pub(crate) frame: Option<Rect>,
     pub(crate) rects: Vec<Option<Rect>>,
     pub(crate) hairlines: Vec<u16>,
+    /// A declarative surface's tree (ADR-020): then `views` is empty and
+    /// the spec's one pane is the content's rectangle.
+    pub(crate) surface: Option<Box<UiSurface>>,
 }
 
 /// What the renderer draws of a panel.
@@ -343,8 +347,11 @@ pub struct PanelShown<'a> {
     pub title: &'a str,
     pub header: &'a str,
     pub footer: &'a str,
-    /// One of its panes has the focus.
+    /// One of its panes has the focus (a surface: it takes the keys).
     pub focused: bool,
+    /// A declarative surface's layout in its content rectangle (ADR-020),
+    /// if it fits on this screen.
+    pub surface: Option<&'a UiLayout>,
 }
 
 impl Editor {
@@ -394,6 +401,7 @@ impl Editor {
                     frame: None,
                     rects: Vec::new(),
                     hairlines: Vec::new(),
+                    surface: None,
                 })
                 .ok_or(EditorError::Panel("too many panels"))?,
         );
@@ -477,11 +485,12 @@ impl Editor {
         Ok(())
     }
 
-    fn drop_panel(&mut self, id: PanelId) {
+    pub(super) fn drop_panel(&mut self, id: PanelId) {
         let Some(entry) = self.panels.remove(id.0) else {
             return;
         };
         self.panel_order.retain(|&p| p != id);
+        self.forget_surface(id);
         if self.focus.is_some_and(|f| entry.views.contains(&f)) {
             // Another panel's pane, if that panel is still open.
             let back = entry
@@ -575,6 +584,14 @@ impl Editor {
         docks.chain(floats).filter_map(|id| {
             let e = self.panels.get(id.0)?;
             let shown = self.panel_shown.get(id)?;
+            let surface = match (&e.surface, e.rects.first()) {
+                (Some(s), Some(Some(rect))) => s.cached(*rect),
+                _ => None,
+            };
+            let focused = match surface {
+                Some(_) => self.focused_surface == Some(*id),
+                None => self.focus.is_some_and(|f| e.views.contains(&f)),
+            };
             Some(PanelShown {
                 kind: e.spec.kind,
                 frame: e.frame,
@@ -583,7 +600,8 @@ impl Editor {
                 title: &e.spec.title,
                 header: &e.spec.header,
                 footer: &e.spec.footer,
-                focused: self.focus.is_some_and(|f| e.views.contains(&f)),
+                focused,
+                surface,
             })
         })
     }
@@ -609,7 +627,7 @@ impl Editor {
         let mut empty = Vec::new();
         for (key, e) in self.panels.iter_mut_keys() {
             e.views.retain(|v| views.contains_key(*v));
-            if e.views.len() != e.spec.panes.len() {
+            if e.surface.is_none() && e.views.len() != e.spec.panes.len() {
                 // A pane's view closed: the panel goes (its other panes
                 // with it).
                 empty.push(PanelId(key));
@@ -691,6 +709,9 @@ impl Editor {
             shown.insert(id, list);
         }
         self.panel_shown = shown;
+        for i in 0..self.panel_order.len() {
+            self.lay_out_surface(self.panel_order[i]);
+        }
         for i in 0..self.panel_panes.len() {
             let (view, rect) = self.panel_panes[i];
             if let Some(v) = self.views.get_mut(view) {

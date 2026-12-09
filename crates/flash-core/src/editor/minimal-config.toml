@@ -107,6 +107,25 @@ del = "picker-delete"
 left = "picker-left"
 right = "picker-right"
 
+# A declarative plugin surface taking keys (ADR-020): unbound printable
+# keys are typed into its focused input; any other unbound key goes to
+# the surface's owner.
+[keys.surface]
+down = "ui-select-next"
+"C-n" = "ui-select-next"
+up = "ui-select-previous"
+"C-p" = "ui-select-previous"
+pagedown = "ui-page-down"
+pageup = "ui-page-up"
+home = "ui-select-first"
+end = "ui-select-last"
+ret = "ui-activate"
+tab = "ui-focus-next"
+"S-tab" = "ui-focus-previous"
+backspace = "ui-backspace"
+esc = "ui-escape"
+"C-c" = "ui-escape"
+
 [keys.compilation]
 ret = "compile-goto-error"
 R = "recompile"

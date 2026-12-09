@@ -35,6 +35,7 @@ pub mod theme;
 pub mod themes;
 pub mod trace;
 pub mod transaction;
+pub mod ui;
 pub mod width;
 
 #[cfg(test)]
@@ -70,7 +71,7 @@ pub use editor::{
     SIGN_WIDTH, SUGGESTIONS_MAX, SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob,
     SecretSource, SecretValue, CmdlineAppearance, CmdlineFn, ColorSpec, MAX_STATUS_SPANS, SegmentError, SegmentFn,
     StatusSpan, StatuslineContext, StatuslineFn, StatuslineLayout, Separator, ShellAction, ShowAt, SignColumn,
-    Size, StatuslineSeparator, Step, SuggestionKind, TOAST_DEFAULT, TOAST_MAX, Toast, ToastBorder,
+    Size, StatuslineSeparator, Step, SurfaceSpec, UI_EVENT, SuggestionKind, TOAST_DEFAULT, TOAST_MAX, Toast, ToastBorder,
     ToastError, ToastHistoryEntry, ToastIcons, ToastLevel, ToastPosition, View, ViewId,
     ViewOptions, ViewStateError, WordOccurrence, bundled_source, file_lines, key_name, layout_docks, layout_float,
     parse_key, parse_sequence, valid_secret_name,

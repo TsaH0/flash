@@ -75,6 +75,8 @@ pub use panels::{
     PanelSpec, Size, layout_docks, layout_float,
 };
 pub use plugin_io::{IoAnswer, MAX_PLUGIN_TIMERS, SecretValue};
+mod surfaces;
+pub use surfaces::{SurfaceSpec, UI_EVENT};
 mod options;
 mod owner;
 mod pending_input;
@@ -207,6 +209,8 @@ mod override_tests;
 mod owner_tests;
 #[cfg(test)]
 mod panels_tests;
+#[cfg(test)]
+mod surfaces_tests;
 #[cfg(test)]
 mod parity_tests;
 #[cfg(test)]
@@ -548,6 +552,8 @@ pub struct Editor {
     panels: slots::Slots<panels::PanelEntry>,
     panel_order: Vec<PanelId>,
     panel_panes: Vec<(ViewId, Rect)>,
+    /// The declarative surface that takes the keys (ADR-020).
+    focused_surface: Option<PanelId>,
     /// Terminal buffers' screens (Stage 13d-2).
     terminals: slotmap::SecondaryMap<DocumentId, crate::term::TermScreen>,
     panel_shown: rustc_hash::FxHashMap<PanelId, Vec<(ViewId, Option<Rect>)>>,
@@ -688,6 +694,7 @@ impl Editor {
             panels: slots::Slots::default(),
             panel_order: Vec::new(),
             panel_panes: Vec::new(),
+            focused_surface: None,
             terminals: slotmap::SecondaryMap::new(),
             panel_shown: rustc_hash::FxHashMap::default(),
             completion_accepted: false,
@@ -1883,6 +1890,9 @@ impl Editor {
             KeyCode::Char(c) if !key.modifiers.ctrl && !key.modifiers.alt => Some(c),
             _ => None,
         };
+        if mode == ModeId::SURFACE {
+            return self.surface_key(key);
+        }
         match printable {
             Some(c) if mode == ModeId::PICKER => {
                 let mut buf = [0; 4];
@@ -2233,6 +2243,8 @@ impl Editor {
     fn focus_to(&mut self, view: Option<ViewId>) {
         let moved = self.focus != view;
         if moved {
+            // A view taking the focus takes the keys from a surface.
+            self.focused_surface = None;
             self.keymap.cancel();
             self.count = None;
             self.selected_register = None;

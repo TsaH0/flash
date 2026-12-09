@@ -55,6 +55,10 @@ impl ModeId {
     /// A terminal pane taking keys (Stage 13d-2 D7): an unbound key goes
     /// to the program as bytes.
     pub const TERMINAL: ModeId = ModeId::at(8);
+    /// A declarative UI surface taking keys (ADR-020): an unbound
+    /// printable key types into its focused input, any other goes to its
+    /// owner.
+    pub const SURFACE: ModeId = ModeId::at(9);
 
     /// The ID at `index`, generation 0 (built-ins; tests).
     pub(crate) const fn at(index: u32) -> ModeId {
@@ -311,6 +315,7 @@ impl Editor {
                 },
                 CursorShape::Block,
             ),
+            ("surface", ModeFlags::default(), CursorShape::Bar),
         ];
         for (i, (name, flags, cursor)) in modes.into_iter().enumerate() {
             let id = self.register_mode(name, Owner::BUILTIN, flags, cursor);
@@ -318,13 +323,14 @@ impl Editor {
         }
     }
 
-    /// The mode keys resolve in: the prompt's while one is open, else the
-    /// focused view's.
+    /// The mode keys resolve in: the prompt's while one is open, the
+    /// picker's, a focused surface's, else the focused view's.
     pub fn input_mode(&self) -> ModeId {
         match &self.prompt {
             Some(p) if p.kind().is_question() => ModeId::QUESTION,
             Some(_) => ModeId::PROMPT,
             None if self.picker.is_some() => ModeId::PICKER,
+            None if self.focused_surface.is_some() => ModeId::SURFACE,
             None => self
                 .focus
                 .and_then(|v| self.views.get(v))
