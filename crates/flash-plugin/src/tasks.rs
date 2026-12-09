@@ -265,6 +265,26 @@ impl Tasks {
         Ok(ticket)
     }
 
+    /// Task `id` waits on `ticket`, one the editor gave (a pending service
+    /// answer, ADR-019): as on its own tickets, after the caps' checks.
+    pub(crate) fn wait_on(&mut self, id: u64, ticket: u64) -> mlua::Result<()> {
+        let owner = self
+            .list
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.owner)
+            .ok_or_else(|| mlua::Error::runtime("only in a task"))?;
+        if self.outstanding(owner) >= MAX_REQUESTS {
+            return Err(mlua::Error::runtime(format!(
+                "at most {MAX_REQUESTS} requests per plugin"
+            )));
+        }
+        if let Some(t) = self.list.iter_mut().find(|t| t.id == id) {
+            t.waiting = Some(ticket);
+        }
+        Ok(())
+    }
+
     /// The answer for `owner`'s `ticket`: its task is queued to resume
     /// with it. An answer no task waits on is dropped.
     pub(crate) fn deliver(&mut self, owner: Owner, ticket: u64, answer: IoAnswer) {

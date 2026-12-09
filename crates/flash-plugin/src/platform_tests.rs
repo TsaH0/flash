@@ -648,6 +648,70 @@ fn fs_calls_yield_and_need_a_task() {
 }
 
 #[test]
+fn a_task_awaits_a_core_service_answer_as_it_does_a_file_call() {
+    use flash_core::fsjob::{FsOpKind, FsResult};
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "p",
+        r#"local ed = ...
+        ed:command("outside", "", function(ed)
+            local r = ed:service("core.fs").read(ed, "/d/a")
+            ed:notify(type(r) .. " " .. type(r.ticket))
+        end)
+        ed:command("read", "", function(ed)
+            ed:task(function(ed)
+                local fs = ed:service("core.fs")
+                local text = fs.read(ed, "/d/a")
+                local missing, why = fs.read(ed, "/d/b")
+                local out = ed:service("core.proc").run(ed, { "true" })
+                ed:notify(type(text) .. " " .. text .. " " .. tostring(missing) .. " " .. why
+                    .. " " .. type(out))
+            end)
+        end)"#,
+    )
+    .unwrap();
+    // `core.proc` runs only what the caller may run.
+    ed.set_plugin_source(h.owner("p").unwrap(), "/cfg/p.luau");
+    ed.load_config(
+        "test",
+        Some("[plugins.p]\npath = \"/cfg/p.luau\"\nallow = [\"run:true\"]\n"),
+    );
+    // Outside a task, the ticket (as before).
+    assert_eq!(run(&mut ed, "outside"), "table number");
+    drop(ed.take_requests());
+    run(&mut ed, "read");
+    let answer = |op: &flash_core::PluginIoOp| match op {
+        flash_core::PluginIoOp::Fs(FsOpKind::Read { path, .. }) if path == Path::new("/d/a") => {
+            flash_core::IoAnswer::Fs(FsResult::Text("contents".into()))
+        }
+        flash_core::PluginIoOp::Fs(FsOpKind::Read { .. }) => {
+            flash_core::IoAnswer::Fs(FsResult::Err("not found".into()))
+        }
+        flash_core::PluginIoOp::Run(job) if job.cmd == ["true"] => {
+            flash_core::IoAnswer::Run(Ok(flash_core::procjob::RunOutput {
+                code: Some(0),
+                signal: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                timed_out: false,
+                truncated: false,
+                ms: 1,
+            }))
+        }
+        other => panic!("{other:?}"),
+    };
+    let mut asked = 0;
+    for _ in 0..4 {
+        h.resume_due(&mut ed, FRAME);
+        asked += answer_io(&mut h, &mut ed, answer);
+    }
+    assert_eq!(asked, 3, "one request a call");
+    assert_eq!(ed.message(), "string contents nil not found table");
+}
+
+#[test]
 fn an_exact_path_goes_back_exactly() {
     use flash_core::fsjob::FsOpKind;
     let (mut ed, _) = editor("abc");

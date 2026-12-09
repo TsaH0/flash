@@ -282,15 +282,19 @@ pub(crate) fn from_service(lua: &Lua, ed: &Editor, v: &ServiceValue) -> mlua::Re
 }
 
 /// A frozen table calling `desc`'s methods through the editor's registry
-/// (`svc.method(ed, ...)`): one value back, or `{ticket = n}` for an
-/// asynchronous method's pending answer; an error raises.
+/// (`svc.method(ed, ...)`): one value back, or an error raised. An
+/// asynchronous method's pending answer is awaited in a task (the task
+/// waits on the answer's ticket, as on `ed:fs_read`, and gets what that
+/// call would return), and outside one is `{ticket = n}`.
 fn proxy(lua: &Lua, desc: &ServiceDescriptor) -> mlua::Result<Table> {
     let out = lua.create_table()?;
+    let awaiting = awaiting(lua)?;
     for m in &desc.methods {
         let service = desc.name.clone();
         let major = desc.version.0;
         let method = m.name.clone();
-        let f = lua.create_function(move |lua, args: MultiValue| {
+        // `(pending, value)`: the Luau around it yields on a pending one.
+        let raw = lua.create_function(move |lua, args: MultiValue| {
             let mut args = args;
             let first = args.pop_front().unwrap_or(Value::Nil);
             let ed = live_editor(lua, &first)?;
@@ -302,20 +306,47 @@ fn proxy(lua: &Lua, desc: &ServiceDescriptor) -> mlua::Result<Table> {
                 let result = e.call_service(&service, major, &method, ServiceValue::List(list));
                 crate::boundary::noted(lua, e.take_service_effects());
                 match result {
-                    Ok(ServiceOutcome::Ready(v)) => from_service(lua, e, &v),
+                    Ok(ServiceOutcome::Ready(v)) => Ok((false, from_service(lua, e, &v)?)),
                     Ok(ServiceOutcome::Pending(ticket)) => {
+                        let shared = shared_of(lua)?;
+                        if let Some(task) = shared.current_task.get() {
+                            shared.tasks.borrow_mut().wait_on(task, ticket.0)?;
+                            return Ok((true, Value::Number(ticket.0 as f64)));
+                        }
                         let t = lua.create_table()?;
                         t.raw_set("ticket", ticket.0)?;
-                        Ok(Value::Table(t))
+                        Ok((false, Value::Table(t)))
                     }
                     Err(e) => Err(err(format!("service {service}.{method}: {e}"))),
                 }
             })?
         })?;
-        out.raw_set(m.name.as_str(), f)?;
+        out.raw_set(m.name.as_str(), awaiting.call::<Function>(raw)?)?;
     }
     out.set_readonly(true);
     Ok(out)
+}
+
+/// Wraps a proxy's `(pending, value)` function: a pending answer yields
+/// the task (a Rust function cannot yield through mlua's safe API).
+const AWAIT: &str = r#"local raw = ...
+return function(...)
+    local pending, v = raw(...)
+    if pending then
+        return coroutine.yield(v)
+    end
+    return v
+end"#;
+
+/// The function making [`AWAIT`] wrappers, made once per VM.
+fn awaiting(lua: &Lua) -> mlua::Result<Function> {
+    const KEY: &str = "flash.service_await";
+    if let Ok(f) = lua.named_registry_value::<Function>(KEY) {
+        return Ok(f);
+    }
+    let f = lua.load(AWAIT).set_name("=service").into_function()?;
+    lua.set_named_registry_value(KEY, f.clone())?;
+    Ok(f)
 }
 
 /// `ed:provide`'s optional version: a major number, or `{major, minor}`.
