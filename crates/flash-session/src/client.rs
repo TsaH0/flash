@@ -7,6 +7,7 @@ use std::path::Path;
 use flash_core::editor::{ClientId, ClientMode, Event};
 
 use crate::auth::{SessionPaths, Token};
+use crate::frame::{self, FrameError, SurfaceDiff, SurfaceFrame};
 use crate::protocol::{
     self, ClientKind, ClientMsg, Hello, KIND_CONTROL, KIND_FRAME, PROTOCOL_VERSION, ServerMsg,
     Welcome,
@@ -38,11 +39,12 @@ impl From<io::Error> for ConnectError {
 }
 
 /// What a server sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
     Control(ServerMsg),
-    /// An encoded frame.
-    Frame(Vec<u8>),
+    /// A frame, already applied to [`SessionClient::frame`]; its size on
+    /// the wire.
+    Frame(SurfaceDiff, usize),
 }
 
 /// A client attached to a session.
@@ -51,6 +53,7 @@ pub struct SessionClient {
     write: UnixStream,
     welcome: Welcome,
     next_ping: u64,
+    frame: SurfaceFrame,
 }
 
 impl SessionClient {
@@ -90,6 +93,7 @@ impl SessionClient {
                 write,
                 welcome,
                 next_ping: 1,
+                frame: SurfaceFrame::default(),
             }),
             ServerMsg::Refused { reason } | ServerMsg::Closed { reason } => {
                 Err(ConnectError::Refused(reason))
@@ -127,7 +131,11 @@ impl SessionClient {
             return Ok(None);
         };
         Ok(Some(match kind {
-            KIND_FRAME => Incoming::Frame(payload),
+            KIND_FRAME => {
+                let diff = frame::decode(&payload).map_err(invalid)?;
+                self.frame.apply(&diff).map_err(invalid)?;
+                Incoming::Frame(diff, payload.len())
+            }
             KIND_CONTROL => Incoming::Control(protocol::decode_control(kind, &payload)?),
             _ => {
                 return Err(io::Error::new(
@@ -136,6 +144,11 @@ impl SessionClient {
                 ));
             }
         }))
+    }
+
+    /// The screen as the frames received so far draw it.
+    pub fn frame(&self) -> &SurfaceFrame {
+        &self.frame
     }
 
     /// Waits until the server handled every message sent so far; returns
@@ -179,4 +192,8 @@ impl SessionClient {
     pub fn into_split(self) -> (UnixStream, UnixStream, Welcome) {
         (self.read, self.write, self.welcome)
     }
+}
+
+fn invalid(e: FrameError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e)
 }

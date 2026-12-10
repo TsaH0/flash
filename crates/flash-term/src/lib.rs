@@ -21,4 +21,4 @@ pub mod terminal;
 
 pub use emit::Strategy;
 pub use input::convert;
-pub use render::Renderer;
+pub use render::{Overlay, OverlayKind, Renderer};

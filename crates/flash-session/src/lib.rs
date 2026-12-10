@@ -6,12 +6,16 @@
 //! - [`server`]: [`SessionServer`], the loop that owns the editor and a
 //!   [`Backend`] (the frontend's plugins and workers) and multiplexes the
 //!   clients' input with the workers' events.
+//! - [`frame`]: frames as semantic surface diffs, made per client.
 //! - [`client`]: [`SessionClient`], one connection to a server.
 
 #![forbid(unsafe_code)]
 
 pub mod auth;
 pub mod client;
+pub mod frame;
+#[cfg(test)]
+mod frame_tests;
 pub mod protocol;
 pub mod server;
 #[cfg(test)]

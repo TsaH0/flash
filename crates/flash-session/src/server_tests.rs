@@ -269,3 +269,77 @@ fn following_and_independent_clients_keep_their_layouts_apart() {
     g.sync().unwrap();
     let _ = s.stop();
 }
+
+/// Client `id`'s screen as the server composes it now.
+fn composed_for(s: &Session, id: ClientId) -> flash_term::grid::Grid {
+    s.handle
+        .call(move |ed, _| {
+            ed.with_client(id, |ed| {
+                let mut r = flash_term::Renderer::new();
+                r.compose_grid(ed, 0, false);
+                r.composed().clone()
+            })
+            .unwrap()
+        })
+        .unwrap()
+}
+
+fn rebuilt(c: &SessionClient) -> flash_term::grid::Grid {
+    let mut g = flash_term::grid::Grid::default();
+    c.frame().compose_into(&mut g);
+    g
+}
+
+#[test]
+fn each_client_rebuilds_its_own_screen_from_the_frames_it_is_sent() {
+    let s = Session::start("alpha\nbeta\n");
+    let mut a = s.connect(ClientMode::Following);
+    let mut b = SessionClient::connect(
+        &s.paths,
+        ClientKind::Terminal,
+        (50, 12),
+        ClientMode::Independent,
+    )
+    .unwrap();
+    a.sync().unwrap();
+    b.sync().unwrap();
+    assert_eq!(rebuilt(&a), composed_for(&s, a.id()));
+    assert_eq!(rebuilt(&b), composed_for(&s, b.id()));
+    assert_eq!(b.frame().screen, (50, 12));
+    // A prompt on a is a's: b's frame has the status line still.
+    press(&mut a, "i Q esc :");
+    a.sync().unwrap();
+    b.sync().unwrap();
+    let roles = |c: &SessionClient| -> Vec<crate::frame::SurfaceRole> {
+        c.frame()
+            .surfaces
+            .values()
+            .map(|s| s.role.clone())
+            .collect()
+    };
+    assert!(roles(&a).contains(&crate::frame::SurfaceRole::Cmdline));
+    assert!(roles(&b).contains(&crate::frame::SurfaceRole::Statusline));
+    assert!(!roles(&b).contains(&crate::frame::SurfaceRole::Cmdline));
+    assert_eq!(rebuilt(&a), composed_for(&s, a.id()));
+    assert_eq!(rebuilt(&b), composed_for(&s, b.id()));
+    // The edit shows on b's own view of the document.
+    let text: String = (0..12)
+        .map(|y| {
+            rebuilt(&b)
+                .row(y)
+                .iter()
+                .map(|c| c.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect();
+    assert!(text.contains("Qalpha"), "{text}");
+    // A resize is the resized client's alone.
+    b.send(&crate::protocol::ClientMsg::Resize { cols: 70, rows: 15 })
+        .unwrap();
+    b.sync().unwrap();
+    assert_eq!(b.frame().screen, (70, 15));
+    assert_eq!(rebuilt(&b), composed_for(&s, b.id()));
+    a.sync().unwrap();
+    assert_eq!(a.frame().screen, (80, 24));
+    let _ = s.stop();
+}

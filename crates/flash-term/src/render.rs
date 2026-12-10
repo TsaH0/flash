@@ -83,6 +83,29 @@ struct Scratch {
     decorations: Vec<Decoration>,
     /// Decorations collected this frame, over all spans.
     decorated: usize,
+    /// Where this frame drew its overlays.
+    overlays: Vec<Overlay>,
+}
+
+/// What an [`Overlay`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverlayKind {
+    /// Hover text or completion, near the cursor.
+    Popup,
+    /// The toasts above the status line.
+    Toasts,
+    Picker,
+    /// The command line's suggestion menu.
+    Menu,
+}
+
+/// Where a frame drew something over the views (ADR-022: a session
+/// sends it as a surface of its own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overlay {
+    pub kind: OverlayKind,
+    /// The bounds of the cells it wrote.
+    pub rect: Rect,
 }
 
 /// A decorated byte range and the style it is drawn in (Stage 8).
@@ -137,6 +160,37 @@ impl Renderer {
     /// What the last frame wrote.
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// The grid [`compose_grid`](Self::compose_grid) composed last.
+    pub fn composed(&self) -> &Grid {
+        &self.next
+    }
+
+    /// Where the last composed frame drew its popup, toasts, picker and
+    /// command-line menu, in drawing order.
+    pub fn overlays(&self) -> &[Overlay] {
+        &self.scratch.overlays
+    }
+
+    /// The bytes that bring the terminal from the last frame to `grid`,
+    /// with the cursor at `cursor`: for a frontend that is sent its grid
+    /// rather than an editor (a session client, ADR-022).
+    pub fn frame_grid(&mut self, grid: &Grid, cursor: Option<CursorState>) -> &[u8] {
+        self.buf.clear();
+        if grid.width() == 0 || grid.height() == 0 {
+            self.shown_valid = false;
+            self.stats = Stats::default();
+            return &self.buf;
+        }
+        self.next.clone_from(grid);
+        let prev = self.shown_valid.then_some(&self.shown);
+        self.stats = self
+            .emitter
+            .frame(&mut self.buf, prev, &self.next, cursor, self.strategy);
+        std::mem::swap(&mut self.next, &mut self.shown);
+        self.shown_valid = true;
+        &self.buf
     }
 
     /// The bytes that bring the terminal from the last frame to `editor`'s
@@ -290,17 +344,25 @@ fn compose(
     if let Some(at) = draw_panels(grid, scratch, editor, use_layout, &ui, height) {
         cursor = Some(at);
     }
+    scratch.overlays.clear();
     // The popup over the text, near the focused view's cursor (Stage 10).
     if let Some(at) = cursor {
+        grid.begin_region();
         draw_popup(grid, editor, at, (width, height.saturating_sub(1)), &ui);
+        note_overlay(grid, scratch, OverlayKind::Popup);
     }
     let text_rows = height.saturating_sub(1);
     if !skip_toasts {
         // Toasts above the status line, newest lowest (Stage 13c D3).
+        grid.begin_region();
         draw_toasts(grid, editor, (width, text_rows), &ui);
+        note_overlay(grid, scratch, OverlayKind::Toasts);
     }
     // The picker over the views (Stage 11c-2); the cursor on its query.
-    if let Some((x, y)) = picker::draw_picker(grid, editor, (width, text_rows), &ui) {
+    grid.begin_region();
+    let picked = picker::draw_picker(grid, editor, (width, text_rows), &ui);
+    note_overlay(grid, scratch, OverlayKind::Picker);
+    if let Some((x, y)) = picked {
         draw_bottom(
             grid,
             editor,
@@ -321,7 +383,9 @@ fn compose(
     // on the bottom row. The plugin's appearance is asked once a frame.
     let appearance = editor.prompt().and_then(|p| editor.cmdline_appearance(p));
     if editor.prompt().is_some() {
+        grid.begin_region();
         cmdline::draw_menu(grid, editor, appearance.as_ref(), (width, text_rows), &ui);
+        note_overlay(grid, scratch, OverlayKind::Menu);
     }
     draw_bottom(
         grid,
@@ -333,6 +397,14 @@ fn compose(
         &ui,
         appearance.as_ref(),
     )
+}
+
+/// Ends the region an overlay of `kind` was drawn in, keeping it if it
+/// drew anything.
+fn note_overlay(grid: &mut Grid, scratch: &mut Scratch, kind: OverlayKind) {
+    if let Some(rect) = grid.end_region() {
+        scratch.overlays.push(Overlay { kind, rect });
+    }
 }
 
 /// The last row: the prompt, or the focused view's status line; where
@@ -1027,6 +1099,7 @@ fn draw_view(
         occurrences,
         decorations,
         decorated: collected,
+        ..
     } = scratch;
     let (view, doc) = editor.view_document(id)?;
     // Jump labels shown in this view (Stage 11b-2); none: no allocation.

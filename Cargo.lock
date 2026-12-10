@@ -974,12 +974,15 @@ dependencies = [
 name = "flash-session"
 version = "0.1.0"
 dependencies = [
+ "compact_str",
  "flash-core",
  "flash-term",
  "proptest",
+ "rustc-hash 2.1.3",
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "slotmap",
  "tempfile",
 ]
 

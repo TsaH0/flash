@@ -318,6 +318,14 @@ pub fn layout_docks(area: Rect, docks: &[&PanelSpec]) -> (Rect, Vec<DockLayout>)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PanelId(pub(crate) SlotKey);
 
+impl PanelId {
+    /// A number naming the panel while it is open, for a frontend's
+    /// own tables (a session's surfaces, ADR-022).
+    pub fn to_u64(self) -> u64 {
+        u64::from(self.0.generation) << 32 | u64::from(self.0.index)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PanelEntry {
     pub(crate) owner: Owner,
@@ -342,6 +350,7 @@ pub(crate) struct PanelEntry {
 /// What the renderer draws of a panel.
 #[derive(Debug, Clone, Copy)]
 pub struct PanelShown<'a> {
+    pub id: PanelId,
     pub kind: PanelKind,
     /// `None`: nothing fits on this screen.
     pub frame: Option<Rect>,
@@ -598,6 +607,7 @@ impl Editor {
                 None => self.focus.is_some_and(|f| e.views.contains(&f)),
             };
             Some(PanelShown {
+                id: *id,
                 kind: e.spec.kind,
                 frame: e.frame,
                 panes: shown,

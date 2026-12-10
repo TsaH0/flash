@@ -27,7 +27,10 @@ use flash_core::document::Timestamp;
 use flash_core::editor::{ClientId, Editor, Event};
 
 use crate::auth::{SessionPaths, Token};
-use crate::protocol::{self, ClientMsg, Hello, KIND_CONTROL, PROTOCOL_VERSION, ServerMsg, Welcome};
+use crate::frame::{self, FrameBuilder, ThemeTable};
+use crate::protocol::{
+    self, ClientMsg, Hello, KIND_CONTROL, KIND_FRAME, PROTOCOL_VERSION, ServerMsg, Welcome,
+};
 
 /// How long a connection has to send its hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -165,6 +168,9 @@ struct Peer {
     writer: Option<JoinHandle<()>>,
     /// Pings answered after this turn's frames.
     pongs: Vec<u64>,
+    /// Composes the client's screen, and what it was last sent.
+    renderer: flash_term::Renderer,
+    frames: FrameBuilder,
 }
 
 impl Peer {
@@ -420,6 +426,8 @@ impl<B: Backend> SessionServer<B> {
             out,
             writer,
             pongs: Vec::new(),
+            renderer: flash_term::Renderer::new(),
+            frames: FrameBuilder::new(),
         };
         peer.send(&ServerMsg::Welcome(Welcome {
             protocol_version: PROTOCOL_VERSION,
@@ -486,8 +494,26 @@ impl<B: Backend> SessionServer<B> {
         true
     }
 
-    /// Sends each client what changed on its screen.
-    fn paint(&mut self) {}
+    /// Sends each client what changed on its screen: its frame composed
+    /// as that client, diffed with the last one it was sent.
+    fn paint(&mut self) {
+        if self.peers.is_empty() {
+            return;
+        }
+        let theme = ThemeTable::of(&self.editor);
+        for peer in &mut self.peers {
+            let (renderer, frames) = (&mut peer.renderer, &mut peer.frames);
+            let diff = self.editor.with_client(peer.id, |ed| {
+                let cursor = renderer.compose_grid(ed, 0, false)?.1;
+                let grid = renderer.composed();
+                let placed = frame::place(ed, (grid.width(), grid.height()), renderer.overlays());
+                frames.diff(grid, &placed, &theme, cursor)
+            });
+            if let Ok(Some(diff)) = diff {
+                let _ = peer.out.send((KIND_FRAME, frame::encode(&diff)));
+            }
+        }
+    }
 
     fn answer_pings(&mut self) {
         for peer in &mut self.peers {

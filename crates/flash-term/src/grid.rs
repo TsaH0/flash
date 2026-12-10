@@ -41,12 +41,26 @@ impl Cell {
 }
 
 /// A `width` × `height` screen of cells, row-major.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Grid {
     width: u16,
     height: u16,
     cells: Vec<Cell>,
+    /// While a region is recorded ([`begin_region`](Grid::begin_region)):
+    /// the bounds of the cells written so far, `(x0, y0, x1, y1)`
+    /// exclusive at the end.
+    region: Option<Option<(u16, u16, u16, u16)>>,
 }
+
+/// Grids are equal when their cells are: a region being recorded is not
+/// part of what they show.
+impl PartialEq for Grid {
+    fn eq(&self, other: &Grid) -> bool {
+        self.width == other.width && self.height == other.height && self.cells == other.cells
+    }
+}
+
+impl Eq for Grid {}
 
 impl Grid {
     pub fn new(width: u16, height: u16) -> Grid {
@@ -86,6 +100,45 @@ impl Grid {
         let w = usize::from(self.width);
         let start = usize::from(y) * w;
         &self.cells[start..start + w]
+    }
+
+    /// Row `y`'s cells, to write as they are: no wide grapheme is
+    /// repaired (a frontend rebuilding a grid cell by cell, ADR-022).
+    pub fn row_mut(&mut self, y: u16) -> &mut [Cell] {
+        let w = usize::from(self.width);
+        let start = usize::from(y) * w;
+        &mut self.cells[start..start + w]
+    }
+
+    /// Starts recording which cells are written (ADR-022: where an
+    /// overlay was drawn).
+    pub fn begin_region(&mut self) {
+        self.region = Some(None);
+    }
+
+    /// Stops recording; the bounds of the cells written since
+    /// [`begin_region`](Self::begin_region), `None` if none were.
+    pub fn end_region(&mut self) -> Option<flash_core::editor::Rect> {
+        let (x0, y0, x1, y1) = self.region.take().flatten()?;
+        Some(flash_core::editor::Rect {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        })
+    }
+
+    /// Notes cells `x..right` of row `y` as written, while recording.
+    #[inline]
+    fn note(&mut self, x: u16, y: u16, right: u16) {
+        if let Some(region) = &mut self.region
+            && x < right
+        {
+            *region = Some(match *region {
+                None => (x, y, right, y + 1),
+                Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(right), y1.max(y + 1)),
+            });
+        }
     }
 
     #[inline]
@@ -194,6 +247,9 @@ impl Grid {
     /// an Indic conjunct can be three or more).
     #[inline]
     fn set(&mut self, x: u16, y: u16, cell: Cell) {
+        if self.region.is_some() {
+            self.note(x, y, x + 1);
+        }
         let i = self.index(x, y);
         let row_start = self.index(0, y);
         let row_end = row_start + usize::from(self.width);
@@ -231,6 +287,7 @@ impl Grid {
         if y >= self.height {
             return;
         }
+        self.note(x, y, right.min(self.width));
         for cx in x..right.min(self.width) {
             let i = usize::from(y) * usize::from(self.width) + usize::from(cx);
             if let Some(cell) = self.cells.get_mut(i) {
@@ -246,6 +303,7 @@ impl Grid {
         if y >= self.height {
             return;
         }
+        self.note(x, y, right.min(self.width));
         for cx in x..right.min(self.width) {
             let i = usize::from(y) * usize::from(self.width) + usize::from(cx);
             if let Some(cell) = self.cells.get_mut(i)

@@ -11,6 +11,10 @@ flash-core.workspace = true
 flash-term.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Frames: cells' graphemes, surface ids by key, views' ids.
+compact_str.workspace = true
+rustc-hash.workspace = true
+slotmap.workspace = true
 # The session directory's owner (`getuid`) when there is no runtime dir.
 rustix = { workspace = true, features = ["process"] }
 
