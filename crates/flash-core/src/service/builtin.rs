@@ -4,7 +4,8 @@
 //! later: the call queues the same plugin I/O request a runtime's own
 //! file and process calls queue, after the gate checked the grant, and the
 //! answer comes back to the calling owner as an [`IoAnswer`] for the
-//! ticket. `core.ui` (ADR-020) registers here too; it lives in `ui.rs`.
+//! ticket. `core.ui` (ADR-020) and `core.language` (ADR-021) register
+//! here too; they live in `ui.rs` and `language.rs`.
 //!
 //! [`IoAnswer`]: crate::IoAnswer
 
@@ -77,6 +78,10 @@ pub(crate) fn register(editor: &mut Editor) {
         (fs, Arc::new(Files)),
         (proc, Arc::new(Programs)),
         (super::ui::descriptor(), Arc::new(super::ui::Ui)),
+        (
+            super::language::descriptor(),
+            Arc::new(super::language::Language),
+        ),
     ] {
         let done = editor.register_service(desc, handler);
         debug_assert!(done.is_ok(), "the core's services register: {done:?}");

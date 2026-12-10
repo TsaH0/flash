@@ -118,6 +118,10 @@ pub(crate) struct DocLsp {
     pub(crate) resolve_provider: bool,
     /// Semantic tokens, folding and linked editing (ADR-021).
     pub(crate) features: ServerFeatures,
+    /// When semantic tokens and folding ranges are next asked for (after
+    /// typing pauses), and the revision they were last asked at.
+    pub(crate) refresh_due: Option<crate::document::Timestamp>,
+    pub(crate) refreshed: Option<Revision>,
 }
 
 impl DocLsp {
@@ -142,6 +146,8 @@ impl DocLsp {
             trigger_characters: Vec::new(),
             resolve_provider: false,
             features: ServerFeatures::default(),
+            refresh_due: None,
+            refreshed: None,
         }
     }
 

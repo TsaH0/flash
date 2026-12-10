@@ -34,6 +34,7 @@
 //! [`ServiceError::ProviderWithdrawn`].
 
 mod builtin;
+mod language;
 mod ui;
 #[cfg(test)]
 mod tests;
@@ -52,6 +53,7 @@ pub(crate) use builtin::register as register_builtin;
 pub use builtin::{CORE_BUFFER, CORE_FS, CORE_PROC};
 /// Names and map keys (re-exported for the runtimes' bridges).
 pub use compact_str::CompactString as Name;
+pub use language::CORE_LANGUAGE;
 pub use ui::CORE_UI;
 
 /// How deep a value may nest (lists and maps in lists and maps).

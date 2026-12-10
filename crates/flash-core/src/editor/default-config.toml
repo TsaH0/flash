@@ -929,6 +929,9 @@ esc = "prompt-no"
 "syntax.module" = { fg = "yellow" }
 "syntax.namespace" = { fg = "yellow" }
 "syntax.tag" = { fg = "red" }
+# Semantic tokens (ADR-021): drawn over a token's own style.
+"syntax.deprecated" = "strike"
+"syntax.unsafe" = "underline"
 
 # Language servers (Stage 10, DECISIONS 061). Nothing starts unless the
 # user's config sets `lsp = true` in [options]. `roots`: files that mark

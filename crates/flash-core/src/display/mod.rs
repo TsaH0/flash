@@ -544,6 +544,42 @@ impl DisplayLayers {
         Ok(id)
     }
 
+    /// Adds several folds at once (one rebuild): all, or none if any
+    /// range is invalid or they do not fit.
+    pub fn add_folds(
+        &mut self,
+        text: &Text,
+        owner: Owner,
+        folds: Vec<(Range<usize>, Option<StyledText>, bool)>,
+    ) -> Result<Vec<FoldId>, DisplayError> {
+        if let Some((range, ..)) = folds.iter().find(|(r, ..)| {
+            r.start > r.end
+                || text.check_offset(r.start).is_err()
+                || text.check_offset(r.end).is_err()
+        }) {
+            return Err(DisplayError::InvalidRange(range.clone()));
+        }
+        if self.folds.len() + folds.len() > MAX_DISPLAY_ITEMS {
+            return Err(DisplayError::Full);
+        }
+        let mut ids = Vec::with_capacity(folds.len());
+        for (range, placeholder, collapsed) in folds {
+            let id = FoldId(self.next());
+            ids.push(id);
+            self.folds.push(Fold {
+                id,
+                owner,
+                range,
+                placeholder: placeholder.unwrap_or_else(|| StyledText::new(FOLD_PLACEHOLDER, None)),
+                collapsed,
+            });
+        }
+        if !ids.is_empty() {
+            self.rebuild(text);
+        }
+        Ok(ids)
+    }
+
     pub fn remove_fold(&mut self, text: &Text, id: FoldId) -> bool {
         let before = self.folds.len();
         self.folds.retain(|f| f.id != id);
@@ -807,7 +843,7 @@ impl DisplayLayers {
 
 /// The first and last lines of a fold's range. An end at a line's start
 /// (past its predecessor's terminator) holds none of that line.
-fn fold_lines(text: &Text, range: &Range<usize>) -> (usize, usize) {
+pub(crate) fn fold_lines(text: &Text, range: &Range<usize>) -> (usize, usize) {
     let a = text.line_of_offset(range.start).unwrap_or(0);
     let mut b = text.line_of_offset(range.end).unwrap_or(a);
     if b > a && text.line_start(b).is_ok_and(|s| s == range.end) {

@@ -50,6 +50,7 @@ impl Editor {
             self.timer_deadline(),
             self.toast_deadline(),
             self.pending_keys_deadline(),
+            self.language_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -79,6 +80,7 @@ impl Editor {
         fx.yank_flash |= yank_flash;
         fx.message |= self.fire_toasts(now);
         self.fire_pending_keys(now);
+        self.fire_language(now);
         fx.cursor_word |= self.fire_occurrence(now);
         let Some(a) = self.auto_completion.take_if(|a| a.due <= now) else {
             return fx;

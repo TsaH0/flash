@@ -192,6 +192,7 @@ impl Editor {
             if self.popup.as_ref().is_some_and(|p| p.doc == doc) {
                 self.close_popup();
             }
+            self.clear_lsp_language(doc);
         }
         let Some(document) = self.documents.get_mut(doc) else {
             return;
@@ -240,7 +241,8 @@ impl Editor {
         lsp.trigger_characters.clear();
         lsp.resolve_provider = false;
         lsp.features = crate::lsp::ServerFeatures::default();
-        self.clear_diagnostics(doc)
+        let fx = self.clear_lsp_language(doc);
+        self.clear_diagnostics(doc).or(fx)
     }
 
     /// Records the server's completion capabilities for `doc` on `session`
@@ -273,7 +275,11 @@ impl Editor {
         if let Some(lsp) = self.documents.get_mut(doc).and_then(|d| d.lsp_state_mut())
             && lsp.session == Some(session)
         {
+            let offered = features.semantic_tokens.is_some() || features.folding_ranges;
             lsp.features = features;
+            if offered {
+                self.refresh_language_now(doc);
+            }
         }
         Effects::default()
     }
@@ -291,7 +297,8 @@ impl Editor {
         if lsp.session.take().is_none() {
             return Effects::default();
         }
-        self.clear_diagnostics(doc)
+        let fx = self.clear_lsp_language(doc);
+        self.clear_diagnostics(doc).or(fx)
     }
 
     /// Session `session` ended for `doc` (its server crashed, stopped, or
@@ -306,7 +313,8 @@ impl Editor {
             return Effects::default();
         }
         lsp.session = None;
-        self.clear_diagnostics(doc)
+        let fx = self.clear_lsp_language(doc);
+        self.clear_diagnostics(doc).or(fx)
     }
 
     /// Installs a diagnostics batch as markers in the `lsp` namespace,
@@ -612,6 +620,7 @@ impl Editor {
                 });
             }
         }
+        self.schedule_language_refresh();
     }
 }
 
@@ -719,6 +728,11 @@ impl Editor {
         if self.lsp_resolve.iter().any(|r| r.id == reply.id) {
             return self.handle_resolve_reply(reply);
         }
+        // Semantic tokens, folding and linked ranges (ADR-021).
+        let reply = match self.background_reply(reply) {
+            Ok(answered) => return answered,
+            Err(reply) => reply,
+        };
         // A plugin's call is answered to its task (Stage 13c).
         let Some(reply) = self.plugin_lsp_reply(reply) else {
             return (Effects::default(), ReplyOutcome::Stale);

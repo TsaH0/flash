@@ -56,6 +56,7 @@ mod indent;
 mod jumps;
 mod keymap;
 mod labels;
+mod language;
 mod lsp;
 mod macros;
 mod markers;
@@ -131,6 +132,7 @@ pub use keymap::{
     parse_key, parse_sequence,
 };
 pub use labels::{FIND_LABEL_ALPHABET, JUMP_LABEL_ALPHABET, JumpLabels};
+pub use language::{LanguageError, PluginSpan, REFRESH_DELAY};
 pub use lsp::{LSP_NAMESPACE, LineDiagnostic};
 pub use display::DisplayApiError;
 pub use markers::{MARK_NAMESPACE, MARK_SCOPE, MarkerApiError};
@@ -191,6 +193,8 @@ mod line_keys_tests;
 mod local_keys_tests;
 #[cfg(test)]
 mod lsp_calls_tests;
+#[cfg(test)]
+mod language_tests;
 #[cfg(test)]
 mod lsp_tests;
 #[cfg(test)]
@@ -502,6 +506,12 @@ pub struct Editor {
     lsp_call: Option<lsp::PendingCall>,
     /// In-flight `completionItem/resolve` (for lazy auto-imports & details).
     lsp_resolve: Vec<lsp::PendingResolve>,
+    /// Semantic tokens, folding and linked editing calls (ADR-021), when
+    /// the next refresh is due, and the owner of folds made from folding
+    /// ranges.
+    lsp_background: Vec<language::PendingBackground>,
+    language_due: Option<crate::document::Timestamp>,
+    fold_ranges_owner: Option<Owner>,
     popup: Option<crate::lsp::Popup>,
     lsp_goto: Option<lsp::PendingGoto>,
     /// A command waiting for the next key (`f`, `r`; Stage 11b-1).
@@ -667,6 +677,9 @@ impl Editor {
             next_lsp_attachment: 1,
             lsp_call: None,
             lsp_resolve: Vec::new(),
+            lsp_background: Vec::new(),
+            language_due: None,
+            fold_ranges_owner: None,
             popup: None,
             lsp_goto: None,
             pending_input: None,
@@ -1696,6 +1709,8 @@ impl Editor {
         // Typing in insert mode (re)starts auto-completion's pause; any
         // other key or a paste ends it.
         self.note_auto_completion(event, fx.text);
+        // Typing in a linked range asks for the ranges to mirror it to.
+        self.note_linked_editing(event, fx.text);
         // A move, an edit or a mode change hides the cursor word's
         // occurrences and starts their pause again.
         if fx.selection || fx.mode || fx.text || fx.prompt || fx.picker {

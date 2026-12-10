@@ -96,7 +96,10 @@ fn ready(r: Result<ServiceOutcome, ServiceError>) -> ServiceValue {
 fn the_core_services_are_there_and_reserved() {
     let mut ed = Editor::new_minimal(80, 24);
     let names: Vec<&str> = ed.services().list().map(|d| d.name.as_str()).collect();
-    assert_eq!(names, [CORE_BUFFER, CORE_FS, CORE_PROC, CORE_UI]);
+    assert_eq!(
+        names,
+        [CORE_BUFFER, CORE_FS, CORE_LANGUAGE, CORE_PROC, CORE_UI]
+    );
     let p = plugin(&mut ed, "p", &[]);
     let refused = ed.register_service(desc("core.mine", p, vec![]), echo());
     assert!(matches!(refused, Err(RegisterError::Reserved(_))));
@@ -811,4 +814,71 @@ fn core_ui_opens_updates_and_closes_the_callers_surfaces() {
     let got = ready(call(&mut ed, p, "close_surface", vec![raw]));
     assert_eq!(got, ServiceValue::Bool(false));
     assert_eq!(ed.surfaces().count(), 0);
+}
+
+#[test]
+fn a_plugins_language_data_goes_through_the_core_service() {
+    use crate::semantic::SemanticSource;
+    let mut ed = Editor::new(80, 24);
+    let d = ed.open(Text::from("fn main() {}\n"), None);
+    ed.open_view(d).unwrap();
+    let p = plugin(&mut ed, "p", &[]);
+    let call = |ed: &mut Editor, m: &str, args: Vec<ServiceValue>| {
+        ed.acting_as(p, |ed| ed.call_service(CORE_LANGUAGE, 1, m, list(args)))
+    };
+    let span = |a: i64, b: i64, ty: &str, mods: &[&str]| {
+        list(vec![
+            ServiceValue::Int(a),
+            ServiceValue::Int(b),
+            ServiceValue::str(ty),
+            list(mods.iter().map(|m| ServiceValue::str(m)).collect()),
+        ])
+    };
+    let kept = ready(call(
+        &mut ed,
+        "set_semantic",
+        vec![
+            ServiceValue::Doc(d),
+            list(vec![
+                span(3, 7, "function", &["deprecated"]),
+                span(5, 9, "variable", &[]),
+                span(8, 8, "variable", &[]),
+            ]),
+        ],
+    ));
+    assert_eq!(kept, ServiceValue::Int(1), "overlapping and empty spans go");
+    let source = SemanticSource::Plugin(p);
+    let spans = ed.document(d).unwrap().semantic().source(source).unwrap();
+    assert_eq!((spans[0].start, spans[0].end), (3, 7));
+    assert!(spans[0].modifier.is_some());
+    // Bad arguments are the caller's error.
+    assert!(matches!(
+        call(
+            &mut ed,
+            "set_semantic",
+            vec![ServiceValue::Doc(d), list(vec![span(9, 3, "x", &[])])]
+        ),
+        Err(ServiceError::InvalidArg(_))
+    ));
+    let fold = |a: i64, b: i64, t: &str| {
+        list(vec![
+            ServiceValue::Int(a),
+            ServiceValue::Int(b),
+            ServiceValue::str(t),
+        ])
+    };
+    let kept = ready(call(
+        &mut ed,
+        "set_folds",
+        vec![ServiceValue::Doc(d), list(vec![fold(10, 12, "…")])],
+    ));
+    assert_eq!(kept, ServiceValue::Int(1));
+    assert_eq!(ed.document(d).unwrap().fold_ranges().iter().count(), 1);
+    assert_eq!(
+        ready(call(&mut ed, "clear", vec![ServiceValue::Doc(d)])),
+        ServiceValue::Bool(true)
+    );
+    let doc = ed.document(d).unwrap();
+    assert!(doc.semantic().spans().is_empty());
+    assert_eq!(doc.fold_ranges().iter().count(), 0);
 }

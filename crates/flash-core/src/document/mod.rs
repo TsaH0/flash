@@ -175,6 +175,10 @@ pub struct Document {
     markers: Markers,
     /// Inlays, folds and blocks (ADR-015); they follow the edits too.
     display: DisplayLayers,
+    /// Semantic highlights from its server and plugins (ADR-021).
+    semantic: crate::semantic::SemanticLayers,
+    /// Where its text can fold, by source (ADR-021).
+    fold_ranges: crate::semantic::FoldRanges,
     /// The document's language (detected or chosen), whether or not it
     /// is highlighted (Stage 9; LSP keys on it too).
     language: Option<LanguageId>,
@@ -256,6 +260,8 @@ impl Document {
             saving: Vec::new(),
             markers: Markers::default(),
             display: DisplayLayers::default(),
+            semantic: crate::semantic::SemanticLayers::default(),
+            fold_ranges: crate::semantic::FoldRanges::default(),
             language: None,
             syntax: None,
             lsp: None,
@@ -614,6 +620,34 @@ impl Document {
         &self.display
     }
 
+    /// Its semantic highlights (ADR-021).
+    pub fn semantic(&self) -> &crate::semantic::SemanticLayers {
+        &self.semantic
+    }
+
+    /// The semantic highlights drawn that overlap `range`, in order.
+    pub fn semantic_spans(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> &[crate::semantic::SemanticSpan] {
+        self.semantic.spans_in(range)
+    }
+
+    /// The semantic highlights to change, with the text's length they
+    /// must fit.
+    pub(crate) fn semantic_mut(&mut self) -> (&mut crate::semantic::SemanticLayers, usize) {
+        (&mut self.semantic, self.text.byte_len())
+    }
+
+    /// Where its text can fold, by source (ADR-021).
+    pub fn fold_ranges(&self) -> &crate::semantic::FoldRanges {
+        &self.fold_ranges
+    }
+
+    pub(crate) fn fold_ranges_mut(&mut self) -> (&mut crate::semantic::FoldRanges, usize) {
+        (&mut self.fold_ranges, self.text.byte_len())
+    }
+
     /// The display layers to change, with the text they must be valid
     /// for.
     pub fn display_mut(&mut self) -> (&mut DisplayLayers, &Text) {
@@ -830,10 +864,14 @@ impl Document {
             if marker_steps.is_empty() {
                 self.markers.map(&changes);
                 self.display.map(&changes);
+                self.semantic.map(&changes);
+                self.fold_ranges.map(&changes);
             } else {
                 for step in &marker_steps {
                     self.markers.map(step);
                     self.display.map(step);
+                    self.semantic.map(step);
+                    self.fold_ranges.map(step);
                 }
             }
             self.display.settle(&self.text);
@@ -929,7 +967,7 @@ impl Document {
 
     /// The text at revision `from`: the current text, or the log's
     /// snapshot. `None` if `from` is evicted or in the future.
-    fn text_at(&self, from: Revision) -> Option<&Text> {
+    pub(crate) fn text_at(&self, from: Revision) -> Option<&Text> {
         if from == self.revision {
             Some(&self.text)
         } else {
@@ -1130,6 +1168,8 @@ impl Document {
         }
         self.markers.map(&changes);
         self.display.map(&changes);
+        self.semantic.map(&changes);
+        self.fold_ranges.map(&changes);
         self.display.settle(&self.text);
         if let Some(syntax) = &mut self.syntax {
             syntax.record(&before, &changes, &self.text);

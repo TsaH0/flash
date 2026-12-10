@@ -9,7 +9,7 @@ use super::owner::Owner;
 use super::{DocumentId, Editor, Effects, ViewId};
 use crate::display::{
     BlockId, BlockPlacement, DisplayError, DisplayKind, FoldId, InlayId, InlayKind, StyledLine,
-    StyledText,
+    StyledText, fold_lines,
 };
 use crate::{Range as SelRange, Selection};
 
@@ -33,6 +33,23 @@ impl std::fmt::Display for DisplayApiError {
 }
 
 impl std::error::Error for DisplayApiError {}
+
+/// What a fold command acts on.
+#[derive(Debug, Clone)]
+enum FoldTarget {
+    Fold {
+        id: FoldId,
+        collapsed: bool,
+        owner: Owner,
+    },
+    /// A folding range no fold covers yet, with its collapsed text.
+    Range(Range<usize>, Option<compact_str::CompactString>),
+}
+
+/// The placeholder for a folding range's collapsed `text`.
+fn placeholder(text: Option<&str>) -> Option<StyledText> {
+    text.map(|t| StyledText::new(&format!(" {t} "), None))
+}
 
 /// What a display change asks the frontend to redraw.
 fn redraw() -> Effects {
@@ -254,21 +271,102 @@ impl Editor {
         Some((v.doc(), id))
     }
 
-    /// `fold-toggle`, `fold-close`, `fold-open` at the cursor.
+    /// `fold-toggle`, `fold-close`, `fold-open` at the cursor (ADR-021):
+    /// over the cursor line, the innermost of the document's folds and of
+    /// its folding ranges (a server's or a plugin's) that no fold covers
+    /// line for line yet. Closing prefers one still open, so closing on a
+    /// closed fold's line closes the fold around it; opening takes a
+    /// closed fold. A folding range closed becomes a fold showing its
+    /// collapsed text; opened again, that fold goes.
     fn fold_command(&mut self, view: ViewId, collapse: Option<bool>) -> Effects {
-        let Some((doc, id)) = self.fold_at_cursor(view) else {
-            return self.notify("no fold here");
+        let Some((v, d)) = self.view_document(view) else {
+            return Effects::default();
         };
-        let collapsed = self
-            .document(doc)
-            .and_then(|d| d.display().fold(id))
-            .is_some_and(|f| f.collapsed);
-        let to = collapse.unwrap_or(!collapsed);
-        self.set_fold_collapsed(doc, id, to);
-        redraw()
+        let doc = v.doc();
+        let Some(head) = self.selection(view).map(|s| s.primary().head()) else {
+            return Effects::default();
+        };
+        let text = d.text();
+        let Ok(line) = text.line_of_offset(head) else {
+            return Effects::default();
+        };
+        let over = |range: &Range<usize>| {
+            let (a, b) = fold_lines(text, range);
+            (a <= line && line <= b && a < b).then_some((a, b))
+        };
+        // (lines, bytes, what): the folds over the line, then the ranges.
+        let mut candidates: Vec<((usize, usize), usize, FoldTarget)> = Vec::new();
+        let mut taken: Vec<(usize, usize)> = d
+            .display()
+            .folds()
+            .iter()
+            .map(|f| fold_lines(text, &f.range))
+            .collect();
+        for f in d.display().folds() {
+            if let Some(lines) = over(&f.range) {
+                let target = FoldTarget::Fold {
+                    id: f.id,
+                    collapsed: f.collapsed,
+                    owner: f.owner,
+                };
+                candidates.push((lines, f.range.len(), target));
+            }
+        }
+        for (_, r) in d.fold_ranges().iter() {
+            let range = r.start..r.end;
+            if let Some(lines) = over(&range)
+                && !taken.contains(&lines)
+            {
+                taken.push(lines);
+                let len = range.len();
+                candidates.push((lines, len, FoldTarget::Range(range, r.text.clone())));
+            }
+        }
+        let wanted = |t: &FoldTarget| match (collapse, t) {
+            (Some(true), FoldTarget::Fold { collapsed, .. }) => !collapsed,
+            (Some(false), FoldTarget::Fold { collapsed, .. }) => *collapsed,
+            (Some(false), FoldTarget::Range(..)) => false,
+            _ => true,
+        };
+        let innermost = |c: &&((usize, usize), usize, FoldTarget)| (c.0.1 - c.0.0, c.1);
+        let target = candidates
+            .iter()
+            .filter(|c| wanted(&c.2))
+            .min_by_key(innermost)
+            .or_else(|| {
+                // Nothing to change: the innermost fold, as it is.
+                candidates
+                    .iter()
+                    .filter(|c| matches!(c.2, FoldTarget::Fold { .. }))
+                    .min_by_key(innermost)
+            })
+            .map(|c| c.2.clone());
+        match target {
+            None => self.notify("no fold here"),
+            Some(FoldTarget::Fold {
+                id,
+                collapsed,
+                owner,
+            }) => {
+                let to = collapse.unwrap_or(!collapsed);
+                if !to && Some(owner) == self.fold_ranges_owner {
+                    self.remove_fold(doc, id);
+                } else {
+                    self.set_fold_collapsed(doc, id, to);
+                }
+                redraw()
+            }
+            Some(FoldTarget::Range(range, text)) => {
+                let owner = self.fold_ranges_owner();
+                let _ = self.add_fold(doc, owner, range, placeholder(text.as_deref()), true);
+                redraw()
+            }
+        }
     }
 
-    /// `fold-close-all` / `fold-open-all` in `view`'s document.
+    /// `fold-close-all` / `fold-open-all` in `view`'s document: every
+    /// fold, and closing, every folding range no fold covers yet; opening
+    /// removes the folds made from folding ranges.
     fn fold_all(&mut self, view: ViewId, collapsed: bool) -> Effects {
         let Some(doc) = self.view(view).map(|v| v.doc()) else {
             return Effects::default();
@@ -279,6 +377,39 @@ impl Editor {
             .unwrap_or_default();
         for id in ids {
             self.set_fold_collapsed(doc, id, collapsed);
+        }
+        let ranges_owner = self.fold_ranges_owner;
+        if !collapsed {
+            if let Some(owner) = ranges_owner {
+                self.clear_display(Some(doc), owner, DisplayKind::Folds);
+            }
+            return redraw();
+        }
+        let Some(d) = self.document(doc) else {
+            return redraw();
+        };
+        let text = d.text();
+        let mut taken: Vec<(usize, usize)> = d
+            .display()
+            .folds()
+            .iter()
+            .map(|f| fold_lines(text, &f.range))
+            .collect();
+        let mut new: Vec<(Range<usize>, Option<StyledText>, bool)> = Vec::new();
+        for (_, r) in d.fold_ranges().iter() {
+            let lines = fold_lines(text, &(r.start..r.end));
+            if lines.0 < lines.1 && !taken.contains(&lines) {
+                taken.push(lines);
+                new.push((r.start..r.end, placeholder(r.text.as_deref()), true));
+            }
+        }
+        if !new.is_empty() {
+            let owner = self.fold_ranges_owner();
+            if let Some(d) = self.documents.get_mut(doc) {
+                let (layers, text) = d.display_mut();
+                let _ = layers.add_folds(text, owner, new);
+            }
+            self.cursors_out_of_folds(doc);
         }
         redraw()
     }
