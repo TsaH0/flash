@@ -54,12 +54,15 @@
 //! - `--language-features` (ADR-021): offers semantic tokens with deltas
 //!   (legend `function`, `variable`, `keyword`; modifiers `readonly`,
 //!   `deprecated`): `fn` and `let` are keywords, the word after `fn` a
-//!   function, the word after `let` a readonly variable; a delta against
+//!   function, the word after `let` a readonly variable (either also
+//!   deprecated if it starts with `old`); a delta against
 //!   the last answer's `resultId` is one edit (the changed middle), any
 //!   other previous ID a full answer. Folding ranges: each `{` to its `}`
 //!   (`collapsedText` `{…}`), and each run of `//` lines (kind
-//!   `comment`, no text). Linked editing: every whole-word occurrence of
-//!   the word at the position, with a `wordPattern`.
+//!   `comment`, no text). Linked editing: in a tag's name, that name
+//!   and its pair's (`<a>` and `</a>`, paired by nesting); elsewhere every
+//!   whole-word occurrence of the word at the position; with a
+//!   `wordPattern`.
 
 use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
@@ -613,9 +616,15 @@ fn main() {
                     .find(|c: char| !word(c))
                     .map_or(text.len(), |i| at + i);
                 let name = &text[start..end];
-                let ranges: Vec<Value> = occurrences(&text, name)
+                let found = tag_pair(&text, at).unwrap_or_else(|| {
+                    occurrences(&text, name)
+                        .into_iter()
+                        .map(|o| (o, o + name.len()))
+                        .collect()
+                });
+                let ranges: Vec<Value> = found
                     .into_iter()
-                    .map(|o| span(&text, o, o + name.len(), utf16))
+                    .map(|(a, b)| span(&text, a, b, utf16))
                     .collect();
                 if ranges.is_empty() {
                     Value::Null
@@ -661,6 +670,56 @@ fn main() {
     }
 }
 
+/// The names of the tag pair whose name holds `at` (`<name` and its
+/// `</name`, matched by nesting, as a markup server pairs them, whatever
+/// their names now are), if `at` is in a tag's name.
+fn tag_pair(text: &str, at: usize) -> Option<Vec<(usize, usize)>> {
+    let name = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    // Every tag: whether it closes, and its name's bytes.
+    let tags: Vec<(bool, usize, usize)> = text
+        .match_indices('<')
+        .map(|(i, _)| {
+            let close = text[i + 1..].starts_with('/');
+            let start = i + 1 + usize::from(close);
+            let end = text[start..]
+                .find(|c| !name(c))
+                .map_or(text.len(), |n| start + n);
+            (close, start, end)
+        })
+        .collect();
+    let here = tags.iter().position(|&(_, a, b)| a <= at && at <= b)?;
+    let (close, a, b) = tags[here];
+    let mut depth = 0usize;
+    let pair = if close {
+        tags[..here].iter().rev().find(|&&(c, _, _)| {
+            if c {
+                depth += 1;
+                false
+            } else if depth == 0 {
+                true
+            } else {
+                depth -= 1;
+                false
+            }
+        })
+    } else {
+        tags[here + 1..].iter().find(|&&(c, _, _)| {
+            if !c {
+                depth += 1;
+                false
+            } else if depth == 0 {
+                true
+            } else {
+                depth -= 1;
+                false
+            }
+        })
+    }?;
+    let mut ranges = vec![(a, b), (pair.1, pair.2)];
+    ranges.sort_unstable();
+    Some(ranges)
+}
+
 /// The semantic tokens of `text` (`--language-features`), relative.
 fn semantic_tokens(text: &str, utf16: bool) -> Vec<u32> {
     let mut tokens: Vec<(usize, usize, u32, u32)> = Vec::new();
@@ -671,7 +730,8 @@ fn semantic_tokens(text: &str, utf16: bool) -> Vec<u32> {
             }
         }
         for (at, word) in words_after(text, keyword) {
-            tokens.push((at, at + word.len(), ty, modifiers));
+            let deprecated = if word.starts_with("old") { 2 } else { 0 };
+            tokens.push((at, at + word.len(), ty, modifiers | deprecated));
         }
     }
     tokens.sort_unstable();

@@ -615,7 +615,7 @@ Luau plugin supplies the `:terminal-toggle` command.
   (`version` a major number or `{major, minor}`, `{1, 0}` if left out),
   so WebAssembly plugins and the core can call it; its functions take
   any arguments. `ed:service(name)` gives, for the core's services
-  (`core.buffer`, `core.fs`, `core.proc`, `core.ui`) and WebAssembly
+  (`core.buffer`, `core.fs`, `core.proc`, `core.ui`, `core.language`) and WebAssembly
   plugins', a frozen table of the same shape: `svc.method(ed, ...)` calls
   it as the calling plugin, under the calling plugin's grants, and
   returns one value or raises. An asynchronous method's later answer is
@@ -639,6 +639,27 @@ Luau plugin supplies the `:terminal-toggle` command.
   index?, value?, action?}`, `panel` the handle `open_surface` returned
   (panels compare with `==`; `panel.id` is the number). A plugin's
   surfaces close when it unloads.
+- **`core.language`** (ADR-021) gives a buffer semantic highlights,
+  folding ranges and inlay hints as a language server's are shown.
+  - `lang.set_semantic(ed, buf, spans, rev?)` takes spans, each a list
+    `{start, end, type, modifiers?}`. Offsets are bytes. `type` is a token type
+    (`function`, `method`, `parameter`, …, drawn in `syntax.<scope>`, as
+    the server's are). `modifiers` is a list of names (`readonly`,
+    `deprecated`, …).
+  - `lang.set_folds(ed, buf, ranges, rev?)` takes ranges, each a list
+    `{start, end, text?}`, where `text` is what a collapsed fold shows. The fold
+    commands (`z c`, …) collapse them on request.
+  - `lang.set_inlays(ed, buf, inlays, rev?)` takes inlays, each a list
+    `{offset, text, kind?}`, with `kind` one of `type`, `parameter`, `blame` or
+    `custom`.
+  - Each `set_*` replaces the plugin's own data in that buffer and
+    returns how many it kept (overlapping spans are dropped).
+    `clear_semantic`, `clear_folds`, `clear_inlays` and `clear(ed, buf)`
+    remove it.
+  - Offsets at an older revision (`rev`, from `core.buffer`'s
+    `revision`) are mapped forward through the edits since.
+  - A plugin's spans are drawn over the server's and the Tree-sitter
+    highlights. Everything goes when the plugin unloads.
 - **`ed:emit(name, data)`** sends `{kind = "plugin", name =
   "<plugin>:<name>", from, data}` to hooks on `ed:on("plugin", {name =
   "git:changed"}, fn)`, at the end of the operation. The name is

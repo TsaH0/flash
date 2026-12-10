@@ -275,6 +275,26 @@ Notes on the v2 imports:
   plugin sees them. Its surfaces close when it unloads. The SDK wraps it
   in `flash_wasm_sdk::ui` (`open_surface`, `update_surface`, `event`, and
   builders: `column`, `list`, `item`, `badge`, …).
+- `core.language` (ADR-021) gives a buffer semantic highlights, folding
+  ranges and inlay hints, drawn and folded as a language server's are.
+  - `set_semantic(doc, [[start, end, type, modifiers?], ..], rev?)`:
+    offsets are bytes; `type` is a token type in the protocol's
+    vocabulary (`function`, `method`, `parameter`, …; any other name `t`
+    is drawn as `syntax.t`); `modifiers` is a list of names
+    (`readonly`, `deprecated`, `defaultLibrary`, …).
+  - `set_folds(doc, [[start, end, text?], ..], rev?)`: `text` is what a
+    collapsed fold shows. These are ranges the fold commands collapse
+    on request, not folds.
+  - `set_inlays(doc, [[offset, text, kind?], ..], rev?)`: `kind` is
+    `type` (the default), `parameter`, `blame` or `custom`.
+  - Each `set_*` replaces the module's own data in that buffer and
+    returns how many it kept.
+  - `clear_semantic(doc)`, `clear_folds(doc)`, `clear_inlays(doc)` and
+    `clear(doc)` remove it.
+  - Offsets at an older revision (`{"$rev": n}`) are mapped forward, and
+    refused once the revision log no longer reaches them.
+  - A module's spans are drawn over the server's and the Tree-sitter
+    highlights. All of it goes when the module unloads.
 - `run_process`, `fs_read`, `fs_write` and `fs_list` pass the core's
   capability gate (ADR-019) before any frontend sees them: a program or
   path the plugin's grants do not cover is answered at once with the

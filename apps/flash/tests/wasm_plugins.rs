@@ -2043,3 +2043,415 @@ fn a_luau_plugin_docks_a_table_through_core_ui() {
     assert_eq!(ed.surfaces().count(), 0);
     assert_eq!(ed.tiles()[0].1.height, 23);
 }
+
+// ---- ADR-021: semantic tokens, folding ranges, linked editing ----
+
+/// The scripted fake server (a `flash-lsp` binary), built if needed: it
+/// is another package's binary, so cargo does not build it for these
+/// tests by itself.
+fn fake_server() -> std::path::PathBuf {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_flash"));
+    let fake = exe.with_file_name("flash-fake-lsp");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let mut build = std::process::Command::new(cargo);
+    build.args(["build", "-q", "-p", "flash-lsp", "--bin", "flash-fake-lsp"]);
+    if !cfg!(debug_assertions) {
+        build.arg("--release");
+    }
+    let status = build.status().expect("cargo runs");
+    assert!(status.success() && fake.exists(), "{}", fake.display());
+    fake
+}
+
+/// An editor with the fake server (`--language-features`) on a Rust
+/// buffer, the bundled keymaps booted, and what the app's loop does
+/// played here: requests to the server's manager thread and the syntax
+/// worker, its events back, and the editor's timers fired when due (time
+/// runs as fast as the deadlines come).
+struct LanguageRig {
+    ed: Editor,
+    lsp: flash_lsp::Lsp,
+    events: std::sync::mpsc::Receiver<flash_lsp::LspEvent>,
+    syntax: flash_syntax::Syntax,
+    parsed: Option<flash_syntax::DocState>,
+    doc: flash_core::DocumentId,
+    view: flash_core::ViewId,
+    _dir: tempfile::TempDir,
+}
+
+impl LanguageRig {
+    fn new(text: &str, theme: &str) -> LanguageRig {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ed = Editor::new_minimal(60, 12);
+        register_languages(&mut ed);
+        let config = format!(
+            "[options]\nlsp = true\n[language-server.fake]\ncommand = {:?}\nargs = [\"--language-features\"]\n[languages.rust]\nlanguage-servers = [\"fake\"]\n[theme]\n{theme}",
+            fake_server().display().to_string(),
+        );
+        ed.load_config("test", Some(&config));
+        assert_eq!(ed.config_errors(), []);
+        let mut wasm = WasmPlugins::new(Default::default(), None);
+        let _ = wasm.boot(&mut ed);
+        let doc = ed.open(Text::from(text), Some(dir.path().join("a.rs")));
+        let view = ed.open_view(doc).unwrap();
+        let (tx, events) = std::sync::mpsc::channel();
+        let lsp = flash_lsp::Lsp::spawn(move |e| tx.send(e).is_ok(), flash_lsp::Options::default())
+            .unwrap();
+        LanguageRig {
+            ed,
+            lsp,
+            events,
+            syntax: flash_syntax::Syntax::new(),
+            parsed: None,
+            doc,
+            view,
+            _dir: dir,
+        }
+    }
+
+    /// Hands the editor's requests over: syntax jobs run here, the rest
+    /// go to the language servers' manager.
+    fn serve(&mut self) {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        for r in self.ed.take_requests() {
+            match r {
+                flash_core::Request::Syntax(job) => {
+                    if let Some(done) = self.syntax.run(&mut self.parsed, job, &cancel) {
+                        let _ = self.ed.syntax_done(done);
+                    }
+                }
+                r => {
+                    let _ = self.lsp.handle(r);
+                }
+            }
+        }
+    }
+
+    /// An event into the editor, as the app's loop applies it.
+    fn apply(&mut self, e: flash_lsp::LspEvent) {
+        use flash_lsp::LspEvent;
+        let ed = &mut self.ed;
+        let _ = match e {
+            LspEvent::Attached { doc, session } => ed.lsp_attached(doc, session),
+            LspEvent::Capabilities {
+                doc,
+                session,
+                trigger_characters,
+                resolve_provider,
+            } => ed.lsp_capabilities(doc, session, trigger_characters, resolve_provider),
+            LspEvent::Features {
+                doc,
+                session,
+                features,
+            } => ed.lsp_features(doc, session, features),
+            LspEvent::DiagnosticsReady => {
+                for batch in self.lsp.take_diagnostics() {
+                    let _ = ed.lsp_diagnostics(batch);
+                }
+                flash_core::Effects::default()
+            }
+            LspEvent::Reply(reply) => ed.lsp_reply_outcome(reply).0,
+            LspEvent::Stopped { doc, session } => ed.lsp_stopped(doc, session),
+            LspEvent::Status(message) => ed.notify(message),
+            LspEvent::Failed { doc, why } => ed.lsp_failed(doc, why),
+        };
+    }
+
+    /// Runs the loop until an answer `want` accepts arrives: returned, not
+    /// applied (the test applies it when it chooses).
+    fn answer(
+        &mut self,
+        what: &str,
+        want: impl Fn(&flash_core::lsp::ReplyBody) -> bool,
+    ) -> flash_core::lsp::Reply {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            self.serve();
+            if let Some(due) = self.ed.deadline() {
+                let _ = self.ed.tick_at(due);
+                self.serve();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for {what}");
+            match self
+                .events
+                .recv_timeout(left.min(std::time::Duration::from_millis(20)))
+            {
+                Ok(flash_lsp::LspEvent::Reply(r)) if want(&r.body) => return r,
+                Ok(e) => self.apply(e),
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn apply_answer(&mut self, reply: flash_core::lsp::Reply) -> flash_core::lsp::ReplyOutcome {
+        self.ed.lsp_reply_outcome(reply).1
+    }
+
+    fn text(&self) -> String {
+        self.ed.document(self.doc).unwrap().text().to_string()
+    }
+
+    fn lsp_spans(&self) -> Vec<(usize, usize)> {
+        self.ed
+            .document(self.doc)
+            .unwrap()
+            .semantic()
+            .source(flash_core::semantic::SemanticSource::Lsp)
+            .unwrap_or_default()
+            .iter()
+            .map(|s| (s.start, s.end))
+            .collect()
+    }
+
+    fn commit(&mut self, at: usize, insert: &str) {
+        let len = self.ed.document(self.doc).unwrap().text().byte_len();
+        let c = flash_core::ChangeSet::from_edits(len, [(at..at, insert)]).unwrap();
+        self.ed
+            .commit(self.view, flash_core::Transaction::new(c, None))
+            .unwrap();
+    }
+}
+
+impl Drop for LanguageRig {
+    fn drop(&mut self) {
+        self.lsp.shutdown(std::time::Duration::from_secs(2));
+    }
+}
+
+fn semantic_answer(b: &flash_core::lsp::ReplyBody) -> bool {
+    matches!(b, flash_core::lsp::ReplyBody::SemanticTokens { .. })
+}
+
+fn folding_answer(b: &flash_core::lsp::ReplyBody) -> bool {
+    matches!(b, flash_core::lsp::ReplyBody::FoldingRanges(_))
+}
+
+fn linked_answer(b: &flash_core::lsp::ReplyBody) -> bool {
+    matches!(b, flash_core::lsp::ReplyBody::LinkedEditing(_))
+}
+
+/// The cell where `needle` starts on screen, and its style.
+fn cell_style(ed: &Editor, needle: &str) -> flash_core::theme::Style {
+    let mut renderer = flash_term::Renderer::new();
+    let (grid, _) = renderer.compose_grid(ed, 0, true).expect("a screen");
+    for y in 0..grid.height() {
+        let cells = grid.row(y);
+        let row: Vec<&str> = cells.iter().map(|c| c.symbol.as_str()).collect();
+        for x in 0..row.len() {
+            if row[x..].concat().starts_with(needle) {
+                return cells[x].style;
+            }
+        }
+    }
+    panic!(
+        "{needle:?} is not on screen:\n{}",
+        screen_rows(ed).join("\n")
+    );
+}
+
+/// The server's semantic tokens are drawn over the Tree-sitter
+/// highlights: a modifier's overlay adds to the syntax colour, a refined
+/// scope the theme lacks falls back to its parent; an edit before the
+/// answer arrives moves them with the text, and the tokens stay drawn
+/// (mapped) until the next answer, which the server sends as a delta.
+#[test]
+fn semantic_tokens_layer_over_syntax_follow_edits_and_fall_back_in_the_theme() {
+    use flash_core::theme::{Attributes, Color};
+    let mut rig = LanguageRig::new(
+        "fn old_main() {\n    let x = 1;\n}\n",
+        "\"syntax.variable\" = { fg = \"#00ff00\" }\n",
+    );
+    let first = rig.answer("semantic tokens", semantic_answer);
+    // Typed before the answer is applied: five bytes at the start.
+    rig.commit(0, "// c\n");
+    assert_eq!(rig.apply_answer(first), flash_core::lsp::ReplyOutcome::Used);
+    // fn, old_main, let, x: each five bytes on.
+    assert_eq!(rig.lsp_spans(), [(5, 7), (8, 16), (25, 28), (29, 30)]);
+
+    // `old_main` keeps the Tree-sitter function colour, struck through
+    // as deprecated (the overlay the server's modifier adds).
+    let function = rig.ed.scope("syntax.function");
+    let function = rig.ed.scope_style(function);
+    let old = cell_style(&rig.ed, "old_main");
+    assert_eq!(old.fg, function.fg);
+    assert!(old.attributes.contains(Attributes::STRIKE), "{old:?}");
+    // `x` is `syntax.variable.readonly`, which the theme lacks: drawn as
+    // `syntax.variable`.
+    let doc = rig.ed.document(rig.doc).unwrap();
+    let x = doc.semantic().spans()[3];
+    let variable = rig.ed.scope("syntax.variable");
+    assert_ne!(x.scope, variable);
+    assert_eq!(rig.ed.scope_style(x.scope), rig.ed.scope_style(variable));
+    let x_cell = cell_style(&rig.ed, "x = 1");
+    assert_eq!(x_cell.fg, Color::Rgb(0, 255, 0));
+    assert!(!x_cell.attributes.contains(Attributes::STRIKE));
+
+    // The next answer (after typing pauses) replaces them: the same
+    // tokens, drawn without a gap in between.
+    rig.commit(0, "\n");
+    assert_eq!(rig.lsp_spans(), [(6, 8), (9, 17), (26, 29), (30, 31)]);
+    let next = rig.answer("the next semantic tokens", semantic_answer);
+    assert_eq!(rig.apply_answer(next), flash_core::lsp::ReplyOutcome::Used);
+    assert_eq!(rig.lsp_spans(), [(6, 8), (9, 17), (26, 29), (30, 31)]);
+    assert!(
+        cell_style(&rig.ed, "old_main")
+            .attributes
+            .contains(Attributes::STRIKE)
+    );
+}
+
+/// The server's folding ranges, closed and opened with the bundled
+/// keymaps' keys: a closed fold shows the range's `collapsedText`, a
+/// range without one the default placeholder.
+#[test]
+fn folding_ranges_close_open_and_toggle_with_the_keymaps() {
+    let mut rig = LanguageRig::new("// one\n// two\nfn f() {\n    let y = 2;\n}\ntail\n", "");
+    let folds = rig.answer("folding ranges", folding_answer);
+    assert_eq!(rig.apply_answer(folds), flash_core::lsp::ReplyOutcome::Used);
+    assert_eq!(
+        rig.ed
+            .document(rig.doc)
+            .unwrap()
+            .fold_ranges()
+            .iter()
+            .count(),
+        2
+    );
+    let shown = |rig: &LanguageRig| screen_rows(&rig.ed).join("\n");
+    let collapsed = |rig: &LanguageRig| {
+        let d = rig.ed.document(rig.doc).unwrap();
+        d.display().folds().iter().filter(|f| f.collapsed).count()
+    };
+    // The default keymap's keys (`helix-mode`): the cursor on `fn f() {`.
+    rig.ed
+        .set_selection(rig.view, flash_core::Selection::point(14))
+        .unwrap();
+    press(&mut rig.ed, "z c");
+    let all = shown(&rig);
+    assert!(all.contains("{…}"), "{all}");
+    assert!(!all.contains("let y"), "{all}");
+    assert!(all.contains("tail"), "{all}");
+    press(&mut rig.ed, "z o");
+    assert!(shown(&rig).contains("let y"));
+    press(&mut rig.ed, "z a");
+    assert!(!shown(&rig).contains("let y"));
+    press(&mut rig.ed, "z a");
+    assert!(shown(&rig).contains("let y"));
+    press(&mut rig.ed, "z C");
+    assert_eq!(collapsed(&rig), 2);
+    let all = shown(&rig);
+    assert!(
+        all.contains(flash_core::display::FOLD_PLACEHOLDER.trim()),
+        "{all}"
+    );
+    assert!(!all.contains("// two") && !all.contains("let y"), "{all}");
+    press(&mut rig.ed, "z O");
+    assert_eq!(collapsed(&rig), 0);
+    press(&mut rig.ed, "z A");
+    assert_eq!(collapsed(&rig), 2);
+    press(&mut rig.ed, "z A");
+    assert_eq!(collapsed(&rig), 0);
+    // The other keymap's keys for the whole buffer.
+    switch_keymap(&mut rig.ed, "neovim-mode");
+    press(&mut rig.ed, "z M");
+    assert_eq!(collapsed(&rig), 2);
+    press(&mut rig.ed, "z R");
+    assert_eq!(collapsed(&rig), 0);
+    assert!(shown(&rig).contains("let y"));
+}
+
+/// Typing in a tag's name mirrors it into its pair's; an answer whose
+/// other range changed before it arrived is refused whole, so it never
+/// writes over newer text.
+#[test]
+fn linked_editing_mirrors_typing_and_refuses_stale_answers() {
+    let mut rig = LanguageRig::new("<div>x</div>\n", "");
+    // Attached, with the features offered: their first answers came.
+    let folds = rig.answer("folding ranges", folding_answer);
+    rig.apply_answer(folds);
+    rig.ed
+        .set_selection(rig.view, flash_core::Selection::point(4))
+        .unwrap();
+    press(&mut rig.ed, "i");
+    send_keys(&mut rig.ed, "v");
+    assert_eq!(rig.text(), "<divv>x</div>\n");
+    let linked = rig.answer("linked ranges", linked_answer);
+    assert_eq!(
+        rig.apply_answer(linked),
+        flash_core::lsp::ReplyOutcome::Used
+    );
+    assert_eq!(rig.text(), "<divv>x</divv>\n");
+    assert_eq!(rig.ed.cursor_position(rig.view), Some(5));
+
+    // The closing name changes before the next answer is applied.
+    send_keys(&mut rig.ed, "w");
+    let late = rig.answer("the next linked ranges", linked_answer);
+    rig.commit(12, "q");
+    assert_eq!(rig.text(), "<divvw>x</diqvv>\n");
+    assert_eq!(rig.apply_answer(late), flash_core::lsp::ReplyOutcome::Stale);
+    assert_eq!(rig.text(), "<divvw>x</diqvv>\n");
+}
+
+/// A Luau plugin's semantic highlights and folding ranges through
+/// `core.language`: drawn and folded like a server's, and gone with the
+/// plugin.
+#[test]
+fn a_luau_plugin_provides_highlights_and_folds_through_core_language() {
+    use flash_core::theme::{Attributes, Color};
+    let mut ed = Editor::new_minimal(60, 12);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"syntax.variable\" = { fg = \"#00ff00\" }\n"),
+    );
+    ed.open_document(Document::new(Text::from("ab cd\nef gh\nij\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    let _ = wasm.boot(&mut ed);
+    let mut luau = LuauHost::new(LuauLimits::default()).unwrap();
+    luau.load(
+        &mut ed,
+        "lang",
+        r#"local ed = ...
+        ed:command("lang", "", function(ed)
+            local doc = ed:service("core.buffer").focused(ed)
+            local lang = ed:service("core.language")
+            local spans = lang.set_semantic(ed, doc, {
+                { 0, 2, "function", { "deprecated" } },
+                { 3, 5, "variable", { "async" } },
+            })
+            local folds = lang.set_folds(ed, doc, { { 0, 11, "[two lines]" } })
+            ed:notify(tostring(spans) .. " " .. tostring(folds))
+        end)"#,
+    )
+    .unwrap();
+    let _ = ed.run_named("lang", &Context::default());
+    assert_eq!(ed.message(), "2 1");
+    let ab = cell_style(&ed, "ab");
+    assert!(ab.attributes.contains(Attributes::STRIKE), "{ab:?}");
+    // `syntax.variable.async` is not in the theme: `syntax.variable`.
+    assert_eq!(cell_style(&ed, "cd").fg, Color::Rgb(0, 255, 0));
+    press(&mut ed, "z c");
+    let all = screen_rows(&ed).join("\n");
+    assert!(
+        all.contains("[two lines]") && !all.contains("ef gh"),
+        "{all}"
+    );
+    press(&mut ed, "z o");
+    assert!(screen_rows(&ed).join("\n").contains("ef gh"));
+
+    let _ = luau.unload(&mut ed, "lang");
+    let view = ed.focus().unwrap();
+    let doc = ed.view_document(view).unwrap().1;
+    assert!(doc.semantic().is_empty());
+    assert!(doc.fold_ranges().is_empty());
+    assert!(
+        !cell_style(&ed, "ab")
+            .attributes
+            .contains(Attributes::STRIKE)
+    );
+    press(&mut ed, "z c");
+    assert!(
+        screen_rows(&ed).join("\n").contains("ef gh"),
+        "nothing to fold"
+    );
+}

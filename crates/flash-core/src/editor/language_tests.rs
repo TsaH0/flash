@@ -147,7 +147,7 @@ fn semantic_tokens_layer_over_syntax_and_follow_edits() {
     );
     // The theme falls back by prefix: a method is drawn as a function,
     // a readonly parameter as a parameter; deprecated is struck through.
-    let spans = ed.document(doc).unwrap().semantic().spans().to_vec();
+    let spans = ed.document(doc).unwrap().semantic().spans();
     let function = ed.scope("syntax.function");
     let parameter = ed.scope("syntax.variable.parameter");
     assert_eq!(ed.scope_style(spans[3].scope), ed.scope_style(function));
@@ -247,6 +247,11 @@ fn folding_ranges_close_open_and_toggle_with_their_collapsed_text() {
         ]
     );
     ed.run_named("fold-open-all", &cx(view));
+    assert!(folds(&ed).is_empty());
+    // Toggling all: none collapsed, so all close; then all open.
+    ed.run_named("fold-toggle-all", &cx(view));
+    assert_eq!(folds(&ed).len(), 2);
+    ed.run_named("fold-toggle-all", &cx(view));
     assert!(folds(&ed).is_empty());
     // A user's own fold is opened, not removed; ranges follow edits.
     ed.set_selection(view, Selection::single(Range::new(0, 20)))

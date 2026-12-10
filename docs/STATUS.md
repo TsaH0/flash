@@ -17,7 +17,7 @@
   prompt, confirmation, and timer callbacks in both frontends' event loops,
   before Luau callbacks.
 - **Typed Services (`flash-core/src/service/`)**: One registry for the
-  core's (`core.buffer`, `core.fs`, `core.proc`), Luau and WASM plugins'
+  core's (`core.buffer`, `core.fs`, `core.proc`, `core.ui`, `core.language`), Luau and WASM plugins'
   services, with versioned, typed methods; every call is checked in the
   core against the caller's grants, then runs as the provider. Luau
   `ed:provide`/`ed:service` reach it; WASM ABI v2.1 `service_*` imports
@@ -31,6 +31,18 @@
   `surface` mode, and tells the owner alone what happened (`core.ui`
   plugin events; WASM `flash_on_ui`). Luau tasks await pending service
   answers (ADR-020).
+- **Semantic Highlights, Folding Ranges, Linked Editing
+  (`flash-core/src/semantic.rs`)**: The language-server client asks for
+  semantic tokens (with deltas), folding ranges and linked ranges off the
+  editor thread. The core keeps them per document and source, mapped
+  forward through every edit and the revision log. Semantic spans are
+  drawn over the Tree-sitter highlights in `syntax.<scope>` styles, with
+  prefix fallback. Folding ranges become folds on `fold-close`/`-open`/
+  `-toggle`/`-close-all`/`-open-all`/`-toggle-all` (`z` keys in
+  `helix-mode` and `neovim-mode`), showing a server's `collapsedText`.
+  Typing in a linked range mirrors it through mapped proposals, refusing
+  stale answers. Plugins push the same data through `core.language`
+  (ADR-021).
 - **Multibuffers**: Editable excerpts of several files in one buffer,
   edits committed to the sources as one undo group, `A-e` in pickers,
   `ret` to the source (ADR-018).
@@ -43,7 +55,8 @@
 - **Display Layers (`flash-core/src/display/`)**: Owner-scoped inlays,
   line folds and virtual block rows per document (ADR-015), drawn by both
   frontends and laid out with wrapping; motions, scrolling and jump labels
-  work in display rows. Fold commands (`fold-toggle`, `fold-selection`, …),
+  work in display rows. Fold commands (`fold-toggle`, `fold-selection`, …, and
+  from ADR-021 folding ranges),
   WASM ABI v2.1 imports (`inlay_*`, `fold_*`, `block_*`) and Luau methods.
 - **GUI (`apps/flash-gui`)**: `winit`, `wgpu`, and `cosmic-text` frontend
   booting `Editor::new_minimal` and the same WASM plugin suite as the terminal,
@@ -74,6 +87,6 @@
   and highlight coverage.
 - `cargo test --locked -p flash --test budgets --release` fails when boot,
   keystroke, large-file, many-buffer, re-highlight, service-dispatch,
-  UI-surface or leak budgets are exceeded (ADR-014); `FLASH_BUDGETS=report` prints every measurement.
+  UI-surface, semantic-layer or leak budgets are exceeded (ADR-014); `FLASH_BUDGETS=report` prints every measurement.
 - [Recorded benchmark results](../bench/results/README.md) describe the
   timing setup and baseline measurements; they are not release guarantees.

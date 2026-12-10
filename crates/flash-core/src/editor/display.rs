@@ -414,6 +414,16 @@ impl Editor {
         redraw()
     }
 
+    /// `fold-toggle-all`: opens every fold if one is collapsed, else
+    /// collapses them all (with the buffer's folding ranges).
+    fn fold_toggle_all(&mut self, view: ViewId) -> Effects {
+        let any = self
+            .view(view)
+            .and_then(|v| self.document(v.doc()))
+            .is_some_and(|d| d.display().folds().iter().any(|f| f.collapsed));
+        self.fold_all(view, !any)
+    }
+
     /// `fold-selection`: a collapsed fold over the lines of each
     /// selection range spanning several lines (owned by the built-ins:
     /// `fold-remove` or `fold-clear` takes it away).
@@ -485,6 +495,11 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
         "fold-open-all",
         "Open every fold of the buffer.",
         |ed, cx| on_view(ed, cx, |ed, v| ed.fold_all(v, false)),
+    ),
+    (
+        "fold-toggle-all",
+        "Open every fold if one is collapsed, else collapse them all.",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.fold_toggle_all(v)),
     ),
     (
         "fold-selection",

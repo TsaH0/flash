@@ -185,10 +185,18 @@ const SHARED_BINDS: &[(&str, &str)] = &[
     ("C-w q", "close-view"),
     ("C-w o", "only"),
     // View scrolling
-    ("z c", "align-view-center"),
     ("z z", "align-view-center"),
     ("z t", "align-view-top"),
     ("z b", "align-view-bottom"),
+    // Folds (ADR-021): the cursor line's innermost fold or folding range,
+    // the selection's lines, or the whole buffer.
+    ("z c", "fold-close"),
+    ("z o", "fold-open"),
+    ("z a", "fold-toggle"),
+    ("z f", "fold-selection"),
+    ("z C", "fold-close-all"),
+    ("z O", "fold-open-all"),
+    ("z A", "fold-toggle-all"),
 ];
 
 

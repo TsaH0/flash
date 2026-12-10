@@ -3549,3 +3549,58 @@ fn an_inlay_wraps_with_its_row() {
     assert_eq!(s.row(1).trim_end(), "<..>ef");
     assert_eq!(s.row(2).trim_end(), "gh");
 }
+
+/// Semantic highlights (ADR-021) patch the Tree-sitter ones: what their
+/// scope leaves unset keeps the syntax style, a modifier's overlay scope
+/// adds to it, and an edit moves them with the text.
+#[test]
+fn semantic_spans_are_drawn_over_syntax_spans() {
+    use flash_core::editor::PluginSpan;
+    let mut ed = highlighted("fn a() {}\n", 20, 3);
+    ed.load_config(
+        "test",
+        Some(
+            "[theme]\n\"syntax.keyword\" = \"underline\"\n\"syntax.function\" = \"reverse\"\n\
+             \"syntax.unsafe\" = \"underline\"\n",
+        ),
+    );
+    let view = ed.focus().unwrap();
+    let doc = ed.view(view).unwrap().doc();
+    ed.set_selection(view, Selection::point(9)).unwrap();
+    let owner = ed.new_owner("semantic").unwrap();
+    let span = |start, end, ty: &str, modifiers: &[&str]| PluginSpan {
+        start,
+        end,
+        ty: ty.into(),
+        modifiers: modifiers.iter().map(|m| m.to_string()).collect(),
+    };
+    let spans = vec![
+        // Over the keyword, in a scope with no style: still underlined.
+        span(0, 2, "variable", &[]),
+        span(3, 4, "function", &[]),
+        span(4, 5, "operator", &["unsafe"]),
+    ];
+    assert_eq!(ed.set_semantic_spans(doc, owner, None, spans), Ok(3));
+    let s = screen(&ed);
+    let rev: String = (0..10)
+        .map(|x| if s.reversed[0][x] { 'r' } else { '.' })
+        .collect();
+    assert_eq!(rev, "...r......");
+    assert_eq!(underlined(&s, 0, 10), "uu..u.....");
+    // Typing before them shifts them with the text.
+    ed.set_selection(view, Selection::point(0)).unwrap();
+    ed.handle(&plain_key(KeyCode::Char('i')));
+    ed.handle(&plain_key(KeyCode::Char(' ')));
+    ed.handle(&plain_key(KeyCode::Esc));
+    ed.set_selection(view, Selection::point(10)).unwrap();
+    let s = screen(&ed);
+    assert_eq!(s.row(0), " fn a() {}");
+    let rev: String = (0..10)
+        .map(|x| if s.reversed[0][x] { 'r' } else { '.' })
+        .collect();
+    assert_eq!(rev, "....r.....");
+    // Unloading the plugin takes them away.
+    ed.remove_owner(owner);
+    let s = screen(&ed);
+    assert!(s.reversed[0][..10].iter().all(|r| !r));
+}

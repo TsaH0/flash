@@ -473,7 +473,7 @@ impl Editor {
         }
         let empty = spans.is_empty();
         let (layers, len) = document.semantic_mut();
-        let before = layers.source(SemanticSource::Lsp).is_some();
+        let before = layers.source_len(SemanticSource::Lsp) > 0;
         layers.set(SemanticSource::Lsp, spans, len);
         let fx = Effects {
             syntax: before || !empty,
@@ -686,9 +686,7 @@ impl Editor {
         map_spans_from(document, revision, &mut out).ok_or(LanguageError::Stale(revision))?;
         let (layers, len) = document.semantic_mut();
         layers.set(SemanticSource::Plugin(owner), out, len);
-        Ok(layers
-            .source(SemanticSource::Plugin(owner))
-            .map_or(0, <[_]>::len))
+        Ok(layers.source_len(SemanticSource::Plugin(owner)))
     }
 
     /// Removes `owner`'s semantic spans from `doc`. Whether it had any.

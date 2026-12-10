@@ -22,8 +22,9 @@ built; where it differs from the specification below, the ADR wins.
 | 2A | Done | `baa622b` | Multibuffer = projected scratch buffer with read-only separator markers; edits routed to sources through `propose_batch`; `A-e` in pickers; `ret` goes to source; background file loads via `Place::Background`; Luau + WASM v2.1 (ADR-018). Views did not gain a `BufferTarget` enum. |
 | ADR-019 | Done | (the commit after `16b10ca`) | Inserted ahead of 2B at the owner's request: one typed service registry and capability gate in `crates/flash-core/src/service/` for the core's, Luau and WASM services (`core.buffer`, `core.fs`, `core.proc`; `LuauServiceBridge`; ABI v2.1 `service_*` imports, `flash_service_invoke`, `WasmServiceBridge`); grant checks moved to `flash_core::grant`, and modules' `fs_*`/`run_process` gated in the core for both frontends; `service_dispatch` budget. |
 | ADR-020 | Done | (the commits after `d2e9934`) | Inserted ahead of 2B at the owner's request: declarative UI surfaces (`crates/flash-core/src/ui/`: `UiNode`, pure memoized layout into draw ops), surface panels with a `surface` key mode, owner-scoped `core.ui` plugin events, the `core.ui` service, WASM `flash_on_ui` and `$panel`, SDK `ui`, `flash-term` drawing for both frontends, `ui_surface_render` budget; Luau tasks await pending service answers. |
+| 3A (ADR-021) | Done | `178a314`, `b6d7aa2` and the commit after | Taken ahead of 2B at the owner's request. The client asks for semantic tokens (with deltas), folding ranges and linked ranges (`LspEvent::Features`). `flash-core/src/semantic.rs` keeps spans and ranges per source, mapped on commit and forward from an answer's revision; spans are chunked with lazy shifts. The renderer patches them over Tree-sitter styles. Folding ranges are fold candidates (`fold-*` commands, new `fold-toggle-all`, `z` keys in `helix-mode`/`neovim-mode`). Linked editing goes through `MapNonOverlapping` proposals. `core.language` service; `semantic_layer` budget. Folds and highlights did not go through `syntax.rs`; they are separate layers. |
 | 2B | Next | — | See notes below. |
-| 3A–5C | Not started | — | — |
+| 3B–5C | Not started | — | — |
 
 ADR numbers from here on shift by two: the plan's 3A is ADR-021, 3B
 ADR-022, and so on (the specifications below keep their old numbers).
@@ -49,6 +50,28 @@ wasm_plugins --release` passing (42 tests); `budgets --release`:
 update + layout + frame about 280 µs, memoized 0.2 µs), and only
 `large_file_1m_lines` over (218 µs against 200), as before ADR-019.
 
+Verification of 3A (ADR-021): `cargo clippy --workspace --all-targets`
+clean.
+
+`cargo test --workspace` passes (flash-core 1342 tests) except the
+container-only failures:
+- the two read-only-directory saves and the cp-run read-only save test
+  (the container runs as root);
+- two shell-tab/dock tests;
+- the rust-analyzer PTY test.
+
+`cargo test -p flash --test wasm_plugins --release` passes (46 tests,
+including the four ADR-021 end-to-end tests against the fake server).
+
+`cargo test -p flash --test budgets --release`:
+- `semantic_layer` is well inside its limits: a frame with 52,000 spans
+  is +4 µs at p50, and a keystroke moving them and 4,000 folding ranges
+  is about 7 µs p95, against 3 µs without them.
+- Only `large_file_1m_lines` is over (p99 205–300 µs against 200). It is
+  equally over with the `eade0cc` build in alternating runs (mean about
+  180 µs there, about 165 µs here), so the cause is the machine, as
+  before.
+
 ### Notes for the next phases
 
 - **2B (streaming pickers):** much of this already exists. The walk
@@ -68,10 +91,15 @@ update + layout + frame about 280 µs, memoized 0.2 µs), and only
     steps into one group would match typing in the file itself.
   - Excerpts that are empty (all their lines deleted) refuse edits
     typed into them.
-- **3A:** folds from LSP folding ranges and Tree-sitter should go through
-  `Editor::add_fold` with a provider owner (ADR-015). Semantic tokens fit
-  as a highlight layer merged in `syntax.rs`. Linked editing can use
-  `propose` in `map` mode.
+- **3A follow-ups (optional):**
+  - Folding ranges from Tree-sitter could be a small plugin over
+    `core.language` (`set_folds`), so the core stays grammar-agnostic.
+  - Folds made from ranges stay when their source goes (server stopped,
+    plugin unloaded) until opened.
+  - Semantic tokens are asked for the whole document (`full`), not a
+    range.
+  - Linked editing mirrors typing only; a paste or a multi-cursor edit is
+    not mirrored.
 - **4A/4C:** `propose_batch` and anchors are the agent-facing edit API.
   Expose them over the socket rather than inventing new edit commands.
   The service registry (ADR-019) is the natural surface for agents too:

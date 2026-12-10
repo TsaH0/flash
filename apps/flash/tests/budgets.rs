@@ -604,6 +604,148 @@ fn budget_highlight_20k_reparse() {
     b.finish();
 }
 
+/// Semantic highlights (ADR-021) over a 20,000-line Rust file that
+/// Tree-sitter has highlighted: every identifier outside comments a span,
+/// as a server's full answer. A frame with them against one without, a
+/// keystroke's commit that moves them all, and a whole set applied.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release-build budgets")]
+fn budget_semantic_layer() {
+    use flash_core::editor::PluginSpan;
+    let _serial = serial();
+    let mut b = Budgets::new("budget_semantic_layer");
+    let mut ed = Editor::new(120, 40);
+    for info in flash_syntax::languages() {
+        ed.register_language(info, Owner::BUILTIN).unwrap();
+    }
+    let source = rust_source(20_000);
+    let doc = ed.open(Text::from(source.as_str()), Some("big.rs".into()));
+    let view = ed.open_view(doc).unwrap();
+    let _ = ed.run_named("goto-line", &cx(Some(view), Some(10_000)));
+    let mut syntax = flash_syntax::Syntax::new();
+    let mut state = None;
+    let cancel = AtomicBool::new(false);
+    let job = syntax_job(&mut ed).expect("a syntax job for the open file");
+    ed.syntax_done(
+        syntax
+            .run(&mut state, job, &cancel)
+            .expect("the first parse highlights"),
+    );
+
+    let mut spans = Vec::new();
+    let mut line_start = 0;
+    for line in source.split_inclusive('\n') {
+        if !line.trim_start().starts_with("//") {
+            let mut word: Option<usize> = None;
+            for (i, c) in line.char_indices().chain([(line.len(), ' ')]) {
+                match (word, c.is_alphanumeric() || c == '_') {
+                    (None, true) => word = Some(i),
+                    (Some(w), false) => {
+                        let ty = match &line[w..i] {
+                            "fn" | "let" => "keyword",
+                            "x" => "parameter",
+                            "u64" => "type",
+                            t if t.starts_with("item_") => "function",
+                            t if t.starts_with(|c: char| c.is_ascii_digit()) => "number",
+                            _ => "variable",
+                        };
+                        let modifiers = if ty == "variable" {
+                            vec!["readonly".to_owned()]
+                        } else {
+                            Vec::new()
+                        };
+                        spans.push(PluginSpan {
+                            start: line_start + w,
+                            end: line_start + i,
+                            ty: ty.into(),
+                            modifiers,
+                        });
+                        word = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        line_start += line.len();
+    }
+    let count = spans.len();
+    let owner = ed.new_owner("budget-semantic").unwrap();
+
+    let mut renderer = Renderer::new();
+    let mut frame = |ed: &Editor| {
+        let mut samples = Vec::with_capacity(300);
+        for _ in 0..300 {
+            let (spent, ()) = timed(|| {
+                let (grid, _) = renderer.compose_grid(ed, 0, true).unwrap();
+                assert!(grid.height() == 40);
+            });
+            samples.push(spent);
+        }
+        samples
+    };
+    let mut without = frame(&ed);
+
+    let (spent, kept) = timed(|| ed.set_semantic_spans(doc, owner, None, spans));
+    assert_eq!(kept, Ok(count));
+    b.limit(format!("{count} spans applied"), millis(spent), 40.0, "ms");
+    let mut with = frame(&ed);
+    let (with50, without50) = (
+        micros(percentile(&mut with, 50)),
+        micros(percentile(&mut without, 50)),
+    );
+    b.note("frame, Tree-sitter only, p50", without50, "µs");
+    b.note("frame, with semantic spans, p50", with50, "µs");
+    b.limit(
+        "frame, with semantic spans, p99",
+        micros(percentile(&mut with, 99)),
+        micros(percentile(&mut without, 99)) * 1.25 + 100.0,
+        "µs",
+    );
+
+    // Keystrokes in the middle, without the spans and then with them
+    // (every span after the cursor moves).
+    let typing = |ed: &mut Editor| {
+        let mut samples = Vec::with_capacity(200);
+        for i in 0..200 {
+            let at = ed.selection(view).unwrap().primary().head();
+            let len = ed.document(doc).unwrap().text().byte_len();
+            let insert = if i % 5 == 4 { "\n" } else { "x" };
+            let change = ChangeSet::from_edits(len, [(at..at, insert)]).unwrap();
+            let (spent, r) = timed(|| ed.commit(view, Transaction::new(change, None)));
+            r.unwrap();
+            samples.push(spent);
+            let _ = ed.take_requests();
+        }
+        samples
+    };
+    // With a folding range over each function too, as a server sends.
+    let folds: Vec<flash_core::semantic::FoldRange> = source
+        .match_indices("{\n")
+        .map(|(at, _)| flash_core::semantic::FoldRange {
+            start: at,
+            end: at + source[at..].find("\n}").unwrap() + 2,
+            text: None,
+        })
+        .collect();
+    let fold_count = folds.len();
+    assert_eq!(ed.set_fold_ranges(doc, owner, None, folds), Ok(fold_count));
+    let mut with = typing(&mut ed);
+    assert!(ed.document(doc).unwrap().semantic().spans().len() >= count - 200);
+    ed.clear_semantic_spans(doc, owner);
+    ed.clear_fold_ranges(doc, owner);
+    let mut without = typing(&mut ed);
+    let without95 = micros(percentile(&mut without, 95));
+    b.note("commit, no spans, p95", without95, "µs");
+    b.limit(
+        format!("commit moving the spans and {fold_count} ranges, p95"),
+        micros(percentile(&mut with, 95)),
+        without95 * 2.0 + 20.0,
+        "µs",
+    );
+    b.note("…, p50", micros(percentile(&mut with, 50)), "µs");
+    b.finish();
+}
+
 /// Answers every call with `{"ok":7}`: a module's service at its
 /// cheapest, so the bridge's own cost is what is measured.
 const SEVEN: &str = r##"

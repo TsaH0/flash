@@ -540,3 +540,117 @@ a 120×40 frame under 1 ms, an unchanged surface's layout under 5 µs
 (about 44 µs, 280 µs and 0.2 µs measured).
 A tree through a call nests at most 15 levels, as a value nests at most
 32 and each level is a map and a list; floats do not take a size yet.
+
+## ADR-021: Semantic Tokens, Folding Ranges, Linked Editing and Plugin Language Data (2026-12-10)
+**Status:** Accepted
+**Decision:** What a language server knows about a document beyond its
+grammar (what each name means, where the text folds, which ranges are
+the same name) is asked for off the editor thread and kept in the
+document as layers that follow every edit. A plugin can supply the
+same data through the `core.language` service.
+
+- **Client (`flash-lsp`).** The client advertises `semanticTokens`
+  (full, with delta; the standard types and modifiers; `relative`
+  format), `foldingRange` (`lineFoldingOnly: false`, `collapsedText`) and
+  `linkedEditingRange`. What a server offers arrives as
+  `LspEvent::Features` (`ServerFeatures`: the token legend, delta
+  support, folding, linked editing). Token answers are decoded on the
+  manager thread from the last full answer plus each delta's edits (the
+  manager keeps the `resultId` and the data per document; an error
+  clears them, so the next request is full). Each reply carries the
+  revision its request was made at. At most 500,000 tokens and 20,000
+  ranges are kept per answer. A background call (tokens, folds, linked
+  ranges) replaces only a queued call of the same kind for the same
+  document.
+- **Requests (core).** After the server offers them, the editor asks for
+  tokens and folding ranges, and asks again 150 ms after typing pauses
+  (`REFRESH_DELAY`, driven by `Editor::deadline`/`tick_at`, since the
+  core has no clock). Linked ranges are asked for after each key typed in
+  insert mode with one cursor.
+- **Semantic layer (`flash-core/src/semantic.rs`).** A document keeps
+  semantic spans per source: the server's, then each plugin's in the
+  order they first pushed. A later source is drawn over an earlier one,
+  and all of them over the Tree-sitter captures (whose own precedence,
+  ADR-006, is unchanged). Every commit maps the spans through its change
+  set, as markers are mapped:
+  - A span never grows at its edges, and one whose text went goes.
+  - An answer for an older revision is mapped forward through the
+    revision log before it is installed, and refused once the log no
+    longer reaches it.
+  - So highlights stay put while a newer answer is on its way, with no
+    flicker.
+  - Spans are stored in chunks of 256, each with a shift applied lazily:
+    a keystroke rewrites the chunks it touches and adds a delta to the
+    rest. With one source, no merged copy is kept.
+- **Scopes.** A token type becomes a theme scope under `syntax.`, on
+  the hierarchy the Tree-sitter captures use:
+  - `method` → `syntax.function.method`, `parameter` →
+    `syntax.variable.parameter`, `struct` → `syntax.type.struct`; any
+    other type `t` → `syntax.t`.
+  - `defaultLibrary`, `readonly`, `mutable` and `async` refine the scope
+    (`.builtin`, `.readonly`, …), which falls back to its nearest prefix
+    the theme styles.
+  - `deprecated` and `unsafe` are drawn over the token's style in
+    `syntax.deprecated` (strike by default) and `syntax.unsafe`
+    (underline).
+  - The renderer patches a span's style over the Tree-sitter one, so what
+    a semantic scope leaves unset keeps the grammar's colour.
+- **Folding ranges** are kept per source, with their collapsed text,
+  and follow commits (sorted by start: those after an edit only shift).
+  They are candidates, not folds (ADR-015). The fold commands turn them
+  into folds of the display:
+  - `fold-close`, `fold-open` and `fold-toggle` act on the innermost
+    fold or range over the cursor line.
+  - `fold-close-all`, `fold-open-all` and the new `fold-toggle-all` act
+    on every one; `fold-selection` is as before.
+  - A fold made from a range belongs to a core owner (`folding-ranges`)
+    and goes when opened; a user's own fold is opened, not removed.
+  - A closed fold shows the range's text as ` {text} `, or the default
+    placeholder.
+  - Keys: `helix-mode` binds `z c`/`z o`/`z a`/`z f`/`z C`/`z O`/`z A`
+    (`z z` still centres); `neovim-mode` binds `z c`/`z o`/`z a`/`z f`/
+    `z M`/`z R`, and `z f` in visual mode.
+- **Linked editing.** An answer is checked before anything is written:
+  - The range holding the cursor is mapped forward and must still
+    match the server's word pattern (a space typed ends it). The other
+    ranges whose text differs are then replaced with it, through
+    `Editor::propose` in `MapNonOverlapping` mode (ADR-016) against the
+    answer's revision.
+  - An answer whose other ranges changed since is refused whole, so a
+    late answer never writes over newer text.
+  - The mirror is one more edit, undone on its own.
+- **`core.language`** (in the ADR-019 registry, callable from Luau and
+  WASM):
+  - `set_semantic(doc, [[start, end, type, modifiers?]], revision?)`,
+    `set_folds(doc, [[start, end, text?]], revision?)` and
+    `set_inlays(doc, [[offset, text, kind?]], revision?)` replace the
+    caller's own data in that buffer and return how many were kept.
+  - `clear_semantic`, `clear_folds`, `clear_inlays` and `clear` remove
+    it.
+  - Offsets at an older revision are mapped forward. Everything is the
+    caller's, and goes when it unloads (`remove_owner`).
+**Rationale:**
+- Layers that are mapped on commit, like markers, make a slow or late
+  server harmless: what is drawn is always consistent with the text, and
+  a stale answer is either moved forward exactly or refused.
+- Keeping them beside the Tree-sitter highlights, rather than merged
+  into them, leaves ADR-006's precedence and the syntax worker alone.
+- Ranges as candidates, folded only on request, keep the display's folds
+  (ADR-015) the user's.
+- Routing mirrored edits through mapped proposals gives linked editing
+  ADR-016's guarantee for free.
+- One service for plugins means a Tree-sitter-based folding plugin, a
+  linter's highlights and a server's look and behave the same.
+
+`budget_semantic_layer` measures 52,000 spans and 4,000 folding ranges
+on a 20,000-line file that Tree-sitter has highlighted:
+
+| Measurement | Measured | Limit |
+| --- | ---: | ---: |
+| Frame p99 | about 110–140 µs | the Tree-sitter-only frame's p99 × 1.25 + 100 µs |
+| Frame p50 | 72–89 µs (68–86 µs without spans) | — |
+| Keystroke commit p95 | about 7 µs (3 µs without) | twice the baseline + 20 µs |
+| Applying the 52,000 spans | about 4 ms | 40 ms |
+
+The first, unchunked layer cost 160 µs per keystroke here; the budget is
+what caught it.

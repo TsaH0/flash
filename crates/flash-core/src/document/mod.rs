@@ -629,7 +629,7 @@ impl Document {
     pub fn semantic_spans(
         &self,
         range: std::ops::Range<usize>,
-    ) -> &[crate::semantic::SemanticSpan] {
+    ) -> Vec<crate::semantic::SemanticSpan> {
         self.semantic.spans_in(range)
     }
 

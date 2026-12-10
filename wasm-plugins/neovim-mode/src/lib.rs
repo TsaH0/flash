@@ -63,6 +63,14 @@ const NVIM_NORMAL: &[(&str, &str)] = &[
     ("C-w k", "jump-view-up"),
     ("C-w l", "jump-view-right"),
     ("C-w q", "close-view"),
+    // Folds (ADR-021): the cursor line's innermost fold or folding range,
+    // or the whole buffer.
+    ("z c", "fold-close"),
+    ("z o", "fold-open"),
+    ("z a", "fold-toggle"),
+    ("z f", "fold-selection"),
+    ("z M", "fold-close-all"),
+    ("z R", "fold-open-all"),
 ];
 
 /// Visual mode (`v`): Flash's extend mode, where motions grow the
@@ -95,6 +103,7 @@ const NVIM_EXTEND: &[(&str, &str)] = &[
     (">", "indent"),
     ("<", "unindent"),
     (":", "command-line"),
+    ("z f", "fold-selection"),
 ];
 
 #[unsafe(no_mangle)]

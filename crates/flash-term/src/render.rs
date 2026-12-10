@@ -24,6 +24,7 @@ use flash_core::display::{BlockPlacement, DisplayLayers, DisplayLines, Inlay, St
 use flash_core::lsp::{
     CompletionItem, Severity, completion_kind_name, completion_kind_scope,
 };
+use flash_core::semantic::SemanticSpan;
 use flash_core::syntax::SyntaxSpan;
 use flash_core::theme::{Attributes, Color, Style, UiStyles};
 use flash_core::width::grapheme_width;
@@ -1166,9 +1167,12 @@ fn draw_view(
                 decorated(editor, doc, a.start..b.end, decorations);
                 *collected += decorations.len();
             }
-            let syntax = match (rows.first(), rows.last()) {
-                (Some(a), Some(b)) => doc.syntax_spans(a.start..b.end),
-                _ => &[],
+            let (syntax, semantic) = match (rows.first(), rows.last()) {
+                (Some(a), Some(b)) => (
+                    doc.syntax_spans(a.start..b.end),
+                    doc.semantic_spans(a.start..b.end),
+                ),
+                _ => (&[][..], Vec::new()),
             };
             for r in rows.iter() {
                 if let Some(c) = cursor_at.filter(|c| c.line == line && c.row == r.index) {
@@ -1195,6 +1199,7 @@ fn draw_view(
                     occurrences: occ,
                     decorations,
                     syntax,
+                    semantic: &semantic,
                     editor,
                     block,
                     thin_caret,
@@ -1332,6 +1337,7 @@ fn draw_view(
             decorated(editor, doc, visible, decorations);
             *collected += decorations.len();
             let syntax = doc.syntax_spans(from.0..content.end);
+            let semantic = doc.semantic_spans(from.0..content.end);
             let s = span(content, true, row, view.left(), from);
             let paint = Paint {
                 matches,
@@ -1344,6 +1350,7 @@ fn draw_view(
                 ),
                 decorations,
                 syntax,
+                semantic: &semantic,
                 editor,
                 block,
                 thin_caret,
@@ -1681,6 +1688,8 @@ struct Paint<'a> {
     occurrences: &'a [Span<usize>],
     decorations: &'a [Decoration],
     syntax: &'a [SyntaxSpan],
+    /// Semantic highlights (ADR-021), drawn over `syntax`.
+    semantic: &'a [SemanticSpan],
     /// For the highlights' scope styles (a table read each).
     editor: &'a Editor,
     /// Whether cursors are blocks over their cursor grapheme (normal
@@ -1779,14 +1788,36 @@ fn draw_span(
     // only grow).
     let mut next_syntax = 0;
     let syntax = paint.syntax;
+    let mut next_semantic = 0;
+    let semantic = paint.semantic;
     let mut syntax_at = |pos: usize| {
         while next_syntax < syntax.len() && syntax[next_syntax].end <= pos {
             next_syntax += 1;
         }
-        syntax
+        let style = syntax
             .get(next_syntax)
             .filter(|h| h.start <= pos)
-            .map(|h| paint.editor.scope_style(h.scope))
+            .map(|h| paint.editor.scope_style(h.scope));
+        // A semantic highlight patches the syntax one: what its scope's
+        // style leaves unset keeps the Tree-sitter style.
+        if semantic.is_empty() {
+            return style;
+        }
+        while next_semantic < semantic.len() && semantic[next_semantic].end <= pos {
+            next_semantic += 1;
+        }
+        match semantic.get(next_semantic).filter(|h| h.start <= pos) {
+            Some(h) => {
+                let base = style
+                    .unwrap_or_default()
+                    .patch(paint.editor.scope_style(h.scope));
+                Some(match h.modifier {
+                    Some(m) => base.patch(paint.editor.scope_style(m)),
+                    None => base,
+                })
+            }
+            None => style,
+        }
     };
     let mut next_yank = paint.yanked.partition_point(|r| r.end() <= from);
     let mut in_yank = |pos: usize| {

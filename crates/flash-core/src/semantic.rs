@@ -70,10 +70,10 @@ pub const MAX_SEMANTIC_SPANS: usize = 500_000;
 pub struct SemanticLayers {
     /// The server's first if present, then plugins in the order they
     /// first pushed.
-    sources: Vec<(SemanticSource, Vec<SemanticSpan>)>,
-    /// What is drawn: every source's spans, later ones over earlier
-    /// ones. Sorted, not overlapping.
-    merged: Vec<SemanticSpan>,
+    sources: Vec<(SemanticSource, Chunked)>,
+    /// With two sources or more, what is drawn: every source's spans,
+    /// later ones over earlier ones (with one, that source is drawn).
+    merged: Option<Chunked>,
     /// Scratch for a commit's edit groups.
     groups: Vec<Group>,
 }
@@ -83,24 +83,43 @@ impl SemanticLayers {
         self.sources.is_empty()
     }
 
-    /// Every span drawn, in order.
-    pub fn spans(&self) -> &[SemanticSpan] {
-        &self.merged
+    /// What is drawn.
+    fn drawn(&self) -> Option<&Chunked> {
+        self.merged
+            .as_ref()
+            .or_else(|| self.sources.first().map(|(_, spans)| spans))
     }
 
-    /// The spans drawn that overlap `range`, in order. O(log spans).
-    pub fn spans_in(&self, range: Range<usize>) -> &[SemanticSpan] {
-        let from = self.merged.partition_point(|s| s.end <= range.start);
-        let to = from + self.merged[from..].partition_point(|s| s.start < range.end);
-        &self.merged[from..to]
+    /// Every span drawn, in order. O(spans).
+    pub fn spans(&self) -> Vec<SemanticSpan> {
+        self.drawn().map(Chunked::to_vec).unwrap_or_default()
     }
 
-    /// `source`'s own spans, if it has any.
-    pub fn source(&self, source: SemanticSource) -> Option<&[SemanticSpan]> {
+    /// The spans drawn that overlap `range`, in order. O(log spans +
+    /// those returned).
+    pub fn spans_in(&self, range: Range<usize>) -> Vec<SemanticSpan> {
+        let mut out = Vec::new();
+        if let Some(drawn) = self.drawn() {
+            drawn.overlapping(range, &mut out);
+        }
+        out
+    }
+
+    fn find(&self, source: SemanticSource) -> Option<&Chunked> {
         self.sources
             .iter()
             .find(|(s, _)| *s == source)
-            .map(|(_, spans)| spans.as_slice())
+            .map(|(_, spans)| spans)
+    }
+
+    /// `source`'s own spans, if it has any. O(spans).
+    pub fn source(&self, source: SemanticSource) -> Option<Vec<SemanticSpan>> {
+        self.find(source).map(Chunked::to_vec)
+    }
+
+    /// How many spans `source` has (0 if none).
+    pub fn source_len(&self, source: SemanticSource) -> usize {
+        self.find(source).map_or(0, Chunked::len)
     }
 
     /// Replaces `source`'s spans with `spans` (offsets in a text of
@@ -110,6 +129,7 @@ impl SemanticLayers {
     pub(crate) fn set(&mut self, source: SemanticSource, mut spans: Vec<SemanticSpan>, len: usize) {
         normalize(&mut spans, len);
         let at = self.sources.iter().position(|(s, _)| *s == source);
+        let spans = Chunked::from_vec(spans);
         match (at, spans.is_empty()) {
             (Some(i), true) => {
                 self.sources.remove(i);
@@ -136,7 +156,8 @@ impl SemanticLayers {
     }
 
     /// Maps every span through `changes` (valid for the text before it).
-    /// O(spans after the first edit · log groups).
+    /// O(chunks + spans in the chunks the edits touch · log groups): the
+    /// chunks after the last edit only take a shift.
     pub(crate) fn map(&mut self, changes: &ChangeSet) {
         if self.sources.is_empty() {
             return;
@@ -146,21 +167,158 @@ impl SemanticLayers {
             return;
         }
         for (_, spans) in &mut self.sources {
-            map_spans(spans, &self.groups);
+            spans.map(&self.groups);
         }
-        if self.sources.len() == 1 {
-            self.merged.clone_from(&self.sources[0].1);
-        } else {
-            map_spans(&mut self.merged, &self.groups);
+        if let Some(merged) = &mut self.merged {
+            merged.map(&self.groups);
         }
         self.sources.retain(|(_, spans)| !spans.is_empty());
+        if self.sources.len() < 2 {
+            self.merged = None;
+        }
     }
 
     fn merge(&mut self) {
+        if self.sources.len() < 2 {
+            self.merged = None;
+            return;
+        }
         let mut sources = self.sources.iter();
-        self.merged = sources.next().map(|(_, s)| s.clone()).unwrap_or_default();
+        let mut merged = sources.next().map(|(_, s)| s.to_vec()).unwrap_or_default();
         for (_, top) in sources {
-            self.merged = overlay(&self.merged, top);
+            merged = overlay(&merged, &top.to_vec());
+        }
+        self.merged = Some(Chunked::from_vec(merged));
+    }
+}
+
+/// The most spans a chunk of [`Chunked`] starts with.
+const CHUNK: usize = 256;
+
+/// Sorted, non-overlapping spans in chunks, each with a shift its spans'
+/// offsets take: an edit rewrites the chunks it touches and only adds to
+/// the shift of those after it, so typing in a large file with spans all
+/// over it costs O(chunks), not O(spans).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Chunked {
+    /// None empty.
+    chunks: Vec<Chunk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Chunk {
+    /// Added to every offset in `spans`.
+    shift: isize,
+    spans: Vec<SemanticSpan>,
+}
+
+impl Chunk {
+    fn get(&self, i: usize) -> SemanticSpan {
+        let s = self.spans[i];
+        SemanticSpan {
+            start: s.start.wrapping_add_signed(self.shift),
+            end: s.end.wrapping_add_signed(self.shift),
+            ..s
+        }
+    }
+
+    fn start(&self) -> usize {
+        self.get(0).start
+    }
+
+    fn end(&self) -> usize {
+        self.get(self.spans.len() - 1).end
+    }
+}
+
+impl Chunked {
+    fn from_vec(spans: Vec<SemanticSpan>) -> Chunked {
+        Chunked {
+            chunks: spans
+                .chunks(CHUNK)
+                .map(|c| Chunk {
+                    shift: 0,
+                    spans: c.to_vec(),
+                })
+                .collect(),
+        }
+    }
+
+    fn to_vec(&self) -> Vec<SemanticSpan> {
+        let mut out = Vec::with_capacity(self.len());
+        for c in &self.chunks {
+            out.extend((0..c.spans.len()).map(|i| c.get(i)));
+        }
+        out
+    }
+
+    fn len(&self) -> usize {
+        self.chunks.iter().map(|c| c.spans.len()).sum()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// Pushes the spans overlapping `range` onto `out`, in order.
+    fn overlapping(&self, range: Range<usize>, out: &mut Vec<SemanticSpan>) {
+        let first = self.chunks.partition_point(|c| c.end() <= range.start);
+        for c in &self.chunks[first..] {
+            if c.start() >= range.end {
+                return;
+            }
+            let shift = c.shift;
+            let from = c
+                .spans
+                .partition_point(|s| s.end.wrapping_add_signed(shift) <= range.start);
+            for i in from..c.spans.len() {
+                let s = c.get(i);
+                if s.start >= range.end {
+                    return;
+                }
+                out.push(s);
+            }
+        }
+    }
+
+    /// Maps the spans through a change's edit groups; a span left empty
+    /// goes. Chunks past the last group only shift.
+    fn map(&mut self, groups: &[Group]) {
+        let (Some(first_group), Some(last)) = (groups.first(), groups.last()) else {
+            return;
+        };
+        let old_end = last.old + last.deleted;
+        let new_end = last.new + last.inserted;
+        let delta = new_end as isize - old_end as isize;
+        let mut i = self.chunks.partition_point(|c| c.end() <= first_group.old);
+        while i < self.chunks.len() {
+            if self.chunks[i].start() > old_end {
+                for c in &mut self.chunks[i..] {
+                    c.shift += delta;
+                }
+                return;
+            }
+            let c = &mut self.chunks[i];
+            let shift = std::mem::take(&mut c.shift);
+            c.spans.retain_mut(|s| {
+                let (start, end) = (
+                    s.start.wrapping_add_signed(shift),
+                    s.end.wrapping_add_signed(shift),
+                );
+                if start > old_end {
+                    s.start = start.wrapping_add_signed(delta);
+                    s.end = end.wrapping_add_signed(delta);
+                } else {
+                    s.start = map_through(groups, start, Assoc::After);
+                    s.end = map_through(groups, end, Assoc::Before);
+                }
+                s.start < s.end
+            });
+            if c.spans.is_empty() {
+                self.chunks.remove(i);
+            } else {
+                i += 1;
+            }
         }
     }
 }
@@ -223,34 +381,6 @@ fn overlay(base: &[SemanticSpan], top: &[SemanticSpan]) -> Vec<SemanticSpan> {
     merged
 }
 
-/// Maps sorted, non-overlapping spans through a change's edit groups;
-/// a span left empty goes. Spans past the last group only shift.
-fn map_spans(spans: &mut Vec<SemanticSpan>, groups: &[Group]) {
-    let (Some(first_group), Some(last)) = (groups.first(), groups.last()) else {
-        return;
-    };
-    let first = spans.partition_point(|s| s.end <= first_group.old);
-    let old_end = last.old + last.deleted;
-    let new_end = last.new + last.inserted;
-    let shift = |p: usize| p - old_end + new_end;
-    let mut write = first;
-    for read in first..spans.len() {
-        let mut s = spans[read];
-        if s.start > old_end {
-            s.start = shift(s.start);
-            s.end = shift(s.end);
-        } else {
-            s.start = map_through(groups, s.start, Assoc::After);
-            s.end = map_through(groups, s.end, Assoc::Before);
-        }
-        if s.start < s.end {
-            spans[write] = s;
-            write += 1;
-        }
-    }
-    spans.truncate(write);
-}
-
 /// A range the text can fold over, in bytes: from its first line (where
 /// a collapsed fold shows `text`, or the default placeholder) through
 /// its last.
@@ -292,10 +422,13 @@ impl FoldRanges {
     }
 
     /// Replaces `source`'s ranges (offsets in a text of `len` bytes):
-    /// any ending before it starts or past the text is dropped; at most
-    /// [`MAX_FOLD_RANGES`]. None removes the source.
+    /// sorted by start, any ending before it starts or past the text
+    /// dropped; at most [`MAX_FOLD_RANGES`]. None removes the source.
     pub(crate) fn set(&mut self, source: SemanticSource, mut ranges: Vec<FoldRange>, len: usize) {
         ranges.retain(|r| r.start <= r.end && r.end <= len);
+        if !ranges.is_sorted_by_key(|r| r.start) {
+            ranges.sort_by_key(|r| r.start);
+        }
         ranges.truncate(MAX_FOLD_RANGES);
         let at = self.sources.iter().position(|(s, _)| *s == source);
         match (at, ranges.is_empty()) {
@@ -326,13 +459,36 @@ impl FoldRanges {
             return;
         }
         let groups = &self.groups;
+        let (Some(first), Some(last)) = (groups.first(), groups.last()) else {
+            return;
+        };
+        let old_end = last.old + last.deleted;
+        let delta = (last.new + last.inserted) as isize - old_end as isize;
         for (_, ranges) in &mut self.sources {
-            ranges.retain_mut(|r| {
+            // Sorted by start: those starting after the last edit only
+            // shift; of the others, those ending before the first are
+            // left as they are.
+            let after = ranges.partition_point(|r| r.start <= old_end);
+            for r in &mut ranges[after..] {
+                r.start = r.start.wrapping_add_signed(delta);
+                r.end = r.end.wrapping_add_signed(delta);
+            }
+            let mut gone = false;
+            for r in &mut ranges[..after] {
+                if r.end < first.old {
+                    continue;
+                }
                 let was_empty = r.start == r.end;
                 r.start = map_through(groups, r.start, Assoc::After);
                 r.end = map_through(groups, r.end, Assoc::Before).max(r.start);
-                was_empty || r.start < r.end
-            });
+                if !was_empty && r.start == r.end {
+                    gone = true;
+                    r.start = usize::MAX;
+                }
+            }
+            if gone {
+                ranges.retain(|r| r.start != usize::MAX);
+            }
         }
         self.sources.retain(|(_, r)| !r.is_empty());
     }
@@ -417,8 +573,64 @@ mod tests {
         }
     }
 
-    fn ranges(spans: &[SemanticSpan]) -> Vec<(usize, usize, u32)> {
+    fn ranges(spans: Vec<SemanticSpan>) -> Vec<(usize, usize, u32)> {
         spans.iter().map(|s| (s.start, s.end, s.scope.0)).collect()
+    }
+
+    /// Spans over many chunks follow random edits as mapping each one
+    /// alone would, whatever chunks the edits touch, and a range finds
+    /// the same ones as a scan.
+    #[test]
+    fn chunked_spans_map_as_each_span_alone_would() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut len = 10_000;
+        let spans: Vec<SemanticSpan> = (0..1_500)
+            .map(|i| span(i * 6 + 1, i * 6 + 4, (i % 5) as u32))
+            .collect();
+        let mut layers = SemanticLayers::default();
+        layers.set(SemanticSource::Lsp, spans.clone(), len);
+        let mut expected = spans;
+        for _ in 0..300 {
+            let at = next(len);
+            let edits: Vec<(Range<usize>, &str)> = match next(3) {
+                0 => vec![(at..at, "abc")],
+                1 => vec![(at..(at + next(40)).min(len), "")],
+                // Two cursors far apart.
+                _ => {
+                    let b = (at + 3_000).min(len);
+                    vec![(at..at, "x"), (b..b, "\n")]
+                }
+            };
+            let changes = ChangeSet::from_edits(len, edits).unwrap();
+            let mut groups = Vec::new();
+            changes.groups_into(&mut groups);
+            expected = expected
+                .into_iter()
+                .map(|s| SemanticSpan {
+                    start: map_through(&groups, s.start, Assoc::After),
+                    end: map_through(&groups, s.end, Assoc::Before),
+                    ..s
+                })
+                .filter(|s| s.start < s.end)
+                .collect();
+            layers.map(&changes);
+            len = changes.len_after();
+            assert_eq!(layers.spans(), expected);
+            let (a, b) = (next(len), next(len));
+            let range = a.min(b)..a.max(b);
+            let scan: Vec<SemanticSpan> = expected
+                .iter()
+                .filter(|s| s.end > range.start && s.start < range.end)
+                .copied()
+                .collect();
+            assert_eq!(layers.spans_in(range), scan);
+        }
     }
 
     #[test]
@@ -486,6 +698,61 @@ mod tests {
         let changes = ChangeSet::from_edits(10, [(3..3, "y")]).unwrap();
         layers.map(&changes);
         assert_eq!(ranges(layers.spans()), [(0, 3, 0), (7, 10, 1)]);
+    }
+
+    /// Nested folding ranges follow random edits as mapping each one
+    /// alone would (a range whose text all went goes).
+    #[test]
+    fn fold_ranges_map_as_each_range_alone_would() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut len = 8_000;
+        // Functions of 40 bytes, each with a block inside.
+        let ranges: Vec<FoldRange> = (0..200)
+            .flat_map(|i| {
+                let at = i * 40;
+                [(at, at + 38), (at + 10, at + 30)]
+            })
+            .map(|(start, end)| FoldRange {
+                start,
+                end,
+                text: None,
+            })
+            .collect();
+        let mut folds = FoldRanges::default();
+        folds.set(SemanticSource::Lsp, ranges.clone(), len);
+        let mut expected = ranges;
+        for _ in 0..300 {
+            let at = next(len);
+            let edits: Vec<(Range<usize>, &str)> = match next(3) {
+                0 => vec![(at..at, "ab\n")],
+                1 => vec![(at..(at + next(60)).min(len), "")],
+                _ => {
+                    let b = (at + 2_000).min(len);
+                    vec![(at..at, "x"), (b..(b + 5).min(len), "")]
+                }
+            };
+            let changes = ChangeSet::from_edits(len, edits).unwrap();
+            let mut groups = Vec::new();
+            changes.groups_into(&mut groups);
+            expected = expected
+                .into_iter()
+                .filter_map(|r| {
+                    let start = map_through(&groups, r.start, Assoc::After);
+                    let end = map_through(&groups, r.end, Assoc::Before).max(start);
+                    (start < end).then_some(FoldRange { start, end, ..r })
+                })
+                .collect();
+            folds.map(&changes);
+            len = changes.len_after();
+            let got: Vec<FoldRange> = folds.iter().map(|(_, r)| r.clone()).collect();
+            assert_eq!(got, expected);
+        }
     }
 
     #[test]
