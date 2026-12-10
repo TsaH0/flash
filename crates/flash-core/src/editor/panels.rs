@@ -334,6 +334,9 @@ pub(crate) struct PanelEntry {
     /// A declarative surface's tree (ADR-020): then `views` is empty and
     /// the spec's one pane is the content's rectangle.
     pub(crate) surface: Option<Box<UiSurface>>,
+    /// The session client a float belongs to (ADR-022): only it draws
+    /// the float. `None`: every client's.
+    pub(crate) client: Option<super::ClientId>,
 }
 
 /// What the renderer draws of a panel.
@@ -391,6 +394,7 @@ impl Editor {
         for &view in &views {
             self.emit(EditorEvent::ViewOpened { view });
         }
+        let client = self.panel_client(spec.kind);
         let id = PanelId(
             self.panels
                 .insert(PanelEntry {
@@ -402,6 +406,7 @@ impl Editor {
                     rects: Vec::new(),
                     hairlines: Vec::new(),
                     surface: None,
+                    client,
                 })
                 .ok_or(EditorError::Panel("too many panels"))?,
         );
@@ -675,8 +680,12 @@ impl Editor {
             })
             .collect();
         for id in floats {
+            let mine = self
+                .panels
+                .get(id.0)
+                .is_some_and(|e| self.panel_is_shown_to_active(e.client));
             if let Some(e) = self.panels.get_mut(id.0) {
-                match layout_float(area, &e.spec) {
+                match layout_float(area, &e.spec).filter(|_| mine) {
                     Some(l) => {
                         e.frame = Some(l.frame);
                         e.rects = l.panes;
@@ -695,6 +704,10 @@ impl Editor {
             let Some(e) = self.panels.get(id.0) else {
                 continue;
             };
+            // Another client's float is not drawn here.
+            if !self.panel_is_shown_to_active(e.client) {
+                continue;
+            }
             let list: Vec<(ViewId, Option<Rect>)> = e
                 .views
                 .iter()

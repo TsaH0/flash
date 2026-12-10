@@ -105,6 +105,7 @@ impl Editor {
             rects: Vec::new(),
             hairlines: Vec::new(),
             surface: Some(Box::new(UiSurface::new(owner, tree))),
+            client: self.panel_client(spec.kind),
         };
         let id = PanelId(
             self.panels

@@ -40,6 +40,8 @@ use crate::transaction::{Transaction, TransactionError};
 
 mod auto_completion;
 mod builtin;
+mod clients;
+pub use clients::{ClientError, ClientId, ClientMode};
 mod cmdline;
 mod command;
 mod commands;
@@ -164,6 +166,8 @@ mod cmdline_tests;
 mod commands_tests;
 #[cfg(test)]
 mod comments_tests;
+#[cfg(test)]
+mod clients_tests;
 #[cfg(test)]
 mod compile_tests;
 #[cfg(test)]
@@ -619,6 +623,9 @@ pub struct Editor {
     next_undo_group: u64,
     /// Buffers of excerpts of other documents (ADR-018).
     multibuffers: multibuffer::MultiBuffers,
+    /// Session clients other than the active one (ADR-022); `None` until
+    /// a second client attaches.
+    clients: Option<Box<clients::Clients>>,
 }
 
 impl Editor {
@@ -732,6 +739,7 @@ impl Editor {
             undo_groups: std::collections::VecDeque::new(),
             next_undo_group: 0,
             multibuffers: multibuffer::MultiBuffers::default(),
+            clients: None,
         };
         builtin::register(&mut editor);
         crate::service::register_builtin(&mut editor);
@@ -2326,9 +2334,9 @@ impl Editor {
 
     /// A view not on screen that is not a panel's pane, if any.
     fn hidden_tile_view(&self) -> Option<ViewId> {
-        self.views
-            .keys()
-            .find(|&v| !self.tiling.contains(v) && !self.is_panel_view(v))
+        self.views.keys().find(|&v| {
+            !self.tiling.contains(v) && !self.is_panel_view(v) && !self.shown_to_other_client(v)
+        })
     }
 
     /// Scrolls `view` by the least amount that shows its primary cursor

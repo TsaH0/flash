@@ -1,0 +1,19 @@
+[package]
+name = "flash-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Flash headless session server: one editor, many attached clients over a Unix socket"
+
+[dependencies]
+flash-core.workspace = true
+flash-term.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The session directory's owner (`getuid`) when there is no runtime dir.
+rustix = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true

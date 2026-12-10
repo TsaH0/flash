@@ -323,6 +323,15 @@ struct Layer {
     binds: Vec<(KeySeq, Bind)>,
 }
 
+/// A key sequence in progress, apart from the key map (ADR-022): what
+/// [`Keymap::swap_key_state`] exchanges.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct KeyState {
+    active: Option<(ViewId, DocumentId)>,
+    pending: Option<Pending>,
+    dropped: KeySeq,
+}
+
 #[derive(Debug, Clone)]
 struct Pending {
     mode: ModeId,
@@ -907,6 +916,15 @@ impl Keymap {
     /// Drops the pending sequence (a mode change, a prompt).
     pub fn cancel(&mut self) {
         self.pending = None;
+    }
+
+    /// Exchanges the sequence being typed (its pane, the pending keys,
+    /// the keys last dropped) with `state`: each session client types
+    /// its own (ADR-022). The bindings stay.
+    pub(crate) fn swap_key_state(&mut self, state: &mut KeyState) {
+        std::mem::swap(&mut self.active, &mut state.active);
+        std::mem::swap(&mut self.pending, &mut state.pending);
+        std::mem::swap(&mut self.dropped, &mut state.dropped);
     }
 
     /// Resolves `key` in `mode` at time `now`; a pending sequence older
