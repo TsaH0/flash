@@ -283,7 +283,8 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
     assert!(min_layout.right.len() < layout.right.len());
 
     // 8. Command line WASM plugin: as shipped, the Flash 2.0 minibuffer with
-    //    `M-x `; `:cmdline-look menu` gives the core's default look back.
+    //    the command's own `:`; `:cmdline-look menu` gives the core's
+    //    default look back.
     let _ = ed.run_named("command-line", &Context::default());
     let prompt = ed.prompt().expect("command prompt should be open");
     assert_eq!(prompt.kind(), &PromptKind::Command);
@@ -293,7 +294,7 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
         .expect("cmdline WASM plugin should return appearance");
     let cl_us = t_cl.elapsed().as_micros();
     assert!(app.minibuffer(), "{app:?}");
-    assert_eq!(app.prefix.as_deref(), Some("M-x "));
+    assert_eq!(app.prefix, None, "a command keeps its `:`");
     assert!(ed.commands().id("cmdline-theme").is_none(), "no preset switcher");
     let _ = ed.run_named("prompt-cancel", &Context::default());
     let _ = ed.run_named(

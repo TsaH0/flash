@@ -6,7 +6,7 @@
 //! border, title, footer and accent, the rows shown.
 //!
 //! As shipped the look is Flash 2.0's minibuffer: the prompt on the last row
-//! (`M-x `, `I-search: `, `Find file: `) with its completions listed under
+//! (`:`, `I-search: `, `Find file: `) with its completions listed under
 //! it, the mode-line right above. `:cmdline-look menu` switches to the
 //! menu above the prompt (Helix's); `:cmdline-look flash2` back. Edit this
 //! file, or replace it with your own `.wasm`.
@@ -53,10 +53,9 @@ pub extern "C" fn flash_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i3
 }
 
 /// The Flash 2.0 prompt for a kind of prompt; `None` keeps the prompt's own
-/// label (a plugin's question, `ask_input`'s label).
+/// label (`:` for a command, a plugin's question, `ask_input`'s label).
 fn flash2_prefix(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "command" => "M-x ",
         "search" => "I-search: ",
         "search_backward" => "I-search backward: ",
         "regex" => "Regexp: ",

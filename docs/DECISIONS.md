@@ -220,7 +220,7 @@ command away:
   flash` brings the previous status line back and the echo area off.
 - *Minibuffer.* `CmdlineAppearance::layout = "minibuffer"` puts the prompt
   above its suggestions at the bottom; the `cmdline` plugin sets it with a
-  prompt per kind (`M-x `, `I-search: `, `Find file: `). `:cmdline-look
+  prompt per kind (`:` for a command, `I-search: `, `Find file: `). `:cmdline-look
   menu` brings ADR-011's menu back.
 - *Pickers.* A plugin sets the pickers' look with `set_picker_appearance`:
   plain data (layout `box` or `minibuffer`, the prompt per picker title,
