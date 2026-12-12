@@ -44,12 +44,14 @@ pub const PREVIEWS_KEPT_BYTES: usize = 2 * PREVIEW_MAX_BYTES as usize;
 /// `MIN_AREA_WIDTH_FOR_PREVIEW`).
 pub const PREVIEW_MIN_WIDTH: u16 = 72;
 
-/// Where the picker box goes in the `width` × `rows` cells above the
-/// status line: inset one cell when there is room for the inset, the
-/// border and three rows inside (7 × 7), bordered when there is room
-/// for the border and one row inside (5 × 3). The renderer draws it and
-/// the editor sizes pages and asks for previews from it, so the two
-/// agree.
+/// Where the picker goes. A box ([`PickerFrame::of`]) is in the
+/// `width` × `rows` cells above the status line: inset one cell when
+/// there is room for the inset, the border and three rows inside (7 × 7),
+/// bordered when there is room for the border and one row inside (5 × 3).
+/// A minibuffer ([`PickerFrame::minibuffer`]) is the last rows of the
+/// screen: the query, then the list, the status line right above them
+/// and the preview above that. The renderer draws it and the editor
+/// sizes pages and asks for previews from it, so the two agree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickerFrame {
     /// The box, border included (`right` and `bottom` exclusive).
@@ -58,7 +60,16 @@ pub struct PickerFrame {
     pub right: u16,
     pub bottom: u16,
     pub bordered: bool,
+    /// The minibuffer layout: no border, the preview above.
+    pub minibuffer: bool,
+    /// Whether the look shows a preview at all.
+    pub preview: bool,
 }
+
+/// The fewest rows a minibuffer's preview gets (above the status line).
+pub const MINIBUFFER_PREVIEW_MIN_ROWS: u16 = 3;
+/// The narrowest minibuffer with a preview above it.
+pub const MINIBUFFER_PREVIEW_MIN_WIDTH: u16 = 20;
 
 impl PickerFrame {
     pub fn of(width: u16, rows: u16) -> Option<PickerFrame> {
@@ -73,6 +84,27 @@ impl PickerFrame {
             right: inset + w,
             bottom: inset + h,
             bordered: w >= 5 && h >= 3,
+            minibuffer: false,
+            preview: true,
+        })
+    }
+
+    /// The minibuffer on a `width` × `height` screen: the query row and
+    /// up to `list` rows under it at the bottom, leaving at least two
+    /// rows above (a text row and the status line).
+    pub fn minibuffer(width: u16, height: u16, list: u16) -> Option<PickerFrame> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let list = list.min(height.saturating_sub(3));
+        Some(PickerFrame {
+            x: 0,
+            y: height - 1 - list,
+            right: width,
+            bottom: height,
+            bordered: false,
+            minibuffer: true,
+            preview: true,
         })
     }
 
@@ -82,9 +114,22 @@ impl PickerFrame {
         (self.x + b, self.right - b, self.y + b, self.bottom - b)
     }
 
-    /// Whether the box is wide enough for a preview.
+    /// Whether there is room for a preview: beside a box's list, or above
+    /// a minibuffer's status line.
     pub fn has_preview_room(&self) -> bool {
+        if !self.preview {
+            return false;
+        }
+        if self.minibuffer {
+            return self.right - self.x >= MINIBUFFER_PREVIEW_MIN_WIDTH
+                && self.y > MINIBUFFER_PREVIEW_MIN_ROWS;
+        }
         self.right - self.x >= PREVIEW_MIN_WIDTH
+    }
+
+    /// A minibuffer's preview: the rows above its status line (`0..y-1`).
+    pub fn preview_rows(&self) -> u16 {
+        self.y.saturating_sub(1)
     }
 
     /// The list's rows: inside the border, less the query line and (in a

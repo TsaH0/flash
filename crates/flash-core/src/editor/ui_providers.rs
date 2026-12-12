@@ -1,10 +1,12 @@
-//! Plugin-owned UI providers for the status line and command line.
+//! Plugin-owned UI providers for the status line, the command line and
+//! the pickers.
 //!
-//! Flash's microkernel has no hardcoded statusline or command-line look:
-//! any WASM or Luau plugin can register a [`StatuslineProvider`] or
-//! [`CmdlineProvider`] to control layout, colors, borders, prefixes, titles,
-//! footers, and alignment. When no provider is registered, frontends fall
-//! back to a minimal plain line.
+//! Flash's microkernel has no hardcoded statusline, command-line or picker
+//! look: a plugin registers a statusline provider or a command-line
+//! provider (called on the frame's inputs, memoized), and sets the
+//! pickers' [`PickerAppearance`] (plain data: drawing and paging a picker
+//! never call a plugin). Without them, frontends fall back to a plain
+//! line, a menu above the prompt and a centred box.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -166,6 +168,92 @@ pub struct CmdlineAppearance {
     /// Optional border/accent color.
     #[serde(default)]
     pub accent: Option<ColorSpec>,
+    /// Where the suggestions go: `"menu"` (the default: a box above the
+    /// prompt) or `"minibuffer"` (the prompt and its suggestions as rows
+    /// at the bottom of the screen, the status line right above them).
+    #[serde(default)]
+    pub layout: Option<String>,
+}
+
+impl CmdlineAppearance {
+    /// Whether the suggestions are minibuffer rows under the prompt.
+    pub fn minibuffer(&self) -> bool {
+        self.layout.as_deref() == Some("minibuffer")
+    }
+}
+
+/// The pickers' look, set by a plugin ([`Editor::set_picker_appearance`])
+/// and read by the editor (paging, previews) and the renderer alike.
+/// Unknown fields are ignored; each `None` keeps the default look (a
+/// centred box, `> ` before the query, `▸` on the current row, the
+/// count on the right, a preview beside the list).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickerAppearance {
+    /// `"box"` (the default) or `"minibuffer"`: the query and its rows at
+    /// the bottom of the screen, the status line right above them.
+    #[serde(default)]
+    pub layout: Option<String>,
+    /// The query's prefix (default `"> "`).
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// Prefixes by picker title (`"Files"`, `"Buffers"`, a plugin's own
+    /// title), before `prompt`.
+    #[serde(default)]
+    pub prompts: std::collections::BTreeMap<String, String>,
+    /// Before the current row (default `"▸"`); empty for none: the row's
+    /// highlight alone marks it.
+    #[serde(default)]
+    pub marker: Option<String>,
+    /// Where `matched/total` goes: `"right"` (default), `"left"` (before
+    /// the prompt) or `"none"`.
+    #[serde(default)]
+    pub count: Option<String>,
+    /// A minibuffer's most rows (default 10).
+    #[serde(default)]
+    pub rows: Option<u16>,
+    /// The preview: `"auto"` (the default: beside a box's list, above a
+    /// minibuffer) or `"none"`.
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+impl PickerAppearance {
+    /// Whether pickers are minibuffer rows rather than a box.
+    pub fn minibuffer(&self) -> bool {
+        self.layout.as_deref() == Some("minibuffer")
+    }
+
+    /// The query's prefix for a picker titled `title`.
+    pub fn prompt_for(&self, title: &str) -> &str {
+        self.prompts
+            .get(title)
+            .or(self.prompt.as_ref())
+            .map_or("> ", String::as_str)
+    }
+
+    /// The current row's marker.
+    pub fn marker(&self) -> &str {
+        self.marker.as_deref().unwrap_or("▸")
+    }
+
+    /// Where the count goes: `"right"`, `"left"` or `"none"`.
+    pub fn count(&self) -> &str {
+        match self.count.as_deref() {
+            Some("left") => "left",
+            Some("none") => "none",
+            _ => "right",
+        }
+    }
+
+    /// Whether a preview is shown at all.
+    pub fn preview(&self) -> bool {
+        self.preview.as_deref() != Some("none")
+    }
+
+    /// A minibuffer's most rows.
+    pub fn rows(&self) -> u16 {
+        self.rows.unwrap_or(10).clamp(1, 100)
+    }
 }
 
 impl CmdlineAppearance {
@@ -203,6 +291,7 @@ struct RegisteredCmdline {
 pub(crate) struct UiProviders {
     statusline: Option<RegisteredStatusline>,
     cmdline: Option<RegisteredCmdline>,
+    picker: Option<(Owner, PickerAppearance)>,
     status_cache: RefCell<Option<(StatuslineContext, StatuslineLayout)>>,
     cmdline_cache: RefCell<Option<(String, String, Option<CmdlineAppearance>)>>,
     status_dirty: bool,
@@ -338,9 +427,43 @@ impl Editor {
         res
     }
 
+    /// Sets the pickers' look, owned by `owner` (`None`: back to the
+    /// default, if `owner` set the current one). A later plugin's look
+    /// replaces an earlier one's. An open picker pages by the new look.
+    pub fn set_picker_appearance(
+        &mut self,
+        owner: Owner,
+        appearance: Option<PickerAppearance>,
+    ) -> Result<(), OwnerError> {
+        self.owners.check(owner)?;
+        match appearance {
+            Some(a) => self.ui_providers.picker = Some((owner, a)),
+            None => self.clear_picker_appearance(owner),
+        }
+        Ok(())
+    }
+
+    /// Clears the pickers' look if `owner` set it.
+    pub fn clear_picker_appearance(&mut self, owner: Owner) {
+        if self
+            .ui_providers
+            .picker
+            .as_ref()
+            .is_some_and(|(o, _)| *o == owner)
+        {
+            self.ui_providers.picker = None;
+        }
+    }
+
+    /// The pickers' look a plugin set, if any.
+    pub fn picker_appearance(&self) -> Option<&PickerAppearance> {
+        self.ui_providers.picker.as_ref().map(|(_, a)| a)
+    }
+
     /// Removes any UI providers belonging to `owner`.
     pub(crate) fn remove_ui_providers(&mut self, owner: Owner) {
         self.clear_statusline_provider(owner);
         self.clear_cmdline_provider(owner);
+        self.clear_picker_appearance(owner);
     }
 }

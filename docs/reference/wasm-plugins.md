@@ -127,11 +127,11 @@ changes outside a WASM command. WASM command dispatch and
 - **Selections, Buffers & Views:** `selection_get`, `selection_set`, `list_buffers`, `open_file`, `switch_buffer`, `list_views`, `focus_view`
 - **State, Decorations & Registers:** `set_buffer_var`, `get_buffer_var`, `set_global_var`, `get_global_var`, `overlay_add`, `overlay_clear`, `decorate_lines`, `get_register`, `set_register`
 - **Interactive UI & Timers:** `open_picker`, `open_custom_picker`, `ask_input`, `ask_confirm`, `add_timer`, `cancel_timer`
-- **UI Chrome:** `register_statusline`, `mark_statusline_dirty`, `register_cmdline`
+- **UI Chrome:** `register_statusline`, `mark_statusline_dirty`, `register_cmdline`, `set_picker_appearance`, `set_theme`, `set_base_theme`
 - **Panes, Panels & Quickfix:** `split_pane`, `close_pane`, `focus_pane`, `create_scratch`, `set_scratch_text`, `open_panel`, `close_panel`, `compile_run`, `quickfix_next`, `quickfix_prev`
 - **Async I/O, Processes & Terminals:** `run_process`, `fs_read`, `fs_write`, `fs_list`, `open_terminal`, `terminal_send`, `get_working_dir`
 - **Saves:** `claim_saves`, `release_saves`
-- **Options & Feedback:** `set_option`, `get_option`, `set_buffer_option`, `set_message`, `notify`
+- **Options & Feedback:** `set_option`, `set_option_default`, `get_option`, `set_buffer_option`, `set_message`, `notify`
 
 Notes on the v2 imports:
 
@@ -149,6 +149,29 @@ Notes on the v2 imports:
   pane-local keymaps (`set_local_keymap` with target `1`).
 - `get_option` returns the value as `set_option` reads it (`true`, `4`, a
   choice's name).
+- `set_option_default(name, value)` makes the value the plugin's default
+  for an option (the bundled `statusline` turns `echo-area` on this way):
+  over the option's own default, under the user's config and `:set`. The
+  latest plugin's wins, and unloading takes it away. `-1` for a user-only
+  option.
+- `set_theme(json)` sets the plugin's theme layer from a JSON object of
+  scope -> `"bold italic"` or `{"fg", "bg", "modifiers"}` (colors as
+  `[theme]` takes them); `"{}"` clears it, and unloading does too. It
+  returns the number of scopes set, or `-1` if the whole layer is refused
+  (bad JSON, an unknown `ui.*` scope, more than 4096 scopes).
+  `set_base_theme(json)` is the same for the base layer: over Flash's
+  defaults, under the `theme` preset, so `:theme <preset>` and the user's
+  `[theme]` still win (the bundled `flash2-theme`).
+- `set_picker_appearance(json)` sets the pickers' look as plain data
+  (drawing and paging a picker never call the plugin): `layout` (`"box"`
+  or `"minibuffer"`), `prompt`, `prompts` (by picker title: `"Files"`,
+  `"Buffers"`, `"Commands"`, …), `marker` (`""`: the highlight alone),
+  `count` (`"right"`, `"left"`, `"none"`), `rows` (a minibuffer's most),
+  `preview` (`"auto"`, `"none"`). An empty string clears it. A
+  `CmdlineAppearance` takes `layout` too: `"menu"` (the default) or
+  `"minibuffer"`, the prompt above its suggestions at the bottom.
+- `open_panel`'s `kind` may be `"full"`: the whole text area, no frame,
+  the title and header on its first row and the footer on its last.
 - `run_command` returns `-1` for an unknown command name (the user also sees
   the error).
 - `on_event(kind, cb_id)` kinds: `edit` (or `document`), `selection`, `mode`,

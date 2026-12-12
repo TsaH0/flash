@@ -24,16 +24,41 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{put_grapheme, put_text, text_cells, text_width};
 use crate::grid::Grid;
 
-/// Draws the open picker over `width` × `rows` cells (the area above the
-/// status line); the query's cursor cell, if one is drawn.
+/// The query row's look: the prefix (a plugin's `prompt`), where the
+/// count goes, the prefix's style; the rows' marker.
+struct Look<'a> {
+    prompt: &'a str,
+    count: &'a str,
+    label: Style,
+    marker: &'a str,
+}
+
+/// Draws the open picker on the `width` × `height` screen, in the look a
+/// plugin set ([`Editor::picker_appearance`]): a box over the views, or
+/// minibuffer rows at the bottom; the query's cursor cell, if one is
+/// drawn.
 pub(super) fn draw_picker(
     grid: &mut Grid,
     editor: &Editor,
-    (width, rows): (u16, u16),
+    (width, height): (u16, u16),
     ui: &UiStyles,
 ) -> Option<(u16, u16)> {
     let picker = editor.picker()?;
-    let frame = editor.picker_frame_for_grid(width, rows)?;
+    let frame = editor.picker_frame_for_grid(width, height)?;
+    let appearance = editor.picker_appearance();
+    let look = Look {
+        prompt: appearance.map_or("> ", |a| a.prompt_for(editor.picker_title())),
+        count: appearance.map_or("right", |a| a.count()),
+        label: if frame.minibuffer {
+            ui.prompt_label
+        } else {
+            ui.popup.patch(ui.picker_match)
+        },
+        marker: appearance.map_or("▸", |a| a.marker()),
+    };
+    if frame.minibuffer {
+        return draw_minibuffer(grid, editor, picker, &frame, &look, ui);
+    }
     let (left, right, top, bottom) = frame.inner();
     for y in frame.y..frame.bottom {
         grid.fill(frame.x, y, frame.right, ui.popup);
@@ -54,7 +79,7 @@ pub(super) fn draw_picker(
             ui,
         );
     }
-    let cursor = draw_query(grid, picker, (left, right, top), ui);
+    let cursor = draw_query(grid, picker, (left, right, top), &look, ui);
     // The rule under the query, then the rows.
     let mut body = top + 1;
     if body < bottom && frame.bordered {
@@ -95,6 +120,7 @@ pub(super) fn draw_picker(
         grid,
         picker,
         (left, list_right, body, bottom),
+        look.marker,
         ui,
     );
     if let Some(sep) = split {
@@ -120,6 +146,53 @@ pub(super) fn draw_picker(
             ui,
         );
     }
+    cursor
+}
+
+/// The minibuffer: the query on the frame's first row and the list under
+/// it, both in the prompt's style, the current row in
+/// `ui.minibuffer.selected`; the preview (when there is room) over the
+/// rows above the status line, as a window showing the item, and the
+/// status line naming it.
+fn draw_minibuffer(
+    grid: &mut Grid,
+    editor: &Editor,
+    picker: &Picker,
+    frame: &PickerFrame,
+    look: &Look<'_>,
+    ui: &UiStyles,
+) -> Option<(u16, u16)> {
+    let (left, right) = (frame.x, frame.right);
+    if picker.preview_shown()
+        && frame.has_preview_room()
+        && let Some(item) = picker.item(picker.cursor())
+    {
+        let rows = frame.preview_rows();
+        for y in 0..rows {
+            grid.fill(left, y, right, ui.text);
+        }
+        let mut window = *ui;
+        window.popup = ui.text;
+        draw_preview(grid, editor, picker, item, (left, right, 0, rows), &window);
+        let name = preview_title(editor, item);
+        grid.fill(left, rows, right, ui.statusline);
+        let cells = text_width(&name).min(usize::from(right - left).saturating_sub(2)) as u16;
+        put_text(grid, left + 1, rows, cells, &name, 0, ui.statusline.patch(BOLD));
+    }
+    let mut mini = *ui;
+    mini.popup = ui.prompt;
+    mini.selection = ui.minibuffer_selected;
+    for y in frame.y..frame.bottom {
+        grid.fill(left, y, right, mini.popup);
+    }
+    let cursor = draw_query(grid, picker, (left, right, frame.y), look, &mini);
+    draw_rows(
+        grid,
+        picker,
+        (left, right, frame.y + 1, frame.bottom),
+        look.marker,
+        &mini,
+    );
     cursor
 }
 
@@ -225,13 +298,14 @@ fn draw_border(grid: &mut Grid, frame: &PickerFrame, split: Option<u16>, style: 
     }
 }
 
-/// The query row: `> ` and the input, scrolled to keep the cursor in
-/// view; `matched/total` right-aligned when it fits after the input. The
-/// cursor's cell.
+/// The query row: the prefix (`> `) and the input, scrolled to keep the
+/// cursor in view; `matched/total` right-aligned when it fits after the
+/// input, or before the prefix (`look.count`). The cursor's cell.
 fn draw_query(
     grid: &mut Grid,
     picker: &Picker,
     (left, right, y): (u16, u16, u16),
+    look: &Look<'_>,
     ui: &UiStyles,
 ) -> Option<(u16, u16)> {
     let cols = usize::from(right.saturating_sub(left));
@@ -239,33 +313,43 @@ fn draw_query(
         return None;
     }
     let query = picker.query();
-    let prefix = "> ";
-    let line = format!("{prefix}{query}");
-    let at = prefix.len() + text_width(&query[..picker.query_cursor()]);
-    let skip = if at >= cols { at + 1 - cols } else { 0 };
-    put_text(grid, left, y, cols as u16, &line, skip, ui.popup);
-    // The `> ` glyph in the match accent, while it is in view.
-    if skip == 0 {
-        put_text(grid, left, y, 1, ">", 0, ui.popup.patch(ui.picker_match));
-    }
     let count = format!(
         "{}/{}{}",
         picker.matched(),
         picker.total(),
         if picker.cut() { " listing stopped" } else { "" }
     );
-    // One blank cell before the border, two after the input.
-    let used = text_width(&line).saturating_sub(skip);
-    let cells = count.len();
-    if used + 2 + cells < cols {
-        let x = right - 1 - cells as u16;
-        put_text(grid, x, y, cells as u16, &count, 0, ui.popup.patch(DIM));
+    let lead = if look.count == "left" {
+        format!("{count:<7} ")
+    } else {
+        String::new()
+    };
+    let prefix = look.prompt;
+    let line = format!("{lead}{prefix}{query}");
+    let at = text_width(&lead) + text_width(prefix) + text_width(&query[..picker.query_cursor()]);
+    let skip = if at >= cols { at + 1 - cols } else { 0 };
+    put_text(grid, left, y, cols as u16, &line, skip, ui.popup);
+    // The count before the prefix dimmed, the prefix in its accent,
+    // while they are in view.
+    if skip == 0 {
+        let lw = text_width(&lead);
+        put_text(grid, left, y, lw.min(cols) as u16, &lead, 0, ui.popup.patch(DIM));
+        let label = prefix.trim_end();
+        let room = cols.saturating_sub(lw);
+        let pw = text_width(label).min(room) as u16;
+        put_text(grid, left + lw.min(cols) as u16, y, pw, label, 0, look.label);
+    }
+    if look.count == "right" {
+        // One blank cell before the border, two after the input.
+        let used = text_width(&line).saturating_sub(skip);
+        let cells = count.len();
+        if used + 2 + cells < cols {
+            let x = right - 1 - cells as u16;
+            put_text(grid, x, y, cells as u16, &count, 0, ui.popup.patch(DIM));
+        }
     }
     Some((left + (at - skip).min(cols - 1) as u16, y))
 }
-
-/// Cells before a row's label: the current row's `▸` and a space.
-const MARKER: u16 = 2;
 
 /// The rows from `top`, a page at a time as Helix scrolls: the page that
 /// holds the cursor; the picker's empty note centered instead when there
@@ -274,8 +358,16 @@ fn draw_rows(
     grid: &mut Grid,
     picker: &Picker,
     (left, right, top, bottom): (u16, u16, u16, u16),
+    marker: &str,
     ui: &UiStyles,
 ) {
+    // Cells before a row's label: the current row's marker and a space
+    // (none without a marker: the row's highlight marks it).
+    let indent = if marker.is_empty() {
+        0
+    } else {
+        text_width(marker) as u16 + 1
+    };
     let height = usize::from(bottom.saturating_sub(top));
     if height == 0 || right <= left {
         return;
@@ -301,10 +393,11 @@ fn draw_rows(
         };
         grid.fill(left, y, right, style);
         // The current row is marked in the match accent.
-        if i == cursor {
-            put_text(grid, left, y, 1, "▸", 0, style.patch(ui.picker_match));
+        if i == cursor && indent > 0 {
+            let w = (indent - 1).min(right - left);
+            put_text(grid, left, y, w, marker, 0, style.patch(ui.picker_match));
         }
-        let label_x = (left + MARKER).min(right);
+        let label_x = (left + indent).min(right);
         let x = draw_label(grid, item, &row.highlights, (label_x, right, y), style, ui);
         // The detail, dimmed, two cells after the label.
         if !item.detail.is_empty() && x.saturating_add(2) < right {

@@ -52,10 +52,23 @@ pub enum PanelKind {
     Float {
         collapse_below: u16,
     },
+    /// Over the whole text area, without a frame: the title and header
+    /// on its first row, the footer on its last, the panes between.
+    Full {
+        collapse_below: u16,
+    },
     Dock {
         side: DockSide,
         size: Size,
     },
+}
+
+impl PanelKind {
+    /// Whether the panel lies over the tiles (a float or a full panel)
+    /// rather than taking its share of them.
+    pub fn overlays(self) -> bool {
+        matches!(self, PanelKind::Float { .. } | PanelKind::Full { .. })
+    }
 }
 
 /// One pane: a document, and its width (`None`: a share of the rest).
@@ -149,20 +162,34 @@ fn split(x: u16, width: u16, widths: &[Option<Size>]) -> Option<Split> {
 /// columns on each side and one row above and below, as the owner's
 /// `explorer.lua`; `None` when that leaves less than 3×3, or a pane
 /// cannot get a column.
+///
+/// A full panel ([`PanelKind::Full`]) is the whole area: its panes take
+/// every column, between its first row (title and header) and its last
+/// (footer).
 pub fn layout_float(area: Rect, spec: &PanelSpec) -> Option<FloatLayout> {
-    let PanelKind::Float { collapse_below } = spec.kind else {
-        return None;
+    let (collapse_below, full) = match spec.kind {
+        PanelKind::Float { collapse_below } => (collapse_below, false),
+        PanelKind::Full { collapse_below } => (collapse_below, true),
+        PanelKind::Dock { .. } => return None,
     };
-    let frame = Rect {
-        x: area.x + 2,
-        y: area.y + 1,
-        width: area.width.checked_sub(4)?,
-        height: area.height.checked_sub(2)?,
+    let frame = if full {
+        area
+    } else {
+        Rect {
+            x: area.x + 2,
+            y: area.y + 1,
+            width: area.width.checked_sub(4)?,
+            height: area.height.checked_sub(2)?,
+        }
     };
     if frame.width < 3 || frame.height < 3 || spec.panes.is_empty() {
         return None;
     }
-    let (x, y, w, h) = (frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2);
+    let (x, y, w, h) = if full {
+        (frame.x, frame.y + 1, frame.width, frame.height - 2)
+    } else {
+        (frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2)
+    };
     let primary = spec.panes.iter().position(|p| p.primary).unwrap_or(0);
     let collapsed = area.width < collapse_below || spec.panes.len() == 1;
     let split_up = (!collapsed)
@@ -543,7 +570,9 @@ impl Editor {
             .ok_or(EditorError::Panel("no such panel of this owner"))?;
         match &mut entry.spec.kind {
             PanelKind::Dock { size: s, .. } => *s = size,
-            PanelKind::Float { .. } => return Err(EditorError::Panel("a float has no size")),
+            PanelKind::Float { .. } | PanelKind::Full { .. } => {
+                return Err(EditorError::Panel("a float has no size"));
+            }
         }
         self.relayout();
         Ok(())
@@ -570,7 +599,7 @@ impl Editor {
         let floats = self.panel_order.iter().filter(|id| {
             self.panels
                 .get(id.0)
-                .is_some_and(|e| matches!(e.spec.kind, PanelKind::Float { .. }))
+                .is_some_and(|e| e.spec.kind.overlays())
         });
         docks.chain(floats).filter_map(|id| {
             let e = self.panels.get(id.0)?;
@@ -653,7 +682,7 @@ impl Editor {
             .filter(|id| {
                 self.panels
                     .get(id.0)
-                    .is_some_and(|e| matches!(e.spec.kind, PanelKind::Float { .. }))
+                    .is_some_and(|e| e.spec.kind.overlays())
             })
             .collect();
         for id in floats {

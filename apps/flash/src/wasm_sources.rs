@@ -40,6 +40,7 @@ const PLUGINS: &[Crate] = &[
     plugin!("pickers"),
     plugin!("statusline"),
     plugin!("cmdline"),
+    plugin!("flash2-theme"),
     plugin!("jupyter"),
     plugin!("colab"),
 ];

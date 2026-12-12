@@ -203,3 +203,57 @@ stay off until asked for. `terminal_send` could otherwise type into the
 user's own shell, past the plugin's `run:` grants. The statusline memo is
 keyed on its context, so variables in the context keep an unchanged frame
 free of WASM calls and make a changed one render again.
+
+## ADR-014: The Flash 2.0 Look, Set by Plugins as Data (2026-12-12)
+**Status:** Accepted (owner, 2026-12-11: "replace as default")
+**Decision:** Flash's default look in the terminal and the GUI is the
+Flash 2.0 look: a mode-line over an echo area, the command line and the
+pickers as a minibuffer at the bottom of the screen, `space e` as a
+full-screen three-column explorer, and its own colors. No menu bar or tool
+bar. Every part comes from a bundled plugin, and the previous look is one
+command away:
+- *Mode-line and echo area.* The `statusline` plugin's default theme is
+  `flash2` (`-UUU:**-  <N>  main.rs   L12 C4   (Rust Flymake[1 2])`, in the
+  theme's `ui.statusline`). It turns the new `echo-area` option on, which
+  gives the prompt and the editor's messages (else the diagnostic under the
+  cursor) the last row, the status line the row above. `:statusline-theme
+  flash` brings the previous status line back and the echo area off.
+- *Minibuffer.* `CmdlineAppearance::layout = "minibuffer"` puts the prompt
+  above its suggestions at the bottom; the `cmdline` plugin sets it with a
+  prompt per kind (`M-x `, `I-search: `, `Find file: `). `:cmdline-look
+  menu` brings ADR-011's menu back.
+- *Pickers.* A plugin sets the pickers' look with `set_picker_appearance`:
+  plain data (layout `box` or `minibuffer`, the prompt per picker title,
+  the row marker, where the count goes, the rows, the preview), read when
+  a picker pages and draws, so neither calls a plugin. The `pickers`
+  plugin sets the minibuffer (the count, then `Find file: `, the rows
+  under it, the mode-line above them and the preview above that).
+  `:picker-look box` brings ADR-011's box back.
+- *Explorer.* A new panel kind, `full`, covers the text area with no
+  frame: title and header on its first row, footer on its last. The
+  explorer uses it with yazi's 1:4:3 columns and directories in
+  `ui.directory`.
+- *Colors.* The bundled `flash2-theme` plugin sets its colors as a plugin
+  *base* layer (`set_base_theme`, Luau `ed:theme(t, {base = true})`), which
+  ranks over Flash's defaults and under the `theme` preset, the other
+  plugin layers and the user's `[theme]`. `:theme <preset>` still changes
+  the colors; `:flash2-theme off` takes the layer away.
+- *Plugin option defaults.* `set_option_default` (Luau `ed:set_default`)
+  sets a plugin's default for an option: over the option's own, under the
+  user's config and `:set`, the latest plugin's winning, removed with its
+  plugin. Not for a user-only option.
+- *GUI.* The GUI draws the same grid. Its flat status bar (no badge
+  fills, a hairline above) applies only to the previous look's status
+  line on the last row.
+
+**Rationale:** The owner asked for a minimal look of this kind everywhere,
+as the default, with every part a plugin. Plugins describe the look and
+the core draws it, as for the status line: a plugin drawing each cell
+itself would call WASM on every picker key, against the rule that an
+unchanged frame makes no WASM call. A base theme layer lets a look plugin
+be on by default without hiding `:theme` and presets, which a plugin
+layer would. A plugin default rather than `set_option` keeps the user's
+`echo-area` in the config winning, since the config loads before the WASM
+plugins boot. The extra bundled plugin adds about 0.8 ms to the default
+WASM boot, which was already about 11 ms against the 10 ms budget
+(measured 2026-12-12).

@@ -1021,6 +1021,51 @@ fn take_returned(plugin: &mut WasmPlugin, packed: i64, max: usize) -> Option<Vec
     read.then_some(buf)
 }
 
+/// A theme layer from `set_theme`'s JSON: scope -> `"bold italic"` or
+/// `{fg?, bg?, modifiers?}`. Refused whole for a bad entry or an unknown
+/// `ui.*` scope.
+fn parse_theme_json(
+    json: &str,
+) -> Result<std::collections::BTreeMap<String, flash_core::theme::Style>, String> {
+    use flash_core::theme::Style;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Words(String),
+        Parts {
+            #[serde(default)]
+            fg: Option<String>,
+            #[serde(default)]
+            bg: Option<String>,
+            #[serde(default)]
+            modifiers: Vec<String>,
+        },
+    }
+    let raw: std::collections::BTreeMap<String, Entry> =
+        serde_json::from_str(json).map_err(|e| e.to_string())?;
+    // As Luau's `ed:theme`.
+    if raw.len() > 4096 {
+        return Err("at most 4096 scopes".to_owned());
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for (scope, entry) in raw {
+        if scope.is_empty() || scope.len() > 128 || !Editor::themable_scope(&scope) {
+            return Err(format!("unknown scope {scope:?}"));
+        }
+        let style = match entry {
+            Entry::Words(w) => {
+                let words: Vec<String> = w.split_whitespace().map(str::to_owned).collect();
+                Style::from_parts(None, None, &words)
+            }
+            Entry::Parts { fg, bg, modifiers } => {
+                Style::from_parts(fg.as_deref(), bg.as_deref(), &modifiers)
+            }
+        }?;
+        out.insert(scope, style);
+    }
+    Ok(out)
+}
+
 /// Invokes `flash_render_cmdline` on a loaded WASM plugin.
 fn invoke_cmdline(
     plugin_weak: &Weak<RefCell<WasmPlugin>>,
@@ -1050,7 +1095,7 @@ fn invoke_cmdline(
 
 #[derive(Deserialize)]
 struct WasmPanelSpec {
-    kind: String, // "float" | "bottom" | "left" | "right"
+    kind: String, // "float" | "full" | "bottom" | "left" | "right"
     #[serde(default = "default_size")]
     size: u16,
     #[serde(default)]
@@ -1467,6 +1512,71 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
         },
     )?;
 
+    // The pickers' look: plain data, read when a picker pages and draws
+    // (no call into the plugin then). An empty or `null` JSON clears it.
+    linker.func_wrap(
+        "flash",
+        "set_picker_appearance",
+        |mut caller: Caller<'_, PluginStoreData>, ptr: i32, len: i32| -> i32 {
+            let Some(json) = read_str(&caller, ptr, len) else {
+                return -1;
+            };
+            let look: Option<flash_core::PickerAppearance> = if json.trim().is_empty() {
+                None
+            } else {
+                match serde_json::from_str(&json) {
+                    Ok(look) => look,
+                    Err(_) => return -1,
+                }
+            };
+            let owner = caller.data().owner;
+            let res = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.set_picker_appearance(owner, look).is_ok());
+            caller.data_mut().effects.picker = true;
+            if res == Some(true) { 0 } else { -1 }
+        },
+    )?;
+
+    // The plugin's theme layer (as Luau's `ed:theme`): a JSON object of
+    // scope -> "bold italic" or {fg?, bg?, modifiers?}; `{}` clears it,
+    // an unload too. An unknown `ui.*` scope refuses the whole layer.
+    // `set_base_theme`: its base layer, under the `theme` preset (a look
+    // plugin's colors, which `:theme <preset>` still replaces).
+    for (name, base) in [("set_theme", false), ("set_base_theme", true)] {
+        linker.func_wrap(
+            "flash",
+            name,
+            move |mut caller: Caller<'_, PluginStoreData>, ptr: i32, len: i32| -> i32 {
+                let Some(json) = read_str(&caller, ptr, len) else {
+                    return -1;
+                };
+                let Ok(styles) = parse_theme_json(&json) else {
+                    return -1;
+                };
+                let count = styles.len() as i32;
+                let owner = caller.data().owner;
+                let fx = caller.data().editor_cell.with_editor(|ed| {
+                    if base {
+                        ed.set_plugin_base_theme(owner, styles)
+                    } else {
+                        ed.set_plugin_theme(owner, styles)
+                    }
+                });
+                match fx {
+                    Some(fx) => {
+                        let e = &mut caller.data_mut().effects;
+                        *e = e.or(fx);
+                        e.message = true;
+                        count
+                    }
+                    None => -1,
+                }
+            },
+        )?;
+    }
+
     // 5. Panes, Scratch Buffers, Panels
     linker.func_wrap(
         "flash",
@@ -1626,6 +1736,9 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
                 "right" => PanelKind::Dock {
                     side: DockSide::Right,
                     size,
+                },
+                "full" => PanelKind::Full {
+                    collapse_below: spec.collapse_below,
                 },
                 _ => PanelKind::Float {
                     collapse_below: spec.collapse_below,
@@ -1854,6 +1967,39 @@ fn register_host_functions(linker: &mut Linker<PluginStoreData>) -> Result<(), w
                 .data()
                 .editor_cell
                 .with_editor(|ed| ed.set_option_text(Scope::Global, &name, &val));
+            match res {
+                Some(Ok(())) => {
+                    caller.data_mut().effects.message = true;
+                    0
+                }
+                _ => -1,
+            }
+        },
+    )?;
+
+    // The plugin's default for an option (a look plugin turning
+    // `echo-area` on): under the user's config and `:set`; it goes when
+    // the plugin unloads.
+    linker.func_wrap(
+        "flash",
+        "set_option_default",
+        |mut caller: Caller<'_, PluginStoreData>,
+         name_ptr: i32,
+         name_len: i32,
+         val_ptr: i32,
+         val_len: i32|
+         -> i32 {
+            let (Some(name), Some(val)) = (
+                read_str(&caller, name_ptr, name_len),
+                read_str(&caller, val_ptr, val_len),
+            ) else {
+                return -1;
+            };
+            let owner = caller.data().owner;
+            let res = caller
+                .data()
+                .editor_cell
+                .with_editor(|ed| ed.set_option_default_text(owner, &name, &val));
             match res {
                 Some(Ok(())) => {
                     caller.data_mut().effects.message = true;

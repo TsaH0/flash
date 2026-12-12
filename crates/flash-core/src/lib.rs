@@ -62,7 +62,7 @@ pub use editor::{
     PanelSpec, PendingKeys, PickSpec, Place, PluginIoOp, PluginLsp, PluginOp, Prompt, PromptKind,
     ProposeError, Rect, RegistrySlots, RenderWhitespace, Request, Resolved, SEARCH_INLINE_MAX,
     SIGN_WIDTH, SUGGESTIONS_MAX, SaveSnapshot, Scope, ScratchSpec, SearchDone, SearchJob,
-    SecretSource, SecretValue, CmdlineAppearance, CmdlineFn, ColorSpec, MAX_STATUS_SPANS, SegmentError, SegmentFn,
+    SecretSource, SecretValue, CmdlineAppearance, CmdlineFn, ColorSpec, PickerAppearance, MAX_STATUS_SPANS, SegmentError, SegmentFn,
     StatusSpan, StatuslineContext, StatuslineFn, StatuslineLayout, Separator, ShellAction, ShowAt, SignColumn,
     Size, StatuslineSeparator, Step, SuggestionKind, TOAST_DEFAULT, TOAST_MAX, Toast, ToastBorder,
     ToastError, ToastHistoryEntry, ToastIcons, ToastLevel, ToastPosition, View, ViewId,

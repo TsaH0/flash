@@ -100,6 +100,9 @@ fn panel_spec(t: &Table) -> mlua::Result<flash_core::PanelSpec> {
         "float" => flash_core::PanelKind::Float {
             collapse_below: t.get::<Option<u16>>("collapse_below")?.unwrap_or(85),
         },
+        "full" => flash_core::PanelKind::Full {
+            collapse_below: t.get::<Option<u16>>("collapse_below")?.unwrap_or(85),
+        },
         "dock" => flash_core::PanelKind::Dock {
             side: match t
                 .get::<Option<String>>("side")?
@@ -113,7 +116,7 @@ fn panel_spec(t: &Table) -> mlua::Result<flash_core::PanelSpec> {
             },
             size: size_of(t.get("size")?)?.unwrap_or(flash_core::Size::Percent(30)),
         },
-        other => return Err(err(format!("panel: kind {other:?}: float or dock"))),
+        other => return Err(err(format!("panel: kind {other:?}: float, full or dock"))),
     };
     let panes: Table = t.get("panes")?;
     // Counted before it is read (the editor refuses more too).
@@ -1390,7 +1393,15 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
     // `ed:theme(styles)` -> count (Stage 13d D4): the plugin's theme
     // layer, under the user's `[theme]`; each value `"bold italic"` or
     // `{fg?, bg?, modifiers?}`. nil or `{}` clears it; an unload too.
-    reg.add_method_mut("theme", |lua, ed, styles: Option<Table>| {
+    // `{base = true}`: the base layer, over Flash's defaults and under
+    // the `theme` preset (a look plugin's colors).
+    reg.add_method_mut("theme", |lua, ed, (styles, opts): (Option<Table>, Option<Table>)| {
+        let base = opts
+            .as_ref()
+            .map(|t| t.get::<Option<bool>>("base"))
+            .transpose()?
+            .flatten()
+            .unwrap_or(false);
         use flash_core::theme::Style;
         let mut out = std::collections::BTreeMap::new();
         if let Some(styles) = styles {
@@ -1426,7 +1437,11 @@ fn registrations(reg: &mut mlua::UserDataRegistry<Editor>) {
             }
         }
         let n = out.len();
-        let fx = ed.set_plugin_theme(ed.acting(), out);
+        let fx = if base {
+            ed.set_plugin_base_theme(ed.acting(), out)
+        } else {
+            ed.set_plugin_theme(ed.acting(), out)
+        };
         noted(lua, fx);
         Ok(n)
     });
@@ -1944,6 +1959,29 @@ fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
             Ok(())
         },
     );
+    // The plugin's default for an option (a look plugin turning
+    // `echo-area` on): under the user's config and `:set`; it goes when
+    // the plugin unloads.
+    reg.add_method_mut("set_default", |lua, ed, (name, value): (String, Value)| {
+        let id = option_id(ed, &name)?;
+        let kind = ed
+            .options()
+            .info(id)
+            .ok_or_else(|| err("no such option"))?
+            .kind
+            .clone();
+        let value = to_option(&name, &kind, value)?;
+        ed.set_option_default(ed.acting(), id, value).map_err(ext)?;
+        noted(
+            lua,
+            Effects {
+                text: true,
+                scroll: true,
+                ..Effects::default()
+            },
+        );
+        Ok(())
+    });
     // One marker per `start, end` pair in the view's document, in the
     // plugin's own namespace, drawn in theme scope `scope`;
     // `{read_only = true}` refuses edits inside them (Stage 13c D9).

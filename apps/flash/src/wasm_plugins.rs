@@ -8,7 +8,8 @@
 //! - `quickfix`: Compile runner, error navigation, and quickfix dock panel
 //! - `pickers`: File finder, global text search, buffer picker, command palette, symbols, diagnostics
 //! - `statusline`: Customizable 3-zone styled statusline renderer
-//! - `cmdline`: Customizes the command line's one look (ADR-011)
+//! - `cmdline`: The command line's look: the Flash 2.0 minibuffer, or the menu (ADR-011)
+//! - `flash2-theme`: The Flash 2.0 look's colors as a base theme layer
 //!
 //! Users can override any bundled `.wasm` plugin by placing `<name>.wasm` in
 //! `~/.config/flash/wasm/`, or load/unload/swap plugins live via `:wasm-load`,
@@ -86,6 +87,12 @@ pub const BUNDLED_WASM: &[BundledWasm] = &[
         bytes: include_bytes!("../../../wasm-plugins/prebuilt/cmdline.wasm"),
         default_enabled: true,
         description: "Customizable command-line overlay and styling",
+    },
+    BundledWasm {
+        name: "flash2-theme",
+        bytes: include_bytes!("../../../wasm-plugins/prebuilt/flash2_theme.wasm"),
+        default_enabled: true,
+        description: "The Flash 2.0 look's colors, under the theme preset (:flash2-theme on|off)",
     },
     BundledWasm {
         name: "jupyter",

@@ -1,7 +1,9 @@
--- The explorer's panel (design "Explorer (13a)"): one float with three
--- panes, parent (22%), current (33%, primary) and preview (the rest);
--- only the current pane under 85 columns. Laid out by Flash; this module
--- only says what is in it.
+-- The explorer's panel (design "Explorer (13a)"), as yazi's: full screen
+-- over the text area, three columns, parent (1/8), current (4/8,
+-- primary) and preview (the rest); only the current one under 85
+-- columns. The directory on the first row, the keys on the last,
+-- directories in `ui.directory`. Laid out by Flash; this module only says
+-- what is in it.
 
 local list = require("./list")
 
@@ -37,13 +39,13 @@ end
 -- Opens the panel; returns it, focused on the current pane.
 function M.open(ed, bufs)
     local panel = ed:panel({
-        kind = "float",
+        kind = "full",
         title = "Explorer",
         footer = M.FOOTER,
         collapse_below = 85,
         panes = {
-            { buffer = bufs.parent, width = "22%" },
-            { buffer = bufs.current, width = "33%", primary = true },
+            { buffer = bufs.parent, width = "12%" },
+            { buffer = bufs.current, width = "50%", primary = true },
             { buffer = bufs.preview },
         },
         focus = 2,
@@ -93,6 +95,29 @@ function M.go(ed, v, i)
     ed:set_ranges(v, { spans[1], spans[1] })
 end
 
+-- The most directory rows a pane colors: a huge directory stays cheap.
+local DIR_MARKS = 2000
+
+-- Draws the directories among `entries` (shown as `rows`) in pane view
+-- `v` in `ui.directory`.
+local function mark_dirs(ed, v, entries, rows)
+    ed:unmark(v)
+    local ranges = {}
+    local at = 0
+    for i, row in ipairs(rows) do
+        local e = entries[i]
+        if e and e.kind == "dir" and #ranges < 2 * DIR_MARKS then
+            -- After the two cells of the mark column.
+            table.insert(ranges, at + 2)
+            table.insert(ranges, at + #row)
+        end
+        at += #row + 1
+    end
+    if #ranges > 0 then
+        ed:mark(v, ranges, "ui.directory")
+    end
+end
+
 -- Fills the parent and current panes from the state `s`, the cursor on
 -- `select` (an index), and sets the header.
 function M.render(ed, s, select)
@@ -108,8 +133,10 @@ function M.render(ed, s, select)
     end
     ed:set_text(s.bufs.parent, table.concat(prows, "\n"))
     local current = ed:panel_pane(s.panel, 2)
+    mark_dirs(ed, current, shown, rows)
     M.go(ed, current, select or 1)
     local parent = ed:panel_pane(s.panel, 1)
+    mark_dirs(ed, parent, s.parent_entries, prows)
     M.go(ed, parent, list.find(s.parent_entries, path.name(s.dir)))
     M.header(ed, s)
 end

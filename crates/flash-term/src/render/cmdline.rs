@@ -196,3 +196,76 @@ pub(super) fn draw_menu(
         sy += 1;
     }
 }
+
+/// A minibuffer's suggestion rows under the prompt (`layout =
+/// "minibuffer"`): as many as there are, at most the plugin's
+/// `max_suggestions` (default 10), leaving two rows above the prompt
+/// (a text row and the status line).
+pub(super) fn minibuffer_rows(
+    editor: &Editor,
+    appearance: Option<&CmdlineAppearance>,
+    height: u16,
+) -> u16 {
+    let (suggestions, _) = editor.command_suggestions();
+    let most = appearance
+        .and_then(|a| a.max_suggestions)
+        .unwrap_or(MINIBUFFER_ROWS)
+        .min(32);
+    suggestions
+        .len()
+        .min(most)
+        .min(usize::from(height.saturating_sub(3))) as u16
+}
+
+/// The default most rows of a minibuffer's suggestions.
+const MINIBUFFER_ROWS: usize = 10;
+
+/// The suggestions as minibuffer rows `top..bottom` across the screen:
+/// each a name then its description dimmed in one shared column, the
+/// selected one in `ui.minibuffer.selected` and kept in view.
+pub(super) fn draw_minibuffer_rows(
+    grid: &mut Grid,
+    editor: &Editor,
+    _appearance: Option<&CmdlineAppearance>,
+    (width, top, bottom): (u16, u16, u16),
+    ui: &UiStyles,
+) {
+    let (suggestions, selected) = editor.command_suggestions();
+    let rows = usize::from(bottom.saturating_sub(top));
+    if rows == 0 || width == 0 {
+        return;
+    }
+    let first = selected.map_or(0, |i| (i + 1).saturating_sub(rows));
+    let name_w = suggestions
+        .iter()
+        .skip(first)
+        .take(rows)
+        .map(|s| text_width(&s.label))
+        .max()
+        .unwrap_or(0)
+        .min(usize::from(width) / 2) as u16;
+    for y in top..bottom {
+        grid.fill(0, y, width, ui.prompt);
+    }
+    for (row, (i, sug)) in suggestions.iter().enumerate().skip(first).take(rows).enumerate() {
+        let y = top + row as u16;
+        let style = if selected == Some(i) {
+            ui.prompt.patch(ui.minibuffer_selected)
+        } else {
+            ui.prompt
+        };
+        grid.fill(0, y, width, style);
+        let label_w = text_width(&sug.label) as u16;
+        let cut = label_w > name_w && name_w > 1;
+        let shown = if cut { name_w - 1 } else { label_w.min(name_w) };
+        put_text(grid, 0, y, shown, &sug.label, 0, style);
+        if cut {
+            put_text(grid, shown, y, 1, "…", 0, style);
+        }
+        let desc_x = name_w + 2;
+        if !sug.doc.is_empty() && desc_x + 4 < width {
+            let room = width - desc_x;
+            put_text(grid, desc_x, y, room, &sug.doc, 0, style.patch(DIM));
+        }
+    }
+}

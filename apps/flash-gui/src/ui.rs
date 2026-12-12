@@ -119,6 +119,25 @@ fn flat_status_fg(fg: [u8; 3], bg: Option<[u8; 3]>, bar: [u8; 3]) -> [u8; 3] {
     }
 }
 
+/// The row the GUI draws as a flat bar (no badge fills, the window's
+/// width, a hairline above), when the classic look's status line is the
+/// last of `rows`. `None` in the Flash 2.0 look: with the echo area, or a
+/// minibuffer (picker or command line) at the bottom, the mode-line and
+/// the rows under it are drawn from their cells' own colors, as in the
+/// terminal.
+fn flat_status_row(editor: &flash_core::Editor, rows: u16) -> Option<u16> {
+    if rows == 0 || editor.echo_area() {
+        return None;
+    }
+    let minibuffer_picker = editor.picker().is_some()
+        && editor.picker_appearance().is_some_and(|a| a.minibuffer());
+    let minibuffer_prompt = editor
+        .prompt()
+        .and_then(|p| editor.cmdline_appearance(p))
+        .is_some_and(|a| a.minibuffer());
+    (!minibuffer_picker && !minibuffer_prompt).then(|| rows - 1)
+}
+
 /// A cell's effective foreground and its background if it has one of its
 /// own (`REVERSE` swaps them, as when drawn).
 fn status_cell_colors(
@@ -276,8 +295,10 @@ impl SceneBuilder {
         // 1. Base editor grid with horizontal background-run coalescing.
         let cols = grid.width();
         let rows = grid.height();
-        let status_row = rows.saturating_sub(1);
-        let status_py = oy + status_row as f32 * ch;
+        // The rows under the views start here (the status line's); the
+        // classic look's status line is drawn as a flat bar.
+        let status_row = rows.saturating_sub(editor.bottom_rows());
+        let flat_row = flat_status_row(editor, rows);
         let picker_open = editor.picker().is_some();
         let prompt_open = editor.prompt().is_some();
 
@@ -306,7 +327,7 @@ impl SceneBuilder {
         for y in 0..rows {
             let row = grid.row(y);
             let py = oy + y as f32 * ch;
-            let is_status = y == status_row;
+            let is_status = flat_row == Some(y);
 
             // A flat bar under the bottom status line, the window's width.
             if is_status {
@@ -438,10 +459,10 @@ impl SceneBuilder {
         }
 
         // Crisp 1px top hairline over the statusline (drawn after cell backgrounds so it stays visible).
-        if rows > 0 {
+        if let Some(row) = flat_row {
             self.base_quads.push(QuadInstance::solid(
                 0.0,
-                status_py,
+                oy + row as f32 * ch,
                 vw,
                 1.0,
                 rgba_from_srgb(palette.border, 0.78),
@@ -663,8 +684,11 @@ impl SceneBuilder {
             ToastBorder::None => (10.0, 0.0, false),
         };
         let top_floor = top_inset + 10.0;
+        // Above the rows under the views (the status line, and the echo
+        // area under it while `echo-area` is on).
+        let under = m.height * f32::from(editor.bottom_rows());
         let mut cursor_y = match pos {
-            ToastPosition::BottomRight | ToastPosition::BottomLeft => vh - m.height - 16.0,
+            ToastPosition::BottomRight | ToastPosition::BottomLeft => vh - under - 16.0,
             ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => {
                 top_floor
             }
@@ -699,7 +723,7 @@ impl SceneBuilder {
                     top
                 }
                 ToastPosition::TopRight | ToastPosition::TopLeft | ToastPosition::TopCenter => {
-                    if cursor_y + card_h > vh - m.height - 12.0 {
+                    if cursor_y + card_h > vh - under - 12.0 {
                         break;
                     }
                     let top = cursor_y;
@@ -906,7 +930,31 @@ mod tests {
 
 #[cfg(test)]
 mod chrome_tests {
-    use super::{Chrome, DOWN, LEFT, RIGHT, UP, box_arms, flat_status_fg};
+    use super::{Chrome, DOWN, LEFT, RIGHT, UP, box_arms, flat_status_fg, flat_status_row};
+
+    /// The classic look's status line is a flat bar on the last row; the
+    /// Flash 2.0 look's mode-line, echo area and minibuffer are not.
+    #[test]
+    fn only_the_classic_status_line_is_drawn_as_a_flat_bar() {
+        let mut ed = flash_core::Editor::new(80, 24);
+        assert_eq!(flat_status_row(&ed, 24), Some(23));
+        ed.set_option_text(flash_core::Scope::Global, "echo-area", "true")
+            .unwrap();
+        assert_eq!(flat_status_row(&ed, 24), None, "the echo area");
+        ed.set_option_text(flash_core::Scope::Global, "echo-area", "false")
+            .unwrap();
+        let owner = ed.new_owner("look").unwrap();
+        ed.set_picker_appearance(
+            owner,
+            Some(flash_core::PickerAppearance {
+                layout: Some("minibuffer".into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(flat_status_row(&ed, 24), Some(23), "no picker open");
+        assert_eq!(flat_status_row(&ed, 0), None);
+    }
 
     #[test]
     fn box_drawing_is_lines_to_the_cell_edges() {

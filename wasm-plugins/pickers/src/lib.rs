@@ -3,8 +3,15 @@
 //! Owns all fuzzy-picker commands and keybindings: file finding, global text
 //! search (grep), buffer switching, command palette, jumps, diagnostics, and
 //! LSP symbols — backed by Flash's native SIMD fuzzy matcher off the main loop.
+//!
+//! It also sets the pickers' look (plain data: drawing and paging a picker
+//! never call this plugin). As shipped that is the Flash 2.0 minibuffer
+//! completion: the query on the last row (`Find file: `, `Switch to
+//! buffer: `) with the count before it, the candidates under it, the
+//! mode-line above them and the preview above that. `:picker-look box`
+//! switches to the centred box; `:picker-look flash2` back.
 
-use flash_wasm_sdk as d;
+use flash_wasm_sdk::{self as d, PickerAppearance};
 
 const CMD_FILES: u32 = 1;
 const CMD_FILES_HERE: u32 = 2;
@@ -17,6 +24,39 @@ const CMD_WDIAG: u32 = 8;
 const CMD_SYM: u32 = 9;
 const CMD_WSYM: u32 = 10;
 const CMD_LAST: u32 = 11;
+const CMD_LOOK: u32 = 12;
+
+/// The Flash 2.0 prompt for each of Flash's pickers, by title.
+const FLASH2_PROMPTS: &[(&str, &str)] = &[
+    ("Files", "Find file: "),
+    ("Files (cwd)", "Find file here: "),
+    ("Buffers", "Switch to buffer: "),
+    ("Jumplist", "Jump to: "),
+    ("Symbols", "Imenu: "),
+    ("Workspace symbols", "Find symbol: "),
+    ("Diagnostics", "Flymake diagnostic: "),
+    ("Workspace diagnostics", "Project diagnostic: "),
+    ("Global search", "Grep: "),
+    ("Commands", "M-x "),
+    ("References", "Xref: "),
+];
+
+/// The Flash 2.0 look: the minibuffer, `n/m` before the prompt,
+/// no marker (the row's highlight marks the current one).
+fn flash2_look() -> PickerAppearance {
+    PickerAppearance {
+        layout: Some("minibuffer".into()),
+        prompt: Some("Pick: ".into()),
+        prompts: FLASH2_PROMPTS
+            .iter()
+            .map(|&(title, prompt)| (title.to_owned(), prompt.to_owned()))
+            .collect(),
+        marker: Some(String::new()),
+        count: Some("left".into()),
+        rows: Some(10),
+        preview: None,
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_init() -> i32 {
@@ -38,11 +78,33 @@ pub extern "C" fn flash_init() -> i32 {
         d::bind_key("normal", key, name);
         d::bind_key("extend", key, name);
     }
+    d::register_command(
+        "picker-look",
+        "Switch the pickers' look: flash2 (minibuffer) or box",
+        CMD_LOOK,
+    );
+    d::set_picker_appearance(Some(&flash2_look()));
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn flash_on_command(cb_id: u32, _arg_ptr: i32, _arg_len: i32) -> i32 {
+pub extern "C" fn flash_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i32 {
+    if cb_id == CMD_LOOK {
+        match d::read_slice(arg_ptr, arg_len).trim() {
+            "" | "flash2" | "minibuffer" => {
+                d::set_picker_appearance(Some(&flash2_look()));
+                d::set_message("picker look: flash2");
+            }
+            "box" | "helix" => {
+                d::set_picker_appearance(None);
+                d::set_message("picker look: box");
+            }
+            other => {
+                d::set_message(&format!("unknown picker look {other:?} (flash2, box)"));
+            }
+        }
+        return 0;
+    }
     let kind = match cb_id {
         CMD_FILES => "files",
         CMD_FILES_HERE => "files_here",

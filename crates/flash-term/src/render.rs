@@ -288,103 +288,189 @@ fn compose(
     if let Some(at) = draw_panels(grid, scratch, editor, use_layout, &ui, height) {
         cursor = Some(at);
     }
+    // The rows under the views: the status line, and the echo area
+    // under it while `echo-area` is on.
+    let text_rows = height.saturating_sub(editor.bottom_rows());
     // The popup over the text, near the focused view's cursor (Stage 10).
     if let Some(at) = cursor {
-        draw_popup(grid, editor, at, (width, height.saturating_sub(1)), &ui);
+        draw_popup(grid, editor, at, (width, text_rows), &ui);
     }
-    let text_rows = height.saturating_sub(1);
     if !skip_toasts {
         // Toasts above the status line, newest lowest (Stage 13c D3).
         draw_toasts(grid, editor, (width, text_rows), &ui);
     }
-    // The picker over the views (Stage 11c-2); the cursor on its query.
-    if let Some((x, y)) = picker::draw_picker(grid, editor, (width, text_rows), &ui) {
-        draw_bottom(
-            grid,
-            editor,
-            cursor,
-            (width, height),
-            latency_ns,
-            use_layout,
-            &ui,
-            None,
-        );
-        return Some(CursorState {
-            x,
-            y,
-            shape: shape(editor.cursor_shape(focus)),
-        });
-    }
-    // The command line: its suggestion menu over the views, the prompt
-    // on the bottom row. The plugin's appearance is asked once a frame.
-    let appearance = editor.prompt().and_then(|p| editor.cmdline_appearance(p));
-    if editor.prompt().is_some() {
-        cmdline::draw_menu(grid, editor, appearance.as_ref(), (width, text_rows), &ui);
-    }
-    draw_bottom(
-        grid,
-        editor,
+    let bottom = Bottom {
         cursor,
-        (width, height),
+        size: (width, height),
         latency_ns,
         use_layout,
-        &ui,
-        appearance.as_ref(),
-    )
+    };
+    // The picker (Stage 11c-2): a box over the views, or minibuffer rows
+    // at the bottom with the status line above them; the cursor on its
+    // query.
+    if editor.picker().is_some() {
+        let frame = editor.picker_frame_for_grid(width, height);
+        let top = frame.filter(|f| f.minibuffer).map(|f| f.y);
+        if top.is_some() {
+            draw_bottom(grid, editor, &bottom, &ui, None, top);
+        }
+        if let Some((x, y)) = picker::draw_picker(grid, editor, (width, height), &ui) {
+            if top.is_none() {
+                draw_bottom(grid, editor, &bottom, &ui, None, None);
+            }
+            return Some(CursorState {
+                x,
+                y,
+                shape: shape(editor.cursor_shape(focus)),
+            });
+        }
+    }
+    // The command line: its suggestions in a menu over the views, or as
+    // minibuffer rows under the prompt; the prompt on the bottom row, or
+    // the minibuffer's first. The plugin's appearance is asked once a
+    // frame.
+    let appearance = editor.prompt().and_then(|p| editor.cmdline_appearance(p));
+    let mut top = None;
+    if editor.prompt().is_some() {
+        if appearance.as_ref().is_some_and(|a| a.minibuffer()) {
+            let rows = cmdline::minibuffer_rows(editor, appearance.as_ref(), height);
+            top = (rows > 0).then(|| height - 1 - rows);
+        } else {
+            cmdline::draw_menu(grid, editor, appearance.as_ref(), (width, text_rows), &ui);
+        }
+    }
+    let at = draw_bottom(grid, editor, &bottom, &ui, appearance.as_ref(), top);
+    if let Some(top) = top {
+        cmdline::draw_minibuffer_rows(grid, editor, appearance.as_ref(), (width, top + 1, height), &ui);
+    }
+    at
 }
 
-/// The last row: the prompt, or the focused view's status line; where
-/// the cursor goes (the prompt's, else the focused view's).
-#[allow(clippy::too_many_arguments)]
+/// What the rows under the views need from the frame.
+struct Bottom {
+    cursor: Option<(u16, u16)>,
+    size: (u16, u16),
+    latency_ns: u64,
+    use_layout: bool,
+}
+
+/// The rows under the views: the status line, and the prompt (or, with
+/// `echo-area`, the echo area's message) on the last row; where the
+/// cursor goes (the prompt's, else the focused view's). `top`: a
+/// minibuffer's first row, the prompt's when the prompt is open; the
+/// status line goes right above it.
 fn draw_bottom(
     grid: &mut Grid,
     editor: &Editor,
-    cursor: Option<(u16, u16)>,
-    (width, height): (u16, u16),
-    latency_ns: u64,
-    use_layout: bool,
+    b: &Bottom,
     ui: &UiStyles,
     appearance: Option<&flash_core::CmdlineAppearance>,
+    top: Option<u16>,
 ) -> Option<CursorState> {
     let focus = editor.focus();
-    let bottom = height - 1;
-    if let Some(prompt) = editor.prompt() {
-        let (line, at) = cmdline::prompt_text(prompt, appearance);
-        let cols = usize::from(width);
-        let skip = if at >= cols { at + 1 - cols } else { 0 };
-        grid.fill(0, bottom, width, ui.prompt);
-        put_text(grid, 0, bottom, width, &line, skip, ui.prompt);
-        // A plugin's placeholder after the cursor of an empty command.
-        if prompt.input().is_empty()
-            && matches!(prompt.kind(), flash_core::PromptKind::Command)
-            && let Some(hint) = appearance.and_then(|a| a.placeholder.as_deref())
-        {
-            let x = (at - skip + 1).min(cols);
-            let room = (cols - x).min(text_width(hint));
-            let dim = Style {
-                attributes: flash_core::theme::Attributes::DIM,
-                ..Style::default()
-            };
-            put_text(grid, x as u16, bottom, room as u16, hint, 0, ui.prompt.patch(dim));
-        }
-        // What the editor says while the prompt is open (a pattern that
-        // does not compile, a lost origin), right-aligned after the
-        // input, which keeps its cells and the cursor (backlog B30).
-        let message = first_line(editor.message());
-        let used = text_width(&line).saturating_sub(skip).min(cols);
-        let room = cols.saturating_sub(used + PROMPT_GAP);
-        if !message.is_empty() && room > 0 {
-            let cells = text_width(message).min(room);
-            let x = (cols - cells) as u16;
-            put_text(grid, x, bottom, cells as u16, message, 0, ui.prompt);
-        }
-        return Some(CursorState {
-            x: (at - skip).min(cols - 1) as u16,
-            y: bottom,
-            shape: shape(editor.cursor_shape(focus)),
-        });
+    let (width, height) = b.size;
+    let last = height - 1;
+    let echo = editor.echo_area();
+    let status_row = match top {
+        Some(top) => top.checked_sub(1),
+        None if echo => last.checked_sub(1),
+        None if editor.prompt().is_some() => None,
+        None => Some(last),
+    };
+    if let Some(row) = status_row {
+        draw_status_row(grid, editor, b, row, ui);
     }
-    let focus = focus?;
+    if let Some(prompt) = editor.prompt() {
+        return Some(draw_prompt_row(
+            grid,
+            editor,
+            prompt,
+            appearance,
+            (width, top.unwrap_or(last)),
+            ui,
+        ));
+    }
+    if echo {
+        // The echo area: the editor's message, else the diagnostic under
+        // the cursor, else blank.
+        grid.fill(0, last, width, ui.prompt);
+        let message = focus.map_or_else(
+            || first_line(editor.message()).to_owned(),
+            |v| echo_text(editor, v),
+        );
+        let cells = text_width(&message).min(usize::from(width)) as u16;
+        put_text(grid, 0, last, cells, &message, 0, ui.prompt);
+    }
+    b.cursor.map(|(x, y)| CursorState {
+        x,
+        y,
+        shape: shape(editor.cursor_shape(focus)),
+    })
+}
+
+/// The prompt on `row`: its label (or the plugin's prefix, in
+/// `ui.prompt.label`), the input, a plugin's placeholder, and the
+/// editor's message right-aligned; the cursor's place.
+fn draw_prompt_row(
+    grid: &mut Grid,
+    editor: &Editor,
+    prompt: &Prompt,
+    appearance: Option<&flash_core::CmdlineAppearance>,
+    (width, bottom): (u16, u16),
+    ui: &UiStyles,
+) -> CursorState {
+    let focus = editor.focus();
+    let (line, at) = cmdline::prompt_text(prompt, appearance);
+    let cols = usize::from(width);
+    let skip = if at >= cols { at + 1 - cols } else { 0 };
+    grid.fill(0, bottom, width, ui.prompt);
+    put_text(grid, 0, bottom, width, &line, skip, ui.prompt);
+    // The label (or the plugin's prefix) in `ui.prompt.label`.
+    if skip == 0 {
+        let label = appearance
+            .and_then(|a| a.prefix.as_deref())
+            .unwrap_or_else(|| prompt.label());
+        let label = label.trim_end();
+        let cells = text_width(label).min(cols) as u16;
+        put_text(grid, 0, bottom, cells, label, 0, ui.prompt_label);
+    }
+    // A plugin's placeholder after the cursor of an empty command.
+    if prompt.input().is_empty()
+        && matches!(prompt.kind(), flash_core::PromptKind::Command)
+        && let Some(hint) = appearance.and_then(|a| a.placeholder.as_deref())
+    {
+        let x = (at - skip + 1).min(cols);
+        let room = (cols - x).min(text_width(hint));
+        let dim = Style {
+            attributes: flash_core::theme::Attributes::DIM,
+            ..Style::default()
+        };
+        put_text(grid, x as u16, bottom, room as u16, hint, 0, ui.prompt.patch(dim));
+    }
+    // What the editor says while the prompt is open (a pattern that
+    // does not compile, a lost origin), right-aligned after the
+    // input, which keeps its cells and the cursor (backlog B30).
+    let message = first_line(editor.message());
+    let used = text_width(&line).saturating_sub(skip).min(cols);
+    let room = cols.saturating_sub(used + PROMPT_GAP);
+    if !message.is_empty() && room > 0 {
+        let cells = text_width(message).min(room);
+        let x = (cols - cells) as u16;
+        put_text(grid, x, bottom, cells as u16, message, 0, ui.prompt);
+    }
+    CursorState {
+        x: (at - skip).min(cols - 1) as u16,
+        y: bottom,
+        shape: shape(editor.cursor_shape(focus)),
+    }
+}
+
+/// The focused view's status line on `row`: the plugin's layout, else
+/// the plain line.
+fn draw_status_row(grid: &mut Grid, editor: &Editor, b: &Bottom, row: u16, ui: &UiStyles) -> Option<()> {
+    let (width, _) = b.size;
+    let (use_layout, latency_ns) = (b.use_layout, b.latency_ns);
+    let focus = editor.focus()?;
     let (view, doc) = editor.view_document(focus)?;
     let selection = doc.selection(focus)?;
     let head = editor.cursor_position(focus);
@@ -408,7 +494,7 @@ fn draw_bottom(
             usize::from(width),
         );
         if let Some(layout) = editor.render_statusline_layout(&ctx) {
-            draw_plugin_statusline(grid, bottom, width, &layout, ui.statusline);
+            draw_plugin_statusline(grid, row, width, &layout, ui.statusline);
         } else {
             let status = status_line(
                 editor,
@@ -419,8 +505,8 @@ fn draw_bottom(
                 show_latency.then_some(latency_ns),
                 usize::from(width),
             );
-            grid.fill(0, bottom, width, ui.statusline);
-            put_text(grid, 0, bottom, width, &status, 0, ui.statusline);
+            grid.fill(0, row, width, ui.statusline);
+            put_text(grid, 0, row, width, &status, 0, ui.statusline);
         }
     } else {
         let status = status_line(
@@ -432,14 +518,10 @@ fn draw_bottom(
             show_latency.then_some(latency_ns),
             usize::from(width),
         );
-        grid.fill(0, bottom, width, ui.statusline);
-        put_text(grid, 0, bottom, width, &status, 0, ui.statusline);
+        grid.fill(0, row, width, ui.statusline);
+        put_text(grid, 0, row, width, &status, 0, ui.statusline);
     }
-    cursor.map(|(x, y)| CursorState {
-        x,
-        y,
-        shape: shape(editor.cursor_shape(Some(focus))),
-    })
+    Some(())
 }
 
 /// Paints one row's line-number cell at `(x, y)`, `gutter` columns wide:
@@ -784,7 +866,7 @@ fn draw_panels(
 ) -> Option<(u16, u16)> {
     let focus = editor.focus();
     let mut cursor = None;
-    let rows = height.saturating_sub(1);
+    let rows = height.saturating_sub(editor.bottom_rows());
     for panel in editor.panels() {
         let Some(frame) = panel.frame else {
             continue;
@@ -817,6 +899,34 @@ fn draw_panels(
                     for y in frame.y + 1..bottom {
                         grid.put(hx, y, hx + 1, "│", 1, border, false);
                     }
+                }
+            }
+            flash_core::PanelKind::Full { .. } => {
+                // No frame: the text's background, the title and header
+                // on the first row, the footer on the last, hairlines
+                // between the panes.
+                for y in frame.y..bottom {
+                    grid.fill(frame.x, y, right, ui.text);
+                }
+                let last = frame.y + frame.height - 1;
+                let mut x = frame.x + 1;
+                for (text, style) in [(panel.title, ui.panel_title), (panel.header, ui.panel_border)] {
+                    let room = usize::from(right.saturating_sub(x));
+                    let cells = text_width(text).min(room) as u16;
+                    if cells > 0 {
+                        put_text(grid, x, frame.y, cells, text, 0, style);
+                        x += cells + 2;
+                    }
+                }
+                for &hx in panel.hairlines {
+                    for y in frame.y + 1..last.min(rows) {
+                        grid.put(hx, y, hx + 1, "│", 1, border, false);
+                    }
+                }
+                if last < rows && !panel.footer.is_empty() {
+                    let room = usize::from(frame.width.saturating_sub(2));
+                    let cells = text_width(panel.footer).min(room) as u16;
+                    put_text(grid, frame.x + 1, last, cells, panel.footer, 0, ui.panel_footer);
                 }
             }
             flash_core::PanelKind::Float { .. } => {
@@ -1821,6 +1931,19 @@ fn draw_plugin_statusline(
     }
 }
 
+/// What the editor says for `view`: its message, else the diagnostic
+/// under the cursor (Stage 10), on one line.
+fn echo_text(editor: &Editor, view: ViewId) -> String {
+    match first_line(editor.message()) {
+        "" => editor
+            .diagnostic_at(view)
+            .map_or_else(String::new, |(severity, message)| {
+                format!("{}: {}", severity.name(), first_line(message))
+            }),
+        message => message.to_owned(),
+    }
+}
+
 fn status_line(
     editor: &Editor,
     view: ViewId,
@@ -1861,14 +1984,12 @@ fn status_line(
         pending.push_str(&key_name(key));
     }
     let latency = latency_ns.map_or_else(String::new, |ns| format!("  {} µs", ns / 1_000));
-    // With no other message, the diagnostic under the cursor (Stage 10).
-    let message = match editor.message() {
-        "" => editor
-            .diagnostic_at(view)
-            .map_or_else(String::new, |(severity, message)| {
-                format!("{}: {}", severity.name(), first_line(message))
-            }),
-        message => message.to_owned(),
+    // With no other message, the diagnostic under the cursor (Stage 10);
+    // with `echo-area` on, both are on the row below instead.
+    let message = if editor.echo_area() {
+        String::new()
+    } else {
+        echo_text(editor, view)
     };
     let sep = editor.statusline_separator().as_str();
     let sep_w = text_width(sep);

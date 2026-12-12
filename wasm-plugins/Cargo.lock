@@ -38,6 +38,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flash2-theme"
+version = "0.1.0"
+dependencies = [
+ "flash-wasm-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "helix-mode"
 version = "0.1.0"
 dependencies = [

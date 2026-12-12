@@ -445,12 +445,20 @@ impl Editor {
     }
 
     /// Picker geometry for a terminal grid with the status line excluded.
-    pub fn picker_frame_for_grid(&self, width: u16, rows: u16) -> Option<PickerFrame> {
-        PickerFrame::of(width, rows)
+    /// Where the picker goes on a `width` × `height` screen, in the look
+    /// a plugin set ([`picker_appearance`](Self::picker_appearance)).
+    pub fn picker_frame_for_grid(&self, width: u16, height: u16) -> Option<PickerFrame> {
+        let look = self.picker_appearance();
+        let mut frame = match look {
+            Some(a) if a.minibuffer() => PickerFrame::minibuffer(width, height, a.rows())?,
+            _ => PickerFrame::of(width, height.saturating_sub(self.bottom_rows()))?,
+        };
+        frame.preview = look.is_none_or(|a| a.preview());
+        Some(frame)
     }
 
     pub(super) fn picker_frame(&self) -> Option<PickerFrame> {
-        self.picker_frame_for_grid(self.screen.0, self.screen.1.saturating_sub(1))
+        self.picker_frame_for_grid(self.screen.0, self.screen.1)
     }
 
     fn picker_page(&self) -> isize {

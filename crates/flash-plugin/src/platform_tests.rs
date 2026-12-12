@@ -1306,6 +1306,49 @@ fn theme_from_luau() {
     assert_ne!(ed.theme().ui().text.fg, Color::Rgb(0x11, 0x22, 0x33));
 }
 
+/// A look plugin from Luau: its base theme layer, which the `theme`
+/// preset replaces, and its default for `echo-area`, which the user's
+/// value replaces; both go with the plugin.
+#[test]
+fn base_theme_and_option_default_from_luau() {
+    use flash_core::theme::Color;
+    use flash_core::{OptionId, OptionValue, Scope};
+    let (mut ed, _) = editor("abc");
+    let mut h = Host::new(Limits::default()).unwrap();
+    h.load(
+        &mut ed,
+        "look",
+        r##"local ed = ...
+        ed:theme({ ["ui.text"] = { fg = "#112233" } }, { base = true })
+        ed:set_default("echo-area", true)
+        ed:command("bad", "", function(ed)
+            local ok, e = pcall(ed.set_default, ed, "plugin-recovery-key", "C-g")
+            ed:notify(tostring(ok))
+        end)"##,
+    )
+    .unwrap();
+    assert_eq!(ed.theme().ui().text.fg, Color::Rgb(0x11, 0x22, 0x33));
+    assert!(ed.echo_area());
+    assert_eq!(run(&mut ed, "bad"), "false", "not a user-only option");
+    ed.set_option_text(Scope::Global, "echo-area", "false")
+        .unwrap();
+    assert!(!ed.echo_area(), "the user's value wins");
+    ed.unset_option(Scope::Global, OptionId::ECHO_AREA).unwrap();
+    ed.theme_command(Some("tokyo-night"));
+    assert_ne!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x11, 0x22, 0x33),
+        "the preset over the base layer"
+    );
+    ed.theme_command(Some("default"));
+    h.unload(&mut ed, "look");
+    assert_ne!(ed.theme().ui().text.fg, Color::Rgb(0x11, 0x22, 0x33));
+    assert_eq!(
+        ed.option(OptionId::ECHO_AREA, None),
+        Some(OptionValue::Bool(false))
+    );
+}
+
 // ---- Stage 14a: time, append, data_dir ----
 
 #[test]

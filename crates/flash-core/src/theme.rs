@@ -273,8 +273,13 @@ pub struct UiStyles {
     pub cursor_line: Style,
     /// The status line (`ui.statusline`).
     pub statusline: Style,
-    /// The prompt line (`ui.prompt`).
+    /// The prompt line (`ui.prompt`), and its label or prefix
+    /// (`ui.prompt.label`, else `ui.prompt`).
     pub prompt: Style,
+    pub prompt_label: Style,
+    /// A minibuffer list's current row (`ui.minibuffer.selected`, else
+    /// `ui.selection`).
+    pub minibuffer_selected: Style,
     /// Lines between split views (`ui.separator`).
     pub separator: Style,
     /// The popup (`ui.popup`: hover text, completion), its selected item
@@ -320,13 +325,17 @@ pub struct Theme {
     /// Plugins' layers (Stage 13d D4), in the order first set: a later
     /// one wins over an earlier one, the user's over all.
     plugins: Vec<(crate::editor::Owner, BTreeMap<String, Style>)>,
+    /// Plugins' base layers: over the defaults, under the preset, so a
+    /// look plugin replaces Flash's default colors and `:theme <preset>`
+    /// still changes them. In the same order as `plugins`.
+    bases: Vec<(crate::editor::Owner, BTreeMap<String, Style>)>,
     ui: UiStyles,
 }
 
 /// The `ui.*` scope names the editor uses: those [`UiStyles`] reads, and
 /// the decorations `ui.mark`, `ui.compile.error` and `ui.compile.current`
 /// (drawn through [`crate::Editor::scope_style`]).
-pub const UI_SCOPES: [&str; 79] = [
+pub const UI_SCOPES: [&str; 82] = [
     "ui.text",
     "ui.selection",
     "ui.selection.primary",
@@ -358,6 +367,12 @@ pub const UI_SCOPES: [&str; 79] = [
     "ui.linenr.selected",
     "ui.virtual.jump-label",
     "ui.picker.match",
+    // The prompt's label or prefix (`M-x `, `Find file: `), and a
+    // minibuffer list's current row (the minibuffer layouts).
+    "ui.prompt.label",
+    "ui.minibuffer.selected",
+    // A directory's name in a file list (the explorer).
+    "ui.directory",
     // Decorations plugins draw (Stage 13c), through `scope_style`.
     "ui.sign.added",
     "ui.sign.changed",
@@ -437,12 +452,14 @@ impl Theme {
     }
 
     /// The style of `scope`: the user's entry, else the latest plugin
-    /// layer's, else the active preset's, else the default's.
+    /// layer's, else the active preset's, else the latest plugin base
+    /// layer's, else the default's.
     pub fn get(&self, scope: &str) -> Option<Style> {
         self.user
             .get(scope)
             .or_else(|| self.plugins.iter().rev().find_map(|(_, l)| l.get(scope)))
             .or_else(|| self.preset.get(scope))
+            .or_else(|| self.bases.iter().rev().find_map(|(_, l)| l.get(scope)))
             .or_else(|| self.defaults.get(scope))
             .copied()
     }
@@ -456,18 +473,25 @@ impl Theme {
 
     /// Replaces `owner`'s layer (Stage 13d D4); an empty one removes it.
     /// A layer set again keeps its place among the others.
+    /// `base`: the base layer, under the preset, instead.
     pub(crate) fn set_plugin_layer(
         &mut self,
         owner: crate::editor::Owner,
         styles: BTreeMap<String, Style>,
+        base: bool,
     ) {
-        let at = self.plugins.iter().position(|(o, _)| *o == owner);
+        let layers = if base {
+            &mut self.bases
+        } else {
+            &mut self.plugins
+        };
+        let at = layers.iter().position(|(o, _)| *o == owner);
         match (at, styles.is_empty()) {
             (Some(i), true) => {
-                self.plugins.remove(i);
+                layers.remove(i);
             }
-            (Some(i), false) => self.plugins[i].1 = styles,
-            (None, false) => self.plugins.push((owner, styles)),
+            (Some(i), false) => layers[i].1 = styles,
+            (None, false) => layers.push((owner, styles)),
             (None, true) => return,
         }
         self.resolve();
@@ -509,6 +533,8 @@ impl Theme {
             cursor_line: get("ui.cursor-line"),
             statusline: get("ui.statusline"),
             prompt: get("ui.prompt"),
+            prompt_label: self.get("ui.prompt.label").unwrap_or_else(|| get("ui.prompt")),
+            minibuffer_selected: self.get("ui.minibuffer.selected").unwrap_or(selection),
             separator: get("ui.separator"),
             popup: get("ui.popup"),
             popup_selected: self

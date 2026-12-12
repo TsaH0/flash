@@ -91,7 +91,7 @@ pub(crate) mod slots;
 mod syntax;
 pub use segments::{MAX_SEGMENT_CELLS, MAX_SEGMENTS, SegmentError, SegmentFn};
 pub use ui_providers::{
-    CmdlineAppearance, CmdlineFn, ColorSpec, MAX_STATUS_SPANS, StatusSpan, StatuslineContext,
+    CmdlineAppearance, CmdlineFn, ColorSpec, MAX_STATUS_SPANS, PickerAppearance, StatusSpan, StatuslineContext,
     StatuslineFn, StatuslineLayout,
 };
 mod terminal;
@@ -570,6 +570,9 @@ pub struct Editor {
     /// The recovery key (`plugin-recovery-key`), parsed when options
     /// change (owner review of 12c).
     recovery_key: Option<KeyEvent>,
+    /// `echo-area`, read when options change: the rows under the views
+    /// are the status line and, when set, the echo area below it.
+    echo_area: bool,
     /// A workspace symbol picker's query changed: asked of the server
     /// when the debounce ends (Stage 11c-2).
     picker_requery: Option<(crate::picker::PickerId, Timestamp)>,
@@ -684,6 +687,7 @@ impl Editor {
             picker_open: None,
             picker_accept_owed: None,
             recovery_key: None,
+            echo_area: false,
             picker_requery: None,
             focused_at: slotmap::SecondaryMap::new(),
             focus_clock: 0,
@@ -1241,6 +1245,44 @@ impl Editor {
         self.set_option(scope, id, value)
     }
 
+    /// Parses `value` for the option named `name` and makes it plugin
+    /// `owner`'s default for it: over the option's own default, under any
+    /// value the user sets (the config, `:set`). It goes when `owner` is
+    /// removed. Not for a user-only option.
+    pub fn set_option_default_text(
+        &mut self,
+        owner: Owner,
+        name: &str,
+        value: &str,
+    ) -> Result<(), OptionError> {
+        let id = self
+            .options
+            .id(name)
+            .ok_or_else(|| OptionError::Unknown(name.to_owned()))?;
+        let value = self.options.parse(id, value)?;
+        self.set_option_default(owner, id, value)
+    }
+
+    /// Makes `value` plugin `owner`'s default for option `id`, as
+    /// [`set_option_default_text`](Self::set_option_default_text).
+    pub fn set_option_default(
+        &mut self,
+        owner: Owner,
+        id: OptionId,
+        value: OptionValue,
+    ) -> Result<(), OptionError> {
+        self.owners
+            .check(owner)
+            .map_err(|_| OptionError::Retired(owner))?;
+        if OptionId::USER_ONLY.contains(&id) {
+            let name = self.options.info(id).map_or("?", |i| i.name).to_owned();
+            return Err(OptionError::UserOnly(name));
+        }
+        self.options.set_plugin_default(owner, id, value)?;
+        self.refresh_options();
+        Ok(())
+    }
+
     /// Removes the value of option `id` at `scope`.
     pub fn unset_option(&mut self, scope: Scope, id: OptionId) -> Result<(), OptionError> {
         self.check_user_only(id)?;
@@ -1303,6 +1345,17 @@ impl Editor {
         };
         for (id, view) in &mut self.views {
             view.options = self.options.resolve(Some(id), Some(view.doc));
+        }
+        let echo = self.options.get(OptionId::ECHO_AREA, None, None) == Some(OptionValue::Bool(true));
+        if echo != self.echo_area {
+            // The views gain or lose a row: lay them out again, as a
+            // resize does.
+            self.echo_area = echo;
+            let (w, h) = self.view_area();
+            for view in self.views.values_mut() {
+                (view.width, view.height) = (w, h);
+            }
+            self.relayout();
         }
         let groups: Vec<(DocumentId, Duration, usize)> = self
             .documents
@@ -2131,9 +2184,22 @@ impl Editor {
             .ok_or(EditorError::NoSuchDocument(doc))
     }
 
-    /// The text area of a view on the current screen: all but the status row.
+    /// The text area of a view on the current screen: all but the rows
+    /// under the views ([`bottom_rows`](Self::bottom_rows)).
     fn view_area(&self) -> (u16, u16) {
-        (self.screen.0, self.screen.1.saturating_sub(1))
+        (self.screen.0, self.screen.1.saturating_sub(self.bottom_rows()))
+    }
+
+    /// The rows under the views: the status line, and the echo area under
+    /// it while `echo-area` is on.
+    pub fn bottom_rows(&self) -> u16 {
+        1 + u16::from(self.echo_area)
+    }
+
+    /// Whether the prompt and messages have the last row to themselves,
+    /// the status line on the row above (`echo-area`).
+    pub fn echo_area(&self) -> bool {
+        self.echo_area
     }
 
     /// Scrolls the focused view, then brings every other view on screen

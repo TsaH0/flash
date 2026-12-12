@@ -224,7 +224,26 @@ impl Editor {
         owner: Owner,
         styles: BTreeMap<String, Style>,
     ) -> super::Effects {
-        self.theme.set_plugin_layer(owner, styles);
+        self.theme.set_plugin_layer(owner, styles, false);
+        self.refresh_scope_styles();
+        super::Effects {
+            markers: true,
+            syntax: true,
+            ..super::Effects::default()
+        }
+    }
+
+    /// Sets plugin `owner`'s base theme layer: as
+    /// [`set_plugin_theme`](Self::set_plugin_theme), but over Flash's
+    /// defaults and under the `theme` preset, so a look plugin's colors
+    /// are the default ones and `:theme <preset>` (and the user's
+    /// `[theme]`) still win. Empty clears it; an unload too.
+    pub fn set_plugin_base_theme(
+        &mut self,
+        owner: Owner,
+        styles: BTreeMap<String, Style>,
+    ) -> super::Effects {
+        self.theme.set_plugin_layer(owner, styles, true);
         self.refresh_scope_styles();
         super::Effects {
             markers: true,

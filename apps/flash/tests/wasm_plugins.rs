@@ -254,8 +254,23 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
     let sl_us = t_sl.elapsed().as_micros();
     assert!(!layout.left.is_empty());
     assert!(!layout.right.is_empty());
-    assert!(layout.left.iter().any(|s| s.text.contains("NORMAL")));
+    // The default look, Flash 2.0's: a mode-line, the modal state as `<N>`,
+    // the messages in the echo area (not here), and the echo area on.
+    assert!(layout.left.iter().any(|s| s.text.contains("<N>")));
     assert!(layout.left.iter().any(|s| s.text.contains("main.rs")));
+    assert!(layout.left.iter().any(|s| s.text.contains("(Rust Flymake[1 2])")));
+    assert!(!layout.left.iter().chain(&layout.right).any(|s| s.text.contains("Ready")));
+    assert!(ed.echo_area(), "the mode-line's echo area");
+    let _ = ed.run_named(
+        "statusline-theme",
+        &Context {
+            arg: Some("flash"),
+            ..Context::default()
+        },
+    );
+    let flash_layout = ed.render_statusline_layout(&ctx).unwrap();
+    assert!(flash_layout.left.iter().any(|s| s.text.contains("NORMAL")));
+    assert!(!ed.echo_area(), "the other looks share the last row");
 
     let _ = ed.run_named(
         "statusline-theme",
@@ -267,7 +282,8 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
     let min_layout = ed.render_statusline_layout(&ctx).unwrap();
     assert!(min_layout.right.len() < layout.right.len());
 
-    // 8. Command line WASM plugin: the provider answers; as shipped it changes nothing (one default look)
+    // 8. Command line WASM plugin: as shipped, the Flash 2.0 minibuffer with
+    //    `M-x `; `:cmdline-look menu` gives the core's default look back.
     let _ = ed.run_named("command-line", &Context::default());
     let prompt = ed.prompt().expect("command prompt should be open");
     assert_eq!(prompt.kind(), &PromptKind::Command);
@@ -276,8 +292,23 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
         .cmdline_appearance(prompt)
         .expect("cmdline WASM plugin should return appearance");
     let cl_us = t_cl.elapsed().as_micros();
-    assert_eq!(app, flash_core::CmdlineAppearance::default());
+    assert!(app.minibuffer(), "{app:?}");
+    assert_eq!(app.prefix.as_deref(), Some("M-x "));
     assert!(ed.commands().id("cmdline-theme").is_none(), "no preset switcher");
+    let _ = ed.run_named("prompt-cancel", &Context::default());
+    let _ = ed.run_named(
+        "cmdline-look",
+        &Context {
+            arg: Some("menu"),
+            ..Context::default()
+        },
+    );
+    let _ = ed.run_named("command-line", &Context::default());
+    let prompt = ed.prompt().expect("command prompt should be open");
+    assert_eq!(
+        ed.cmdline_appearance(prompt),
+        Some(flash_core::CmdlineAppearance::default())
+    );
     let _ = ed.run_named("prompt-cancel", &Context::default());
 
     // 9. Luau plugin runtime works side-by-side with WASM plugins!
@@ -1113,7 +1144,7 @@ fn opening_a_notebook_keeps_the_colab_kernel_label() {
     assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
     assert_eq!(ed.get_global_var("jupyter.kernel"), Some("Colab:Colab"));
     assert_eq!(ed.get_global_var("jupyter.backend"), Some("colab:default"));
-    assert!(status_row(&ed).contains(" py:Colab:Colab "), "{}", status_row(&ed));
+    assert!(status_row(&ed).contains("Jupyter[Colab:Colab]"), "{}", status_row(&ed));
     // The output panel names it too.
     let _ = ed.run_named("nb-toggle-output", &Context::default());
     let panel = ed
@@ -1529,11 +1560,12 @@ fn register_languages(ed: &mut Editor) {
     }
 }
 
+/// The status line's row: the last, or the one above the echo area.
 fn status_row(ed: &Editor) -> String {
     let mut renderer = flash_term::Renderer::new();
     let (grid, _) = renderer.compose_grid(ed, 0, true).expect("a screen");
-    let last = grid.height() - 1;
-    grid.row(last).iter().map(|c| c.symbol.as_str()).collect()
+    let row = grid.height() - ed.bottom_rows();
+    grid.row(row).iter().map(|c| c.symbol.as_str()).collect()
 }
 
 /// Owner, follow-up to the notebook plugin: the statusline never showed
@@ -1548,18 +1580,18 @@ fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
     ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\"]\n"));
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
-    assert!(!status_row(&ed).contains(" py:"), "{}", status_row(&ed));
+    assert!(!status_row(&ed).contains("Jupyter["), "{}", status_row(&ed));
     ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
     let _ = ed.flush_events();
     wait_ms(&mut ed, &wasm, 0);
-    assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
+    assert!(status_row(&ed).contains("Jupyter[python3]"), "{}", status_row(&ed));
 
     // A variable set later (as colab does on connecting) shows at the
     // next frame.
     ed.set_global_var("colab.active_hw", "T4").unwrap();
-    assert!(status_row(&ed).contains(" Colab:T4 "), "{}", status_row(&ed));
+    assert!(status_row(&ed).contains("Colab[T4]"), "{}", status_row(&ed));
     ed.set_global_var("colab.active_hw", "").unwrap();
-    assert!(!status_row(&ed).contains("Colab:"), "{}", status_row(&ed));
+    assert!(!status_row(&ed).contains("Colab["), "{}", status_row(&ed));
 }
 
 /// Review of the statusline plugin: once a notebook had opened, every
@@ -1576,17 +1608,17 @@ fn the_notebook_kernel_shows_only_in_python_buffers() {
     ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
     let _ = ed.flush_events();
     wait_ms(&mut ed, &wasm, 0);
-    assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
+    assert!(status_row(&ed).contains("Jupyter[python3]"), "{}", status_row(&ed));
 
     ed.open_document(Document::new(Text::from("fn main() {}\n"), Some("main.rs".into())));
     let _ = ed.flush_events();
     wait_ms(&mut ed, &wasm, 0);
-    assert!(!status_row(&ed).contains(" py:"), "{}", status_row(&ed));
+    assert!(!status_row(&ed).contains("Jupyter["), "{}", status_row(&ed));
 
     ed.open_document(Document::new(Text::from("print(1)\n"), Some("run.py".into())));
     let _ = ed.flush_events();
     wait_ms(&mut ed, &wasm, 0);
-    assert!(status_row(&ed).contains(" py:python3 "), "{}", status_row(&ed));
+    assert!(status_row(&ed).contains("Jupyter[python3]"), "{}", status_row(&ed));
 }
 
 /// A notebook of `cells` code cells of `lines` lines each, each with an

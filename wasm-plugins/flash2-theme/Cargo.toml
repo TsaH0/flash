@@ -1,0 +1,13 @@
+[package]
+name = "flash2-theme"
+version = "0.1.0"
+edition = "2024"
+description = "Flash bundled WASM plugin: the Flash 2.0 look's colors as a base theme layer"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+flash-wasm-sdk = { path = "../../crates/flash-wasm-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

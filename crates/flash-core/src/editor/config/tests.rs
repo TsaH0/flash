@@ -640,3 +640,28 @@ fn plugin_theme_layers_rank_between_the_defaults_and_the_user() {
     assert!(Editor::themable_scope("ui.text"));
     assert!(!Editor::themable_scope("ui.nope"));
 }
+
+/// A plugin's base layer (a look plugin's colors) is over Flash's
+/// defaults and under the `theme` preset and the plugin layers, so
+/// `:theme <preset>` still changes the colors; it goes with its plugin.
+#[test]
+fn a_plugin_base_theme_ranks_between_the_defaults_and_the_preset() {
+    use crate::theme::{Color, Style};
+    let (mut ed, _) = editor("");
+    let style = |fg: &str| Style::from_parts(Some(fg), None, &[]).unwrap();
+    let default_text = ed.theme().get("ui.text");
+    let look = ed.new_owner("look").unwrap();
+    let other = ed.new_owner("other").unwrap();
+    ed.set_plugin_base_theme(look, [("ui.text".to_owned(), style("#111111"))].into());
+    assert_eq!(ed.theme().ui().text.fg, Color::Rgb(0x11, 0x11, 0x11), "base over default");
+    ed.theme_command(Some("tokyo-night"));
+    let preset_text = ed.theme().ui().text.fg;
+    assert_ne!(preset_text, Color::Rgb(0x11, 0x11, 0x11), "the preset wins over a base");
+    ed.theme_command(Some("default"));
+    assert_eq!(ed.theme().ui().text.fg, Color::Rgb(0x11, 0x11, 0x11));
+    ed.set_plugin_theme(other, [("ui.text".to_owned(), style("#222222"))].into());
+    assert_eq!(ed.theme().ui().text.fg, Color::Rgb(0x22, 0x22, 0x22), "a plugin layer wins");
+    ed.remove_owner(other);
+    ed.remove_owner(look);
+    assert_eq!(ed.theme().get("ui.text"), default_text, "unload clears the base");
+}

@@ -80,6 +80,7 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::STATUSLINE_SEPARATOR, "statusline-separator"),
             (OptionId::GUI_CURSOR_ANIMATION, "gui-cursor-animation"),
             (OptionId::TERMINAL_ESC_TIMEOUT_MS, "terminal-esc-timeout-ms"),
+            (OptionId::ECHO_AREA, "echo-area"),
         ]
     );
     assert!(
@@ -393,4 +394,47 @@ fn plugin_limits_are_options_with_twelve_b_defaults() {
         assert_eq!(info.kind, &kind, "{}", info.name);
         assert_eq!(info.default, &OptionValue::Int(default), "{}", info.name);
     }
+}
+
+/// A plugin's default (a look plugin turning `echo-area` on) is over the
+/// option's own and under the user's values; the latest plugin's wins,
+/// and each goes with its plugin.
+#[test]
+fn a_plugin_default_ranks_under_the_user_and_goes_with_its_plugin() {
+    let mut ed = Editor::new(80, 24);
+    let a = ed.new_owner("a").unwrap();
+    let b = ed.new_owner("b").unwrap();
+    let echo = |ed: &Editor| ed.option(OptionId::ECHO_AREA, None);
+    ed.set_option_default_text(a, "echo-area", "true").unwrap();
+    assert_eq!(echo(&ed), Some(OptionValue::Bool(true)));
+    assert!(ed.echo_area(), "the layout follows");
+    assert_eq!(ed.bottom_rows(), 2);
+    // The user's config and `:set` win over it.
+    ed.load_config("c.toml", Some("[options]\necho-area = false\n"));
+    assert_eq!(echo(&ed), Some(OptionValue::Bool(false)));
+    ed.load_config("c.toml", Some(""));
+    assert_eq!(echo(&ed), Some(OptionValue::Bool(true)));
+    ed.set_option_text(Scope::Global, "echo-area", "false").unwrap();
+    assert_eq!(echo(&ed), Some(OptionValue::Bool(false)));
+    ed.unset_option(Scope::Global, OptionId::ECHO_AREA).unwrap();
+    // The latest plugin's default wins; each goes with its owner.
+    ed.set_option_default_text(b, "echo-area", "false").unwrap();
+    assert_eq!(echo(&ed), Some(OptionValue::Bool(false)));
+    ed.remove_owner(b);
+    assert_eq!(echo(&ed), Some(OptionValue::Bool(true)));
+    ed.remove_owner(a);
+    assert_eq!(echo(&ed), Some(OptionValue::Bool(false)));
+    assert!(!ed.echo_area());
+    assert_eq!(ed.bottom_rows(), 1);
+    // Refused: a removed owner, a bad value, a user-only option.
+    assert_eq!(
+        ed.set_option_default_text(a, "echo-area", "true"),
+        Err(OptionError::Retired(a))
+    );
+    let c = ed.new_owner("c").unwrap();
+    assert!(ed.set_option_default_text(c, "echo-area", "maybe").is_err());
+    assert!(matches!(
+        ed.set_option_default_text(c, "plugin-recovery-key", "C-g"),
+        Err(OptionError::UserOnly(_))
+    ));
 }

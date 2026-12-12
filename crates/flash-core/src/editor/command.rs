@@ -439,6 +439,7 @@ impl Editor {
         self.remove_plugin_io(owner);
         self.close_scratch_of(owner);
         self.set_plugin_theme(owner, std::collections::BTreeMap::new());
+        self.set_plugin_base_theme(owner, std::collections::BTreeMap::new());
         self.refresh_options();
     }
 }

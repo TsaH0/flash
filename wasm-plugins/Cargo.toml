@@ -9,6 +9,7 @@ members = [
     "pickers",
     "statusline",
     "cmdline",
+    "flash2-theme",
     "jupyter",
     "colab",
 ]

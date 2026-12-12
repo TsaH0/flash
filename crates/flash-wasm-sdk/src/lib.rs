@@ -64,6 +64,12 @@ unsafe extern "C" {
     fn host_mark_statusline_dirty() -> i32;
     #[link_name = "register_cmdline"]
     fn host_register_cmdline() -> i32;
+    #[link_name = "set_picker_appearance"]
+    fn host_set_picker_appearance(ptr: i32, len: i32) -> i32;
+    #[link_name = "set_theme"]
+    fn host_set_theme(ptr: i32, len: i32) -> i32;
+    #[link_name = "set_base_theme"]
+    fn host_set_base_theme(ptr: i32, len: i32) -> i32;
     #[link_name = "split_pane"]
     fn host_split_pane(vertical: u32) -> i32;
     #[link_name = "close_pane"]
@@ -95,6 +101,8 @@ unsafe extern "C" {
     fn host_quickfix_prev() -> i32;
     #[link_name = "set_option"]
     fn host_set_option(name_ptr: i32, name_len: i32, val_ptr: i32, val_len: i32) -> i32;
+    #[link_name = "set_option_default"]
+    fn host_set_option_default(name_ptr: i32, name_len: i32, val_ptr: i32, val_len: i32) -> i32;
     #[link_name = "set_message"]
     fn host_set_message(msg_ptr: i32, msg_len: i32) -> i32;
     #[link_name = "notify"]
@@ -340,6 +348,35 @@ pub fn register_cmdline() -> bool {
     unsafe { host_register_cmdline() == 0 }
 }
 
+/// Sets the pickers' look (`None`: back to Flash's default box). Plain
+/// data: drawing and paging a picker never call the plugin.
+pub fn set_picker_appearance(look: Option<&PickerAppearance>) -> bool {
+    let json = match look {
+        Some(look) => serde_json::to_string(look).unwrap_or_default(),
+        None => String::new(),
+    };
+    unsafe { host_set_picker_appearance(json.as_ptr() as i32, json.len() as i32) == 0 }
+}
+
+/// Sets this plugin's theme layer from a JSON object of scope ->
+/// `"bold italic"` or `{"fg": .., "bg": .., "modifiers": [..]}` (colors as
+/// `[theme]` takes them: `"#rrggbb"`, 0-255, ANSI names). `"{}"` clears it.
+/// The user's `[theme]` still wins. The scopes set, or `None` if refused
+/// (bad JSON, an unknown `ui.*` scope).
+pub fn set_theme_json(json: &str) -> Option<usize> {
+    let n = unsafe { host_set_theme(json.as_ptr() as i32, json.len() as i32) };
+    (n >= 0).then_some(n as usize)
+}
+
+/// Sets this plugin's base theme layer, as [`set_theme_json`] takes it,
+/// but over Flash's default colors and under the `theme` preset: a look
+/// plugin's colors, which `:theme <preset>` and the user's `[theme]`
+/// still replace. `"{}"` clears it.
+pub fn set_base_theme_json(json: &str) -> Option<usize> {
+    let n = unsafe { host_set_base_theme(json.as_ptr() as i32, json.len() as i32) };
+    (n >= 0).then_some(n as usize)
+}
+
 pub fn split_pane(vertical: bool) -> bool {
     unsafe { host_split_pane(u32::from(vertical)) == 0 }
 }
@@ -417,6 +454,20 @@ pub fn quickfix_prev() -> bool {
 pub fn set_option(name: &str, val: &str) -> bool {
     unsafe {
         host_set_option(
+            name.as_ptr() as i32,
+            name.len() as i32,
+            val.as_ptr() as i32,
+            val.len() as i32,
+        ) == 0
+    }
+}
+
+/// Makes `val` this plugin's default for option `name` (a look plugin
+/// turning `echo-area` on): the user's config and `:set` still win, and
+/// the option's own default is back when the plugin unloads.
+pub fn set_option_default(name: &str, val: &str) -> bool {
+    unsafe {
+        host_set_option_default(
             name.as_ptr() as i32,
             name.len() as i32,
             val.as_ptr() as i32,
@@ -535,9 +586,9 @@ pub struct StatuslineContext {
     pub vars: std::collections::BTreeMap<String, String>,
 }
 
-/// What a cmdline provider may change on the command line's one look
-/// (the prompt on the bottom row, suggestions in a menu above it). `None`
-/// keeps Flash's default.
+/// What a cmdline provider may change on the command line's look (the
+/// prompt on the bottom row, suggestions in a menu above it, or as
+/// minibuffer rows under it). `None` keeps Flash's default.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CmdlineAppearance {
     /// The menu's border: `"rounded"`, `"single"`, `"double"`, `"heavy"`, `"none"`.
@@ -561,6 +612,40 @@ pub struct CmdlineAppearance {
     /// The menu border's color.
     #[serde(default)]
     pub accent: Option<ColorSpec>,
+    /// `"menu"` (the default: a box above the prompt) or `"minibuffer"`:
+    /// the prompt and its suggestions as rows at the bottom of the screen,
+    /// the status line right above them.
+    #[serde(default)]
+    pub layout: Option<String>,
+}
+
+/// The pickers' look ([`set_picker_appearance`]). `None` keeps Flash's
+/// default: a centred box, `> ` before the query, `▸` on the current row,
+/// the count on the right, a preview beside the list.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PickerAppearance {
+    /// `"box"` or `"minibuffer"` (the query and its rows at the bottom,
+    /// the status line above them, the preview above that).
+    #[serde(default)]
+    pub layout: Option<String>,
+    /// The query's prefix (default `"> "`).
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// Prefixes by picker title (`"Files"`, `"Buffers"`, …), before `prompt`.
+    #[serde(default)]
+    pub prompts: std::collections::BTreeMap<String, String>,
+    /// Before the current row (default `"▸"`); `""`: the highlight alone.
+    #[serde(default)]
+    pub marker: Option<String>,
+    /// `matched/total`: `"right"` (default), `"left"` (before the prompt), `"none"`.
+    #[serde(default)]
+    pub count: Option<String>,
+    /// A minibuffer's most rows (default 10).
+    #[serde(default)]
+    pub rows: Option<u16>,
+    /// `"auto"` (default) or `"none"`.
+    #[serde(default)]
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

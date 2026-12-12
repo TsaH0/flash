@@ -1672,6 +1672,16 @@ fn the_status_line_shows_the_diagnostic_at_the_cursor() {
     ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Left)));
     let status = screen(&ed).row(2);
     assert!(!status.contains("cannot find"), "{status}");
+    // With `echo-area`: the echo area (the last row) shows it, as it
+    // shows messages, and the status line above it does not.
+    ed.set_option_text(flash_core::Scope::Global, "echo-area", "true")
+        .unwrap();
+    ed.handle(&Event::Key(KeyEvent::plain(KeyCode::Right)));
+    let s = screen(&ed);
+    assert_eq!(s.row(2), "error: cannot find value `b`");
+    assert!(!s.row(1).contains("cannot find"), "{:?}", s.row(1));
+    ed.notify("saved");
+    assert_eq!(screen(&ed).row(2), "saved");
 }
 
 /// Stage 10: an editor with `text` open as `a.rs`, attached to language
@@ -3468,4 +3478,147 @@ fn inline_diagnostics_render_next_to_lines_like_helix() {
         !row0_off.contains("cannot find value `b`"),
         "expected inline diagnostic hidden after toggle, got {row0_off:?}"
     );
+}
+
+// ---- The Flash 2.0 look's host capabilities ----
+
+/// `echo-area`: the views lose a row, the status line moves up one, and
+/// the last row is the echo area: the editor's message, or the prompt.
+#[test]
+fn the_echo_area_has_the_last_row_under_the_status_line() {
+    let mut ed = editor_with("one\ntwo\nthree\nfour\nfive", 40, 6);
+    ed.set_option_text(flash_core::Scope::Global, "echo-area", "true")
+        .unwrap();
+    assert_eq!(ed.bottom_rows(), 2);
+    ed.notify("hello there");
+    let s = screen(&ed);
+    assert_eq!(s.row(3), "four", "four text rows");
+    assert!(s.reversed[4][0], "the status line on row 4: {:?}", s.row(4));
+    assert!(
+        !s.row(4).contains("hello"),
+        "the message is in the echo area only, not the status line: {:?}",
+        s.row(4)
+    );
+    assert_eq!(s.row(5), "hello there");
+    // The prompt takes the echo area; the status line stays.
+    ed.handle(&Event::Key(KeyEvent::new(KeyCode::Char('o'), Modifiers::CTRL)));
+    let s = screen(&ed);
+    assert!(s.reversed[4][0], "{:?}", s.row(4));
+    assert!(!s.reversed[5][0]);
+    assert_eq!(s.cursor.map(|(_, y)| y), Some(5));
+    // Off again: one row under the views.
+    ed.set_option_text(flash_core::Scope::Global, "echo-area", "false")
+        .unwrap();
+    assert_eq!(ed.bottom_rows(), 1);
+}
+
+/// A plugin's minibuffer look: the query (count first, then the
+/// prompt for the picker's title) and its rows at the bottom, the
+/// current row highlighted without a marker, the preview above the
+/// status line, which names the previewed item.
+#[test]
+fn a_minibuffer_picker_lists_rows_under_its_prompt_and_previews_above() {
+    let mut ed = picker_editor(80, 24);
+    let owner = ed.new_owner("look").unwrap();
+    ed.set_picker_appearance(
+        owner,
+        Some(flash_core::PickerAppearance {
+            layout: Some("minibuffer".into()),
+            prompts: [("Buffers".to_owned(), "Switch to buffer: ".to_owned())].into(),
+            marker: Some(String::new()),
+            count: Some("left".into()),
+            rows: Some(5),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    keys(&mut ed, "x");
+    answer_picker(&mut ed);
+    let s = screen(&ed);
+    // Five rows under the query: the query on row 18.
+    assert_eq!(s.row(18), "3/3     Switch to buffer: x");
+    assert_eq!(s.cursor, Some((27, 18)));
+    assert_eq!(s.row(19), "a.rs");
+    assert_eq!(s.row(20), "b.rs");
+    assert!(s.reversed[19][2], "the current row");
+    assert!(!s.reversed[20][2]);
+    // The status line names the preview; the preview fills the rows above.
+    assert!(s.row(17).contains("a.rs"), "{:?}", s.row(17));
+    assert!(s.reversed[17][0]);
+    assert!(s.row(0).starts_with("a text"), "{:?}", s.row(0));
+    // Pages are the minibuffer's rows.
+    assert_eq!(
+        ed.picker_frame_for_grid(80, 24).map(|f| f.list_rows()),
+        Some(5)
+    );
+    // Its owner unloads: the default box again.
+    ed.remove_owner(owner);
+    assert!(ed.picker_appearance().is_none());
+    assert_eq!(screen(&ed).cells[1][1], '╭');
+}
+
+/// A cmdline provider's minibuffer layout: the prompt with its prefix
+/// above its suggestions, which are rows to the bottom of the screen,
+/// and the status line right above the prompt.
+#[test]
+fn a_minibuffer_command_line_lists_suggestions_under_the_prompt() {
+    let mut ed = Editor::new(80, 24);
+    let doc = ed.open(Text::from("abc"), None);
+    ed.open_view(doc).unwrap();
+    let owner = ed.new_owner("look").unwrap();
+    ed.set_cmdline_provider(owner, |kind, _| {
+        Some(flash_core::CmdlineAppearance {
+            prefix: (kind == "command").then(|| "M-x ".to_owned()),
+            layout: Some("minibuffer".into()),
+            max_suggestions: Some(4),
+            ..Default::default()
+        })
+    })
+    .unwrap();
+    keys(&mut ed, ": s");
+    let (list, _) = ed.command_suggestions();
+    assert!(list.len() >= 4, "{list:?}");
+    let s = screen(&ed);
+    assert_eq!(s.row(19), "M-x s");
+    assert_eq!(s.cursor, Some((5, 19)));
+    assert!(s.reversed[18][0], "the status line above: {:?}", s.row(18));
+    assert!(s.row(20).starts_with(&list[0].label), "{:?}", s.row(20));
+    assert!(s.row(23).starts_with(&list[3].label), "{:?}", s.row(23));
+    assert!((0..24).all(|y| !s.row(y).contains('╭')), "no menu");
+}
+
+/// A full panel takes the whole text area without a frame: its title
+/// and header on the first row, its footer on the last, its panes
+/// between, side by side with hairlines.
+#[test]
+fn a_full_panel_covers_the_text_area_without_a_frame() {
+    let mut ed = editor_with(&"tile\n".repeat(20), 60, 12);
+    let p = ed.new_owner("p").unwrap();
+    let left = scratch(&mut ed, p, "left\n");
+    let right = scratch(&mut ed, p, "right\n");
+    let pane = |doc, width| flash_core::PaneSpec {
+        doc,
+        width,
+        primary: false,
+    };
+    ed.open_panel(
+        p,
+        flash_core::PanelSpec {
+            kind: flash_core::PanelKind::Full { collapse_below: 0 },
+            title: "Files".into(),
+            header: "~/a".into(),
+            footer: "3/9".into(),
+            panes: vec![pane(left, Some(flash_core::Size::Cells(20))), pane(right, None)],
+        },
+        Some(0),
+    )
+    .unwrap();
+    let s = screen(&ed);
+    assert_eq!(s.row(0), " Files  ~/a");
+    assert!(s.row(1).starts_with("left"), "{:?}", s.row(1));
+    assert_eq!(s.cells[1][20], '│');
+    assert!(s.row(1).contains("right"));
+    assert!((0..11).all(|y| !s.row(y).contains("tile")), "the tiles are covered");
+    assert_eq!(s.row(10), " 3/9");
+    assert!(s.reversed[11][0], "the status line stays");
 }

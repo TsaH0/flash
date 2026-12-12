@@ -196,11 +196,14 @@ impl Session {
         self.slave = null();
     }
 
-    /// Waits until the editor reports a save on its status line ("saved
-    /// <path>, N bytes", after the status line's two-space separator, so
-    /// never "unsaved"), instead of sleeping and hoping (Stage 10b).
+    /// Waits until the editor reports a save in its echo area ("saved
+    /// <path>, N bytes", never "unsaved"), instead of sleeping and hoping
+    /// (Stage 10b).
     fn wait_saved(&mut self) {
-        self.wait_until("the save reported", |s| s.text().contains("  saved "));
+        self.wait_until("the save reported", |s| {
+            let t = s.text();
+            t.match_indices("saved ").any(|(i, _)| !t[..i].ends_with("un"))
+        });
     }
 
     fn modes(&self) -> LocalModes {
@@ -355,19 +358,19 @@ fn mode_badge_cursor_and_typing_agree_across_escape() {
     s.wait_ready();
     s.wait_until("normal block cursor", |s| {
         let out = s.text();
-        out.contains("NORMAL") && out.contains("\x1b[2 q")
+        out.contains("<N>") && out.contains("\x1b[2 q")
     });
     let before = s.text().len();
     s.send(b"i");
     s.wait_until("insert bar cursor", |s| {
         let out = s.text();
-        out[before..].contains("INSERT") && out[before..].contains("\x1b[6 q")
+        out[before..].contains("<I>") && out[before..].contains("\x1b[6 q")
     });
     let before = s.text().len();
     s.send(b"X\x1b");
     s.wait_until("normal block cursor after Escape", |s| {
         let out = s.text();
-        out[before..].contains("NORMAL") && out[before..].contains("\x1b[2 q")
+        out[before..].contains("<N>") && out[before..].contains("\x1b[2 q")
     });
     s.send(b"hl:wq\r");
     assert!(s.wait_exit().success());
@@ -436,7 +439,7 @@ ed:notify("churning")"#,
     let before = s.text().len();
     s.send(b"iXY\x1b");
     s.wait_until("normal mode again", |s| {
-        s.text()[before..].contains("NORMAL")
+        s.text()[before..].contains("<N>")
     });
     s.send(b":wq\r");
     assert!(s.wait_exit().success());
@@ -467,11 +470,11 @@ fn the_lines_mode_moves_a_line_up_in_the_terminal() {
     s.send(b"j l");
     s.wait_until("the lines mode", |s| s.text().contains("LINES"));
     s.send(b"K");
-    s.wait_until("the move", |s| s.text().contains("[+]"));
+    s.wait_until("the move", |s| s.text().contains(":**-"));
     // Esc alone: followed at once by `:` it would read as Alt-:.
     let before = s.text().len();
     s.send(b"\x1b");
-    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
+    s.wait_until("normal mode", |s| s.text()[before..].contains("<N>"));
     s.send(b":wq\r");
     assert!(s.wait_exit().success());
     assert_eq!(fs::read_to_string(doc).unwrap(), "bb\na\nccc\n");
@@ -513,7 +516,7 @@ fn a_broken_init_script_is_reported_and_config_still_applies() {
         let before = s.text().len();
         s.send(b"Zq\x1b");
         s.wait_until("normal mode again", |s| {
-            s.text()[before..].contains("NORMAL")
+            s.text()[before..].contains("<N>")
         });
         s.send(b":wq\r");
         assert!(s.wait_exit().success(), "{source}");
@@ -546,7 +549,7 @@ ed:set_mode(ed:focus(), "pmode")"#,
     s.send(b":plugin-unload p\r");
     s.wait_until("normal mode, redrawn", |s| {
         let t = s.text();
-        t[before..].contains("NORMAL") && t[before..].contains("unloaded p")
+        t[before..].contains("<N>") && t[before..].contains("unloaded p")
     });
     s.send(b":q\r");
     assert!(s.wait_exit().success());
@@ -733,7 +736,7 @@ fn types_resizes_and_saves(input: &str) {
     s.send(b"ix");
     s.wait_until("the typed key drawn", |s| {
         let t = unstyled(&s.text());
-        t.contains("[+] ") && t.contains(" 1:2 ")
+        t.contains(":**-") && t.contains(" L1 C2 ")
     });
     // A resize reaches crossterm through its own pipe; the signal thread
     // wakes the poll so the frame follows.
@@ -799,10 +802,10 @@ fn confirming_an_overwrite_writes_the_file_asked_for() {
     let mut s = Session::start(&[&original], &[]);
     s.wait_ready();
     s.send(b"iNEW");
-    s.wait_until("the typed text", |s| s.text().contains("[+]"));
+    s.wait_until("the typed text", |s| s.text().contains(":**-"));
     // Esc alone: followed by more bytes in one read it would be Alt.
     s.send(b"\x1b");
-    s.wait_until("normal mode", |s| s.text().matches("NORMAL").count() >= 2);
+    s.wait_until("normal mode", |s| s.text().matches("<N>").count() >= 2);
     s.send(format!(":w {}\r", destination.display()).as_bytes());
     s.wait_until("the overwrite question", |s| {
         s.text().contains("overwrite it?")
@@ -852,14 +855,14 @@ fn a_cancelled_wq_does_not_quit_after_a_later_save() {
     let mut s = Session::start(&[], &[]);
     s.wait_ready();
     s.send(b":wq\r");
-    s.wait_until("the save-as prompt", |s| s.text().contains("save as:"));
+    s.wait_until("the save-as prompt", |s| s.text().contains("Write file:"));
     s.send(b"\x1b");
     s.wait_until("the prompt closed", |s| {
-        s.text().matches("NORMAL").count() >= 2
+        s.text().matches("<N>").count() >= 2
     });
     s.send(b"ix\x03:w\r");
     s.wait_until("the save-as prompt again", |s| {
-        s.text().matches("save as:").count() >= 2
+        s.text().matches("Write file:").count() >= 2
     });
     s.send(format!("{}\r", path.display()).as_bytes());
     s.wait_until("the save", |_| path.exists());
@@ -884,8 +887,9 @@ fn mark_underlines_the_selection() {
     s.send(b":mark\r");
     s.wait_until("the mark", |s| s.text().contains("marked 1 selection"));
     let after = String::from_utf8_lossy(&s.output.lock().unwrap()[before..]).into_owned();
-    // The block over `a`: reverse (the cursor) and underline (the mark).
-    assert!(after.contains("\x1b[0;4;7ma"), "{after:?}");
+    // The selection over `a` (the cursor's, in the region's background)
+    // and underline (the mark).
+    assert!(after.contains("\x1b[0;4;48;2;0;0;205ma"), "{after:?}");
     s.send(b":mark-clear\r");
     s.wait_until("the clear", |s| s.text().contains("cleared 1 mark"));
     s.send(b":q\r");
@@ -895,7 +899,7 @@ fn mark_underlines_the_selection() {
 
 /// Stage 9: a Rust file is highlighted by the syntax worker without a key
 /// pressed: the `n` of `fn` (the block cursor covers the `f`) is drawn
-/// in the default theme's keyword color, magenta. Typing keeps working
+/// in the default colors' keyword color, cyan (`flash2-theme`). Typing keeps working
 /// and the edit is highlighted again.
 #[test]
 fn rust_files_open_highlighted() {
@@ -905,12 +909,12 @@ fn rust_files_open_highlighted() {
     let mut s = Session::start(&[&doc], &[]);
     s.wait_ready();
     let keyword =
-        |s: &mut Session| String::from_utf8_lossy(&s.output.lock().unwrap()).contains(";35mn");
+        |s: &mut Session| String::from_utf8_lossy(&s.output.lock().unwrap()).contains(";38;2;0;255;255mn");
     s.wait_until("the keyword's color", keyword);
     let before = s.output.lock().unwrap().len();
     s.send(b"ifn x() {}\n\x1b");
     s.wait_until("the second keyword", |s| {
-        String::from_utf8_lossy(&s.output.lock().unwrap()[before..]).contains(";35mfn")
+        String::from_utf8_lossy(&s.output.lock().unwrap()[before..]).contains(";38;2;0;255;255mfn")
     });
     s.send(b":q!\r");
     assert!(s.wait_exit().success());
@@ -994,7 +998,7 @@ fn a_worker_panic_keeps_the_terminal_and_the_editor() {
     s.send(b"ix");
     s.wait_until("the typed key drawn", |s| {
         let t = unstyled(&s.text());
-        t.contains("[+] ") && t.contains(" 1:2 ")
+        t.contains(":**-") && t.contains(" L1 C2 ")
     });
     assert!(s.raw(), "still in raw mode after the worker panic");
     let out = s.text();
@@ -1204,9 +1208,10 @@ fn focus_reporting_is_enabled_and_restored() {
 }
 
 /// The bundled explorer in the real binary (Stage 13a-2): loaded on its
-/// first `space e`, its listing off the main thread, drawn in one frame
-/// (only the current pane at 80 columns), a file created through its
-/// default grant on the file worker, closed with `q`.
+/// first `space e`, its listing off the main thread, drawn full screen
+/// with no frame, its title on the first row (only the current pane at
+/// 80 columns), a file created through its default grant on the file
+/// worker, closed with `q`.
 #[test]
 fn space_e_opens_the_explorer_at_the_buffers_directory() {
     let dir = tempfile::tempdir().unwrap();
@@ -1226,7 +1231,10 @@ fn space_e_opens_the_explorer_at_the_buffers_directory() {
         let t = s.text();
         t.contains("Explorer") && t.contains("~/d") && t.contains("sub/") && t.contains("2/2")
     });
-    assert!(s.text().contains("\u{256d}"), "a rounded frame");
+    let t = s.text();
+    assert!(!t.contains("\u{256d}"), "no frame");
+    let title = t.rfind("Explorer").unwrap();
+    assert_eq!(row_at(&t, title), Some(1), "the title on the first row");
     s.send(b"a");
     s.wait_until("the create prompt", |s| s.text().contains("Create"));
     s.send(b"new.txt\r");
@@ -1371,7 +1379,7 @@ fn searching_a_large_file_finds_the_match() {
     let mut s = Session::start(&[&doc], &[]);
     s.wait_ready();
     s.send(b"/needle\r");
-    let want = format!("  {}:", lines + 1);
+    let want = format!(" L{} C", lines + 1);
     s.wait_until("the match", |s| s.text().contains(&want));
     s.send(b":q\r");
     assert!(s.wait_exit().success(), "{}", s.stderr());
@@ -1424,13 +1432,14 @@ fn a_resize_while_suspended_is_seen_on_resume() {
     .unwrap();
     let before = s.output.lock().unwrap().len();
     kill("CONT", pid);
-    // The status line is drawn on the last row of the new size.
+    // The mode-line is drawn on the row above the echo area (the last)
+    // of the new size.
     s.wait_until("a frame at the new size", |s| {
         let out = s.output.lock().unwrap();
         let t = String::from_utf8_lossy(&out[before..]);
-        // The mode starts the row, in whatever style.
-        t.match_indices("\u{1b}[10;1H")
-            .any(|(i, _)| unstyled(&t[i..]).starts_with("NORMAL  "))
+        // The mode-line starts the row, in whatever style.
+        t.match_indices("\u{1b}[9;1H")
+            .any(|(i, _)| unstyled(&t[i..]).starts_with(" -UUU:---  <N>  "))
     });
     s.send(b":q\r");
     assert!(s.wait_exit().success());
@@ -2045,7 +2054,7 @@ fn a_server_flooding_diagnostics_does_not_hold_up_typing() {
     // Esc, then (as its own read, or it is Alt+:) the quit.
     let before = s.text().len();
     s.send(b"\x1b");
-    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
+    s.wait_until("normal mode", |s| s.text()[before..].contains("<N>"));
     s.send(b":q!\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
@@ -2077,7 +2086,7 @@ fn space_s_and_g_r_use_the_server() {
     s.send(b"beta\r");
     let before = s.text().len();
     s.wait_until("the picker closed", |s| {
-        s.text()[before..].contains("NORMAL") || s.text().ends_with("NORMAL")
+        s.text()[before..].contains("<N>") || s.text().ends_with("<N>")
     });
     s.send(b"iX\x03");
     s.wait_until("inserted before beta", |s| {
@@ -2094,7 +2103,7 @@ fn space_s_and_g_r_use_the_server() {
     let before = s.text().len();
     s.send(b"\x1b");
     s.wait_until("the picker closed", |s| {
-        s.text()[before..].contains("NORMAL")
+        s.text()[before..].contains("<N>")
     });
     s.send(b":q!\r");
     let status = s.wait_exit();
@@ -2193,7 +2202,7 @@ fn rust_analyzer_diagnostics_hover_and_definition() {
     wait(
         &mut s,
         "the definition",
-        &move |t| unstyled(&t[before..]).contains(" 1:4 "),
+        &move |t| unstyled(&t[before..]).contains(" L1 C4 "),
         b"gd",
     );
     // Completion after a pause: a new line in `main` (line 8), `matc`,
@@ -2362,7 +2371,7 @@ fn type_the_alphabet(s: &mut Session, rest: &str) {
     // Esc alone: with the next bytes in one read it would be Alt.
     let before = s.text().len();
     s.send(b"\x1b");
-    s.wait_until("normal mode", |s| s.text()[before..].contains("NORMAL"));
+    s.wait_until("normal mode", |s| s.text()[before..].contains("<N>"));
 }
 
 /// The last whole frame in `text` (a synchronized update), unstyled.
@@ -2400,7 +2409,7 @@ fn space_x_shows_output_and_the_finish_line() {
     s.send(b"]q");
     s.wait_until("x.txt on line 2", |s| {
         let t = unstyled(&s.text()[before..]);
-        t.contains("x.txt") && t.contains(" 2:1 ") && t.contains("second")
+        t.contains("x.txt") && t.contains(" L2 C1 ") && t.contains("second")
     });
     s.send(b":q\r");
     let status = s.wait_exit();
@@ -2539,12 +2548,12 @@ fn a_pipe_filter_replaces_the_selection() {
     s.send(b"%|sort\r");
     s.wait_until("the sorted text", |s| {
         let f = last_frame(&s.text());
-        in_order(&f, &["apple", "banana", "cherry"]) && f.contains("[+]")
+        in_order(&f, &["apple", "banana", "cherry"]) && f.contains(":**-")
     });
     s.send(b"u");
     s.wait_until("the text back", |s| {
         let f = last_frame(&s.text());
-        in_order(&f, &["cherry", "banana", "apple"]) && !f.contains("[+]")
+        in_order(&f, &["cherry", "banana", "apple"]) && !f.contains(":**-")
     });
     s.send(b":q\r");
     let status = s.wait_exit();
@@ -2571,7 +2580,7 @@ fn a_picker_accept_typed_ahead_of_its_match_opens_the_item() {
         let after = unstyled(&String::from_utf8_lossy(
             &s.output.lock().unwrap()[before..],
         ));
-        after.contains("PICKER") && after.contains("NORMAL")
+        after.contains("PICKER") && after.contains("<N>")
     });
     s.send(b"ix\x03:w\r");
     let a = dir.path().join("a.txt");
@@ -2626,7 +2635,7 @@ fn space_f_walks_the_workspace_and_opens_a_file() {
         let after = unstyled(&String::from_utf8_lossy(
             &s.output.lock().unwrap()[before..],
         ));
-        after.contains("NORMAL") && after.contains("top.txt")
+        after.contains("<N>") && after.contains("top.txt")
     });
     s.send(b"ix\x03:w\r");
     let top = root.join("top.txt");
@@ -2666,7 +2675,7 @@ fn an_accept_typed_during_a_walk_opens_the_file_listed_later() {
         let after = unstyled(&String::from_utf8_lossy(
             &s.output.lock().unwrap()[before..],
         ));
-        after.contains("NORMAL") && after.contains("needle.txt")
+        after.contains("<N>") && after.contains("needle.txt")
     });
     s.send(b":q\r");
     let status = s.wait_exit();
@@ -2697,7 +2706,7 @@ fn space_slash_searches_and_selects_the_line() {
     s.send(b"\r");
     s.wait_until("other.txt open, the picker closed", |s| {
         let after = unstyled(&s.text()[before..]);
-        after.contains("NORMAL") && after.contains("other.txt")
+        after.contains("<N>") && after.contains("other.txt")
     });
     s.send(b"d:w\r");
     let other = root.join("other.txt");
@@ -2750,7 +2759,7 @@ fn pick_in_a_big_tree() -> String {
     let before = s.text().len();
     s.send(b"\x1b");
     s.wait_until("the picker closed", |s| {
-        s.text()[before..].contains("NORMAL")
+        s.text()[before..].contains("<N>")
     });
     s.send(b":q!\r");
     let status = s.wait_exit();
@@ -2779,13 +2788,12 @@ fn log_field(log: &str, source: &str, key: &str) -> u64 {
 fn a_100k_file_tree_is_listed_without_blocking_input() {
     let out = pick_in_a_big_tree();
     let screen = out.split("--- screen ---").nth(1).unwrap();
-    // The typed query and the target as the first row.
-    assert!(screen.contains("> zq7pick"), "{screen}");
-    let first = screen.find("zq7pick_target.rs").expect("the target row");
-    assert!(
-        !screen[..first].contains(".rs"),
-        "the target is the first row"
-    );
+    // The typed query in the minibuffer, and the target as the first row
+    // of the list under it (the mode-line above names the previewed one).
+    let query = screen.find("Find file: zq7pick").expect(screen);
+    let list = &screen[query + "Find file: zq7pick".len()..];
+    let first = list.find("zq7pick_target.rs").expect("the target row");
+    assert!(!list[..first].contains(".rs"), "the target is the first row");
     // Each key's latency (read to flush), from the app's own log: under
     // 2 ms at p99 in a release build; a debug build is held to 10 ms.
     // The total's p99 (`p99_ns` at the top level, before the stages).
@@ -2826,6 +2834,25 @@ fn unstyled(text: &str) -> String {
         }
     }
     out
+}
+
+/// The row (1-based) the last cursor move before byte `at` of `text`
+/// went to (`ESC [ row ; col H`).
+fn row_at(text: &str, at: usize) -> Option<u32> {
+    let mut end = at;
+    // Back over style escapes to the last cursor move.
+    while let Some(start) = text[..end].rfind("\u{1b}[") {
+        let params = &text[start + 2..at];
+        let digits = params.find(|c: char| !c.is_ascii_digit() && c != ';');
+        if let Some(i) = digits
+            && params[i..].starts_with('H')
+            && let Some((row, _)) = params[..i].split_once(';')
+        {
+            return row.parse().ok();
+        }
+        end = start;
+    }
+    None
 }
 
 /// `name` on `PATH`.

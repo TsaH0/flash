@@ -126,6 +126,9 @@ impl OptionId {
     /// sent (it may be `esc esc`); other sequences there keep
     /// `sequence-timeout-ms` (DECISIONS 174).
     pub const TERMINAL_ESC_TIMEOUT_MS: OptionId = OptionId::at(50);
+    /// A row of its own under the status line for the prompt and the
+    /// editor's messages (a mode-line plugin's echo area).
+    pub const ECHO_AREA: OptionId = OptionId::at(51);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -371,6 +374,9 @@ struct Def {
     /// Whether `global` was set by the user config (a reload replaces it)
     /// rather than at runtime (`:set`, a plugin: kept; Stage 10b #8).
     global_from_config: bool,
+    /// Defaults plugins put over `default` ([`Options::set_plugin_default`]),
+    /// in the order set: the latest wins; each goes when its owner does.
+    plugin_defaults: Vec<(Owner, OptionValue)>,
 }
 
 /// One option as listed by [`Options::iter`].
@@ -398,7 +404,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 51] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 52] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -738,6 +744,12 @@ impl Options {
                 },
                 OptionValue::Int(200),
             ),
+            (
+                "echo-area",
+                "Give the prompt and messages the last row, with the status line on the row above it (off: they share one row).",
+                OptionKind::Bool,
+                OptionValue::Bool(false),
+            ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {
             let id = o.register(name, Owner::BUILTIN, doc, kind, default);
@@ -770,6 +782,7 @@ impl Options {
                     default,
                     global: None,
                     global_from_config: false,
+                    plugin_defaults: Vec::new(),
                 })
                 .ok_or_else(|| OptionError::Invalid {
                     name: name.to_owned(),
@@ -793,8 +806,12 @@ impl Options {
         Ok(())
     }
 
-    /// Removes every option registered by `owner`.
+    /// Removes every option registered by `owner`, and the defaults it
+    /// put over others' ([`set_plugin_default`](Self::set_plugin_default)).
     pub fn remove_owner(&mut self, owner: Owner) {
+        for d in self.defs.values_mut() {
+            d.plugin_defaults.retain(|(o, _)| *o != owner);
+        }
         let ids: Vec<OptionId> = self
             .iter()
             .filter(|o| o.owner == owner)
@@ -943,6 +960,25 @@ impl Options {
         Ok(())
     }
 
+    /// Puts `owner`'s default for `id` over the option's own (a look
+    /// plugin turning `echo-area` on): a value the user sets, in the
+    /// config or with `:set`, still wins. The latest owner's default wins;
+    /// it goes when `owner` is removed ([`remove_owner`](Self::remove_owner)).
+    pub(crate) fn set_plugin_default(
+        &mut self,
+        owner: Owner,
+        id: OptionId,
+        value: OptionValue,
+    ) -> Result<(), OptionError> {
+        let d = self.def(id)?;
+        check(&d.name, &d.kind, &value)?;
+        if let Some(d) = self.defs.get_mut(id.0) {
+            d.plugin_defaults.retain(|(o, _)| *o != owner);
+            d.plugin_defaults.push((owner, value));
+        }
+        Ok(())
+    }
+
     /// Sets the global value of `id` from the user config: like
     /// [`set`](Self::set) at [`Scope::Global`], but the next reload
     /// replaces it ([`unset_config_globals`](Self::unset_config_globals)).
@@ -1002,6 +1038,7 @@ impl Options {
         find(view.and_then(|v| self.views.get(v)))
             .or_else(|| find(doc.and_then(|d| self.documents.get(d))))
             .or_else(|| d.global.clone())
+            .or_else(|| d.plugin_defaults.last().map(|(_, v)| v.clone()))
             .or_else(|| Some(d.default.clone()))
     }
 

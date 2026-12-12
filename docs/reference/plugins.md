@@ -88,6 +88,7 @@ refused with `offsets are whole numbers`.
 | `bind(mode, {keys = command, ...})` | | Sets the plugin's key layer for `mode`, replacing the one it had. A command may carry an argument after a space (`"count 3"`). |
 | `option{name, doc, kind, default, ...}` | | `kind` is `"bool"`, `"int"` (`min`, `max`), `"choice"` (`choices`) or `"string"` (`max_len`). Settable with `:set`. |
 | `get(name, v?)` / `set(name, value, v?)` | the value | With a view: that view's value (`set` sets it for the view only); without: the global one. |
+| `set_default(name, value)` | | The plugin's default for the option (a look plugin turning `echo-area` on): over the option's own default, under the user's config and `:set`. The latest plugin's wins; unloading takes it away. Not for a user-only option. |
 | `mark(v, ranges, scope, {read_only?})` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. With `read_only = true` (Stage 13c), an edit that changes text inside a range is refused whole ("that text is read-only"): typing at either end goes in, a delete or replace across it does not. Undo is refused the same way. The plugin's own `set_text` still replaces its buffer. |
 | `decorate(v, items)` | count | Line decorations (Stage 13c), each item `{line, sign?, sign_scope?, line_scope?, text?, text_scope?}`: a one-character sign in the sign column (default scope `ui.sign.changed`), the whole row in `line_scope`, and end-of-line text (one line, at most 256 bytes; default `ui.virtual-text`). Markers in the plugin's namespace: they follow their lines through edits, and `unmark` removes them. The `sign-column` option (`auto`, `yes`, `no`) shows the column; `auto` while the document has a sign. |
 | `unmark(v)` | count | Removes the plugin's markers from the view's document. |
@@ -520,6 +521,11 @@ user's `[theme]` still wins over every plugin, a later plugin over an
 earlier one, and both over the defaults. `ed:theme(nil)` (or `{}`)
 clears the layer, and unloading does too. An unknown `ui.*` scope is
 refused, with nothing set.
+`ed:theme(styles, {base = true})` sets the plugin's base layer instead:
+over Flash's defaults but under the `theme` preset, so a plugin that
+supplies a whole look (the bundled `flash2-theme`) changes the default
+colors while `:theme <preset>` and the user's `[theme]` still replace
+them.
 
 **Noctalia** (`plugins/noctalia`, not bundled): the generated palette
 applied as a theme layer, again 150 ms after the file changes and when
