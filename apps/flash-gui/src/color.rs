@@ -18,7 +18,6 @@ pub const ACCENT_CYAN_SRGB: [u8; 3] = [0x7d, 0xcf, 0xff];
 pub const ACCENT_GREEN_SRGB: [u8; 3] = [0x9e, 0xce, 0x6a];
 pub const ACCENT_YELLOW_SRGB: [u8; 3] = [0xe0, 0xaf, 0x68];
 pub const ACCENT_RED_SRGB: [u8; 3] = [0xf7, 0x76, 0x8e];
-pub const MUTED_FG_SRGB: [u8; 3] = [0x95, 0xa0, 0xbe];
 
 /// Adaptive surface palette derived from the active theme's background and foreground.
 /// Uses the tuned deep-midnight swatches for the default theme, and smoothly derives
@@ -28,7 +27,6 @@ pub struct GuiPalette {
     pub surface: [u8; 3],
     pub elevated: [u8; 3],
     pub border: [u8; 3],
-    pub muted: [u8; 3],
 }
 
 impl GuiPalette {
@@ -38,7 +36,6 @@ impl GuiPalette {
                 surface: SURFACE_BG_SRGB,
                 elevated: SURFACE_ELEVATED_SRGB,
                 border: SURFACE_BORDER_SRGB,
-                muted: MUTED_FG_SRGB,
             };
         }
         let luma =
@@ -60,13 +57,10 @@ impl GuiPalette {
             blend_srgb(bg, step_target, 0.08)
         };
         let border = blend_srgb(bg, fg, if is_light { 0.22 } else { 0.20 });
-        // Leave enough contrast for small text on the elevated surface, too.
-        let muted = blend_srgb(bg, fg, 0.72);
         Self {
             surface,
             elevated,
             border,
-            muted,
         }
     }
 }
@@ -232,25 +226,6 @@ mod tests {
         assert_eq!(indexed_to_srgb(231), [255, 255, 255]);
         assert_eq!(indexed_to_srgb(232), [8, 8, 8]);
         assert_eq!(indexed_to_srgb(255), [238, 238, 238]);
-    }
-
-    #[test]
-    fn secondary_text_is_readable_even_on_selected_rows() {
-        let lum = |rgb: [u8; 3]| {
-            let [r, g, b] = rgb.map(srgb_to_linear);
-            0.2126 * r + 0.7152 * g + 0.0722 * b
-        };
-        for (bg, fg) in [
-            (DEFAULT_BG_SRGB, DEFAULT_FG_SRGB),
-            ([248; 3], [32; 3]),
-            ([30; 3], [220; 3]),
-        ] {
-            let p = GuiPalette::from_theme(bg, fg);
-            for surface in [p.surface, p.elevated] {
-                let (a, b) = (lum(surface), lum(p.muted));
-                assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
-            }
-        }
     }
 
     #[test]

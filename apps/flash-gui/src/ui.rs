@@ -15,8 +15,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::atlas::{CellMetrics, GlyphAtlas};
 use crate::color::{
     ACCENT_CYAN_SRGB, ACCENT_GREEN_SRGB, ACCENT_RED_SRGB, ACCENT_SRGB, ACCENT_YELLOW_SRGB,
-    DEFAULT_BG_SRGB, DEFAULT_FG_SRGB, GuiPalette, blend_srgb, color_to_srgb, mix_rgba, resolve_bg,
-    resolve_fg, rgba_from_srgb, with_alpha,
+    DEFAULT_BG_SRGB, DEFAULT_FG_SRGB, GuiPalette, color_to_srgb, mix_rgba, resolve_bg, resolve_fg,
+    rgba_from_srgb, with_alpha,
 };
 use crate::cursor::SmoothCursor;
 use crate::gpu::{GlyphInstance, QuadInstance};
@@ -68,14 +68,15 @@ fn overlay_width(s: &str) -> usize {
     s.graphemes(true).map(overlay_cells).sum()
 }
 
-/// The GUI's window chrome around the editor grid: a title bar above it
-/// and a cell of padding at each side, so the text does not touch the
-/// window's edges. Both grid sizing and drawing use it.
+/// The GUI's window chrome around the editor grid: a cell of padding
+/// above it and at each side, so the text does not touch the window's
+/// edges (the document's name is in the OS window title, not drawn).
+/// Both grid sizing and drawing use it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Chrome {
     /// Padding left (and right) of the grid, in physical pixels.
     pub left: f32,
-    /// Height of the title bar above the grid, in physical pixels.
+    /// Padding above the grid, in physical pixels: the same as `left`.
     pub top: f32,
 }
 
@@ -83,17 +84,9 @@ impl Chrome {
     pub fn for_metrics(m: CellMetrics) -> Self {
         Self {
             left: m.width.round(),
-            top: (m.height * 1.5).round(),
+            top: m.width.round(),
         }
     }
-}
-
-/// What the title bar shows: the focused document's name and whether it is
-/// modified. Built by the caller only when either changes.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TitleBar<'a> {
-    pub path: &'a str,
-    pub modified: bool,
 }
 
 /// Relative luminance of an sRGB color, for contrast choices.
@@ -239,22 +232,20 @@ impl SceneBuilder {
         editor: &Editor,
         grid: &Grid,
         grid_cursor: Option<CursorState>,
-        title: TitleBar<'_>,
         viewport: (u32, u32),
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
         now: Instant,
     ) -> bool {
         let generation = atlas.generation();
-        let animating =
-            self.build_once(editor, grid, grid_cursor, title, viewport, atlas, queue, now);
+        let animating = self.build_once(editor, grid, grid_cursor, viewport, atlas, queue, now);
         if atlas.generation() == generation {
             return animating;
         }
         // The atlas filled up and was cleared mid-frame: glyphs placed
         // before that point at erased texels. Built again, the frame's
         // glyphs fit (a cleared atlas holds far more than one screen).
-        self.build_once(editor, grid, grid_cursor, title, viewport, atlas, queue, now)
+        self.build_once(editor, grid, grid_cursor, viewport, atlas, queue, now)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -263,7 +254,6 @@ impl SceneBuilder {
         editor: &Editor,
         grid: &Grid,
         grid_cursor: Option<CursorState>,
-        title: TitleBar<'_>,
         viewport: (u32, u32),
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
@@ -286,11 +276,10 @@ impl SceneBuilder {
         let vw = viewport.0 as f32;
         let vh = viewport.1 as f32;
 
-        // 0. Window chrome: the grid sits below a title bar, inset by a
-        // cell at each side. Every grid position below is offset by it.
+        // 0. Window chrome: the grid is inset by a cell of padding above
+        // and at each side. Every grid position below is offset by it.
         let chrome = Chrome::for_metrics(metrics);
         let (ox, oy) = (chrome.left, chrome.top);
-        self.draw_title_bar(title, chrome, vw, &palette, default_fg, atlas, queue);
 
         // 1. Base editor grid with horizontal background-run coalescing.
         let cols = grid.width();
@@ -513,7 +502,7 @@ impl SceneBuilder {
             ));
         }
 
-        // 3. Floating Toasts (rounded notification cards, kept clear of the title bar).
+        // 3. Floating Toasts (rounded notification cards, below the top padding).
         if !editor.toasts().is_empty() {
             self.draw_floating_toasts(
                 editor,
@@ -550,65 +539,6 @@ impl SceneBuilder {
         }
         if arms & DOWN != 0 {
             self.base_quads.push(QuadInstance::solid(cx, cy, t, bottom - cy, color));
-        }
-    }
-
-    /// The title bar above the grid: the focused document's path in muted
-    /// text (a dot after it when modified) over a hairline.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_title_bar(
-        &mut self,
-        title: TitleBar<'_>,
-        chrome: Chrome,
-        vw: f32,
-        palette: &GuiPalette,
-        default_fg: [u8; 3],
-        atlas: &mut GlyphAtlas,
-        queue: &wgpu::Queue,
-    ) {
-        let metrics = atlas.metrics();
-        let bar_h = chrome.top;
-        self.base_quads.push(QuadInstance::solid(
-            0.0,
-            (bar_h - 1.0).max(0.0),
-            vw,
-            1.0,
-            rgba_from_srgb(palette.border, 0.85),
-        ));
-        if title.path.is_empty() {
-            return;
-        }
-        // The text's row, centered in the bar.
-        let y = ((bar_h - metrics.height) * 0.5).floor();
-        let x = chrome.left;
-        let dot_w = if title.modified { 2.0 * metrics.width } else { 0.0 };
-        let max_w = (vw - 2.0 * chrome.left - dot_w).max(0.0);
-        let muted = rgba_from_srgb(blend_srgb(palette.muted, default_fg, 0.15), 1.0);
-        let end = draw_str_overlay(
-            &mut self.base_glyphs,
-            atlas,
-            queue,
-            x,
-            y,
-            max_w,
-            title.path,
-            muted,
-            false,
-            false,
-        );
-        if title.modified {
-            draw_str_overlay(
-                &mut self.base_glyphs,
-                atlas,
-                queue,
-                end + metrics.width,
-                y,
-                metrics.width,
-                "●",
-                rgba_from_srgb(ACCENT_SRGB, 0.9),
-                false,
-                false,
-            );
         }
     }
 
@@ -968,9 +898,9 @@ mod chrome_tests {
     use crate::atlas::CellMetrics;
 
     #[test]
-    fn the_chrome_is_a_cell_of_padding_and_a_row_and_a_half_of_title() {
+    fn the_chrome_is_a_cell_of_padding_with_no_title_bar() {
         let m = CellMetrics { width: 9.6, height: 24.0, baseline: 17.0, font_size: 15.0 };
-        assert_eq!(Chrome::for_metrics(m), Chrome { left: 10.0, top: 36.0 });
+        assert_eq!(Chrome::for_metrics(m), Chrome { left: 10.0, top: 10.0 });
     }
 
     #[test]

@@ -142,9 +142,6 @@ struct FlashGuiApp {
     proxy: EventLoopProxy<GuiWake>,
     window: Option<Arc<Window>>,
     window_title: String,
-    /// The title bar's text (the focused document's path), rebuilt with
-    /// the window title, not per frame.
-    title_bar_path: String,
     title_key: TitleKey,
     gpu: Option<GpuState>,
     backend: Option<Backend>,
@@ -164,7 +161,7 @@ struct FlashGuiApp {
 }
 
 /// The grid that fits `size` physical pixels with cells of `metrics`,
-/// inside the window's chrome (the title bar and side padding).
+/// inside the window's chrome (a cell of padding above and at the sides).
 fn grid_size((pw, ph): (u32, u32), metrics: CellMetrics) -> (u16, u16) {
     let chrome = ui::Chrome::for_metrics(metrics);
     let fit = |px: f32, cell: f32, min: u16| {
@@ -223,7 +220,6 @@ impl FlashGuiApp {
             proxy,
             window: None,
             window_title: String::from("Flash"),
-            title_bar_path: String::new(),
             title_key: TitleKey::default(),
             gpu: None,
             backend: None,
@@ -302,15 +298,14 @@ impl FlashGuiApp {
         if unchanged && key.set {
             return;
         }
-        let (next, bar_path) = match focused {
+        let next = match focused {
             Some((_, doc)) => {
                 let name = flash_term::render::display_name(editor, doc);
                 let mark = if doc.is_modified() { "•" } else { "—" };
-                (format!("{name} {mark} Flash"), name)
+                format!("{name} {mark} Flash")
             }
-            None => (String::from("Flash"), String::new()),
+            None => String::from("Flash"),
         };
-        self.title_bar_path = bar_path;
         self.title_key = TitleKey {
             set: true,
             doc: focused.map(|(v, _)| v.doc()),
@@ -388,13 +383,9 @@ impl FlashGuiApp {
             )
         });
         let (atlas, queue) = gpu.atlas_and_queue();
-        let title = ui::TitleBar {
-            path: &self.title_bar_path,
-            modified: self.title_key.modified,
-        };
         let animating = self
             .scene
-            .build(&backend.editor, grid, cursor, title, viewport, atlas, queue, t0);
+            .build(&backend.editor, grid, cursor, viewport, atlas, queue, t0);
         let layers = [
             (
                 self.scene.base_quads.as_slice(),
@@ -751,10 +742,9 @@ mod tests {
             baseline: 15.0,
             font_size: 14.0,
         };
-        // The title bar (1.5 rows) and a cell of padding on each side
-        // come off the window first: 805 - 2*10 = 785 px wide, 410 - 30
-        // = 380 px high.
-        assert_eq!(super::grid_size((805, 410), m), (78, 19));
+        // A cell of padding on each side and above comes off the window
+        // first: 805 - 2*10 = 785 px wide, 410 - 10 = 400 px high.
+        assert_eq!(super::grid_size((805, 410), m), (78, 20));
         assert_eq!(super::grid_size((1, 1), m), (20, 6));
         assert_eq!(
             super::grid_size((u32::MAX, u32::MAX), m),
