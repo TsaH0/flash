@@ -47,6 +47,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # One test drives the real server.
+          components: rust-analyzer, rust-src
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --workspace --release
 

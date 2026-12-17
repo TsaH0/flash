@@ -2123,7 +2123,12 @@ fn quitting_with_a_hung_server_exits_promptly() {
 /// go to definition answer.
 #[test]
 fn rust_analyzer_diagnostics_hover_and_definition() {
-    let Ok(ra) = which("rust-analyzer") else {
+    // rustup puts a proxy on the path whether or not it has the server.
+    let runs = |p: &std::path::PathBuf| {
+        let version = Command::new(p).arg("--version").output();
+        version.is_ok_and(|o| o.status.success())
+    };
+    let Some(ra) = which("rust-analyzer").ok().filter(runs) else {
         eprintln!("skipped: rust-analyzer is not installed");
         return;
     };
