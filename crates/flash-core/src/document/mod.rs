@@ -30,9 +30,12 @@ use crate::syntax::{DocSyntax, Edits, LanguageId, SyntaxSpan};
 use crate::text::Text;
 use crate::transaction::{Transaction, TransactionError};
 
+mod excerpts;
 mod history;
 mod revision;
 
+pub use excerpts::Excerpt;
+pub(crate) use excerpts::{Excerpts, Source as ExcerptSource};
 pub(crate) use history::ReplayId;
 pub use history::{History, Node, NodeId, Record, Timestamp};
 use history::{Path as HistoryPath, Plan, edit_bytes};
@@ -180,6 +183,8 @@ pub struct Document {
     /// The highlighting session (edits for the parser, cached spans), if
     /// the document is highlighted.
     syntax: Option<DocSyntax>,
+    /// The lines that show other documents' lines, if any do.
+    excerpts: Option<Excerpts>,
     /// The language server attachment and its change log.
     lsp: Option<DocLsp>,
     /// Refuses every edit and history move (the compilation output).
@@ -257,6 +262,7 @@ impl Document {
             markers: Markers::default(),
             language: None,
             syntax: None,
+            excerpts: None,
             lsp: None,
             read_only: false,
             name: None,
@@ -535,11 +541,32 @@ impl Document {
     }
 
     /// The cached highlights overlapping `range`, sorted and disjoint
-    /// (empty without a language or a result yet). O(log spans).
+    /// (empty without a language or a result yet); with excerpts, theirs.
+    /// O(log spans).
     pub fn syntax_spans(&self, range: std::ops::Range<usize>) -> &[SyntaxSpan] {
+        if let Some(excerpts) = &self.excerpts {
+            return excerpts.colors.spans_in(range);
+        }
         self.syntax
             .as_ref()
             .map_or(&[], |s| s.cache.spans_in(range))
+    }
+
+    /// The lines that show other documents' lines, in order.
+    pub fn excerpts(&self) -> &[Excerpt] {
+        self.excerpts.as_ref().map_or(&[], |e| &e.list)
+    }
+
+    pub(crate) fn excerpt_state(&self) -> Option<&Excerpts> {
+        self.excerpts.as_ref()
+    }
+
+    pub(crate) fn set_excerpts(&mut self, excerpts: Option<Excerpts>) {
+        self.excerpts = excerpts;
+    }
+
+    pub(crate) fn take_excerpts(&mut self) -> Option<Excerpts> {
+        self.excerpts.take()
     }
 
     /// The name of the server the document is attached to, if any.
@@ -857,6 +884,9 @@ impl Document {
             if let Some(syntax) = &mut self.syntax {
                 syntax.record(&before, &changes, &self.text);
             }
+            if let Some(excerpts) = &mut self.excerpts {
+                excerpts.record(&changes, &self.text);
+            }
             self.revision = self.revision.next();
             if let Some(lsp) = &mut self.lsp {
                 lsp.record(Change {
@@ -1034,6 +1064,7 @@ impl Document {
         let len = self.text.byte_len();
         let changes = ChangeSet::from_edits(len, [(0..len, text)])
             .expect("a replacement of the whole text fits");
+        self.excerpts = None;
         let revision = self.apply_untracked(changes, true);
         self.history = History::new(self.text.byte_len());
         self.saved = NodeId::ROOT;
@@ -1074,6 +1105,9 @@ impl Document {
         self.markers.map(&changes);
         if let Some(syntax) = &mut self.syntax {
             syntax.record(&before, &changes, &self.text);
+        }
+        if let Some(excerpts) = &mut self.excerpts {
+            excerpts.record(&changes, &self.text);
         }
         self.revision = self.revision.next();
         if let Some(lsp) = &mut self.lsp {

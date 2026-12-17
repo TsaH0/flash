@@ -3200,6 +3200,81 @@ fn a_line_scope_draws_the_rows_background() {
     assert!(out.contains("48;5;196"), "the background is drawn");
 }
 
+/// The lines of a block: a background on its header, and where it is, for a
+/// frontend that frames it.
+#[test]
+fn a_block_has_a_header_and_its_place_on_the_grid() {
+    let mut ed = editor_with("top\nname\none\ntwo\nend\n", 30, 8);
+    ed.load_config(
+        "test",
+        Some("[theme]\n\"ui.block.header\" = { bg = \"196\" }\n"),
+    );
+    let ns = ed
+        .register_namespace("test-block", flash_core::Owner::CONFIG)
+        .unwrap();
+    let scope = ed.scope("ui.block.header");
+    let view = ed.focus().unwrap();
+    let doc = ed.view(view).unwrap().doc();
+    let spec = flash_core::marker::MarkerSpec::new(4, 17, ns, flash_core::Owner::CONFIG);
+    let ids = ed.add_markers(doc, [spec]).unwrap();
+    ed.set_blocks(doc, &ids, scope);
+
+    let mut renderer = Renderer::new();
+    let (grid, _) = renderer.compose_grid(&ed, 0, true).unwrap();
+    let block = grid.blocks[0];
+    assert_eq!(grid.blocks.len(), 1);
+    assert_eq!((block.y, block.height, block.header), (1, 3, 1));
+    assert!(block.ends);
+    let red = flash_core::theme::Color::Indexed(196);
+    let bg = |grid: &crate::grid::Grid, y| grid.cell(block.x + block.width - 1, y).style.bg;
+    assert_eq!(
+        [bg(grid, 1), bg(grid, 2)],
+        [red, flash_core::theme::Color::Reset]
+    );
+
+    // Regression: on a page with a background of its own, only the cells
+    // past the text had the header's.
+    let page = "[theme]\n\"ui.block.header\" = { bg = \"196\" }\n\"ui.text\" = { bg = \"17\" }\n";
+    ed.load_config("test", Some(page));
+    let (grid, _) = renderer.compose_grid(&ed, 0, true).unwrap();
+    for x in block.x..block.x + block.width {
+        assert_eq!(grid.cell(x, 1).style.bg, red, "column {x}");
+    }
+
+    // Framed by the frontend, the header is its to draw.
+    renderer.set_frames(true);
+    let (grid, _) = renderer.compose_grid(&ed, 0, true).unwrap();
+    assert_eq!(grid.blocks[0].style.bg, red);
+    assert_ne!(bg(grid, 1), red);
+}
+
+/// Scrolled past its header, or longer than the view, a block is open there.
+#[test]
+fn a_block_partly_on_screen_is_open_at_the_edge() {
+    let lines: String = (0..40).map(|i| format!("{i}\n")).collect();
+    let mut ed = editor_with(&lines, 30, 8);
+    let ns = ed
+        .register_namespace("test-block", flash_core::Owner::CONFIG)
+        .unwrap();
+    let scope = ed.scope("ui.block.header");
+    let view = ed.focus().unwrap();
+    let doc = ed.view(view).unwrap().doc();
+    let spec = flash_core::marker::MarkerSpec::new(0, lines.len(), ns, flash_core::Owner::CONFIG);
+    let ids = ed.add_markers(doc, [spec]).unwrap();
+    ed.set_blocks(doc, &ids, scope);
+    let mut renderer = Renderer::new();
+    let shape = |renderer: &mut Renderer, ed: &Editor| {
+        let (grid, _) = renderer.compose_grid(ed, 0, true).unwrap();
+        (grid.blocks[0].header, grid.blocks[0].ends)
+    };
+    assert_eq!(shape(&mut renderer, &ed), (1, false));
+    ed.set_selection(view, Selection::point(50)).unwrap();
+    assert_eq!(shape(&mut renderer, &ed), (0, false));
+    ed.set_selection(view, Selection::point(lines.len() - 1))
+        .unwrap();
+    assert_eq!(shape(&mut renderer, &ed), (0, true));
+}
+
 // ---- toasts ----
 
 #[test]

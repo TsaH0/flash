@@ -84,6 +84,9 @@ struct Scratch {
     decorations: Vec<Decoration>,
     /// Decorations collected this frame, over all spans.
     decorated: usize,
+    /// Whether the frontend draws the blocks' frames ([`Grid::blocks`]):
+    /// their headers then have no background in the cells.
+    frames: bool,
 }
 
 impl Default for Renderer {
@@ -110,6 +113,12 @@ impl Renderer {
     /// How frames are written (default [`Strategy::Cells`]).
     pub fn set_strategy(&mut self, strategy: Strategy) {
         self.strategy = strategy;
+    }
+
+    /// The frontend draws the frames of [`Grid::blocks`], headers included
+    /// (default: no, the cells have the headers' background).
+    pub fn set_frames(&mut self, frames: bool) {
+        self.scratch.frames = frames;
     }
 
     /// Forgets what the terminal shows: the next frame clears the screen

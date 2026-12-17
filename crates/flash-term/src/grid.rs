@@ -3,7 +3,7 @@
 //! previous frame's grid to write only what changed ([`crate::emit`]).
 
 use compact_str::CompactString;
-use flash_core::theme::Style;
+use flash_core::theme::{Color, Style};
 
 /// One cell: the grapheme drawn there and its style.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,30 @@ pub struct Grid {
     width: u16,
     height: u16,
     cells: Vec<Cell>,
+    /// The framed blocks of lines on screen, for a frontend that draws
+    /// frames itself; the terminal has their headers' background in the
+    /// cells.
+    pub blocks: Vec<Block>,
+}
+
+/// The part of a framed block of lines that a view shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Block {
+    /// Its cells, the gutter included.
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    /// The header line's rows at its top: 0 when scrolled off.
+    pub header: u16,
+    /// Whether its last line shows (else it goes on below).
+    pub ends: bool,
+    /// Whether the view has a row above it, and one below, for a frame to
+    /// reach into.
+    pub above: bool,
+    pub below: bool,
+    /// The header's style.
+    pub style: Style,
 }
 
 impl Grid {
@@ -67,6 +91,7 @@ impl Grid {
     pub fn reset(&mut self, width: u16, height: u16, style: Style) {
         self.width = width;
         self.height = height;
+        self.blocks.clear();
         let n = usize::from(width) * usize::from(height);
         if self.cells.len() == n {
             self.cells.fill(Cell::blank(style));
@@ -244,16 +269,16 @@ impl Grid {
     }
 
     /// Sets the background of `x..right` of row `y` to `bg` where a cell
-    /// has none of its own (a line's highlight under the selection and the
-    /// syntax colors).
-    pub fn underlay(&mut self, x: u16, y: u16, right: u16, bg: flash_core::theme::Color) {
+    /// has none of its own, or the page's, `page` (a line's highlight under
+    /// the selection and the syntax colors).
+    pub fn underlay(&mut self, x: u16, y: u16, right: u16, bg: Color, page: Color) {
         if y >= self.height {
             return;
         }
         for cx in x..right.min(self.width) {
             let i = usize::from(y) * usize::from(self.width) + usize::from(cx);
             if let Some(cell) = self.cells.get_mut(i)
-                && cell.style.bg == flash_core::theme::Color::Reset
+                && (cell.style.bg == Color::Reset || cell.style.bg == page)
             {
                 cell.style.bg = bg;
             }

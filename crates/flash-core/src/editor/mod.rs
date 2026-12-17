@@ -45,6 +45,7 @@ mod comments;
 mod compile;
 mod config;
 mod event;
+mod excerpts;
 mod filter;
 mod find;
 mod hooks;
@@ -61,6 +62,7 @@ pub(crate) mod mode;
 mod occurrence;
 pub use occurrence::WordOccurrence;
 mod scratch;
+pub use excerpts::ExcerptSpec;
 pub use scratch::ScratchSpec;
 mod panels;
 mod plugin_io;
@@ -157,6 +159,8 @@ mod compile_tests;
 mod diagnostics_tests;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod excerpts_tests;
 #[cfg(test)]
 mod filter_tests;
 #[cfg(test)]
@@ -471,6 +475,8 @@ pub struct Editor {
     comment_tokens: [std::collections::BTreeMap<String, String>; 2],
     /// The number of the next syntax job (editor-wide, from 1).
     next_syntax_job: u64,
+    /// The buffers that show excerpts of other documents.
+    excerpted: Vec<DocumentId>,
     /// Each language's capture scopes, by language name.
     capture_scopes: rustc_hash::FxHashMap<String, syntax::CaptureScopes>,
     /// The theme's style for each interned scope (prefix fallback), by
@@ -635,6 +641,7 @@ impl Editor {
             chosen_language: slotmap::SecondaryMap::new(),
             syntax_keys: slotmap::SecondaryMap::new(),
             next_syntax_job: 1,
+            excerpted: Vec::new(),
             lsp_servers: Default::default(),
             lsp_languages: Default::default(),
             comment_tokens: Default::default(),
@@ -2564,6 +2571,9 @@ pub enum EditorError {
     Panel(&'static str),
     /// A plugin timer or ask was refused.
     Plugin(&'static str),
+    /// The excerpt set at this line is not whole lines of the buffer
+    /// below the one before it.
+    InvalidExcerpt(usize),
 }
 
 impl fmt::Display for EditorError {
@@ -2573,6 +2583,12 @@ impl fmt::Display for EditorError {
             Self::NoSuchView(v) => write!(f, "no such view: {v:?}"),
             Self::Commit(e) => e.fmt(f),
             Self::Panel(why) | Self::Plugin(why) => f.write_str(why),
+            Self::InvalidExcerpt(line) => {
+                write!(
+                    f,
+                    "the excerpt at line {line} is outside the buffer or out of order"
+                )
+            }
         }
     }
 }

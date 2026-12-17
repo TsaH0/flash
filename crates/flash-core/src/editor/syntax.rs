@@ -334,6 +334,7 @@ impl Editor {
     /// back under it (an undo) starts again. O(documents + views · lines
     /// shown · log n).
     pub(crate) fn queue_syntax_jobs(&mut self) {
+        self.follow_sources();
         let docs: Vec<DocumentId> = self
             .documents
             .iter()
@@ -428,6 +429,9 @@ impl Editor {
             }
         }
         self.preview_window(doc).hash(&mut h);
+        for window in self.excerpt_windows(doc) {
+            window.hash(&mut h);
+        }
         h.finish()
     }
 
@@ -557,6 +561,7 @@ impl Editor {
             }
         }
         windows.extend(self.preview_window(doc).filter(|w| !w.is_empty()));
+        windows.extend(self.excerpt_windows(doc));
         windows.sort_by_key(|w| w.start);
         let mut merged: Vec<Range<usize>> = Vec::with_capacity(windows.len());
         for w in windows {
@@ -709,6 +714,7 @@ impl Editor {
         };
         state.cache.install(spans, &windows);
         state.installed_job = done.job;
+        self.color_excerpts_of(done.doc);
         Effects {
             syntax: true,
             ..Effects::default()

@@ -1,7 +1,7 @@
 //! Options and markers.
 
 use flash_core::marker::MarkerSpec;
-use flash_core::{Editor, Effects, Scope};
+use flash_core::{Assoc, Editor, Effects, Scope};
 use mlua::{AnyUserData, Table, UserDataMethods, Value};
 
 use super::convert::{
@@ -88,16 +88,19 @@ pub(super) fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
     });
     // One marker per `start, end` pair in the view's document, in the
     // plugin's own namespace, drawn in theme scope `scope`; `{read_only =
-    // true}` refuses edits inside them.
+    // true}` refuses edits inside them; with `{block = true}` the lines of
+    // each are one framed block instead, its first line the header in
+    // `scope`.
     reg.add_method_mut(
         "mark",
         |lua, ed, (view, flat, scope, opts): (AnyUserData, Table, String, Option<Table>)| {
-            let read_only = opts
-                .as_ref()
-                .map(|t| t.get::<Option<bool>>("read_only"))
-                .transpose()?
-                .flatten()
-                .unwrap_or(false);
+            let flag = |name: &str| -> mlua::Result<bool> {
+                match &opts {
+                    Some(t) => Ok(t.get::<Option<bool>>(name)?.unwrap_or(false)),
+                    None => Ok(false),
+                }
+            };
+            let (read_only, block) = (flag("read_only")?, flag("block")?);
             let view = view_of(&view)?;
             let doc = ed.view(view).ok_or_else(|| err("no such view"))?.doc();
             let ends = wholes(&flat, "mark")?;
@@ -114,11 +117,17 @@ pub(super) fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
                 .0
                 .iter()
                 .map(|&[start, end]| MarkerSpec {
-                    decoration: Some(scope),
+                    decoration: (!block).then_some(scope),
                     read_only,
+                    // Lines added at a block's end are in it.
+                    end_gravity: if block { Assoc::After } else { Assoc::Before },
                     ..MarkerSpec::new(start, end, ns, owner)
                 });
-            let n = ed.add_markers(doc, specs).map_err(ext)?.len();
+            let ids = ed.add_markers(doc, specs).map_err(ext)?;
+            if block {
+                ed.set_blocks(doc, &ids, scope);
+            }
+            let n = ids.len();
             noted(
                 lua,
                 Effects {
@@ -190,6 +199,7 @@ pub(super) fn options_and_markers(reg: &mut mlua::UserDataRegistry<Editor>) {
                         sign,
                         line_scope,
                         text,
+                        block: None,
                     },
                 ));
             }

@@ -9,7 +9,7 @@ use flash_core::theme::{Attributes, Color, Style};
 use flash_core::width::grapheme_width;
 use flash_core::{Editor, ToastBorder, ToastIcons, ToastLevel, ToastPosition};
 use flash_term::emit::{CursorState, Shape};
-use flash_term::grid::Grid;
+use flash_term::grid::{Block, Grid};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::atlas::{CellMetrics, GlyphAtlas};
@@ -255,6 +255,13 @@ pub struct SceneBuilder {
     allow_animate: bool,
 }
 
+/// How far a block's frame reaches into the lines above and below it, in
+/// cell heights.
+const BLOCK_PADDING: f32 = 0.18;
+
+/// The corner radius of a block's frame, in pixels.
+const BLOCK_RADIUS: f32 = 8.0;
+
 impl SceneBuilder {
     pub fn new(animate_cursor: bool) -> Self {
         Self {
@@ -430,6 +437,12 @@ impl SceneBuilder {
             }
         }
 
+        // The framed blocks of lines: over the cells' backgrounds, under the
+        // text and the cursor.
+        for block in &grid.blocks {
+            self.draw_block(block, cols, (ox, oy), (cw, ch), &palette, default_bg);
+        }
+
         // 2. The cursor: over the cells' backgrounds, under the text. The
         // picker's query and the prompt have it too: they are in the grid.
         let cursor_cell = cursor_colors(ui.cursor, default_fg, default_bg);
@@ -562,6 +575,81 @@ impl SceneBuilder {
         // one look with the terminal's; plugins customize the command line.
 
         animating
+    }
+
+    /// A block of lines as a card: a frame with rounded corners round them,
+    /// and its header as a bar. Where the block goes on past the view, the
+    /// frame is open.
+    fn draw_block(
+        &mut self,
+        block: &Block,
+        cols: u16,
+        (ox, oy): (f32, f32),
+        (cw, ch): (f32, f32),
+        palette: &GuiPalette,
+        default_bg: [u8; 3],
+    ) {
+        // Into the blank lines above and below, and the window's padding.
+        let pad = (ch * BLOCK_PADDING).round();
+        let starts = block.header > 0;
+        let (x, right) = (block.x, block.x + block.width);
+        let left = ox + f32::from(x) * cw - if x == 0 { cw * 0.4 } else { 0.0 };
+        let right = ox + f32::from(right) * cw + if right >= cols { cw * 0.4 } else { 0.0 };
+        let over = if starts && block.above { pad } else { 0.0 };
+        let under = if block.ends && block.below { pad } else { 0.0 };
+        let top = oy + f32::from(block.y) * ch - over;
+        let bottom = oy + f32::from(block.y + block.height) * ch + under;
+        let (left, right) = (left.round(), right.round());
+        let (top, bottom) = (top.round(), bottom.round());
+        let (w, h) = (right - left, bottom - top);
+        let border = rgba_from_srgb(palette.border, 1.0);
+        if starts {
+            let bar = rgba_from_srgb(color_to_srgb(block.style.bg, palette.elevated), 1.0);
+            let bar_h = (f32::from(block.header) * ch + over).min(h);
+            // Rounded at the top only: its bottom corners are filled in.
+            self.base_quads.push(QuadInstance::rounded(
+                left,
+                top,
+                w,
+                bar_h,
+                bar,
+                BLOCK_RADIUS,
+            ));
+            if bar_h < h {
+                let r = BLOCK_RADIUS.min(bar_h);
+                self.base_quads
+                    .push(QuadInstance::solid(left, top + bar_h - r, w, r, bar));
+                self.base_quads
+                    .push(QuadInstance::solid(left, top + bar_h - 1.0, w, 1.0, border));
+            }
+        }
+        if starts && block.ends {
+            self.base_quads.push(QuadInstance::panel(
+                left,
+                top,
+                w,
+                h,
+                rgba_from_srgb(default_bg, 0.0),
+                border,
+                BLOCK_RADIUS,
+                1.0,
+                0.0,
+                0.0,
+            ));
+            return;
+        }
+        let mut line = |x, y, w, h| {
+            self.base_quads
+                .push(QuadInstance::solid(x, y, w, h, border));
+        };
+        // Open above or below: below a header its corners are the bar's.
+        let from = if starts { top + BLOCK_RADIUS } else { top };
+        let to = if block.ends { bottom - 1.0 } else { bottom };
+        line(left, from, 1.0, to - from);
+        line(right - 1.0, from, 1.0, to - from);
+        if block.ends {
+            line(left, bottom - 1.0, w, 1.0);
+        }
     }
 
     /// A box-drawing cell's lines: from the cell's center to each edge in
@@ -887,8 +975,8 @@ mod tests {
     use flash_term::emit::Shape;
 
     use super::{
-        CursorColors, cursor_colors, cursor_rect, overlay_cells, overlay_fits, overlay_symbol,
-        overlay_width,
+        Block, CursorColors, GuiPalette, SceneBuilder, cursor_colors, cursor_rect, overlay_cells,
+        overlay_fits, overlay_symbol, overlay_width,
     };
 
     #[test]
@@ -912,6 +1000,51 @@ mod tests {
             ..Style::default()
         };
         assert_eq!(cursor_colors(reverse, fg, bg), swapped);
+    }
+
+    /// A card reaches into the rows beside it only where its view has them,
+    /// and is framed whole only when all of it shows.
+    #[test]
+    fn a_block_is_framed_within_its_view() {
+        let whole = Block {
+            x: 0,
+            y: 2,
+            width: 20,
+            height: 4,
+            header: 1,
+            ends: true,
+            above: true,
+            below: true,
+            style: Style::default(),
+        };
+        let quads = |block: &Block| {
+            let mut scene = SceneBuilder::new(false);
+            let palette = GuiPalette::from_theme([0; 3], [255; 3]);
+            scene.draw_block(block, 40, (8.0, 8.0), (10.0, 20.0), &palette, [0; 3]);
+            scene.base_quads
+        };
+        // The top and bottom of all that is drawn.
+        let extent = |block: &Block| {
+            quads(block).iter().fold((f32::MAX, 0.0_f32), |(a, b), q| {
+                (a.min(q.rect[1]), b.max(q.rect[1] + q.rect[3]))
+            })
+        };
+        let framed = |block: &Block| quads(block).iter().any(|q| q.params[1] > 0.0);
+        assert_eq!(extent(&whole), (44.0, 132.0));
+        assert!(framed(&whole));
+        let tight = Block {
+            above: false,
+            below: false,
+            ..whole
+        };
+        assert_eq!(extent(&tight), (48.0, 128.0));
+        let middle = Block {
+            header: 0,
+            ends: false,
+            ..whole
+        };
+        assert_eq!(extent(&middle), (48.0, 128.0));
+        assert!(!framed(&middle));
     }
 
     #[test]

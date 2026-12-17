@@ -483,6 +483,8 @@ fn build_palette(p: Palette) -> BTreeMap<String, Style> {
     put("ui.sign.warning", fg_attr(p.yellow, Attributes::BOLD));
     put("ui.virtual-text", fg_attr(p.fg_muted, Attributes::ITALIC));
     put("ui.line.highlight", bg(p.surface));
+    put("ui.block.header", bg(p.surface));
+    put("ui.block.title", fg_attr(p.fg, Attributes::BOLD));
 
     // Notifications / toasts
     put("ui.toast", fg_bg(p.fg, p.surface));

@@ -44,7 +44,7 @@ pub mod internals;
 
 pub use changeset::{Assoc, ChangeSet, ChangeSetBuilder, ChangeSetError, Op};
 pub use document::{
-    CommitError, Document, History, LineEnding, MapError, Node, NodeId, Record, Revision,
+    CommitError, Document, Excerpt, History, LineEnding, MapError, Node, NodeId, Record, Revision,
     RevisionLog, Timestamp,
 };
 pub use editor::{
@@ -52,7 +52,7 @@ pub use editor::{
     CmdlineFn, ColorSpec, CommandError, CommandId, CommandInfo, CommandSuggestion, Commands,
     ConfigError, Context, Continuation, CursorShape, DEFAULT_CONFIG, DIR_LIST_MAX, DockLayout,
     DockSide, DocumentId, Editor, EditorError, EditorEvent, Effects, Event, EventKinds,
-    FloatLayout, FsOp, Geometry, GrantDir, GrantSet, Gutter, HookFilter, HookId,
+    ExcerptSpec, FloatLayout, FsOp, Geometry, GrantDir, GrantSet, Gutter, HookFilter, HookId,
     InlineDiagnosticsMode, InlineDiagnosticsPrefix, IoAnswer, KeyCode, KeyError, KeyEvent, KeySeq,
     Keymap, Label, LineCol, LineDiagnostic, LineHandlerFn, LineNumbers, LocalTarget, MAX_PANES,
     MAX_PICK_ITEMS, MAX_PLUGIN_EVENTS, MAX_PLUGIN_TIMERS, MAX_SEGMENT_CELLS, MAX_SEGMENTS,

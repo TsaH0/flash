@@ -5,7 +5,7 @@ use flash_core::Editor;
 use mlua::{AnyUserData, Table, UserDataMethods, Value};
 
 use super::MAX_TEXT_BYTES;
-use super::convert::{err, ext, panel_spec, size_of};
+use super::convert::{bulk, err, ext, panel_spec, size_of, whole};
 use crate::boundary::{Buffer, Panel, buffer_of, noted, shared_of, view_object, view_of};
 
 /// Themes, the focus, and what a view's document is.
@@ -169,6 +169,53 @@ pub(super) fn panels(reg: &mut mlua::UserDataRegistry<Editor>) {
             .map_err(|_| err("set_text: not a buffer of this plugin"))?;
         noted(lua, fx);
         Ok(())
+    });
+    // `ed:set_excerpts(buffer, {{line, count, source_line, source?}, ...})`:
+    // lines of the plugin's own buffer that show lines of view `source`'s
+    // document (none: a file not open), in order. They are numbered and
+    // coloured as there.
+    reg.add_method_mut(
+        "set_excerpts",
+        |lua, ed, (b, items): (AnyUserData, Table)| {
+            let doc = buffer_of(&b)?;
+            let mut specs = Vec::new();
+            for item in bulk(&items, "set_excerpts")? {
+                let Value::Table(t) = item else {
+                    return Err(err("set_excerpts: each item is a table {line, ...}"));
+                };
+                let source = match t.get::<Option<AnyUserData>>("source")? {
+                    Some(v) => Some(
+                        ed.view(view_of(&v)?)
+                            .ok_or_else(|| err("no such view"))?
+                            .doc(),
+                    ),
+                    None => None,
+                };
+                specs.push(flash_core::ExcerptSpec {
+                    line: whole(&t.get::<Value>("line")?)?,
+                    count: whole(&t.get::<Value>("count")?)?,
+                    source_line: whole(&t.get::<Value>("source_line")?)?,
+                    source,
+                });
+            }
+            let fx = ed.set_excerpts(ed.acting(), doc, &specs).map_err(ext)?;
+            noted(lua, fx);
+            Ok(())
+        },
+    );
+    // `ed:excerpts(buffer)` -> `{{line, count, source_line}, ...}`: the
+    // excerpts where edits, here and in their files, have moved them.
+    reg.add_method_mut("excerpts", |lua, ed, b: AnyUserData| {
+        let list = ed.excerpts(buffer_of(&b)?);
+        let out = lua.create_table_with_capacity(list.len(), 0)?;
+        for e in list {
+            let t = lua.create_table_with_capacity(0, 3)?;
+            t.raw_set("line", e.line)?;
+            t.raw_set("count", e.count)?;
+            t.raw_set("source_line", e.source_line)?;
+            out.raw_push(t)?;
+        }
+        Ok(out)
     });
     // `ed:append(buffer, text)` -> the buffer's new length: the plugin's
     // own buffer, at its end; O(text) for a read-only one.

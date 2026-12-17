@@ -119,6 +119,9 @@ pub struct Decor {
     pub line_scope: Option<ScopeId>,
     /// End-of-line virtual text: never part of the text, never wrapped.
     pub text: Option<(Box<str>, ScopeId)>,
+    /// The lines of its range are one block, framed where the frontend can:
+    /// the first is its header, whose background is the scope's.
+    pub block: Option<ScopeId>,
 }
 
 /// What happens to a marker when the change deletes all of its text.

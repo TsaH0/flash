@@ -329,6 +329,7 @@ fn decor_sign() -> Decor {
         }),
         line_scope: Some(ScopeId(2)),
         text: Some(("note".into(), ScopeId(3))),
+        block: None,
     }
 }
 

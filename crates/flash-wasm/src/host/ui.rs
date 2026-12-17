@@ -374,6 +374,7 @@ pub(super) fn register(linker: &mut Linker<PluginStoreData>) -> Result<(), wasmi
                             sign,
                             line_scope,
                             text,
+                            block: None,
                         },
                     ));
                 }

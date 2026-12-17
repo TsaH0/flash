@@ -4,7 +4,7 @@
 //! width, never stored, so it cannot go stale.
 
 use super::{Editor, View, ViewId};
-use crate::document::Document;
+use crate::document::{Document, Excerpts};
 use crate::text::Text;
 
 /// The `line-numbers` option.
@@ -58,7 +58,14 @@ pub fn file_lines(text: &Text) -> usize {
     if synthetic { rows - 1 } else { rows }
 }
 
-fn digits(mut n: usize) -> u16 {
+/// The largest line number a view of `doc` shows: its own last line's, or
+/// its excerpts' files'.
+fn last_number(doc: &Document) -> usize {
+    doc.excerpt_state()
+        .map_or_else(|| file_lines(doc.text()), Excerpts::last_number)
+}
+
+pub(super) fn digits(mut n: usize) -> u16 {
     let mut d = 1;
     while n >= 10 {
         n /= 10;
@@ -70,8 +77,8 @@ fn digits(mut n: usize) -> u16 {
 /// A view's gutter resolved once (for a frame): its geometry, its
 /// document's file lines and the primary cursor's line, so labelling a row
 /// is arithmetic, not a rope lookup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Gutter {
+#[derive(Debug, Clone, Copy)]
+pub struct Gutter<'a> {
     pub geometry: Geometry,
     /// The sign column's width at the gutter's left (0 or
     /// [`SIGN_WIDTH`]); the line numbers take the rest.
@@ -79,20 +86,27 @@ pub struct Gutter {
     numbers: LineNumbers,
     file_lines: usize,
     cursor_line: Option<usize>,
+    /// The lines numbered as their own files number them.
+    excerpts: Option<&'a Excerpts>,
 }
 
-impl Gutter {
+impl Gutter<'_> {
     /// The label of visual row `row` (0: the line's first) of file line
     /// `line`: `None` with no gutter, for a wrapped continuation row, and
     /// for the uncounted last row ([`file_lines`]). Relative numbers count
     /// file lines from the primary cursor's line, which shows its own
     /// number; with the cursor on the uncounted row, the others count from
-    /// it. O(1).
+    /// it. In a buffer of excerpts, the line's number in its own file, and
+    /// none on the lines between. O(1), O(log excerpts) with them.
     pub fn label(&self, line: usize, row: usize) -> Option<Label> {
         if row > 0 || self.geometry.gutter == self.signs || line >= self.file_lines {
             return None;
         }
         let current = self.cursor_line == Some(line);
+        if let Some(excerpts) = self.excerpts {
+            let number = excerpts.source_line(line)? + 1;
+            return Some(Label { number, current });
+        }
         let number = match (self.numbers, self.cursor_line) {
             (LineNumbers::Relative, Some(c)) if !current => line.abs_diff(c),
             _ => line + 1,
@@ -104,8 +118,7 @@ impl Gutter {
 impl View {
     /// The gutter and text width for this view showing `doc`.
     pub fn geometry(&self, doc: &Document) -> Geometry {
-        self.geometry_for(file_lines(doc.text()), self.has_signs(doc))
-            .0
+        self.geometry_for(last_number(doc), self.has_signs(doc)).0
     }
 
     /// Whether the automatic sign column is shown for `doc`: while it has a
@@ -163,10 +176,10 @@ impl Editor {
 
     /// `view`'s gutter, resolved once: label rows with [`Gutter::label`].
     /// O(log n).
-    pub fn gutter(&self, view: ViewId) -> Option<Gutter> {
+    pub fn gutter(&self, view: ViewId) -> Option<Gutter<'_>> {
         let (v, doc) = self.view_document(view)?;
         let lines = file_lines(doc.text());
-        let (geometry, signs) = v.geometry_for(lines, v.has_signs(doc));
+        let (geometry, signs) = v.geometry_for(last_number(doc), v.has_signs(doc));
         let cursor_line = if geometry.gutter == signs {
             None
         } else {
@@ -179,6 +192,7 @@ impl Editor {
             numbers: v.options.line_numbers,
             file_lines: lines,
             cursor_line,
+            excerpts: doc.excerpt_state(),
         })
     }
 

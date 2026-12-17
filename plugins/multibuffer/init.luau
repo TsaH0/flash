@@ -1,8 +1,9 @@
 -- Multibuffer: pieces of many files (excerpts: a search's matches, or the
--- diagnostics, with the lines around them) in one buffer to edit. `C-s`
--- puts the edits into the files' own buffers, where they are undone and
--- saved as any other; `ret` goes to a line in its file; `] m` and `[ m`
--- move by excerpt.
+-- diagnostics, with the lines around them) in one buffer to edit, each
+-- file's in a block under its name, coloured and numbered as in the file.
+-- `C-s` puts the edits into the files' own buffers, where they are undone
+-- and saved as any other; `ret` goes to a line in its file; `] m` and
+-- `[ m` move by excerpt.
 
 local ed = ...
 
@@ -26,8 +27,9 @@ local S = {
     buf = nil,
     -- Makes the excerpts again.
     again = nil,
-    -- In the order shown: {path, header, first, lines}, `lines` being the
+    -- In the order shown: {path, first, lines, marks}, `lines` being the
     -- file's as last read or synced, from its line `first` (0-based).
+    -- Where they are now is the editor's to say (`ed:excerpts`).
     excerpts = {},
     -- The wait before the list follows new diagnostics.
     timer = nil,
@@ -105,15 +107,15 @@ end
 
 -- Adds the excerpts of a file's `matches` ({line, severity?, text?}, by line) to
 -- `out`: one for matches whose context touches, so that no line is shown,
--- and edited, twice.
-local function add_excerpts(out, p, lines, matches)
+-- and edited, twice. `count` says how many there are, beside its name.
+local function add_excerpts(out, p, lines, matches, count)
     local last
     for _, m in ipairs(matches) do
         if m.line < #lines then
             local first = math.max(0, m.line - CONTEXT)
             local to = math.min(#lines - 1, m.line + CONTEXT)
             if last == nil or first > last.first + #last.lines then
-                last = { path = p, first = first, lines = {}, marks = {} }
+                last = { path = p, first = first, lines = {}, marks = {}, count = count }
                 out[#out + 1] = last
             end
             for i = last.first + #last.lines, to do
@@ -124,42 +126,43 @@ local function add_excerpts(out, p, lines, matches)
     end
 end
 
--- Where each excerpt's lines are in the multibuffer's `lines` now, as
--- {first, last} (1-based): under its header, to the empty line before the
--- next. Nil when a header or such a line was edited.
-local function places(lines)
-    local out = {}
-    for i, line in ipairs(lines) do
-        local x = S.excerpts[#out + 1]
-        if x ~= nil and line == x.header then
-            if #out > 0 then
-                if lines[i - 1] ~= "" then
-                    return nil
-                end
-                out[#out][2] = i - 2
-            end
-            out[#out + 1] = { i + 1, #lines }
-        end
-    end
-    return #out == #S.excerpts and out or nil
+-- The line between two excerpts of one file.
+local GAP = "⋯"
+
+-- A file's name and its directory, from the start directory.
+local function parts(p)
+    local short = rel(p)
+    local dir, name = string.match(short, "^(.*)/([^/]+)$")
+    return name or short, dir or ""
 end
 
--- Makes `excerpts` the ones shown: the multibuffer's text, and its
--- decorations.
+-- Makes `excerpts` the ones shown: the multibuffer's text, and what dresses
+-- it, by line: {blocks, places, gaps, decor, names, dim}.
 local function compose(title, excerpts)
     local out = {
-        "# " .. title,
-        "# ret: go to the line   ] m, [ m: next, previous excerpt   C-s: sync the edits",
+        title,
+        "ret go to   ] m [ m move   C-s sync",
     }
-    local decor = {}
+    local look = { blocks = {}, places = {}, gaps = {}, decor = {}, names = {}, dim = { { line = 1 } } }
     for i, x in ipairs(excerpts) do
-        x.header = "─── " .. i .. "  " .. rel(x.path) .. ":" .. (x.first + 1) .. " ───"
-        out[#out + 1] = ""
-        out[#out + 1] = x.header
-        decor[#decor + 1] = { line = #out - 1, line_scope = "ui.cursorline.primary" }
+        local before = excerpts[i - 1]
+        if before ~= nil and before.path == x.path then
+            look.gaps[#look.gaps + 1] = { #out, #out }
+            look.dim[#look.dim + 1] = { line = #out }
+            out[#out + 1] = GAP
+        else
+            local name, dir = parts(x.path)
+            look.gaps[#look.gaps + 1] = { i == 1 and 0 or #out, #out + 1 }
+            out[#out + 1] = ""
+            look.blocks[#look.blocks + 1] = { first = #out }
+            look.names[#look.names + 1] = { line = #out, len = #name }
+            look.dim[#look.dim + 1] = { line = #out, from = #name }
+            look.decor[#look.decor + 1] = { line = #out, text = "· " .. x.count, text_scope = "ui.virtual-text" }
+            out[#out + 1] = name .. (dir ~= "" and "  " .. dir or "")
+        end
         for _, m in ipairs(x.marks) do
             local scope = m.severity and m.severity.scope
-            decor[#decor + 1] = {
+            look.decor[#look.decor + 1] = {
                 line = #out + m.line,
                 sign = m.severity and m.severity.sign or "•",
                 sign_scope = scope,
@@ -167,14 +170,65 @@ local function compose(title, excerpts)
                 text_scope = scope,
             }
         end
+        look.places[i] = { line = #out, count = #x.lines, source_line = x.first }
         table.move(x.lines, 1, #x.lines, #out + 1, out)
+        look.blocks[#look.blocks].last = #out - 1
+    end
+    if #excerpts == 0 then
+        look.gaps[1] = { 0, #out - 1 }
     end
     S.excerpts = excerpts
-    return table.concat(out, "\n") .. "\n", decor
+    return table.concat(out, "\n") .. "\n", look
+end
+
+-- Where the excerpts are now, in the multibuffer and in their files.
+local function places(ed)
+    return ed:excerpts(S.buf)
+end
+
+-- Dresses the multibuffer's view `v`, whose text is `compose`'s: the
+-- blocks, the excerpts' colours and numbers, the signs and messages. The
+-- lines between excerpts are read-only.
+local function dress(ed, v, look)
+    ed:unmark(v)
+    local files = open_files(ed)
+    for i, place in ipairs(look.places) do
+        place.source = files[S.excerpts[i].path]
+    end
+    ed:set_excerpts(S.buf, look.places)
+    -- The bytes of lines `first` to `last`, the last line break included.
+    local function bytes(first, last)
+        local spans = ed:line_spans(v, { first, last })
+        return spans[1], spans[4]
+    end
+    local function pairs_of(list, first, last)
+        local out = {}
+        for _, x in ipairs(list) do
+            out[#out + 1], out[#out + 2] = bytes(x[first], x[last])
+        end
+        return out
+    end
+    ed:mark(v, pairs_of(look.blocks, "first", "last"), "ui.block.header", { block = true })
+    -- Over all the parts styled below: no style of its own.
+    ed:mark(v, pairs_of(look.gaps, 1, 2), "ui.block", { read_only = true })
+    local dim, names = {}, {}
+    for _, d in ipairs(look.dim) do
+        local from, to = bytes(d.line, d.line)
+        dim[#dim + 1], dim[#dim + 2] = from + (d.from or 0), to
+    end
+    ed:mark(v, dim, "ui.virtual-text")
+    for _, n in ipairs(look.names) do
+        local at = bytes(n.line, n.line)
+        names[#names + 1], names[#names + 2] = at, at + n.len
+    end
+    local from, to = bytes(0, 0)
+    names[#names + 1], names[#names + 2] = from, to
+    ed:mark(v, names, "ui.block.title")
+    ed:decorate(v, look.decor)
 end
 
 local function render(ed, title, excerpts)
-    local text, decor = compose(title, excerpts)
+    local text, look = compose(title, excerpts)
     if S.buf == nil or not pcall(ed.set_text, ed, S.buf, text) then
         S.buf = ed:buffer({ name = "multibuffer", text = text, listed = true })
         ed:bind_local(S.buf, "normal", {
@@ -185,9 +239,8 @@ local function render(ed, title, excerpts)
         })
     end
     local v = ed:show(S.buf)
-    ed:unmark(v)
-    ed:decorate(v, decor)
-    go(ed, v, #excerpts > 0 and 3 or 0)
+    dress(ed, v, look)
+    go(ed, v, #excerpts > 0 and look.places[1].line or 0)
 end
 
 -- What a line's diagnostics say: the first line of the worst one's
@@ -207,12 +260,26 @@ local function message_of(d, count)
     return text .. more
 end
 
+-- `{error = 1, warning = 2}` as "1 error, 2 warnings".
+local function tally(counts)
+    local out = {}
+    for _, name in ipairs({ "error", "warning", "info", "hint" }) do
+        local n = counts[name]
+        if n ~= nil then
+            out[#out + 1] = n .. " " .. name .. ((n == 1 or name == "info") and "" or "s")
+        end
+    end
+    return table.concat(out, ", ")
+end
+
 -- The title and excerpts of the open files' diagnostics: one match a line.
 local function diagnosed(ed)
     local out = {}
+    local all = {}
     local files = open_files(ed)
     for _, p in ipairs(sorted_keys(files)) do
         local matches = {}
+        local counts = {}
         local worst, count
         for _, d in ipairs(ed:diagnostics(files[p])) do
             if worst == nil or d.line ~= worst.line then
@@ -222,14 +289,16 @@ local function diagnosed(ed)
                 worst = d
             end
             count += 1
+            counts[d.severity] = (counts[d.severity] or 0) + 1
+            all[d.severity] = (all[d.severity] or 0) + 1
             local m = matches[#matches]
             m.severity, m.text = SEVERITY[worst.severity], message_of(worst, count)
         end
         if #matches > 0 then
-            add_excerpts(out, p, all_lines(ed, files[p]), matches)
+            add_excerpts(out, p, all_lines(ed, files[p]), matches, tally(counts))
         end
     end
-    return #out > 0 and "Diagnostics" or "No diagnostics in the open files", out
+    return #out > 0 and "Diagnostics: " .. tally(all) or "No diagnostics in the open files", out
 end
 
 local function diagnostics(ed)
@@ -247,14 +316,15 @@ local function own_view(ed)
     return nil
 end
 
--- Whether `lines`, the multibuffer's, hold edits not synced.
+-- Whether `lines`, the multibuffer's, hold edits not synced, its excerpts
+-- being `at`.
 local function edited(lines, at)
-    if at == nil then
-        return true
-    end
     for i, x in ipairs(S.excerpts) do
-        local now = table.concat(lines, "\n", at[i][1], at[i][2])
-        if now ~= table.concat(x.lines, "\n") or at[i][2] - at[i][1] + 1 ~= #x.lines then
+        local place = at[i]
+        if
+            place.count ~= #x.lines
+            or table.concat(lines, "\n", place.line + 1, place.line + place.count) ~= table.concat(x.lines, "\n")
+        then
             return true
         end
     end
@@ -270,33 +340,30 @@ local function follow(ed)
         return
     end
     local lines = all_lines(ed, v)
-    local at = places(lines)
+    local at = places(ed)
     if edited(lines, at) then
         return
     end
-    local head = ed:ranges(v)[2]
     local row = cursor_line(ed, v)
-    local col = head - ed:line_spans(v, { row })[1]
-    local path, line
-    for i, x in ipairs(S.excerpts) do
-        -- From its header, its first line.
-        if row >= at[i][1] - 2 and row < at[i][2] then
-            path, line = x.path, x.first + row - (at[i][1] - 1)
+    local col = ed:ranges(v)[2] - ed:line_spans(v, { row })[1]
+    local p, line
+    for i, place in ipairs(at) do
+        if row >= place.line and row < place.line + place.count then
+            p, line = S.excerpts[i].path, place.source_line + row - place.line
         end
     end
-    local text, decor = compose(diagnosed(ed))
+    local text, look = compose(diagnosed(ed))
     if text ~= table.concat(lines, "\n") .. "\n" then
         ed:set_text(S.buf, text)
-        for i, place in ipairs(places(all_lines(ed, v)) or {}) do
-            local x = S.excerpts[i]
-            if x.path == path and line >= x.first - 1 and line < x.first + #x.lines then
-                row = place[1] - 1 + line - x.first
+        for i, place in ipairs(look.places) do
+            local offset = p == S.excerpts[i].path and line - place.source_line or -1
+            if offset >= 0 and offset < place.count then
+                row = place.line + offset
             end
         end
         go(ed, v, row, col)
     end
-    ed:unmark(v)
-    ed:decorate(v, decor)
+    dress(ed, v, look)
 end
 
 -- 200 ms after the last change, as a server sends many at once.
@@ -380,7 +447,8 @@ local function search(ed, query)
                 end
             end
             if left > 0 then
-                add_excerpts(out, p, lines, matches)
+                local n = #matches
+                add_excerpts(out, p, lines, matches, n .. (n == 1 and " match" or " matches"))
             end
             left = math.max(0, left - #matches)
         end
@@ -424,27 +492,22 @@ local function current(ed)
         ed:notify("multibuffer: not in the multibuffer")
         return nil
     end
-    local lines = all_lines(ed, v)
-    local at = places(lines)
-    if at == nil then
-        ed:notify("multibuffer: excerpt headers were edited; undo that, or multibuffer-refresh")
-        return nil
-    end
-    return v, lines, at
+    return v, all_lines(ed, v), places(ed)
 end
 
--- Goes to the next excerpt's header, or the previous one's, round the ends.
+-- Goes to the next excerpt, or the previous one, round the ends.
 local function to_excerpt(ed, forward)
     local v, _, at = current(ed)
     if v == nil or #at == 0 then
         return
     end
     local line = cursor_line(ed, v)
-    local target = forward and at[1][1] - 2 or at[#at][1] - 2
+    local target = (forward and at[1] or at[#at]).line
     for i = 1, #at do
-        local header = at[forward and i or #at + 1 - i][1] - 2
-        if (forward and header > line) or (not forward and header < line) then
-            target = header
+        local place = at[forward and i or #at + 1 - i]
+        local inside = line >= place.line and line < place.line + place.count
+        if not inside and (place.line > line) == forward then
+            target = place.line
             break
         end
     end
@@ -464,11 +527,12 @@ ed:command("multibuffer-goto", "Go to the line under the cursor in its own file 
     if v == nil then
         return
     end
-    local row = cursor_line(ed, v) + 1
+    local row = cursor_line(ed, v)
     for i, x in ipairs(S.excerpts) do
-        -- Its header is its first line.
-        if row >= at[i][1] - 1 and row <= at[i][2] then
-            local line = x.first + math.max(0, row - at[i][1])
+        local place = at[i]
+        -- The lines above an excerpt (its header) go to its first line.
+        if row < place.line + place.count then
+            local line = place.source_line + math.max(0, row - place.line)
             local source = open_files(ed)[x.path]
             if source ~= nil then
                 ed:set_focus(source)
@@ -489,15 +553,15 @@ ed:command("multibuffer-goto", "Go to the line under the cursor in its own file 
     end
 end)
 
--- Puts `new` in place of excerpt `x`'s lines in `v`: false if the file's
--- are no longer the ones the excerpt was made from. Either may be empty:
--- whole lines go out or in.
-local function write_back(ed, v, x, new)
-    local last = x.first + #x.lines - 1
-    if math.max(x.first, last) >= ed:line_count(v) then
+-- Puts `new` in place of excerpt `x`'s lines in `v`, from line `first` on:
+-- false if the file's are no longer the ones the excerpt was made from.
+-- Either may be empty: whole lines go out or in.
+local function write_back(ed, v, first, x, new)
+    local last = first + #x.lines - 1
+    if math.max(first, last) >= ed:line_count(v) then
         return false
     end
-    local from = ed:line_spans(v, { x.first })[1]
+    local from = ed:line_spans(v, { first })[1]
     local to = #x.lines > 0 and ed:line_spans(v, { last })[2] or from
     local text = ed:text(v, from, to)
     local old = table.concat(x.lines, "\n")
@@ -522,17 +586,14 @@ ed:command("multibuffer-sync", "Put the multibuffer's edits into the buffers the
     end
     local files = open_files(ed)
     local synced, changed, closed = 0, 0, 0
-    -- Lines a file's earlier excerpts added.
-    local moved = {}
     for i, x in ipairs(S.excerpts) do
-        x.first += moved[x.path] or 0
-        local new = table.move(lines, at[i][1], at[i][2], 1, {})
+        local new = table.move(lines, at[i].line + 1, at[i].line + at[i].count, 1, {})
         if table.concat(new, "\n") ~= table.concat(x.lines, "\n") or #new ~= #x.lines then
             if files[x.path] == nil then
                 closed += 1
-            elseif write_back(ed, files[x.path], x, new) then
+            -- Asked again: an earlier excerpt's sync moved this one's lines.
+            elseif write_back(ed, files[x.path], places(ed)[i].source_line, x, new) then
                 synced += 1
-                moved[x.path] = (moved[x.path] or 0) + #new - #x.lines
                 x.lines = new
             else
                 changed += 1

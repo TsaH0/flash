@@ -22,6 +22,36 @@ pub(super) struct LineDecor {
     pub(super) text: Option<(String, Style)>,
 }
 
+/// The framed blocks of `doc` with a line among `lines`: each one's first
+/// and last line, and its header's style.
+pub(super) fn line_blocks(
+    editor: &Editor,
+    doc: &Document,
+    lines: std::ops::Range<usize>,
+) -> Vec<(usize, usize, Style)> {
+    let mut out = Vec::new();
+    let markers = doc.markers();
+    if !markers.has_decor() || lines.is_empty() {
+        return out;
+    }
+    let text = doc.text();
+    let last = lines.end.min(text.line_count()).saturating_sub(1);
+    let (Ok(a), Ok(b)) = (text.line_range(lines.start), text.line_range(last)) else {
+        return out;
+    };
+    markers.for_each_in(a.start..=b.end, |m| {
+        let Some(scope) = markers.decor(m.id).and_then(|d| d.block) else {
+            return;
+        };
+        // Its end is after its last line's break.
+        let end = m.end.saturating_sub(1).max(m.start);
+        if let (Ok(first), Ok(last)) = (text.line_of_offset(m.start), text.line_of_offset(end)) {
+            out.push((first, last, editor.scope_style(scope)));
+        }
+    });
+    out
+}
+
 /// The decorated lines among `lines` of `doc`, by line: only markers with
 /// a decoration, found through the byte range of those lines. Empty
 /// (no allocation) when the document has none.

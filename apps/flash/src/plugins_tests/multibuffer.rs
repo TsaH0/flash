@@ -4,6 +4,9 @@ use super::*;
 
 const SOURCE: &str = "one\ntwo\nthree needle\nfour\nfive\nsix\nseven\neight\nnine needle\nten\n";
 
+/// Relative numbers, as many set them: excerpts show their own either way.
+const NUMBERED: &str = "[options]\nline-numbers = \"relative\"\n";
+
 /// `a.txt` with `text` open in a temporary start directory, the bundled
 /// plugins started with `config`.
 fn session(
@@ -65,11 +68,9 @@ fn a_search_shows_each_match_with_its_context() {
     run(&mut ed, &mut plugins, "multibuffer-search", Some("needle"));
     let text = shown(&ed);
     assert!(
-        text.contains("a.txt:1 ───\none\ntwo\nthree needle\nfour\nfive\n\n"),
-        "{text}"
-    );
-    assert!(
-        text.ends_with("a.txt:7 ───\nseven\neight\nnine needle\nten\n"),
+        text.ends_with(
+            "\n\na.txt\none\ntwo\nthree needle\nfour\nfive\n⋯\nseven\neight\nnine needle\nten\n"
+        ),
         "{text}"
     );
 }
@@ -138,17 +139,91 @@ fn a_sync_leaves_a_source_changed_since_alone() {
     assert!(ed.message().contains("1 changed since"), "{}", ed.message());
 }
 
+/// The lines between excerpts cannot be edited, so every edit is an
+/// excerpt's.
 #[test]
-fn a_sync_refuses_a_multibuffer_whose_headers_were_edited() {
+fn the_lines_between_excerpts_are_read_only() {
     let (_d, mut ed, mut plugins, doc) = session(SOURCE, "");
     run(&mut ed, &mut plugins, "multibuffer-search", Some("needle"));
-    at(&mut ed, "a.txt:7");
-    keys(&mut ed, &mut plugins, "i x esc");
+    let before = shown(&ed);
+    for line in ["Search: needle", "a.txt", "⋯"] {
+        at(&mut ed, line);
+        keys(&mut ed, &mut plugins, "x d");
+        assert_eq!(shown(&ed), before, "{line}");
+        assert!(ed.message().contains("read-only"), "{}", ed.message());
+    }
     at(&mut ed, "three");
     keys(&mut ed, &mut plugins, "i 3 esc");
     run(&mut ed, &mut plugins, "multibuffer-sync", None);
-    assert_eq!(source(&ed, doc), SOURCE);
-    assert!(ed.message().contains("headers"), "{}", ed.message());
+    assert_eq!(source(&ed, doc), SOURCE.replace("three", "3three"));
+}
+
+/// An edit elsewhere in the file moves the excerpt's lines, and nothing
+/// else: its edits still go back.
+#[test]
+fn a_sync_finds_lines_the_source_moved() {
+    let (_d, mut ed, mut plugins, doc) = session(SOURCE, NUMBERED);
+    run(&mut ed, &mut plugins, "multibuffer-search", Some("nine"));
+    at(&mut ed, "nine needle");
+    keys(&mut ed, &mut plugins, "i 9 esc");
+    let multibuffer = ed.focus().unwrap();
+    ed.run_named("vsplit", &Context::default());
+    let view = ed.open_view(doc).unwrap();
+    ed.set_focus(view).unwrap();
+    at(&mut ed, "one");
+    keys(&mut ed, &mut plugins, "i z e r o ret esc");
+    ed.set_focus(multibuffer).unwrap();
+    // Numbered as the file now is.
+    let line = shown(&ed).lines().position(|l| l == "seven").unwrap();
+    ed.take_requests();
+    assert_eq!(ed.row_label(multibuffer, line, 0).unwrap().number, 8);
+    run(&mut ed, &mut plugins, "multibuffer-sync", None);
+    assert_eq!(
+        source(&ed, doc),
+        format!("zero\n{}", SOURCE.replace("nine", "9nine")),
+        "{}",
+        ed.message()
+    );
+}
+
+/// Lines are numbered as in their file, and the lines between not at all;
+/// each file is one block.
+#[test]
+fn each_file_is_a_block_numbered_as_itself() {
+    let (_d, mut ed, mut plugins, _) = session(SOURCE, NUMBERED);
+    run(&mut ed, &mut plugins, "multibuffer-search", Some("needle"));
+    let view = ed.focus().unwrap();
+    let text = shown(&ed);
+    let labels: Vec<(&str, Option<usize>)> = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| (l, ed.row_label(view, i, 0).map(|l| l.number)))
+        .skip(3)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("a.txt", None),
+            ("one", Some(1)),
+            ("two", Some(2)),
+            ("three needle", Some(3)),
+            ("four", Some(4)),
+            ("five", Some(5)),
+            ("⋯", None),
+            ("seven", Some(7)),
+            ("eight", Some(8)),
+            ("nine needle", Some(9)),
+            ("ten", Some(10)),
+        ]
+    );
+    let doc = ed.view_document(view).unwrap().1;
+    let blocks: Vec<&str> = doc
+        .markers()
+        .iter()
+        .filter(|m| doc.markers().decor(m.id).is_some_and(|d| d.block.is_some()))
+        .map(|m| &text[m.start..m.end])
+        .collect();
+    assert_eq!(blocks, [&text[text.find("a.txt\n").unwrap()..]]);
 }
 
 #[test]
@@ -178,7 +253,7 @@ fn an_emptied_excerpt_takes_its_lines_out_and_can_be_filled_again() {
     assert_eq!(source(&ed, doc), "2\n3\n4\nneedle\n5\n", "{}", shown(&ed));
     at(&mut ed, "5");
     keys(&mut ed, &mut plugins, "i x esc");
-    at(&mut ed, "\n─── 2");
+    at(&mut ed, "⋯");
     keys(&mut ed, &mut plugins, "i n e w ret esc");
     run(&mut ed, &mut plugins, "multibuffer-sync", None);
     assert_eq!(
@@ -198,15 +273,15 @@ fn next_and_previous_go_round_the_excerpts() {
         let head = ed.selection(view).unwrap().primary().start();
         shown(ed)[head..].lines().next().unwrap().to_owned()
     };
-    assert!(line(&ed).contains("a.txt:1"), "{}", line(&ed));
+    assert_eq!(line(&ed), "one");
     for (press, at) in [
-        ("] m", "a.txt:7"),
-        ("] m", "a.txt:1"),
-        ("[ m", "a.txt:7"),
-        ("[ m", "a.txt:1"),
+        ("] m", "seven"),
+        ("] m", "one"),
+        ("[ m", "seven"),
+        ("[ m", "one"),
     ] {
         keys(&mut ed, &mut plugins, press);
-        assert!(line(&ed).contains(at), "{press}: {}", line(&ed));
+        assert_eq!(line(&ed), at, "{press}");
     }
 }
 
@@ -218,7 +293,8 @@ fn diagnostics_are_shown_with_their_context() {
     keys(&mut ed, &mut plugins, "space M");
     let text = shown(&ed);
     assert!(
-        text.ends_with("a.rs:1 ───\nbad();\n    meh;\n\n─── 2  b.rs:1 ───\nx note\n"),
+        text.starts_with("Diagnostics: 1 error, 1 warning\n")
+            && text.ends_with("\n\na.rs\nbad();\n    meh;\n\nb.rs\nx note\n"),
         "{text}{}",
         ed.message()
     );
@@ -245,6 +321,13 @@ fn messages(ed: &Editor) -> Vec<(String, String)> {
         .collect()
 }
 
+/// [`messages`], without the headers' counts.
+fn problems(ed: &Editor) -> Vec<(String, String)> {
+    let mut list = messages(ed);
+    list.retain(|(line, _)| !line.ends_with(".rs"));
+    list
+}
+
 /// Regression: only a dot said a line had a diagnostic, not what it was.
 #[test]
 fn diagnostics_say_what_is_wrong() {
@@ -261,7 +344,7 @@ fn diagnostics_say_what_is_wrong() {
     );
     diagnose(&mut ed, b, &[(2, 6, "info", "a note")]);
     keys(&mut ed, &mut plugins, "space M");
-    let got = messages(&ed);
+    let got = problems(&ed);
     // The worst of a line's, its first line, and how many more there are.
     assert_eq!(got[0], ("bad();".into(), "■ bad call (+1)".into()));
     assert_eq!(got[1].0, "meh;");
@@ -278,7 +361,7 @@ fn diagnostics_follow_the_server() {
     assert!(shown(&ed).contains("No diagnostics"), "{}", shown(&ed));
     diagnose(&mut ed, b, &[(2, 6, "error", "wrong")]);
     settle(&mut ed, &mut plugins);
-    assert_eq!(messages(&ed), [("x note".into(), "■ wrong".into())]);
+    assert_eq!(problems(&ed), [("x note".into(), "■ wrong".into())]);
     // The cursor stays on its line when a file's are put before it.
     at(&mut ed, "note");
     diagnose(&mut ed, a, &[(0, 3, "error", "bad")]);
@@ -290,12 +373,12 @@ fn diagnostics_follow_the_server() {
     diagnose(&mut ed, a, &[]);
     settle(&mut ed, &mut plugins);
     assert!(shown(&ed).contains("x mynote"), "{}", shown(&ed));
-    assert!(shown(&ed).contains("a.rs:1"), "{}", shown(&ed));
+    assert!(shown(&ed).contains("a.rs"), "{}", shown(&ed));
     run(&mut ed, &mut plugins, "multibuffer-sync", None);
     assert_eq!(source(&ed, b), "x mynote\n");
     diagnose(&mut ed, b, &[(2, 8, "error", "still wrong")]);
     settle(&mut ed, &mut plugins);
-    assert_eq!(messages(&ed), [("x mynote".into(), "■ still wrong".into())]);
+    assert_eq!(problems(&ed), [("x mynote".into(), "■ still wrong".into())]);
     assert!(!shown(&ed).contains("a.rs"), "{}", shown(&ed));
 }
 
@@ -345,13 +428,13 @@ fn a_granted_search_finds_files_not_open() {
         },
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !shown(&ed).contains("# Search") {
+    while !shown(&ed).contains("Search: ") {
         assert!(std::time::Instant::now() < deadline, "{}", ed.message());
         pump(&mut ed, &mut plugins);
         std::thread::sleep(Duration::from_millis(5));
     }
     let text = shown(&ed);
-    assert!(text.ends_with("b:1.txt:1 ───\nother needle\n"), "{text}");
+    assert!(text.ends_with("\n\nb:1.txt\nother needle\n"), "{text}");
     assert!(text.contains("three needle"), "{text}");
     at(&mut ed, "other");
     keys(&mut ed, &mut plugins, "i x esc");

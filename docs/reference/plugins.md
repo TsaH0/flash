@@ -91,7 +91,7 @@ refused with `offsets are whole numbers`.
 | `option{name, doc, kind, default, ...}` | | `kind` is `"bool"`, `"int"` (`min`, `max`), `"choice"` (`choices`) or `"string"` (`max_len`). Settable with `:set`. |
 | `get(name, v?)` / `set(name, value, v?)` | the value | With a view: that view's value (`set` sets it for the view only); without: the global one. |
 | `set_default(name, value)` | | The plugin's default for the option (a look plugin turning `echo-area` on): over the option's own default, under the user's config and `:set`. The latest plugin's wins; unloading takes it away. Not for a user-only option. |
-| `mark(v, ranges, scope, {read_only?})` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. With `read_only = true`, an edit that changes text inside a range is refused whole ("that text is read-only"): typing at either end goes in, a delete or replace across it does not. Undo is refused the same way. The plugin's own `set_text` still replaces its buffer. |
+| `mark(v, ranges, scope, {read_only?, block?})` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. With `read_only = true`, an edit that changes text inside a range is refused whole ("that text is read-only"): typing at either end goes in, a delete or replace across it does not. Undo is refused the same way. The plugin's own `set_text` still replaces its buffer. With `block = true` the lines of each range are one framed block: its first line is the header, with the background of `scope` (`ui.block.header`); the GUI draws a card round them, the terminal the header. |
 | `decorate(v, items)` | count | Line decorations, each item `{line, sign?, sign_scope?, line_scope?, text?, text_scope?}`: a one-character sign in the sign column (default scope `ui.sign.changed`), the whole row in `line_scope`, and end-of-line text (one line, at most 256 bytes; default `ui.virtual-text`). Markers in the plugin's namespace: they follow their lines through edits, and `unmark` removes them. The `sign-column` option (`auto`, `yes`, `no`) shows the column; `auto` while the document has a sign. |
 | `unmark(v)` | count | Removes the plugin's markers from the view's document. |
 | `on(kinds, fn)` | Hook | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
@@ -624,6 +624,18 @@ Luau plugin supplies the `:terminal-toggle` command.
   output or chat log, as Emacs's comint), whose cursors stay where they
   are. A writable one is rewritten whole. Its history starts over, as
   with `set_text`.
+- **`ed:set_excerpts(buffer, {{line, count, source_line, source?}, ...})`**
+  says which lines of the plugin's own buffer show lines of other
+  documents: `count` lines from `line` on are those from `source_line` of
+  view `source`'s document (no `source`: a file not open). In order, not
+  overlapping, all from 0; it replaces the list set before, and `set_text`
+  clears it. Those lines are numbered as in their file (whatever
+  `line-numbers` says of relative ones), the others not at all, and they
+  take the source's highlighting. An excerpt edited since keeps the colours
+  it had.
+- **`ed:excerpts(buffer)`** is the list `{{line, count, source_line}, ...}`
+  as edits in the buffer and in the sources have moved it; `count` is 0 for
+  an excerpt whose lines were all deleted.
 - **`time`**, a global (the wall clock, not the editor's, so a replay
   sees today's date):
   - `time.now()`: seconds since the Unix epoch, with fractions;
@@ -871,8 +883,10 @@ screen comes from at most 2,000 lines above it. Brackets in strings and
 comments count too. To have it on from the start, add
 `ed:run("rainbow-toggle")` to `init.luau`. No grants.
 
-**Multibuffer**: pieces of many files in one buffer to edit, each under
-a header naming its file and line.
+**Multibuffer**: pieces of many files in one buffer to edit, each
+file's in a block under its name (in the GUI, a card), coloured as the
+file is and with the file's own line numbers. The lines between the
+pieces cannot be edited. Files not open are numbered but not coloured.
 - **Commands:** `multibuffer-search [text]` shows every match with two
   lines around it (at most 200 matches); `multibuffer-diagnostics`
   (`space M`) the open buffers' diagnostics, each line's worst message

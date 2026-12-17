@@ -5,13 +5,14 @@ use flash_core::{CursorShape, Editor, Layout, Rect, ViewId};
 
 use super::Scratch;
 use super::gutter::{
-    diag_sign_for_line, draw_eol_text, draw_label, draw_sign, inline_diag_for_line, line_decor,
+    diag_sign_for_line, draw_eol_text, draw_label, draw_sign, inline_diag_for_line, line_blocks,
+    line_decor,
 };
 use super::highlight;
 use super::highlight::Window;
 use super::panels::draw_terminal;
 use super::span::{Paint, SpanRow, decorated, draw_span};
-use crate::grid::Grid;
+use crate::grid::{Block, Grid};
 
 /// [`draw_view`], then the cursor's row in `ui.cursor-line` where the
 /// view's `cursor-line` is on.
@@ -57,6 +58,7 @@ fn draw_view(
         occurrences,
         decorations,
         decorated: collected,
+        frames,
     } = scratch;
     let (view, doc) = editor.view_document(id)?;
     // Jump labels shown in this view; none: no allocation.
@@ -133,6 +135,9 @@ fn draw_view(
     let decor = line_decor(editor, doc, view.top()..view.top() + height);
     // Helix-style inline diagnostics and gutter signs for visible lines.
     let line_diags = editor.line_diagnostics(view.doc(), view.top()..view.top() + height);
+    let blocks = line_blocks(editor, doc, view.top()..view.top() + height);
+    // The line on each row drawn, to place the blocks; only with some.
+    let mut shown: Vec<usize> = Vec::new();
     let cursor_line = cursor_at.map(|c| c.line);
     let view_opts = *view.options();
     let mut cell = None;
@@ -197,7 +202,7 @@ fn draw_view(
                 let eol_col = draw_span(grid, text, selection, &paint, &s, ui);
                 let row_y = rect.y + y as u16;
                 if let Some(bg) = d.and_then(|d| d.background) {
-                    grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
+                    grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg, ui.text.bg);
                 }
                 if view_opts.color_column > 0 {
                     let target_col = usize::from(view_opts.color_column).saturating_sub(1);
@@ -205,7 +210,7 @@ fn draw_view(
                         && rx < cols
                     {
                         let gx = rect.x + rx as u16;
-                        grid.underlay(gx, row_y, gx + 1, ui.ruler.bg);
+                        grid.underlay(gx, row_y, gx + 1, ui.ruler.bg, ui.text.bg);
                     }
                 }
                 if r.last {
@@ -228,6 +233,9 @@ fn draw_view(
                         draw_eol_text(grid, rect.x, row_y, end, rect.x + rect.width, t, style);
                     }
                 }
+                if !blocks.is_empty() {
+                    shown.push(line);
+                }
                 y += 1;
             }
             line += 1;
@@ -239,6 +247,9 @@ fn draw_view(
             let Ok(content) = text.line_range(line) else {
                 break;
             };
+            if !blocks.is_empty() {
+                shown.push(line);
+            }
             let d = decor.get(&line);
             let sign = d
                 .and_then(|d| d.sign)
@@ -294,7 +305,7 @@ fn draw_view(
             let eol_col = draw_span(grid, text, selection, &paint, &s, ui);
             let row_y = rect.y + row as u16;
             if let Some(bg) = d.and_then(|d| d.background) {
-                grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg);
+                grid.underlay(rect.x, row_y, rect.x + rect.width, bg.bg, ui.text.bg);
             }
             if view_opts.color_column > 0 {
                 let target_col = usize::from(view_opts.color_column).saturating_sub(1);
@@ -302,7 +313,7 @@ fn draw_view(
                     && rx < cols
                 {
                     let gx = rect.x + rx as u16;
-                    grid.underlay(gx, row_y, gx + 1, ui.ruler.bg);
+                    grid.underlay(gx, row_y, gx + 1, ui.ruler.bg, ui.text.bg);
                 }
             }
             let eol_diag = if d.and_then(|d| d.text.as_ref()).is_none() {
@@ -332,6 +343,31 @@ fn draw_view(
                 cell = Some((rect.x + x as u16, rect.y + y as u16));
             }
         }
+    }
+    for (first, last, style) in blocks {
+        let top = shown.partition_point(|&l| l < first);
+        let header = shown.partition_point(|&l| l <= first) - top;
+        let end = shown.partition_point(|&l| l <= last);
+        if top == end {
+            continue;
+        }
+        let (x, width) = (sign_x, geometry.gutter + rect.width);
+        if !*frames {
+            for y in top..top + header {
+                grid.underlay(x, rect.y + y as u16, x + width, style.bg, ui.text.bg);
+            }
+        }
+        grid.blocks.push(Block {
+            x,
+            y: rect.y + top as u16,
+            width,
+            height: (end - top) as u16,
+            header: header as u16,
+            ends: shown[end - 1] == last,
+            above: top > 0,
+            below: end < height,
+            style,
+        });
     }
     cell
 }

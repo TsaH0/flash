@@ -232,6 +232,8 @@ struct TitleKey {
 impl FlashGuiApp {
     fn new(cli: Cli, proxy: EventLoopProxy<GuiWake>) -> Self {
         let animate = cli.animate_cursor;
+        let mut renderer = Renderer::new();
+        renderer.set_frames(true);
         Self {
             cli,
             proxy,
@@ -240,7 +242,7 @@ impl FlashGuiApp {
             title_key: TitleKey::default(),
             gpu: None,
             backend: None,
-            renderer: Renderer::new(),
+            renderer,
             scene: SceneBuilder::new(animate),
             modifiers: ModifiersState::empty(),
             zoom: 0.0,

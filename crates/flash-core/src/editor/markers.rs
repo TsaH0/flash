@@ -248,6 +248,20 @@ impl Editor {
         Ok(ids)
     }
 
+    /// Makes the lines of each of `doc`'s markers `ids` one block, its
+    /// first line the header in `scope` ([`crate::marker::Decor::block`]).
+    pub fn set_blocks(&mut self, doc: DocumentId, ids: &[MarkerId], scope: crate::marker::ScopeId) {
+        if let Some(d) = self.documents.get_mut(doc) {
+            for &id in ids {
+                let decor = crate::marker::Decor {
+                    block: Some(scope),
+                    ..Default::default()
+                };
+                d.set_marker_decor(id, decor);
+            }
+        }
+    }
+
     /// Removes marker `id` from `doc`; whether it was there.
     pub fn remove_marker(&mut self, doc: DocumentId, id: MarkerId) -> bool {
         self.documents

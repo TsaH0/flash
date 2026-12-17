@@ -67,6 +67,8 @@ function M.scopes(c: { [string]: string })
         ["ui.sign.warning"] = s(c.yellow),
         ["ui.virtual-text"] = s(c.outline, nil, "italic"),
         ["ui.line.highlight"] = s(nil, c.surface),
+        ["ui.block.header"] = s(nil, c.surface),
+        ["ui.block.title"] = s(c.primary, nil, "bold"),
         ["ui.toast"] = s(c.fg, c.surface),
         ["ui.todo"] = s(c.on_primary, c.primary, "bold"),
         ["ui.todo.fixme"] = s(c.on_error, c.error, "bold"),
