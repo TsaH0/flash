@@ -224,6 +224,106 @@ fn diagnostics_are_shown_with_their_context() {
     );
 }
 
+/// The end-of-line texts in the focused view: the line each is on, and it.
+fn messages(ed: &Editor) -> Vec<(String, String)> {
+    let doc = ed.view_document(ed.focus().unwrap()).unwrap().1;
+    let text = doc.text().to_string();
+    let mut list: Vec<(usize, String)> = doc
+        .markers()
+        .iter()
+        .filter_map(|m| {
+            let (said, _) = doc.markers().decor(m.id)?.text.as_ref()?;
+            Some((m.start, said.to_string()))
+        })
+        .collect();
+    list.sort();
+    list.into_iter()
+        .map(|(start, said)| {
+            let line = text[start..].lines().next().unwrap_or("");
+            (line.trim().to_owned(), said)
+        })
+        .collect()
+}
+
+/// Regression: only a dot said a line had a diagnostic, not what it was.
+#[test]
+fn diagnostics_say_what_is_wrong() {
+    let (_d, mut ed, mut plugins, [a, b], _) = trouble::trouble_session();
+    let long = "é".repeat(200);
+    diagnose(
+        &mut ed,
+        a,
+        &[
+            (0, 3, "hint", "rename it"),
+            (0, 3, "error", "bad call\nmore about it"),
+            (11, 14, "warning", &long),
+        ],
+    );
+    diagnose(&mut ed, b, &[(2, 6, "info", "a note")]);
+    keys(&mut ed, &mut plugins, "space M");
+    let got = messages(&ed);
+    // The worst of a line's, its first line, and how many more there are.
+    assert_eq!(got[0], ("bad();".into(), "■ bad call (+1)".into()));
+    assert_eq!(got[1].0, "meh;");
+    assert!(got[1].1.starts_with("▲ éé") && got[1].1.ends_with('…'));
+    assert_eq!(got[2], ("x note".into(), "● a note".into()));
+    assert_eq!(got.len(), 3);
+}
+
+/// Regression: the list stayed as it was when it was opened.
+#[test]
+fn diagnostics_follow_the_server() {
+    let (_d, mut ed, mut plugins, [a, b], _) = trouble::trouble_session();
+    keys(&mut ed, &mut plugins, "space M");
+    assert!(shown(&ed).contains("No diagnostics"), "{}", shown(&ed));
+    diagnose(&mut ed, b, &[(2, 6, "error", "wrong")]);
+    settle(&mut ed, &mut plugins);
+    assert_eq!(messages(&ed), [("x note".into(), "■ wrong".into())]);
+    // The cursor stays on its line when a file's are put before it.
+    at(&mut ed, "note");
+    diagnose(&mut ed, a, &[(0, 3, "error", "bad")]);
+    settle(&mut ed, &mut plugins);
+    let head = ed.selection(ed.focus().unwrap()).unwrap().primary().start();
+    assert!(shown(&ed)[head..].starts_with("note"), "{head}");
+    // Edits not synced are kept; the list follows again after a sync.
+    keys(&mut ed, &mut plugins, "i m y esc");
+    diagnose(&mut ed, a, &[]);
+    settle(&mut ed, &mut plugins);
+    assert!(shown(&ed).contains("x mynote"), "{}", shown(&ed));
+    assert!(shown(&ed).contains("a.rs:1"), "{}", shown(&ed));
+    run(&mut ed, &mut plugins, "multibuffer-sync", None);
+    assert_eq!(source(&ed, b), "x mynote\n");
+    diagnose(&mut ed, b, &[(2, 8, "error", "still wrong")]);
+    settle(&mut ed, &mut plugins);
+    assert_eq!(messages(&ed), [("x mynote".into(), "■ still wrong".into())]);
+    assert!(!shown(&ed).contains("a.rs"), "{}", shown(&ed));
+}
+
+/// New diagnostics change neither a search's list nor the focus.
+#[test]
+fn diagnostics_leave_other_views_alone() {
+    let (_d, mut ed, mut plugins, [a, b], [va, _]) = trouble::trouble_session();
+    diagnose(&mut ed, b, &[(2, 6, "error", "wrong")]);
+    keys(&mut ed, &mut plugins, "space M");
+    ed.set_focus(va).unwrap();
+    diagnose(&mut ed, a, &[(0, 3, "error", "bad")]);
+    settle(&mut ed, &mut plugins);
+    assert_eq!(ed.focus(), Some(va));
+    run(&mut ed, &mut plugins, "multibuffer-search", Some("note"));
+    let before = shown(&ed);
+    diagnose(&mut ed, a, &[]);
+    settle(&mut ed, &mut plugins);
+    assert_eq!(shown(&ed), before);
+}
+
+/// Lets the list follow: it waits 200 ms after the last change.
+fn settle(ed: &mut Editor, plugins: &mut Plugins) {
+    pump(ed, plugins);
+    let later = ed.now().saturating_add(Duration::from_millis(250));
+    ed.tick_at(later);
+    pump(ed, plugins);
+}
+
 /// With the grants, files not open are searched too; their edits wait for
 /// the file to be open.
 #[test]

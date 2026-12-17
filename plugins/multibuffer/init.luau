@@ -11,6 +11,16 @@ local CONTEXT = 2
 local MAX_MATCHES = 200
 -- Lines read at a time from a buffer.
 local BATCH = 2000
+-- The most bytes `ed:decorate` takes as a line's text.
+local MAX_MESSAGE = 256
+
+-- The worst first; signs as the editor's own for diagnostics.
+local SEVERITY = {
+    error = { rank = 1, sign = "●", prefix = "■ ", scope = "ui.sign.error" },
+    warning = { rank = 2, sign = "▲", prefix = "▲ ", scope = "ui.sign.warning" },
+    info = { rank = 3, sign = "ℹ", prefix = "● ", scope = "ui.virtual-text" },
+    hint = { rank = 4, sign = "◆", prefix = "◆ ", scope = "ui.virtual-text" },
+}
 
 local S = {
     buf = nil,
@@ -19,6 +29,8 @@ local S = {
     -- In the order shown: {path, header, first, lines}, `lines` being the
     -- file's as last read or synced, from its line `first` (0-based).
     excerpts = {},
+    -- The wait before the list follows new diagnostics.
+    timer = nil,
 }
 
 -- `p` from the start directory.
@@ -91,7 +103,7 @@ local function go(ed, v, line, col)
     ed:set_ranges(v, { at, at })
 end
 
--- Adds the excerpts of a file's `matches` ({line, scope?}, by line) to
+-- Adds the excerpts of a file's `matches` ({line, severity?, text?}, by line) to
 -- `out`: one for matches whose context touches, so that no line is shown,
 -- and edited, twice.
 local function add_excerpts(out, p, lines, matches)
@@ -107,7 +119,7 @@ local function add_excerpts(out, p, lines, matches)
             for i = last.first + #last.lines, to do
                 last.lines[#last.lines + 1] = lines[i + 1]
             end
-            last.marks[#last.marks + 1] = { line = m.line - last.first, scope = m.scope }
+            last.marks[#last.marks + 1] = { line = m.line - last.first, severity = m.severity, text = m.text }
         end
     end
 end
@@ -132,7 +144,9 @@ local function places(lines)
     return #out == #S.excerpts and out or nil
 end
 
-local function render(ed, title, excerpts)
+-- Makes `excerpts` the ones shown: the multibuffer's text, and its
+-- decorations.
+local function compose(title, excerpts)
     local out = {
         "# " .. title,
         "# ret: go to the line   ] m, [ m: next, previous excerpt   C-s: sync the edits",
@@ -144,12 +158,23 @@ local function render(ed, title, excerpts)
         out[#out + 1] = x.header
         decor[#decor + 1] = { line = #out - 1, line_scope = "ui.cursorline.primary" }
         for _, m in ipairs(x.marks) do
-            decor[#decor + 1] = { line = #out + m.line, sign = "•", sign_scope = m.scope }
+            local scope = m.severity and m.severity.scope
+            decor[#decor + 1] = {
+                line = #out + m.line,
+                sign = m.severity and m.severity.sign or "•",
+                sign_scope = scope,
+                text = m.text,
+                text_scope = scope,
+            }
         end
         table.move(x.lines, 1, #x.lines, #out + 1, out)
     end
     S.excerpts = excerpts
-    local text = table.concat(out, "\n") .. "\n"
+    return table.concat(out, "\n") .. "\n", decor
+end
+
+local function render(ed, title, excerpts)
+    local text, decor = compose(title, excerpts)
     if S.buf == nil or not pcall(ed.set_text, ed, S.buf, text) then
         S.buf = ed:buffer({ name = "multibuffer", text = text, listed = true })
         ed:bind_local(S.buf, "normal", {
@@ -165,22 +190,128 @@ local function render(ed, title, excerpts)
     go(ed, v, #excerpts > 0 and 3 or 0)
 end
 
-local function diagnostics(ed)
-    S.again = diagnostics
+-- What a line's diagnostics say: the first line of the worst one's
+-- message, cut to what a decoration takes, and how many more there are.
+local function message_of(d, count)
+    local more = count > 1 and " (+" .. (count - 1) .. ")" or ""
+    local text = SEVERITY[d.severity].prefix .. string.match(d.message, "[^\r\n]*")
+    local room = MAX_MESSAGE - #more
+    if #text > room then
+        local cut = room - #"…"
+        -- Not inside a character.
+        while bit32.band(string.byte(text, cut + 1), 0xC0) == 0x80 do
+            cut -= 1
+        end
+        text = string.sub(text, 1, cut) .. "…"
+    end
+    return text .. more
+end
+
+-- The title and excerpts of the open files' diagnostics: one match a line.
+local function diagnosed(ed)
     local out = {}
     local files = open_files(ed)
     for _, p in ipairs(sorted_keys(files)) do
         local matches = {}
+        local worst, count
         for _, d in ipairs(ed:diagnostics(files[p])) do
-            local scope = d.severity == "error" and "ui.sign.error" or "ui.sign.warning"
-            matches[#matches + 1] = { line = d.line, scope = scope }
+            if worst == nil or d.line ~= worst.line then
+                worst, count = d, 0
+                matches[#matches + 1] = { line = d.line }
+            elseif SEVERITY[d.severity].rank < SEVERITY[worst.severity].rank then
+                worst = d
+            end
+            count += 1
+            local m = matches[#matches]
+            m.severity, m.text = SEVERITY[worst.severity], message_of(worst, count)
         end
         if #matches > 0 then
             add_excerpts(out, p, all_lines(ed, files[p]), matches)
         end
     end
-    render(ed, "Diagnostics", out)
+    return #out > 0 and "Diagnostics" or "No diagnostics in the open files", out
 end
+
+local function diagnostics(ed)
+    S.again = diagnostics
+    render(ed, diagnosed(ed))
+end
+
+-- The multibuffer's view, if it has one.
+local function own_view(ed)
+    for _, v in ipairs(S.buf ~= nil and ed:views() or {}) do
+        if ed:buffer_of(v) == S.buf then
+            return v
+        end
+    end
+    return nil
+end
+
+-- Whether `lines`, the multibuffer's, hold edits not synced.
+local function edited(lines, at)
+    if at == nil then
+        return true
+    end
+    for i, x in ipairs(S.excerpts) do
+        local now = table.concat(lines, "\n", at[i][1], at[i][2])
+        if now ~= table.concat(x.lines, "\n") or at[i][2] - at[i][1] + 1 ~= #x.lines then
+            return true
+        end
+    end
+    return false
+end
+
+-- Lists the diagnostics as they are now, where the multibuffer is shown,
+-- its cursor on the line of the file it was on. Edits not synced stay: the
+-- list is then left as it is.
+local function follow(ed)
+    local v = own_view(ed)
+    if v == nil or S.again ~= diagnostics then
+        return
+    end
+    local lines = all_lines(ed, v)
+    local at = places(lines)
+    if edited(lines, at) then
+        return
+    end
+    local head = ed:ranges(v)[2]
+    local row = cursor_line(ed, v)
+    local col = head - ed:line_spans(v, { row })[1]
+    local path, line
+    for i, x in ipairs(S.excerpts) do
+        -- From its header, its first line.
+        if row >= at[i][1] - 2 and row < at[i][2] then
+            path, line = x.path, x.first + row - (at[i][1] - 1)
+        end
+    end
+    local text, decor = compose(diagnosed(ed))
+    if text ~= table.concat(lines, "\n") .. "\n" then
+        ed:set_text(S.buf, text)
+        for i, place in ipairs(places(all_lines(ed, v)) or {}) do
+            local x = S.excerpts[i]
+            if x.path == path and line >= x.first - 1 and line < x.first + #x.lines then
+                row = place[1] - 1 + line - x.first
+            end
+        end
+        go(ed, v, row, col)
+    end
+    ed:unmark(v)
+    ed:decorate(v, decor)
+end
+
+-- 200 ms after the last change, as a server sends many at once.
+ed:on("diagnostics", function(ed)
+    if S.again ~= diagnostics then
+        return
+    end
+    if S.timer ~= nil then
+        S.timer:cancel()
+    end
+    S.timer = ed:after(200, function(ed)
+        S.timer = nil
+        follow(ed)
+    end)
+end)
 
 -- The lines of each file that have `query`, by path, from `rg`; nil and
 -- why if it cannot run.

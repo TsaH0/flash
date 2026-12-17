@@ -875,8 +875,12 @@ comments count too. To have it on from the start, add
 a header naming its file and line.
 - **Commands:** `multibuffer-search [text]` shows every match with two
   lines around it (at most 200 matches); `multibuffer-diagnostics`
-  (`space M`) the open buffers' diagnostics; `multibuffer-refresh` makes
-  the list again and drops edits not synced.
+  (`space M`) the open buffers' diagnostics, each line's worst message
+  after it and `(+n)` for the others; `multibuffer-refresh` makes the list
+  again and drops edits not synced.
+- **The diagnostics follow the server** 200 ms after it sends new ones,
+  unless the buffer holds edits not synced: those stay, and the list
+  follows again after `C-s`.
 - **Keys in it:** `C-s` (`multibuffer-sync`) puts the edits into the
   files' own buffers, to be undone and saved there; `ret` goes to the line
   in its file; `] m` / `[ m` go to the next / previous excerpt.
