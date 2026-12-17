@@ -4,12 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Flash syntax worker: Tree-sitter parsing and highlight queries off the main thread"
+
+[lints]
+workspace = true
 
 [dependencies]
 flash-core.workspace = true
-# Parsing and highlight queries (PLAN Stage 9); C grammars, so kept out of
-# flash-core (design: docs/superpowers/specs/2026-11-18-stage-9-design.md).
+# Parsing and highlight queries; C grammars, so kept out of flash-core.
 tree-sitter.workspace = true
 # Not used directly: pinned so the grammars resolve to a 1.77-compatible
 # release (0.1.8 and later declare 1.90).

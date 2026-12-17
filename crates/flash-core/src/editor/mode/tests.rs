@@ -66,14 +66,14 @@ fn normal_motions_move_the_block() {
     assert_eq!(ranges(&ed, v), [(2, 5)], "back to the goal");
     keys(&mut ed, "h h h");
     assert_eq!(ranges(&ed, v), [(0, 1)], "stops at the start");
-    // Helix's `g e` (Stage 11b-1 T3): the last line's start.
+    // Helix's `g e`: the last line's start.
     keys(&mut ed, "g e");
     assert_eq!(ranges(&ed, v), [(6, 7)], "the last line's start");
     keys(&mut ed, "g g");
     assert_eq!(ranges(&ed, v), [(0, 1)]);
     keys(&mut ed, "g l");
-    // Helix's `goto_line_end` (Stage 11b-1 T3): the last char, here the
-    // wide grapheme, not the newline after it.
+    // Helix's `goto_line_end`: the last char, here the wide grapheme, not
+    // the newline after it.
     assert_eq!(ranges(&ed, v), [(2, 5)], "on the line's last char");
     keys(&mut ed, "g h");
     assert_eq!(ranges(&ed, v), [(0, 1)]);
@@ -111,8 +111,8 @@ fn word_selection_always_advances() {
     keys(&mut ed, "b");
     assert_eq!(ranges(&ed, v), [(9, 7)], "back over the comma run");
     keys(&mut ed, "2 b");
-    // Helix 25.07.1 (Stage 11a): the second step starts from the block on
-    // `,`, so two words back select "one ", not "one two".
+    // Helix 25.07.1: the second step starts from the block on `,`, so two
+    // words back select "one ", not "one two".
     assert_eq!(ranges(&ed, v), [(4, 0)], "two words back");
 }
 
@@ -170,16 +170,16 @@ fn selecting_lines_and_everything_and_operating() {
     keys(&mut ed, "y d");
     assert_eq!(text(&ed, v), "three");
     assert_eq!(ed.register(), ["one\ntwo\n"]);
-    // Whole lines paste line-wise (Helix, Stage 11b-1 T2): after the
-    // cursor's line, which is the last and unterminated, so on a line of
-    // their own (backlog B07; Helix joins them, DECISIONS 077).
+    // Whole lines paste line-wise (Helix): after the cursor's line, which
+    // is the last and unterminated, so on a line of their own (Helix joins
+    // them).
     keys(&mut ed, "p");
     assert_eq!(text(&ed, v), "three\none\ntwo\n", "after the line");
     keys(&mut ed, "u u %");
     assert_eq!(text(&ed, v), "one\ntwo\nthree");
     assert_eq!(ranges(&ed, v), [(0, 13)]);
     // The whole text is whole lines, so `c` opens a line in their place
-    // (Helix's `selection_is_linewise`; Stage 11b-1 T2).
+    // (Helix's `selection_is_linewise`).
     keys(&mut ed, "c X esc");
     assert_eq!(text(&ed, v), "X\n");
     keys(&mut ed, ";");
@@ -290,8 +290,8 @@ fn the_command_line_runs_commands_and_sets_options() {
     assert!(ed.should_quit());
 }
 
-/// PLAN 2.11: no key is hard-coded in Rust. Without the default keymap,
-/// no key does anything (resizing still works).
+/// No key is hard-coded in Rust. Without the default keymap, no key does
+/// anything (resizing still works).
 #[test]
 fn without_the_default_keymap_no_key_does_anything() {
     let (mut ed, v) = editor("abc\ndef");
@@ -412,9 +412,9 @@ fn closing_a_view_drops_pending_keys_and_count() {
     assert_eq!(ed.focus(), Some(other));
 }
 
-/// Stage 10b #2: `x` when the selection ends in a multi-byte character
-/// (the block cursor on `é`, or a selection ending in `中`) selects the
-/// line instead of failing on a byte inside the character.
+/// `x` when the selection ends in a multi-byte character (the block cursor
+/// on `é`, or a selection ending in `中`) selects the line instead of
+/// failing on a byte inside the character.
 #[test]
 fn select_line_over_a_selection_ending_in_a_multibyte_character() {
     let (mut ed, v) = editor("é\nb");

@@ -61,6 +61,8 @@ refused with `offsets are whole numbers`.
 | Method | Returns | Notes |
 |---|---|---|
 | `focus()` | View or nil | The focused view. Views compare with `==`. |
+| `views()` | list | Every open view. A buffer not on screen keeps its view, so this is not what is shown. |
+| `tiles()` | list | The views on screen, in tiling order, without the panels' panes. |
 | `revision(v)`, `len(v)`, `line_count(v)` | integer | `line_count` counts the empty line after a final newline. |
 | `text(v, from, to)` | string | At most 1 MiB; both ends on character boundaries. |
 | `lines(v, offsets)` | the line of each offset | |
@@ -73,34 +75,34 @@ refused with `offsets are whole numbers`.
 | `clear_state(v, key)` | | |
 | `command(name, doc, fn)` | | `fn(ed, arg, count)`. Names are unique and contain no whitespace. |
 | `override(name, doc, fn)` | | Replaces another owner's command `name` everywhere it runs (its keys, the palette, `:name`) until this plugin unloads. |
-| `run(name, arg?, count?, view?)` | | Runs any command; on `view` if given (Stage 13e), else the focused one. |
-| `run_beneath(name, arg?, count?)` | | From inside an override: runs the command it hides. With no `arg` and no `count`, inside an override of that same `name`, the call is passed on as it came: its argument, count and view, **as its caller** (Stage 13e), so a `:w path` the user typed still asks about an existing file. With arguments of its own it acts as the plugin. |
-| `caller()` | string or nil | Inside an override: the name of the plugin whose call it handles, or nil for the user (Stage 13e). An override must not do with its own grants what its caller may not: pass a plugin's call on with `run_beneath(name)`. |
-| `modified(v)` | bool | Whether the view's document has changes not saved (Stage 13e). |
-| `target()` | View or nil | The view the running command acts on: its caller's, else the focused one (Stage 13e; an override's view). |
-| `set_focus(v)` | | Focuses view `v` (Stage 13e). |
+| `run(name, arg?, count?, view?)` | | Runs any command; on `view` if given, else the focused one. |
+| `run_beneath(name, arg?, count?)` | | From inside an override: runs the command it hides. With no `arg` and no `count`, inside an override of that same `name`, the call is passed on as it came: its argument, count and view, **as its caller**, so a `:w path` the user typed still asks about an existing file. With arguments of its own it acts as the plugin. |
+| `caller()` | string or nil | Inside an override: the name of the plugin whose call it handles, or nil for the user. An override must not do with its own grants what its caller may not: pass a plugin's call on with `run_beneath(name)`. |
+| `modified(v)` | bool | Whether the view's document has changes not saved. |
+| `target()` | View or nil | The view the running command acts on: its caller's, else the focused one (an override's view). |
+| `set_focus(v)` | | Focuses view `v`. |
 | `saves_claimed(v)` | bool | Whether another plugin writes the view's document's saves in place of its text (a notebook shown as cells saves as its JSON; see `claim_saves` in the WASM reference). The text is then not in the file's form: the format plugin neither formats it on save nor with `format`. |
-| `language(v)` | string or nil | The name of the language the view's document is in (Stage 13e). |
+| `language(v)` | string or nil | The name of the language the view's document is in. |
 | `indent(v)` | int, bool | Indent width in columns and whether it uses tabs. Uses the style detected from the document, or `tab-width` spaces when none is detected. The format plugin uses it for the C/C++ fallback style and language-server formatting. |
-| `granted(scope)` | bool | Whether the calling plugin holds grant `scope` (`"save"`, `"run:git"`) (Stage 13e). |
+| `granted(scope)` | bool | Whether the calling plugin holds grant `scope` (`"save"`, `"run:git"`). |
 | `mode(name, {insert?, extend?, cursor?})` | | `insert = true` makes typed text insert. `cursor` is `"block"` (the default), `"bar"` or `"underline"`. If the mode leaves `esc` unbound, `esc` returns to normal mode. |
 | `mode_of(v)` / `set_mode(v, name)` | mode name | |
 | `bind(mode, {keys = command, ...})` | | Sets the plugin's key layer for `mode`, replacing the one it had. A command may carry an argument after a space (`"count 3"`). |
 | `option{name, doc, kind, default, ...}` | | `kind` is `"bool"`, `"int"` (`min`, `max`), `"choice"` (`choices`) or `"string"` (`max_len`). Settable with `:set`. |
 | `get(name, v?)` / `set(name, value, v?)` | the value | With a view: that view's value (`set` sets it for the view only); without: the global one. |
 | `set_default(name, value)` | | The plugin's default for the option (a look plugin turning `echo-area` on): over the option's own default, under the user's config and `:set`. The latest plugin's wins; unloading takes it away. Not for a user-only option. |
-| `mark(v, ranges, scope, {read_only?})` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. With `read_only = true` (Stage 13c), an edit that changes text inside a range is refused whole ("that text is read-only"): typing at either end goes in, a delete or replace across it does not. Undo is refused the same way. The plugin's own `set_text` still replaces its buffer. |
-| `decorate(v, items)` | count | Line decorations (Stage 13c), each item `{line, sign?, sign_scope?, line_scope?, text?, text_scope?}`: a one-character sign in the sign column (default scope `ui.sign.changed`), the whole row in `line_scope`, and end-of-line text (one line, at most 256 bytes; default `ui.virtual-text`). Markers in the plugin's namespace: they follow their lines through edits, and `unmark` removes them. The `sign-column` option (`auto`, `yes`, `no`) shows the column; `auto` while the document has a sign. |
+| `mark(v, ranges, scope, {read_only?})` | count | One marker per `start, end` pair, drawn in theme scope `scope` (`"ui.yank"`, …), in the plugin's own namespace. With `read_only = true`, an edit that changes text inside a range is refused whole ("that text is read-only"): typing at either end goes in, a delete or replace across it does not. Undo is refused the same way. The plugin's own `set_text` still replaces its buffer. |
+| `decorate(v, items)` | count | Line decorations, each item `{line, sign?, sign_scope?, line_scope?, text?, text_scope?}`: a one-character sign in the sign column (default scope `ui.sign.changed`), the whole row in `line_scope`, and end-of-line text (one line, at most 256 bytes; default `ui.virtual-text`). Markers in the plugin's namespace: they follow their lines through edits, and `unmark` removes them. The `sign-column` option (`auto`, `yes`, `no`) shows the column; `auto` while the document has a sign. |
 | `unmark(v)` | count | Removes the plugin's markers from the view's document. |
 | `on(kinds, fn)` | Hook | `kinds` is a comma-separated list of `document`, `selection`, `mode` and `view` (or `all`). See [Events](#events). |
-| `off(hook)` | boolean | Removes the plugin's own hook (Stage 14; Emacs's `remove-hook`). |
+| `off(hook)` | boolean | Removes the plugin's own hook (Emacs's `remove-hook`). |
 | `notify(text)` | | The status line message. |
-| `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line (Stage 13c): one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
-| `refresh_segments()` | | The plugin's segments are made again at the end of this operation, though their view, revision and mode did not change (Stage 14a; its own state did, as Emacs's `force-mode-line-update`). |
-| `segment(name, fn)` | true | A status-line segment (Stage 13c): `fn(ed, view)` returns its text (cut to 64 cells) or nil, drawn after the position and before the message, in the order added. It runs again only when the focused view, its document's revision or its mode changed, under the hook budget; it should only read. When the message needs the room, segments are dropped from the right. `segment(name, nil)` removes it; a name belongs to the plugin that added it. |
-| `segments_stale()` | | The plugin's segments made again at the end of the operation, though their view, revision and mode did not move (Stage 13e: what they show came from elsewhere). |
-| `pending()` | table or nil | The unfinished key sequence (Stage 13c): `{keys = {"space", ...}, next = {{key, command?, doc?, prefix}, ...}}`, each key that may follow it in key order with the command it runs (none for a prefix only) and whether more keys may follow. |
-| `diagnostics(v)` | list | The document's diagnostics as they stand now (Stage 13c), by start: `{line, col, end_line, end_col, start, end, severity, message}`, lines and byte columns from 0, `severity` one of `"error"`, `"warning"`, `"info"`, `"hint"`. At most 10,000. |
+| `toast(text, {ms?, scope?, id?})` | id | A short message bottom-right above the status line: one line of at most 256 bytes, for `ms` (default 3,000, at most 60,000) on the editor's clock, in `scope` (default `ui.toast`). At most three show; a fourth pushes out the oldest. With the `id` of a toast the plugin still shows, that toast is replaced and its clock starts again (progress). An unload removes them. |
+| `refresh_segments()` | | The plugin's segments are made again at the end of this operation, though their view, revision and mode did not change (its own state did, as Emacs's `force-mode-line-update`). |
+| `segment(name, fn)` | true | A status-line segment: `fn(ed, view)` returns its text (cut to 64 cells) or nil, drawn after the position and before the message, in the order added. It runs again only when the focused view, its document's revision or its mode changed, under the hook budget; it should only read. When the message needs the room, segments are dropped from the right. `segment(name, nil)` removes it; a name belongs to the plugin that added it. |
+| `segments_stale()` | | The plugin's segments made again at the end of the operation, though their view, revision and mode did not move (what they show came from elsewhere). |
+| `pending()` | table or nil | The unfinished key sequence: `{keys = {"space", ...}, next = {{key, command?, arg?, doc?, prefix}, ...}}`, each key that may follow it in key order with the command it runs and its argument (none for a prefix only) and whether more keys may follow. |
+| `diagnostics(v)` | list | The document's diagnostics as they stand now, by start: `{line, col, end_line, end_col, start, end, severity, message}`, lines and byte columns from 0, `severity` one of `"error"`, `"warning"`, `"info"`, `"hint"`. At most 10,000. |
 | `screen()` | width, height | The screen in cells. |
 | `load_plugin(path)` | | The init script only. |
 | `unload()` | | Removes the calling plugin. |
@@ -112,7 +114,7 @@ editor; `plugins/lines.luau` is a complete example.
 ## Events
 
 `ed:on(kinds, fn)` calls `fn(ed, events)` after each batch of editor
-events, with only the events of the kinds it named (Stage 14). Each
+events, with only the events of the kinds it named. Each
 event is a table:
 
 | `kind` | Other fields |
@@ -124,10 +126,10 @@ event is a table:
 | `"buffer-opened"`, `"buffer-closed"`, `"saved"` | `buffer` (kinds `buffer`, `save`); `saved` is delivered when the write finishes, with no key |
 | `"focus-gained"`, `"focus-lost"` | none (kind `focus`; the terminal's focus) |
 | `"resize"` | `width`, `height` (kind `resize`) |
-| `"visible"` | `view`, `first`, `last`: the lines a view shows, when they or its document's revision changed (Stage 13c; asked for by name, not part of `all`) |
-| `"pending"` | `active`: a key sequence has been pending for `which-key-ms` (default 500), or grew while shown (true), or ended (false); `ed:pending()` says what it is (Stage 13c; asked for by name, not part of `all`) |
-| `"plugin"` | `name` (`"<plugin>:<name>"`), `from`, `data`: a plugin's `ed:emit` (Stage 13c; asked for by name, filter `{name = ...}`) |
-| `"diagnostics"` | `buffer`: its diagnostics changed (a server's new batch, or cleared); delivered at once, with no key (Stage 13e; asked for by name, not part of `all`) |
+| `"visible"` | `view`, `first`, `last`: the lines a view shows, when they or its document's revision changed (asked for by name, not part of `all`) |
+| `"pending"` | `active`: a key sequence has been pending for `which-key-ms` (default 500), or grew while shown (true), or ended (false); `ed:pending()` says what it is (asked for by name, not part of `all`) |
+| `"plugin"` | `name` (`"<plugin>:<name>"`), `from`, `data`: a plugin's `ed:emit` (asked for by name, filter `{name = ...}`) |
+| `"diagnostics"` | `buffer`: its diagnostics changed (a server's new batch, or cleared); delivered at once, with no key (asked for by name, not part of `all`) |
 | `"view-focused"` | `view`: the focus moved to it (a pane chosen, shown from the buffer picker, opened, or focused again after a close); kind `view-focus` (asked for by name, not part of `all`) |
 
 `ed:on(kinds, filter, fn)` takes a filter table matched in Rust before
@@ -137,11 +139,10 @@ matches, and gets only the events it matches. The event tables of one
 delivery round are frozen and shared by every hook given the same events.
 
 What a timer, a task or a job's or watch's callback emits or changes is
-delivered when it returns, in the same frame, not at the next key (Stage
-13e).
+delivered when it returns, in the same frame, not at the next key.
 
 Hooks can run on the keystroke path, so keep them light. Use
-[tasks](#tasks-waiting-without-blocking-stage-13a) for supported asynchronous
+[tasks](#tasks-waiting-without-blocking) for supported asynchronous
 operations.
 
 ## Errors
@@ -229,7 +230,7 @@ startup Luau scripts. `flash --replay <trace> --init <file>` loads that init
 script and warns if the Luau fingerprint differs. Replay does not boot the
 interactive WASM bundle or reproduce all external effects.
 
-## Packages, bundled plugins and lazy loading (Stage 13a)
+## Packages, bundled plugins and lazy loading
 
 A plugin is a file, or a **package**: a directory with `plugin.toml` and
 `init.luau`. `:plugin-load <dir>` and `ed:load_plugin(dir)` load one.
@@ -253,7 +254,13 @@ keys = [["normal", "space e", "explorer"]]
   `:plugin-list` shows unloaded ones as `(lazy)`. `[plugins] disabled =
   ["explorer"]` in `config.toml` leaves one off. `agent` and `mail` are off
   by default: `[plugins] enabled = ["agent", "mail"]` turns them on (a name
-  in both lists stays off). A plugin you load explicitly
+  in both lists stays off). `[plugins] only = ["neovim-mode", "pickers",
+  "git"]` runs those plugins and no others, read at startup: it covers the
+  WebAssembly plugins, the files in `~/.config/flash/wasm` and the bundled
+  packages, replaces `enabled`, and gives way to `disabled`. Name a keymap
+  in it (the first one listed starts), and `statusline`, `cmdline` and
+  `flash2-theme` for the usual look. What `init.luau` loads is not
+  affected. A plugin you load explicitly
   under a bundled name replaces it without inheriting its default grants.
 - **Editable copies of the bundled plugins:** a package at
   `<plugin folder>/<name>/` runs instead of
@@ -271,9 +278,9 @@ keys = [["normal", "space e", "explorer"]]
   that directory and restart Flash to go back to the embedded package. The
   same command exports [bundled WASM sources](wasm-plugins.md#customizing-a-bundled-plugin)
   into a separate directory.
-- **`events = ["pending"]`** (Stage 13c) loads a package on the first
+- **`events = ["pending"]`** loads a package on the first
   event of that kind, and **`overrides = [["save", "what it does"]]`**
-  (Stage 13e) on the first run of a command it overrides. Its stub
+  on the first run of a command it overrides. Its stub
   overrides the command, loads the plugin, then runs the command again,
   as whoever ran the stub, which now reaches the plugin's own override. If the plugin fails to
   load, the command runs as if it were not overridden, so a save is
@@ -303,8 +310,8 @@ allow = ["fs.read:.", "open:.", "clipboard"]
 | `open:<dir>` | opening files under `<dir>` into buffers (`ed:open`) |
 | `run:<program>` | running `<program>` with `ed:run{cmd}` or `ed:spawn{cmd}`: a name found on `PATH`, or an absolute path |
 | `run:<dir>/` | running any program under `<dir>` (a trailing `/`; compiled solutions) |
-| `net:<host>` | HTTP requests to `<host>` with `ed:http` (Stage 13d); `net:*.example.com` covers its subdomains, not `example.com` itself |
-| `secret:<name>` | reading the secret `<name>` that `[secrets]` configures, with `ed:secret` (Stage 13d) |
+| `net:<host>` | HTTP requests to `<host>` with `ed:http`; `net:*.example.com` covers its subdomains, not `example.com` itself |
+| `secret:<name>` | reading the secret `<name>` that `[secrets]` configures, with `ed:secret` |
 
 `<dir>` is `~` or `~/x` (the home directory), `.` or `./x` (where Flash
 started), or an absolute path, never with `..`. Every path is checked on
@@ -320,20 +327,20 @@ editable copy retain those defaults; explicitly loaded replacements do not.
 `[plugins.<name>] allow = [...]` replaces the default list, so `allow = []`
 revokes it. `:plugin-panel` marks default grants as `(default)`.
 
-## Buffers, panels and local keys (Stage 13a)
+## Buffers, panels and local keys
 
 | Method | Returns | Notes |
 |---|---|---|
 | `buffer{name, text?, language?, read_only?, listed?}` | Buffer | A pathless document the plugin owns, named where a path shows. `read_only` refuses the user's edits; `listed` shows it in the buffer picker. Closed when the plugin unloads. |
 | `set_text(buf, text)` | | Replaces its text as one change, outside undo; the owner only. |
-| `buffer_close(buf)` | | Closes the plugin's own buffer and its views (a terminal's program goes too; Stage 13d-2). |
+| `buffer_close(buf)` | | Closes the plugin's own buffer and its views (a terminal's program goes too). |
 | `buffer_of(v)` | Buffer | The buffer a view shows. |
 | `show(buf, {target?})` | View | Shows the plugin's own buffer in a focused tile. `target`: `"here"` (default; the focused tile, or the tile a focused panel came from, reusing a hidden view of it), `"split"` (below), `"vsplit"` (beside) or `"auto"` (along the focused tile's longer side: beside when it is wider than twice its height). |
 | `path(v)` | string or nil | The file a view shows (its exact form, below). |
 | `bind_local(buf_or_view, mode, {keys = command})` | | A key layer only in that buffer's views, or that pane. A pane's layer wins over its buffer's, which wins over the global ones; a local key hides the global sequences that start with it (a local `space` runs at once). |
-| `panel{kind = "float" \| "dock", side?, size?, collapse_below?, title?, header?, footer?, panes = {{buffer, width?, primary?}, …}, focus?}` | Panel | Laid out by Flash: a float is one frame over the tiles (its panes side by side, widths `n` cells or `"n%"`), only the primary pane under `collapse_below` columns (default 85); a dock takes rows (`bottom`) or columns (`left`, `right`) from the tiles. At most 16 panes. |
+| `panel{kind = "float" \| "full" \| "dock", side?, size?, collapse_below?, title?, header?, footer?, panes = {{buffer, width?, primary?}, …}, focus?}` | Panel | Laid out by Flash: a float is one frame over the tiles (its panes side by side, widths `n` cells or `"n%"`), only the primary pane under `collapse_below` columns (default 85); a full panel is laid out as a float but covers the whole text area without a frame (title and header on its first row, footer on its last); a dock takes rows (`bottom`) or columns (`left`, `right`) from the tiles. At most 16 panes. |
 | `panel_pane(P, i)` | View | Pane `i` (1-based). |
-| `panel_set(P, {title?, header?, footer?, size?})` | | `size` resizes a dock in place (Stage 13c). |
+| `panel_set(P, {title?, header?, footer?, size?})` | | `size` resizes a dock in place. |
 | `panel_focus(P, i)`, `panel_close(P)` | | Closing gives the focus back to where it was. |
 
 A view option `cursor-line` draws the cursor's row in `ui.cursor-line`
@@ -341,7 +348,7 @@ A view option `cursor-line` draws the cursor's row in `ui.cursor-line`
 scopes `ui.panel.border`, `ui.panel.title` and `ui.panel.footer` style
 panels.
 
-## Tasks: waiting without blocking (Stage 13a)
+## Tasks: waiting without blocking
 
 `ed:task(fn)` runs `fn(ed)` as a coroutine, started before the next
 frame. Inside it, these calls wait for their answer without blocking
@@ -354,7 +361,7 @@ the editor; outside a task they raise `only in a task`:
 | `fs_list(dir, {hidden?})` | entries `{name, path, kind, size, mtime, link_target?}` (directories first, then by name), and whether it was cut at 100,000 |
 | `fs_stat(path)` | an entry, or nil |
 | `fs_read(path, {max_bytes?})` | the text, or nil and `"binary"` / `"too large"` (at most 10 MiB) |
-| `fs_write(path, text)` | true (written atomically; any bytes, Stage 13e) |
+| `fs_write(path, text)` | true (written atomically; any bytes) |
 | `fs_mkdir(path)` | true (parents too) |
 | `fs_create(path)` | true; fails if it exists |
 | `fs_rename(from, to, {overwrite?})` | true |
@@ -378,15 +385,15 @@ plugin ends its tasks; a late answer resumes nothing. A bare
 `path.join(a, b, …)`, `path.parent(p)`, `path.name(p)`, `path.ext(p)`,
 `path.home()` and `path.start()` work on strings (exact forms included)
 and need no grant. `path.shell()` is the user's shell: `$SHELL`, else
-`sh` (Stage 13d-2).
+`sh`.
 
-**Syntax nodes** (Stage 13c): `ed:syntax_node(v, offset)`, in a task,
+**Syntax nodes**: `ed:syntax_node(v, offset)`, in a task,
 asks the syntax worker for the named node around `offset` and returns
 `{kind, start, end, parent}`, each `parent` the same shape up to the
 root (at most 64 deep), or nil if the document has no syntax tree. The
 node is for the text as it was when asked.
 
-**Language-server calls** (Stage 13c), in a task, on the document's
+**Language-server calls**, in a task, on the document's
 running server:
 - `ed:symbols(v)` returns `{{name, kind, container?, line, character,
   start?, end?}, ...}`: `kind` a word (`"function"`, `"struct"`, …),
@@ -402,21 +409,21 @@ running server:
   editor's own (hover, completion) nor is replaced by it. At most 32
   are in flight at once, from every plugin together.
 
-**Picking** (Stage 13c): `ed:pick{title?, items = {{text, detail?,
+**Picking**: `ed:pick{title?, items = {{text, detail?,
 preview?, language?, ...}, ...}}`, in a task, opens the editor's picker over the
 items (its matching and keys) and returns the chosen item's own table,
 other fields included, or nil if the picker closed without a choice
 (escape, another picker, an unload). `preview` is text shown in the
 preview pane, highlighted in `language` when an item names one Flash
-knows (`"rust"`, …; at most 512 KiB; Stage 13e). At most 100,000 items.
+knows (`"rust"`, …; at most 512 KiB). At most 100,000 items.
 A plugin's picker is not kept for `space '`.
 
-Every picker's preview is highlighted (Stage 13e). An open document's
+Every picker's preview is highlighted. An open document's
 comes from its own highlights. A file not open is highlighted in the
 language its path names (up to 512 KiB, parsed on the picker worker).
 With `syntax` off, nothing is.
 
-## Programs (Stage 13b)
+## Programs
 
 `ed:run{cmd = {"git", "status"}, cwd?, stdin?, timeout_ms?, max_output?}`
 in a task runs a program and waits for it. It returns
@@ -427,7 +434,7 @@ why.
   `run:<name>` and found on `PATH`, or an absolute path granted by
   `run:<path>` (or naming a granted name's program).
 - **`cwd`** must be a directory under an `fs.read` grant, or the plugin's
-  own `ed:data_dir()` (Stage 14; made when needed); it defaults to where
+  own `ed:data_dir()` (made when needed); it defaults to where
   Flash started.
 - **Caps:**
   - stdout and stderr are kept up to `max_output` bytes each (16 MiB by
@@ -435,8 +442,7 @@ why.
   - `timeout_ms` defaults to 30 s, at most 10 min, and kills the whole
     process group (`timed_out`);
   - at most 8 programs per plugin and 32 in all.
-- **Unloading** a plugin kills its programs; `ed:stop_runs()` (Stage
-  13e) kills them at once, each run answering killed (its jobs and
+- **Unloading** a plugin kills its programs; `ed:stop_runs()` kills them at once, each run answering killed (its jobs and
   terminals stay).
 - `ed:run(name, arg?, count?)` with a string still runs an editor
   command, at once.
@@ -464,7 +470,7 @@ long-lived program and returns a `Job` at once (it is not a task call).
 
 `hash.sha256(text)` is lowercase hex. Neither library needs a grant.
 
-## Network, secrets, watching, themes (Stage 13d)
+## Network, secrets, watching, themes
 
 **HTTP.** `ed:http{url, method?, headers?, body?, timeout_ms?,
 max_bytes?}`, in a task, sends one request and returns `{status, headers,
@@ -547,7 +553,7 @@ The option `noctalia-palette` names the file
 (`~/.config/nvim/lua/noctalia/palette.lua` by default);
 `:noctalia-reload` reads it again.
 
-## Terminals (Stage 13d-2)
+## Terminals
 
 `ed:terminal{cmd, cwd?, env?, title?, listed?, on_exit?}` returns a Buffer at once
 (not a task call) and starts `cmd` in a pseudo-terminal. The buffer shows
@@ -591,7 +597,7 @@ terminal text, OSC 52 clipboard operations, or color queries. The bundled
 Luau plugin supplies the `:terminal-toggle` command.
 
 
-## Services and events between plugins (Stage 13c)
+## Services and events between plugins
 
 - **`ed:provide(name, {fn = function(ed, ...) ... end, ...})`** publishes
   a frozen table under `name`; **`ed:service(name)`** returns it, or nil.
@@ -611,7 +617,7 @@ Luau plugin supplies the `:terminal-toggle` command.
   goes through the JSON value model (as `json.encode`). At most 1,024
   events per operation.
 
-## Output buffers, time, a plugin's own files, reloading (Stage 14a)
+## Output buffers, time, a plugin's own files, reloading
 
 - **`ed:append(buffer, text)`** adds `text` at the end of the plugin's own
   buffer and returns its new length: O(text) for a read-only buffer (an
@@ -642,7 +648,7 @@ Luau plugin supplies the `:terminal-toggle` command.
     them (undo brings them back).
   - `reload-all` reloads every unmodified file document.
 
-## Timers and the rest (Stage 13a)
+## Timers and the rest
 
 | Method | Returns | Notes |
 |---|---|---|
@@ -689,7 +695,7 @@ Untracked) beside the selected file's diff. Its default grants are
 | `l` | the log; the right pane shows the commit's files and diff |
 | `ret` | open the file; `R` refresh; `esc` back to the status, or close; `q` close |
 
-**Git signs** (Stage 13c): once git is loaded, each file's lines that
+**Git signs**: once git is loaded, each file's lines that
 differ from the index carry a sign: `+` added, `~` changed, `_` above
 removed lines. They follow unsaved edits, worked out again 300 ms after
 the last one, and read the index again after a panel action and on focus.
@@ -699,8 +705,9 @@ first use (`space g`), so the signs start then.
 **which-key**: when a key sequence has been pending for `which-key-ms`
 (default 500 ms), a dock at the bottom lists the keys that may follow it,
 each with its command or `+prefix`, in columns. It follows the sequence
-as it grows and closes when it ends, and never takes the focus. It has no
-grants and loads on the first pending sequence (its manifest's
+as it grows and closes when it ends, and never takes the focus. While it
+is open the sequence waits past `sequence-timeout-ms`. It has no grants and
+loads on the first pending sequence (its manifest's
 `events = ["pending"]`). Turn it off with `[plugins] disabled =
 ["which-key"]`.
 
@@ -709,8 +716,7 @@ after them) are drawn in `ui.todo`, `ui.todo.fixme` and `ui.todo.note`
 in the lines on screen, and `space T` picks one of the buffer's and goes
 to it. No grants; it loads on first use, so the highlights start then.
 
-**CP** (competitive programming; Stage 13e: the owner's cptui Greed
-plugin, ported). It shares cptui's workspace (`~/cp`, option
+**CP** (competitive programming, a port of cptui's Greed plugin). It shares cptui's workspace (`~/cp`, option
 `cp-workspace`): `[<contest>/]<full title>/` with the source,
 `tests/{N.in,N.out,tests.json}` and `.cptui/problem.toml`, so cptui, its
 Neovim plugin and Flash read each other's problems.
@@ -765,7 +771,7 @@ Neovim plugin and Flash read each other's problems.
   Add `run:gcc`, `run:rustc`, `run:javac` and `run:java` for those
   languages. The runner is **not a sandbox**: run only code you trust.
 
-**Terminal**: a shell and lazygit (Stage 13d-2).
+**Terminal**: a shell and lazygit.
 - **`C-/`** (in normal and terminal modes) shows or hides a bottom dock
   (30%) with your shell (`$SHELL`) in Flash's start directory. Hiding it
   keeps the shell running, and the same one comes back; when it exits,
@@ -809,7 +815,7 @@ Neovim plugin and Flash read each other's problems.
   `run:lazygit` and `fs.read:.`. Another shell needs its name (or path)
   added under `[plugins.terminal] allow`.
 
-**Format** (Stage 13e, the owner's conform): `space l f` formats the
+**Format**: `space l f` formats the
 buffer, and every save formats first. `space u f` turns that off and on
 (the `format-on-save` option).
 - **Formatters** by language (the editor's, else the file's extension):
@@ -833,7 +839,7 @@ buffer, and every save formats first. `space u f` turns that off and on
 - **Default grants:** those formatters' `run:` grants, `fs.read:.` and
   `save`. Without `save` the plugin leaves saving alone.
 
-**Trouble** (Stage 13e): a bottom dock of the diagnostics of every file a
+**Trouble**: a bottom dock of the diagnostics of every file a
 pane shows (`space q q`), of the focused buffer (`space q b`), its symbols
 from the language server (`space q s`, which leaves the focus in the
 file) or its TODOs (`space q t`). In the dock, `ret` goes to an item, `p`
@@ -841,7 +847,7 @@ shows it and stays, `r` reads the list again, and `q`/`esc` close it; the
 key that opened a list closes it. It follows edits and new diagnostics
 200 ms after the last; idle, it does nothing. No grants.
 
-**Git hunks** (Stage 13e), once git is loaded:
+**Git hunks**, once git is loaded:
 
 | Keys | Action |
 |---|---|
@@ -859,11 +865,56 @@ Git provides the service `git` with `counts(ed, v)`, which returns
 **todo** also has `] n` / `[ n`: the next / previous TODO, FIXME or NOTE
 of the buffer (`] t` is Helix's class motion).
 
-**Rainbow** (Stage 13e): `space u r` colours the brackets on screen by
+**Rainbow**: `space u r` colours the brackets on screen by
 depth, in `ui.rainbow.1` to `ui.rainbow.6`. The depth at the top of the
 screen comes from at most 2,000 lines above it. Brackets in strings and
 comments count too. To have it on from the start, add
 `ed:run("rainbow-toggle")` to `init.luau`. No grants.
+
+**Multibuffer**: pieces of many files in one buffer to edit, each under
+a header naming its file and line.
+- **Commands:** `multibuffer-search [text]` shows every match with two
+  lines around it (at most 200 matches); `multibuffer-diagnostics`
+  (`space M`) the open buffers' diagnostics; `multibuffer-refresh` makes
+  the list again and drops edits not synced.
+- **Keys in it:** `C-s` (`multibuffer-sync`) puts the edits into the
+  files' own buffers, to be undone and saved there; `ret` goes to the line
+  in its file; `] m` / `[ m` go to the next / previous excerpt.
+- **A sync only writes over lines it knows:** an excerpt whose lines
+  changed in their file since, or whose file is not open, is left alone
+  and counted in the message.
+- **Grants:** none by default, so a search covers the open buffers. For
+  the files under the start directory: `[plugins.multibuffer] allow =
+  ["run:rg", "fs.read:.", "open:."]`.
+
+**Sessions** (`flash-session`, `space o`): named sets of files, reopened
+with the splits and cursors they had.
+
+| Keys | Command | Action |
+|---|---|---|
+| `space o n` | `session-start [name]` | start a session with the open files |
+| `space o s` | `session-save [name]` | save it, or save it under another name |
+| `space o o` | `session-pick` | pick a session and open it (`session-open [name]` by name) |
+| `space o r` | `session-reopen` | open the session used last |
+| `space o a` | `session-add` | put the files on screen into the session |
+| `space o x` | `session-remove` | pick a file to take out of it |
+| `space o d` | `session-delete [name]` | delete a saved session (asks) |
+| `space o q` | `session-stop` | save and leave the session; its files stay open |
+| `space o i` | `session-status` | the session's name and file count |
+
+- **What is in it:** every file shown while the session is active, until
+  `session-remove`. A file taken out stays out, though shown again, until
+  `session-add`.
+- **Saving:** 1.2 s after a view opens, closes or takes the focus, and after
+  a file's save (the option `session-autosave`, on by default). A cursor
+  moved after the last of these is not recorded.
+- **Opening** one saves the active session first. Buffers of other files
+  stay open, hidden, with their unsaved changes. The tiles come back side by
+  side whatever their arrangement was, and a file deleted since opens empty.
+- **Where:** one JSON file each in the plugin's data directory
+  (`~/.local/share/flash/plugins/flash-session/sessions`).
+- **Default grant:** `open:~`. A file outside it is kept in the session and
+  named in the message when it cannot be opened.
 
 **Agent** (`space a`): a coding-agent harness, as Emacs's gptel and
 agent-shell. A dock on the right holds the conversation.

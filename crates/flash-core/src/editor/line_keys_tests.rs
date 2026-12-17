@@ -1,5 +1,5 @@
-//! Stage 11b-2 T6: the owner's `X` (lines upward, `x` mirrored: Helix
-//! 25.07.1's `extend_line_above`) and `V` (lines by the word rule).
+//! `X` (lines upward, `x` mirrored: Helix 25.07.1's `extend_line_above`)
+//! and `V` (lines by the word rule).
 
 use super::test_keys::{covers, press};
 use super::*;
@@ -132,11 +132,11 @@ fn v_in_select_mode_keeps_the_anchor() {
     covers(&ed, &["select V"]);
 }
 
-/// Review of `c084354` (Medium): select-mode `X` on a forward selection
-/// went to the start of the anchor's line, not the head's: the head (its
-/// cursor on line three) goes to its own line's start.
+/// Regression: select-mode `X` on a forward selection went to the start of
+/// the anchor's line, not the head's: the head (its cursor on line three)
+/// goes to its own line's start.
 #[test]
-fn review_select_x_moves_the_head_on_its_own_line() {
+fn select_x_moves_the_head_on_its_own_line() {
     let (mut ed, v) = editor("aa\nbb\ncc\ndd\n");
     ed.set_selection(v, Selection::single(Range::new(3, 8)))
         .unwrap();

@@ -1,5 +1,5 @@
--- The results view and the testcase editor (Stage 13e port of cptui's):
--- floats over plugin buffers, with keys of their own.
+-- The results view and the testcase editor: floats over plugin buffers,
+-- with keys of their own.
 
 local storage = require("./storage")
 

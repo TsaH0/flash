@@ -1,4 +1,4 @@
-# :plugin-panel (Stage 13a-2, design §13): bundled, loaded on first use.
+# :plugin-panel: bundled, loaded on first use.
 name = "plugin-panel"
 api = 1
 # Its keys reload and unload plugins, as the user may: its default grant.

@@ -1,6 +1,4 @@
-//! Display lines: where an offset is on screen, without walking long lines
-//! (PLAN Stage 7b, revision 3; replaces the Stage 6 line anchor,
-//! DECISIONS 025).
+//! Display lines: where an offset is on screen, without walking long lines.
 //!
 //! # The layout
 //!
@@ -442,7 +440,7 @@ impl Layout {
     /// extending a long line's marks to `column` first, so a long line
     /// costs about the marks' spacing once they reach it. `None` while
     /// wrapping: the marks then hold a row's start column, and a row ends
-    /// before its width is used up (owner audit).
+    /// before its width is used up.
     pub(crate) fn offset_at_column(
         &mut self,
         text: &Text,
@@ -635,8 +633,8 @@ impl crate::motion::Columns for Layout {
         for _ in 0..count {
             match direction {
                 Direction::Forward => {
-                    // Whether this row is the line's last: laid out only
-                    // as far as it, not to the line's end (owner audit).
+                    // Whether this row is the line's last: laid out only as
+                    // far as it, not to the line's end.
                     if !self.row_at(text, line, row)?.last {
                         row += 1;
                     } else if line + 1 < text.line_count() {
@@ -808,11 +806,10 @@ fn lay_row(
                     end,
                     end_col,
                     // Where `g` ends (so its width) depends on the next
-                    // character too: an insert right after it can join
-                    // it (`\r` + `\n`, a ZWJ sequence). One byte past it,
-                    // so such an insert touches this read (a review of
-                    // `8fb3eda`; past the text's end, the mark is simply
-                    // never kept).
+                    // character too: an insert right after it can join it
+                    // (`\r` + `\n`, a ZWJ sequence). One byte past it, so
+                    // such an insert touches this read (past the text's
+                    // end, the mark is simply never kept).
                     read: pos + g.len() + 1,
                     last: false,
                 });

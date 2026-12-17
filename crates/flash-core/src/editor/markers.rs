@@ -1,7 +1,7 @@
-//! Markers through the editor (PLAN Stage 8): namespaces with owners,
-//! interned decoration scopes, and markers added to, removed from, and
-//! cleared across documents. The store itself is [`crate::marker`]; each
-//! document owns and maps its markers.
+//! Markers through the editor: namespaces with owners, interned decoration
+//! scopes, and markers added to, removed from, and cleared across
+//! documents. The store itself is [`crate::marker`]; each document owns and
+//! maps its markers.
 
 use std::fmt;
 
@@ -33,9 +33,9 @@ pub enum MarkerApiError {
         owner: Owner,
     },
     Marker(MarkerError),
-    /// The owner was removed (DECISIONS 122).
+    /// The owner was removed.
     Retired(Owner),
-    /// A decoration's line is past the document's end (Stage 13c).
+    /// A decoration's line is past the document's end.
     NoSuchLine(usize),
 }
 
@@ -121,9 +121,9 @@ impl Editor {
 
     /// [`scope`](Self::scope) for a name a plugin gave: interned names are
     /// never removed, so a plugin making new ones on every reload grew the
-    /// editor without bound (owner review of 12c). At most 256 bytes, and
-    /// at most 1024 names interned this way, over every plugin and reload;
-    /// a name already interned (a built-in's, or one used before) is free.
+    /// editor without bound. At most 256 bytes, and at most 1024 names
+    /// interned this way, over every plugin and reload; a name already
+    /// interned (a built-in's, or one used before) is free.
     pub fn plugin_scope(&mut self, name: &str) -> Result<ScopeId, &'static str> {
         if name.len() > 256 {
             return Err("marker scope exceeds 256 bytes");
@@ -210,10 +210,10 @@ impl Editor {
             .map_err(MarkerApiError::Marker)
     }
 
-    /// Decorates lines of `doc` (Stage 13c): for each `(line, decor)`, an
-    /// empty marker at the line's start in `ns` (staying at the start when
-    /// text is typed there, moving with its line), carrying `decor`. All
-    /// or none; their IDs.
+    /// Decorates lines of `doc`: for each `(line, decor)`, an empty marker
+    /// at the line's start in `ns` (staying at the start when text is typed
+    /// there, moving with its line), carrying `decor`. All or none; their
+    /// IDs.
     pub fn decorate_lines(
         &mut self,
         doc: DocumentId,
@@ -265,7 +265,7 @@ impl Editor {
     }
 
     /// Removes every marker in namespace `ns` from `doc`; how many (a
-    /// plugin's `unmark`, Stage 12c).
+    /// plugin's `unmark`).
     pub fn clear_namespace_in(&mut self, doc: DocumentId, ns: Namespace) -> usize {
         self.documents
             .get_mut(doc)

@@ -1,4 +1,4 @@
-//! Stage 11b-1 T4: selection keys, as Helix 25.07.1 (`commands.rs.txt`
+//! Selection keys, as Helix 25.07.1 (`helix-term/src/commands.rs`
 //! `flip_selections`, `merge_*`, `shrink_to_line_bounds`,
 //! `remove_primary_selection`, `reorder_selection_contents`,
 //! `ensure_selections_forward`, `copy_selection_on_line`,
@@ -178,8 +178,8 @@ fn star_searches_the_selection() {
     );
 }
 
-/// Other bindings kept from before 11b: modes, regex selections, cursor
-/// rotation, counts, and insert mode's own keys.
+/// Other bindings: modes, regex selections, cursor rotation, counts, and
+/// insert mode's own keys.
 #[test]
 fn kept_mode_and_selection_keys() {
     let (mut ed, v) = editor("one two\nthree four");
@@ -317,8 +317,8 @@ fn kept_mode_and_selection_keys() {
     );
 }
 
-/// Insert mode's kept navigation and selection keys (owner's keep list),
-/// and the editor-level keys bound before 11b.
+/// Insert mode's kept navigation and selection keys, and the editor-level
+/// keys.
 #[test]
 fn kept_insert_and_editor_keys() {
     let (mut ed, v) = editor("ab cd\nef");
@@ -333,11 +333,7 @@ fn kept_insert_and_editor_keys() {
         "C-S-left S-down S-up C-end C-home C-S-end C-S-home S-end S-pagedown S-pageup",
     );
     press(&mut ed, "C-c");
-    assert_eq!(
-        mode(&ed, v),
-        ModeId::NORMAL,
-        "insert C-c leaves the mode (DECISIONS 060)"
-    );
+    assert_eq!(mode(&ed, v), ModeId::NORMAL, "insert C-c leaves the mode");
     // g d and space k ask the language server (none here: they say so).
     press(&mut ed, "g d");
     assert!(ed.message().contains("language server"), "{}", ed.message());

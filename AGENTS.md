@@ -22,19 +22,19 @@ This file provides architecture context, invariants, and working rules for AI co
 | Path | Responsibility |
 | --- | --- |
 | `crates/flash-core/` | Minimal editor kernel: rope/buffers, selections, transactions, undo, pane/panel layout, command registry, `Editor::new_minimal()`, `editor/minimal-config.toml`, and plugin UI providers (`editor/ui_providers.rs`, `editor/plugin_state.rs`). |
-| `crates/flash-wasm/` | WebAssembly plugin host (`wasmi 2`, eager compilation, fuel metering, persistent instances, panic-safe RAII scoped `&mut Editor` lending, Flash WASM ABI v2 in `src/lib.rs`, `WasmHost::pump()` for async plugin callbacks). |
+| `crates/flash-wasm/` | WebAssembly plugin host (`wasmi 2`, eager compilation, fuel metering, persistent instances, panic-safe RAII scoped `&mut Editor` lending, Flash WASM ABI v2 host imports in `src/host/`, `WasmHost::pump()` for async plugin callbacks). |
 | `crates/flash-wasm-sdk/` | Ergonomic Rust SDK (`flash_wasm_sdk`) used by WASM plugins to import host functions and export plugin lifecycle/UI callbacks (`src/lib.rs`). |
 | `crates/flash-plugin/` | Embedded Luau runtime and capability grants for quick scripts and `~/.config/flash/init.luau`. |
-| `crates/flash-term/` | Terminal renderer (`render.rs`, `render/cmdline.rs`) consuming plugin-provided `StatuslineLayout` and `CmdlineAppearance`. |
+| `crates/flash-term/` | Terminal renderer (`render.rs` composes a frame from the parts in `render/`) consuming plugin-provided `StatuslineLayout` and `CmdlineAppearance`. |
 | `crates/flash-syntax/` | Off-thread Tree-sitter highlighting, text objects, and syntax queries. Grammars in `src/grammars.rs`; Flash-owned highlight queries in `queries/<language>/highlights.scm`. |
 | `crates/flash-lsp/` | Asynchronous Language Server Protocol client. |
 | `crates/flash-pick/` | Fast fuzzy matcher used by file/grep/buffer/command pickers. |
-| `apps/flash/` | Primary terminal binary: boots `Editor::new_minimal()`, loads bundled/user WASM plugins (`src/wasm_plugins.rs`), boots Luau (`src/plugins.rs`), and runs the event loop (`src/main.rs`). |
+| `apps/flash/` | Primary terminal binary: boots `Editor::new_minimal()`, loads bundled/user WASM plugins (`src/wasm_plugins.rs`), boots Luau (`src/plugins.rs`), and runs the event loop (`src/session.rs`, `src/event_loop.rs`). |
 | `apps/flash-gui/` | Optional GPU GUI frontend. |
-| `wasm-plugins/` | Standalone Rust workspace (`wasm32-unknown-unknown`) containing 8 bundled WASM plugins (`helix-mode`, `neovim-mode`, `chord-mode`, `workbench`, `quickfix`, `pickers`, `statusline`, `cmdline`), `build.sh`, and compiled modules in `wasm-plugins/prebuilt/`. |
+| `wasm-plugins/` | Standalone Rust workspace (`wasm32-unknown-unknown`) containing the bundled WASM plugins (`helix-mode`, `neovim-mode`, `chord-mode`, `workbench`, `quickfix`, `pickers`, `statusline`, `cmdline`, `flash2-theme`, `jupyter`, `colab`), `build.sh`, and compiled modules in `wasm-plugins/prebuilt/`. |
 | `plugins/` | Built-in Luau plugins (`agent`, `agent-files`, `cp`, `format`, `git`, `mail`, etc.). |
-| `apps/flash/tests/wasm_plugins.rs` | End-to-end integration tests and release-mode latency benchmarks covering all 8 WASM plugins + concurrent Luau execution. |
-| `docs/` | Architecture & reference docs (`PLAN.md`, `DECISIONS.md`, `STATUS.md`, `reference/wasm-plugins.md`, `reference/plugins.md`, `reference/out-of-process-extensions.md`). |
+| `apps/flash/tests/wasm_plugins.rs` | End-to-end integration tests and release-mode latency benchmarks covering the bundled WASM plugins + concurrent Luau execution. |
+| `docs/` | Architecture & reference docs (`ARCHITECTURE.md`, `DECISIONS.md`, `STATUS.md`, `reference/wasm-plugins.md`, `reference/plugins.md`, `reference/out-of-process-extensions.md`). |
 | `bench/results/` | Structured benchmark outputs (`wasm-latency.json`, `README.md`). |
 
 ---
@@ -46,8 +46,8 @@ This file provides architecture context, invariants, and working rules for AI co
    - `Editor::new_minimal(width, height)` must boot with zero modal keymaps and zero built-in UI chrome plugins.
    - If a feature needs a new capability from the kernel (e.g., a new pane primitive, panel slot, renderer hook, or buffer query), expose it as a **general host capability** in `flash-core` + `flash-wasm` ABI + `flash-wasm-sdk`, then implement the feature itself in a WASM plugin under `wasm-plugins/`.
 2. **Keep WASM ABI and SDK strictly in sync**:
-   - Every host import added to `crates/flash-wasm/src/lib.rs` must have a corresponding safe wrapper in `crates/flash-wasm-sdk/src/lib.rs` and documentation in `docs/reference/wasm-plugins.md`.
-   - Never break existing ABI v2 imports without updating all 8 plugins in `wasm-plugins/` and rebuilding `wasm-plugins/prebuilt/*.wasm`.
+   - Every host import added under `crates/flash-wasm/src/host/` must have a corresponding safe wrapper in `crates/flash-wasm-sdk/src/lib.rs` and documentation in `docs/reference/wasm-plugins.md`.
+   - Never break existing ABI v2 imports without updating every plugin in `wasm-plugins/` and rebuilding `wasm-plugins/prebuilt/*.wasm`.
 3. **Owner-tagged cleanup**:
    - Every mode, keymap, command, event hook, override, panel, statusline provider, or cmdline provider registered by a plugin must be tagged with its plugin owner in `plugin_state.rs` so `:wasm-unload`, `:wasm-reload`, and `:wasm-switch-keymap` clean up completely with zero stale bindings or dangling UI providers.
 4. **Preserve Luau compatibility**:
@@ -70,13 +70,20 @@ Requires the `wasm32-unknown-unknown` Rust target (`rustup target add wasm32-unk
 ```bash
 ./wasm-plugins/build.sh
 ```
-This compiles all 8 plugins in `--release` mode and copies the resulting `.wasm` binaries into `wasm-plugins/prebuilt/`, which `apps/flash/src/wasm_plugins.rs` embeds via `include_bytes!`.
+This compiles every plugin in `--release` mode and copies the resulting `.wasm` binaries into `wasm-plugins/prebuilt/`, which `apps/flash/src/wasm_plugins.rs` embeds via `include_bytes!`.
 
 ### Run the WASM integration & latency benchmark suite
 ```bash
 cargo test -p flash --test wasm_plugins --release -- --nocapture
 ```
 > Tip: If linking with full LTO is slow in constrained environments, use `--config 'profile.release.lto="thin"'`.
+
+### Run the checks CI runs
+```bash
+cargo fmt -- --check
+(cd wasm-plugins && cargo fmt -- --check)
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
 
 ### Run unit tests across the workspace
 ```bash
@@ -126,7 +133,7 @@ Do not regress Flash's interactive responsiveness. Verified release-mode baselin
 
 Read these before making large architectural changes:
 - `README.md` — High-level overview, quick start, and default plugin bundle.
-- `docs/PLAN.md` — Architecture blueprint and microkernel design.
+- `docs/ARCHITECTURE.md` — Architecture overview and microkernel design.
 - `docs/DECISIONS.md` — Recorded architectural trade-offs and ABI decisions.
 - `docs/STATUS.md` — Current feature matrix and verification status.
 - `docs/reference/wasm-plugins.md` — Complete Flash WASM ABI v2 & SDK specification.

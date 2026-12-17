@@ -4,17 +4,16 @@
 //
 // Ported from Helix (https://github.com/helix-editor/helix), tag 25.07.1,
 // commit a05c151bb6e8e9c65ec390b0ae2afe7a5efd619b:
-// helix-core/src/increment/integer.rs. Changed from Helix: this header,
-// the module doc, an `i128` amount (a count wider than `i64` no longer
-// wraps), unsigned arithmetic for prefixed bases, a decimal width that
-// does not subtract the separators twice, and no extra separators when
-// two are adjacent (Flash backlog B16, B17, B21, B24; DECISIONS 077).
-// The full licence is in LICENSES/MPL-2.0.txt.
+// helix-core/src/increment/integer.rs. Changed from Helix: this header, the
+// module doc, an `i128` amount (a count wider than `i64` no longer wraps),
+// unsigned arithmetic for prefixed bases, a decimal width that does not
+// subtract the separators twice, and no extra separators when two are
+// adjacent. The full licence is in LICENSES/MPL-2.0.txt.
 
-//! Incrementing integers (Stage 11b-1 T4, `C-a`/`C-x`): the selection's
-//! whole text, in base 10, or 2, 8 and 16 with a `0b`, `0o` or `0x`
-//! prefix, with `_` separators kept. Dates and times, which Helix also
-//! increments, are not (a recorded partial row).
+//! Incrementing integers (`C-a`/`C-x`): the selection's whole text, in base
+//! 10, or 2, 8 and 16 with a `0b`, `0o` or `0x` prefix, with `_` separators
+//! kept. Dates and times, which Helix also increments, are not (a recorded
+//! partial row).
 
 const SEPARATOR: char = '_';
 
@@ -247,8 +246,7 @@ mod test {
             ("-999_999", -1, "-1_000_000"),
             ("-1_000", 1, "-999"),
             ("-1_000_000", 1, "-999_999"),
-            // Owner review 6: the minus sign is not a digit (was
-            // `-_100_000`).
+            // Regression: the minus sign is not a digit (was `-_100_000`).
             ("-99_999", -1, "-100_000"),
             ("-99_999_999", -1, "-100_000_000"),
             ("99_999", 1, "100_000"),
@@ -264,8 +262,8 @@ mod test {
         }
     }
 
-    /// B17, B24: the decimal width counts digits once; adjacent
-    /// separators neither underflow nor loop.
+    /// The decimal width counts digits once; adjacent separators neither
+    /// underflow nor loop.
     #[test]
     fn separators_count_once_in_the_width() {
         let tests = [
@@ -282,7 +280,7 @@ mod test {
         }
     }
 
-    /// B16: prefixed bases stay unsigned above `i128::MAX`.
+    /// Prefixed bases stay unsigned above `i128::MAX`.
     #[test]
     fn large_unsigned_values_do_not_turn_negative() {
         let max = "0xffffffffffffffffffffffffffffffff";
@@ -297,7 +295,7 @@ mod test {
         );
     }
 
-    /// B21: an amount wider than `i64` keeps its sign.
+    /// An amount wider than `i64` keeps its sign.
     #[test]
     fn wide_amounts_keep_their_sign() {
         let big = 9_223_372_036_854_775_808_i128; // 2^63

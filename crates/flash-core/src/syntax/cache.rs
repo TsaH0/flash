@@ -1,5 +1,5 @@
 //! Jobs for the syntax worker, its results, and the span cache a document
-//! keeps of them (Stage 9).
+//! keeps of them.
 
 use std::fmt;
 use std::ops::Range;
@@ -44,14 +44,14 @@ pub struct SyntaxJob {
     /// An O(1) snapshot of the text at `revision`.
     pub text: Text,
     pub windows: Vec<Range<usize>>,
-    /// A tree-sitter object query to answer from the tree (Stage 11b-2);
-    /// a job may carry one with no windows.
-    /// Boxed: most jobs carry none, and `Request` stays small.
+    /// A tree-sitter object query to answer from the tree; a job may carry
+    /// one with no windows. Boxed: most jobs carry none, and `Request`
+    /// stays small.
     pub objects: Option<Box<ObjectQuery>>,
 }
 
-/// What a tree-sitter object key asks the worker (Stage 11b-2): the
-/// object around (`Select`) or next to (`Goto`) each range's cursor.
+/// What a tree-sitter object key asks the worker: the object around
+/// (`Select`) or next to (`Goto`) each range's cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectQuery {
     /// The editor's number for the request; the answer carries it.
@@ -76,7 +76,7 @@ pub enum ObjectKind {
         forward: bool,
     },
     /// The named nodes around the first range's head, innermost first
-    /// (Stage 13c, `ed:syntax_node`).
+    /// (`ed:syntax_node`).
     Node,
 }
 
@@ -143,11 +143,11 @@ impl PartialEq for SyntaxJob {
 
 impl Eq for SyntaxJob {}
 
-/// A finished [`SyntaxJob`]: the highlights of its windows at its
-/// revision, sorted and disjoint, and the query's capture names (`Span`'s
-/// `capture` indexes them). With `error`, the language cannot be
-/// highlighted at all (its query or grammar failed to load; reported once
-/// per language, with no spans; Stage 10b).
+/// A finished [`SyntaxJob`]: the highlights of its windows at its revision,
+/// sorted and disjoint, and the query's capture names (`Span`'s `capture`
+/// indexes them). With `error`, the language cannot be highlighted at all
+/// (its query or grammar failed to load; reported once per language, with
+/// no spans).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxDone {
     pub doc: DocumentId,
@@ -178,12 +178,12 @@ pub(crate) struct SpanCache {
 
 impl SpanCache {
     /// Installs a result's `spans` for its `windows` (sorted, disjoint;
-    /// both already mapped to the current text, each span inside a
-    /// window): the spans inside the windows are replaced, and those
-    /// outside are kept, cut at the windows' edges, so a result for other
-    /// lines (a scroll away and back) never blanks valid ones (owner
-    /// syntax review). Over [`SPANS_KEPT_MAX`] spans, only the result's
-    /// are kept. O(spans kept + new spans + windows).
+    /// both already mapped to the current text, each span inside a window):
+    /// the spans inside the windows are replaced, and those outside are
+    /// kept, cut at the windows' edges, so a result for other lines (a
+    /// scroll away and back) never blanks valid ones. Over
+    /// [`SPANS_KEPT_MAX`] spans, only the result's are kept. O(spans kept +
+    /// new spans + windows).
     pub(crate) fn install(&mut self, spans: Vec<SyntaxSpan>, windows: &[Range<usize>]) {
         if self.spans.len() + spans.len() > SPANS_KEPT_MAX {
             self.spans = spans;

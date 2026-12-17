@@ -1,8 +1,8 @@
-//! Toasts and rich notifications (Stage 13c D3 + rich leveled notifications):
-//! short messages drawn at a configurable screen corner or top-center, each
-//! gone at its deadline on the editor's clock (so a replay shows the same).
-//! Progress is a toast replaced in place by its ID. Recent notifications are
-//! retained in a bounded history ring buffer for `:notifications`.
+//! Toasts and rich notifications: short messages drawn at a configurable
+//! screen corner or top-center, each gone at its deadline on the editor's
+//! clock (so a replay shows the same). Progress is a toast replaced in place
+//! by its ID. Recent notifications are retained in a bounded history ring
+//! buffer for `:notifications`.
 
 use std::time::Duration;
 
@@ -213,7 +213,10 @@ impl Editor {
         fx
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of the toast it makes"
+    )]
     fn push_toast(
         &mut self,
         owner: Owner,

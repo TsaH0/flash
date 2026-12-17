@@ -6,11 +6,10 @@
 // commit a05c151bb6e8e9c65ec390b0ae2afe7a5efd619b: helix-core/src/
 // match_brackets.rs (the pairs, `get_pair`, the plain-text bracket match)
 // and helix-core/src/surround.rs (`find_nth_pairs_pos`, the plain
-// closest-pair search). Changed from Helix: byte
-// offsets on `Text` instead of char indices on a rope, no syntax-tree
-// paths (Flash's core has no tree; DECISIONS 079), and `nth_pairs`
-// without the range checks, for `m i`/`m a`. The full licence is in
-// LICENSES/MPL-2.0.txt.
+// closest-pair search). Changed from Helix: byte offsets on `Text` instead
+// of char indices on a rope, no syntax-tree paths (Flash's core has no
+// tree), and `nth_pairs` without the range checks, for `m i`/`m a`. The
+// full licence is in LICENSES/MPL-2.0.txt.
 
 //! Bracket and surround pairs, by plain text.
 
@@ -78,12 +77,6 @@ fn is_close_bracket(ch: char) -> bool {
     BRACKETS.iter().any(|&(_, c)| c == ch)
 }
 
-/// The char starting at byte `pos`.
-pub(crate) fn char_at(text: &Text, pos: usize) -> Option<char> {
-    let (chunk, start) = text.chunk_containing(pos)?;
-    chunk.get(pos - start..)?.chars().next()
-}
-
 /// The chars from byte `from` on, with their offsets.
 pub(crate) fn chars_from(text: &Text, from: usize) -> impl Iterator<Item = (usize, char)> + '_ {
     let mut at = from;
@@ -127,7 +120,7 @@ pub(crate) fn chars_before(text: &Text, before: usize) -> impl Iterator<Item = (
 /// `m m`: on a bracket, its match, scanning at most 10 000 chars (Helix's
 /// `find_matching_bracket_plaintext`).
 pub fn matching_bracket(text: &Text, pos: usize) -> Option<usize> {
-    let bracket = char_at(text, pos)?;
+    let bracket = text.char_at(pos)?;
     if !is_open_bracket(bracket) && !is_close_bracket(bracket) {
         return None;
     }
@@ -159,7 +152,7 @@ pub fn matching_bracket(text: &Text, pos: usize) -> Option<usize> {
 /// Helix's `find_nth_open_pair`: the `n`th unmatched `open` at or before
 /// `pos`.
 fn find_nth_open_pair(text: &Text, open: char, close: char, pos: usize, n: usize) -> Option<usize> {
-    let first = char_at(text, pos)?;
+    let first = text.char_at(pos)?;
     let mut chars = chars_before(text, pos + first.len_utf8());
     let (mut at, c) = chars.next()?;
     if c == open {
@@ -275,7 +268,7 @@ pub fn find_nth_pairs_pos(
     }
     let (open, close) = get_pair(ch);
     let pos = mode::cursor_grapheme(text, r).map_err(|_| PairError::NotFound)?;
-    if open == close && char_at(text, pos) == Some(open) {
+    if open == close && text.char_at(pos) == Some(open) {
         return Err(PairError::AmbiguousPair);
     }
     let (o, c) = nth_pairs(text, open, close, pos, n).ok_or(PairError::NotFound)?;
@@ -294,11 +287,10 @@ pub(crate) fn oriented(r: Range, open: usize, close: usize) -> (usize, usize) {
 /// Helix's `find_nth_closest_pairs_plain`: the `skip`th bracket pair
 /// enclosing `r`, as (anchor, head) in `r`'s direction.
 ///
-/// Each close bracket that does not close the innermost open one is
-/// matched by a backward search, as in Helix; those searches share what
-/// they learn, so many unmatched closes cost O(scanned), not O(closes ×
-/// scanned) (review of `411cae1`: 32 000 unmatched `)` took 1.6 s). See
-/// [`OpenSearch`].
+/// Each close bracket that does not close the innermost open one is matched
+/// by a backward search, as in Helix; those searches share what they learn,
+/// so many unmatched closes cost O(scanned), not O(closes × scanned) (32
+/// 000 unmatched `)` took 1.6 s). See [`OpenSearch`].
 pub(crate) fn find_nth_closest_pairs(
     text: &Text,
     r: Range,

@@ -1,10 +1,9 @@
-//! The cursor word's occurrences (`cursor-word`, owner request
-//! 2026-11-29): once the primary cursor has rested on a word in normal
-//! mode for [`DELAY`], the renderer underlays that word's whole-word
-//! matches in visible text with `ui.cursor-word`. They stay while the
-//! cursor remains on the same word instance and the text and mode stay;
-//! moving off the word, editing, or leaving normal mode hides them at once
-//! and starts the pause again.
+//! The cursor word's occurrences (`cursor-word`): once the primary cursor
+//! has rested on a word in normal mode for [`DELAY`], the renderer
+//! underlays that word's whole-word matches in visible text with
+//! `ui.cursor-word`. They stay while the cursor remains on the same word
+//! instance and the text and mode stay; moving off the word, editing, or
+//! leaving normal mode hides them at once and starts the pause again.
 //!
 //! The key path only notes the time (or keeps the active word without
 //! flicker when moving within the same word span): when the pause ends

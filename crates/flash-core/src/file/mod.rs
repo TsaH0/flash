@@ -1,4 +1,4 @@
-//! Loading and saving files (PLAN Stage 6).
+//! Loading and saving files.
 //!
 //! The only module in `flash-core` that touches the file system. The
 //! editor never calls it: commands queue requests that the frontend runs
@@ -137,10 +137,10 @@ pub fn load(path: &Path) -> Result<Loaded, LoadError> {
 /// [`load`], calling `between` after the path is checked and before it is
 /// opened (tests replace the file there).
 pub(crate) fn load_with(path: &Path, between: &mut dyn FnMut()) -> Result<Loaded, LoadError> {
-    // If another program replaced the path between the check and the
-    // open, the opened file is the one read, and the one the next save's
-    // conflict check must compare against (Stage 10b #9). A writer racing
-    // with the read is caught at save time by the hash.
+    // If another program replaced the path between the check and the open,
+    // the opened file is the one read, and the one the next save's conflict
+    // check must compare against. A writer racing with the read is caught
+    // at save time by the hash.
     let (file, meta) = open_regular_with(path, between)?;
     let mut loaded = load_from(file, CHUNK)?;
     loaded.disk.modified = meta.modified().ok();

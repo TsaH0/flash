@@ -1,6 +1,6 @@
-//! Ranking for Flash's pickers (Stage 11c-2, DECISIONS 103): `frizbee`
-//! over string slices, cancellable between slices, with no Flash types,
-//! so the editor's tests and the binary's picker worker share it.
+//! Ranking for Flash's pickers: `frizbee` over string slices, cancellable
+//! between slices, with no Flash types, so the editor's tests and the
+//! binary's picker worker share it.
 //!
 //! The query is `frizbee`'s: space-separated atoms, `'` substring, `^`
 //! prefix, `$` suffix, `!` negation. Its defaults are Helix's behaviour:

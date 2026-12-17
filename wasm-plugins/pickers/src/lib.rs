@@ -61,16 +61,61 @@ fn flash2_look() -> PickerAppearance {
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_init() -> i32 {
     let cmds: &[(u32, &str, &str, &str)] = &[
-        (CMD_FILES, "pick-files", "Find files from workspace root", "space f"),
-        (CMD_FILES_HERE, "pick-files-here", "Find files from current directory", "space F"),
-        (CMD_GREP, "pick-grep", "Global live text search across workspace", "space /"),
-        (CMD_BUFFERS, "pick-buffers", "Switch open buffers", "space b"),
-        (CMD_COMMANDS, "pick-commands", "Browse all registered commands", "space ?"),
+        (
+            CMD_FILES,
+            "pick-files",
+            "Find files from workspace root",
+            "space f",
+        ),
+        (
+            CMD_FILES_HERE,
+            "pick-files-here",
+            "Find files from current directory",
+            "space F",
+        ),
+        (
+            CMD_GREP,
+            "pick-grep",
+            "Global live text search across workspace",
+            "space /",
+        ),
+        (
+            CMD_BUFFERS,
+            "pick-buffers",
+            "Switch open buffers",
+            "space b",
+        ),
+        (
+            CMD_COMMANDS,
+            "pick-commands",
+            "Browse all registered commands",
+            "space ?",
+        ),
         (CMD_JUMPS, "pick-jumps", "Browse jump list", "space j"),
-        (CMD_DIAG, "pick-diagnostics", "Browse buffer diagnostics", "space d"),
-        (CMD_WDIAG, "pick-workspace-diagnostics", "Browse workspace diagnostics", "space D"),
-        (CMD_SYM, "pick-symbols", "Browse document symbols (LSP)", "space s"),
-        (CMD_WSYM, "pick-workspace-symbols", "Browse workspace symbols (LSP)", "space S"),
+        (
+            CMD_DIAG,
+            "pick-diagnostics",
+            "Browse buffer diagnostics",
+            "space d",
+        ),
+        (
+            CMD_WDIAG,
+            "pick-workspace-diagnostics",
+            "Browse workspace diagnostics",
+            "space D",
+        ),
+        (
+            CMD_SYM,
+            "pick-symbols",
+            "Browse document symbols (LSP)",
+            "space s",
+        ),
+        (
+            CMD_WSYM,
+            "pick-workspace-symbols",
+            "Browse workspace symbols (LSP)",
+            "space S",
+        ),
         (CMD_LAST, "pick-last", "Reopen the last picker", "space '"),
     ];
     for &(id, name, doc, key) in cmds {

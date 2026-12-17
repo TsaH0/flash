@@ -1,5 +1,5 @@
-//! Syntax highlighting data (PLAN Stage 9): what the editor knows about
-//! languages and parses without depending on Tree-sitter.
+//! Syntax highlighting data: what the editor knows about languages and
+//! parses without depending on Tree-sitter.
 //!
 //! The parser and its queries live in the `flash-syntax` crate, on a
 //! worker thread. The core records, at each commit of a document with a
@@ -122,9 +122,8 @@ pub fn edits_for(old: &Text, changes: &ChangeSet, new: &Text, out: &mut Vec<Synt
 }
 
 /// [`edits_for`] over a change's groups (from `groups_into`): per group,
-/// line-index descents for the start and end points, never a walk over
-/// the deleted or inserted bytes (owner syntax review: a 7.8 MB deletion
-/// took 6–9 ms to scan).
+/// line-index descents for the start and end points, never a walk over the
+/// deleted or inserted bytes (a 7.8 MB deletion took 6–9 ms to scan).
 fn edits_for_groups(old: &Text, groups: &[Group], new: &Text, out: &mut Vec<SyntaxEdit>) {
     out.reserve(groups.len());
     for g in groups {

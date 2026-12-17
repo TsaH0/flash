@@ -1,7 +1,6 @@
-//! A screen of cells (PLAN Stage 7c): what a frame should show, built by
-//! composing views, separators, and the status or prompt line, then
-//! compared with the previous frame's grid to write only what changed
-//! ([`crate::emit`]).
+//! A screen of cells: what a frame should show, built by composing views,
+//! separators, and the status or prompt line, then compared with the
+//! previous frame's grid to write only what changed ([`crate::emit`]).
 
 use compact_str::CompactString;
 use flash_core::theme::Style;
@@ -17,9 +16,9 @@ pub struct Cell {
     /// per-character widths differ from its cluster width): the cursor is
     /// placed explicitly after drawing it.
     pub resync: bool,
-    /// How many cells past its own a terminal that draws this grapheme
-    /// per char may cover (0 unless `resync`): a frame that writes it
-    /// repaints that many cells after it (Stage 7c review R3).
+    /// How many cells past its own a terminal that draws this grapheme per
+    /// char may cover (0 unless `resync`): a frame that writes it repaints
+    /// that many cells after it.
     pub spill: u8,
 }
 
@@ -97,7 +96,10 @@ impl Grid {
     /// `right` (exclusive) and the grid: a grapheme that does not fit is
     /// drawn as blanks in its style. Repairs any wide grapheme it cuts in
     /// half. Width 0 draws nothing.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a cell is its place, its symbol and its style"
+    )]
     pub fn put(
         &mut self,
         x: u16,
@@ -149,7 +151,10 @@ impl Grid {
     /// terminal would wrap there, and at the bottom right scroll), or
     /// `spill` exceeds what a cell records (255), U+FFFD is drawn instead,
     /// padded with blanks to `width`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a cell is its place, its symbol and its style"
+    )]
     pub fn put_disputed(
         &mut self,
         x: u16,
@@ -168,9 +173,8 @@ impl Grid {
             self.fill(x, y, right, style);
             return;
         }
-        // Judged by the full width (Stage 7c follow-up review F3): a spill
-        // a cell cannot record, or that would cross the right edge, falls
-        // back to U+FFFD.
+        // Judged by the full width: a spill a cell cannot record, or that
+        // would cross the right edge, falls back to U+FFFD.
         let fits = usize::from(x)
             .checked_add(width)
             .and_then(|end| end.checked_add(spill))
@@ -190,8 +194,8 @@ impl Grid {
     }
 
     /// Sets one cell, blanking the rest of any wide grapheme it overwrites
-    /// part of, however many cells that grapheme covers (owner review 5:
-    /// an Indic conjunct can be three or more).
+    /// part of, however many cells that grapheme covers (an Indic conjunct
+    /// can be three or more).
     #[inline]
     fn set(&mut self, x: u16, y: u16, cell: Cell) {
         let i = self.index(x, y);
@@ -240,8 +244,8 @@ impl Grid {
     }
 
     /// Sets the background of `x..right` of row `y` to `bg` where a cell
-    /// has none of its own (a line's highlight under the selection and
-    /// the syntax colors; Stage 13c).
+    /// has none of its own (a line's highlight under the selection and the
+    /// syntax colors).
     pub fn underlay(&mut self, x: u16, y: u16, right: u16, bg: flash_core::theme::Color) {
         if y >= self.height {
             return;
@@ -317,7 +321,7 @@ mod tests {
         assert_eq!(text(&g, 0), "acb ");
     }
 
-    /// Owner review 5: a grapheme may be wider than two cells (an Indic
+    /// Regression: a grapheme may be wider than two cells (an Indic
     /// conjunct); writing over any of its cells blanks the rest of it, not
     /// just one neighbour, so the old cluster is never left behind.
     #[test]
@@ -338,10 +342,9 @@ mod tests {
         assert!(!g.cell(2, 0).is_continuation());
     }
 
-    /// Stage 10b (C, latent): a wide grapheme written one cell left of
-    /// another overwrites that one's left half with its own right half;
-    /// the other's right half is blanked, not left as a continuation of
-    /// nothing.
+    /// A wide grapheme written one cell left of another overwrites that
+    /// one's left half with its own right half; the other's right half is
+    /// blanked, not left as a continuation of nothing.
     #[test]
     fn a_wide_grapheme_over_half_of_another_leaves_no_orphan() {
         let mut g = Grid::new(4, 1);

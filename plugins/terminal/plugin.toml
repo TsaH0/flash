@@ -1,22 +1,20 @@
-# Terminal (Stage 13d-2): bundled, loaded on first use. A shell in a
-# bottom dock on C-/ (a terminal without the kitty protocol, tmux
-# among them, sends it as 0x1f: read as C-7, and C-_ by some), and lazygit
-# in a float on space G.
+# Terminal: bundled, loaded on first use. A shell in a bottom dock on C-/ (a
+# terminal without the kitty protocol, tmux among them, sends it as 0x1f:
+# read as C-7, and C-_ by some), and lazygit in a float on space G.
 #
-# Panes and tabs in zellij's keys on Alt (DECISIONS 174), in normal and
-# terminal modes: A-p (pane) n new, d down, r right, x close, h/j/k/l
-# move; A-t (tab) n new, x close, h/l previous/next buffer; A-h/j/k/l
-# move, and A-n a new pane in a terminal (and the Alt keys in insert
-# mode too) (A-n stays free in normal mode
-# for Helix's select_next_sibling); the second key also with Alt held
+# Panes and tabs in zellij's keys on Alt, in normal and terminal modes: A-p
+# (pane) n new, d down, r right, x close, h/j/k/l move; A-t (tab) n new, x
+# close, h/l previous/next buffer; A-h/j/k/l move, and A-n a new pane in a
+# terminal (and the Alt keys in insert mode too) (A-n stays free in normal
+# mode for Helix's select_next_sibling); the second key also with Alt held
 # (A-p A-x). C-h/j/k/l move between panes too. C-\ leaves a terminal for
 # normal mode. In a terminal a lone A-p or A-t still reaches the program,
 # after sequence-timeout-ms (1 s) or with the next key.
 name = "terminal"
 api = 1
-# Its defaults grant these (DECISIONS 162); [plugins.terminal] allow =
-# [...] in config.toml replaces them. $SHELL is run by its path, granted
-# by the name it resolves from.
+# Its defaults grant these; [plugins.terminal] allow = [...] in config.toml
+# replaces them. $SHELL is run by its path, granted by the name it resolves
+# from.
 capabilities = ["run:sh", "run:bash", "run:zsh", "run:fish", "run:lazygit", "fs.read:."]
 commands = [
     ["terminal-toggle", "Show or hide the shell dock (the same shell while it runs)"],
@@ -43,7 +41,7 @@ keys = [
     ["terminal", "C-_", "terminal-toggle"],
     ["terminal", "C-7", "terminal-toggle"],
     ["normal", "space G", "lazygit"],
-    # Panes (zellij's C-p, on Alt: owner 2026-12-02).
+    # Panes (zellij's C-p, on Alt).
     ["normal", "A-p n", "terminal-pane-new"],
     ["normal", "A-p A-n", "terminal-pane-new"],
     ["normal", "A-p d", "terminal-pane-down"],
@@ -117,10 +115,9 @@ keys = [
     ["terminal", "A-t A-left", "terminal-tab-previous"],
     ["terminal", "A-t right", "terminal-tab-next"],
     ["terminal", "A-t A-right", "terminal-tab-next"],
-    # vim-tmux-navigator's keys (owner 2026-12-02). In a terminal they
-    # take C-h/j/k/l from the program (C-l clears, C-k kills to the line
-    # end in most shells); `C-\` then the key, or a user unbinding,
-    # gives them back.
+    # vim-tmux-navigator's keys. In a terminal they take C-h/j/k/l from the
+    # program (C-l clears, C-k kills to the line end in most shells); `C-\`
+    # then the key, or a user unbinding, gives them back.
     ["normal", "C-h", "terminal-focus-left"],
     ["normal", "C-j", "terminal-focus-down"],
     ["normal", "C-k", "terminal-focus-up"],
@@ -139,9 +136,9 @@ keys = [
     ["terminal", "A-k", "terminal-focus-up"],
     ["terminal", "A-l", "terminal-focus-right"],
     ["terminal", "A-n", "terminal-pane-new"],
-    # The Alt keys in insert mode too (owner 2026-12-02): no need to
-    # leave insert mode to reach a pane or a tab. C-h/j/k stay insert's
-    # (delete-backward, newline, kill-to-line-end).
+    # The Alt keys in insert mode too: no need to leave insert mode to reach
+    # a pane or a tab. C-h/j/k stay insert's (delete-backward, newline,
+    # kill-to-line-end).
     ["insert", "A-p n", "terminal-pane-new"],
     ["insert", "A-p A-n", "terminal-pane-new"],
     ["insert", "A-p d", "terminal-pane-down"],

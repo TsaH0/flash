@@ -1,9 +1,8 @@
--- The explorer's panel (design "Explorer (13a)"), as yazi's: full screen
--- over the text area, three columns, parent (1/8), current (4/8,
--- primary) and preview (the rest); only the current one under 85
--- columns. The directory on the first row, the keys on the last,
--- directories in `ui.directory`. Laid out by Flash; this module only says
--- what is in it.
+-- The explorer's panel: full screen over the text area, three columns,
+-- parent (1/8), current (4/8, primary) and preview (the rest); only the
+-- current one under 85 columns. The directory on the first row, the keys on
+-- the last, directories in `ui.directory`. Laid out by Flash; this module
+-- only says what is in it.
 
 local list = require("./list")
 

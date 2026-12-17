@@ -8,9 +8,8 @@
 // offsets, graphemes for the word check, the labels kept in the core for
 // the renderer to draw. The full licence is in LICENSES/MPL-2.0.txt.
 
-//! Jump labels (Stage 11b-2): `g w` (and the owner's `ret`) labels the
-//! visible words with two letters; typing them selects that word.
-//! DECISIONS 082.
+//! Jump labels: `g w` (and `ret`) labels the visible words with two
+//! letters; typing them selects that word.
 //!
 //! Find labels (ADR-010): after a labeled find (`find-next-char-labeled`
 //! and its kin, helix-mode's `f t F T`) jumps, the further matches of its
@@ -265,11 +264,10 @@ fn run_end(text: &Text, pos: usize) -> usize {
 
 /// Helix's `jump_to_word` candidates between `start` and `end` around
 /// `cursor`: one forward (by next word end) and one backward (by previous
-/// word start) in turn, words of two word graphemes or more, at most
-/// 26 × 26. Only words `seen` (given the word's start and whether the
-/// scan goes forward) calls shown are kept (a Stage 11b-2 review: Helix
-/// labels lines, so words scrolled away sideways or wrapped below the
-/// screen took labels no one could see).
+/// word start) in turn, words of two word graphemes or more, at most 26 ×
+/// 26. Only words `seen` (given the word's start and whether the scan goes
+/// forward) calls shown are kept (Helix labels lines, so words scrolled
+/// away sideways or wrapped below the screen took labels no one could see).
 fn candidates(
     text: &Text,
     cursor: usize,
@@ -369,8 +367,7 @@ impl Editor {
     /// The labels on screen, if any are waiting (and still for the text
     /// they were made for).
     pub fn jump_labels(&self) -> Option<&JumpLabels> {
-        // Not drawn under a prompt or question, which owns the keys
-        // (review of `c084354`).
+        // Not drawn under a prompt or question, which owns the keys.
         (self.labels_current() && self.awaiting_input() && self.prompt.is_none())
             .then_some(self.labels.as_ref())
             .flatten()
@@ -442,8 +439,8 @@ impl Editor {
         let place =
             |layout: &mut Layout, at: usize, forward: bool| screen.place(layout, text, at, forward);
         // A letter needs a cell: a zero-width grapheme (U+1160) gets none
-        // drawn (review of `c084354`). Word graphemes are never tabs, so
-        // the column does not matter.
+        // drawn. Word graphemes are never tabs, so the column does not
+        // matter.
         let has_cell = |at: usize| {
             text.graphemes(at, Direction::Forward)
                 .ok()
@@ -452,8 +449,8 @@ impl Editor {
         };
         // What follows a hidden word on its line, in the scan's direction,
         // is hidden too as far as the visible part: the scan skips there
-        // instead of walking it (independent review of `879ec5b`: a 3 MB
-        // line on screen made `g w` take a second).
+        // instead of walking it (a 3 MB line on screen made `g w` take a
+        // second).
         let next_line = |line: usize| line_to_offset(text, line + 1);
         let mut seen = |at: usize, forward: bool| {
             let Some((first_place, line)) = place(layout, at, forward) else {
@@ -475,7 +472,7 @@ impl Editor {
                 ),
                 (Place::Shown, _) => {
                     // Both letters must be drawn: the word's first grapheme
-                    // and its second (a review of `8fb3eda`).
+                    // and its second.
                     let second = mode::next(text, at);
                     match place(layout, second, forward).map(|p| p.0) {
                         Some(Place::Shown) if has_cell(at) && has_cell(second) => Seen::Shown,
@@ -553,7 +550,7 @@ impl Editor {
         };
         let matched = match (backward, till) {
             (_, false) => landed,
-            (false, true) => landed + finds::char_at(text, landed).map_or(0, char::len_utf8),
+            (false, true) => landed + text.char_at(landed).map_or(0, char::len_utf8),
             (true, true) => landed.saturating_sub(len),
         };
         let screen = Screen::of(v, document);
@@ -679,7 +676,7 @@ impl Editor {
                 let outer = i * ALPHABET;
                 // No label starts with this letter: the wait ends (Helix
                 // waits for one more key when `outer` equals the count,
-                // with nothing drawn; a Stage 11b-2 review).
+                // with nothing drawn).
                 if outer >= labels.targets.len() {
                     return Effects::default();
                 }

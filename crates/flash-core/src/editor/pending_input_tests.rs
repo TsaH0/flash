@@ -1,7 +1,7 @@
-//! Stage 11b-1 T1: keys that read the next key (`f t F T r`), `A-.`,
-//! and who owns a pending argument. Expected ranges follow Helix
-//! 25.07.1's `find_char`, `find_char_line_ending` and `replace`
-//! (`docs/reference/helix-25.07.1/commands.rs.txt:1482-1732`).
+//! Keys that read the next key (`f t F T r`), `A-.`, and who owns a pending
+//! argument. Expected ranges follow Helix 25.07.1's `find_char`,
+//! `find_char_line_ending` and `replace`
+//! (`helix-term/src/commands.rs:1482-1732`).
 
 use super::test_keys::{covers, press};
 use super::*;
@@ -187,7 +187,7 @@ fn r_replaces_every_grapheme() {
 }
 
 /// Review Focus 1: a pending argument belongs to the pane, document and
-/// mode it was asked for in (design §8).
+/// mode it was asked for in.
 #[test]
 fn pending_input_is_owned() {
     // A focus change: `x` acts in the new pane as `x`.
@@ -222,11 +222,10 @@ fn pending_input_is_owned() {
     covers(&ed3, &["normal x"]);
 }
 
-/// Review of `c084354` (the same class as a counted `m i p`): `A-.` ran
-/// the find `count` times even after it stopped moving; a huge count
-/// now ends when the selection does.
+/// Regression: `A-.` ran the find `count` times even after it stopped
+/// moving; a huge count now ends when the selection does.
 #[test]
-fn review_a_huge_alt_dot_count_stops_when_nothing_moves() {
+fn a_huge_alt_dot_count_stops_when_nothing_moves() {
     let (mut ed, v) = editor("a o o o");
     press(&mut ed, "f o 9 9 9 9 9 9 9 9 A-.");
     let huge = primary(&ed, v);

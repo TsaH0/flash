@@ -1,10 +1,9 @@
-# Formatting (Stage 13e): bundled, loaded on the first format or save.
-# The formatters of the owner's conform setup, by language; a language
-# server's formatting when none is on PATH.
+# Formatting: bundled, loaded on the first format or save. Formatters by
+# language; a language server's formatting when none is on PATH.
 name = "format"
 api = 1
-# Its defaults grant these (DECISIONS 163); [plugins.format] allow =
-# [...] in config.toml replaces them.
+# Its defaults grant these; [plugins.format] allow = [...] in config.toml
+# replaces them.
 capabilities = [
     "run:stylua", "run:ruff", "run:rustfmt", "run:goimports", "run:gofmt",
     "run:clang-format", "run:zig", "run:shfmt", "run:fish_indent",

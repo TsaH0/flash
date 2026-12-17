@@ -1,16 +1,17 @@
-//! Keys that read the next key (Stage 11b-1): `f t F T` find a char,
-//! `r` replaces with one, and (later) `"` names a register and insert
-//! `C-r` pastes one. The command records what it waits for; the next key
-//! goes to it before any keymap lookup (`Editor::key`).
+//! Keys that read the next key: `f t F T` find a char, `r` replaces with
+//! one, and (later) `"` names a register and insert `C-r` pastes one. The
+//! command records what it waits for; the next key goes to it before any
+//! keymap lookup (`Editor::key`).
 //!
-//! **Ownership** (owner, design §8): the argument belongs to the pane,
-//! document and mode it was asked for in. A focus or mode change cancels
-//! it, and a key arriving in another pane, document or mode, or with a
-//! prompt open, drops it and acts as usual.
+//! **Ownership**: the argument belongs to the pane, document and mode it
+//! was asked for in. A focus or mode change cancels it, and a key arriving
+//! in another pane, document or mode, or with a prompt open, drops it and
+//! acts as usual.
 //!
-//! **Keys** (Helix 25.07.1, `commands.rs.txt:1536-1732`): a character key
-//! is taken whatever its modifiers; `ret` means a line ending (for a find,
-//! the line's end, CRLF as one); `tab` is `\t`; any other key cancels.
+//! **Keys** (Helix 25.07.1, `helix-term/src/commands.rs:1536-1732`): a
+//! character key is taken whatever its modifiers; `ret` means a line ending
+//! (for a find, the line's end, CRLF as one); `tab` is `\t`; any other key
+//! cancels.
 //!
 //! The finds port Helix's `find_char_impl`, `find_next_char_impl`,
 //! `find_prev_char_impl` and `find_char_line_ending`. They count chars
@@ -43,8 +44,7 @@ pub(crate) enum InputKind {
     SelectRegister,
     /// Insert `C-r`: the char's register is pasted at each cursor.
     InsertRegister,
-    /// `m i` / `m a` (`around`): the char names the text object
-    /// (Stage 11b-2).
+    /// `m i` / `m a` (`around`): the char names the text object.
     TextObject { around: bool },
     /// `m s`: the char's pair goes around each selection (`ret`: the line
     /// ending).
@@ -60,8 +60,15 @@ pub(crate) enum InputKind {
     /// `m d`: the pair to delete (`m`: the closest).
     SurroundDelete,
     /// Jump labels: the first letter, then (`first`: its offset into the
-    /// targets) the second (Stage 11b-2).
+    /// targets) the second.
     JumpLabel { first: Option<usize> },
+    /// A command that asked for a key of its own (a plugin's, through
+    /// [`Editor::read_key`](super::Editor::read_key)): given any key, by
+    /// name, running as whoever asked.
+    Command {
+        id: super::command::CommandId,
+        acting: super::Owner,
+    },
     /// A labeled find's labels: one letter jumps to its match; any other
     /// key drops them and acts as usual (Esc only drops them).
     FindLabel,
@@ -76,8 +83,8 @@ pub(crate) struct PendingInput {
     mode: ModeId,
     /// The document's revision and the view's selection version once the
     /// event that asked for it settled: an edit (a paste) or a new
-    /// selection (a definition reply, a click) while it waits makes what
-    /// it holds stale, so it is dropped (reviews of `8fb3eda`, `411cae1`).
+    /// selection (a definition reply, a click) while it waits makes what it
+    /// holds stale, so it is dropped.
     revision: crate::document::Revision,
     selection: Option<u64>,
     /// Asked during the event being handled: stamped at its end, so the
@@ -224,9 +231,8 @@ impl Editor {
     /// Ends `p` without its key. An `m r` wait puts back the selection it
     /// replaced with the pair's positions, if the document and the view's
     /// selection are still as it left them (a question or a mode change
-    /// ended it; independent review of `879ec5b`: a following `d` deleted
-    /// the brackets). After an edit or a new selection, nothing is put
-    /// back over them.
+    /// ended it), so that a following `d` does not delete the brackets.
+    /// After an edit or a new selection, nothing is put back over them.
     fn abandon(&mut self, p: PendingInput) {
         self.labels = None;
         let InputKind::SurroundReplaceTo { restore, .. } = p.kind else {
@@ -261,6 +267,14 @@ impl Editor {
         };
         if p.kind == InputKind::FindLabel {
             return self.find_label_key(p.view, key).map(|fx| done.or(fx));
+        }
+        if let InputKind::Command { id, acting } = p.kind {
+            let name = super::key_name(key);
+            let cx = super::Context {
+                arg: Some(&name),
+                ..super::Context::default()
+            };
+            return Some(done.or(self.acting_as(acting, |ed| ed.run(id, &cx))));
         }
         let Some(arg) = arg_of(key) else {
             // `m r`'s second key: any other key puts the selection back
@@ -309,11 +323,10 @@ impl Editor {
                 Arg::LineEnding,
             ) => self.find_line_ending(p.view, !till, backward, extend, count),
             // Taken above, before any key is read as an argument.
-            (InputKind::FindLabel, _) => Effects::default(),
+            (InputKind::FindLabel | InputKind::Command { .. }, _) => Effects::default(),
             (InputKind::Replace, arg) => self.replace_graphemes(p.view, arg),
             // Registers take a character key only (Helix's `event.char()`).
-            // The count typed before `"` stays for the next command
-            // (backlog B10).
+            // The count typed before `"` stays for the next command.
             (InputKind::SelectRegister, Arg::Char(c)) if key.code == KeyCode::Char(c) => {
                 self.selected_register = Some(c);
                 self.count = p.count;
@@ -362,6 +375,15 @@ impl Editor {
         Some(done.or(fx))
     }
 
+    /// The last find's character, whether it stopped before it, and whether
+    /// it went backward: what `repeat-last-motion` repeats.
+    pub fn last_find(&self) -> Option<(char, bool, bool)> {
+        let LastMotion::FindChar {
+            till, backward, ch, ..
+        } = self.last_motion?;
+        Some((ch, till, backward))
+    }
+
     /// `A-.`: the last find again, `count` times.
     pub(crate) fn repeat_last_motion(&mut self, view: ViewId, count: usize) -> Effects {
         let Some(motion) = self.last_motion else {
@@ -372,7 +394,7 @@ impl Editor {
             let before = self.selection(view).cloned();
             fx = fx.or(self.apply_motion(view, motion));
             // Nothing moved: more of the same would not either (a huge
-            // count; review of `c084354`).
+            // count).
             if self.selection(view) == before.as_ref() {
                 break;
             }
@@ -452,9 +474,8 @@ impl Editor {
                 Arg::LineEnding => ending.as_str(),
             };
             // A range inside a grapheme is widened to whole graphemes
-            // first, so every grapheme it touches is replaced (backlog
-            // B03); ranges that then overlap (two in one grapheme) are
-            // replaced once (owner review 6).
+            // first, so every grapheme it touches is replaced; ranges that
+            // then overlap (two in one grapheme) are replaced once.
             let mut spans: Vec<(usize, usize)> = Vec::new();
             for r in sel.ranges().iter().filter(|r| !r.is_empty()) {
                 text.check_offset(r.start())?;
@@ -509,8 +530,8 @@ pub(super) fn search_start(text: &Text, r: Range) -> usize {
 
 /// The selection a find lands on: from the cursor to `at` in normal mode,
 /// from the anchor with `extend` (Helix's `put_cursor`). A char found
-/// inside a grapheme (a combining mark) lands on the whole grapheme, so
-/// no later edit splits it (backlog B12).
+/// inside a grapheme (a combining mark) lands on the whole grapheme, so no
+/// later edit splits it.
 pub(super) fn land(text: &Text, r: Range, at: usize, extend: bool) -> Result<Range, TextError> {
     text.check_offset(at)?;
     let at = mode::floor_grapheme(text, at);
@@ -529,12 +550,6 @@ pub(super) fn prev_char(text: &Text, pos: usize) -> usize {
     } else {
         text.floor_char_boundary(pos - 1)
     }
-}
-
-/// The char starting at byte `pos`, if any.
-pub(super) fn char_at(text: &Text, pos: usize) -> Option<char> {
-    let (chunk, start) = text.chunk_containing(pos)?;
-    chunk.get(pos - start..)?.chars().next()
 }
 
 /// The byte offset of the `n`th `ch` at or after `from`, scanning chars
@@ -628,11 +643,13 @@ pub(super) fn find_next(
     n: usize,
     inclusive: bool,
 ) -> Option<usize> {
-    let from = char_at(text, start).map_or(text.byte_len(), |c| start + c.len_utf8());
+    let from = text
+        .char_at(start)
+        .map_or(text.byte_len(), |c| start + c.len_utf8());
     if inclusive {
         nth_next(text, ch, from, n)
     } else {
-        let n = if char_at(text, from) == Some(ch) {
+        let n = if text.char_at(from) == Some(ch) {
             n + 1
         } else {
             n
@@ -652,12 +669,14 @@ pub(super) fn find_prev(
     if inclusive {
         nth_prev(text, ch, start, n)
     } else {
-        let n = if char_at(text, prev_char(text, start)) == Some(ch) {
+        let n = if text.char_at(prev_char(text, start)) == Some(ch) {
             n + 1
         } else {
             n
         };
-        nth_prev(text, ch, start, n)
-            .map(|at| char_at(text, at).map_or(at, |c| (at + c.len_utf8()).min(text.byte_len())))
+        nth_prev(text, ch, start, n).map(|at| {
+            text.char_at(at)
+                .map_or(at, |c| (at + c.len_utf8()).min(text.byte_len()))
+        })
     }
 }

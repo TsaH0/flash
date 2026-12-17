@@ -1,5 +1,5 @@
-//! Stage 11b-1 T6: the jumplist, as Helix 25.07.1's `JumpList`
-//! (`view.rs.txt:25-93`) and the commands that push to it.
+//! The jumplist, as Helix 25.07.1's `JumpList`
+//! (`helix-view/src/view.rs:25-93`) and the commands that push to it.
 
 use super::lsp_tests::attached_editor;
 use super::test_keys::{covers, press};

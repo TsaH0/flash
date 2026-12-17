@@ -1,10 +1,10 @@
 //! Display width: how many terminal cells a grapheme occupies.
 //!
-//! Rules (DECISIONS 012): a tab advances to the next multiple of the tab
-//! width; every other grapheme takes `UnicodeWidthStr::width` cells
-//! (unicode-width 0.2), so CJK and ZWJ emoji take 2, combining sequences 1,
-//! zero-width spaces 0, and control characters 1. Renderers draw a control
-//! character as U+FFFD in its one cell, never raw.
+//! Rules: a tab advances to the next multiple of the tab width; every other
+//! grapheme takes `UnicodeWidthStr::width` cells (unicode-width 0.2), so
+//! CJK and ZWJ emoji take 2, combining sequences 1, zero-width spaces 0,
+//! and control characters 1. Renderers draw a control character as U+FFFD
+//! in its one cell, never raw.
 
 use std::num::NonZeroU8;
 

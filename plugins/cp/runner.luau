@@ -1,6 +1,6 @@
--- Compiling and judging (Stage 13e port of cptui's runner): one compile,
--- then each testcase in turn, through `ed:run` (the plugin's `run:`
--- grants), in the problem's folder. Not a sandbox: run only code you trust.
+-- Compiling and judging: one compile, then each testcase in turn, through
+-- `ed:run` (the plugin's `run:` grants), in the problem's folder. Not a
+-- sandbox: run only code you trust.
 
 local config = require("./config")
 local util = require("./util")
@@ -55,7 +55,7 @@ end
 
 -- Stops the run (there is at most one, of any problem): what runs is
 -- killed, what is left is not started. `ed:stop_runs` kills every run of
--- the plugin's, so every state is cancelled (review of 13e).
+-- the plugin's, so every state is cancelled.
 function M.stop(ed)
     local any = false
     for _, state in pairs(M.running) do
@@ -70,8 +70,8 @@ end
 -- Compiles `problem` and runs testcases `indices`, in a task; `update(p)`
 -- after each step (the results view redraws).
 function M.run(ed, problem, indices, update)
-    -- One run at a time, of any problem: cp-stop kills all of the
-    -- plugin's runs (review of 13e).
+    -- One run at a time, of any problem: cp-stop kills all of the plugin's
+    -- runs.
     assert(next(M.running) == nil, "Tests are already running; cp-stop first")
     local state = { cancelled = false }
     M.running[problem.dir] = state

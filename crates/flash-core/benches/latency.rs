@@ -10,7 +10,7 @@
 //!
 //! Idle mode: `FLASH_BENCH_IDLE_US=5000` sleeps 5 ms before every timed
 //! sample (`common::idle`). Hot-loop numbers find regressions; idle-mode
-//! numbers are what a keystroke after a pause costs (PLAN section 4).
+//! numbers are what a keystroke after a pause costs.
 //!
 //! Timer resolution and the cost of `Instant::now` (~20 ns) are included in
 //! every sample; treat results under ~50 ns as an upper bound.
@@ -225,8 +225,8 @@ fn run_fixture(fx: &Fixture) -> Vec<Report> {
         |i| (base.snapshot(), &single_edits[i]),
         |(t, c)| changeset_apply(c, t).unwrap(),
     ));
-    // Stage 3: one-cursor transactions (build + validate + apply + new
-    // selection) on a snapshot-shared tree, and motions of one range.
+    // One-cursor transactions (build + validate + apply + new selection) on
+    // a snapshot-shared tree, and motions of one range.
     out.push(measure(
         name,
         "txn insert char (1 cursor)",
@@ -245,14 +245,14 @@ fn run_fixture(fx: &Fixture) -> Vec<Report> {
             transaction_apply(&txn, t, s).unwrap();
         },
     ));
-    // Stage 4: the same edit through Document::commit (via the editor),
-    // and keys through Editor::handle. Each sample starts from a clone of a
-    // base editor (untimed): text snapshot-shared, empty revision log.
+    // The same edit through Document::commit (via the editor), and keys
+    // through Editor::handle. Each sample starts from a clone of a base
+    // editor (untimed): text snapshot-shared, empty revision log.
     let editor_with = |views: usize| {
         let mut ed = Editor::new(80, 24);
         let doc = ed.open(base.snapshot(), None);
         let ids: Vec<ViewId> = (0..views).map(|_| ed.open_view(doc).unwrap()).collect();
-        // Insert mode: typing and point motions, as in Stage 6.
+        // Insert mode: typing and point motions.
         for &id in &ids {
             ed.set_mode(id, ModeId::INSERT);
         }
@@ -261,10 +261,10 @@ fn run_fixture(fx: &Fixture) -> Vec<Report> {
     };
     let (one_view, one_ids) = editor_with(1);
     let (two_views, two_ids) = editor_with(2);
-    // Editors already at the first PREPARED random offsets (Stage 6: a
-    // view scrolls to its head, and on `one-line` reaching a random offset
-    // walks the line, which 100,000 setups would repeat for hours). Each
-    // sample clones one: O(1), text shared.
+    // Editors already at the first PREPARED random offsets (a view scrolls
+    // to its head, and on `one-line` reaching a random offset walks the
+    // line, which 100,000 setups would repeat for hours). Each sample
+    // clones one: O(1), text shared.
     let one_at: Vec<Editor> = (0..PREPARED)
         .map(|i| {
             let mut ed = one_view.clone();
@@ -319,9 +319,9 @@ fn run_fixture(fx: &Fixture) -> Vec<Report> {
             },
         ));
     }
-    // Stage 7: key resolution alone (the normal-mode keymap trie), and
-    // keys through the keymap in normal mode (block cursor, mode minimum,
-    // hooks), from the same random offsets.
+    // Key resolution alone (the normal-mode keymap trie), and keys through
+    // the keymap in normal mode (block cursor, mode minimum, hooks), from
+    // the same random offsets.
     for (label, keys) in [
         ("key resolve 'l'", &["l"][..]),
         ("key resolve 'g g' (2nd key)", &["g", "g"][..]),
@@ -362,9 +362,9 @@ fn run_fixture(fx: &Fixture) -> Vec<Report> {
             },
         ));
     }
-    // Stage 5: history. Typing into an open undo group composes the new
-    // edit into the group (100 earlier keystrokes); undo and redo of one
-    // character commit the stored change sets.
+    // History. Typing into an open undo group composes the new edit into
+    // the group (100 earlier keystrokes); undo and redo of one character
+    // commit the stored change sets.
     let mut grouped = one_view.clone();
     let v = one_ids[0];
     grouped

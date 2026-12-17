@@ -205,7 +205,7 @@ keyed on its context, so variables in the context keep an unchanged frame
 free of WASM calls and make a changed one render again.
 
 ## ADR-014: The Flash 2.0 Look, Set by Plugins as Data (2026-12-12)
-**Status:** Accepted (owner, 2026-12-11: "replace as default")
+**Status:** Accepted
 **Decision:** Flash's default look in the terminal and the GUI is the
 Flash 2.0 look: a mode-line over an echo area, the command line and the
 pickers as a minibuffer at the bottom of the screen, `space e` as a
@@ -231,7 +231,7 @@ command away:
   `:picker-look box` brings ADR-011's box back.
 - *Explorer.* A new panel kind, `full`, covers the text area with no
   frame: title and header on its first row, footer on its last. The
-  explorer uses it with yazi's 1:4:3 columns and directories in
+  explorer uses it with 1:4:3 columns and directories in
   `ui.directory`.
 - *Colors.* The bundled `flash2-theme` plugin sets its colors as a plugin
   *base* layer (`set_base_theme`, Luau `ed:theme(t, {base = true})`), which
@@ -246,9 +246,8 @@ command away:
   fills, a hairline above) applies only to the previous look's status
   line on the last row.
 
-**Rationale:** The owner asked for a minimal look of this kind everywhere,
-as the default, with every part a plugin. Plugins describe the look and
-the core draws it, as for the status line: a plugin drawing each cell
+**Rationale:** One minimal look everywhere, as the default, with every part
+a plugin. Plugins describe the look and the core draws it, as for the status line: a plugin drawing each cell
 itself would call WASM on every picker key, against the rule that an
 unchanged frame makes no WASM call. A base theme layer lets a look plugin
 be on by default without hiding `:theme` and presets, which a plugin
@@ -257,3 +256,44 @@ layer would. A plugin default rather than `set_option` keeps the user's
 plugins boot. The extra bundled plugin adds about 0.8 ms to the default
 WASM boot, which was already about 11 ms against the 10 ms budget
 (measured 2026-12-12).
+
+## ADR-015: Modal Keymaps as Plugins, on General Host Imports (2026-12-16)
+**Status:** Accepted
+**Decision:** `neovim-mode` carries its whole editing language in its WASM
+module: counts, operators, motions, objects, registers, `.`, the `:`
+language and Vim's patterns. The kernel gains no Vim command. What the
+plugin could not do from outside became general:
+- *Keys.* A command may take the next key (`read_key`) or a line
+  (`read_line`) within the key that ends it, so macros replay them.
+  A keymap can have its keys hide what other plugins bind under or before
+  them (`whole_keys`): `space q` quits at once though another plugin binds
+  `space q b`.
+- *Text.* Several edits are one transaction with the selection after it
+  (`buffer_edit`); a command can say what undoing it selects
+  (`change_origin_set`).
+- *Language.* A plugin may read `:` lines first and translate typed search
+  patterns. Both are owned registrations that end with the plugin.
+- *A cursor-only normal mode.* The `normal-selection` option.
+- *Format.* What passes with every key is packed words, not JSON: parsing
+  JSON in the interpreter cost more than the rest of a key.
+- *Budget.* A command's fuel grows with the focused document's size and
+  the number of selections, to a fixed cap. A flat budget either stopped
+  `:%s` on a large file or let a runaway command hold a small one.
+- *Boot.* The startup modules are compiled on a thread each, and loaded in
+  order on the main one.
+
+**Rationale:** Behavior is checked against Neovim itself: a script records
+what it does with each case, and a test types the same keys into Flash. The
+differences kept on purpose are listed there with reasons, and the test
+fails when one stops being a difference.
+
+Boot had grown past its 10 ms budget (14-16 ms for the default plugins,
+nearly all translation to the interpreter's code); in parallel it is 8-9 ms.
+Lazy translation halves the load too, but moves 4 ms into the first key.
+`neovim-mode` is built for size like the other plugins: built for speed it is
+half as large again and takes longer to load, for about the same time per key.
+
+**Limits:** `:normal` over a range, and `:g` with it, cost more than linear
+time in the number of lines (under a second for 4,000, over a minute for
+50,000), as each replay joins one undo step. Folds, spelling and window
+sizes need kernel features that do not exist yet; their keys say so.

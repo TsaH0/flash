@@ -1,13 +1,12 @@
-//! Styles for what the editor draws (PLAN Stage 7c; 2.11: the default
-//! theme is configuration).
+//! Styles for what the editor draws (the default theme is configuration).
 //!
 //! A theme maps *scope names* to [`Style`]s. The names a renderer uses are
-//! the fields of [`UiStyles`] (`ui.text`, `ui.selection`, …); Stage 9 adds
-//! syntax scopes. Layers resolve from highest to lowest precedence:
-//! user (`[theme]` in `config.toml`), plugins (`ed:theme`), active built-in
-//! preset (`theme = "..."` / `:theme`), and defaults (`default-config.toml`).
-//! The layers are resolved into a [`UiStyles`] when any changes, so drawing
-//! reads fields, not a map.
+//! the fields of [`UiStyles`] (`ui.text`, `ui.selection`, …), and the syntax
+//! scopes. Layers resolve from highest to lowest precedence: user (`[theme]`
+//! in `config.toml`), plugins (`ed:theme`), active built-in preset (`theme =
+//! "..."` / `:theme`), and defaults (`default-config.toml`). The layers are
+//! resolved into a [`UiStyles`] when any changes, so drawing reads fields,
+//! not a map.
 //!
 //! ```toml
 //! [options]
@@ -156,9 +155,9 @@ impl Style {
     }
 
     /// `self` drawn over `under` at `strength` (0 to 1; the yank flash's
-    /// fade, owner 2026-11-30): where both colors are RGB, a blend of the
-    /// two; any other color, and `self`'s modifiers, shown while the
-    /// strength is at least half. At 1, `under.patch(self)`; at 0, `under`.
+    /// fade): where both colors are RGB, a blend of the two; any other
+    /// color, and `self`'s modifiers, shown while the strength is at least
+    /// half. At 1, `under.patch(self)`; at 0, `under`.
     pub fn faded_over(self, under: Style, strength: f32) -> Style {
         let s = strength.clamp(0.0, 1.0);
         if s >= 1.0 {
@@ -186,9 +185,9 @@ impl Style {
         }
     }
 
-    /// A style from its parts, as `[theme]` spells them (Stage 13d D4: a
-    /// plugin's `ed:theme`): `fg` and `bg` colors, and modifiers. Through
-    /// the config's own parser, so both accept the same.
+    /// A style from its parts, as `[theme]` spells them (a plugin's
+    /// `ed:theme`): `fg` and `bg` colors, and modifiers. Through the
+    /// config's own parser, so both accept the same.
     pub fn from_parts(
         fg: Option<&str>,
         bg: Option<&str>,
@@ -265,7 +264,7 @@ pub struct UiStyles {
     pub yank: Style,
     /// The cursor word's other occurrences (`ui.cursor-word`).
     pub cursor_word: Style,
-    /// A panel's frame and hairlines, its title, its footer (Stage 13a-1).
+    /// A panel's frame and hairlines, its title, its footer.
     pub panel_border: Style,
     pub panel_title: Style,
     pub panel_footer: Style,
@@ -289,13 +288,13 @@ pub struct UiStyles {
     pub popup_selected: Style,
     pub popup_border: Style,
     /// Line numbers (`ui.linenr`), and the primary cursor's line's
-    /// (`ui.linenr.selected`, else `ui.linenr`; Stage 11a).
+    /// (`ui.linenr.selected`, else `ui.linenr`).
     pub linenr: Style,
     pub linenr_selected: Style,
-    /// Jump labels over the text (`ui.virtual.jump-label`; Stage 11b-2).
+    /// Jump labels over the text (`ui.virtual.jump-label`).
     pub jump_label: Style,
-    /// A picker row's characters that match the query (`ui.picker.match`;
-    /// Stage 11c-2), drawn over the row's style.
+    /// A picker row's characters that match the query (`ui.picker.match`),
+    /// drawn over the row's style.
     pub picker_match: Style,
     /// Helix-style inline diagnostic text next to lines (`ui.diagnostic.*`).
     pub diag_error: Style,
@@ -322,8 +321,8 @@ pub struct Theme {
     preset_name: String,
     preset: BTreeMap<String, Style>,
     user: BTreeMap<String, Style>,
-    /// Plugins' layers (Stage 13d D4), in the order first set: a later
-    /// one wins over an earlier one, the user's over all.
+    /// Plugins' layers, in the order first set: a later one wins over an
+    /// earlier one, the user's over all.
     plugins: Vec<(crate::editor::Owner, BTreeMap<String, Style>)>,
     /// Plugins' base layers: over the defaults, under the preset, so a
     /// look plugin replaces Flash's default colors and `:theme <preset>`
@@ -343,7 +342,7 @@ pub const UI_SCOPES: [&str; 82] = [
     "ui.search",
     "ui.yank",
     "ui.cursor-word",
-    // Panels and list panes (Stage 13a-1).
+    // Panels and list panes.
     "ui.panel.border",
     "ui.panel.title",
     "ui.panel.footer",
@@ -352,9 +351,9 @@ pub const UI_SCOPES: [&str; 82] = [
     "ui.indent-guide",
     "ui.ruler",
     "ui.whitespace",
-    // The `mark` command's default decoration (Stage 8).
+    // The `mark` command's default decoration.
     "ui.mark",
-    // The output's error lines, and the current error (Stage 11c-1).
+    // The output's error lines, and the current error.
     "ui.compile.error",
     "ui.compile.current",
     "ui.statusline",
@@ -373,7 +372,7 @@ pub const UI_SCOPES: [&str; 82] = [
     "ui.minibuffer.selected",
     // A directory's name in a file list (the explorer).
     "ui.directory",
-    // Decorations plugins draw (Stage 13c), through `scope_style`.
+    // Decorations plugins draw, through `scope_style`.
     "ui.sign.added",
     "ui.sign.changed",
     "ui.sign.removed",
@@ -386,27 +385,27 @@ pub const UI_SCOPES: [&str; 82] = [
     "ui.diagnostic.warning",
     "ui.diagnostic.info",
     "ui.diagnostic.hint",
-    // Toasts and notifications (Stage 13c D3 + rich levels).
+    // Toasts and notifications.
     "ui.toast",
     "ui.toast.info",
     "ui.toast.success",
     "ui.toast.warning",
     "ui.toast.error",
     "ui.toast.border",
-    // The todo plugin's words (Stage 13c).
+    // The todo plugin's words.
     "ui.todo",
     "ui.todo.fixme",
     "ui.todo.note",
-    // The rainbow plugin's brackets, by depth (Stage 13e).
+    // The rainbow plugin's brackets, by depth.
     "ui.rainbow.1",
     "ui.rainbow.2",
     "ui.rainbow.3",
     "ui.rainbow.4",
     "ui.rainbow.5",
     "ui.rainbow.6",
-    // Lines an agent changed (Stage 14, agent-files).
+    // Lines an agent changed (agent-files).
     "ui.sign.agent",
-    // Markdown in notes (Stage 14, the notes plugin).
+    // Markdown in notes (the notes plugin).
     "ui.notes.heading",
     "ui.notes.markup",
     "ui.notes.code",
@@ -419,7 +418,7 @@ pub const UI_SCOPES: [&str; 82] = [
     "ui.notes.tag",
     "ui.notes.quote",
     "ui.notes.done",
-    // Mail (Stage 14, the mail plugin).
+    // Mail (the mail plugin).
     "ui.mail.unread",
     "ui.mail.header",
     // Notebook cells (the jupyter plugin).
@@ -471,9 +470,9 @@ impl Theme {
         self.resolve();
     }
 
-    /// Replaces `owner`'s layer (Stage 13d D4); an empty one removes it.
-    /// A layer set again keeps its place among the others.
-    /// `base`: the base layer, under the preset, instead.
+    /// Replaces `owner`'s layer; an empty one removes it. A layer set again
+    /// keeps its place among the others. `base`: the base layer, under the
+    /// preset, instead.
     pub(crate) fn set_plugin_layer(
         &mut self,
         owner: crate::editor::Owner,
@@ -533,7 +532,9 @@ impl Theme {
             cursor_line: get("ui.cursor-line"),
             statusline: get("ui.statusline"),
             prompt: get("ui.prompt"),
-            prompt_label: self.get("ui.prompt.label").unwrap_or_else(|| get("ui.prompt")),
+            prompt_label: self
+                .get("ui.prompt.label")
+                .unwrap_or_else(|| get("ui.prompt")),
             minibuffer_selected: self.get("ui.minibuffer.selected").unwrap_or(selection),
             separator: get("ui.separator"),
             popup: get("ui.popup"),
@@ -589,8 +590,8 @@ impl fmt::Display for Color {
 mod tests {
     use super::*;
 
-    /// The yank flash fades (owner, 2026-11-30): RGB colors blend toward
-    /// what is under them; other colors and the modifiers go at half way.
+    /// The yank flash fades: RGB colors blend toward what is under them;
+    /// other colors and the modifiers go at half way.
     #[test]
     fn a_style_fades_over_another() {
         let over = Style {

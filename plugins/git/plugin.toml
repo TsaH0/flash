@@ -1,8 +1,8 @@
-# Git (Stage 13b): bundled, loaded on first use.
+# Git: bundled, loaded on first use.
 name = "git"
 api = 1
-# Its defaults grant these (design §2); [plugins.git] allow = [...] in
-# config.toml replaces them.
+# Its defaults grant these; [plugins.git] allow = [...] in config.toml
+# replaces them.
 capabilities = ["run:git", "fs.read:.", "open:."]
 commands = [
     ["git", "Toggle the git panel: status, diffs, branches, log, commit"],
@@ -18,7 +18,7 @@ commands = [
     ["git-start", "Start git's signs and branch (the status line runs it at startup)"],
 ]
 # Helix's own ]g / [g for hunks; space h for the hunk actions (space g is
-# the panel) (Stage 13e).
+# the panel).
 keys = [
     ["normal", "space g", "git"],
     ["normal", "] g", "git-hunk-next"],

@@ -2,17 +2,16 @@
 //!
 //! A [`Document`] owns its text, its revision counter, the bounded
 //! [`RevisionLog`], and the selection of every view showing it.
-//! [`Document::commit`] is the only way the text changes (PLAN 2.6, Stage
-//! 4): it validates the transaction and every view's new selection first,
-//! and only then applies the text, bumps the revision, and logs the change
-//! set. Invariant: every view's selection is valid for the text
-//! (DECISIONS 014).
+//! [`Document::commit`] is the only way the text changes: it validates the
+//! transaction and every view's new selection first, and only then applies
+//! the text, bumps the revision, and logs the change set. Invariant: every
+//! view's selection is valid for the text.
 //!
 //! Every effective commit is also recorded in the document's branching
 //! [`History`]. [`Document::undo`], [`Document::redo`], and
 //! [`Document::goto`] commit the stored change sets through the same path,
 //! so they bump the revision, enter the log, and map other views like any
-//! edit (PLAN Stage 5).
+//! edit.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -48,8 +47,8 @@ mod proptests;
 #[cfg(test)]
 mod tests;
 
-/// The line terminator a document uses for new lines. Detected at open;
-/// the text itself is never normalised (DECISIONS 003).
+/// The line terminator a document uses for new lines. Detected at open; the
+/// text itself is never normalised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineEnding {
     #[default]
@@ -160,6 +159,9 @@ pub struct Document {
     /// Per view: how many times the view's own actions changed its
     /// selection ([`Document::selection_version`]).
     selection_versions: SecondaryMap<ViewId, u64>,
+    /// What undo selects after the next change a view makes, if not the
+    /// selection just before it ([`Document::set_change_origin`]).
+    origin: Option<(ViewId, Selection)>,
     history: History,
     /// The file as last loaded or saved; `None` if not on disk yet.
     disk: Option<DiskState>,
@@ -168,17 +170,17 @@ pub struct Document {
     /// The history node whose text is on disk (or was opened).
     saved: NodeId,
     /// The history node each save in progress is writing, one entry per
-    /// save (two saves may be in flight at once; Stage 10b #6).
+    /// save (two saves may be in flight at once).
     saving: Vec<NodeId>,
-    /// Ranges that follow the text's edits (Stage 8).
+    /// Ranges that follow the text's edits.
     markers: Markers,
-    /// The document's language (detected or chosen), whether or not it
-    /// is highlighted (Stage 9; LSP keys on it too).
+    /// The document's language (detected or chosen), whether or not it is
+    /// highlighted (LSP keys on it too).
     language: Option<LanguageId>,
     /// The highlighting session (edits for the parser, cached spans), if
     /// the document is highlighted.
     syntax: Option<DocSyntax>,
-    /// The language server attachment and its change log (Stage 10).
+    /// The language server attachment and its change log.
     lsp: Option<DocLsp>,
     /// Refuses every edit and history move (the compilation output).
     read_only: bool,
@@ -246,6 +248,7 @@ impl Document {
             log: RevisionLog::new(),
             path,
             selections: SecondaryMap::new(),
+            origin: None,
             selection_versions: SecondaryMap::new(),
             disk: None,
             bom: false,
@@ -354,10 +357,9 @@ impl Document {
     /// history head and the saved node, each walked up past nodes whose
     /// change is the identity (a typing group that cancelled out: `x`, then
     /// Backspace), do not end at the same node. That covers one being an
-    /// ancestor of the other (Stage 10b) and siblings that both cancelled
-    /// out (owner review). Undoing back to the saved state makes the
-    /// document unmodified again. O(identity nodes above the two), usually
-    /// none.
+    /// ancestor of the other and siblings that both cancelled out. Undoing
+    /// back to the saved state makes the document unmodified again.
+    /// O(identity nodes above the two), usually none.
     pub fn is_modified(&self) -> bool {
         let (head, saved) = (self.history.head(), self.saved);
         head != saved && self.past_identities(head) != self.past_identities(saved)
@@ -436,8 +438,8 @@ impl Document {
         self.history.set_group_max_bytes(max);
     }
 
-    /// Ends the open undo group: the next commit starts a new undo step.
-    /// A replay's merge is not a group and stays (Stage 11b-1 T6).
+    /// Ends the open undo group: the next commit starts a new undo step. A
+    /// replay's merge is not a group and stays.
     pub fn checkpoint(&mut self) {
         self.history.close_group();
     }
@@ -590,7 +592,7 @@ impl Document {
         self.markers.add_all(&self.text, specs)
     }
 
-    /// Sets marker `id`'s decoration (Stage 13c); whether it is here.
+    /// Sets marker `id`'s decoration; whether it is here.
     pub fn set_marker_decor(&mut self, id: MarkerId, decor: crate::marker::Decor) -> bool {
         self.markers.set_decor(id, decor)
     }
@@ -626,7 +628,34 @@ impl Document {
             self.bump_selection_version(view);
         }
         self.history.close_group();
+        self.origin = None;
         Ok(())
+    }
+
+    /// Undoing the next change `view` makes selects `selection`, not what
+    /// is selected just before it: a command may move the cursor before
+    /// the typing it starts (`A` in a modal keymap). Until the text or a
+    /// selection changes.
+    pub fn set_change_origin(
+        &mut self,
+        view: ViewId,
+        selection: Selection,
+    ) -> Result<(), CommitError> {
+        if !self.selections.contains_key(view) {
+            return Err(CommitError::NoSuchView(view));
+        }
+        selection
+            .validate(&self.text)
+            .map_err(TransactionError::from)?;
+        self.origin = Some((view, selection));
+        Ok(())
+    }
+
+    /// What was selected before the change redo would make again, which is
+    /// what undoing it selects. `None` with nothing to redo.
+    pub fn redo_origin(&self) -> Option<&Selection> {
+        let next = self.history.head_node().last_child()?;
+        Some(self.history.node(next)?.before())
     }
 
     /// Commits `txn` on behalf of `view` as its own undo step, at the
@@ -716,8 +745,8 @@ impl Document {
         };
         let several = path.up.len() + path.down.len() > 1;
         // Markers and other views' selections follow each step in turn
-        // (owner audit: selections through the composed steps landed
-        // elsewhere than markers did).
+        // (selections through the composed steps landed elsewhere than
+        // markers did).
         let keep = several && (!self.markers.is_empty() || self.selections.len() > 1);
         let mut kept: Vec<ChangeSet> = Vec::new();
         if keep {
@@ -790,7 +819,13 @@ impl Document {
             Step::Record(record) if identity => Plan::Nothing {
                 keep_open: record.group,
             },
-            Step::Record(record) => self.plan_record(view, current, &origin, &changes, record)?,
+            Step::Record(record) => {
+                let before = match &self.origin {
+                    Some((v, before)) if *v == view => before,
+                    _ => current,
+                };
+                self.plan_record(view, before, &origin, &changes, record)?
+            }
         };
         // The text before, for the parser's edit points (O(1) snapshot).
         let before = self.text.clone();
@@ -832,6 +867,7 @@ impl Document {
                 });
             }
             self.log.push(self.revision, changes, before);
+            self.origin = None;
         }
         self.history.apply(plan);
         Ok(self.revision)
@@ -866,7 +902,7 @@ impl Document {
                 .map_err(unreachable_algebra)?;
             // A replay's node keeps its snapshot pane's selection: another
             // pane's commit maps it, as a live pane's would be, so it stays
-            // valid if that pane has closed (DECISIONS 078).
+            // valid if that pane has closed.
             let after = match self.history.open_replay_snapshot() {
                 Some(snapshot) if snapshot != view => {
                     head.after().map(changes).map_err(TransactionError::from)?
@@ -964,16 +1000,16 @@ impl Document {
 
     /// Appends `piece` at the end without a view and without history; maps
     /// the markers; advances the revision. Every view's selection stays
-    /// where it was, a cursor at the very end included: an output pane
-    /// does not follow its output (Stage 11c-1, Emacs's default). An empty
-    /// `piece` changes nothing.
+    /// where it was, a cursor at the very end included: an output pane does
+    /// not follow its output (Emacs's default). An empty `piece` changes
+    /// nothing.
     ///
-    /// Only for a read-only document, whose history then starts over at
-    /// the new text (as [`reset_untracked`](Self::reset_untracked)'s does):
-    /// an older node's inverse no longer fits it (owner audit: an undo
-    /// failed with a length mismatch). A writable document's history and
-    /// saved state would be wrong either way, so it refuses: a debug
-    /// assertion, nothing done in release.
+    /// Only for a read-only document, whose history then starts over at the
+    /// new text (as [`reset_untracked`](Self::reset_untracked)'s does): an
+    /// older node's inverse no longer fits it (an undo failed with a length
+    /// mismatch). A writable document's history and saved state would be
+    /// wrong either way, so it refuses: a debug assertion, nothing done in
+    /// release.
     pub(crate) fn append_untracked(&mut self, piece: &str) -> Revision {
         if !self.read_only {
             debug_assert!(false, "an untracked append to a writable document");
@@ -1116,7 +1152,7 @@ pub enum CommitError {
     Transaction(TransactionError),
     /// The document is read-only.
     ReadOnly,
-    /// The change touches a read-only range (a marker's; Stage 13c).
+    /// The change touches a read-only range (a marker's).
     ReadOnlyRange,
 }
 

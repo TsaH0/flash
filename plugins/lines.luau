@@ -1,5 +1,4 @@
--- lines: a line-wise editing mode, written entirely as a plugin (Stage
--- 12c, DECISIONS 147).
+-- lines: a line-wise editing mode, written entirely as a plugin.
 --
 -- `space l` in normal mode enters it, selecting the lines of every
 -- selection. There:

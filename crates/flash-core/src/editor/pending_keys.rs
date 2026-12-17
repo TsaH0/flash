@@ -1,6 +1,6 @@
-//! The pending-key state for plugins (Stage 13c D6): what has been typed
-//! of an unfinished key sequence and what may follow it, and the
-//! `pending` event that says when to show it.
+//! The pending-key state for plugins: what has been typed of an unfinished
+//! key sequence and what may follow it, and the `pending` event that says
+//! when to show it.
 //!
 //! A sequence pending for `which-key-ms` sends `Pending { active: true }`
 //! once. While it is shown, each key that extends it sends another at
@@ -17,6 +17,8 @@ pub struct Continuation {
     pub key: KeyEvent,
     /// The command it runs, and its doc; `None` for a prefix only.
     pub command: Option<(String, String)>,
+    /// What the command is given.
+    pub arg: Option<String>,
     /// It is itself a prefix (more keys may follow it).
     pub prefix: bool,
 }
@@ -47,6 +49,9 @@ impl Editor {
             .into_iter()
             .map(|(key, action, prefix)| Continuation {
                 key,
+                arg: action
+                    .as_ref()
+                    .and_then(|a| a.arg.as_deref().map(str::to_owned)),
                 command: action.and_then(|a| {
                     let info = self.commands.info(a.command)?;
                     Some((info.name.to_owned(), info.doc.to_owned()))
@@ -65,6 +70,11 @@ impl Editor {
             Some(OptionValue::Int(ms)) => u64::try_from(ms).unwrap_or(0) * 1_000_000,
             _ => 500_000_000,
         }
+    }
+
+    /// Whether plugins were told to show the pending sequence.
+    pub(crate) fn pending_keys_shown(&self) -> bool {
+        self.which_key.sent.is_some()
     }
 
     /// When the pending sequence is to be shown, if a hook wants it and it

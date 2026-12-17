@@ -1,5 +1,5 @@
-//! `:cd` and `:pwd` (owner 2026-12-02): Flash's working directory,
-//! changed from the command line with directory suggestions.
+//! `:cd` and `:pwd`: Flash's working directory, changed from the command
+//! line with directory suggestions.
 
 use std::path::{Path, PathBuf};
 
@@ -339,11 +339,10 @@ fn attaches(ed: &mut Editor) -> (Vec<PathBuf>, bool) {
 
 #[test]
 fn a_relative_document_attaches_by_the_editors_directory_and_cd_keeps_it_attached() {
-    // Review of DECISIONS 170: the server resolved a relative path
-    // against the process's directory, which a `:cd` finishing on the
-    // worker may already have moved; and once `:cd` anchored the
-    // document's path, any re-check saw a "new" path and reattached
-    // (diagnostics cleared, popups closed).
+    // Regression: the server resolved a relative path against the process's
+    // directory, which a `:cd` finishing on the worker may already have
+    // moved; and once `:cd` anchored the document's path, any re-check saw
+    // a "new" path and reattached (diagnostics cleared, popups closed).
     let mut ed = super::lsp_tests::lsp_editor(true);
     ed.set_working_dir(Some("/w".into()));
     let doc = ed.open(Text::from("fn x() {}\n"), Some("src/a.rs".into()));
@@ -362,10 +361,10 @@ fn a_relative_document_attaches_by_the_editors_directory_and_cd_keeps_it_attache
 
 #[test]
 fn a_reload_asked_before_a_cd_still_lands_after_it() {
-    // Stage 14's reload meets 13e's `:cd` (merge, 2026-12-03): the
-    // worker reads `a.txt` before it changes directory (jobs run in
-    // order), but `:cd` has already anchored the document's path to
-    // `/w/a.txt`; the reply's relative path must still count as its file.
+    // A reload meets a `:cd`: the worker reads `a.txt` before it changes
+    // directory (jobs run in order), but `:cd` has already anchored the
+    // document's path to `/w/a.txt`; the reply's relative path must still
+    // count as its file.
     let mut ed = editor();
     let doc = ed.view(ed.focus().unwrap()).unwrap().doc();
     ed.command_line("reload");

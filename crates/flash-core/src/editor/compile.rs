@@ -1,7 +1,6 @@
-//! The compile runner's editor side (Stage 11c-1; DECISIONS 092-094):
-//! `space x`, the read-only `*compilation*` document, recompile and stop,
-//! and its error lines with `ret`, `] q` and `[ q`, like Emacs's
-//! `M-x compile` and `next-error`.
+//! The compile runner's editor side: `space x`, the read-only
+//! `*compilation*` document, recompile and stop, and its error lines with
+//! `ret`, `] q` and `[ q`, like Emacs's `M-x compile` and `next-error`.
 //!
 //! The core runs nothing. Starting a run queues [`Request::Compile`];
 //! the frontend's runner sends the output back through
@@ -43,8 +42,8 @@ pub(crate) const COMPILATION_NAME: &str = "*compilation*";
 /// The namespace of the output's error markers.
 pub(crate) const COMPILE_NAMESPACE: &str = "compile";
 
-/// What a shell command says during a macro replay, which cannot wait
-/// for it (as tree-sitter objects, DECISIONS 079).
+/// What a shell command says during a macro replay, which cannot wait for
+/// it (as tree-sitter objects).
 pub(super) const REFUSED_IN_MACRO: &str = "shell commands do not run in macros";
 
 /// The decoration of the output's error lines, and of the current one.
@@ -823,8 +822,12 @@ impl Editor {
 pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
     (
         "compile",
-        "Run a shell command; its output fills *compilation* (space x).",
-        |ed, _| ed.compile_prompt(),
+        "Run a shell command (the argument, else one it asks for); its output \
+         fills *compilation* (space x).",
+        |ed, cx| match cx.arg {
+            Some(command) => ed.compile_command(command),
+            None => ed.compile_prompt(),
+        },
     ),
     (
         "recompile",

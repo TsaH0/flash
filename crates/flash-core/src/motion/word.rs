@@ -8,8 +8,8 @@
 // is_long_word_boundary) and helix-core/src/chars.rs (categorize_char,
 // char_is_punctuation). The full licence is in LICENSES/MPL-2.0.txt.
 
-//! Word motion (Stage 11a): Helix's word scanner, on grapheme clusters
-//! and byte offsets.
+//! Word motion: Helix's word scanner, on grapheme clusters and byte
+//! offsets.
 //!
 //! A grapheme's [`Category`] is its first char's, by Helix's rule: a line
 //! ending (`\n`, `\r`, so `\r\n` too), other whitespace, a word char
@@ -17,9 +17,9 @@
 //! and the math, currency and modifier symbols), or anything else
 //! (`Unknown`, emoji for one). Helix categorises single chars, so a
 //! combining mark splits a word there; here a whole cluster has one
-//! category. Flash's line model ends lines only at `\n` (DECISIONS 003),
-//! so the line endings are `\n` and `\r`; Helix's other Unicode line
-//! breaks are whitespace here.
+//! category. Flash's line model ends lines only at `\n`, so the line
+//! endings are `\n` and `\r`; Helix's other Unicode line breaks are
+//! whitespace here.
 //!
 //! [`word_move`] is Helix's `word_move`: the selection a normal-mode word
 //! key makes from a block cursor. [`word_start_after`] and
@@ -162,11 +162,10 @@ fn step(it: &mut Graphemes<'_>) -> Option<(G, usize)> {
 }
 
 /// `range` widened to grapheme boundaries, its direction kept: the lower
-/// end down to its cluster's start, the upper end up to its cluster's
-/// end; a point inside a cluster goes to the cluster's start. A selection
-/// can end inside a cluster (a regex search matching the `a` of a
-/// decomposed `á`); the scanner works on whole clusters (owner review of
-/// 11a). O(log n).
+/// end down to its cluster's start, the upper end up to its cluster's end;
+/// a point inside a cluster goes to the cluster's start. A selection can
+/// end inside a cluster (a regex search matching the `a` of a decomposed
+/// `á`); the scanner works on whole clusters. O(log n).
 pub fn align(text: &Text, range: Range) -> Result<Range, TextError> {
     let floor = |p: usize| -> Result<usize, TextError> {
         if text.is_grapheme_boundary(p) {

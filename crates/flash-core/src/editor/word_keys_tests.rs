@@ -1,5 +1,5 @@
-//! Stage 11a T3: the word keys in normal, extend and insert mode, by keys,
-//! checked by the selection and by what `d` deletes (design §4.2 tables).
+//! The word keys in normal, extend and insert mode, by keys, checked by the
+//! selection and by what `d` deletes.
 
 use super::test_keys::press;
 use super::*;
@@ -204,7 +204,7 @@ fn keymap_binds_the_helix_word_keys() {
     }
 }
 
-/// Owner (2026-11-21): the old command names still load, as the new ones.
+/// Owner: the old command names still load, as the new ones.
 #[test]
 fn the_old_command_names_still_load() {
     let mut ed = Editor::new(80, 24);
@@ -225,11 +225,11 @@ fn the_old_command_names_still_load() {
     assert_eq!(sel(&ed, view), (2, 0));
 }
 
-/// Owner's review of 11a (P2): a search can leave a selection whose end is
-/// inside a grapheme (`a` of a decomposed `á`). The word keys align the
-/// selection to graphemes before they scan, so `w` then `d` never splits
-/// a cluster: the whole `á` and the space go (Helix's `w` on `a b`), and
-/// no lone combining mark is left.
+/// Regression: a search can leave a selection whose end is inside a
+/// grapheme (`a` of a decomposed `á`). The word keys align the selection to
+/// graphemes before they scan, so `w` then `d` never splits a cluster: the
+/// whole `á` and the space go (Helix's `w` on `a b`), and no lone combining
+/// mark is left.
 #[test]
 fn a_search_inside_a_cluster_then_w_and_d_keeps_clusters_whole() {
     let (mut ed, doc, view) = at("a\u{301} b", (0, 1));

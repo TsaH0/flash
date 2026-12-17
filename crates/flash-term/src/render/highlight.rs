@@ -24,7 +24,7 @@ use flash_core::{Direction, DocumentId, Revision, Text, WordOccurrence};
 /// past its edge is underlined up to the edge (a longer one is cut); and
 /// before it, lines before included, so one starting before it is
 /// underlined where it shows (one starting further back is not).
-pub(super) const OVERRUN: usize = 1024;
+const OVERRUN: usize = 1024;
 
 /// What identifies a window's bytes: see the module documentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -103,9 +103,9 @@ impl Highlights {
                     } else {
                         // From up to `OVERRUN` bytes before too, so a match
                         // that starts before the window (a layout mark, a
-                        // scrolled-off row, or an earlier line: `one\ntwo`,
-                        // owner review 5) is underlined where it shows (Stage
-                        // 10b). Only matches reaching the window are kept.
+                        // scrolled-off row, or an earlier line: `one\ntwo`)
+                        // is underlined where it shows. Only matches reaching
+                        // the window are kept.
                         let from = text.floor_char_boundary(span.start.saturating_sub(OVERRUN));
                         let read = span.end.saturating_add(OVERRUN).min(text.byte_len());
                         self.bytes += read.saturating_sub(from);

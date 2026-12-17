@@ -9,7 +9,7 @@ text; the active keymap decides which key sequence asks it to.
 
 ## 1. How a frontend starts
 
-Both the [terminal](../../apps/flash/src/main.rs) and
+Both the [terminal](../../apps/flash/src/session.rs) and
 [GUI backend](../../apps/flash-gui/src/backend.rs) follow the same sequence:
 
 1. Create an `Editor` with `Editor::new_minimal(cols, rows)`. It has basic

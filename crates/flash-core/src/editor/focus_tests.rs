@@ -1,5 +1,5 @@
-//! Stage 11a T1: every focus change goes through one place, which clears
-//! a pending key sequence and the count when the focus really changes.
+//! Every focus change goes through one place, which clears a pending key
+//! sequence and the count when the focus really changes.
 
 use super::test_keys::press;
 use super::*;
@@ -111,7 +111,7 @@ fn a_trailing_key_starts_a_sequence_in_the_new_pane() {
     assert_eq!(ed.focus(), Some(b));
     assert!(fx.pending, "g waits for its second key in the new pane");
     press(&mut ed, "e");
-    // Helix's `g e` (Stage 11b-1 T3): the last line, not the empty row
-    // after a final newline.
+    // Helix's `g e`: the last line, not the empty row after a final
+    // newline.
     assert_eq!(line(&ed, b), 5, "g e ran in the new pane");
 }

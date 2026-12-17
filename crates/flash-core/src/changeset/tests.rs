@@ -338,7 +338,7 @@ fn map_sorted_errors_leave_slice_unchanged() {
     assert_eq!(out_of_bounds, [0, 99]);
 }
 
-/// PLAN Stage 2 "Known trap": composition preserves text, not positions.
+/// Composition preserves text, not positions.
 #[test]
 fn compose_loses_positions_documented() {
     let a = ChangeSet::from_edits(3, [(1..1, "Z")]).unwrap(); // abc -> aZbc
@@ -354,8 +354,8 @@ fn compose_loses_positions_documented() {
     assert_eq!(composed, 1); // before 'Z': the composed replacement starts here
 }
 
-/// A range mapped with start `After` and end `Before` (PLAN Stage 3: a
-/// non-empty range does not absorb text inserted at its edges).
+/// A range mapped with start `After` and end `Before` (a non-empty range
+/// does not absorb text inserted at its edges).
 fn map_range(c: &ChangeSet, r: std::ops::Range<usize>) -> std::ops::Range<usize> {
     c.map_pos(r.start, After).unwrap()..c.map_pos(r.end, Before).unwrap()
 }
@@ -418,7 +418,7 @@ fn map_untouched_keeps_a_prefix_only_if_nothing_touched_it() {
     // after it does not.
     assert_eq!(c(&[(3..3, "x")]).map_untouched(3, 3), None);
     assert_eq!(c(&[(3..4, "")]).map_untouched(3, 3), Some((3, 3)));
-    // Owner audit: a replacement there is a delete then an insert at the
+    // Regression: a replacement there is a delete then an insert at the
     // start: touched, as the insert alone is (it gave `Some((3, 3))`).
     assert_eq!(c(&[(3..4, "xyz")]).map_untouched(3, 3), None);
     assert_eq!(c(&[(0..0, "x")]).map_untouched(0, 0), None);
@@ -427,9 +427,8 @@ fn map_untouched_keeps_a_prefix_only_if_nothing_touched_it() {
     assert_eq!(c(&[]).map_untouched(5, 3), None);
 }
 
-/// Stage 10b D14: a text edit that fails after validation (a bug) is
-/// reported as what it is, not as a length mismatch with unrelated
-/// numbers.
+/// A text edit that fails after validation (a bug) is reported as what it
+/// is, not as a length mismatch with unrelated numbers.
 #[test]
 fn an_internal_error_says_what_failed() {
     let e = ChangeSetError::Internal(crate::TextError::InvertedRange { start: 7, end: 3 });

@@ -1,5 +1,5 @@
-//! The syntax worker thread (PLAN Stage 9): one latest-wins slot per
-//! document, results delivered with the revision they are for.
+//! The syntax worker thread: one latest-wins slot per document, results
+//! delivered with the revision they are for.
 //!
 //! A job for a document replaces one for it that has not started and
 //! concatenates their edits ([`Edits::then`]), so the worker's tree never
@@ -128,19 +128,18 @@ impl Drop for SyntaxWorker {
 /// reset if `new` does not start where `old` ends).
 pub(crate) fn merge(old: SyntaxJob, new: SyntaxJob) -> SyntaxJob {
     let continues = matches!(&new.edits, Edits::Incremental { base, .. } if *base == old.revision);
-    // A later highlight job keeps an object query still unanswered
-    // (Stage 11b-2), but only at its own revision: the query's ranges are
-    // offsets in that text, and the editor drops an answer for another
-    // (owner audit).
+    // A later highlight job keeps an object query still unanswered, but
+    // only at its own revision: the query's ranges are offsets in that
+    // text, and the editor drops an answer for another.
     let objects = new
         .objects
         .clone()
         .or_else(|| old.objects.clone().filter(|_| old.revision == new.revision));
     // An object job asks for no windows; the highlight job it replaces
     // still needs its own, or they never arrive (the editor counts them as
-    // asked for; independent review of `879ec5b`). They are moved through
-    // the edits between the two texts and kept on character boundaries
-    // (owner audit: only clamped, they could cut a character).
+    // asked for). They are moved through the edits between the two texts
+    // and kept on character boundaries (only clamped, they could cut a
+    // character).
     let windows = if new.windows.is_empty() {
         let edits = match (&new.edits, continues) {
             (Edits::Incremental { edits, .. }, true) => edits.as_slice(),

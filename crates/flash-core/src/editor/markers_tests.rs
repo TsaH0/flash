@@ -1,4 +1,4 @@
-//! Stage 8: markers through the editor (namespaces, owners, commands).
+//! Markers through the editor (namespaces, owners, commands).
 
 use super::*;
 use crate::marker::{MarkerSpec, Namespace};
@@ -172,9 +172,8 @@ fn mark_and_mark_clear() {
     assert!(ed.document(doc).unwrap().markers().is_empty());
 }
 
-/// Follow-up review (Stage 8 note): a marker handle from one document
-/// never resolves in another, even though each document keeps its own
-/// store.
+/// A marker handle from one document never resolves in another, even though
+/// each document keeps its own store.
 #[test]
 fn a_marker_id_does_not_resolve_in_another_document() {
     let mut ed = Editor::new(40, 10);
@@ -212,12 +211,12 @@ fn clearing_an_owners_markers_keeps_its_namespaces() {
     assert_eq!(ed.namespace("spell"), Some(ns));
 }
 
-/// Review (Stage 8): the `mark` namespace is registered by the built-ins
-/// only on the first `mark`, so another owner can register the name
-/// first. `mark-clear` then clears that owner's markers (it clears
-/// whatever namespace is called "mark"), and `mark` stops working.
+/// Review: the `mark` namespace is registered by the built-ins only on the
+/// first `mark`, so another owner can register the name first. `mark-clear`
+/// then clears that owner's markers (it clears whatever namespace is called
+/// "mark"), and `mark` stops working.
 #[test]
-fn review_mark_clear_leaves_another_owners_mark_namespace_alone() {
+fn mark_clear_leaves_another_owners_mark_namespace_alone() {
     let (mut ed, doc, view) = editor("one two three");
     let plugin = Owner(10);
     // Adapted with the fix: the built-ins own "mark" from the start, so

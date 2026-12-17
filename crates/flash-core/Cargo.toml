@@ -4,20 +4,25 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Flash editing core: text storage, editing algebra, documents, history"
 
 [features]
 # Exposes `flash_core::internals` (raw Text mutators) for benchmarks only.
 # Editor code must never enable this: document text changes go through
-# transactions (docs/PLAN.md 2.2, 2.6).
+# transactions.
 internals = []
-# Forwards crop's UTF-16 metric so its overhead can be measured (PLAN 2.3).
+# Forwards crop's UTF-16 metric so its overhead can be measured.
 utf16 = ["crop/utf16-metric"]
 # Test-only: tiny rope leaves so small inputs build multi-leaf trees and
 # exercise chunk-boundary code paths.
 small-chunks = ["crop/small_chunks"]
 # Exposes `flash_core::fuzzing` for the cargo-fuzz crate in `fuzz/`.
 fuzzing = ["dep:arbitrary"]
+
+[lints]
+workspace = true
 
 [dependencies]
 crop.workspace = true
@@ -29,18 +34,18 @@ unicode-general-category.workspace = true
 compact_str.workspace = true
 # Inline storage for the common single-range selection.
 smallvec.workspace = true
-# Generational IDs for documents and views (PLAN Stage 4).
+# Generational IDs for documents and views.
 slotmap.workspace = true
 rustc-hash.workspace = true
 memchr.workspace = true
-# Serialisable input events for trace record and replay (PLAN Stage 4).
+# Serialisable input events for trace record and replay.
 serde.workspace = true
 serde_json.workspace = true
 # Display columns for vertical motion and rendering.
 unicode-width.workspace = true
-# Regex over the rope for selection commands and search (PLAN Stage 7).
+# Regex over the rope for selection commands and search.
 regex-cursor.workspace = true
-# The config file and the embedded default config (PLAN 2.11).
+# The config file and the embedded default config.
 toml.workspace = true
 arbitrary = { workspace = true, optional = true }
 
@@ -50,7 +55,7 @@ arbitrary = { workspace = true, optional = true }
 rustix.workspace = true
 
 [dev-dependencies]
-# The pickers' ranking (Stage 11c-2): the tests play the binary's worker.
+# The pickers' ranking: the tests play the binary's worker.
 flash-pick.workspace = true
 # The fuzz entry point is also driven by a stable test (src/fuzzing.rs).
 arbitrary.workspace = true

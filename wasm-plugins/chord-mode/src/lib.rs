@@ -63,8 +63,16 @@ const INSERT_BINDS: &[(&str, &str)] = &[
 
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_init() -> i32 {
-    d::register_command("chord-kill-line", "Kill text from cursor to end of line", CMD_KILL_LINE);
-    d::register_command("chord-yank", "Yank text from the kill register at cursor", CMD_YANK);
+    d::register_command(
+        "chord-kill-line",
+        "Kill text from cursor to end of line",
+        CMD_KILL_LINE,
+    );
+    d::register_command(
+        "chord-yank",
+        "Yank text from the kill register at cursor",
+        CMD_YANK,
+    );
 
     // A plugin has one layer per mode (each flush replaces it), and a layer
     // naming a command that is not loaded is refused whole. So `C-x b`, a

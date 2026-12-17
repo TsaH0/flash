@@ -11,13 +11,13 @@ use tree_sitter::{Node, Query, QueryCursor, QueryCursorOptions, QueryCursorState
 /// In-progress matches a query cursor keeps at first (Tree-sitter drops
 /// the oldest beyond it; highlighting a window usually needs few at once).
 const MATCH_LIMIT: u32 = 256;
-/// The largest limit a window is retried with (Stage 10b): each retry
-/// multiplies the limit by [`LIMIT_STEP`]. Past it, what was found is kept.
+/// The largest limit a window is retried with: each retry multiplies the
+/// limit by [`LIMIT_STEP`]. Past it, what was found is kept.
 const MAX_MATCH_LIMIT: u32 = 1 << 17;
 const LIMIT_STEP: u32 = 8;
 
-/// A query cursor's progress check: stops the query once `cancel` is set
-/// (a closed document, a stopping worker; owner syntax review).
+/// A query cursor's progress check: stops the query once `cancel` is set (a
+/// closed document, a stopping worker).
 pub(crate) fn stop_on(
     cancel: &AtomicBool,
 ) -> impl FnMut(&QueryCursorState) -> ControlFlow<()> + '_ {
@@ -55,7 +55,7 @@ pub(crate) fn highlight(
         }
         // A window with more matches in progress at once than the limit
         // (deeply nested code) would silently lose some: it is run again
-        // with a larger limit (Stage 10b).
+        // with a larger limit.
         let mut limit = MATCH_LIMIT;
         loop {
             captures.clear();
@@ -123,7 +123,7 @@ pub(crate) fn precedence(pattern_index: usize) -> u32 {
 pub fn flatten(captures: &mut Vec<(usize, usize, u32, u32)>) -> Vec<Span> {
     captures.retain(|c| c.0 < c.1);
     // The capture index last, so one node captured twice by one pattern
-    // keeps the same capture every time (owner audit).
+    // keeps the same capture every time.
     captures.sort_unstable_by(|a, b| {
         a.0.cmp(&b.0)
             .then(b.1.cmp(&a.1))

@@ -1,15 +1,15 @@
-//! Language servers through the editor (PLAN Stage 10): which server a
-//! document is attached to, and the requests that attach, sync and
-//! detach it. The transport is `flash-lsp`'s; this is plain data.
+//! Language servers through the editor: which server a document is attached
+//! to, and the requests that attach, sync and detach it. The transport is
+//! `flash-lsp`'s; this is plain data.
 //!
 //! A document is attached when the `lsp` option is on, it has a path (a
 //! server names documents by file URI) and a language, and a server is
-//! configured for that language (`[languages.<name>] language-servers`,
-//! the first one: one server per language in this stage). Its language
-//! is the detected or chosen one whatever its highlighting (`syntax` off
-//! and `syntax-max-bytes` do not detach it). A change of language, of
-//! path (save-as), of the option, or of the configuration detaches it
-//! and attaches it again as it should be.
+//! configured for that language (`[languages.<name>] language-servers`, the
+//! first one: one server per language). Its language is the detected or
+//! chosen one whatever its highlighting (`syntax` off and
+//! `syntax-max-bytes` do not detach it). A change of language, of path
+//! (save-as), of the option, or of the configuration detaches it and
+//! attaches it again as it should be.
 
 use std::path::PathBuf;
 
@@ -45,8 +45,7 @@ pub(crate) struct PendingCall {
     mode: ModeId,
     /// The byte start of the word before `at` when `kind == Completion`.
     word_start: usize,
-    /// A workspace symbol call's picker and the source its answer fills
-    /// (Stage 11c-2).
+    /// A workspace symbol call's picker and the source its answer fills.
     picker: Option<(crate::picker::PickerId, u64)>,
 }
 
@@ -150,7 +149,7 @@ impl Editor {
         // resolve a relative path against the process's, which a `:cd`
         // finishing on the I/O worker may already have moved; and `:cd`
         // anchors the document's path to this same absolute one, so the
-        // attachment is not seen as moved (review of DECISIONS 170).
+        // attachment is not seen as moved.
         let wanted = match (&language, document.path(), self.lsp_enabled(doc)) {
             (Some(language), Some(path), true) => self
                 .lsp_servers_for(language)
@@ -163,8 +162,8 @@ impl Editor {
             .lsp_state()
             .map(|l| (l.config.clone(), l.path.clone(), l.language.clone()));
         // The whole configuration: a changed command, args or roots is a
-        // different server (Stage 10b). The path and the language: a
-        // different attachment, maybe on the same server (owner review).
+        // different server. The path and the language: a different
+        // attachment, maybe on the same server.
         let same = match (&wanted, &current) {
             (Some((server, path)), Some((config, at, was))) => {
                 server == config && path == at && language.as_ref() == Some(was)
@@ -177,8 +176,8 @@ impl Editor {
         }
         if current.is_some() {
             // A reattach moves the document itself (on the same server if
-            // it can, so a save-as does not restart it; Stage 10b): only
-            // a document leaving its server is detached.
+            // it can, so a save-as does not restart it): only a document
+            // leaving its server is detached.
             if wanted.is_none() {
                 self.requests.push(Request::LspDetach { doc });
             }
@@ -294,15 +293,15 @@ impl Editor {
 
     /// Installs a diagnostics batch as markers in the `lsp` namespace,
     /// replacing the document's previous ones, if it is current: the
-    /// document is attached, the batch is from its server session, and
-    /// for its current revision (owner decision: version-matched only).
-    /// Each marker does not grow at its edges and is removed when its text
-    /// is deleted; it is drawn in `diagnostic.<severity>`. At most
-    /// [`MAX_DIAGNOSTICS`] are kept (the transport caps them too).
+    /// document is attached, the batch is from its server session, and for
+    /// its current revision (version-matched only). Each marker does not
+    /// grow at its edges and is removed when its text is deleted; it is
+    /// drawn in `diagnostic.<severity>`. At most [`MAX_DIAGNOSTICS`] are
+    /// kept (the transport caps them too).
     ///
-    /// While a view of the document is in an insert mode, the batch is
-    /// held instead, and shown when none is (owner, 2026-11-30: a word
-    /// being typed turned red at each prefix; Neovim's default).
+    /// While a view of the document is in an insert mode, the batch is held
+    /// instead, and shown when none is (a word being typed turned red at
+    /// each prefix; Neovim's default).
     pub fn lsp_diagnostics(&mut self, batch: Diagnostics) -> Effects {
         let Some(document) = self.documents.get(batch.doc) else {
             return Effects::default();
@@ -338,7 +337,7 @@ impl Editor {
         for (i, d) in batch.items.into_iter().take(n).enumerate() {
             let decoration = Some(self.scope(d.severity.scope()));
             // On character boundaries (start back, end on), so one bad
-            // range from a server does not refuse the batch (owner audit).
+            // range from a server does not refuse the batch.
             let start = text.floor_char_boundary(d.start.min(len));
             let mut end = d.end.clamp(start, len);
             while !text.is_char_boundary(end) {
@@ -355,7 +354,7 @@ impl Editor {
             messages.push((d.severity, d.message));
         }
         // The old ones are removed only once the new ones are in: a batch
-        // that is refused leaves them (owner audit).
+        // that is refused leaves them.
         let old: Vec<_> = self
             .documents
             .get(batch.doc)
@@ -448,9 +447,8 @@ impl Editor {
     }
 
     /// `doc`'s diagnostics as they stand now (their markers mapped through
-    /// the edits since), by start: (start, end, severity, message). At
-    /// most [`MAX_DIAGNOSTICS`](crate::lsp::MAX_DIAGNOSTICS) (Stage 13c,
-    /// for plugins).
+    /// the edits since), by start: (start, end, severity, message). At most
+    /// [`MAX_DIAGNOSTICS`](crate::lsp::MAX_DIAGNOSTICS) (for plugins).
     pub fn diagnostics_of(&self, doc: DocumentId) -> Vec<(usize, usize, Severity, &str)> {
         let mut out = Vec::new();
         let (Some(ns), Some(document)) = (self.namespace(LSP_NAMESPACE), self.documents.get(doc))
@@ -598,14 +596,14 @@ impl Editor {
     }
 }
 
-// ---- calls, replies, the popup (Stage 10.4) ----
+// ---- calls, replies, the popup ----
 
 impl Editor {
     /// Asks `view`'s document's server `kind` at the primary cursor. The
     /// document's pending changes are queued first, so the server has the
     /// call's revision when the call arrives. A new call replaces the
     /// outstanding one (its reply is then dropped). Completion is refused
-    /// for several cursors (owner).
+    /// for several cursors.
     pub(crate) fn lsp_request(&mut self, view: ViewId, kind: CallKind) -> Effects {
         self.lsp_request_as(view, kind, false)
     }
@@ -690,8 +688,7 @@ impl Editor {
     /// Uses the answer to the outstanding call if it is still current: the
     /// same server session, and the document at the call's revision; hover
     /// and completion also need the call's view focused and its primary
-    /// cursor where it was (owner). Anything else is dropped, never
-    /// remapped.
+    /// cursor where it was. Anything else is dropped, never remapped.
     pub fn lsp_reply(&mut self, reply: Reply) -> Effects {
         self.lsp_reply_outcome(reply).0
     }
@@ -702,12 +699,12 @@ impl Editor {
         if self.lsp_resolve.iter().any(|r| r.id == reply.id) {
             return self.handle_resolve_reply(reply);
         }
-        // A plugin's call is answered to its task (Stage 13c).
+        // A plugin's call is answered to its task.
         let Some(reply) = self.plugin_lsp_reply(reply) else {
             return (Effects::default(), ReplyOutcome::Stale);
         };
         // The answer acts with the authority of whoever asked: a plugin's
-        // definition opens no file (owner review of 12c).
+        // definition opens no file.
         let asker = self.plugins.lsp_call;
         self.acting_as(asker, |ed| ed.lsp_reply_as_asked(reply))
     }
@@ -1107,7 +1104,10 @@ impl Editor {
     /// resolve (for the selected item) is kept at a time; resolves whose
     /// item was accepted (`apply_on_arrive`) are kept until answered.
     /// Returns whether a request was queued.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of the request it records"
+    )]
     fn send_completion_resolve(
         &mut self,
         view: ViewId,
@@ -1296,16 +1296,16 @@ impl Editor {
         }
     }
 
-    /// Inserts the selected completion item: it replaces its edit range,
-    /// or the word before the cursor, as one transaction with checkpoints
-    /// on both sides, so one undo removes it (owner). The list closes.
+    /// Inserts the selected completion item: it replaces its edit range, or
+    /// the word before the cursor, as one transaction with checkpoints on
+    /// both sides, so one undo removes it. The list closes.
     pub(crate) fn completion_accept(&mut self) -> Effects {
         if self.popup().is_none() {
             return Effects::default();
         }
         let popup = self.popup.take().expect("checked current popup");
-        // The accepted text is not typing: no automatic ask after it
-        // (review of `411cae1`: the next `ret` accepted a second item).
+        // The accepted text is not typing: no automatic ask after it (the
+        // next `ret` accepted a second item).
         self.completion_accepted = true;
         let fx = Effects {
             popup: true,
@@ -1455,7 +1455,7 @@ impl Editor {
             self.push_jump(view);
         }
         // Supersedes a load still under way for an older jump or error
-        // visit (owner review 5).
+        // visit.
         self.navigation += 1;
         self.lsp_goto = None;
         let open = location.open.and_then(|(doc, revision, offset)| {
@@ -1620,7 +1620,7 @@ impl Editor {
     }
 }
 
-/// Which diagnostic a jump goes to (Stage 11b-2).
+/// Which diagnostic a jump goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiagnosticJump {
     First,

@@ -14,7 +14,6 @@ pub const SURFACE_ELEVATED_SRGB: [u8; 3] = [0x1d, 0x22, 0x33];
 pub const SURFACE_BORDER_SRGB: [u8; 3] = [0x31, 0x38, 0x54];
 
 pub const ACCENT_SRGB: [u8; 3] = [0x7a, 0xa2, 0xf7];
-pub const ACCENT_CYAN_SRGB: [u8; 3] = [0x7d, 0xcf, 0xff];
 pub const ACCENT_GREEN_SRGB: [u8; 3] = [0x9e, 0xce, 0x6a];
 pub const ACCENT_YELLOW_SRGB: [u8; 3] = [0xe0, 0xaf, 0x68];
 pub const ACCENT_RED_SRGB: [u8; 3] = [0xf7, 0x76, 0x8e];

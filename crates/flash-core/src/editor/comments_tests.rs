@@ -1,5 +1,5 @@
-//! Stage 11b-2 T5: comment toggles (`C-c`, `space c`, `space A-c`), as
-//! Helix 25.07.1's `toggle_line_comments` (`core-comment.rs.txt:40-120`).
+//! Comment toggles (`C-c`, `space c`, `space A-c`), as Helix 25.07.1's
+//! `toggle_line_comments` (`helix-core/src/comment.rs:40-120`).
 
 use super::test_keys::{covers, press};
 use super::*;
@@ -57,7 +57,7 @@ fn comments_go_at_the_smallest_indent_and_blank_lines_stay() {
 #[test]
 fn uncommenting_removes_each_lines_own_token() {
     // Helix removes at the smallest indent, cutting the deeper line's
-    // indent; Flash removes each line's token where it is (DECISIONS 083).
+    // indent; Flash removes each line's token where it is.
     assert_eq!(toggled("  // a\n    // b\n", "C-c"), "  a\n    b\n");
 }
 
@@ -170,22 +170,22 @@ fn join_uses_a_configured_token() {
     assert_eq!(text(&ed, v), "-- a b\n");
 }
 
-/// Implementer review: a line starting with a multi-byte char shorter
-/// than the token's bytes from a boundary (`日` is 3 bytes, `//` is 2)
-/// sliced inside the char and panicked.
+/// Regression: a line starting with a multi-byte char shorter than the
+/// token's bytes from a boundary (`日` is 3 bytes, `//` is 2) sliced inside
+/// the char and panicked.
 #[test]
-fn review_a_line_of_wide_chars_is_commented_without_a_panic() {
+fn a_line_of_wide_chars_is_commented_without_a_panic() {
     assert_eq!(toggled("日本\n", "C-c"), "// 日本\n");
     assert_eq!(toggled("// 日本\n", "C-c"), "日本\n");
     assert_eq!(toggled("  é\n", "C-c"), "  // é\n");
 }
 
-/// Review of `8fb3eda` (Low): `comment-token = ' //'` was accepted, but a
-/// token is matched at the first non-blank, so `C-c C-c` added it twice.
-/// A token with blanks at either end is a config error; the toggle round
-/// trips with every token the config accepts.
+/// Regression: `comment-token = ' //'` was accepted, but a token is matched
+/// at the first non-blank, so `C-c C-c` added it twice. A token with blanks
+/// at either end is a config error; the toggle round trips with every token
+/// the config accepts.
 #[test]
-fn review_a_token_with_edge_blanks_is_refused() {
+fn a_token_with_edge_blanks_is_refused() {
     for token in [" //", "// ", "\t#"] {
         let (mut ed, _) = editor("x\n", Some("a.rs"));
         ed.load_config(
@@ -214,11 +214,11 @@ fn review_a_token_with_edge_blanks_is_refused() {
     }
 }
 
-/// Review of `411cae1` (Low): `comment-token = "//\n//"` was accepted; a
-/// line token cannot hold a line break (toggling twice added lines). No
-/// control characters at all.
+/// Regression: `comment-token = "//\n//"` was accepted; a line token cannot
+/// hold a line break (toggling twice added lines). No control characters at
+/// all.
 #[test]
-fn review_a_token_with_a_line_break_is_refused() {
+fn a_token_with_a_line_break_is_refused() {
     for token in ["//\n//", "a\rb", "#\tx"] {
         let (mut ed, _) = editor("x\n", Some("a.rs"));
         ed.load_config(

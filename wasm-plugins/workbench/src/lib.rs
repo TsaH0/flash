@@ -79,7 +79,9 @@ pub extern "C" fn flash_on_command(id: u32, _arg_ptr: i32, _arg_len: i32) -> i32
                     offset = abs + needle.len();
                 }
             }
-            d::set_message(&format!("workbench: highlighted {count} TODO/FIXME markers"));
+            d::set_message(&format!(
+                "workbench: highlighted {count} TODO/FIXME markers"
+            ));
             0
         }
         CMD_CLEAR_TODOS => {

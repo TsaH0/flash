@@ -56,12 +56,11 @@ fn position((line, character): (u32, u32)) -> Value {
 }
 
 /// `change` as `contentChanges`, last edit first, ranges in `enc` against
-/// the text before it. An edit that starts or ends inside a CRLF is
-/// widened over the whole CRLF, the kept CR or LF sent again with its
-/// text, so a server that follows the protocol's line rule ends up with
-/// the editor's text (Stage 10b). O(edits · (log n + their lines'
-/// prefixes)); O(edits · n) with `lone_cr` (the text before has a lone
-/// CR: [`Change::before_lone_crs`]).
+/// the text before it. An edit that starts or ends inside a CRLF is widened
+/// over the whole CRLF, the kept CR or LF sent again with its text, so a
+/// server that follows the protocol's line rule ends up with the editor's
+/// text. O(edits · (log n + their lines' prefixes)); O(edits · n) with
+/// `lone_cr` (the text before has a lone CR: [`Change::before_lone_crs`]).
 pub fn content_changes(change: &Change, enc: Encoding, lone_cr: bool) -> Vec<Value> {
     let before: &Text = &change.before;
     edits(change)
@@ -195,9 +194,9 @@ mod tests {
     }
 
     #[test]
-    fn review_a_lone_cr_ends_a_line_for_the_server() {
-        // Owner review 5: in `foo\rbar` the start of `bar` was sent as
-        // (0, 4); a lone CR ends a line in the protocol, so it is (1, 0).
+    fn a_lone_cr_ends_a_line_for_the_server() {
+        // Regression: in `foo\rbar` the start of `bar` was sent as (0, 4);
+        // a lone CR ends a line in the protocol, so it is (1, 0).
         let c = change("foo\rbar", &[(4..4, "X")]);
         for enc in [Encoding::Utf8, Encoding::Utf16] {
             let changes = content_changes(&c, enc, has_lone_cr(&c.before));
@@ -320,11 +319,10 @@ mod tests {
         }
     }
 
-    /// Stage 10b (Stage 10 review): an edit that starts or ends between a
-    /// CRLF's CR and LF has no position a spec-following server can take
-    /// (it clamps to the line's end, before the CR). The change is widened
-    /// over the whole CRLF, with the kept byte sent again, so the server's
-    /// text stays the editor's.
+    /// An edit that starts or ends between a CRLF's CR and LF has no
+    /// position a spec-following server can take (it clamps to the line's
+    /// end, before the CR). The change is widened over the whole CRLF, with
+    /// the kept byte sent again, so the server's text stays the editor's.
     #[test]
     fn edits_inside_a_crlf_keep_a_spec_server_in_step() {
         type Edits<'a> = &'a [(std::ops::Range<usize>, &'a str)];

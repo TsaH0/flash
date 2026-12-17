@@ -271,9 +271,9 @@ proptest! {
 }
 
 proptest! {
-    /// Stage 11c-1: `line_ranges` gives each line what `line_range` gives
-    /// it (`None` past the last line), for ascending lines with repeats
-    /// and gaps, across rope leaves.
+    /// `line_ranges` gives each line what `line_range` gives it (`None`
+    /// past the last line), for ascending lines with repeats and gaps,
+    /// across rope leaves.
     #[test]
     fn line_ranges_match_line_range(
         s in prop_oneof![text_strategy(40), text_strategy(400)],

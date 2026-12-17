@@ -1,7 +1,7 @@
-//! Plugin secrets (Stage 13d D1): `[secrets]` says where a value is (an
-//! environment variable, or the first line of a file); a `secret:<name>`
-//! grant lets a plugin read it, when it asks, here. The value goes only to
-//! the asking task: no message, error or log line here holds it.
+//! Plugin secrets: `[secrets]` says where a value is (an environment
+//! variable, or the first line of a file); a `secret:<name>` grant lets a
+//! plugin read it, when it asks, here. The value goes only to the asking
+//! task: no message, error or log line here holds it.
 
 use std::fs;
 use std::io::Read;

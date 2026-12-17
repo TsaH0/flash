@@ -1,7 +1,7 @@
-//! PLAN Stage 7: key resolution allocates nothing, and neither does a
-//! normal-mode motion key through `Editor::handle` (resolution, command,
-//! mode minimum, hooks, scroll). Counted with a global allocator that
-//! counts on this thread only while enabled.
+//! Key resolution allocates nothing, and neither does a normal-mode motion
+//! key through `Editor::handle` (resolution, command, mode minimum, hooks,
+//! scroll). Counted with a global allocator that counts on this thread only
+//! while enabled.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -98,7 +98,7 @@ fn key_resolution_and_normal_motions_allocate_nothing() {
         });
         assert_eq!(n, 0, "allocations handling {k:?} 50 times in normal mode");
     }
-    // Insert mode's point motions too (the Stage 6 keys).
+    // Insert mode's point motions too.
     press(&mut ed, "i");
     for k in ["right", "left", "down", "up", "right"] {
         press(&mut ed, k);

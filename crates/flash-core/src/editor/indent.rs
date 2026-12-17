@@ -1,7 +1,6 @@
-//! Insert mode's indentation (owner request 2026-11-30, DECISIONS 165):
-//! Enter, `o`/`O`, `c` on whole lines, Tab, Backspace and typed closing
-//! brackets, by the rules of [`crate::indent`]. With `auto-indent` off
-//! these keys do what they did before.
+//! Insert mode's indentation: Enter, `o`/`O`, `c` on whole lines, Tab,
+//! Backspace and typed closing brackets, by the rules of [`crate::indent`].
+//! With `auto-indent` off these keys do what they did before.
 
 use crate::indent::{self, HeadEdit, IndentStyle};
 use crate::text::Text;
@@ -35,7 +34,7 @@ impl Editor {
 
     /// `view`'s indent unit, when `auto-indent` is on.
     fn auto_unit(&self, view: ViewId) -> Option<(IndentStyle, String)> {
-        // The option first: detecting reads up to 1000 lines (review of 13e).
+        // The option first: detecting reads up to 1000 lines.
         if !self.auto_indent(view) {
             return None;
         }
@@ -160,7 +159,7 @@ impl Editor {
         Some(self.edit(view, true, |t, sel, _| {
             Transaction::at_heads(t, sel, |r| {
                 let h = r.head();
-                let next = crate::textobject::pairs::char_at(t, h);
+                let next = t.char_at(h);
                 if pairs && next == Some(c) && t.is_grapheme_boundary(h + 1) {
                     return Ok(HeadEdit {
                         from: h,

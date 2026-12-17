@@ -1,4 +1,4 @@
-//! Stage 13b T1: plugin programs.
+//! Plugin programs.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

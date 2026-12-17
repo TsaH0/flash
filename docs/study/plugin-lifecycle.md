@@ -34,7 +34,7 @@ lazily through commands, keys, or other declared triggers. A matching
 editable package in `plugins/` under the config directory can replace a
 bundled one. An extra Luau package in that directory does not load just
 because it is there; load it from `init.luau` or with `:plugin-load`.
-See [Luau packages](../reference/plugins.md#packages-bundled-plugins-and-lazy-loading-stage-13a).
+See [Luau packages](../reference/plugins.md#packages-bundled-plugins-and-lazy-loading).
 
 ## Trace `Space f` from key to picker
 
@@ -46,7 +46,7 @@ With the default bundle in normal mode, press `Space f`. Follow the call chain:
 2. When input resolves to `pick-files`, the WASM host dispatches the module's
    `flash_on_command`. The callback asks the
    [SDK](../../crates/flash-wasm-sdk/src/lib.rs) to `open_picker("files")`.
-3. The [`open_picker` host import](../../crates/flash-wasm/src/lib.rs) maps
+3. The [`open_picker` host import](../../crates/flash-wasm/src/host/pickers.rs) maps
    that request to the native `picker-files` command. The
    [core picker](../../crates/flash-core/src/editor/picker.rs) opens a picker
    and queues `Request::PickerWalk` for the application.

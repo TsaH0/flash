@@ -1,4 +1,4 @@
-//! Command overrides (Stage 12c T1, DECISIONS 138).
+//! Command overrides.
 
 use super::*;
 use crate::{Event, Range, Selection, Text, parse_sequence};
@@ -230,7 +230,7 @@ fn keys_bound_during_an_override_outlive_it() {
 }
 
 /// Any whitespace separates a binding's command from its argument
-/// (owner audit 2026-11-29: `"count\t3"` was an unknown command).
+/// (`"count\t3"` was an unknown command).
 #[test]
 fn a_tab_separates_a_bindings_argument() {
     let (mut ed, _) = editor("abcdef");
@@ -249,9 +249,8 @@ fn a_tab_separates_a_bindings_argument() {
 }
 
 /// A key bound to a name holds its stack's bottom; when the bottom (a
-/// plugin's command) goes while another plugin's override of it stays,
-/// the key runs the override, not a removed command (owner audit
-/// 2026-11-29; a 12c deferred minor).
+/// plugin's command) goes while another plugin's override of it stays, the
+/// key runs the override, not a removed command.
 #[test]
 fn a_key_follows_its_name_when_the_bottom_of_the_stack_goes() {
     let (mut ed, _) = editor("abc");

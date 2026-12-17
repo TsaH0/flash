@@ -4,6 +4,17 @@
 //! `cargo build --target wasm32-unknown-unknown --release`
 //!
 //! The resulting `.wasm` file can be loaded directly by Flash.
+//!
+//! # Safety
+//!
+//! The wrappers here are safe to call. Every host import takes plain numbers
+//! or the address and length of a buffer that the calling wrapper borrows for
+//! the whole call, and the host checks both against the guest's memory.
+
+#![expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "every block relies on the one contract in the crate's documentation"
+)]
 
 use serde::{Deserialize, Serialize};
 
@@ -206,6 +217,85 @@ unsafe extern "C" {
     fn host_claim_saves(doc_id: i64) -> i64;
     #[link_name = "release_saves"]
     fn host_release_saves(doc_id: i64) -> i32;
+    #[link_name = "read_key"]
+    fn host_read_key(ptr: i32, len: i32) -> i32;
+    #[link_name = "read_line"]
+    fn host_read_line(
+        label_ptr: i32,
+        label_len: i32,
+        init_ptr: i32,
+        init_len: i32,
+        ptr: i32,
+        len: i32,
+    ) -> i32;
+    #[link_name = "stop_replay"]
+    fn host_stop_replay();
+    #[link_name = "change_origin_set"]
+    fn host_change_origin_set(ptr: i32, len: i32) -> i32;
+    #[link_name = "redo_origin"]
+    fn host_redo_origin() -> i32;
+    #[link_name = "track_ranges"]
+    fn host_track_ranges(ptr: i32, len: i32) -> i32;
+    #[link_name = "tracked_range"]
+    fn host_tracked_range(i: i32, out: i32) -> i32;
+    #[link_name = "buffer_id"]
+    fn host_buffer_id() -> i64;
+    #[link_name = "indent_unit"]
+    fn host_indent_unit(out: i32, cap: i32) -> i32;
+    #[link_name = "command_count"]
+    fn host_command_count() -> i32;
+    #[link_name = "command_register"]
+    fn host_command_register() -> i32;
+    #[link_name = "register_pieces"]
+    fn host_register_pieces(name: i32, out_ptr: i32, out_cap: i32) -> i32;
+    #[link_name = "set_register_pieces"]
+    fn host_set_register_pieces(name: i32, ptr: i32, len: i32) -> i32;
+    #[link_name = "yank_flash"]
+    fn host_yank_flash(ptr: i32, len: i32) -> i32;
+    #[link_name = "run_command_with"]
+    fn host_run_command_with(
+        name_ptr: i32,
+        name_len: i32,
+        arg_ptr: i32,
+        arg_len: i32,
+        count: i32,
+        register: i32,
+        after: i32,
+    ) -> i32;
+    #[link_name = "selections_get"]
+    fn host_selections_get(out_ptr: i32, out_cap: i32) -> i32;
+    #[link_name = "selections_set"]
+    fn host_selections_set(ptr: i32, len: i32) -> i32;
+    #[link_name = "buffer_edit"]
+    fn host_buffer_edit(ptr: i32, len: i32) -> i32;
+    #[link_name = "line_info"]
+    fn host_line_info(by_offset: i32, at: i32, out: i32) -> i32;
+    #[link_name = "buffer_search"]
+    fn host_buffer_search(
+        ptr: i32,
+        len: i32,
+        start: i32,
+        end: i32,
+        limit: i32,
+        out_ptr: i32,
+        out_cap: i32,
+    ) -> i32;
+    #[link_name = "set_search"]
+    fn host_set_search(ptr: i32, len: i32, regex_ptr: i32, regex_len: i32) -> i32;
+    #[link_name = "last_find"]
+    fn host_last_find() -> i64;
+    #[link_name = "mark_set"]
+    fn host_mark_set(ptr: i32, len: i32, local: i32, offset: i32) -> i32;
+    #[link_name = "mark_del"]
+    fn host_mark_del(ptr: i32, len: i32, local: i32) -> i32;
+    #[link_name = "marks_get"]
+    fn host_marks_get(out_ptr: i32, out_cap: i32) -> i32;
+    #[link_name = "whole_keys"]
+    fn host_whole_keys() -> i32;
+    #[link_name = "register_command_line"]
+    fn host_register_command_line() -> i32;
+    #[link_name = "register_search_syntax"]
+    fn host_register_search_syntax() -> i32;
 }
 
 /// Standard guest memory allocator exported for the Flash host.
@@ -224,6 +314,8 @@ pub extern "C" fn flash_alloc(len: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_dealloc(ptr: i32, len: i32) {
     if ptr != 0 && len > 0 {
+        // SAFETY: the host passes back a pointer from `flash_alloc` (or a
+        // returned boxed slice) with the capacity it was allocated with.
         unsafe {
             let _ = Vec::from_raw_parts(ptr as *mut u8, 0, len as usize);
         }
@@ -235,6 +327,8 @@ pub fn read_slice<'a>(ptr: i32, len: i32) -> &'a str {
     if ptr == 0 || len <= 0 {
         return "";
     }
+    // SAFETY: the host wrote `len` bytes at `ptr`, in this guest's memory, and
+    // frees them only after the export it called with them returns.
     unsafe {
         let bytes = core::slice::from_raw_parts(ptr as *const u8, len as usize);
         core::str::from_utf8(bytes).unwrap_or("")
@@ -495,9 +589,11 @@ pub fn notify(level: &str, msg: &str) -> bool {
 /// `modified`, `mode`); `"{}"` when there is none. Long paths are read in
 /// full (the buffer grows to fit).
 pub fn get_buffer_info() -> String {
-    read_host_buf(4096, |ptr, cap| unsafe { host_get_buffer_info(ptr as i32, cap) })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "{}".to_owned())
+    read_host_buf(4096, |ptr, cap| unsafe {
+        host_get_buffer_info(ptr as i32, cap)
+    })
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| "{}".to_owned())
 }
 
 /// Shared UI & panel types matching `flash-core`'s JSON schema.
@@ -536,7 +632,12 @@ impl StatusSpan {
         }
     }
 
-    pub fn styled(text: impl Into<String>, fg: Option<ColorSpec>, bg: Option<ColorSpec>, bold: bool) -> Self {
+    pub fn styled(
+        text: impl Into<String>,
+        fg: Option<ColorSpec>,
+        bg: Option<ColorSpec>,
+        bold: bool,
+    ) -> Self {
         Self {
             text: text.into(),
             fg,
@@ -705,6 +806,44 @@ fn read_host_buf(cap: usize, mut f: impl FnMut(*mut u8, i32) -> i32) -> Option<S
     }
     buf.truncate(n as usize);
     String::from_utf8(buf).ok()
+}
+
+/// What `f` writes, as [`read_host_buf`] without the text check.
+fn read_host_bytes(cap: usize, mut f: impl FnMut(*mut u8, i32) -> i32) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; cap];
+    let mut n = f(buf.as_mut_ptr(), cap as i32);
+    if n < 0 {
+        let needed = n.unsigned_abs() as usize;
+        if needed <= cap {
+            return None;
+        }
+        buf = vec![0u8; needed];
+        n = f(buf.as_mut_ptr(), needed as i32);
+        if n < 0 {
+            return None;
+        }
+    }
+    buf.truncate(n as usize);
+    Some(buf)
+}
+
+/// A missing number among the words passed to and from the host.
+const NONE: u32 = u32::MAX;
+
+/// The little-endian words of `bytes`.
+fn words(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&w| u32::from_le_bytes(w) as usize)
+}
+
+/// The bytes of `words`, as the host reads them.
+fn word_bytes(words: &[u32]) -> &[u8] {
+    // SAFETY: a `u32` has no padding, wasm32 is little-endian, and bytes
+    // need no alignment.
+    unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4) }
 }
 
 /// Reads the full UTF-8 text of the active buffer with dynamic sizing.
@@ -922,7 +1061,6 @@ pub fn set_buffer_option(name: &str, val: &str) -> bool {
         ) == 0
     }
 }
-
 
 /// Specification for [`run_process`]: executes a program off the UI thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1145,4 +1283,404 @@ pub fn return_text(text: String) -> i64 {
     let len = bytes.len() as u64;
     let ptr = Box::into_raw(bytes) as *mut u8 as u32 as u64;
     ((ptr << 32) | len) as i64
+}
+
+// ---------------------------------------------------------------------------
+// Modal keymaps
+// ---------------------------------------------------------------------------
+
+/// One range: anchor, head, and the display column vertical motion keeps.
+pub type SelRange = (usize, usize, Option<usize>);
+
+/// Every selection of the focused pane.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selections {
+    pub ranges: Vec<SelRange>,
+    pub primary: usize,
+}
+
+impl Selections {
+    fn pack(&self, out: &mut Vec<u32>) {
+        out.extend([self.primary as u32, self.ranges.len() as u32]);
+        for &(anchor, head, goal) in &self.ranges {
+            out.extend([anchor as u32, head as u32, goal.map_or(NONE, |g| g as u32)]);
+        }
+    }
+}
+
+/// Several edits made as one transaction ([`buffer_edit`]).
+#[derive(Debug, Clone, Default)]
+pub struct Edits {
+    /// `(start, end, text)`, sorted by start, not overlapping.
+    pub edits: Vec<(usize, usize, String)>,
+    /// What is selected afterwards, in the new text.
+    pub selections: Option<Selections>,
+    /// Joins the open undo group, as typing does.
+    pub group: bool,
+}
+
+/// A line's number and byte offsets: its text is `start..end`, the next
+/// line starts at `next` (the line break is between).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LineInfo {
+    pub line: usize,
+    pub start: usize,
+    pub end: usize,
+    pub next: usize,
+}
+
+/// A mark made with [`mark_set`], where it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Mark {
+    pub name: String,
+    pub local: bool,
+    pub doc_id: u64,
+    pub offset: usize,
+}
+
+/// Gives the next key to `command` as its argument (`x`, `space`, `C-a`,
+/// `esc`), before any keymap. A change of focus, mode, text or selection
+/// meanwhile ends the wait.
+pub fn read_key(command: &str) -> bool {
+    unsafe { host_read_key(command.as_ptr() as i32, command.len() as i32) == 0 }
+}
+
+/// Asks for a line, `label` before it and `initial` typed, and runs
+/// `command` with it when it ends; nothing runs if the prompt is left. The
+/// command runs within the key that ends the line, so a macro can hold
+/// both: [`ask_input`]'s answer comes later.
+pub fn read_line(label: &str, initial: &str, command: &str) -> bool {
+    unsafe {
+        host_read_line(
+            label.as_ptr() as i32,
+            label.len() as i32,
+            initial.as_ptr() as i32,
+            initial.len() as i32,
+            command.as_ptr() as i32,
+            command.len() as i32,
+        ) == 0
+    }
+}
+
+/// Ends the macro replaying, if one is: for a command that could not do
+/// its part, as a motion with nowhere to go.
+pub fn stop_replay() {
+    unsafe { host_stop_replay() }
+}
+
+/// The focused buffer's `doc_id`.
+pub fn buffer_id() -> Option<u64> {
+    u64::try_from(unsafe { host_buffer_id() }).ok()
+}
+
+/// One level of the buffer's indentation, as its text shows it.
+pub fn indent_unit() -> Option<String> {
+    read_host_buf(32, |ptr, cap| unsafe { host_indent_unit(ptr as i32, cap) })
+        .filter(|unit| !unit.is_empty())
+}
+
+/// The count typed before the running command, if one was.
+pub fn command_count() -> Option<usize> {
+    usize::try_from(unsafe { host_command_count() })
+        .ok()
+        .filter(|&n| n > 0)
+}
+
+/// The register selected for the running command, if one was.
+pub fn command_register() -> Option<char> {
+    char::from_u32(unsafe { host_command_register() } as u32).filter(|&c| c != '\0')
+}
+
+/// A register's pieces, one per selection they were taken from; `None` if
+/// it cannot be read.
+pub fn register_pieces(name: char) -> Option<Vec<String>> {
+    let bytes = read_host_bytes(4 * 1024, |ptr, cap| unsafe {
+        host_register_pieces(name as i32, ptr as i32, cap)
+    })?;
+    let n = words(&bytes).next()?;
+    let mut texts = bytes.get(4 + 4 * n..)?;
+    words(&bytes[4..])
+        .take(n)
+        .map(|len| {
+            let (text, rest) = texts.split_at_checked(len)?;
+            texts = rest;
+            std::str::from_utf8(text).ok().map(str::to_owned)
+        })
+        .collect()
+}
+
+/// Writes a register, a piece per selection.
+pub fn set_register_pieces(name: char, pieces: &[String]) -> bool {
+    let mut head = vec![pieces.len() as u32];
+    head.extend(pieces.iter().map(|p| p.len() as u32));
+    let mut bytes = word_bytes(&head).to_vec();
+    for p in pieces {
+        bytes.extend_from_slice(p.as_bytes());
+    }
+    unsafe { host_set_register_pieces(name as i32, bytes.as_ptr() as i32, bytes.len() as i32) == 0 }
+}
+
+fn pack_ranges(ranges: &[(usize, usize)]) -> Vec<u32> {
+    let mut out = vec![ranges.len() as u32];
+    out.extend(ranges.iter().flat_map(|&(s, e)| [s as u32, e as u32]));
+    out
+}
+
+/// Follows `ranges` of the focused buffer through edits, in place of those
+/// tracked before: [`tracked_range`] tells where each is. Cheaper than a
+/// mark each for a command that visits many lines.
+pub fn track_ranges(ranges: &[(usize, usize)]) -> bool {
+    let out = pack_ranges(ranges);
+    let bytes = word_bytes(&out);
+    unsafe { host_track_ranges(bytes.as_ptr() as i32, bytes.len() as i32) == 0 }
+}
+
+/// Where the `i`th of the [`track_ranges`] is now; empty once its text was
+/// deleted.
+pub fn tracked_range(i: usize) -> Option<(usize, usize)> {
+    let mut out = [0u32; 2];
+    let found = unsafe { host_tracked_range(i as i32, out.as_mut_ptr() as i32) } == 0;
+    found.then_some((out[0] as usize, out[1] as usize))
+}
+
+/// Briefly highlights `ranges` as text just copied.
+pub fn yank_flash(ranges: &[(usize, usize)]) -> bool {
+    let out = pack_ranges(ranges);
+    let bytes = word_bytes(&out);
+    unsafe { host_yank_flash(bytes.as_ptr() as i32, bytes.len() as i32) == 0 }
+}
+
+fn run_with(
+    name: &str,
+    arg: &str,
+    count: Option<usize>,
+    register: Option<char>,
+    after: i32,
+) -> bool {
+    unsafe {
+        host_run_command_with(
+            name.as_ptr() as i32,
+            name.len() as i32,
+            arg.as_ptr() as i32,
+            arg.len() as i32,
+            count.map_or(0, |n| i32::try_from(n).unwrap_or(i32::MAX)),
+            register.map_or(0, |c| c as i32),
+            after,
+        ) == 0
+    }
+}
+
+/// [`run_command`] with a count and a register.
+pub fn run_command_with(
+    name: &str,
+    arg: &str,
+    count: Option<usize>,
+    register: Option<char>,
+) -> bool {
+    run_with(name, arg, count, register, 0)
+}
+
+/// [`run_command_with`] once this callback has returned: the command may
+/// then call back into this plugin. `false` if there is no such command.
+pub fn run_command_after(
+    name: &str,
+    arg: &str,
+    count: Option<usize>,
+    register: Option<char>,
+) -> bool {
+    run_with(name, arg, count, register, 1)
+}
+
+/// Every selection of the focused pane.
+pub fn selections() -> Option<Selections> {
+    let bytes = read_host_bytes(256, |ptr, cap| unsafe {
+        host_selections_get(ptr as i32, cap)
+    })?;
+    let mut from = words(&bytes);
+    let (primary, n) = (from.next()?, from.next()?);
+    let mut ranges = Vec::with_capacity(n);
+    for _ in 0..n {
+        let (anchor, head, goal) = (from.next()?, from.next()?, from.next()?);
+        ranges.push((anchor, head, Some(goal).filter(|&g| g != NONE as usize)));
+    }
+    Some(Selections { ranges, primary })
+}
+
+/// Replaces every selection of the focused pane.
+pub fn set_selections(selections: &Selections) -> bool {
+    let mut out = Vec::with_capacity(2 + 3 * selections.ranges.len());
+    selections.pack(&mut out);
+    let bytes = word_bytes(&out);
+    unsafe { host_selections_set(bytes.as_ptr() as i32, bytes.len() as i32) == 0 }
+}
+
+/// Undoing the next change selects `selections` (places in the text now),
+/// not what is selected just before it: for a command that moves the cursor
+/// before the typing it starts. Until the text or a selection changes.
+pub fn set_change_origin(selections: &Selections) -> bool {
+    let mut out = Vec::new();
+    selections.pack(&mut out);
+    let bytes = word_bytes(&out);
+    unsafe { host_change_origin_set(bytes.as_ptr() as i32, bytes.len() as i32) == 0 }
+}
+
+/// The byte the cursor was at before the change `redo` would make again.
+pub fn redo_origin() -> Option<usize> {
+    usize::try_from(unsafe { host_redo_origin() }).ok()
+}
+
+/// Makes `edits` as one transaction. `false`, with nothing changed, if a
+/// range or the selection is not valid.
+pub fn buffer_edit(edits: &Edits) -> bool {
+    let mut head = vec![u32::from(edits.group), edits.edits.len() as u32];
+    for (start, end, text) in &edits.edits {
+        head.extend([*start as u32, *end as u32, text.len() as u32]);
+    }
+    match &edits.selections {
+        Some(s) => s.pack(&mut head),
+        None => head.extend([0, 0]),
+    }
+    let texts: usize = edits.edits.iter().map(|e| e.2.len()).sum();
+    let mut bytes = Vec::with_capacity(4 * head.len() + texts);
+    bytes.extend_from_slice(word_bytes(&head));
+    for (_, _, text) in &edits.edits {
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    unsafe { host_buffer_edit(bytes.as_ptr() as i32, bytes.len() as i32) == 0 }
+}
+
+fn line_info(by_offset: i32, at: usize) -> Option<LineInfo> {
+    let mut out = [0u32; 4];
+    let at = i32::try_from(at).ok()?;
+    if unsafe { host_line_info(by_offset, at, out.as_mut_ptr() as i32) } != 0 {
+        return None;
+    }
+    let [line, start, end, next] = out.map(|n| n as usize);
+    Some(LineInfo {
+        line,
+        start,
+        end,
+        next,
+    })
+}
+
+/// Line number `line` (from 0).
+pub fn line_at(line: usize) -> Option<LineInfo> {
+    line_info(0, line)
+}
+
+/// The line holding byte `offset`.
+pub fn line_of(offset: usize) -> Option<LineInfo> {
+    line_info(1, offset)
+}
+
+/// A match's groups, the whole match first: the bytes each took, or `None`
+/// if it took no part.
+pub type Groups = Vec<Option<(usize, usize)>>;
+
+/// The matches of the regular expression `pattern` starting in
+/// `start..end`, at most `limit`: each its groups' byte ranges, the match
+/// itself first. `None`, with the reason as the message, if the pattern
+/// does not compile.
+pub fn buffer_search(pattern: &str, start: usize, end: usize, limit: usize) -> Option<Vec<Groups>> {
+    let clamp = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+    let bytes = read_host_bytes(1024, |ptr, cap| unsafe {
+        host_buffer_search(
+            pattern.as_ptr() as i32,
+            pattern.len() as i32,
+            clamp(start),
+            clamp(end),
+            clamp(limit),
+            ptr as i32,
+            cap,
+        )
+    })?;
+    let mut from = words(&bytes);
+    let (n, groups) = (from.next()?, from.next()?);
+    let mut found = Vec::with_capacity(n);
+    for _ in 0..n {
+        let mut of = Vec::with_capacity(groups);
+        for _ in 0..groups {
+            let (start, end) = (from.next()?, from.next()?);
+            of.push((start != NONE as usize).then_some((start, end)));
+        }
+        found.push(of);
+    }
+    Some(found)
+}
+
+/// Puts the mark `name` at `offset` of the focused buffer; it follows
+/// edits. A `local` mark is one per buffer.
+pub fn mark_set(name: &str, local: bool, offset: usize) -> bool {
+    unsafe {
+        host_mark_set(
+            name.as_ptr() as i32,
+            name.len() as i32,
+            i32::from(local),
+            offset as i32,
+        ) == 0
+    }
+}
+
+/// Removes the mark `name`.
+pub fn mark_del(name: &str, local: bool) -> bool {
+    unsafe { host_mark_del(name.as_ptr() as i32, name.len() as i32, i32::from(local)) == 0 }
+}
+
+/// The focused buffer's marks and the global ones.
+pub fn marks() -> Vec<Mark> {
+    read_host_buf(4 * 1024, |ptr, cap| unsafe {
+        host_marks_get(ptr as i32, cap)
+    })
+    .and_then(|json| serde_json::from_str(&json).ok())
+    .unwrap_or_default()
+}
+
+/// Makes the plugin's key layers whole, as a keymap's are: a key of its own
+/// hides the longer ones other plugins start with it, and the keys its own
+/// sequences start with are only prefixes. So none waits for a key that
+/// could still come.
+pub fn whole_keys() -> bool {
+    unsafe { host_whole_keys() == 0 }
+}
+
+/// Reads every `:` line first: export `flash_on_command_line(ptr, len) ->
+/// i32`, which answers 0 for a line it leaves to the editor.
+pub fn register_command_line() -> bool {
+    unsafe { host_register_command_line() == 0 }
+}
+
+/// Reads typed search patterns: export `flash_search_pattern(ptr, len) ->
+/// i64`, which answers the regular expression to search for
+/// ([`return_text`]), or 0 to take the pattern as typed. It must not call
+/// the host.
+pub fn register_search_syntax() -> bool {
+    unsafe { host_register_search_syntax() == 0 }
+}
+
+/// Makes `regex` the editor's search pattern, shown and read back (the `/`
+/// register) as `typed`. `false` if it does not compile.
+pub fn set_search(typed: &str, regex: &str) -> bool {
+    unsafe {
+        host_set_search(
+            typed.as_ptr() as i32,
+            typed.len() as i32,
+            regex.as_ptr() as i32,
+            regex.len() as i32,
+        ) == 0
+    }
+}
+
+/// The editor's last find-a-character motion: the character, whether it
+/// stopped before it, and whether it went backward.
+pub fn last_find() -> Option<(char, bool, bool)> {
+    let packed = unsafe { host_last_find() };
+    if packed < 0 {
+        return None;
+    }
+    Some((
+        char::from_u32(packed as u32)?,
+        packed & (1 << 32) != 0,
+        packed & (1 << 33) != 0,
+    ))
 }

@@ -1,11 +1,10 @@
-//! The file pickers' walk (Stage 11c-2, DECISIONS 103 decision 5): the
-//! `ignore` walker with Helix 25.07.1's defaults (`FilePickerConfig`):
-//! hidden files skipped; `.ignore`, `.gitignore` (inside a repository),
-//! the global git excludes and `.git/info/exclude` honoured, as are those
-//! of parent directories; links followed, but a link to a place inside
-//! the root skipped (it is listed under its own name already); sorted by
-//! file name; compressed archives and the VCS directories `.git .pijul
-//! .jj .hg .svn` skipped; files only.
+//! The file pickers' walk: the `ignore` walker with Helix 25.07.1's
+//! defaults (`FilePickerConfig`): hidden files skipped; `.ignore`,
+//! `.gitignore` (inside a repository), the global git excludes and
+//! `.git/info/exclude` honoured, as are those of parent directories; links
+//! followed, but a link to a place inside the root skipped (it is listed
+//! under its own name already); sorted by file name; compressed archives
+//! and the VCS directories `.git .pijul .jj .hg .svn` skipped; files only.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -291,7 +290,7 @@ mod tests {
 
     /// A parallel walk stops its threads when dropped, and only reads the
     /// caller's flag: a search sharing it went on being cancelled by its
-    /// finished walk (review of the performance patch).
+    /// finished walk.
     #[test]
     fn a_parallel_walk_reads_the_callers_flag_and_never_sets_it() {
         let dir = tempfile::tempdir().unwrap();

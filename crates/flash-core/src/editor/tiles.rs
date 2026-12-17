@@ -1,14 +1,13 @@
-//! Which views are on screen, and where (PLAN Stage 7c: the grid
-//! composites views; splits).
+//! Which views are on screen, and where (the grid composites views;
+//! splits).
 //!
 //! A binary tree of tiles over the text area (the screen minus its last
 //! row, which holds the focused view's status line or the prompt). A
 //! *stacked* split (`:split`) puts one view above the other with a
-//! separator row between them naming the upper one; a *side-by-side*
-//! split (`:vsplit`) puts a separator column between them. Each split
-//! halves its area. Views not in the tree exist but are not shown; the
-//! focused view is always shown. With one view the layout is the Stage 6
-//! one: the whole text area.
+//! separator row between them naming the upper one; a *side-by-side* split
+//! (`:vsplit`) puts a separator column between them. Each split halves its
+//! area. Views not in the tree exist but are not shown; the focused view is
+//! always shown. With one view the layout is the whole text area.
 
 use super::ViewId;
 
@@ -131,10 +130,9 @@ impl Tiling {
             .is_some_and(|r| walk(r, at, new, vertical, before))
     }
 
-    /// The shown view before `view` in [`leaves`](Self::leaves) order,
-    /// the last one for the first (Helix's `Tree::prev`): where the focus
-    /// goes when `view` closes (DECISIONS 174). `None` if `view` is not
-    /// shown or is alone.
+    /// The shown view before `view` in [`leaves`](Self::leaves) order, the
+    /// last one for the first (Helix's `Tree::prev`): where the focus goes
+    /// when `view` closes. `None` if `view` is not shown or is alone.
     pub(crate) fn before(&self, view: ViewId) -> Option<ViewId> {
         let leaves = self.leaves();
         let i = leaves.iter().position(|&v| v == view)?;
@@ -523,8 +521,8 @@ mod tests {
 
     /// Repeated splits at the largest screen, each splitting the newest
     /// (rightmost or lowest) pane until panes are empty, stay inside the
-    /// area without overflowing (review finding, Stage 7: `vsplit` 18
-    /// times at width 65,535 overflowed `x + left + 1`).
+    /// area without overflowing (`vsplit` 18 times at width 65,535
+    /// overflowed `x + left + 1`).
     #[test]
     fn repeated_splits_at_the_largest_area_stay_inside() {
         for vertical in [true, false] {

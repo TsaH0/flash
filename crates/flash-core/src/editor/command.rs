@@ -1,11 +1,11 @@
-//! The command registry (PLAN Stage 7).
+//! The command registry.
 //!
-//! Every user-visible action is a named command, so anything the editor
-//! can do can be bound to a key, run from the `:` command line, or called
-//! by a plugin. A command takes a [`Context`] (view, count, argument),
-//! never a key. Registrations have an owner and can be removed; a removed
-//! command's slot is reused under a new generation, so a stale ID fails
-//! cleanly and never reaches the new occupant (DECISIONS 123).
+//! Every user-visible action is a named command, so anything the editor can
+//! do can be bound to a key, run from the `:` command line, or called by a
+//! plugin. A command takes a [`Context`] (view, count, argument), never a
+//! key. Registrations have an owner and can be removed; a removed command's
+//! slot is reused under a new generation, so a stale ID fails cleanly and
+//! never reaches the new occupant.
 
 use rustc_hash::FxHashMap;
 use std::fmt;
@@ -19,8 +19,8 @@ use super::{Editor, Effects, ViewId};
 #[cfg(test)]
 mod tests;
 
-/// Commands no plugin may override: the user's way to manage plugins and
-/// to leave a plugin's mode (owner review of 12c).
+/// Commands no plugin may override: the user's way to manage plugins and to
+/// leave a plugin's mode.
 pub const RESERVED: &[&str] = &[
     "plugin-load",
     "plugin-unload",
@@ -78,13 +78,11 @@ pub enum CommandError {
     BadName(String),
     /// No live command has this ID.
     Unknown(CommandId),
-    /// The owner was removed (DECISIONS 122).
+    /// The owner was removed.
     Retired(Owner),
-    /// No live command has this name, so there is nothing to override
-    /// (DECISIONS 138).
+    /// No live command has this name, so there is nothing to override.
     NothingToOverride(String),
-    /// The user's way to manage or leave plugins: no plugin overrides it
-    /// (owner review of 12c).
+    /// The user's way to manage or leave plugins: no plugin overrides it.
     Reserved(String),
 }
 
@@ -111,7 +109,7 @@ struct Entry {
     owner: Owner,
     doc: String,
     run: Arc<CommandFn>,
-    /// The override registered over this one, if any (DECISIONS 138).
+    /// The override registered over this one, if any.
     above: Option<CommandId>,
     /// The command this one overrides, if any.
     beneath: Option<CommandId>,
@@ -126,9 +124,9 @@ pub struct CommandInfo<'a> {
     pub doc: &'a str,
 }
 
-/// The registry. A name's live commands form a stack of overrides
-/// (DECISIONS 138): `by_name` maps to the top, each entry links to the
-/// ones above and beneath it, and running any of them runs the top.
+/// The registry. A name's live commands form a stack of overrides:
+/// `by_name` maps to the top, each entry links to the ones above and
+/// beneath it, and running any of them runs the top.
 #[derive(Clone, Default)]
 pub struct Commands {
     entries: Slots<Entry>,
@@ -263,7 +261,7 @@ impl Commands {
 
     /// The command at the bottom of `name`'s stack of overrides: what a key
     /// binding holds. Running it runs the top, so the binding follows
-    /// overrides as they come and go (Stage 12c final review).
+    /// overrides as they come and go.
     pub fn base(&self, name: &str) -> Option<CommandId> {
         let mut id = self.id(name)?;
         while let Some(beneath) = self.entries.get(id.0).and_then(|e| e.beneath) {
@@ -346,9 +344,8 @@ impl Editor {
     }
 
     /// Overrides the live command named `name` (another owner's): `run`
-    /// runs wherever the name runs (its key bindings, the palette,
-    /// `:name`) until `owner` is removed, which restores what was beneath
-    /// (DECISIONS 138).
+    /// runs wherever the name runs (its key bindings, the palette, `:name`)
+    /// until `owner` is removed, which restores what was beneath.
     pub fn override_command(
         &mut self,
         name: &str,
@@ -426,7 +423,7 @@ impl Editor {
         self.remove_modes_of(owner);
         self.keymap.remove_owner(owner);
         // A key bound to a stack whose bottom goes follows the override
-        // above it (owner audit 2026-11-29).
+        // above it.
         for (old, new) in self.commands.remove_owner(owner) {
             self.keymap.rebind_command(old, new);
         }
@@ -447,7 +444,7 @@ impl Editor {
 /// Why [`Editor::bind_keys`] refused a layer (nothing was bound).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindError {
-    /// The owner was removed (DECISIONS 122).
+    /// The owner was removed.
     Retired(Owner),
     /// A key sequence did not parse.
     Keys { keys: String, reason: String },
@@ -476,12 +473,11 @@ impl std::error::Error for BindError {}
 
 impl Editor {
     /// Sets `owner`'s key layer for `mode`, replacing the one it had: each
-    /// `(keys, command)` binds a key sequence (`"g Q"`) to a live command
-    /// by name, with an optional argument after a space (`"count 3"`, as
-    /// in the config). Layers rank as in the keymap: the user's config above
+    /// `(keys, command)` binds a key sequence (`"g Q"`) to a live command by
+    /// name, with an optional argument after a space (`"count 3"`, as in the
+    /// config). Layers rank as in the keymap: the user's config above
     /// plugins above the default config. The layer goes when its owner or
-    /// its mode is removed; a removed owner binds nothing (Stage 12b, for
-    /// plugins).
+    /// its mode is removed; a removed owner binds nothing (for plugins).
     pub fn bind_keys(
         &mut self,
         owner: Owner,
@@ -493,9 +489,20 @@ impl Editor {
         Ok(())
     }
 
+    /// Makes `owner`'s key layers whole, as a keymap's are: its keys never
+    /// wait on those of the layers under it. `space q` bound by it hides
+    /// their `space q b`, and its `space f f` hides their `space f`. Until
+    /// the owner is removed.
+    pub fn set_whole_keys(&mut self, owner: Owner) -> Result<(), super::OwnerError> {
+        self.owners.check(owner)?;
+        self.keymap.set_whole(owner);
+        Ok(())
+    }
+
     /// Allows a trusted frontend component's global bindings to dispatch
-    /// specific built-in commands as user keypresses. The bindings still
-    /// belong to `owner`, and local bindings still act as their plugin.
+    /// specific commands, built-in ones or its own, as user keypresses. The
+    /// bindings still belong to `owner`, and local bindings still act as
+    /// their plugin.
     /// Never expose this to guests or apply it to disk overrides.
     pub fn delegate_global_key_commands(
         &mut self,
@@ -503,19 +510,25 @@ impl Editor {
         commands: &[&str],
     ) -> Result<(), super::OwnerError> {
         self.owners.check(owner)?;
-        let ids = commands.iter().filter_map(|name| self.commands.base(name))
-            .filter(|id| self.commands.info(*id).is_some_and(|info| info.owner == Owner::BUILTIN))
+        let ids = commands
+            .iter()
+            .filter_map(|name| self.commands.base(name))
+            .filter(|id| {
+                self.commands
+                    .info(*id)
+                    .is_some_and(|info| info.owner == Owner::BUILTIN || info.owner == owner)
+            })
             .collect();
         self.keymap.delegate_global_key_commands(owner, ids);
         Ok(())
     }
 
-    /// Sets `owner`'s key layer for `mode` local to `target`, a buffer or
-    /// a pane (Stage 13a-1): parsed as [`bind_keys`](Self::bind_keys);
-    /// an empty list removes it. Keyed by (owner, target, mode), so
-    /// several owners each keep their own on one target. A pane's layers
-    /// win over its buffer's, which win over the global ones. The layer
-    /// goes when its target closes or its owner is removed.
+    /// Sets `owner`'s key layer for `mode` local to `target`, a buffer or a
+    /// pane: parsed as [`bind_keys`](Self::bind_keys); an empty list
+    /// removes it. Keyed by (target, mode), so several owners each keep
+    /// their own on one target. A pane's layers win over its buffer's,
+    /// which win over the global ones. The layer goes when its target
+    /// closes or its owner is removed.
     pub fn bind_local(
         &mut self,
         owner: Owner,

@@ -60,7 +60,7 @@ fn event_json_shape() {
             height: 4
         }
     );
-    // Stage 13a-2: focus, an additive change (older traces still read).
+    // Focus, an additive change (older traces still read).
     let focus = Event::Focus { gained: true };
     let s = serde_json::to_string(&focus).unwrap();
     assert_eq!(s, r#"{"kind":"focus","gained":true}"#);
@@ -157,11 +157,11 @@ fn read_rejects_malformed() {
 }
 
 #[test]
-fn review_the_writer_refuses_a_line_the_reader_would_refuse() {
-    // Owner review 4: a 3 MiB paste of NULs was recorded, but JSON writes
-    // each NUL as six bytes (`\u0000`), so its line was past the reader's
-    // 16 MiB limit and the trace could not be replayed. The writer now
-    // refuses it and writes none of it; the app stops recording on it.
+fn the_writer_refuses_a_line_the_reader_would_refuse() {
+    // Regression: a 3 MiB paste of NULs was recorded, but JSON writes each
+    // NUL as six bytes (`\u0000`), so its line was past the reader's 16 MiB
+    // limit and the trace could not be replayed. The writer now refuses it
+    // and writes none of it; the app stops recording on it.
     let header = header_for(&Text::from(""));
     let mut writer = TraceWriter::new(Vec::new(), &header).unwrap();
     let ok = TraceEntry {
@@ -344,9 +344,9 @@ proptest! {
     }
 }
 
-/// Stage 10b (C): the line limit excludes the terminator, CRLF as well as
-/// LF: a line of exactly the limit is read either way, one byte more is
-/// refused either way.
+/// The line limit excludes the terminator, CRLF as well as LF: a line of
+/// exactly the limit is read either way, one byte more is refused either
+/// way.
 #[test]
 fn the_line_limit_excludes_a_crlf_terminator() {
     let text = Text::from("ab");

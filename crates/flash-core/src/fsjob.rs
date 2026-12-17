@@ -1,6 +1,6 @@
-//! Plugin file operations as data (Stage 13a-2 T6, design §10): what a
-//! plugin asks, the job the frontend's file worker runs (with the grants
-//! resolved), and what comes back. No I/O here.
+//! Plugin file operations as data: what a plugin asks, the job the
+//! frontend's file worker runs (with the grants resolved), and what comes
+//! back. No I/O here.
 //!
 //! **Exact paths.** A name that is not UTF-8 is shown lossily (U+FFFD)
 //! but acted on exactly: an entry's `path` for such a name is
@@ -38,8 +38,8 @@ pub enum FsOpKind {
     },
     Write {
         path: PathBuf,
-        /// The bytes to write: text, or any bytes (Stage 13e: an image a
-        /// plugin received).
+        /// The bytes to write: text, or any bytes (an image a plugin
+        /// received).
         text: Vec<u8>,
     },
     Mkdir(PathBuf),
@@ -213,7 +213,7 @@ mod tests {
     }
 }
 
-/// What happened to a watched path (Stage 13d D3).
+/// What happened to a watched path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchKind {
     Change,

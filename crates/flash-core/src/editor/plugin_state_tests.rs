@@ -1,5 +1,4 @@
-//! Per-view plugin state, the acting owner, and owned pending work
-//! (Stage 12a T4, DECISIONS 126–127).
+//! Per-view plugin state, the acting owner, and owned pending work.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -97,7 +96,7 @@ fn acting_as_nests_and_restores() {
 fn a_plugins_compile_is_stopped_when_it_is_removed() {
     let (mut ed, _) = editor("");
     let o = ed.new_owner("p").unwrap();
-    // A plugin's shell commands need the user's grant (owner review of 12c).
+    // A plugin's shell commands need the user's grant.
     ed.set_plugin_source(o, "/cfg/p.luau");
     ed.apply_config(
         Owner::CONFIG,
@@ -210,7 +209,7 @@ fn a_save_started_by_a_plugin_still_completes() {
     ed.commit(view, typed).unwrap();
     assert!(ed.document(doc).unwrap().is_modified());
     let o = ed.new_owner("p").unwrap();
-    // Saving its own file needs the user's grant (owner review of 12c).
+    // Saving its own file needs the user's grant.
     ed.set_plugin_source(o, "/cfg/p.luau");
     ed.apply_config(
         Owner::CONFIG,
@@ -252,8 +251,6 @@ fn a_cloned_editor_shares_view_state_values() {
         copy.view_state(v, o, "k").unwrap()
     ));
 }
-
-// ---- the 12a gate review's findings ----
 
 #[test]
 fn a_picker_the_user_reopens_is_the_users() {
@@ -303,7 +300,7 @@ fn a_removed_owner_cannot_apply_a_config() {
     );
 }
 
-// ---- Stage 13a-2 T4: default grants ----
+// ---- default grants ----
 
 fn explorer_defaults() -> Vec<Capability> {
     ["fs.read:~", "open:~"]

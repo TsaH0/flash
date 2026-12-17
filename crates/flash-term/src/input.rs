@@ -3,9 +3,8 @@
 use crossterm::event::{self as ct, KeyEventKind, KeyModifiers};
 use flash_core::{Event, KeyCode, KeyEvent, Modifiers};
 
-/// Modifiers a key can carry that the core has no name for (kitty
-/// reports them): such a chord is dropped, never delivered as the bare key
-/// (Stage 10b #12).
+/// Modifiers a key can carry that the core has no name for (kitty reports
+/// them): such a chord is dropped, never delivered as the bare key.
 const UNNAMED: KeyModifiers = KeyModifiers::SUPER
     .union(KeyModifiers::HYPER)
     .union(KeyModifiers::META);
@@ -51,7 +50,7 @@ pub fn convert(event: &ct::Event) -> Option<Event> {
             width: *width,
             height: *height,
         }),
-        // Focus reporting (`CSI ?1004h`, Stage 13a-2).
+        // Focus reporting (`CSI ?1004h`).
         ct::Event::FocusGained => Some(Event::Focus { gained: true }),
         ct::Event::FocusLost => Some(Event::Focus { gained: false }),
         _ => None,
@@ -112,7 +111,7 @@ mod tests {
         });
         assert_eq!(convert(&release), None);
         assert_eq!(convert(&ct_key(CtKey::CapsLock, KeyModifiers::NONE)), None);
-        // Focus events convert since Stage 13a-2: `focus_events_convert`.
+        // Focus events convert: `focus_events_convert`.
         assert_eq!(
             convert(&ct::Event::Paste("p\nq".to_owned())),
             Some(Event::Paste {
@@ -128,10 +127,9 @@ mod tests {
         );
     }
 
-    /// Stage 10b #12: a chord with a modifier the editor has no name for
-    /// (Super, Hyper, Meta: kitty's `Cmd` chords) is not delivered, rather
-    /// than arriving as the bare key, which would type it or run its
-    /// command.
+    /// A chord with a modifier the editor has no name for (Super, Hyper,
+    /// Meta: kitty's `Cmd` chords) is not delivered, rather than arriving
+    /// as the bare key, which would type it or run its command.
     #[test]
     fn chords_with_modifiers_the_editor_cannot_name_are_dropped() {
         for m in [KeyModifiers::SUPER, KeyModifiers::HYPER, KeyModifiers::META] {

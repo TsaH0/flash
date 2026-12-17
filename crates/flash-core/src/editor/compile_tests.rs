@@ -1,7 +1,6 @@
-//! Stage 11c-1 T3 and T4: `space x`, the `*compilation*` document,
-//! recompile and stop, error lines and `] q` / `[ q` (DECISIONS 092, 093,
-//! 094). The tests answer the editor's requests by hand: no process runs,
-//! and every `RunUpdate` and loaded file is built here.
+//! `space x`, the `*compilation*` document, recompile and stop, error lines
+//! and `] q` / `[ q`. The tests answer the editor's requests by hand: no
+//! process runs, and every `RunUpdate` and loaded file is built here.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -428,9 +427,9 @@ fn the_output_document_is_read_only() {
 }
 
 #[test]
-fn review_a_multiline_paste_into_a_shell_prompt_is_refused() {
-    // The owner's reproducer: two lines pasted into `compile: ` became
-    // `printf oneprintf two`, the line break dropped as in a path.
+fn a_multiline_paste_into_a_shell_prompt_is_refused() {
+    // Regression: two lines pasted into `compile: ` became `printf
+    // oneprintf two`, the line break dropped as in a path.
     for keys in ["space x", "|", "!"] {
         let (mut ed, _) = editor();
         press(&mut ed, keys);
@@ -452,11 +451,11 @@ fn review_a_multiline_paste_into_a_shell_prompt_is_refused() {
 }
 
 #[test]
-fn review_saving_the_output_exports_it() {
-    // The owner's reproducer: the output saved to a file, a recompile,
-    // then the file reopened showed the new output (read-only, not
-    // modified) instead of the log on disk. A save of the output writes
-    // the file and leaves the live document without a path.
+fn saving_the_output_exports_it() {
+    // Regression: the output saved to a file, a recompile, then the file
+    // reopened showed the new output (read-only, not modified) instead of
+    // the log on disk. A save of the output writes the file and leaves the
+    // live document without a path.
     let (mut ed, _) = editor();
     let job = compile(&mut ed, "make");
     ed.run_output(ended(job.id, "old\n", RunExit::Code(0), 0));
@@ -565,7 +564,7 @@ fn filter_results_are_ignored_until_filters_exist() {
     assert_eq!(text_of(&ed, v), "fn main() {}\n");
 }
 
-// ---- Task 4: error lines, `ret`, `] q` and `[ q` ----
+// ---- error lines, `ret`, `] q` and `[ q` ----
 
 fn loaded(s: &str) -> Loaded {
     Loaded {
@@ -594,7 +593,7 @@ fn tagged_opens(ed: &mut Editor) -> Vec<(PathBuf, OpenTarget)> {
 }
 
 /// The opens queued, without their visit tags (an untagged load is
-/// never dropped; `review_a_late_load_for_an_older_run_or_visit_is_dropped`
+/// never dropped; `a_late_load_for_an_older_run_or_visit_is_dropped`
 /// checks the tags).
 fn opens(ed: &mut Editor) -> Vec<(PathBuf, OpenTarget)> {
     let mut opens = tagged_opens(ed);
@@ -662,10 +661,10 @@ fn is_open(ed: &Editor, path: &Path) -> bool {
 }
 
 #[test]
-fn review_a_late_load_for_an_older_run_or_visit_is_dropped() {
-    // The owner's reproducer: an error's file was still loading when a
-    // new run started; the late load still put that file in the source
-    // pane. A newer visit supersedes it the same way.
+fn a_late_load_for_an_older_run_or_visit_is_dropped() {
+    // Regression: an error's file was still loading when a new run started;
+    // the late load still put that file in the source pane. A newer visit
+    // supersedes it the same way.
     let (mut ed, v) = editor();
     let job = compile(&mut ed, "make");
     ed.run_output(ended(
@@ -722,9 +721,9 @@ fn consecutive_errors_share_one_path() {
 }
 
 #[test]
-fn review_alternating_errors_share_their_paths() {
-    // The owner's reproducer: two files named in turn made a copy of the
-    // (long) joined path for every error, 74 MiB against 11 MiB for one.
+fn alternating_errors_share_their_paths() {
+    // Regression: two files named in turn made a copy of the (long) joined
+    // path for every error, 74 MiB against 11 MiB for one.
     let (mut ed, _) = editor();
     let job = compile(&mut ed, "make");
     ed.run_output(update(job.id, "a.c:1: x\nb.c:1: y\na.c:2: z\nb.c:2: w\n"));
@@ -1011,7 +1010,7 @@ fn ret_on_an_error_line_opens_it() {
 }
 
 #[test]
-fn review_a_column_cut_by_the_scan_cap_is_not_read() {
+fn a_column_cut_by_the_scan_cap_is_not_read() {
     // The same through the output's line buffer, which keeps only the
     // cap's worth of a long line: the column `42` is cut, so it is left
     // out rather than read as 4.
@@ -1029,10 +1028,10 @@ fn review_a_column_cut_by_the_scan_cap_is_not_read() {
 }
 
 #[test]
-fn review_a_newline_in_the_run_dir_keeps_error_lines_in_place() {
-    // The owner's reproducer: the header names a directory with a
-    // newline, so it is two lines; the marker landed on the header and
-    // `ret` on the error said "no error on this line".
+fn a_newline_in_the_run_dir_keeps_error_lines_in_place() {
+    // Regression: the header names a directory with a newline, so it is two
+    // lines; the marker landed on the header and `ret` on the error said
+    // "no error on this line".
     let (mut ed, v) = editor_at("x\n", Some("/pro\nj/main.rs"));
     let job = compile(&mut ed, "make");
     ed.run_output(update(job.id, "a.c:2:3: bad\n"));
@@ -1052,10 +1051,10 @@ fn review_a_newline_in_the_run_dir_keeps_error_lines_in_place() {
 }
 
 #[test]
-fn review_a_line_cut_by_the_output_cap_is_not_an_error() {
-    // The owner's reproducer: the kept output ended in `x.c:1` and the
-    // rest was cut, so the place may have gone on (`x.c:12`). The end
-    // still closes the line, but does not parse it.
+fn a_line_cut_by_the_output_cap_is_not_an_error() {
+    // Regression: the kept output ended in `x.c:1` and the rest was cut, so
+    // the place may have gone on (`x.c:12`). The end still closes the line,
+    // but does not parse it.
     let (mut ed, _) = editor();
     let job = compile(&mut ed, "make");
     ed.run_output(ended(job.id, "x.c:1", RunExit::Code(0), 5));
@@ -1066,7 +1065,7 @@ fn review_a_line_cut_by_the_output_cap_is_not_an_error() {
 }
 
 #[test]
-fn review_a_line_number_cut_from_its_letter_is_not_read() {
+fn a_line_number_cut_from_its_letter_is_not_read() {
     // The same through the output's line buffer: `file.c:7` fills the
     // cap and `x` comes in the next take.
     let (mut ed, _) = editor();

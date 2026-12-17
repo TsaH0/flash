@@ -1,6 +1,6 @@
-//! Stage 11b-2 T2: surround, as Helix 25.07.1's `surround_add`,
-//! `surround_replace` and `surround_delete` (`commands.rs.txt:6011-6160`)
-//! over `get_surround_pos` (plain text).
+//! Surround, as Helix 25.07.1's `surround_add`, `surround_replace` and
+//! `surround_delete` (`helix-term/src/commands.rs:6011-6160`) over
+//! `get_surround_pos` (plain text).
 
 use super::test_keys::{covers, press};
 use super::*;
@@ -163,12 +163,12 @@ fn errors() {
     assert_eq!(text(&ed, v), "x \"a\" y");
 }
 
-/// Review of `8fb3eda` (High): a paste while `m r` waits for the new pair
-/// moved the text, and the second key edited the pair's old offsets
-/// (`(ABCx)ABC` became `[A]Cx)ABC`). An edit while a key is awaited
-/// drops the wait; the next key acts as usual.
+/// Regression: a paste while `m r` waits for the new pair moved the text,
+/// and the second key edited the pair's old offsets (`(ABCx)ABC` became
+/// `[A]Cx)ABC`). An edit while a key is awaited drops the wait; the next
+/// key acts as usual.
 #[test]
-fn review_a_paste_while_m_r_waits_drops_it() {
+fn a_paste_while_m_r_waits_drops_it() {
     let (mut ed, v) = editor("(x)\n");
     ed.set_selection(v, Selection::point(1)).unwrap();
     press(&mut ed, "m r (");
@@ -186,12 +186,12 @@ fn review_a_paste_while_m_r_waits_drops_it() {
     assert!(!ed.awaiting_input());
 }
 
-/// Review of `411cae1` (High): a selection changed while `m r` waited,
-/// with no edit (a definition reply moving the cursor, a click), and the
-/// second key still replaced the old pair. The wait belongs to the
-/// selection it was asked with too.
+/// Regression: a selection changed while `m r` waited, with no edit (a
+/// definition reply moving the cursor, a click), and the second key still
+/// replaced the old pair. The wait belongs to the selection it was asked
+/// with too.
 #[test]
-fn review_a_new_selection_while_m_r_waits_drops_it() {
+fn a_new_selection_while_m_r_waits_drops_it() {
     let (mut ed, v) = editor("(x)\nsecond\n");
     ed.set_selection(v, Selection::point(1)).unwrap();
     press(&mut ed, "m r (");
@@ -207,12 +207,12 @@ fn review_a_new_selection_while_m_r_waits_drops_it() {
     assert_eq!(text(&ed, v), "[x]\n");
 }
 
-/// Independent review of `879ec5b` (Low): an `m r` wait ended by a
-/// question (the save conflict) or a mode change left the two brackets
-/// selected, so a following `d` deleted them. A wait that ends with the
-/// text and selection as it left them puts the selection back.
+/// Regression: an `m r` wait ended by a question (the save conflict) or a
+/// mode change left the two brackets selected, so a following `d` deleted
+/// them. A wait that ends with the text and selection as it left them puts
+/// the selection back.
 #[test]
-fn review_an_interrupted_m_r_puts_the_selection_back() {
+fn an_interrupted_m_r_puts_the_selection_back() {
     let (mut ed, v) = editor("(abc) [x]\n");
     let doc = ed.view(v).unwrap().doc();
     ed.set_selection(v, Selection::single(Range::new(1, 4)))

@@ -9,9 +9,8 @@
 //! Only a panic on the thread that installed the hook (the main loop's)
 //! restores the terminal. A panic on another thread (a worker) leaves the
 //! editor running and drawing, so the terminal stays as it is; its message
-//! is held instead of written over the screen, [`worker_panicked`] says
-//! one happened, and it is printed once the terminal is restored (Stage
-//! 10b #7).
+//! is held instead of written over the screen, [`worker_panicked`] says one
+//! happened, and it is printed once the terminal is restored.
 //!
 //! # Keyboard protocol
 //!
@@ -45,8 +44,8 @@ static KITTY_PUSHED: AtomicBool = AtomicBool::new(false);
 /// Whether the terminal is entered (between [`enter`] and [`restore`]).
 static ENTERED: AtomicBool = AtomicBool::new(false);
 
-/// Raw mode, the alternate screen, bracketed paste, focus reporting
-/// (Stage 13a-2), and (unless turned off) the keyboard flag on.
+/// Raw mode, the alternate screen, bracketed paste, focus reporting, and
+/// (unless turned off) the keyboard flag on.
 pub fn enter() -> io::Result<()> {
     terminal::enable_raw_mode()?;
     let mut out = io::stdout();
@@ -82,9 +81,9 @@ pub fn set_kitty_keyboard(on: bool) -> io::Result<()> {
 }
 
 /// Pushes or pops the flag on `out` if `pushed` says it is not already in
-/// that state, and records the new state only once the write went through
-/// (Stage 10b): a push that failed is not popped on restore, and a pop
-/// that failed is tried again there.
+/// that state, and records the new state only once the write went through:
+/// a push that failed is not popped on restore, and a pop that failed is
+/// tried again there.
 fn switch_kitty(pushed: &AtomicBool, on: bool, out: &mut impl Write) -> io::Result<()> {
     if on == pushed.load(Ordering::Relaxed) {
         return Ok(());
@@ -123,7 +122,7 @@ fn write_restore(out: &mut impl Write, pushed: bool) -> io::Result<()> {
         queue!(out, PopKeyboardEnhancementFlags)?;
     }
     // Focus reporting off too: here (exit, suspend, the panic hook all
-    // restore) so the shell never gets `CSI I` / `CSI O` (owner, 13a).
+    // restore) so the shell never gets `CSI I` / `CSI O`.
     queue!(
         out,
         DisableFocusChange,
@@ -273,9 +272,9 @@ mod tests {
         }
     }
 
-    /// Stage 10b (C, latent): the flag counts as pushed only once the
-    /// push was written, and as popped only once the pop was, so restore
-    /// never pops a flag that was not pushed (and retries one that was).
+    /// The flag counts as pushed only once the push was written, and as
+    /// popped only once the pop was, so restore never pops a flag that was
+    /// not pushed (and retries one that was).
     #[test]
     fn the_flag_state_follows_what_was_written() {
         let pushed = AtomicBool::new(false);

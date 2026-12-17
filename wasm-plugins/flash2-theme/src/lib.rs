@@ -85,7 +85,11 @@ pub extern "C" fn flash_init() -> i32 {
         "The Flash 2.0 colors under the theme preset: on or off",
         CMD_TOGGLE,
     );
-    if apply(ON.load(Ordering::Relaxed)) { 0 } else { -1 }
+    if apply(ON.load(Ordering::Relaxed)) {
+        0
+    } else {
+        -1
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -102,7 +106,11 @@ pub extern "C" fn flash_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i3
         };
         if apply(on) {
             ON.store(on, Ordering::Relaxed);
-            d::set_message(if on { "flash2-theme: on" } else { "flash2-theme: off" });
+            d::set_message(if on {
+                "flash2-theme: on"
+            } else {
+                "flash2-theme: off"
+            });
         } else {
             d::set_message("flash2-theme: refused (see the plugin's faces)");
         }

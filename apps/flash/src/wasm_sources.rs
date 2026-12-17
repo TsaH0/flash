@@ -19,21 +19,40 @@ struct Crate {
     name: &'static str,
     manifest: &'static str,
     lib: &'static str,
+    /// `lib.rs`'s modules, by file name.
+    modules: &'static [(&'static str, &'static str)],
 }
 
 macro_rules! plugin {
-    ($name:literal) => {
+    ($name:literal $(, $module:literal)*) => {
         Crate {
             name: $name,
             manifest: include_str!(concat!("../../../wasm-plugins/", $name, "/Cargo.toml")),
             lib: include_str!(concat!("../../../wasm-plugins/", $name, "/src/lib.rs")),
+            modules: &[$((
+                $module,
+                include_str!(concat!("../../../wasm-plugins/", $name, "/src/", $module)),
+            )),*],
         }
     };
 }
 
 const PLUGINS: &[Crate] = &[
     plugin!("helix-mode"),
-    plugin!("neovim-mode"),
+    plugin!(
+        "neovim-mode",
+        "engine.rs",
+        "ex.rs",
+        "insert.rs",
+        "motion.rs",
+        "multi.rs",
+        "normal.rs",
+        "object.rs",
+        "ops.rs",
+        "pattern.rs",
+        "text.rs",
+        "visual.rs"
+    ),
     plugin!("chord-mode"),
     plugin!("workbench"),
     plugin!("quickfix"),
@@ -41,7 +60,16 @@ const PLUGINS: &[Crate] = &[
     plugin!("statusline"),
     plugin!("cmdline"),
     plugin!("flash2-theme"),
-    plugin!("jupyter"),
+    plugin!(
+        "jupyter",
+        "cells.rs",
+        "edit.rs",
+        "ipynb.rs",
+        "output.rs",
+        "run.rs",
+        "state.rs",
+        "view.rs"
+    ),
     plugin!("colab"),
 ];
 
@@ -136,6 +164,7 @@ pub fn wasm_src_dir() -> Option<PathBuf> {
 /// in the exported workspace.
 fn sdk_manifest() -> String {
     SDK_MANIFEST
+        .replace("[lints]\nworkspace = true\n\n", "")
         .lines()
         .map(|line| match line.trim() {
             "version.workspace = true" => {
@@ -146,6 +175,12 @@ fn sdk_manifest() -> String {
                 format!("rust-version = \"{}\"", env!("CARGO_PKG_RUST_VERSION"))
             }
             "publish.workspace = true" => "publish = false".to_owned(),
+            "license.workspace = true" => {
+                format!("license = \"{}\"", env!("CARGO_PKG_LICENSE"))
+            }
+            "repository.workspace = true" => {
+                format!("repository = \"{}\"", env!("CARGO_PKG_REPOSITORY"))
+            }
             _ => line.to_owned(),
         })
         .collect::<Vec<_>>()
@@ -157,10 +192,22 @@ fn sdk_manifest() -> String {
 /// path inside `root`.
 fn units() -> Vec<(String, Vec<(String, String)>)> {
     let mut units = vec![
-        ("Cargo.toml".to_owned(), vec![("Cargo.toml".to_owned(), WORKSPACE.to_owned())]),
-        ("Cargo.lock".to_owned(), vec![("Cargo.lock".to_owned(), LOCK.to_owned())]),
-        ("build.sh".to_owned(), vec![("build.sh".to_owned(), BUILD_SH.to_owned())]),
-        ("README.md".to_owned(), vec![("README.md".to_owned(), README.to_owned())]),
+        (
+            "Cargo.toml".to_owned(),
+            vec![("Cargo.toml".to_owned(), WORKSPACE.to_owned())],
+        ),
+        (
+            "Cargo.lock".to_owned(),
+            vec![("Cargo.lock".to_owned(), LOCK.to_owned())],
+        ),
+        (
+            "build.sh".to_owned(),
+            vec![("build.sh".to_owned(), BUILD_SH.to_owned())],
+        ),
+        (
+            "README.md".to_owned(),
+            vec![("README.md".to_owned(), README.to_owned())],
+        ),
         (
             SDK.to_owned(),
             vec![
@@ -170,16 +217,17 @@ fn units() -> Vec<(String, Vec<(String, String)>)> {
         ),
     ];
     for p in PLUGINS {
-        units.push((
-            p.name.to_owned(),
-            vec![
-                (
-                    format!("{}/Cargo.toml", p.name),
-                    p.manifest.replace(SDK_PATH_REPO, SDK_PATH_EXPORTED),
-                ),
-                (format!("{}/src/lib.rs", p.name), p.lib.to_owned()),
-            ],
-        ));
+        let mut files = vec![
+            (
+                format!("{}/Cargo.toml", p.name),
+                p.manifest.replace(SDK_PATH_REPO, SDK_PATH_EXPORTED),
+            ),
+            (format!("{}/src/lib.rs", p.name), p.lib.to_owned()),
+        ];
+        for (file, text) in p.modules {
+            files.push((format!("{}/src/{file}", p.name), (*text).to_owned()));
+        }
+        units.push((p.name.to_owned(), files));
     }
     units
 }
@@ -219,15 +267,42 @@ mod tests {
     fn every_plugin_depends_on_the_sdk_by_the_rewritten_path() {
         for p in PLUGINS {
             assert!(p.manifest.contains(SDK_PATH_REPO), "{}", p.name);
-            assert!(WORKSPACE.contains(&format!("\"{}\"", p.name)), "{} is a member", p.name);
+            assert!(
+                WORKSPACE.contains(&format!("\"{}\"", p.name)),
+                "{} is a member",
+                p.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_module_of_a_plugin_is_exported() {
+        for p in PLUGINS {
+            let named: Vec<String> = p
+                .lib
+                .lines()
+                .filter_map(|l| Some(format!("{}.rs", l.strip_prefix("mod ")?.strip_suffix(';')?)))
+                .collect();
+            let files: Vec<&str> = p.modules.iter().map(|m| m.0).collect();
+            assert_eq!(named, files, "{}", p.name);
         }
     }
 
     #[test]
     fn every_workspace_member_is_exported() {
-        let members = WORKSPACE.split("members").nth(1).unwrap().split(']').next().unwrap();
+        let members = WORKSPACE
+            .split("members")
+            .nth(1)
+            .unwrap()
+            .split(']')
+            .next()
+            .unwrap();
         let count = members.matches('"').count() / 2;
-        assert_eq!(count, PLUGINS.len(), "a new plugin crate needs a `plugin!` entry");
+        assert_eq!(
+            count,
+            PLUGINS.len(),
+            "a new plugin crate needs a `plugin!` entry"
+        );
     }
 
     #[test]

@@ -217,6 +217,18 @@ pub struct PickerAppearance {
     pub preview: Option<String>,
 }
 
+/// Where a picker's `matched/total` goes ([`PickerAppearance::count`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PickerCount {
+    /// Right-aligned on the query row, when it fits after the input.
+    #[default]
+    Right,
+    /// Before the query's prefix.
+    Left,
+    /// Not shown (`"none"`).
+    Hidden,
+}
+
 impl PickerAppearance {
     /// Whether pickers are minibuffer rows rather than a box.
     pub fn minibuffer(&self) -> bool {
@@ -236,12 +248,12 @@ impl PickerAppearance {
         self.marker.as_deref().unwrap_or("▸")
     }
 
-    /// Where the count goes: `"right"`, `"left"` or `"none"`.
-    pub fn count(&self) -> &str {
+    /// Where the count goes; an unknown value is the default, right.
+    pub fn count(&self) -> PickerCount {
         match self.count.as_deref() {
-            Some("left") => "left",
-            Some("none") => "none",
-            _ => "right",
+            Some("left") => PickerCount::Left,
+            Some("none") => PickerCount::Hidden,
+            _ => PickerCount::Right,
         }
     }
 
@@ -350,10 +362,7 @@ impl Editor {
 
     /// Evaluates the registered statusline provider for `ctx` with zero-WASM-call
     /// memoization whenever `ctx` is unchanged and not marked dirty.
-    pub fn render_statusline_layout(
-        &self,
-        ctx: &StatuslineContext,
-    ) -> Option<StatuslineLayout> {
+    pub fn render_statusline_layout(&self, ctx: &StatuslineContext) -> Option<StatuslineLayout> {
         let provider = self.ui_providers.statusline.as_ref()?;
         if let Some((cached_ctx, cached_layout)) = self.ui_providers.status_cache.borrow().as_ref()
             && cached_ctx == ctx

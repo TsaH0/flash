@@ -1,5 +1,5 @@
--- Stage 12b, the Stage 13 gate prototype (plan Task 7): Vim-style
--- operator-pending composition and `.` repeat, written as a plugin.
+-- Benchmark plugin: Vim-style operator-pending composition and `.` repeat,
+-- written as a plugin.
 --
 -- In normal mode `d`, `c` and `y` (with an optional count before them)
 -- enter an `operator` mode; there `w`, `e` or `b` names the motion and

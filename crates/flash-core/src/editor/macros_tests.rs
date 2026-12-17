@@ -1,7 +1,6 @@
-//! Stage 11b-1 T6: macros, as Helix 25.07.1's `record_macro` and
-//! `replay_macro`, with a replay as one undo step per document
-//! (DECISIONS 078). The undo cases write the macro to its register, so
-//! the recording does not edit the text first.
+//! Macros, as Helix 25.07.1's `record_macro` and `replay_macro`, with a
+//! replay as one undo step per document. The undo cases write the macro to
+//! its register, so the recording does not edit the text first.
 
 use super::macros::{macro_notation, parse_macro};
 use super::test_keys::{covers, press};
@@ -233,11 +232,11 @@ fn the_snapshot_pane_closed_during_the_replay() {
     );
 }
 
-/// Owner review 6: replaying a register that holds `Q` while recording
-/// stopped the live recording, dropped the real replay key and saved an
-/// unfinished `"a`. A replay neither starts nor stops a recording.
+/// Regression: replaying a register that holds `Q` while recording stopped
+/// the live recording, dropped the real replay key and saved an unfinished
+/// `"a`. A replay neither starts nor stops a recording.
 #[test]
-fn review_a_replayed_q_leaves_the_recording_alone() {
+fn a_replayed_q_leaves_the_recording_alone() {
     let (mut ed, _) = editor("abc");
     set_macro(&mut ed, 'a', "lQ");
     press(&mut ed, "Q");

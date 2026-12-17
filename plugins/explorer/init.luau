@@ -1,8 +1,7 @@
--- The file explorer on `space e` (Stage 13a-2; design "Explorer (13a)"),
--- built only on the plugin API: a full-screen panel of three panes, as
--- yazi's, files through the explorer's grants (by default fs.read,
--- fs.write, fs.trash and open under ~), every wait in a task so typing
--- never blocks.
+-- The file explorer on `space e`, built only on the plugin API: a
+-- full-screen panel of three panes, files through the explorer's grants (by
+-- default fs.read, fs.write, fs.trash and open under ~), every wait in a
+-- task so typing never blocks.
 
 local ed = ...
 local list = require("./list")

@@ -1,12 +1,12 @@
-//! Plugin HTTP requests (Stage 13d D2): what a request is, what comes
-//! back, and the checks the core can make without I/O. The frontend runs
-//! the request (through the system `curl`) after [`check_url`].
+//! Plugin HTTP requests: what a request is, what comes back, and the checks
+//! the core can make without I/O. The frontend runs the request (through
+//! the system `curl`) after [`check_url`].
 
 use std::time::Duration;
 
 use crate::editor::Capability;
 
-/// Defaults and ceilings (Stage 13d D2).
+/// Defaults and ceilings.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 /// A request's body, at most.

@@ -9,11 +9,10 @@ use std::time::Duration;
 
 use flash_core::Text;
 
-/// The idle mode (PLAN section 4, "cost after idle"): with
-/// `FLASH_BENCH_IDLE_US=<µs>` set, harnesses pause this long before each
-/// timed sample, so every sample starts with the caches and CPU state a
-/// real keystroke finds after a pause, not those of a hot loop. Unset or
-/// 0: no pause.
+/// The idle mode ("cost after idle"): with `FLASH_BENCH_IDLE_US=<µs>` set,
+/// harnesses pause this long before each timed sample, so every sample
+/// starts with the caches and CPU state a real keystroke finds after a
+/// pause, not those of a hot loop. Unset or 0: no pause.
 pub fn idle() -> Option<Duration> {
     let us: u64 = std::env::var("FLASH_BENCH_IDLE_US")
         .ok()?

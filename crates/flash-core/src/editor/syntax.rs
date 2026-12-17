@@ -1,6 +1,6 @@
-//! Languages and parsing through the editor (PLAN Stage 9): registered
-//! languages, detection when a document is created, the `syntax` option
-//! and the `language` command.
+//! Languages and parsing through the editor: registered languages,
+//! detection when a document is created, the `syntax` option and the
+//! `language` command.
 
 use std::ops::Range;
 use std::path::Path;
@@ -16,9 +16,9 @@ use crate::marker::ScopeId;
 use crate::syntax::{LanguageId, LanguageInfo, SyntaxDone, SyntaxJob, SyntaxSpan};
 use crate::text::Text;
 
-/// The most span-revisions (spans and windows × revisions since the job)
-/// an older result may cost to map on the editor thread: about 0.65 ms
-/// at the owner's measured 2.5 ns each.
+/// The most span-revisions (spans and windows × revisions since the job) an
+/// older result may cost to map on the editor thread: about 0.65 ms at a
+/// measured 2.5 ns each.
 const STALE_MAP_BUDGET: u64 = 1 << 18;
 
 /// Bytes of the first line read for detection.
@@ -247,8 +247,7 @@ impl Editor {
 
     /// Starts or ends every document's highlighting session and language
     /// server attachment for the options now in force, without detecting
-    /// languages again (an option change does not change a language;
-    /// Stage 10b).
+    /// languages again (an option change does not change a language).
     pub(crate) fn apply_options_to_documents(&mut self) {
         let docs: Vec<DocumentId> = self.documents.keys().collect();
         for doc in docs {
@@ -345,7 +344,7 @@ impl Editor {
             // Nothing that decides the windows changed since the last
             // message (the usual case while a server streams progress, or
             // keys only move a cursor that does not scroll): skipped, so
-            // the idle path is O(documents + views) (Stage 10b D3).
+            // the idle path is O(documents + views).
             let key = self.syntax_key(doc);
             if self.syntax_keys.get(doc) == Some(&key) {
                 continue;
@@ -403,12 +402,11 @@ impl Editor {
         }
     }
 
-    /// A hash of what [`syntax_windows`](Self::syntax_windows) and the
-    /// size cap depend on for `doc`: its revision, its highlighting session,
-    /// and where each of its views on screen is, what it shows, and how it
-    /// lays text out (its whole layout configuration: tab width and wrap
-    /// width; Stage 10b owner review P2). O(views on screen), no
-    /// allocation.
+    /// A hash of what [`syntax_windows`](Self::syntax_windows) and the size
+    /// cap depend on for `doc`: its revision, its highlighting session, and
+    /// where each of its views on screen is, what it shows, and how it lays
+    /// text out (its whole layout configuration: tab width and wrap width).
+    /// O(views on screen), no allocation.
     fn syntax_key(&self, doc: DocumentId) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -422,7 +420,7 @@ impl Editor {
                 (rect.x, rect.y, rect.width, rect.height).hash(&mut h);
                 (view.top(), view.top_row(), view.left()).hash(&mut h);
                 // The layout and the text width: with wrap off the layout's
-                // configuration does not hold the width (Stage 11a).
+                // configuration does not hold the width.
                 if let Some(document) = self.documents.get(doc) {
                     view.layout_config(document).hash(&mut h);
                     view.geometry(document).hash(&mut h);
@@ -436,8 +434,8 @@ impl Editor {
     /// The bytes of `doc` the open picker's preview may show: the lines
     /// within a screen height of the line it centers on, at most
     /// [`WINDOW_BEFORE`] before and [`WINDOW_AFTER`] after that line's
-    /// start (owner request 2026-11-29: previews are highlighted as the
-    /// document is). `None` if no preview of `doc` shows.
+    /// start (previews are highlighted as the document is). `None` if no
+    /// preview of `doc` shows.
     fn preview_window(&self, doc: DocumentId) -> Option<Range<usize>> {
         let shown = self.picker.as_ref().is_some_and(|p| p.preview_shown())
             && self.picker_frame().is_some_and(|f| f.has_preview_room());
@@ -503,9 +501,9 @@ impl Editor {
                 }
             };
             if view.options.soft_wrap {
-                // The rows the view shows, as the renderer lays them out
-                // (owner review 5: a guess of bytes per column fell short
-                // of a screen of emoji).
+                // The rows the view shows, as the renderer lays them out (a
+                // guess of bytes per column fell short of a screen of
+                // emoji).
                 let mut rows_left = h;
                 let mut line = top;
                 let mut from_row = view.top_row();
@@ -582,8 +580,8 @@ impl Editor {
     /// log (highlights are positions only). `Effects::syntax` says whether
     /// it was installed.
     pub fn syntax_done(&mut self, done: SyntaxDone) -> Effects {
-        // A tree-sitter object answer (Stage 11b-2) first; a job that only
-        // asked for objects installs no highlights.
+        // A tree-sitter object answer first; a job that only asked for
+        // objects installs no highlights.
         let objects = self.objects_done(&done);
         if done.objects.is_some() && done.windows.is_empty() {
             return objects;
@@ -622,7 +620,7 @@ impl Editor {
             return Effects::default();
         }
         // The language cannot be highlighted at all: say why, once (the
-        // worker reports it once per language; Stage 10b).
+        // worker reports it once per language).
         if let Some(error) = &done.error {
             return self.notify(format_args!(
                 "syntax: {}: {error}; it is not highlighted",
@@ -632,8 +630,8 @@ impl Editor {
         let current = done.revision == document.revision();
         // Mapping costs about a step per span and window per revision since
         // the job: past the budget the result is skipped (a newer job is
-        // already queued, and the provisional spans stay; owner syntax
-        // review: 8,750 spans over 500 revisions took about 11 ms).
+        // already queued, and the provisional spans stay; 8,750 spans over
+        // 500 revisions took about 11 ms).
         let behind = document
             .revision()
             .get()
@@ -676,8 +674,7 @@ impl Editor {
         }
         let scopes = self.capture_scopes(&done.language, &done.captures);
         let spans: Vec<SyntaxSpan> = if current {
-            // For the current text (the usual case): nothing to map
-            // (Stage 10b D15).
+            // For the current text (the usual case): nothing to map.
             done.spans
                 .iter()
                 .filter(|s| s.start < s.end)
@@ -719,7 +716,7 @@ impl Editor {
     }
 
     /// The language a picker preview is highlighted in: the one `path` (or
-    /// `named`, a plugin item's) is in, unless `syntax` is off (Stage 13e).
+    /// `named`, a plugin item's) is in, unless `syntax` is off.
     pub(crate) fn preview_language(
         &self,
         path: Option<&Path>,
@@ -739,7 +736,7 @@ impl Editor {
         self.language_info(id).map(|i| Arc::from(&*i.name))
     }
 
-    /// A preview's highlights in theme scopes (Stage 13e).
+    /// A preview's highlights in theme scopes.
     pub(crate) fn preview_spans(
         &mut self,
         syntax: Option<crate::picker::PreviewSyntax>,

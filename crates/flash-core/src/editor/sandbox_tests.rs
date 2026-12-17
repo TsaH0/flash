@@ -1,6 +1,6 @@
-//! What a plugin's code may ask of the frontend (Stage 12c final review):
-//! no writing to other paths, no opening files, no system clipboard; a
-//! plugin's key binding that carries an argument runs as the plugin.
+//! What a plugin's code may ask of the frontend: no writing to other paths,
+//! no opening files, no system clipboard; a plugin's key binding that
+//! carries an argument runs as the plugin.
 
 use std::path::PathBuf;
 

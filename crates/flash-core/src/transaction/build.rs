@@ -96,11 +96,11 @@ impl Transaction {
         walk.finish(selection)
     }
 
-    /// One edit near each range's head, from `make` (the indent rules,
-    /// DECISIONS 165). An edit's `from..to` is clamped so it starts after
-    /// the previous range's edit and ends before the next range; the head
-    /// lands `head_at` bytes after its start. A cursor stays a cursor; a
-    /// range keeps its anchor (mapped) with the head moved.
+    /// One edit near each range's head, from `make` (the indent rules). An
+    /// edit's `from..to` is clamped so it starts after the previous range's
+    /// edit and ends before the next range; the head lands `head_at` bytes
+    /// after its start. A cursor stays a cursor; a range keeps its anchor
+    /// (mapped) with the head moved.
     pub(crate) fn at_heads(
         text: &Text,
         selection: &Selection,

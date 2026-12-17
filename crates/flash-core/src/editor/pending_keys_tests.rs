@@ -1,4 +1,4 @@
-//! Stage 13c-2 D6: the pending-key state.
+//! The pending-key state.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -52,6 +52,17 @@ fn a_prefix_lists_its_continuations_with_their_commands() {
         Some("picker-files")
     );
     assert!(!f.prefix);
+    assert_eq!(f.arg, None);
+    ed.bind_keys(
+        Owner::CONFIG,
+        ModeId::NORMAL,
+        &[("space f", "picker-files here")],
+    )
+    .unwrap();
+    key_at(&mut ed, ms(0), "esc space");
+    let p = ed.pending_keys().unwrap();
+    let f = p.next.iter().find(|c| c.key == parse_key("f").unwrap());
+    assert_eq!(f.unwrap().arg.as_deref(), Some("here"));
     // `g` alone is a prefix in normal mode.
     key_at(&mut ed, ms(0), "esc g");
     let p = ed.pending_keys().unwrap();
@@ -82,6 +93,26 @@ fn a_pending_event_comes_after_the_wait_follows_the_prefix_and_ends() {
         .unwrap();
     key_at(&mut ed, ms(4_000), "space");
     assert_eq!(ed.deadline(), Some(ms(4_050)));
+}
+
+/// The list of what may follow is read at leisure: the sequence goes on
+/// after `sequence-timeout-ms` while it is shown, and only then.
+#[test]
+fn a_shown_sequence_does_not_time_out() {
+    let (mut ed, seen) = watched();
+    key_at(&mut ed, ms(0), "space");
+    ed.tick_at(ms(500));
+    assert_eq!(*seen.borrow(), [true]);
+    key_at(&mut ed, ms(5_000), "w");
+    assert_eq!(ed.pending_keys().map(|p| p.keys.len()), Some(2));
+    key_at(&mut ed, ms(20_000), "esc");
+    assert_eq!(*seen.borrow(), [true, true, false]);
+    // Not shown, it is dropped as before.
+    ed.set_option_text(Scope::Global, "which-key-ms", "60000")
+        .unwrap();
+    key_at(&mut ed, ms(30_000), "space");
+    key_at(&mut ed, ms(31_500), "g");
+    assert_eq!(ed.pending_keys().map(|p| p.keys.len()), Some(1));
 }
 
 #[test]

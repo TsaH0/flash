@@ -148,8 +148,7 @@ fn word_forward() {
     assert_eq!(f("foo.bar", 0), 3);
     assert_eq!(f("foo.bar", 3), 4);
     assert_eq!(f("  foo", 0), 2);
-    // Insertion points (Stage 11a): the line's end is a stop, as in
-    // `ab\ncd`.
+    // Insertion points: the line's end is a stop, as in `ab\ncd`.
     assert_eq!(f("a\r\nb", 0), 1);
     assert_eq!(f("a\r\nb", 1), 3);
     assert_eq!(f("foo bar", 4), 7);
@@ -286,9 +285,9 @@ fn width_rules() {
     );
 }
 
-/// Stage 10b #15a: `w` from a head inside a cluster (between `e` and its
-/// combining acute) moves as it does from the cluster's start: the rest
-/// of the cluster belongs to its word, not a punctuation run of its own.
+/// `w` from a head inside a cluster (between `e` and its combining acute)
+/// moves as it does from the cluster's start: the rest of the cluster
+/// belongs to its word, not a punctuation run of its own.
 #[test]
 fn word_forward_from_inside_a_combining_cluster() {
     let s = "e\u{301}xy z";
@@ -330,9 +329,9 @@ impl Columns for Stale {
     }
 }
 
-/// Stage 10b #15b: a stale hint (an offset that is not a boundary of the
-/// text any more) is ignored, as any wrong hint is: the motion walks from
-/// the line start and gives the same answer, not an error.
+/// A stale hint (an offset that is not a boundary of the text any more) is
+/// ignored, as any wrong hint is: the motion walks from the line start and
+/// gives the same answer, not an error.
 #[test]
 fn vertical_motion_ignores_a_stale_hint() {
     let text = Text::from("abcd\n\u{e9}fgh\n");

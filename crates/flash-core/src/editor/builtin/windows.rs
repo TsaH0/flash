@@ -1,8 +1,8 @@
-//! Stage 11b-1 T5: windows (`C-w`/`space w` directional focus, new
-//! scratch documents in a split) and opening the file named under the
-//! cursor in place or in a split (`g f`, `C-w f`, `C-w F`), as Helix
-//! 25.07.1 (`commands.rs.txt` `jump_view_*`, `hsplit_new`, `vsplit_new`,
-//! `goto_file*`; `tree.rs.txt` `find_split_in_direction`).
+//! Windows (`C-w`/`space w` directional focus, new scratch documents in a
+//! split) and opening the file named under the cursor in place or in a
+//! split (`g f`, `C-w f`, `C-w F`), as Helix 25.07.1
+//! (`helix-term/src/commands.rs` `jump_view_*`, `hsplit_new`, `vsplit_new`,
+//! `goto_file*`; `helix-view/src/tree.rs` `find_split_in_direction`).
 
 use std::path::{Path, PathBuf};
 

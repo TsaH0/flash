@@ -1,8 +1,8 @@
--- Formatting (Stage 13e D2), as the owner's conform setup: a formatter by
--- language, reading the text on stdin and writing it on stdout, or the
--- language server's formatting when none is on PATH. `space l f` formats;
--- every save formats first (`format-on-save`), except JSON unless
--- `format-json-on-save` is set. A format is one undo step.
+-- Formatting: a formatter by language, reading the text on stdin and
+-- writing it on stdout, or the language server's formatting when none is on
+-- PATH. `space l f` formats; every save formats first (`format-on-save`),
+-- except JSON unless `format-json-on-save` is set. A format is one undo
+-- step.
 
 local ed = ...
 local F = require("./formatters")
@@ -64,7 +64,7 @@ local function run_steps(ed, steps, text, file, opts)
             elseif r.timed_out then
                 return nil, cmd[1] .. ": timed out after " .. TIMEOUT_MS .. " ms"
             elseif r.truncated then
-                -- Never a prefix of the text in its place (review of 13e).
+                -- Never a prefix of the text in its place.
                 return nil, cmd[1] .. ": its output was cut at " .. cap .. " bytes"
             elseif r.code ~= 0 then
                 local err = string.match(r.stderr, "[^\n]+") or ("exit " .. tostring(r.code))
@@ -110,8 +110,7 @@ end
 
 -- The language server's formatting of `text`, or nil and why.
 local function lsp_format(ed, v, text)
-    -- The editor's own indent level, so the server writes what Flash types
-    -- (DECISIONS 165).
+    -- The editor's own indent level, so the server writes what Flash types.
     local width, tabs = ed:indent(v)
     local r, why = ed:lsp_request(v, "textDocument/formatting", {
         options = { tabSize = width, insertSpaces = not tabs },
@@ -141,7 +140,7 @@ end
 -- The newest edition: taken when a crate inherits its workspace's but the
 -- workspace's Cargo.toml is out of reach (above the start directory, as
 -- after `:cd` into a member). It parses every older edition's code, where
--- 2021 rejects 2024's let chains (review of DECISIONS 171).
+-- 2021 rejects 2024's let chains.
 local NEWEST_EDITION = "2024"
 
 local function rust_edition(ed, file)
@@ -205,7 +204,7 @@ local function format_view(ed, v)
     local opts = {
         rust_edition = ed:get("format-rust-edition"),
         cwd = nil,
-        -- What the editor indents this buffer with (DECISIONS 165).
+        -- What the editor indents this buffer with.
         indent_width = width,
         indent_tabs = tabs,
     }
@@ -282,8 +281,7 @@ local function formats_on_save(ed, v)
         return false
     end
     -- A language with no formatter saves at once (its language server's
-    -- formatting is `space l f`'s): a save is not made to wait for
-    -- nothing (Stage 13e).
+    -- formatting is `space l f`'s): a save is not made to wait for nothing.
     return lang ~= nil and F.BY_LANGUAGE[lang] ~= nil
 end
 
@@ -302,7 +300,7 @@ ed:override("save", "Format the file (format on save), then save it", function(e
     -- Passed on as it came, as its caller: a save-as (`:w path`) is never
     -- formatted, so it asks about an existing file as it always does. A
     -- plugin's save is passed on too, as that plugin: format's own `save`
-    -- grant never saves for a plugin that has none (review of 13e).
+    -- grant never saves for a plugin that has none.
     if v == nil or arg ~= nil or ed:state(v, "pass") or ed:caller() ~= nil or not formats_on_save(ed, v) then
         ed:run_beneath("save")
         return

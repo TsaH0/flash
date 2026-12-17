@@ -107,8 +107,8 @@ fn extend_mode_adds_matches_and_star_searches_the_selection() {
     press(&mut ed, "v");
     press(&mut ed, "ll");
     assert_eq!(primary(&ed, v), (0, 3));
-    // Helix's `*` (Stage 11b-1 T4): word boundaries where the selection
-    // starts and ends a word.
+    // Helix's `*`: word boundaries where the selection starts and ends a
+    // word.
     press(&mut ed, "*");
     assert_eq!(ed.search_pattern(), r"\bx\.y\b");
     // In extend mode n adds the next match as a new selection.
@@ -272,8 +272,8 @@ fn large_documents_are_searched_by_request() {
 }
 
 /// A backslash before a delimiter that is a regex meta character keeps it
-/// literal in the pattern: `:%s|a\|b|X|` replaces the text `a|b`, not
-/// every `a` or `b` (review finding, Stage 7).
+/// literal in the pattern: `:%s|a\|b|X|` replaces the text `a|b`, not every
+/// `a` or `b`.
 #[test]
 fn an_escaped_meta_delimiter_stays_literal() {
     let (mut ed, v) = editor("a|b a b");
@@ -304,7 +304,7 @@ fn search_job(ed: &mut Editor) -> SearchJob {
 }
 
 /// `*` changes the pattern: a search still running for the old one is
-/// dropped when it finishes (review finding, Stage 7).
+/// dropped when it finishes.
 #[test]
 fn star_drops_a_pending_search_for_the_old_pattern() {
     let (mut ed, v) = editor(&big_with("a needle "));
@@ -330,10 +330,9 @@ fn replace_drops_a_pending_search() {
     assert_eq!(primary(&ed, v), (0, 1));
 }
 
-/// A match whose text was edited while it was searched for is not
-/// selected: mapping its ends forward does not prove it still matches
-/// (review finding, Stage 7). Edited from another view, so this view's
-/// selection is only mapped.
+/// A match whose text was edited while it was searched for is not selected:
+/// mapping its ends forward does not prove it still matches. Edited from
+/// another view, so this view's selection is only mapped.
 #[test]
 fn a_match_edited_during_the_search_is_dropped() {
     let (mut ed, v) = editor(&big_with("a\nneedle\n"));
@@ -349,8 +348,7 @@ fn a_match_edited_during_the_search_is_dropped() {
     assert!(ed.message().contains("changed"), "{}", ed.message());
 }
 
-/// Esc restores whether highlights were shown, with the old pattern
-/// (review finding, Stage 7).
+/// Esc restores whether highlights were shown, with the old pattern.
 #[test]
 fn esc_restores_highlight_visibility() {
     let (mut ed, _v) = editor("foo bar foo");
@@ -366,9 +364,9 @@ fn esc_restores_highlight_visibility() {
     assert!(ed.search_highlight().is_none(), "hidden again, as before");
 }
 
-/// Stage 7c review R7: Enter on a pattern that does not compile keeps the
-/// prompt open with the error (it never accepts the last valid prefix
-/// instead); correcting it and Enter accepts the corrected pattern.
+/// Regression: Enter on a pattern that does not compile keeps the prompt
+/// open with the error (it never accepts the last valid prefix instead);
+/// correcting it and Enter accepts the corrected pattern.
 #[test]
 fn enter_on_an_invalid_pattern_keeps_the_prompt() {
     let (mut ed, v) = editor("abc abc a[c");
@@ -423,9 +421,9 @@ fn an_invalid_pattern_drops_a_pending_search() {
     assert_eq!(primary(&ed, v), (0, 1), "the old result is not applied");
 }
 
-/// Stage 10b #14: in a replacement, `\\` is one backslash (the regex
-/// crate's replacement syntax takes `\` literally, so it was written
-/// twice). In the pattern it stays the regex escape for a backslash.
+/// In a replacement, `\\` is one backslash (the regex crate's replacement
+/// syntax takes `\` literally, so it was written twice). In the pattern it
+/// stays the regex escape for a backslash.
 #[test]
 fn a_doubled_backslash_in_a_replacement_is_one_backslash() {
     assert_eq!(
@@ -448,10 +446,10 @@ fn a_doubled_backslash_in_a_replacement_is_one_backslash() {
     assert_eq!(ed.document(doc).unwrap().text().to_string(), r"C:\dir");
 }
 
-/// A review on `stage-11b` (P2): a background search's late result must
-/// not replace a selection the user moved after starting it. `n`, then
-/// `l` before the result: the result is dropped, so the next `d` deletes
-/// what `l` selected, not the match.
+/// Regression: a background search's late result must not replace a
+/// selection the user moved after starting it. `n`, then `l` before the
+/// result: the result is dropped, so the next `d` deletes what `l`
+/// selected, not the match.
 #[test]
 fn a_late_result_does_not_replace_a_selection_the_user_moved() {
     let (mut ed, v) = editor(&big_with("ab needle "));
@@ -514,9 +512,9 @@ fn a_late_result_does_not_redirect_typing_in_the_same_view() {
     );
 }
 
-/// A review on `stage-11b` (P2): Enter on a pattern whose result has not
-/// arrived yet, and it has no match: the selection from before the prompt
-/// comes back, as it does when the result arrives before Enter.
+/// Regression: Enter on a pattern whose result has not arrived yet, and it
+/// has no match: the selection from before the prompt comes back, as it
+/// does when the result arrives before Enter.
 #[test]
 fn enter_before_a_no_match_result_still_restores_the_selection() {
     for wait in [true, false] {
@@ -550,12 +548,12 @@ fn insert_from_other_view(ed: &mut Editor, view: ViewId, at: usize, s: &str) {
     ed.commit(other, Transaction::new(changes, None)).unwrap();
 }
 
-/// A review on `stage-11b` (P2): the selection a search restores was
-/// taken before a sibling pane's edit, and its offsets went back
-/// unmapped, selecting other text. It is mapped forward like the match:
-/// `needle` at 4..10, then `XYZ` inserted at 0 from another pane, then
-/// the restore selects `needle` at 7..13. Both ways a restore happens:
-/// a no-match result after Enter, and Esc.
+/// Regression: the selection a search restores was taken before a sibling
+/// pane's edit, and its offsets went back unmapped, selecting other text.
+/// It is mapped forward like the match: `needle` at 4..10, then `XYZ`
+/// inserted at 0 from another pane, then the restore selects `needle` at
+/// 7..13. Both ways a restore happens: a no-match result after Enter, and
+/// Esc.
 #[test]
 fn a_restored_selection_follows_a_sibling_panes_edit() {
     for esc in [false, true] {
@@ -581,10 +579,10 @@ fn a_restored_selection_follows_a_sibling_panes_edit() {
     }
 }
 
-/// A review on `stage-11b`: the selection the prompt opened on cannot be
-/// mapped once its revision has left a short revision log. Typing more of
-/// the pattern then cannot search from it; the status line says why,
-/// instead of the preview silently staying where it was.
+/// Regression: the selection the prompt opened on cannot be mapped once its
+/// revision has left a short revision log. Typing more of the pattern then
+/// cannot search from it; the status line says why, instead of the preview
+/// silently staying where it was.
 #[test]
 fn an_evicted_origin_while_typing_says_why_the_preview_stays() {
     use crate::document::{Document, RevisionLog};

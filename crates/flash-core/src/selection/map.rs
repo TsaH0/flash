@@ -9,11 +9,11 @@ impl Selection {
     /// Maps every range through `changes` (old text to new text), in one
     /// pass over the ops. O(ops + k), allocation-free for one range.
     ///
-    /// Per endpoint (DECISIONS 011): a range's start maps with
-    /// [`Assoc::After`]; its end maps with `After` if the range is empty and
-    /// [`Assoc::Before`] otherwise. So a cursor moves past text inserted at
-    /// it, and a non-empty range does not absorb text inserted at its edges.
-    /// A range strictly inside a replaced span would come out inverted; its
+    /// Per endpoint: a range's start maps with [`Assoc::After`]; its end
+    /// maps with `After` if the range is empty and [`Assoc::Before`]
+    /// otherwise. So a cursor moves past text inserted at it, and a
+    /// non-empty range does not absorb text inserted at its edges. A range
+    /// strictly inside a replaced span would come out inverted; its
     /// endpoints are reordered, so it covers the replacement. Directions are
     /// kept, goal columns are cleared, and the result is normalised (mapping
     /// can make ranges touch or coincide).

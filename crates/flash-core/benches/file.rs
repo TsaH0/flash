@@ -1,5 +1,5 @@
 //! Load and save throughput on the `medium` (1 MB) and `large` (100 MB)
-//! fixtures, in a temp directory (PLAN Stage 6).
+//! fixtures, in a temp directory.
 //!
 //! Each run: `file::load` (stream, validate UTF-8, hash, count line
 //! endings), and `file::save` atomically (temp file, fsync, rename, fsync

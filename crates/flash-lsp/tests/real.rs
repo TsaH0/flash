@@ -1,9 +1,8 @@
 //! Not checks run by default: the client against the installed
-//! rust-analyzer, measuring how long it answers (review, 2026-11-19). Run
-//! with `cargo test --release -p flash-lsp --test real -- --ignored
-//! --nocapture`; each test prints one JSON line (and appends it to
-//! `$FLASH_LSP_REAL_OUT` if set). Skipped when rust-analyzer is not on
-//! `PATH`.
+//! rust-analyzer, measuring how long it answers. Run with `cargo test
+//! --release -p flash-lsp --test real -- --ignored --nocapture`; each test
+//! prints one JSON line (and appends it to `$FLASH_LSP_REAL_OUT` if set).
+//! Skipped when rust-analyzer is not on `PATH`.
 //!
 //! - `a_normal_project`: this repository's workspace (its own sources,
 //!   read only): hover, definition and completion each answered.

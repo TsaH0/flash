@@ -5,15 +5,15 @@
 // Ported from Helix (https://github.com/helix-editor/helix), tag 25.07.1,
 // commit a05c151bb6e8e9c65ec390b0ae2afe7a5efd619b:
 // helix-core/src/textobject.rs (`find_word_boundary`, `textobject_word`,
-// `textobject_paragraph`, `textobject_pair_surround*`). Changed from
-// Helix: byte offsets on `Text`, graphemes instead of chars for words, no
-// syntax tree, and the owner's seek rule for pairs (`pair_seek`;
-// DECISIONS 079). The full licence is in LICENSES/MPL-2.0.txt.
+// `textobject_paragraph`, `textobject_pair_surround*`). Changed from Helix:
+// byte offsets on `Text`, graphemes instead of chars for words, no syntax
+// tree, and the seek rule for pairs (`pair_seek`). The full licence is in
+// LICENSES/MPL-2.0.txt.
 
-//! Text objects (Stage 11b-2): `m i`/`m a` over words, paragraphs and
-//! pairs, `m m`, surround's pair search and paragraph motion. Pure
-//! functions over [`Text`]; positions are byte offsets on grapheme
-//! boundaries. Tree-sitter objects run on the syntax worker.
+//! Text objects: `m i`/`m a` over words, paragraphs and pairs, `m m`,
+//! surround's pair search and paragraph motion. Pure functions over
+//! [`Text`]; positions are byte offsets on grapheme boundaries. Tree-sitter
+//! objects run on the syntax worker.
 
 pub mod pairs;
 pub mod paragraph;
@@ -164,8 +164,8 @@ pub fn paragraph(text: &Text, r: Range, object: Object, count: usize) -> Result<
     }
     let mut count_done = 0;
     for _ in 0..count {
-        // Past the last line every step does nothing (review of
-        // `c084354`: a huge count kept looping).
+        // Past the last line every step does nothing (a huge count kept
+        // looping).
         if line >= n {
             break;
         }
@@ -205,11 +205,11 @@ fn pair_object(text: &Text, (anchor, head): (usize, usize), object: Object) -> R
 }
 
 /// `m i (` / `m a "` (any char): the `count`th pair of `ch` around the
-/// cursor, else the owner's seek: the next pair after the cursor on its
-/// line, never one before it. Brackets nest (Helix's search, across
-/// lines); a char that pairs with itself pairs left to right on the
-/// cursor's line, skipping one escaped by an odd run of backslashes, and a
-/// cursor on either delimiter belongs to its pair. `None`: no pair.
+/// cursor, else the next pair after the cursor on its line, never one
+/// before it. Brackets nest (Helix's search, across lines); a char that
+/// pairs with itself pairs left to right on the cursor's line, skipping one
+/// escaped by an odd run of backslashes, and a cursor on either delimiter
+/// belongs to its pair. `None`: no pair.
 pub fn pair_seek(
     text: &Text,
     r: Range,
@@ -236,9 +236,9 @@ pub fn pair_seek(
 /// One pass with a stack of the open brackets not yet closed: an opener's
 /// close does not depend on the openers before it, so this finds what
 /// searching from each opener in turn would, in O(scanned) instead of
-/// O(openers × scanned) (review of `8fb3eda`: 16 000 unmatched `(` took
-/// 140 ms). It stops once the leftmost candidate closed so far has no
-/// open candidate left of it, or past the line with no candidate open.
+/// O(openers × scanned) (16 000 unmatched `(` would take 140 ms). It stops
+/// once the leftmost candidate closed so far has no open candidate left of
+/// it, or past the line with no candidate open.
 pub(crate) fn seek_bracket(
     text: &Text,
     cursor: usize,

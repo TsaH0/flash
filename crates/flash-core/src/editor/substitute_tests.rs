@@ -1,7 +1,6 @@
-//! Stage 11b-1 T4: `space v`, the owner's substitute (PLAN Stage 11,
-//! choice A of 2026-11-21): the command line opens as `s/` on the
-//! selections when anything is selected, else as `%s/` on the whole text;
-//! the prompt's text at Enter decides; a leading `\v` is dropped.
+//! `space v`, substitute: the command line opens as `s/` on the selections
+//! when anything is selected, else as `%s/` on the whole text; the prompt's
+//! text at Enter decides; a leading `\v` is dropped.
 
 use super::test_keys::{covers, press};
 use super::*;

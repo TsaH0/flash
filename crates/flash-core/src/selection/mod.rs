@@ -7,9 +7,8 @@
 //!
 //! # Normalisation
 //!
-//! A [`Selection`] always holds at least one range, sorted by
-//! `(start, end)`, and is normalised by the merge rule (PLAN 2.5,
-//! DECISIONS 011):
+//! A [`Selection`] always holds at least one range, sorted by `(start,
+//! end)`, and is normalised by the merge rule:
 //!
 //! - overlapping ranges merge;
 //! - touching non-empty ranges stay separate, so adjacent words or lines

@@ -1,6 +1,6 @@
-//! Plugin processes (Stage 13b T1, design §14): `ed:run`'s programs, each
-//! on a thread of its own, in a process group of its own, results handed
-//! to a `deliver` callback (the main loop's channel).
+//! Plugin processes: `ed:run`'s programs, each on a thread of its own, in a
+//! process group of its own, results handed to a `deliver` callback (the
+//! main loop's channel).
 //!
 //! - **Grants:** `cmd[0]` is a bare name, granted by `run:<name>` and
 //!   found on `PATH` once; or an absolute path, granted by `run:<path>`
@@ -37,7 +37,7 @@ pub const MAX_PER_PLUGIN: usize = 8;
 
 /// A finished run, for the plugin host: a program's
 /// [`IoAnswer::Run`](flash_core::IoAnswer::Run), or an HTTP request's
-/// [`IoAnswer::Http`](flash_core::IoAnswer::Http) (Stage 13d).
+/// [`IoAnswer::Http`](flash_core::IoAnswer::Http).
 #[derive(Debug)]
 pub struct Done {
     pub owner: Owner,
@@ -45,7 +45,7 @@ pub struct Done {
     pub answer: flash_core::IoAnswer,
 }
 
-/// A run's output as bytes (Stage 13d: an HTTP body need not be text).
+/// A run's output as bytes (an HTTP body need not be text).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawOutput {
     pub code: Option<i32>,
@@ -108,7 +108,7 @@ pub fn check(
     let refuse = || {
         format!("plugin {name} may not run {first}: add \"run:{first}\" to [plugins.{name}] allow")
     };
-    // `run:<dir>/` grants every program under `<dir>` (Stage 13b).
+    // `run:<dir>/` grants every program under `<dir>`.
     let run_dirs: Vec<PathBuf> = grants
         .iter()
         .filter_map(Capability::run_dir)
@@ -148,8 +148,8 @@ pub fn check(
             _ => None,
         })
         .collect();
-    // Its own data directory too, ungranted (Stage 14a): a program that
-    // needs no files of the user's (notmuch, sendmail) runs there.
+    // Its own data directory too, ungranted: a program that needs no files
+    // of the user's (notmuch, sendmail) runs there.
     let own = places.plugin_data(&name);
     if cwd.starts_with(&own) {
         let _ = std::fs::create_dir_all(&own);
@@ -239,8 +239,8 @@ impl Procs {
         .map_err(Err)
     }
 
-    /// Starts the HTTP request `run` (curl, its config on stdin; Stage
-    /// 13d D2), under the same caps; answered with the parsed response.
+    /// Starts the HTTP request `run` (curl, its config on stdin), under the
+    /// same caps; answered with the parsed response.
     pub fn submit_http(
         &self,
         owner: Owner,
@@ -482,7 +482,7 @@ pub fn run_raw(run: &Checked, started: impl FnOnce(u32)) -> Result<RawOutput, St
     })
 }
 
-/// Where a job's events go: (owner, job ID, event).
+/// Where a job's events go: (job ID, event).
 type JobDeliver = Arc<Mutex<Box<dyn FnMut(Owner, u64, JobEvent) -> bool + Send>>>;
 
 /// A live job: its owner, its process group, and its stdin's writer.
@@ -492,11 +492,11 @@ struct JobHandle {
     stdin: Option<mpsc::Sender<String>>,
 }
 
-/// Long-lived plugin programs (`ed:spawn`, Stage 13b T4): output in
-/// chunks, cut on UTF-8 boundaries, in order per stream; the exit after
-/// both streams ended. Stdin is written on a thread of the job's own, so
-/// a program that stops reading never blocks the editor. A job whose
-/// output passes [`MAX_JOB_OUTPUT`] is killed.
+/// Long-lived plugin programs (`ed:spawn`): output in chunks, cut on UTF-8
+/// boundaries, in order per stream; the exit after both streams ended.
+/// Stdin is written on a thread of the job's own, so a program that stops
+/// reading never blocks the editor. A job whose output passes
+/// [`MAX_JOB_OUTPUT`] is killed.
 pub struct Jobs {
     deliver: JobDeliver,
     live: Arc<Mutex<HashMap<u64, JobHandle>>>,

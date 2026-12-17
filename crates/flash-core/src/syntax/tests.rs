@@ -1,4 +1,4 @@
-//! Edit points, pending edits, and language detection (Stage 9).
+//! Edit points, pending edits, and language detection.
 
 use std::path::Path;
 
@@ -237,7 +237,7 @@ fn opened_documents_get_their_language_and_the_command_changes_it() {
 }
 
 /// The `syntax` option turns highlighting off and on; the document keeps
-/// its language throughout (owner decision 2026-11-18).
+/// its language throughout.
 #[test]
 fn the_syntax_option_turns_highlighting_off_and_on() {
     use crate::editor::{OptionId, OptionValue, Scope};
@@ -291,11 +291,11 @@ fn an_install_replaces_spans_inside_its_windows_only() {
     );
 }
 
-/// Owner syntax review: the points of a 7.8 MB deletion took 6–9 ms,
-/// because the deleted bytes were scanned for line breaks. They come from
-/// the line index: well under one pass over those bytes.
+/// Regression: the points of a 7.8 MB deletion took 6–9 ms, because the
+/// deleted bytes were scanned for line breaks. They come from the line
+/// index: well under one pass over those bytes.
 #[test]
-fn review_edit_points_do_not_scan_the_deleted_bytes() {
+fn edit_points_do_not_scan_the_deleted_bytes() {
     let s = "let x = 1;\n".repeat(700_000);
     let old = Text::from(s.as_str());
     let len = old.byte_len();

@@ -209,7 +209,7 @@ pub enum ChangeSetError {
     /// is smaller than the one before it.
     UnsortedPositions { index: usize },
     /// A text edit failed after the change set was validated for the text:
-    /// a bug in Flash, reported as what it is (Stage 10b D14).
+    /// a bug in Flash, reported as what it is.
     Internal(TextError),
 }
 

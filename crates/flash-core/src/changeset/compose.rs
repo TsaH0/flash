@@ -59,8 +59,8 @@ impl ChangeSet {
     ///
     /// Guarantees text equivalence only. Positions must be mapped through
     /// the original sequence, not the composition: a delete followed by a
-    /// re-insert composes to a replacement, and positions inside it collapse
-    /// (docs/PLAN.md Stage 2, "Known trap").
+    /// re-insert composes to a replacement, and positions inside it
+    /// collapse.
     ///
     /// O(ops of both), plus the inserted bytes copied.
     pub fn compose(&self, next: &ChangeSet) -> Result<ChangeSet, ChangeSetError> {

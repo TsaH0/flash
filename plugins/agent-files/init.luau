@@ -1,8 +1,8 @@
--- agent-files (Stage 14): which files an agent edited, what it changed,
--- and a way back. `space A` opens a float: the files (edits, lines added
--- and removed) beside the selected file's diff against its content before
--- the agent touched it. `ret` opens it, `r` reverts it (asks first), `x`
--- forgets it. In an edited file's buffer, the changed lines carry a sign.
+-- agent-files: which files an agent edited, what it changed, and a way
+-- back. `space A` opens a float: the files (edits, lines added and removed)
+-- beside the selected file's diff against its content before the agent
+-- touched it. `ret` opens it, `r` reverts it (asks first), `x` forgets it.
+-- In an edited file's buffer, the changed lines carry a sign.
 --
 -- Where edits come from:
 -- - the agent plugin's `agent:edited` events (any of its backends);

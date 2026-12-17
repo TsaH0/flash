@@ -361,8 +361,8 @@ fn log_maps_an_untouched_range_through_every_entry() {
     assert_eq!(all.map_untouched(rev(2), rev(3), 1, 2), Some((1, 2)));
 }
 
-/// Stage 8: markers follow every commit, undo, redo and history jump of
-/// their document; an invalidated marker stays gone after undo.
+/// Markers follow every commit, undo, redo and history jump of their
+/// document; an invalidated marker stays gone after undo.
 #[test]
 fn markers_follow_commits_and_history() {
     use crate::Owner;
@@ -398,8 +398,8 @@ fn markers_follow_commits_and_history() {
     doc.undo(v).unwrap();
     assert_eq!(range(&doc, hello), None);
     assert_eq!(range(&doc, world), Some((10, 15)));
-    // A jump to the root maps markers through each step in turn (Stage 8
-    // review F1), as undoing them one by one does.
+    // A jump to the root maps markers through each step in turn, as undoing
+    // them one by one does.
     doc.goto(v, NodeId::ROOT).unwrap();
     assert_eq!(range(&doc, world), Some((6, 11)));
     // Removal.
@@ -407,9 +407,9 @@ fn markers_follow_commits_and_history() {
     assert!(doc.markers().is_empty());
 }
 
-/// Review (Stage 8): commits `edits` in turn on a document of `s`, each
-/// its own history node.
-fn review_history(s: &str, edits: &[(std::ops::Range<usize>, &str)]) -> (Document, ViewId) {
+/// Review: commits `edits` in turn on a document of `s`, each its own
+/// history node.
+fn history(s: &str, edits: &[(std::ops::Range<usize>, &str)]) -> (Document, ViewId) {
     let (mut doc, views) = doc_with_views(s, 1);
     for (r, ins) in edits {
         doc.checkpoint();
@@ -424,20 +424,20 @@ fn review_history(s: &str, edits: &[(std::ops::Range<usize>, &str)]) -> (Documen
     (doc, views[0])
 }
 
-/// Review (Stage 8): a history jump maps markers through one composed
-/// change set, while the changeset module says position trackers
-/// (selections, markers) map "through each change set in order, never
-/// through a composition". Jumping to the root must leave a marker where
-/// undoing each step does. "aQb": delete "Q", then insert "Z" there; a
-/// non-growing Collapse marker on "Z".
+/// Review: a history jump maps markers through one composed change set,
+/// while the changeset module says position trackers (selections, markers)
+/// map "through each change set in order, never through a composition".
+/// Jumping to the root must leave a marker where undoing each step does.
+/// "aQb": delete "Q", then insert "Z" there; a non-growing Collapse marker
+/// on "Z".
 #[test]
-fn review_goto_maps_markers_as_undoing_each_step_does() {
+fn goto_maps_markers_as_undoing_each_step_does() {
     use crate::Owner;
     use crate::marker::{MarkerSpec, Namespace};
-    // Two documents with the same history and marker (built twice: a
-    // clone takes a new marker tag, Stage 8 review F3).
+    // Two documents with the same history and marker (built twice: a clone
+    // takes a new marker tag).
     let make = || {
-        let (mut doc, v) = review_history("aQb", &[(1..2, ""), (1..1, "Z")]);
+        let (mut doc, v) = history("aQb", &[(1..2, ""), (1..1, "Z")]);
         assert_eq!(doc.text().to_string(), "aZb");
         let id = doc
             .add_marker(MarkerSpec::new(1, 2, Namespace::at(1), Owner::CONFIG))
@@ -459,16 +459,16 @@ fn review_goto_maps_markers_as_undoing_each_step_does() {
     );
 }
 
-/// Review (Stage 8): the same through deletions only. "ad": insert "b",
-/// then "c" after it; an empty Invalidate marker between "b" and "c".
-/// Undoing twice keeps it (each deletion only touches it); the jump's
-/// composed deletion of "bc" holds it strictly inside and removes it.
+/// Review: the same through deletions only. "ad": insert "b", then "c"
+/// after it; an empty Invalidate marker between "b" and "c". Undoing twice
+/// keeps it (each deletion only touches it); the jump's composed deletion
+/// of "bc" holds it strictly inside and removes it.
 #[test]
-fn review_goto_invalidates_markers_as_undoing_each_step_does() {
+fn goto_invalidates_markers_as_undoing_each_step_does() {
     use crate::marker::{MarkerSpec, Namespace, OnDelete};
     use crate::{Assoc, Owner};
     let make = || {
-        let (mut doc, v) = review_history("ad", &[(1..1, "b"), (2..2, "c")]);
+        let (mut doc, v) = history("ad", &[(1..1, "b"), (2..2, "c")]);
         assert_eq!(doc.text().to_string(), "abcd");
         let id = doc
             .add_marker(MarkerSpec {
@@ -494,13 +494,13 @@ fn review_goto_invalidates_markers_as_undoing_each_step_does() {
     );
 }
 
-/// Review (Stage 8): "an ID from one document never resolves in another".
-/// A cloned document keeps its store's tag (documented: existing IDs
-/// resolve in the copy), but markers added afterwards to the original and
-/// to the copy get the same ID, so each copy's new handle resolves in the
-/// other, to a different marker.
+/// Review: "an ID from one document never resolves in another". A cloned
+/// document keeps its store's tag (documented: existing IDs resolve in the
+/// copy), but markers added afterwards to the original and to the copy get
+/// the same ID, so each copy's new handle resolves in the other, to a
+/// different marker.
 #[test]
-fn review_markers_added_after_a_clone_have_distinct_ids() {
+fn markers_added_after_a_clone_have_distinct_ids() {
     use crate::Owner;
     use crate::marker::{MarkerSpec, Namespace};
     let (mut doc, _) = doc_with_views("abcdef", 1);
@@ -578,10 +578,10 @@ fn map_selection_from_maps_like_a_commit_or_gives_none() {
 }
 
 #[test]
-fn review_an_offset_inside_a_deleted_character_is_rejected() {
-    // Owner review 4: offset 1 is inside `é` (bytes 0..2) at revision 0.
-    // Before the edit it was rejected; once the `é` was deleted it mapped
-    // to 0, a valid-looking cursor. Both mappings check the text at `from`.
+fn an_offset_inside_a_deleted_character_is_rejected() {
+    // Regression: offset 1 is inside `é` (bytes 0..2) at revision 0. Before
+    // the edit it was rejected; once the `é` was deleted it mapped to 0, a
+    // valid-looking cursor. Both mappings check the text at `from`.
     let (mut doc, v) = doc_with_views("éa", 1);
     let inside = Selection::point(1);
     assert_eq!(doc.map_selection_from(rev(0), &inside), None);
@@ -601,12 +601,12 @@ fn review_an_offset_inside_a_deleted_character_is_rejected() {
     );
 }
 
-/// Owner audit: `append_untracked` left the history at the old length
+/// Regression: `append_untracked` left the history at the old length
 /// (`reset_untracked` rebuilds it): an undo of an edit made before the
 /// append failed with a length mismatch. A read-only document's history
 /// starts over at the appended text; a writable one refuses the append.
 #[test]
-fn review_an_untracked_append_keeps_the_history_in_step() {
+fn an_untracked_append_keeps_the_history_in_step() {
     let edit = |doc: &mut Document, v: ViewId| {
         let len = doc.text().byte_len();
         let insert = ChangeSet::from_edits(len, [(len..len, "x")]).unwrap();
@@ -694,7 +694,7 @@ fn append_untracked_maps_selections_and_leaves_no_history() {
         Some(&Selection::single(Range::new(0, 1)))
     );
     // A cursor at the very end stays: an output pane does not follow its
-    // output (Stage 11c-1).
+    // output.
     assert_eq!(doc.selection(v[1]), Some(&Selection::point(3)));
     let m = doc.markers().get(id).unwrap();
     assert_eq!((m.start, m.end), (1, 2));
@@ -713,13 +713,13 @@ fn append_untracked_maps_selections_and_leaves_no_history() {
     }
 }
 
-/// Owner audit: a jump over several history steps mapped other views'
-/// selections through the steps composed, but markers through each step:
-/// a cursor at 5, where one branch's text is replaced by another's, went
-/// to 5 after the jump and to 8 when the same steps were taken one by
-/// one. Selections now follow each step, as markers do.
+/// Regression: a jump over several history steps mapped other views'
+/// selections through the steps composed, but markers through each step: a
+/// cursor at 5, where one branch's text is replaced by another's, went to 5
+/// after the jump and to 8 when the same steps were taken one by one.
+/// Selections now follow each step, as markers do.
 #[test]
-fn review_a_jump_maps_other_views_through_each_step() {
+fn a_jump_maps_other_views_through_each_step() {
     let ins = |doc: &mut Document, v: ViewId, at: usize, s: &str| {
         let len = doc.text().byte_len();
         let c = ChangeSet::from_edits(len, [(at..at, s)]).unwrap();

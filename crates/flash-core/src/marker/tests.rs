@@ -228,13 +228,13 @@ fn the_identity_changes_nothing() {
     assert_eq!(range(&m, id), Some((1, 2)));
 }
 
-/// Review (Stage 8): `OnDelete::Collapse` says a marker whose text the
-/// change deletes "stays, empty, where the text was", and
+/// Review: `OnDelete::Collapse` says a marker whose text the change deletes
+/// "stays, empty, where the text was", and
 /// `a_replacement_counts_as_deleting_the_text` says a replacement deletes
 /// it. A Collapse marker replaced exactly must then be empty, as the same
 /// marker strictly inside the replacement is.
 #[test]
-fn review_a_collapse_marker_replaced_exactly_is_empty() {
+fn a_collapse_marker_replaced_exactly_is_empty() {
     let t = text("abcdefgh");
     let mut m = Markers::default();
     let exact = m.add(&t, spec(2, 6)).unwrap();
@@ -256,8 +256,8 @@ fn review_a_collapse_marker_replaced_exactly_is_empty() {
     );
 }
 
-/// Stage 11c-1: a batch after every marker is appended; the chunks
-/// before the last one are left as they were (no rebuild).
+/// A batch after every marker is appended; the chunks before the last one
+/// are left as they were (no rebuild).
 #[test]
 fn a_batch_after_every_marker_is_appended() {
     let t = text(&"x".repeat(100));
@@ -319,7 +319,7 @@ fn a_batch_not_after_every_marker_is_rebuilt() {
     assert_eq!(in_range(&m, 54, 81), [(55, 56), (55, 56), (80, 80)]);
 }
 
-// ---- Stage 13c-1 T1: decorations beside markers ----
+// ---- decorations beside markers ----
 
 fn decor_sign() -> Decor {
     Decor {
@@ -375,7 +375,7 @@ fn an_invalidated_marker_drops_its_sign() {
     assert_eq!((m.signs(), m.decor(id).is_none()), (0, true));
 }
 
-// ---- Stage 13c-3 D9: read-only markers ----
+// ---- read-only markers ----
 
 #[test]
 fn a_read_only_marker_blocks_changes_inside_it_but_not_at_its_ends() {

@@ -1,5 +1,4 @@
-//! Tasks (Stage 13a-2 T5, design §3): plugin code that waits without
-//! blocking, as coroutines.
+//! Tasks: plugin code that waits without blocking, as coroutines.
 //!
 //! - `ed:task(fn)` queues `fn(ed)` as a coroutine; it starts at the host's
 //!   next [`Host::resume_due`](crate::Host::resume_due), once a frame.
@@ -8,12 +7,11 @@
 //!   slot before each resume and takes out after, so the handle stays good
 //!   across yields and raises `task handle used outside its task` anywhere
 //!   else.
-//! - A waiting call (`input`, `confirm`, and in Task 6 the files calls and
-//!   `open`) is the editor method `__start_<name>`, which asks and returns
-//!   a ticket, then `coroutine.yield(ticket)` in the handle's Luau; the
-//!   answer for that ticket resumes the task with the call's result. A
-//!   Rust callback cannot yield through mlua's safe API, so the yield is
-//!   in Luau.
+//! - A waiting call (`input`, `confirm`, the files calls and `open`) is the
+//!   editor method `__start_<name>`, which asks and returns a ticket, then
+//!   `coroutine.yield(ticket)` in the handle's Luau; the answer for that
+//!   ticket resumes the task with the call's result. A Rust callback cannot
+//!   yield through mlua's safe API, so the yield is in Luau.
 //! - Each resume is an entry with a fresh command budget; the resumes of
 //!   one frame stop once they took the frame's budget (2 ms), oldest
 //!   first, the rest waiting for the next frame.
@@ -36,7 +34,7 @@ pub const MAX_REQUESTS: usize = 32;
 pub(crate) const YIELDING: &[&str] = &[
     "input",
     "confirm",
-    // Task 6: files and opening files.
+    // Files and opening files.
     "fs_list",
     "fs_stat",
     "fs_read",
@@ -48,22 +46,21 @@ pub(crate) const YIELDING: &[&str] = &[
     "fs_trash",
     "fs_remove",
     "open",
-    // Stage 13c: the syntax node at an offset; language-server calls.
+    // The syntax node at an offset; language-server calls.
     "syntax_node",
     "symbols",
     "lsp_request",
-    // Stage 13d: secrets, HTTP.
+    // Secrets, HTTP.
     "secret",
     "http",
 ];
 
-/// Calls a task handle yields on only when their first argument is a
-/// table: `ed:run{cmd = ...}` runs a program (Stage 13b), `ed:run(name)`
-/// a command, at once.
+/// Calls a task handle yields on only when their first argument is a table:
+/// `ed:run{cmd = ...}` runs a program, `ed:run(name)` a command, at once.
 pub(crate) const YIELDING_WITH_TABLE: &[&str] = &["run"];
 
 /// Calls whose answer the handle turns into one of their arguments' own
-/// values: `ed:pick{items}` returns the chosen item (Stage 13c D5).
+/// values: `ed:pick{items}` returns the chosen item.
 pub(crate) const YIELDING_PICK: &[&str] = &["pick"];
 
 /// The task handle's Luau: `slot.h` is the live editor handle during a
@@ -141,7 +138,7 @@ pub(crate) struct TimerFn {
 }
 
 /// What a plugin asks of one of its jobs (`job:write`, …), applied by the
-/// frontend once a frame (Stage 13b).
+/// frontend once a frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobOp {
     Write(String),
@@ -157,7 +154,7 @@ pub(crate) struct JobFns {
     pub(crate) on_exit: Option<RegistryKey>,
 }
 
-/// A watch's function (Stage 13d D3).
+/// A watch's function.
 pub(crate) struct WatchFn {
     pub(crate) owner: Owner,
     pub(crate) f: RegistryKey,
@@ -166,14 +163,13 @@ pub(crate) struct WatchFn {
 /// Every plugin's tasks and timer functions.
 #[derive(Default)]
 pub(crate) struct Tasks {
-    /// Watches (Stage 13d): their functions by ID, their batches waiting
-    /// to run, and those cancelled from Luau, still to stop in the
-    /// frontend.
+    /// Watches: their functions by ID, their batches waiting to run, and
+    /// those cancelled from Luau, still to stop in the frontend.
     pub(crate) watches: HashMap<u64, WatchFn>,
     pub(crate) watch_events: VecDeque<(Owner, u64, Vec<flash_core::fsjob::WatchEvent>)>,
     pub(crate) unwatched: Vec<u64>,
-    /// Jobs (Stage 13b): their functions by ID, what scripts asked of
-    /// them, and their events waiting to run.
+    /// Jobs: their functions by ID, what scripts asked of them, and their
+    /// events waiting to run.
     pub(crate) jobs: HashMap<u64, JobFns>,
     pub(crate) job_ops: Vec<(Owner, u64, JobOp)>,
     pub(crate) job_events: VecDeque<(Owner, u64, flash_core::procjob::JobEvent)>,
@@ -329,7 +325,7 @@ pub(crate) fn answer_values(lua: &Lua, answer: IoAnswer) -> mlua::Result<mlua::M
         IoAnswer::Confirm(yes) => one(Value::Boolean(yes)),
         IoAnswer::Pick(Some(i)) => one(Value::Integer(i as i64 + 1)),
         IoAnswer::Pick(None) => one(Value::Nil),
-        // The innermost node, each with its `parent` (Stage 13c).
+        // The innermost node, each with its `parent`.
         IoAnswer::Secret(Ok(value)) => one(Value::String(lua.create_string(&value.0)?)),
         IoAnswer::Secret(Err(why)) => fail(&why),
         IoAnswer::Http(Err(why)) => fail(&why),

@@ -1,14 +1,13 @@
-//! Terminal buffers (Stage 13d-2 D6, D7): a plugin-owned, read-only,
-//! pathless buffer with a [`TermScreen`] the frontend's emulator keeps
-//! current. Its panes draw the screen; in the `terminal` mode an unbound
-//! key, a paste, or the keys of an abandoned sequence go to the program
-//! as [`Request::TerminalInput`]. Closing the buffer (its owner unloading
-//! included) asks the frontend to end the program
-//! ([`Request::TerminalClose`]).
+//! Terminal buffers: a plugin-owned, read-only, pathless buffer with a
+//! [`TermScreen`] the frontend's emulator keeps current. Its panes draw the
+//! screen; in the `terminal` mode an unbound key, a paste, or the keys of
+//! an abandoned sequence go to the program as [`Request::TerminalInput`].
+//! Closing the buffer (its owner unloading included) asks the frontend to
+//! end the program ([`Request::TerminalClose`]).
 //!
 //! A plugin shows its buffers in tiles too ([`Editor::show_buffer`]): a
-//! terminal as a pane beside the others, or in the focused tile as a
-//! "tab" the buffer picker lists (DECISIONS 174).
+//! terminal as a pane beside the others, or in the focused tile as a "tab"
+//! the buffer picker lists.
 
 use super::commands::{OpenTarget, Place};
 use super::mode::ModeId;
@@ -18,7 +17,7 @@ use crate::term::{TermScreen, encode_key, encode_paste};
 use crate::text::Text;
 
 /// Terminals open at once, in all, and per plugin (panes and tabs
-/// included: DECISIONS 174).
+/// included).
 pub const MAX_TERMINALS: usize = 32;
 pub const MAX_TERMINALS_PER_OWNER: usize = 16;
 

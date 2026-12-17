@@ -16,8 +16,7 @@ pub(crate) struct Grammar {
     /// [`crate::highlight::highlight`]). The grammar crates' own queries
     /// disagree on it, so none is used as shipped.
     pub(crate) highlights: &'static str,
-    /// Helix 25.07.1's `textobjects.scm`, if the language has one (Stage
-    /// 11b-2).
+    /// Helix 25.07.1's `textobjects.scm`, if the language has one.
     pub(crate) textobjects: Option<&'static str>,
 }
 

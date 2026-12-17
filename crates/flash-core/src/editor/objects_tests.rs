@@ -1,6 +1,6 @@
-//! Stage 11b-2: `m i`/`m a` (the owner's seek rule), `m m`, `[ p`/`] p`
-//! through the keys, as Helix 25.07.1's `select_textobject`,
-//! `match_brackets` and `goto_*_paragraph`.
+//! `m i`/`m a` (with forward seek), `m m`, `[ p`/`] p` through the keys, as
+//! Helix 25.07.1's `select_textobject`, `match_brackets` and
+//! `goto_*_paragraph`.
 
 use super::test_keys::{covers, press};
 use super::*;
@@ -183,7 +183,7 @@ fn paragraph_jumps() {
     covers(&ed, &["normal ] p", "normal [ p"]);
 }
 
-// ---- Task 3: tree-sitter objects through the worker (answered by hand) ----
+// ---- tree-sitter objects through the worker (answered by hand) ----
 
 use crate::syntax::{LanguageInfo, ObjectAnswer, ObjectKind, ObjectQuery, SyntaxDone, SyntaxJob};
 
@@ -333,12 +333,12 @@ fn stale_answers_are_dropped() {
     }
 }
 
-/// Owner syntax review: `m i f`, then `/`, then the answer: the selection
-/// changed under the open search prompt. Opening a prompt drops the
-/// request, so neither an answer under the prompt nor one after it is
-/// dismissed changes the selection.
+/// Regression: `m i f`, then `/`, then the answer: the selection changed
+/// under the open search prompt. Opening a prompt drops the request, so
+/// neither an answer under the prompt nor one after it is dismissed changes
+/// the selection.
 #[test]
-fn review_a_prompt_drops_a_pending_object_answer() {
+fn a_prompt_drops_a_pending_object_answer() {
     for dismiss in [false, true] {
         let (mut ed, v) = lang_editor(RUST, "a.rs");
         at(&mut ed, v, &[(13, 14)]);
@@ -460,8 +460,8 @@ fn goto_keys() {
     );
 }
 
-/// Owner decision 4: refused in a replay, with no request, and no late
-/// answer can move the selection afterwards.
+/// Refused in a replay, with no request, and no late answer can move the
+/// selection afterwards.
 #[test]
 fn refused_in_a_replay() {
     let (mut ed, v) = lang_editor(RUST, "a.rs");
@@ -495,11 +495,11 @@ fn refused_in_a_replay() {
     assert_eq!(spans_of(&ed, v), [(13, 14)]);
 }
 
-/// Review of `8fb3eda` (Medium): an object answer arriving after `syntax`
-/// was turned off (or the language changed) still moved the selection;
-/// highlighting drops such a job by its session, objects did not.
+/// Regression: an object answer arriving after `syntax` was turned off (or
+/// the language changed) still moved the selection; highlighting drops such
+/// a job by its session, objects did not.
 #[test]
-fn review_an_answer_after_syntax_is_turned_off_is_dropped() {
+fn an_answer_after_syntax_is_turned_off_is_dropped() {
     let (mut ed, v) = lang_editor("fn x() {}\n", "a.rs");
     ed.set_selection(v, Selection::point(3)).unwrap();
     press(&mut ed, "m a f");

@@ -293,10 +293,10 @@ fn seen_in(m: &Markers, a: usize, b: usize) -> Vec<Seen> {
 }
 
 proptest! {
-    /// Stage 11c-1: `add_all`'s append path gives the store the rebuild
-    /// gives: the same ids, markers, queries and largest ends, before and
-    /// after an edit. Batches often lie after every marker (`tail`), as
-    /// appended output does; removals let keys be reused.
+    /// `add_all`'s append path gives the store the rebuild gives: the same
+    /// ids, markers, queries and largest ends, before and after an edit.
+    /// Batches often lie after every marker (`tail`), as appended output
+    /// does; removals let keys be reused.
     #[test]
     fn appending_matches_rebuilding(
         batches in prop::collection::vec(

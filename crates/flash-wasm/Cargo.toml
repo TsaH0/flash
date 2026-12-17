@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Flash WebAssembly plugin runtime: fast, fuel-metered WASM host and ABI"
+
+[lints]
+workspace = true
 
 [dependencies]
 flash-core.workspace = true

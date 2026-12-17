@@ -1,6 +1,6 @@
-//! Stage 11c-2 T2: the picker component and the pickers with no I/O
-//! (DECISIONS 103). The worker is played here: every `PickerMatch`
-//! request is ranked with `flash_pick::rank`, as the binary's worker does.
+//! The picker component and the pickers with no I/O. The worker is played
+//! here: every `PickerMatch` request is ranked with `flash_pick::rank`, as
+//! the binary's worker does.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -568,7 +568,7 @@ fn the_pickers_open_in_select_mode_too() {
     );
 }
 
-// ---- Task 4: the file pickers and file previews ----
+// ---- the file pickers and file previews ----
 
 /// The walk `reqs` asks for.
 fn walk_job(reqs: &[Request]) -> crate::picker::WalkJob {
@@ -763,8 +763,6 @@ fn a_preview_is_asked_only_when_the_box_has_room() {
     }
 }
 
-// ---- Review of Tasks 3-4 (2026-11-27) ----
-
 #[test]
 fn a_new_query_puts_the_cursor_on_the_best_row() {
     let (mut ed, _, _) = three();
@@ -904,7 +902,7 @@ fn a_reopened_picker_whose_walk_was_stopped_is_not_listing() {
     assert!(opens(&settle(&mut ed)).is_empty(), "the accept was spent");
 }
 
-// ---- Task 5: the language-server pickers ----
+// ---- the language-server pickers ----
 
 /// The language-server calls in `reqs`.
 fn lsp_calls(reqs: &[Request]) -> Vec<crate::lsp::Call> {
@@ -1208,8 +1206,6 @@ fn no_server_says_so() {
     }
 }
 
-// ---- Review of Task 5 (2026-11-27) ----
-
 #[test]
 fn a_late_answer_for_an_older_workspace_query_is_dropped() {
     let (mut ed, doc, view) = attached_editor("fn alpha() {}\nfn beta() {}\n");
@@ -1360,7 +1356,7 @@ fn a_dropped_old_ranking_does_not_unmark_the_running_one() {
     assert!(more.is_empty(), "{} redundant jobs", more.len());
 }
 
-// ---- Task 6: global search ----
+// ---- global search ----
 
 /// The global searches in `reqs`.
 fn searches(reqs: &[Request]) -> Vec<crate::picker::SearchFilesJob> {
@@ -1624,8 +1620,8 @@ fn a_reopened_line_result_does_not_take_the_next_line() {
     assert_eq!((s.start(), s.end()), (0, 7), "`needle` and its break only");
 }
 
-/// Stage 12c final review: accepting a file in a picker while a plugin
-/// acts opens nothing (a plugin may not open files).
+/// Regression: accepting a file in a picker while a plugin acts opens
+/// nothing (a plugin may not open files).
 #[test]
 fn a_plugin_cannot_open_a_file_through_the_picker() {
     let (mut ed, _, _) = three();
@@ -1642,8 +1638,8 @@ fn a_plugin_cannot_open_a_file_through_the_picker() {
     assert_eq!(ed.message(), "plugin p may not open files");
 }
 
-/// Owner review of 12c: an accept a plugin made before the rows came is
-/// still the plugin's when the rows arrive.
+/// Regression: an accept a plugin made before the rows came is still the
+/// plugin's when the rows arrive.
 #[test]
 fn a_plugins_deferred_picker_accept_opens_no_file() {
     let (mut ed, _, _) = three();
@@ -1659,8 +1655,8 @@ fn a_plugins_deferred_picker_accept_opens_no_file() {
     assert_eq!(ed.message(), "plugin p may not open files");
 }
 
-/// Owner review of 12c (C10): an accept a plugin queued on the user's
-/// picker goes with the plugin.
+/// Regression: an accept a plugin queued on the user's picker goes with the
+/// plugin.
 #[test]
 fn unloading_a_plugin_cancels_the_accept_it_queued() {
     let (mut ed, _, _) = three();
@@ -1676,7 +1672,7 @@ fn unloading_a_plugin_cancels_the_accept_it_queued() {
     assert!(ed.picker().is_some(), "the user's picker stays open");
 }
 
-// ---- Owner review of 12c: what previews keep and show ----
+// ---- what previews keep and show ----
 
 #[test]
 fn kept_previews_hold_a_bounded_number_of_bytes() {
@@ -1820,7 +1816,7 @@ fn a_preview_of_an_open_document_asks_for_its_lines_highlighted() {
     assert!(!asked.iter().any(|w| w.contains(&line_2000)), "{asked:?}");
 }
 
-// ---- Stage 13c-2 D5: a plugin's picker ----
+// ---- a plugin's picker ----
 
 fn plugin_items() -> Vec<PickSpec> {
     ["apple", "banana", "cherry"]
@@ -1877,7 +1873,7 @@ fn a_plugin_picker_closed_or_replaced_answers_none_once() {
     assert!(ed.take_plugin_answers().is_empty());
 }
 
-// ---- Stage 13e: highlighted previews ----
+// ---- highlighted previews ----
 
 fn with_rust(ed: &mut Editor) {
     ed.register_language(

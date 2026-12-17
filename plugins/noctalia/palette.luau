@@ -3,7 +3,8 @@
 
 local M = {}
 
--- Every key the generator writes; a palette missing one is mid-write.
+-- Required keys. Newer generators also provide `lowest` and `highest`;
+-- older palette files still load using the fallbacks below.
 M.KEYS = {
     "bg", "fg", "muted", "outline", "border", "surface", "low", "high",
     "primary", "on_primary", "primary_container", "on_primary_container",
@@ -43,10 +44,12 @@ function M.scopes(c: { [string]: string })
     local function s(fg: string?, bg: string?, ...: string)
         return { fg = fg, bg = bg, modifiers = { ... } }
     end
-    -- Leave the canvas on the terminal background; tint selections and popups.
-    local highest = tone(c.high, c.surface, -1)
+    -- Match Mitos's noctalia-pure surface hierarchy.
+    local lowest = c.lowest or c.bg
+    local highest = c.highest or tone(c.high, c.surface, -1)
+    local selected = s(c.on_primary_container, c.primary_container, "bold")
     return {
-        ["ui.text"] = s(c.fg),
+        ["ui.text"] = s(c.fg, lowest),
         ["ui.selection"] = s(nil, highest),
         ["ui.selection.primary"] = s(c.on_primary_container, c.primary_container),
         ["ui.cursor"] = s(c.on_primary, c.primary),
@@ -71,15 +74,22 @@ function M.scopes(c: { [string]: string })
         ["ui.compile.error"] = s(c.error, nil, "underline"),
         ["ui.compile.current"] = s(c.error, nil, "bold", "underline"),
         ["ui.statusline"] = s(c.muted, c.surface),
-        ["ui.prompt"] = s(c.fg),
+        ["ui.prompt"] = s(c.fg, lowest),
+        ["ui.prompt.label"] = s(c.primary, lowest),
+        ["ui.minibuffer.selected"] = selected,
+        ["ui.directory"] = s(c.tertiary),
         ["ui.separator"] = s(c.border),
         ["ui.popup"] = s(c.fg, c.surface),
-        ["ui.popup.selected"] = s(c.on_primary_container, c.primary_container, "bold"),
+        ["ui.popup.selected"] = selected,
         ["ui.popup.border"] = s(c.outline, c.surface),
-        ["ui.linenr"] = s(c.outline),
-        ["ui.linenr.selected"] = s(c.primary, nil, "bold"),
+        ["ui.toast.border"] = s(c.outline, c.surface),
+        ["ui.linenr"] = s(c.outline, lowest),
+        ["ui.linenr.selected"] = s(c.primary, lowest, "bold"),
         ["ui.virtual.jump-label"] = s(c.on_tertiary, c.tertiary, "bold"),
         ["ui.picker.match"] = s(c.tertiary, nil, "bold"),
+        ["ui.diagnostic.error"] = s(c.error, nil, "italic"),
+        ["ui.diagnostic.warning"] = s(c.yellow, nil, "italic"),
+        ["ui.diagnostic.info"] = s(c.primary, nil, "italic"),
         ["diagnostic.error"] = s(c.error),
         ["diagnostic.warning"] = s(c.yellow),
         ["diagnostic.info"] = s(c.primary),

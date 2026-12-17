@@ -59,8 +59,8 @@ fn usage_and_help() {
     }
 }
 
-/// `--export-plugins` writes the built-in plugins to the plugin folder,
-/// and keeps one already there (DECISIONS 178).
+/// `--export-plugins` writes the built-in plugins to the plugin folder, and
+/// keeps one already there.
 #[test]
 fn export_plugins_writes_the_plugin_folder_and_keeps_copies() {
     let dir = scratch("export_plugins");
@@ -106,7 +106,10 @@ fn export_plugins_writes_wasm_sources_and_installs_nothing() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("kept") && stdout.contains("wasm-src/statusline"), "{stdout}");
+    assert!(
+        stdout.contains("kept") && stdout.contains("wasm-src/statusline"),
+        "{stdout}"
+    );
 
     for file in [
         "Cargo.toml",
@@ -127,7 +130,10 @@ fn export_plugins_writes_wasm_sources_and_installs_nothing() {
         include_str!("../../../wasm-plugins/cmdline/src/lib.rs")
     );
     let manifest = fs::read_to_string(src.join("cmdline/Cargo.toml")).unwrap();
-    assert!(manifest.contains(r#"path = "../flash-wasm-sdk""#), "{manifest}");
+    assert!(
+        manifest.contains(r#"path = "../flash-wasm-sdk""#),
+        "{manifest}"
+    );
     assert!(
         !fs::read_to_string(src.join("flash-wasm-sdk/Cargo.toml"))
             .unwrap()
@@ -266,6 +272,52 @@ fn replay_warns_when_the_config_differs() {
     );
 }
 
+/// Regression: a replay ran without the WebAssembly plugins a session
+/// starts with, so keys bound to their commands did nothing.
+#[test]
+fn replay_runs_the_wasm_plugins_a_session_does() {
+    let dir = scratch("replay_runs_the_wasm_plugins_a_session_does");
+    let doc = dir.join("doc.txt");
+    fs::write(&doc, "hello\n").unwrap();
+    let config = dir.join("config.toml");
+    let config_text = "[keys.normal]\nF7 = \"pick-commands\"\n";
+    fs::write(&config, config_text).unwrap();
+    let header = TraceHeader {
+        flash_trace: TRACE_VERSION,
+        document: TraceSource::Path(doc.display().to_string()),
+        len: 6,
+        hash: content_hash(&Text::from("hello\n")),
+        size: (80, 24),
+        cursor: 0,
+        config: Some(content_hash(&Text::from(config_text))),
+        init: None,
+    };
+    let trace = dir.join("session.jsonl");
+    write_trace(
+        &trace,
+        &header,
+        &[Event::Key(KeyEvent::plain(KeyCode::F(7)))],
+    );
+    let out = flash()
+        .args([
+            Path::new("--replay"),
+            &trace,
+            Path::new("--config"),
+            &config,
+        ])
+        // No plugins or config of the machine's own.
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "",
+        "the binding resolves"
+    );
+}
+
 #[test]
 fn replay_rejects_bad_traces() {
     let dir = scratch("replay_rejects_bad_traces");
@@ -341,8 +393,8 @@ fn output_files_never_clobber_the_document() {
     }
 }
 
-/// Owner review of 12c (C8): an output file is never the init script or
-/// the config, whose contents it would replace.
+/// Regression: an output file is never the init script or the config, whose
+/// contents it would replace.
 #[test]
 fn outputs_never_overwrite_the_init_script_or_the_config() {
     let dir = tempfile::tempdir().unwrap();

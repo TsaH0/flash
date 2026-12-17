@@ -1,7 +1,7 @@
-//! Stage 12b measurements M2–M4 and M6 (plan Task 6), and Stage 12c's
-//! event tables and idle collector step (12c Task 7): the boundary's
-//! costs, timed one operation at a time (criterion reports means; these
-//! are p50/p99/max), against the native equivalents where there is one.
+//! The plugin boundary's costs (entries and calls, the interrupt, memory,
+//! reloads, event tables and the idle collector step), timed one operation
+//! at a time (criterion reports means; these are p50/p99/max), against the
+//! native equivalents where there is one.
 //!
 //! Run: `cargo bench -p flash-plugin --bench vm`. Output: a table, and
 //! JSON lines in `$FLASH_BENCH_JSON` if set.
@@ -90,7 +90,7 @@ fn main() {
     let mut rows = Vec::new();
     let mut notes = Vec::new();
 
-    // ---- Stage 13a-1: the interrupt on a tight loop ----
+    // ---- the interrupt on a tight loop ----
     const LOOP: &str = "local x = 0 for i = 1, 100000 do x = x + i end return x";
     let plain = mlua::Lua::new();
     let chunk = plain.load(LOOP).into_function().unwrap();
@@ -124,7 +124,7 @@ fn main() {
     );
     assert_eq!(lhost.take_error(), None);
     notes.push(format!(
-        "interrupt overhead on a tight loop: {:.2}x at p50 (Stage 13a-1 target <= 1.5x)",
+        "interrupt overhead on a tight loop: {:.2}x at p50 (target <= 1.5x)",
         with.p50 as f64 / bare.p50 as f64
     ));
     notes.push(format!(
@@ -135,7 +135,7 @@ fn main() {
     rows.push(floor);
     rows.push(with);
 
-    // ---- M2: entries and calls ----
+    // ---- entries and calls ----
     let (mut ed, v) = editor("abc\n");
     let mut host = Host::new(Limits::default()).unwrap();
     host.load(&mut ed, "bench", COMMANDS).unwrap();
@@ -184,7 +184,7 @@ fn main() {
             select(&mut hed, at)
         }),
     ));
-    // Stage 12c (DECISIONS 145): a hook that reads its event tables.
+    // A hook that reads its event tables.
     let (mut ted, tv) = editor("abc\n");
     let mut thost_tables = Host::new(Limits::default()).unwrap();
     thost_tables
@@ -208,8 +208,7 @@ fn main() {
             black_box(ted.flush_events());
         }),
     ));
-    // Stage 12c (DECISIONS 144): the step after each frame, with nothing
-    // allocated since the last.
+    // The step after each frame, with nothing allocated since the last.
     thost_tables.collect();
     rows.push(summary(
         "gc_step_idle (one step, nothing to collect)",
@@ -253,7 +252,7 @@ fn main() {
     ));
     let _ = v;
 
-    // ---- M7 in process: a typed key in insert mode, per plugin ----
+    // ---- In process: a typed key in insert mode, per plugin ----
     for (group, plugin) in [
         ("typed key (insert mode), no plugin", None),
         (
@@ -287,7 +286,7 @@ fn main() {
         assert_eq!(thost.take_error(), None, "{group}");
     }
 
-    // ---- M3: the interrupt ----
+    // ---- The interrupt ----
     let mut quiet = Host::new(Limits::default()).unwrap();
     let (mut qed, _) = editor("abc\n");
     quiet.load(&mut qed, "loop", COMMANDS).unwrap();
@@ -323,7 +322,7 @@ fn main() {
         rows.push(summary(group, late));
     }
 
-    // ---- M4: memory ----
+    // ---- Memory ----
     let mut mhost = Host::new(Limits::default()).unwrap();
     let (mut med, _) = editor("abc\n");
     mhost.collect();
@@ -350,7 +349,7 @@ fn main() {
         mhost.unload(&mut med, name);
     }
 
-    // ---- M6: live redefinition, 1000 reloads of a bound command ----
+    // ---- Live redefinition, 1000 reloads of a bound command ----
     let mut rhost = Host::new(Limits::default()).unwrap();
     let (mut red, _) = editor("abc\n");
     let source = |n: u32| {
@@ -369,14 +368,14 @@ fn main() {
     let took = t.elapsed();
     rhost.collect();
     notes.push(format!(
-        "M6: 1000 reloads + runs in {took:?} ({:?} each); used_memory {baseline} -> {} bytes; registry slots {:?} -> {:?}",
+        "1000 reloads + runs in {took:?} ({:?} each); used_memory {baseline} -> {} bytes; registry slots {:?} -> {:?}",
         took / 1000,
         rhost.used_memory(),
         slots,
         red.registry_slots()
     ));
 
-    // ---- G3 (Stage 13 gate): VM memory over 10 000 operator keys ----
+    // ---- VM memory over 10 000 operator keys ----
     {
         let (mut ged, gv) = editor(&"one two three four five six seven eight\n".repeat(5_000));
         let mut ghost = Host::new(Limits::default()).unwrap();
@@ -406,7 +405,7 @@ fn main() {
         let edited = ged.view_document(gv).unwrap().1.text().byte_len();
         ghost.collect();
         notes.push(format!(
-            "G3: used_memory {start} -> {} bytes after 10000 operator keys (operator + churn) and a full collection ({} bytes of text left)",
+            "operator keys: used_memory {start} -> {} bytes after 10000 operator keys (operator + churn) and a full collection ({} bytes of text left)",
             ghost.used_memory(),
             edited
         ));

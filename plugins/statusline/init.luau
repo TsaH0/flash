@@ -1,9 +1,8 @@
--- The status line (Stage 13e D6): segments after the position, as the
--- owner's lualine has them: `main +3 ~1 -2` (git's service: what its
--- signs keep), `E2 W1` (the buffer's diagnostics), `rust` (its language).
--- They are made again only when the view, its revision or mode, git's
--- counts or the diagnostics change.
--- The mode, the file name and the position are the status line's own.
+-- The status line: segments after the position: `main +3 ~1 -2` (git's
+-- service: what its signs keep), `E2 W1` (the buffer's diagnostics), `rust`
+-- (its language). They are made again only when the view, its revision or
+-- mode, git's counts or the diagnostics change. The mode, the file name and
+-- the position are the status line's own.
 
 local ed = ...
 

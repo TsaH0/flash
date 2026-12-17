@@ -2,6 +2,7 @@
 name = "chord-mode"
 version = "0.1.0"
 edition = "2024"
+description = "Flash bundled WASM plugin: chorded keymap for navigation and editing"
 
 [lib]
 crate-type = ["cdylib"]

@@ -1,9 +1,8 @@
--- Git on `space g` (Stage 13b; design "Git (13b)"), on the plugin API
--- only: the status in sections with stage and unstage per file, the
--- selected file's diff, branches (check out, create), the log with each
--- commit's files and diff, and a commit message written in a buffer.
--- Every git call is `ed:run` through the `run:git` grant, in a task.
--- Destructive actions ask first.
+-- Git on `space g`, on the plugin API only: the status in sections with
+-- stage and unstage per file, the selected file's diff, branches (check
+-- out, create), the log with each commit's files and diff, and a commit
+-- message written in a buffer. Every git call is `ed:run` through the
+-- `run:git` grant, in a task. Destructive actions ask first.
 
 local ed = ...
 local model = require("./model")
@@ -56,8 +55,8 @@ local function git(ed, args, stdin, cwd)
     return r.stdout
 end
 
--- The branch checked out, for the status line (the `git` service, Stage
--- 13e). In a task.
+-- The branch checked out, for the status line (the `git` service). In a
+-- task.
 local function read_branch(ed)
     local out = git(ed, { "rev-parse", "--abbrev-ref", "HEAD" })
     local branch = out and (string.gsub(out, "%s+$", "")) or nil
@@ -234,7 +233,7 @@ local function close(ed)
     S.panel = nil
 end
 
--- ---- Signs (Stage 13c): added, changed and removed lines of a file ----
+-- ---- Signs: added, changed and removed lines of a file ----
 --
 -- The buffer's text against the file in the index, so the signs follow
 -- unsaved edits. The index's copy is read once per file (`git show`) and
@@ -253,8 +252,8 @@ local MAX_BYTES = 1024 * 1024
 S.base = {}
 S.drawn = {}
 S.timer = nil
--- view -> {rev, list, none?}: the hunks the signs were drawn from (Stage
--- 13e); view -> the sign items; view -> {line, text}: line blame shown.
+-- view -> {rev, list, none?}: the hunks the signs were drawn from; view ->
+-- the sign items; view -> {line, text}: line blame shown.
 S.hunks = {}
 S.items = {}
 S.blame = {}
@@ -278,7 +277,7 @@ end
 
 local function split(p)
     -- A file opened by a relative path (`flash a.rs`) is under the start
-    -- directory (Stage 13e: it had no signs and no blame).
+    -- directory (it had no signs and no blame).
     if string.sub(p, 1, 1) ~= "/" then
         p = path.join(path.start(), p)
     end
@@ -353,7 +352,7 @@ local function signs_for(ed, v, force)
     end
     S.items[v] = items
     redecorate(ed, v)
-    -- For the status line: the counts may have moved (Stage 13e).
+    -- For the status line: the counts may have moved.
     ed:emit("changed", {})
 end
 
@@ -676,7 +675,7 @@ for _, mode in ipairs({ "normal", "insert" }) do
     })
 end
 
--- ---- Hunks, blame and browse (Stage 13e D4) ----
+-- ---- Hunks, blame and browse ----
 
 local function live(ed, v)
     return v ~= nil and (pcall(ed.revision, ed, v))
@@ -746,9 +745,9 @@ ed:command("git-hunk-prev", "Go to the previous changed hunk of the file", funct
 end)
 
 -- The hunk under view `v`'s cursor and the revision it is of, or nil
--- (said). In a task. Hunks of the saved file (past the signs' limits)
--- are refused while the buffer has unsaved changes: their lines would
--- be the wrong ones of the buffer (review of 13e).
+-- (said). In a task. Hunks of the saved file (past the signs' limits) are
+-- refused while the buffer has unsaved changes: their lines would be the
+-- wrong ones of the buffer.
 local function hunk_here(ed, v)
     local list, rev, disk = hunks_now(ed, v)
     if list ~= nil and disk and ed:modified(v) then
@@ -816,8 +815,8 @@ ed:command("git-hunk-reset", "Put the index's lines back in place of the hunk un
         local old = string.split(base_of(ed, file) or "", "\n")
         -- The hunk's lines put back, as one minimal edit: a final newline
         -- (or none) comes back as the index has it. Only a window around
-        -- the hunk is read (review of 13e: the whole text of a file over
-        -- 1 MiB could not be).
+        -- the hunk is read (the whole text of a file over 1 MiB could not
+        -- be).
         local n = ed:line_count(v)
         local first, stop = model.reset_window(h, n)
         local function start_of(line)
@@ -1025,8 +1024,8 @@ ed:provide("git", {
 })
 ed:task(read_branch)
 
--- Loading is all it does: what the status line runs so that the signs
--- and the branch are there from the start (Stage 13e).
+-- Loading is all it does: what the status line runs so that the signs and
+-- the branch are there from the start.
 ed:command("git-start", "Start git's signs and branch (the status line runs it at startup)", function(ed)
     refresh_signs(ed, nil)
 end)

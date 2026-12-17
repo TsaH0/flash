@@ -1,54 +1,61 @@
-//! The open picker (Stage 11c-2, DECISIONS 103; look: DECISIONS 116): a
-//! box over the views, inset one cell from the area above the status
-//! line, drawn in the popup's styles, the picker's name in its top
-//! border. Its first row is the query (`> ` then the input) with
-//! `matched/total` right-aligned and dimmed, then a rule, then the rows:
-//! the current one marked `▸` and in `ui.selection`, the characters
+//! The open picker (look): a box over the views, inset one cell from the
+//! area above the status line, drawn in the popup's styles, the picker's
+//! name in its top border. Its first row is the query (`> ` then the input)
+//! with `matched/total` right-aligned and dimmed, then a rule, then the
+//! rows: the current one marked `▸` and in `ui.selection`, the characters
 //! matching the query in `ui.picker.match`, a note (`No matches`,
 //! `Searching…`) when there are none, and a scroll thumb on the list's
-//! right edge when they take more than a page. At 72 columns and wider
-//! (and unless `C-t` hid it) the right half previews the current item
-//! under its name: an open document's text, with the target line centered
-//! and highlighted for an item that names a line (a jump, a place, a
-//! language server location), or all of a symbol's lines (a function's
-//! body, `space s`). A box too small for its border or inset
-//! drops them, so even a 20 × 4 terminal shows the query.
+//! right edge when they take more than a page. At 72 columns and wider (and
+//! unless `C-t` hid it) the right half previews the current item under its
+//! name: an open document's text, with the target line centered and
+//! highlighted for an item that names a line (a jump, a place, a language
+//! server location), or all of a symbol's lines (a function's body, `space
+//! s`). A box too small for its border or inset drops them, so even a 20 ×
+//! 4 terminal shows the query.
 
 use flash_core::Text;
 use flash_core::picker::{PickTarget, Picker, PickerFrame, PickerItem, Preview};
 use flash_core::syntax::SyntaxSpan;
-use flash_core::theme::{Attributes, Color, Style, UiStyles};
-use flash_core::{Direction, Editor};
+use flash_core::theme::{Style, UiStyles};
+use flash_core::{Direction, Editor, PickerCount};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{put_grapheme, put_text, text_cells, text_width};
+use super::cells::{BOLD, DIM, put_grapheme, put_text, text_cells, text_width};
 use crate::grid::Grid;
 
 /// The query row's look: the prefix (a plugin's `prompt`), where the
 /// count goes, the prefix's style; the rows' marker.
 struct Look<'a> {
     prompt: &'a str,
-    count: &'a str,
+    count: PickerCount,
     label: Style,
     marker: &'a str,
 }
 
-/// Draws the open picker on the `width` × `height` screen, in the look a
+/// A minibuffer preview replaces every row, including the status line.
+pub(super) fn full_preview<'a>(picker: &'a Picker, frame: &PickerFrame) -> Option<&'a PickerItem> {
+    if frame.minibuffer && picker.preview_shown() && frame.has_preview_room() {
+        picker.item(picker.cursor())
+    } else {
+        None
+    }
+}
+
+/// Draws the open picker in the look a
 /// plugin set ([`Editor::picker_appearance`]): a box over the views, or
 /// minibuffer rows at the bottom; the query's cursor cell, if one is
 /// drawn.
 pub(super) fn draw_picker(
     grid: &mut Grid,
     editor: &Editor,
-    (width, height): (u16, u16),
+    frame: PickerFrame,
     ui: &UiStyles,
 ) -> Option<(u16, u16)> {
     let picker = editor.picker()?;
-    let frame = editor.picker_frame_for_grid(width, height)?;
     let appearance = editor.picker_appearance();
     let look = Look {
         prompt: appearance.map_or("> ", |a| a.prompt_for(editor.picker_title())),
-        count: appearance.map_or("right", |a| a.count()),
+        count: appearance.map_or(PickerCount::Right, |a| a.count()),
         label: if frame.minibuffer {
             ui.prompt_label
         } else {
@@ -163,10 +170,7 @@ fn draw_minibuffer(
     ui: &UiStyles,
 ) -> Option<(u16, u16)> {
     let (left, right) = (frame.x, frame.right);
-    if picker.preview_shown()
-        && frame.has_preview_room()
-        && let Some(item) = picker.item(picker.cursor())
-    {
+    if let Some(item) = full_preview(picker, frame) {
         let rows = frame.preview_rows();
         for y in 0..rows {
             grid.fill(left, y, right, ui.text);
@@ -177,7 +181,15 @@ fn draw_minibuffer(
         let name = preview_title(editor, item);
         grid.fill(left, rows, right, ui.statusline);
         let cells = text_width(&name).min(usize::from(right - left).saturating_sub(2)) as u16;
-        put_text(grid, left + 1, rows, cells, &name, 0, ui.statusline.patch(BOLD));
+        put_text(
+            grid,
+            left + 1,
+            rows,
+            cells,
+            &name,
+            0,
+            ui.statusline.patch(BOLD),
+        );
     }
     let mut mini = *ui;
     mini.popup = ui.prompt;
@@ -195,20 +207,6 @@ fn draw_minibuffer(
     );
     cursor
 }
-
-/// Bold, patched over a style.
-const BOLD: Style = Style {
-    fg: Color::Reset,
-    bg: Color::Reset,
-    attributes: Attributes::BOLD,
-};
-
-/// Dim, patched over a style.
-const DIM: Style = Style {
-    fg: Color::Reset,
-    bg: Color::Reset,
-    attributes: Attributes::DIM,
-};
 
 /// `─ name ` on a border row from `x`, within `x..right` (dropped if it
 /// does not fit with a cell to spare): the name in `style`, the leading
@@ -319,7 +317,7 @@ fn draw_query(
         picker.total(),
         if picker.cut() { " listing stopped" } else { "" }
     );
-    let lead = if look.count == "left" {
+    let lead = if look.count == PickerCount::Left {
         format!("{count:<7} ")
     } else {
         String::new()
@@ -333,13 +331,29 @@ fn draw_query(
     // while they are in view.
     if skip == 0 {
         let lw = text_width(&lead);
-        put_text(grid, left, y, lw.min(cols) as u16, &lead, 0, ui.popup.patch(DIM));
+        put_text(
+            grid,
+            left,
+            y,
+            lw.min(cols) as u16,
+            &lead,
+            0,
+            ui.popup.patch(DIM),
+        );
         let label = prefix.trim_end();
         let room = cols.saturating_sub(lw);
         let pw = text_width(label).min(room) as u16;
-        put_text(grid, left + lw.min(cols) as u16, y, pw, label, 0, look.label);
+        put_text(
+            grid,
+            left + lw.min(cols) as u16,
+            y,
+            pw,
+            label,
+            0,
+            look.label,
+        );
     }
-    if look.count == "right" {
+    if look.count == PickerCount::Right {
         // One blank cell before the border, two after the input.
         let used = text_width(&line).saturating_sub(skip);
         let cells = count.len();
@@ -363,15 +377,22 @@ fn draw_rows(
 ) {
     // Cells before a row's label: the current row's marker and a space
     // (none without a marker: the row's highlight marks it).
-    let indent = if marker.is_empty() {
-        0
-    } else {
-        text_width(marker) as u16 + 1
-    };
     let height = usize::from(bottom.saturating_sub(top));
     if height == 0 || right <= left {
         return;
     }
+    let width = right - left;
+    let mut marker_width = 0;
+    for g in marker.graphemes(true) {
+        marker_width += text_cells(g);
+        if marker_width >= usize::from(width) {
+            break;
+        }
+    }
+    let marker_width = marker_width.min(usize::from(width)) as u16;
+    let indent = marker_width
+        .saturating_add(u16::from(!marker.is_empty()))
+        .min(width);
     if let Some(note) = picker.empty_note() {
         let cells = text_width(note).min(usize::from(right - left)) as u16;
         let x = left + (right - left - cells) / 2;
@@ -393,11 +414,18 @@ fn draw_rows(
         };
         grid.fill(left, y, right, style);
         // The current row is marked in the match accent.
-        if i == cursor && indent > 0 {
-            let w = (indent - 1).min(right - left);
-            put_text(grid, left, y, w, marker, 0, style.patch(ui.picker_match));
+        if i == cursor && marker_width > 0 {
+            put_text(
+                grid,
+                left,
+                y,
+                marker_width,
+                marker,
+                0,
+                style.patch(ui.picker_match),
+            );
         }
-        let label_x = (left + indent).min(right);
+        let label_x = left + indent;
         let x = draw_label(grid, item, &row.highlights, (label_x, right, y), style, ui);
         // The detail, dimmed, two cells after the label.
         if !item.detail.is_empty() && x.saturating_add(2) < right {
@@ -538,7 +566,7 @@ fn spans_in(list: &[SyntaxSpan], range: std::ops::Range<usize>) -> &[SyntaxSpan]
 enum Shown<'a> {
     /// Text, and the lines to center (the target's: one, or a symbol's
     /// all); its highlights are the document's, or `spans` (a file not
-    /// open, a plugin item's text: Stage 13e).
+    /// open, a plugin item's text).
     Lines {
         text: &'a Text,
         doc: Option<&'a flash_core::Document>,
@@ -585,7 +613,7 @@ fn preview_of<'a>(
             tab,
         });
     }
-    // A plugin's item: its own text (Stage 13c D5).
+    // A plugin's item: its own text.
     if let Some(text) = editor.picker_preview_text() {
         return Some(Shown::Lines {
             text,
@@ -698,8 +726,8 @@ mod tests {
         assert!(visible_line(&text, 3, 80, 4).is_none());
     }
 
-    /// Owner review: an 8 MiB line of tabs held a query's redraw for
-    /// 1.7 s in a debug build; only the shown columns are read now.
+    /// Regression: an 8 MiB line of tabs held a query's redraw for 1.7 s in
+    /// a debug build; only the shown columns are read now.
     #[test]
     fn a_huge_line_costs_only_its_visible_columns() {
         let line = "x\t".repeat(4 << 20);

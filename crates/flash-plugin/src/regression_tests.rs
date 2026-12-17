@@ -1,5 +1,4 @@
-//! The owner's reviews of 12c (2026-11-29): the plugin host's and the
-//! script API's part of the fixes.
+//! Regression tests for the plugin host and the script API.
 
 use std::time::{Duration, Instant};
 
@@ -38,7 +37,7 @@ fn t(ed: &mut Editor) -> String {
 /// A chunk's helper: an error's message line.
 const MSG: &str = r#"local function msg(e) return tostring(e):match("^runtime error: ([^\n]*)") or tostring(e) end"#;
 
-// ---- A2: resource limits ----
+// ---- Resource limits ----
 
 #[test]
 fn a_proposal_larger_than_the_memory_limit_is_refused_before_it_is_copied() {
@@ -136,7 +135,7 @@ fn hooks_share_one_budget_per_dispatch() {
     );
 }
 
-// ---- B2: a failed load dispatches no hooks ----
+// ---- A failed load dispatches no hooks ----
 
 #[test]
 fn a_plugin_that_fails_to_load_runs_none_of_its_hooks() {
@@ -158,7 +157,7 @@ fn a_plugin_that_fails_to_load_runs_none_of_its_hooks() {
     assert!(!text(&ed, v).contains('H'), "{}", text(&ed, v));
 }
 
-// ---- B3: edits to a pane that is not focused redraw ----
+// ---- Edits to a pane that is not focused redraw ----
 
 #[test]
 fn an_edit_to_an_unfocused_pane_asks_for_a_redraw() {
@@ -197,7 +196,7 @@ fn an_edit_to_an_unfocused_pane_asks_for_a_redraw() {
     assert_eq!(text(&ed, other), "Zother");
 }
 
-// ---- B4: memory is released ----
+// ---- Memory is released ----
 
 #[test]
 fn cleared_state_is_freed_by_the_frame_steps() {
@@ -247,7 +246,7 @@ fn unload_frees_the_plugins_globals() {
     );
 }
 
-// ---- B5: integer options are exact ----
+// ---- Integer options are exact ----
 
 #[test]
 fn integer_options_beyond_two_to_the_53_are_refused_not_rounded() {
@@ -276,7 +275,7 @@ fn integer_options_beyond_two_to_the_53_are_refused_not_rounded() {
     );
 }
 
-// ---- B6: the primary selection ----
+// ---- The primary selection ----
 
 #[test]
 fn primary_reads_the_primary_range() {
@@ -296,7 +295,7 @@ fn primary_reads_the_primary_range() {
     assert_eq!(t(&mut ed), "2");
 }
 
-// ---- B7: a plugin's markers, whatever its name ----
+// ---- A plugin's markers, whatever its name ----
 
 #[test]
 fn a_plugin_named_like_a_built_in_namespace_can_mark() {
@@ -316,7 +315,7 @@ fn a_plugin_named_like_a_built_in_namespace_can_mark() {
     assert_eq!(ed.view_document(v).unwrap().1.markers().len(), 0);
 }
 
-// ---- C1: an override acts on the view its caller targeted ----
+// ---- An override acts on the view its caller targeted ----
 
 #[test]
 fn an_override_that_only_runs_beneath_edits_the_targeted_view() {
@@ -347,7 +346,7 @@ fn an_override_that_only_runs_beneath_edits_the_targeted_view() {
     assert_eq!(text(&ed, focused), "abc", "not the focused one");
 }
 
-// ---- C4: a closed view is refused ----
+// ---- A closed view is refused ----
 
 #[test]
 fn a_closed_view_is_refused_by_every_method() {
@@ -389,7 +388,7 @@ fn a_closed_view_is_refused_by_every_method() {
     );
 }
 
-// ---- C5: a removed mode is still named in a queued event ----
+// ---- A removed mode is still named in a queued event ----
 
 #[test]
 fn a_mode_event_names_a_mode_removed_before_delivery() {
@@ -421,7 +420,7 @@ fn a_mode_event_names_a_mode_removed_before_delivery() {
     assert_eq!(t(&mut ed), "brief,normal");
 }
 
-// ---- C6: counts are whole ----
+// ---- Counts are whole ----
 
 #[test]
 fn a_fractional_count_is_refused() {
@@ -448,7 +447,7 @@ fn a_fractional_count_is_refused() {
     );
 }
 
-// ---- W2: a stale proposal is stale, whatever its offsets ----
+// ---- A stale proposal is stale, whatever its offsets ----
 
 #[test]
 fn a_stale_proposal_past_a_shrunk_document_is_stale() {
@@ -474,7 +473,7 @@ fn a_stale_proposal_past_a_shrunk_document_is_stale() {
     assert_eq!(t(&mut ed), "nil stale");
 }
 
-// ---- B1: config entries naming a plugin's registrations ----
+// ---- Config entries naming a plugin's registrations ----
 
 #[test]
 fn config_entries_for_a_plugin_apply_when_it_loads_and_survive_its_reload() {
@@ -502,7 +501,7 @@ fn config_entries_for_a_plugin_apply_when_it_loads_and_survive_its_reload() {
     );
 }
 
-// ---- B8: every API error has the documented form ----
+// ---- Every API error has the documented form ----
 
 #[test]
 fn the_documented_matcher_reads_every_api_error() {
@@ -529,7 +528,7 @@ fn the_documented_matcher_reads_every_api_error() {
     assert_eq!(t(&mut ed), "true,true,true");
 }
 
-// ---- W1: one object per view, for its life ----
+// ---- One object per view, for its life ----
 
 #[test]
 fn a_view_is_one_object_and_the_cache_stays_bounded() {

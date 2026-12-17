@@ -1,5 +1,5 @@
-//! Stage 9: syntax jobs, results, the span cache, and scope styles
-//! through the editor.
+//! Syntax jobs, results, the span cache, and scope styles through the
+//! editor.
 
 use std::sync::Arc;
 
@@ -131,8 +131,8 @@ fn typing_requests_incremental_edits() {
     }
 }
 
-/// DECISIONS 117: keys taken one at a time without syntax jobs, then once
-/// with them, build one job whose edits cover every key.
+/// Keys taken one at a time without syntax jobs, then once with them, build
+/// one job whose edits cover every key.
 #[test]
 fn a_burst_taken_without_syntax_builds_one_job_for_all_its_keys() {
     let (mut ed, _, view) = rust_editor(&lines(50));
@@ -323,9 +323,9 @@ fn spans_in_a_range_are_the_overlapping_ones() {
 }
 
 /// A document over `syntax-max-bytes` is not parsed (its tree would be
-/// about 35 bytes per byte of text: DECISIONS 059); one that grows past
-/// it stops being parsed and the worker forgets its tree. Either way it
-/// keeps its language (owner decision 2026-11-18: LSP keys on it).
+/// about 35 bytes per byte of text); one that grows past it stops being
+/// parsed and the worker forgets its tree. Either way it keeps its language
+/// (LSP keys on it).
 #[test]
 fn documents_over_the_size_cap_are_not_parsed() {
     let (mut ed, _, _) = rust_editor("");
@@ -359,9 +359,9 @@ fn documents_over_the_size_cap_are_not_parsed() {
     );
 }
 
-/// Owner report 2026-11-18 (1): after the first highlights, scrolling
-/// well past them without editing asks for the new window, and its
-/// result (same revision) is installed.
+/// Regression: after the first highlights, scrolling well past them without
+/// editing asks for the new window, and its result (same revision) is
+/// installed.
 #[test]
 fn scrolling_past_the_highlights_installs_the_new_window() {
     let text = lines(500);
@@ -380,9 +380,9 @@ fn scrolling_past_the_highlights_installs_the_new_window() {
     assert!(!ed.syntax_done(done(&first, &[(0, 3)])).syntax);
 }
 
-/// Owner report 2026-11-18 (2): growing past `syntax-max-bytes` turns
-/// highlighting off without forgetting the language; undoing back under
-/// the cap turns it on again (a fresh parse).
+/// Regression: growing past `syntax-max-bytes` turns highlighting off
+/// without forgetting the language; undoing back under the cap turns it on
+/// again (a fresh parse).
 #[test]
 fn highlighting_returns_when_undo_brings_a_file_under_the_cap() {
     let (mut ed, _, _) = rust_editor("");
@@ -410,9 +410,9 @@ fn highlighting_returns_when_undo_brings_a_file_under_the_cap() {
     assert!(ed.document(doc).unwrap().is_highlighted());
 }
 
-/// Owner report 2026-11-18 (3): a result for a job made before the
-/// `syntax` option was turned off and on again belongs to the old
-/// highlighting session and is dropped, even at the same revision.
+/// Regression: a result for a job made before the `syntax` option was
+/// turned off and on again belongs to the old highlighting session and is
+/// dropped, even at the same revision.
 #[test]
 fn a_result_from_before_syntax_off_and_on_is_dropped() {
     let (mut ed, doc, _) = rust_editor("let a = 1;\n");
@@ -429,9 +429,8 @@ fn a_result_from_before_syntax_off_and_on_is_dropped() {
     assert!(ed.syntax_done(done(&new, &[(0, 3)])).syntax);
 }
 
-/// Owner report 2026-11-18 (4): with wrapping off, a 100 KB first line
-/// does not use up the request so the short visible lines below it go
-/// unrequested.
+/// Regression: with wrapping off, a 100 KB first line does not use up the
+/// request so the short visible lines below it go unrequested.
 #[test]
 fn lines_after_a_long_line_are_requested() {
     let text = format!("{}\nfn b() {{}}\nfn c() {{}}\n", "x".repeat(100_000));
@@ -450,12 +449,12 @@ fn lines_after_a_long_line_are_requested() {
     assert!(total <= 96 << 10, "{total} bytes requested");
 }
 
-/// Owner review 5: on a long soft-wrapped line of emoji (25 bytes for two
-/// columns), the request stopped at byte 7,360 while the last visible
-/// row started at 9,670: it guessed four bytes a column. It now asks for
-/// the rows the view shows.
+/// Regression: on a long soft-wrapped line of emoji (25 bytes for two
+/// columns), the request stopped at byte 7,360 while the last visible row
+/// started at 9,670: it guessed four bytes a column. It now asks for the
+/// rows the view shows.
 #[test]
-fn review_every_visible_wrapped_row_is_requested() {
+fn every_visible_wrapped_row_is_requested() {
     let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
     let text = format!("\"{}\"\n", family.repeat(5_000));
     let (mut ed, doc, view) = rust_editor(&text);
@@ -497,13 +496,13 @@ fn an_empty_document_gets_a_job() {
     assert_eq!(job.windows.len(), 1);
 }
 
-// ---- Stage 9 independent review (2026-11-18): its failing tests ----
+// ---- its failing tests ----
 
 /// Scrolling without editing asks for new windows at the same revision;
 /// the worker's answer must be installed, or the newly visible lines stay
 /// unhighlighted until the next edit.
 #[test]
-fn review_result_for_scrolled_windows_at_the_same_revision_is_installed() {
+fn result_for_scrolled_windows_at_the_same_revision_is_installed() {
     let text = lines(2000);
     let (mut ed, doc, view) = rust_editor(&text);
     let first = one_job(&mut ed);
@@ -524,12 +523,11 @@ fn review_result_for_scrolled_windows_at_the_same_revision_is_installed() {
     assert_eq!(spans(&ed, doc, far..far + 10), [(far, far + 3)]);
 }
 
-/// Owner syntax review: scroll from A to B and back to A. B's result,
-/// arriving after the scroll back, replaced the whole cache and blanked
-/// A's valid colors until A's own result came. A result replaces spans in
-/// its windows only.
+/// Regression: scroll from A to B and back to A. B's result, arriving after
+/// the scroll back, replaced the whole cache and blanked A's valid colors
+/// until A's own result came. A result replaces spans in its windows only.
 #[test]
-fn review_a_result_for_other_windows_keeps_the_spans_outside_them() {
+fn a_result_for_other_windows_keeps_the_spans_outside_them() {
     let text = lines(2000);
     let (mut ed, doc, view) = rust_editor(&text);
     let first = one_job(&mut ed);
@@ -549,12 +547,12 @@ fn review_a_result_for_other_windows_keeps_the_spans_outside_them() {
     assert_eq!(spans(&ed, doc, far..far + 10), [(far, far + 3)]);
 }
 
-/// Owner syntax review: installing 8,750 spans across 500 revisions took
-/// about 11 ms on the editor thread (52 µs for a current result). A
-/// result whose mapping would cost more than the budget is skipped: a
-/// newer job is already queued, and the provisional spans stay.
+/// Regression: installing 8,750 spans across 500 revisions took about 11 ms
+/// on the editor thread (52 µs for a current result). A result whose
+/// mapping would cost more than the budget is skipped: a newer job is
+/// already queued, and the provisional spans stay.
 #[test]
-fn review_a_result_too_costly_to_map_is_skipped() {
+fn a_result_too_costly_to_map_is_skipped() {
     let (mut ed, doc, view) = rust_editor(&lines(2000));
     let job = one_job(&mut ed);
     let window = job.windows[0].clone();
@@ -591,7 +589,7 @@ fn review_a_result_too_costly_to_map_is_skipped() {
 /// A second view of the document (a split) asks for its windows at the
 /// same revision; its result must be installed.
 #[test]
-fn review_result_for_a_split_view_at_the_same_revision_is_installed() {
+fn result_for_a_split_view_at_the_same_revision_is_installed() {
     let text = lines(2000);
     let (mut ed, doc, _view) = rust_editor(&text);
     let first = one_job(&mut ed);
@@ -614,7 +612,7 @@ fn review_result_for_a_split_view_at_the_same_revision_is_installed() {
 /// A line longer than the window clamp at the top of the view: the lines
 /// drawn below it on the same screen are never requested.
 #[test]
-fn review_lines_below_a_long_top_line_are_requested() {
+fn lines_below_a_long_top_line_are_requested() {
     let text = format!("//{}\nfn main() {{}}\n", "x".repeat(200_000));
     let (mut ed, _, _) = rust_editor(&text);
     let job = one_job(&mut ed);
@@ -629,7 +627,7 @@ fn review_lines_below_a_long_top_line_are_requested() {
 /// The same with horizontal scrolling: a short top line, then a long line
 /// scrolled far to the right.
 #[test]
-fn review_horizontally_scrolled_long_line_below_the_top_is_requested() {
+fn horizontally_scrolled_long_line_below_the_top_is_requested() {
     let text = format!("fn a() {{}}\n{}\n", "x".repeat(300_000));
     let (mut ed, _, view) = rust_editor(&text);
     one_job(&mut ed);
@@ -651,7 +649,7 @@ fn review_horizontally_scrolled_long_line_below_the_top_is_requested() {
 /// A document that grew past `syntax-max-bytes` and shrank back is
 /// parsed again (only an unrelated option change brings it back today).
 #[test]
-fn review_document_shrinking_below_the_cap_is_parsed_again() {
+fn document_shrinking_below_the_cap_is_parsed_again() {
     let (mut ed, doc, view) = rust_editor("fn a() {}\n");
     ed.load_config("test", Some("[options]\n\"syntax-max-bytes\" = 100\n"));
     ed.take_requests();
@@ -659,8 +657,7 @@ fn review_document_shrinking_below_the_cap_is_parsed_again() {
     let grow = ChangeSet::from_edits(len, [(0..0, "y".repeat(100))]).unwrap();
     ed.commit(view, Transaction::new(grow, None)).unwrap();
     ed.take_requests();
-    // Adapted (owner decision 2026-11-18): the language stays; only the
-    // highlighting stops.
+    // Adapted: the language stays; only the highlighting stops.
     assert!(!ed.document(doc).unwrap().is_highlighted());
     let len = ed.document(doc).unwrap().text().byte_len();
     let shrink = ChangeSet::from_edits(len, [(0..100, "")]).unwrap();
@@ -675,11 +672,10 @@ fn review_document_shrinking_below_the_cap_is_parsed_again() {
     );
 }
 
-/// Stage 10b (C), recorded as not a bug: two views of one long line, the
-/// second scrolled far right. Typing in the first, inside the line's
-/// prefix (which drops the second view's later layout marks), still asks
-/// for the bytes the second view shows, not the line's start: after the
-/// edit, `sync_visible` (Stage 7c review R2) brings every view on screen
+/// Two views of one long line, the second scrolled far right. Typing in the
+/// first, inside the line's prefix (which drops the second view's later
+/// layout marks), still asks for the bytes the second view shows, not the
+/// line's start: after the edit, `sync_visible` brings every view on screen
 /// up to date before the windows are worked out.
 #[test]
 fn a_second_view_far_along_a_long_line_keeps_its_window() {
@@ -704,10 +700,9 @@ fn a_second_view_far_along_a_long_line_keeps_its_window() {
     );
 }
 
-/// Stage 10b owner review (P2): which bytes of a long unwrapped line
-/// are on screen depends on the tab width (the byte at display column
-/// `left`), so changing it asks for the bytes now shown even though
-/// nothing scrolled.
+/// Regression: which bytes of a long unwrapped line are on screen depends
+/// on the tab width (the byte at display column `left`), so changing it
+/// asks for the bytes now shown even though nothing scrolled.
 #[test]
 fn a_tab_width_change_asks_for_the_bytes_now_shown() {
     // A line of tabs above a plain one holding the cursor far right: the
@@ -731,10 +726,10 @@ fn a_tab_width_change_asks_for_the_bytes_now_shown() {
     );
 }
 
-/// Stage 10b (C): typing a first line that names a language (a shebang)
-/// detects it at once, and deleting it undetects it, in a document with
-/// no extension to go by. An unrelated `:set` does not change anything:
-/// detection follows the text, not option changes.
+/// Typing a first line that names a language (a shebang) detects it at
+/// once, and deleting it undetects it, in a document with no extension to
+/// go by. An unrelated `:set` does not change anything: detection follows
+/// the text, not option changes.
 #[test]
 fn typing_a_shebang_detects_the_language() {
     let mut ed = Editor::new(80, 24);

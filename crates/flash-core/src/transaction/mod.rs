@@ -1,11 +1,10 @@
 //! Transactions: one change set plus the selection that goes with it.
 //!
-//! All text changes go through a [`Transaction`] (PLAN 2.6). The
-//! constructors in this module turn a selection and an intent (insert,
-//! delete, replace, backspace, delete forward) into one [`ChangeSet`] and the
-//! resulting selection. [`Transaction::apply`] validates everything first and
-//! only then changes the text, so a failed transaction changes nothing
-//! (DECISIONS 010, 013).
+//! All text changes go through a [`Transaction`]. The constructors in this
+//! module turn a selection and an intent (insert, delete, replace, backspace,
+//! delete forward) into one [`ChangeSet`] and the resulting selection.
+//! [`Transaction::apply`] validates everything first and only then changes
+//! the text, so a failed transaction changes nothing.
 //!
 //! # Collision rules
 //!
@@ -69,8 +68,8 @@ impl Transaction {
     /// (checked without building it), or the current selection valid for
     /// `text`. On error neither argument changes. O(ops · log n + k log n).
     ///
-    /// Crate-private: `Document::commit` is the only text mutator (DECISIONS
-    /// 014). Benchmarks reach it through `internals::transaction_apply`.
+    /// Crate-private: `Document::commit` is the only text mutator.
+    /// Benchmarks reach it through `internals::transaction_apply`.
     #[cfg(any(test, feature = "internals"))]
     pub(crate) fn apply(
         &self,

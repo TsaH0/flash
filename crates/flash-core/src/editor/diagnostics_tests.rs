@@ -1,5 +1,5 @@
-//! Stage 11b-2 T5: diagnostic jumps (`] d`, `[ d`, `] D`, `[ D`), as
-//! Helix 25.07.1's `goto_*_diag` (`commands.rs.txt:3925-3998`).
+//! Diagnostic jumps (`] d`, `[ d`, `] D`, `[ D`), as Helix 25.07.1's
+//! `goto_*_diag` (`helix-term/src/commands.rs:3925-3998`).
 
 use super::lsp_tests::{attached_editor, batch};
 use super::test_keys::{covers, press};
@@ -91,9 +91,9 @@ fn no_diagnostics_no_change() {
     }
 }
 
-/// Review of 13e: a document's diagnostics changing is an event, delivered
-/// at once when the frontend hands a batch over (no key need follow): a
-/// new batch, an empty one, and a server stopping all say so; a batch that
+/// Regression: a document's diagnostics changing is an event, delivered at
+/// once when the frontend hands a batch over (no key need follow): a new
+/// batch, an empty one, and a server stopping all say so; a batch that
 /// changes nothing does not.
 #[test]
 fn diagnostics_changing_is_an_event_delivered_at_once() {

@@ -18,13 +18,26 @@ use flash_wasm_sdk::{
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-struct BufInfo { #[serde(default)] path: String }
+struct BufInfo {
+    #[serde(default)]
+    path: String,
+}
 
 #[derive(Deserialize)]
-struct SelInfo { #[serde(default)] start: usize, #[serde(default)] end: usize, #[serde(default)] line: usize }
+struct SelInfo {
+    #[serde(default)]
+    start: usize,
+    #[serde(default)]
+    end: usize,
+    #[serde(default)]
+    line: usize,
+}
 
 fn get_buf_path() -> Option<String> {
-    serde_json::from_str::<BufInfo>(&d::get_buffer_info()).ok().map(|b| b.path).filter(|p| !p.is_empty())
+    serde_json::from_str::<BufInfo>(&d::get_buffer_info())
+        .ok()
+        .map(|b| b.path)
+        .filter(|p| !p.is_empty())
 }
 
 fn get_sel() -> Option<SelInfo> {
@@ -124,12 +137,24 @@ const RUNTIME_PRESETS: &[RuntimePreset] = &[
 
 const MENU_ITEMS: &[(&str, &str)] = &[
     ("Sign in to Google Colab (OAuth2 terminal)", "colab-signin"),
-    ("Sign in via GCP Application Default Credentials", "colab-signin-adc"),
-    ("New Colab Runtime (CPU / GPU T4·L4·G4·A100·H100 / TPU)", "colab-new"),
+    (
+        "Sign in via GCP Application Default Credentials",
+        "colab-signin-adc",
+    ),
+    (
+        "New Colab Runtime (CPU / GPU T4·L4·G4·A100·H100 / TPU)",
+        "colab-new",
+    ),
     ("Run Current File / Notebook on Colab", "colab-run-file"),
     ("Run Selection / Line on Colab", "colab-run-selection"),
-    ("Run Ephemeral GPU/TPU Job (auto-teardown)", "colab-run-ephemeral"),
-    ("Use Active Colab Session as Jupyter Notebook Kernel", "colab-use-as-kernel"),
+    (
+        "Run Ephemeral GPU/TPU Job (auto-teardown)",
+        "colab-run-ephemeral",
+    ),
+    (
+        "Use Active Colab Session as Jupyter Notebook Kernel",
+        "colab-use-as-kernel",
+    ),
     ("List Active Colab Sessions", "colab-sessions"),
     ("Show Colab Session Status", "colab-status"),
     ("Open Interactive Colab Python REPL", "colab-repl"),
@@ -165,16 +190,9 @@ enum InputKind {
 
 #[derive(Debug, Clone)]
 enum PendingRun {
-    Provision {
-        session: String,
-        hw_short: String,
-    },
-    Stop {
-        session: String,
-    },
-    Generic {
-        title: String,
-    },
+    Provision { session: String, hw_short: String },
+    Stop { session: String },
+    Generic { title: String },
 }
 
 struct State {
@@ -211,29 +229,113 @@ thread_local! {
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_init() -> i32 {
     d::register_command("colab-menu", "Open Google Colab action menu", CMD_MENU);
-    d::register_command("colab-signin", "Sign in to Google Colab via OAuth2 in terminal", CMD_SIGNIN);
-    d::register_command("colab-signin-adc", "Sign in to Google Colab via gcloud ADC", CMD_SIGNIN_ADC);
-    d::register_command("colab-auth-gcp", "Authenticate active Colab VM for GCP services", CMD_AUTH_GCP);
-    d::register_command("colab-logout", "Sign out and clear cached Google Colab credentials", CMD_LOGOUT);
-    d::register_command("colab-new", "Provision a new Colab CPU, GPU, or TPU runtime", CMD_NEW);
-    d::register_command("colab-sessions", "List active Google Colab sessions", CMD_SESSIONS);
-    d::register_command("colab-status", "Show hardware and status for Colab sessions", CMD_STATUS);
-    d::register_command("colab-stop", "Stop and release the active Colab VM", CMD_STOP);
-    d::register_command("colab-restart-kernel", "Restart the active Colab Jupyter kernel", CMD_RESTART_KERNEL);
-    d::register_command("colab-url", "Print browser URL for active Colab session", CMD_URL);
-    d::register_command("colab-run-file", "Execute current .py or .ipynb file on Colab", CMD_RUN_FILE);
-    d::register_command("colab-run-selection", "Execute selected code or current line on Colab", CMD_RUN_SELECTION);
-    d::register_command("colab-run-ephemeral", "Run current file on a fresh GPU/TPU VM and tear down", CMD_RUN_EPHEMERAL);
-    d::register_command("colab-use-as-kernel", "Use active Colab runtime as Jupyter notebook kernel", CMD_USE_AS_KERNEL);
-    d::register_command("colab-repl", "Open interactive Colab Python REPL in terminal", CMD_REPL);
-    d::register_command("colab-console", "Open raw TTY console on Colab VM", CMD_CONSOLE);
+    d::register_command(
+        "colab-signin",
+        "Sign in to Google Colab via OAuth2 in terminal",
+        CMD_SIGNIN,
+    );
+    d::register_command(
+        "colab-signin-adc",
+        "Sign in to Google Colab via gcloud ADC",
+        CMD_SIGNIN_ADC,
+    );
+    d::register_command(
+        "colab-auth-gcp",
+        "Authenticate active Colab VM for GCP services",
+        CMD_AUTH_GCP,
+    );
+    d::register_command(
+        "colab-logout",
+        "Sign out and clear cached Google Colab credentials",
+        CMD_LOGOUT,
+    );
+    d::register_command(
+        "colab-new",
+        "Provision a new Colab CPU, GPU, or TPU runtime",
+        CMD_NEW,
+    );
+    d::register_command(
+        "colab-sessions",
+        "List active Google Colab sessions",
+        CMD_SESSIONS,
+    );
+    d::register_command(
+        "colab-status",
+        "Show hardware and status for Colab sessions",
+        CMD_STATUS,
+    );
+    d::register_command(
+        "colab-stop",
+        "Stop and release the active Colab VM",
+        CMD_STOP,
+    );
+    d::register_command(
+        "colab-restart-kernel",
+        "Restart the active Colab Jupyter kernel",
+        CMD_RESTART_KERNEL,
+    );
+    d::register_command(
+        "colab-url",
+        "Print browser URL for active Colab session",
+        CMD_URL,
+    );
+    d::register_command(
+        "colab-run-file",
+        "Execute current .py or .ipynb file on Colab",
+        CMD_RUN_FILE,
+    );
+    d::register_command(
+        "colab-run-selection",
+        "Execute selected code or current line on Colab",
+        CMD_RUN_SELECTION,
+    );
+    d::register_command(
+        "colab-run-ephemeral",
+        "Run current file on a fresh GPU/TPU VM and tear down",
+        CMD_RUN_EPHEMERAL,
+    );
+    d::register_command(
+        "colab-use-as-kernel",
+        "Use active Colab runtime as Jupyter notebook kernel",
+        CMD_USE_AS_KERNEL,
+    );
+    d::register_command(
+        "colab-repl",
+        "Open interactive Colab Python REPL in terminal",
+        CMD_REPL,
+    );
+    d::register_command(
+        "colab-console",
+        "Open raw TTY console on Colab VM",
+        CMD_CONSOLE,
+    );
     d::register_command("colab-ssh", "Open SSH shell to Colab VM", CMD_SSH);
-    d::register_command("colab-install", "Install Python packages on active Colab VM", CMD_INSTALL);
-    d::register_command("colab-drivemount", "Mount Google Drive in active Colab VM", CMD_DRIVEMOUNT);
+    d::register_command(
+        "colab-install",
+        "Install Python packages on active Colab VM",
+        CMD_INSTALL,
+    );
+    d::register_command(
+        "colab-drivemount",
+        "Mount Google Drive in active Colab VM",
+        CMD_DRIVEMOUNT,
+    );
     d::register_command("colab-ls", "List remote files on active Colab VM", CMD_LS);
-    d::register_command("colab-upload", "Upload a local file to active Colab VM", CMD_UPLOAD);
-    d::register_command("colab-download", "Download a file from active Colab VM", CMD_DOWNLOAD);
-    d::register_command("colab-toggle-output", "Toggle the Google Colab output panel", CMD_TOGGLE_OUTPUT);
+    d::register_command(
+        "colab-upload",
+        "Upload a local file to active Colab VM",
+        CMD_UPLOAD,
+    );
+    d::register_command(
+        "colab-download",
+        "Download a file from active Colab VM",
+        CMD_DOWNLOAD,
+    );
+    d::register_command(
+        "colab-toggle-output",
+        "Toggle the Google Colab output panel",
+        CMD_TOGGLE_OUTPUT,
+    );
     // As helix-mode binds it when this plugin loads first; here for a
     // load after the keymap's (`:wasm-load colab`).
     for mode in ["normal", "extend"] {
@@ -257,7 +359,11 @@ pub extern "C" fn flash_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i3
         }
         CMD_LOGOUT => run_colab_async("colab logout", vec!["colab".into(), "logout".into()], None),
         CMD_NEW => open_runtime_picker(PickerKind::NewRuntime),
-        CMD_SESSIONS => run_colab_async("colab sessions", vec!["colab".into(), "sessions".into()], None),
+        CMD_SESSIONS => run_colab_async(
+            "colab sessions",
+            vec!["colab".into(), "sessions".into()],
+            None,
+        ),
         CMD_STATUS => {
             let mut cmd = vec!["colab".into(), "status".into()];
             append_session_flag(&mut cmd, &arg);
@@ -450,7 +556,8 @@ pub extern "C" fn flash_on_run(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32 
 
     let (title, success, body, ms) = match parsed {
         Ok(out) => {
-            let is_ok = ok != 0 && out.error.is_none() && !out.timed_out && out.code.unwrap_or(0) == 0;
+            let is_ok =
+                ok != 0 && out.error.is_none() && !out.timed_out && out.code.unwrap_or(0) == 0;
             let mut body = String::new();
             if !out.stdout.is_empty() {
                 body.push_str(&out.stdout);
@@ -467,7 +574,10 @@ pub extern "C" fn flash_on_run(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32 
             }
             if let Some(err) = out.error {
                 body.push_str(&format!("error: {err}\n"));
-                if err.contains("not found") || err.contains("No such file") || err.contains("may not run") {
+                if err.contains("not found")
+                    || err.contains("No such file")
+                    || err.contains("may not run")
+                {
                     body.push_str("\nInstall Google Colab CLI with:\n  uv tool install google-colab-cli\n  # or: pip install google-colab-cli\n");
                 }
             }
@@ -503,9 +613,15 @@ pub extern "C" fn flash_on_run(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32 
                 });
                 d::set_global_var("colab.active_session", &effective);
                 d::set_global_var("colab.active_hw", &hw_short);
-                d::notify("info", &format!("Colab runtime ready: {hw_short} ({effective})"));
+                d::notify(
+                    "info",
+                    &format!("Colab runtime ready: {hw_short} ({effective})"),
+                );
             } else {
-                d::notify("error", &format!("Colab provision failed ({hw_short}) — see *colab-output*"));
+                d::notify(
+                    "error",
+                    &format!("Colab provision failed ({hw_short}) — see *colab-output*"),
+                );
             }
         }
         PendingRun::Stop { session } => {
@@ -647,10 +763,11 @@ fn stop_session(explicit: &str) {
     let sess = resolve_session(explicit);
     let mut cmd = vec!["colab".into(), "stop".into()];
     if let Some(ref s) = sess
-        && s != "default" {
-            cmd.push("-s".into());
-            cmd.push(s.clone());
-        }
+        && s != "default"
+    {
+        cmd.push("-s".into());
+        cmd.push(s.clone());
+    }
     let ticket = d::run_process(&RunProcessSpec {
         cmd,
         cwd: None,
@@ -676,7 +793,10 @@ fn run_current_file(explicit_session: &str) {
     } else if let Some(p) = d::get_buffer_var("jupyter.path").filter(|s| !s.is_empty()) {
         p
     } else {
-        d::notify("error", "Buffer has no file path — save it first or use :colab-run-selection");
+        d::notify(
+            "error",
+            "Buffer has no file path — save it first or use :colab-run-selection",
+        );
         return;
     };
 
@@ -718,7 +838,10 @@ fn start_ephemeral_run(explicit_file: &str) {
     } else if let Some(p) = get_buf_path() {
         p
     } else {
-        d::notify("error", "Save the current Python script first to run with `colab run`");
+        d::notify(
+            "error",
+            "Save the current Python script first to run with `colab run`",
+        );
         return;
     };
     open_runtime_picker(PickerKind::EphemeralRuntime { file_path });
@@ -728,7 +851,9 @@ fn bind_as_jupyter_kernel() {
     let (sess, hw) = STATE.with(|st| {
         let st = st.borrow();
         (
-            st.active_session.clone().unwrap_or_else(|| "default".into()),
+            st.active_session
+                .clone()
+                .unwrap_or_else(|| "default".into()),
             st.active_hw.clone().unwrap_or_else(|| "Colab".into()),
         )
     });
@@ -761,7 +886,11 @@ fn run_transfer(subcmd: &str, args: &str) {
     append_session_flag(&mut cmd, "");
     cmd.push(parts[0].to_owned());
     cmd.push(parts[1].to_owned());
-    run_colab_async(&format!("colab {subcmd} {} {}", parts[0], parts[1]), cmd, None);
+    run_colab_async(
+        &format!("colab {subcmd} {} {}", parts[0], parts[1]),
+        cmd,
+        None,
+    );
 }
 
 fn resolve_session(explicit: &str) -> Option<String> {
@@ -773,10 +902,12 @@ fn resolve_session(explicit: &str) -> Option<String> {
 
 fn append_session_flag(cmd: &mut Vec<String>, explicit: &str) {
     if let Some(s) = resolve_session(explicit)
-        && s != "default" && !s.is_empty() {
-            cmd.push("-s".into());
-            cmd.push(s);
-        }
+        && s != "default"
+        && !s.is_empty()
+    {
+        cmd.push("-s".into());
+        cmd.push(s);
+    }
 }
 
 fn run_colab_async(title: &str, cmd: Vec<String>, stdin: Option<String>) {
@@ -885,7 +1016,12 @@ fn toggle_output_panel() {
     }
     match STATE.with(|st| st.borrow().last_output.clone()) {
         Some(text) => show_output_text(text),
-        None => show_output_panel("status", "(no output yet — run :colab-menu or :colab-new)\n", true, 0),
+        None => show_output_panel(
+            "status",
+            "(no output yet — run :colab-menu or :colab-new)\n",
+            true,
+            0,
+        ),
     }
 }
 

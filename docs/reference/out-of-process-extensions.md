@@ -3,7 +3,7 @@
 Status: **design only**. Flash does not expose the extension protocol
 below. This proposal describes how a separate process might read documents
 and submit revision-checked edits. It is distinct from the existing
-language-server client and the [Luau process APIs](plugins.md#programs-stage-13b).
+language-server client and the [Luau process APIs](plugins.md#programs).
 
 ## Why a third tier
 

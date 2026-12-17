@@ -1,9 +1,9 @@
-//! Modes (PLAN 2.5, Stage 7): data, registered through the same API
-//! plugins will use, held per view.
+//! Modes: data, registered through the same API plugins will use, held per
+//! view.
 //!
 //! A mode's flags say how keys and selections behave in it:
 //! `insert_unbound` (an unbound printable key is inserted), `min_grapheme`
-//! (every range covers at least one grapheme, PLAN 2.5's normal mode), and
+//! (every range covers at least one grapheme, normal mode's rule), and
 //! `extend` (motions extend instead of move). Keys come from the mode's
 //! keymap layers; the cursor shape from the `cursor-shape-<mode>` option.
 //!
@@ -42,18 +42,18 @@ impl ModeId {
     pub const PROMPT: ModeId = ModeId::at(3);
     /// A yes/no question in the prompt line.
     pub const QUESTION: ModeId = ModeId::at(4);
-    /// The completion list (Stage 10): a key layer only, resolved before
-    /// the view's mode while the list is open; no view is ever in it.
+    /// The completion list: a key layer only, resolved before the view's
+    /// mode while the list is open; no view is ever in it.
     pub const COMPLETION: ModeId = ModeId::at(5);
-    /// The `*compilation*` output pane (Stage 11c-1): a key layer only,
-    /// resolved before normal mode while the focused view shows the
-    /// compilation's document; no view is ever in it.
+    /// The `*compilation*` output pane: a key layer only, resolved before
+    /// normal mode while the focused view shows the compilation's document;
+    /// no view is ever in it.
     pub const COMPILATION: ModeId = ModeId::at(6);
-    /// An open picker (Stage 11c-2): its layer takes every key while it is
-    /// open; unbound printable keys are typed into its query.
+    /// An open picker: its layer takes every key while it is open; unbound
+    /// printable keys are typed into its query.
     pub const PICKER: ModeId = ModeId::at(7);
-    /// A terminal pane taking keys (Stage 13d-2 D7): an unbound key goes
-    /// to the program as bytes.
+    /// A terminal pane taking keys: an unbound key goes to the program as
+    /// bytes.
     pub const TERMINAL: ModeId = ModeId::at(8);
 
     /// The ID at `index`, generation 0 (built-ins; tests).
@@ -66,8 +66,8 @@ impl ModeId {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModeFlags {
     pub insert_unbound: bool,
-    /// An unbound key goes to the focused terminal's program (Stage
-    /// 13d-2; only the built-in `terminal` mode).
+    /// An unbound key goes to the focused terminal's program (only the
+    /// built-in `terminal` mode).
     pub terminal_unbound: bool,
     pub min_grapheme: bool,
     pub extend: bool,
@@ -88,7 +88,7 @@ const SHAPES: &[&str] = &["block", "bar", "underline"];
 pub enum ModeError {
     Duplicate(String),
     BadName(String),
-    /// The owner was removed (DECISIONS 122).
+    /// The owner was removed.
     Retired(Owner),
 }
 
@@ -126,8 +126,8 @@ pub struct ModeInfo<'a> {
 pub struct Modes {
     defs: Slots<ModeDef>,
     by_name: HashMap<String, ModeId>,
-    /// Removed modes' names, so an event about one still names it (owner
-    /// review of 12c). One per mode ever removed.
+    /// Removed modes' names, so an event about one still names it. One per
+    /// mode ever removed.
     removed: HashMap<ModeId, Box<str>>,
 }
 
@@ -361,20 +361,19 @@ impl Editor {
         if self.modes.info(mode).is_none() {
             return self.notify(format_args!("no mode #{}", mode.0.index));
         }
-        // Only a terminal pane takes keys for its program (Stage 13d-2).
+        // Only a terminal pane takes keys for its program.
         if mode == ModeId::TERMINAL && !self.terminals.contains_key(v.doc) {
             return self.notify("not a terminal");
         }
         let from = v.mode;
         v.mode = mode;
         // Pending keys belong to the focused pane, a pending argument to
-        // the pane that asked: another pane's mode change keeps them
-        // (backlog B26).
+        // the pane that asked: another pane's mode change keeps them.
         if self.focus == Some(view) {
             self.keymap.cancel();
         }
         if from != mode && self.pending_input_view() == Some(view) {
-            // A pending argument was asked for in the old mode (11b-1).
+            // A pending argument was asked for in the old mode.
             self.cancel_input();
         }
         let mut fx = Effects::default();
@@ -382,10 +381,10 @@ impl Editor {
             fx.mode = true;
             // Hover and completion were asked for in the old mode: their
             // answers (and a pending automatic ask) are not for the new
-            // one, even after a mode change and back (review of `411cae1`).
+            // one, even after a mode change and back.
             self.end_mode_calls(view);
-            // The hook checkpoints the undo group (PLAN Stage 5); the
-            // checkpoint is also made here so it holds without hooks.
+            // The hook checkpoints the undo group; the checkpoint is also
+            // made here so it holds without hooks.
             if let Ok(doc) = self.document_of_mut(view) {
                 doc.checkpoint();
             }
@@ -400,6 +399,7 @@ impl Editor {
             }
         }
         fx.or(self.enforce_min(view))
+            .or(self.enforce_cursor_only(view))
     }
 
     /// In a `min_grapheme` mode (and with the option on), widens every
@@ -521,10 +521,10 @@ impl Editor {
         })
     }
 
-    /// A word key (Stage 11a): Helix's word motion from each range. In
-    /// normal mode the selection becomes the motion's range; extending
-    /// (`extend`) keeps the anchor and puts the cursor on the motion's
-    /// cursor grapheme (Helix's `extend_word_impl`). `count` words.
+    /// A word key: Helix's word motion from each range. In normal mode the
+    /// selection becomes the motion's range; extending (`extend`) keeps the
+    /// anchor and puts the cursor on the motion's cursor grapheme (Helix's
+    /// `extend_word_impl`). `count` words.
     pub(crate) fn word_key(
         &mut self,
         view: ViewId,

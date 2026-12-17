@@ -29,7 +29,7 @@ fn save_open_and_conflict_round_trip() {
     let doc = ed.view(view).unwrap().doc();
     assert!(ed.document(doc).unwrap().bom());
     // Views start in normal mode: `i` to insert. Saving is the `save`
-    // command (`:w`); insert C-s is Helix's undo checkpoint (Stage 11b-1).
+    // command (`:w`); insert C-s is Helix's undo checkpoint.
     ed.handle(&key('i', Modifiers::NONE));
     ed.handle(&key('x', Modifiers::NONE));
     ed.run_named("save", &flash_core::Context::default());

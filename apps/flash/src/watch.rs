@@ -1,8 +1,8 @@
-//! Plugin file watches (Stage 13d D3): one thread owns an inotify
-//! descriptor and a wake pipe and `poll`s both. Watches are added and
-//! removed through a queue and the pipe; every event read in one go is
-//! grouped per watch and sent as one batch (so an editor's atomic save,
-//! a create and a rename, is one call of the plugin's function).
+//! Plugin file watches: one thread owns an inotify descriptor and a wake
+//! pipe and `poll`s both. Watches are added and removed through a queue and
+//! the pipe; every event read in one go is grouped per watch and sent as
+//! one batch (so an editor's atomic save, a create and a rename, is one
+//! call of the plugin's function).
 //!
 //! A file is watched through its directory, filtered to its name: a
 //! save that renames a new file over it is seen, which a watch on the

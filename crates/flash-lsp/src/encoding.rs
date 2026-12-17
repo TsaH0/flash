@@ -1,10 +1,10 @@
-//! LSP positions: a line and a character offset in the negotiated
-//! encoding (UTF-8 bytes or UTF-16 code units), against Flash's byte
-//! offsets. Lines end as the protocol says (`\n`, `\r\n`, a lone `\r`).
-//! Flash's own lines end at `\n` only (DECISIONS 003), so a text that may
-//! have a lone CR (`lone_cr`, [`flash_core::lsp::has_lone_cr`]) has its
-//! lines counted from the start; any other is converted per line, on the
-//! LSP threads (the rope's UTF-16 metric stays off: DECISIONS 007).
+//! LSP positions: a line and a character offset in the negotiated encoding
+//! (UTF-8 bytes or UTF-16 code units), against Flash's byte offsets. Lines
+//! end as the protocol says (`\n`, `\r\n`, a lone `\r`). Flash's own lines
+//! end at `\n` only, so a text that may have a lone CR (`lone_cr`,
+//! [`flash_core::lsp::has_lone_cr`]) has its lines counted from the start;
+//! any other is converted per line, on the LSP threads (the rope's UTF-16
+//! metric stays off).
 
 use flash_core::Text;
 
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_lone_cr_ends_a_line() {
-        // Owner review 5: `foo\rbar`.
+        // Regression: `foo\rbar`.
         let t = Text::from("foo\rbar\r\nz\r");
         assert!(flash_core::lsp::has_lone_cr(&t));
         assert!(!flash_core::lsp::has_lone_cr(&Text::from("a\r\nb\n")));

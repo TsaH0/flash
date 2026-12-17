@@ -369,10 +369,10 @@ fn a_character_cut_by_the_cap_is_dropped() {
 }
 
 #[test]
-fn review_the_cap_bounds_the_decoded_text() {
-    // The owner's reproducer: bytes that are not UTF-8 each become a
-    // three-byte U+FFFD, so a cap on bytes read kept 48 MiB of text. The
-    // cap counts the text kept; `dropped` still counts bytes read.
+fn the_cap_bounds_the_decoded_text() {
+    // Regression: bytes that are not UTF-8 each become a three-byte U+FFFD,
+    // so a cap on bytes read kept 48 MiB of text. The cap counts the text
+    // kept; `dropped` still counts bytes read.
     let (mut runner, _) = runner();
     let id = compile(
         &mut runner,
@@ -611,10 +611,10 @@ fn receive(runner: &Runner, channel: &Channel) {
 }
 
 #[test]
-fn review_a_take_before_its_wake_is_received_keeps_the_flag() {
-    // The owner's reproducer (11c-1 review): a take that empties the
-    // outbox while its wake is still queued must not clear the flag, or
-    // the next result queues a second wake.
+fn a_take_before_its_wake_is_received_keeps_the_flag() {
+    // Regression: a take that empties the outbox while its wake is still
+    // queued must not clear the flag, or the next result queues a second
+    // wake.
     let channel = Arc::new(Channel::default());
     let tx = Arc::clone(&channel);
     let mut runner = Runner::new(move || {
@@ -718,9 +718,9 @@ fn a_take_says_how_long_its_oldest_output_waited() {
 }
 
 #[test]
-fn review_owed_output_wakes_before_the_exit_when_the_pipe_closes() {
-    // The owner's reproducer: a line, stdout and stderr closed, then a
-    // long sleep. The line's wake is owed; it must not wait for the exit.
+fn owed_output_wakes_before_the_exit_when_the_pipe_closes() {
+    // Regression: a line, stdout and stderr closed, then a long sleep. The
+    // line's wake is owed; it must not wait for the exit.
     let (mut runner, times) = timed_runner(Duration::from_millis(300));
     let start = Instant::now();
     compile(&mut runner, 1, "echo x; exec >&- 2>&-; sleep 5");
@@ -732,10 +732,10 @@ fn review_owed_output_wakes_before_the_exit_when_the_pipe_closes() {
 }
 
 #[test]
-fn review_a_split_character_keeps_the_wake_owed_for_earlier_text() {
-    // The owner's reproducer: a line, then the first byte of a two-byte
-    // character in a later write. That read decodes nothing new, and the
-    // line's wake must still come.
+fn a_split_character_keeps_the_wake_owed_for_earlier_text() {
+    // Regression: a line, then the first byte of a two-byte character in a
+    // later write. That read decodes nothing new, and the line's wake must
+    // still come.
     let (mut runner, times) = timed_runner(Duration::from_millis(300));
     let start = Instant::now();
     compile(&mut runner, 1, r"echo x; sleep 0.1; printf '\303'; sleep 5");
@@ -901,10 +901,10 @@ fn compile_in(runner: &mut Runner, id: u64, command: &str, dir: &std::path::Path
 }
 
 #[test]
-fn review_a_recompile_starts_once_the_old_run_has_stopped() {
-    // The owner's reproducer: the old run's SIGTERM cleanup (a trap) was
-    // still running when its replacement started, so two builds could
-    // touch the same files at once.
+fn a_recompile_starts_once_the_old_run_has_stopped() {
+    // Regression: the old run's SIGTERM cleanup (a trap) was still running
+    // when its replacement started, so two builds could touch the same
+    // files at once.
     let dir = tempfile::tempdir().unwrap();
     let (mut runner, _) = runner();
     let old = "trap 'sleep 0.3; echo cleaned > old; exit 0' TERM; \
@@ -923,7 +923,7 @@ fn review_a_recompile_starts_once_the_old_run_has_stopped() {
 }
 
 #[test]
-fn review_a_queued_compile_that_is_stopped_or_dropped_never_starts() {
+fn a_queued_compile_that_is_stopped_or_dropped_never_starts() {
     let dir = tempfile::tempdir().unwrap();
     // The old run ignores SIGTERM, so it stops only at STOP_GRACE.
     let old = "trap '' TERM; echo ready; sleep 600";
@@ -967,9 +967,9 @@ fn threads_named(name: &str) -> usize {
 }
 
 #[test]
-fn review_queued_compiles_share_one_waiting_thread() {
-    // The owner's reproducer: 64 recompiles, each stopped while queued
-    // behind a run that ignores SIGTERM, left 64 threads waiting for it.
+fn queued_compiles_share_one_waiting_thread() {
+    // Regression: 64 recompiles, each stopped while queued behind a run
+    // that ignores SIGTERM, left 64 threads waiting for it.
     let dir = tempfile::tempdir().unwrap();
     let (mut runner, _) = runner();
     compile_in(
@@ -1119,10 +1119,10 @@ fn status_only_reports_each() {
 }
 
 #[test]
-fn review_pipe_to_discards_stdout_and_runs_every_input() {
-    // The owner's reproducer: two selections and a command that exits 0
-    // with stdout that is not UTF-8; only the first input reached the
-    // command. `A-|` uses no output, so none is kept or checked.
+fn pipe_to_discards_stdout_and_runs_every_input() {
+    // Regression: two selections and a command that exits 0 with stdout
+    // that is not UTF-8; only the first input reached the command. `A-|`
+    // uses no output, so none is kept or checked.
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log");
     let (mut runner, _) = runner();
@@ -1168,10 +1168,10 @@ fn filter_truncated() {
 }
 
 #[test]
-fn review_a_failing_filter_over_the_cap_reports_its_failure() {
-    // The owner's reproducer: past the cap, an error on stderr, exit 7.
-    // The failure is what the user needs; the cut only matters for
-    // output that would be applied.
+fn a_failing_filter_over_the_cap_reports_its_failure() {
+    // Regression: past the cap, an error on stderr, exit 7. The failure is
+    // what the user needs; the cut only matters for output that would be
+    // applied.
     let (mut runner, _) = runner();
     let over = FILTER_OUTPUT_CAP + 1;
     let command = format!(r"head -c {over} /dev/zero | tr '\0' x; echo oops >&2; exit 7");

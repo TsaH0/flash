@@ -1,4 +1,4 @@
-//! Revision-checked proposals (Stage 12a T3, DECISIONS 125).
+//! Revision-checked proposals.
 
 use proptest::prelude::*;
 

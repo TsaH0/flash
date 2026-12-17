@@ -1,8 +1,7 @@
-//! Reloading a document from its file (Stage 14a; Emacs's
-//! `revert-buffer`): `reload` and `reload-force` for the focused document
-//! or the one at the argument's path, `reload-all` for every unmodified
-//! file document. An agent or another program changed the file; the
-//! buffer takes its text.
+//! Reloading a document from its file (Emacs's `revert-buffer`): `reload`
+//! and `reload-force` for the focused document or the one at the argument's
+//! path, `reload-all` for every unmodified file document. An agent or
+//! another program changed the file; the buffer takes its text.
 //!
 //! The new text goes in as one undoable edit of the part that differs
 //! (the common start and end kept), so cursors, marks and diagnostics

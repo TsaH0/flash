@@ -1,4 +1,4 @@
-//! What a replayed event asks for (owner review of 12c, B9).
+//! What a replayed event asks for.
 
 use std::fs;
 
@@ -22,7 +22,11 @@ fn a_plugin_request_that_queues_another_is_served_in_the_same_event() {
     ed.open_view(doc).unwrap();
     let mut plugins = Plugins::default();
     plugins.load_init(&mut ed, Some(&init));
-    serve(&mut ed, &mut plugins);
+    serve(
+        &mut ed,
+        &WasmPlugins::new(Default::default(), None),
+        &mut plugins,
+    );
     ed.run_named("b-hi", &Context::default());
     assert_eq!(ed.message(), "hi", "init's load was served");
     // Reloading init asks to load b again: a request queued while one
@@ -34,7 +38,11 @@ fn a_plugin_request_that_queues_another_is_served_in_the_same_event() {
             ..Context::default()
         },
     );
-    serve(&mut ed, &mut plugins);
+    serve(
+        &mut ed,
+        &WasmPlugins::new(Default::default(), None),
+        &mut plugins,
+    );
     assert_eq!(
         ed.take_requests(),
         vec![],

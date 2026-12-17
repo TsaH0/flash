@@ -1,13 +1,13 @@
-//! Stage 11b-2 T2: surround (`m s`, `m r`, `m d`), as Helix 25.07.1's
-//! `surround_add`, `surround_replace` and `surround_delete`
-//! (`commands.rs.txt:6011-6160`; DECISIONS 080). Pairs are found by plain
-//! text ([`crate::textobject::pairs`]).
+//! Surround (`m s`, `m r`, `m d`), as Helix 25.07.1's `surround_add`,
+//! `surround_replace` and `surround_delete`
+//! (`helix-term/src/commands.rs:6011-6160`). Pairs are found by plain text
+//! ([`crate::textobject::pairs`]).
 
 use super::super::pending_input::InputKind;
 use super::super::{Editor, Effects, ViewId};
 use super::{Body, on_view};
 use crate::changeset::ChangeSet;
-use crate::textobject::pairs::{self, char_at, get_pair, surround_positions};
+use crate::textobject::pairs::{get_pair, surround_positions};
 use crate::transaction::{Transaction, TransactionError};
 use crate::{Range, Selection};
 
@@ -117,7 +117,7 @@ impl Editor {
                 .chunks(2)
                 .flat_map(|p| [(p[0], open), (p[1], close)])
                 .filter_map(|(at, c)| {
-                    let old = char_at(text, at)?;
+                    let old = text.char_at(at)?;
                     Some((at..at + old.len_utf8(), c.to_string()))
                 })
                 .collect();
@@ -138,7 +138,7 @@ impl Editor {
         positions.sort_unstable();
         let fx = self.edit(view, false, |text, _, _| {
             let edits = positions.iter().filter_map(|&at| {
-                let c = pairs::char_at(text, at)?;
+                let c = text.char_at(at)?;
                 Some((at..at + c.len_utf8(), ""))
             });
             let changes =

@@ -1,9 +1,8 @@
-//! The typed option registry (PLAN 2.11).
+//! The typed option registry.
 //!
 //! Every tunable is a registered option with a name, an owner, a kind, and
 //! a default. A value resolves through scopes, most specific first: view,
-//! document, global, default. (PLAN's language scope arrives with
-//! languages in Stage 9.) Reading an option on the hot path is a field
+//! document, global, default. Reading an option on the hot path is a field
 //! read: the editor resolves the options it needs into each view's
 //! [`ViewOptions`] whenever any option value changes, never per key.
 
@@ -22,7 +21,7 @@ use super::owner::Owner;
 use super::slots::{SlotKey, Slots};
 
 /// A registered option. A removed option's ID stays invalid: its slot is
-/// reused under a new generation (DECISIONS 123).
+/// reused under a new generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OptionId(pub(crate) SlotKey);
 
@@ -48,29 +47,24 @@ impl OptionId {
     pub const AUTO_COMPLETION: OptionId = OptionId::at(13);
     pub const AUTO_COMPLETION_DELAY_MS: OptionId = OptionId::at(14);
     pub const AUTO_PAIRS: OptionId = OptionId::at(15);
-    /// The plugin limits (Stage 12c, DECISIONS 143): global only, read by
-    /// the frontend's plugin host.
+    /// The plugin limits: global only, read by the frontend's plugin host.
     pub const PLUGIN_MEMORY_MIB: OptionId = OptionId::at(16);
     pub const PLUGIN_COMMAND_MS: OptionId = OptionId::at(17);
     pub const PLUGIN_HOOK_MS: OptionId = OptionId::at(18);
-    /// The key that unloads every plugin, past their keys, modes and hooks
-    /// (owner review of 12c).
+    /// The key that unloads every plugin, past their keys, modes and hooks.
     pub const PLUGIN_RECOVERY_KEY: OptionId = OptionId::at(19);
-    /// The cursor word's other occurrences show after a pause (owner
-    /// request 2026-11-29).
+    /// The cursor word's other occurrences show after a pause.
     pub const CURSOR_WORD: OptionId = OptionId::at(20);
-    /// The cursor's row is drawn in `ui.cursor-line` (Stage 13a-1; list
-    /// panes turn it on).
+    /// The cursor's row is drawn in `ui.cursor-line` (list panes turn it
+    /// on).
     pub const CURSOR_LINE: OptionId = OptionId::at(21);
-    /// The sign column: auto (while the document has signs), yes, no
-    /// (Stage 13c).
+    /// The sign column: auto (while the document has signs), yes, no.
     pub const SIGN_COLUMN: OptionId = OptionId::at(22);
-    /// How long a key sequence is pending before hooks are told to show
-    /// it (Stage 13c, which-key).
+    /// How long a key sequence is pending before hooks are told to show it
+    /// (which-key).
     pub const WHICH_KEY_MS: OptionId = OptionId::at(23);
-    /// New lines keep the indent, brackets add and remove a level, Tab
-    /// and Backspace go by indent stops (owner request 2026-11-30,
-    /// DECISIONS 165).
+    /// New lines keep the indent, brackets add and remove a level, Tab and
+    /// Backspace go by indent stops.
     pub const AUTO_INDENT: OptionId = OptionId::at(24);
     /// The command line's suggestion menu border: rounded, single, double, heavy, or none.
     pub const CMDLINE_BORDER: OptionId = OptionId::at(25);
@@ -122,13 +116,16 @@ impl OptionId {
     pub const STATUSLINE_SEPARATOR: OptionId = OptionId::at(48);
     /// Enable Neovide-style smooth cursor animation in the GUI.
     pub const GUI_CURSOR_ANIMATION: OptionId = OptionId::at(49);
-    /// How long a lone `esc` waits in the terminal mode before it is
-    /// sent (it may be `esc esc`); other sequences there keep
-    /// `sequence-timeout-ms` (DECISIONS 174).
+    /// How long a lone `esc` waits in the terminal mode before it is sent
+    /// (it may be `esc esc`); other sequences there keep
+    /// `sequence-timeout-ms`.
     pub const TERMINAL_ESC_TIMEOUT_MS: OptionId = OptionId::at(50);
     /// A row of its own under the status line for the prompt and the
     /// editor's messages (a mode-line plugin's echo area).
     pub const ECHO_AREA: OptionId = OptionId::at(51);
+    /// What normal mode's selections are: the ranges its motions covered,
+    /// or only a cursor (a keymap whose normal mode has no selection).
+    pub const NORMAL_SELECTION: OptionId = OptionId::at(52);
     /// Options only the user sets: plugins cannot raise their own limits
     /// or take the way out away.
     pub const USER_ONLY: [OptionId; 4] = [
@@ -140,8 +137,7 @@ impl OptionId {
 }
 
 /// What values an option takes. Kinds own their data, so an option
-/// registered at run time (a plugin's) needs nothing `'static`
-/// (DECISIONS 124).
+/// registered at run time (a plugin's) needs nothing `'static`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionKind {
     Bool,
@@ -291,7 +287,7 @@ pub enum Scope {
 pub struct ViewOptions {
     pub tab_width: NonZeroU8,
     pub sequence_timeout_ms: u64,
-    /// A pending `esc` in the terminal mode (DECISIONS 174).
+    /// A pending `esc` in the terminal mode.
     pub terminal_esc_timeout_ms: u64,
     pub normal_min_grapheme: bool,
     pub soft_wrap: bool,
@@ -339,10 +335,9 @@ pub enum OptionError {
     Invalid { name: String, reason: String },
     /// The view or document of the scope does not exist.
     NoSuchScope,
-    /// The owner was removed (DECISIONS 122).
+    /// The owner was removed.
     Retired(Owner),
-    /// The user's alone: a plugin's limits and the recovery key (owner
-    /// review of 12c).
+    /// The user's alone: a plugin's limits and the recovery key.
     UserOnly(String),
 }
 
@@ -372,7 +367,7 @@ struct Def {
     default: OptionValue,
     global: Option<OptionValue>,
     /// Whether `global` was set by the user config (a reload replaces it)
-    /// rather than at runtime (`:set`, a plugin: kept; Stage 10b #8).
+    /// rather than at runtime (`:set`, a plugin: kept).
     global_from_config: bool,
     /// Defaults plugins put over `default` ([`Options::set_plugin_default`]),
     /// in the order set: the latest wins; each goes when its owner does.
@@ -404,7 +399,7 @@ impl Options {
     /// at the IDs of the `OptionId` constants.
     pub(crate) fn with_builtins() -> Options {
         let mut o = Options::default();
-        let builtins: [(&str, &str, OptionKind, OptionValue); 52] = [
+        let builtins: [(&str, &str, OptionKind, OptionValue); 53] = [
             (
                 "tab-width",
                 "Columns per tab stop.",
@@ -749,6 +744,12 @@ impl Options {
                 "Give the prompt and messages the last row, with the status line on the row above it (off: they share one row).",
                 OptionKind::Bool,
                 OptionValue::Bool(false),
+            ),
+            (
+                "normal-selection",
+                "Normal mode's selections: range (what a motion covered) or cursor (only the character under the cursor, never a line break).",
+                OptionKind::choice(&["range", "cursor"]),
+                OptionValue::Choice(0),
             ),
         ];
         for (i, (name, doc, kind, default)) in builtins.into_iter().enumerate() {

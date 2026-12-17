@@ -1,5 +1,5 @@
--- Options, languages and templates of the CP plugin (Stage 13e port of
--- cptui's Greed plugin; the same names, under `:set cp-...`).
+-- Options, languages and templates of the CP plugin (the names of cptui's
+-- Greed plugin, under `:set cp-...`).
 
 local M = {}
 

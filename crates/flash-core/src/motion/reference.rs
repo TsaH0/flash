@@ -9,12 +9,11 @@ use crate::text::Direction;
 use crate::text::reference::RefText;
 use crate::width::grapheme_width;
 
-/// Word motion from `head`, a grapheme boundary of `s`: insertion points
-/// (Stage 11a), `count` times to the next (previous) word start or the
-/// text's edge. A word start is a boundary between two graphemes where
-/// the categories differ and the second is a line ending or not
-/// whitespace (the word scanner's test, written out here over the whole
-/// string).
+/// Word motion from `head`, a grapheme boundary of `s`: insertion points,
+/// `count` times to the next (previous) word start or the text's edge. A
+/// word start is a boundary between two graphemes where the categories
+/// differ and the second is a line ending or not whitespace (the word
+/// scanner's test, written out here over the whole string).
 pub(crate) fn word_naive(s: &str, head: usize, count: usize, dir: Direction) -> usize {
     use crate::motion::word::{Category, category};
     let gs: Vec<&str> = s.graphemes(true).collect();

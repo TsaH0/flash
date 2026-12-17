@@ -10,9 +10,8 @@
 // the syntax worker for every range of a query at once. The full licence
 // is in LICENSES/MPL-2.0.txt.
 
-//! Tree-sitter text objects (Stage 11b-2): the answer to an
-//! [`ObjectQuery`] from the document's tree and its language's ported
-//! `textobjects.scm`.
+//! Tree-sitter text objects: the answer to an [`ObjectQuery`] from the
+//! document's tree and its language's ported `textobjects.scm`.
 
 use std::cmp::Reverse;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,8 +120,8 @@ pub(crate) fn answer(
     })
 }
 
-/// The named nodes around the first range's head, innermost first, at
-/// most [`MAX_NODE_DEPTH`](flash_core::syntax::MAX_NODE_DEPTH) (Stage 13c).
+/// The named nodes around the first range's head, innermost first, at most
+/// [`MAX_NODE_DEPTH`](flash_core::syntax::MAX_NODE_DEPTH).
 fn node_answer(tree: &Tree, q: &ObjectQuery) -> ObjectAnswer {
     let mut nodes = Vec::new();
     if let Some(&(_, at)) = q.ranges.first() {
@@ -160,11 +159,10 @@ fn node_answer(tree: &Tree, q: &ObjectQuery) -> ObjectAnswer {
 /// A node ending at (or starting past) the text's end is refused.
 ///
 /// O((nodes + ranges) log nodes + steps log nodes): the nodes are sorted
-/// once and each answer is a binary search, or for selects one sweep of
-/// the cursors in order with a heap of the nodes open there
-/// (independent review of `879ec5b`: scanning every node per range and
-/// per step was quadratic, 1.2 s for `99999 ] f` over 40 000 functions,
-/// on the worker that highlights every document).
+/// once and each answer is a binary search, or for selects one sweep of the
+/// cursors in order with a heap of the nodes open there (scanning every
+/// node per range and per step was quadratic, 1.2 s for `99999 ] f` over 40
+/// 000 functions, on the worker that highlights every document).
 pub(crate) fn resolve(
     text: &Text,
     nodes: Vec<(usize, usize)>,

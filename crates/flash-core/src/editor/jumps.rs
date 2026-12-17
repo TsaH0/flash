@@ -1,6 +1,6 @@
-//! The jumplist (Stage 11b-1 T6), as Helix 25.07.1's `JumpList`
-//! (`view.rs.txt:25-93`): one list per tile, kept on the view the tile
-//! shows and moved with the tile when it shows another view.
+//! The jumplist, as Helix 25.07.1's `JumpList`
+//! (`helix-view/src/view.rs:25-93`): one list per tile, kept on the view
+//! the tile shows and moved with the tile when it shows another view.
 //!
 //! - A push drops the entries after the current one, skips a duplicate of
 //!   the last entry, and drops the oldest past 30 entries.
@@ -192,7 +192,7 @@ impl Editor {
     }
 
     /// `view`'s tile's entries as they stand now, newest first (the jump
-    /// picker, Stage 11c-2).
+    /// picker).
     pub(crate) fn jump_entries(&self, view: ViewId) -> Vec<(DocumentId, Selection, MarkerId)> {
         self.jumps
             .get(view)

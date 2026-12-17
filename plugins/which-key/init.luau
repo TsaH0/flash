@@ -1,8 +1,7 @@
--- which-key (Stage 13c D6): when a key sequence has been pending for
--- `which-key-ms`, a dock at the bottom lists what may follow it, each key
--- with its command (or "+prefix"), in columns. It follows the sequence
--- as it grows and closes when it ends. It never takes the focus, so the
--- next key goes where it would have gone.
+-- which-key: when a key sequence has been pending for `which-key-ms`, a dock at the
+-- bottom lists what may follow it, each key with its command and argument (or
+-- "+prefix"), in columns. It follows the sequence as it grows and closes when it
+-- ends. It never takes the focus, so the next key goes where it would have gone.
 
 local ed = ...
 
@@ -26,7 +25,7 @@ end
 
 local function label(c)
     if c.command then
-        return c.command
+        return c.arg and c.command .. " " .. c.arg or c.command
     end
     return "+prefix"
 end

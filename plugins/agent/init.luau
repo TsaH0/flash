@@ -1,8 +1,8 @@
--- agent (Stage 14): a coding-agent harness on `space a`, in the spirit of
--- Emacs's gptel and agent-shell. A dock on the right holds the
--- conversation; `i` asks, the agent's reply streams in, its tool calls
--- show as one line each, and the files it edits are announced to other
--- plugins (`agent:edited`, `agent:done`) and reloaded when the turn ends.
+-- agent: a coding-agent harness on `space a`, in the spirit of Emacs's
+-- gptel and agent-shell. A dock on the right holds the conversation; `i`
+-- asks, the agent's reply streams in, its tool calls show as one line each,
+-- and the files it edits are announced to other plugins (`agent:edited`,
+-- `agent:done`) and reloaded when the turn ends.
 --
 -- Backends:
 -- - `claude` (Claude Code): one long-lived `claude -p` speaking

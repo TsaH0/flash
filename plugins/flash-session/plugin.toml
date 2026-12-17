@@ -1,0 +1,33 @@
+# Flash Session: bundled, loaded on first use. Named sets of files,
+# reopened with the splits and cursors they had.
+#
+# A session is a JSON file in the plugin's own data directory, which needs
+# no grant. The default `open:~` reopens files anywhere under the home
+# directory; to keep to the start directory:
+#   [plugins.flash-session]
+#   allow = ["open:."]
+name = "flash-session"
+api = 1
+commands = [
+    ["session-start", "Start a named session with the open files"],
+    ["session-save", "Save the session, or save it under another name"],
+    ["session-open", "Open a saved session by name, or pick one"],
+    ["session-pick", "Pick a saved session and open it"],
+    ["session-reopen", "Open the session used last"],
+    ["session-add", "Put the files on screen into the session"],
+    ["session-remove", "Take a file out of the session"],
+    ["session-delete", "Delete a saved session"],
+    ["session-stop", "Save and leave the session; its files stay open"],
+    ["session-status", "Show the session's name and file count"],
+]
+keys = [
+    ["normal", "space o n", "session-start"],
+    ["normal", "space o s", "session-save"],
+    ["normal", "space o o", "session-pick"],
+    ["normal", "space o r", "session-reopen"],
+    ["normal", "space o a", "session-add"],
+    ["normal", "space o x", "session-remove"],
+    ["normal", "space o d", "session-delete"],
+    ["normal", "space o q", "session-stop"],
+    ["normal", "space o i", "session-status"],
+]

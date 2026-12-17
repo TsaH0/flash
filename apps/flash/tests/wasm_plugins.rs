@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use flash_app::wasm_plugins::WasmPlugins;
 use flash_core::{
-    Context, Document, Editor, Event, KeyCode, KeyEvent, Modifiers, PromptKind, StatuslineContext, Text,
-    parse_sequence,
+    Context, Document, Editor, Event, KeyCode, KeyEvent, Modifiers, PromptKind, StatuslineContext,
+    Text, parse_sequence,
 };
 use flash_plugin::{Host as LuauHost, Limits as LuauLimits};
 
@@ -50,7 +50,10 @@ fn switch_keymap(ed: &mut Editor, to: &str) {
 #[test]
 fn minimal_core_has_no_modal_or_ui_plugins_until_wasm_boots() {
     let mut ed = Editor::new_minimal(100, 30);
-    ed.open_document(Document::new(Text::from("hello world\nsecond line\n"), None));
+    ed.open_document(Document::new(
+        Text::from("hello world\nsecond line\n"),
+        None,
+    ));
 
     // Before WASM boots: no statusline provider, no cmdline provider, no Helix `w`/`d`
     assert!(!ed.has_statusline_provider());
@@ -74,7 +77,10 @@ fn minimal_core_keeps_default_theme_and_language_servers() {
     let ed = Editor::new_minimal(100, 30);
     let standard = Editor::new(100, 30);
     assert_eq!(ed.lsp_servers_for("rust"), standard.lsp_servers_for("rust"));
-    assert_eq!(ed.theme().get("ui.selection"), standard.theme().get("ui.selection"));
+    assert_eq!(
+        ed.theme().get("ui.selection"),
+        standard.theme().get("ui.selection")
+    );
 }
 
 #[test]
@@ -129,7 +135,10 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
     let loaded: Vec<String> = wasm.loaded().into_iter().map(|p| p.name).collect();
     assert!(loaded.contains(&"helix-mode".to_owned()));
     assert!(loaded.contains(&"workbench".to_owned()));
-    assert!(!loaded.contains(&"chord-mode".to_owned()), "optional keymaps stay unloaded");
+    assert!(
+        !loaded.contains(&"chord-mode".to_owned()),
+        "optional keymaps stay unloaded"
+    );
     assert!(loaded.contains(&"quickfix".to_owned()));
     assert!(loaded.contains(&"pickers".to_owned()));
     assert!(loaded.contains(&"statusline".to_owned()));
@@ -179,9 +188,17 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
     assert!(!wasm.host().is_loaded("neovim-mode"));
     let _ = ed.run_named("goto-file-start", &Context::default());
     press(&mut ed, "C-k");
-    assert!(text(&ed).starts_with('\n'), "C-k kills to end of line: {:?}", text(&ed));
+    assert!(
+        text(&ed).starts_with('\n'),
+        "C-k kills to end of line: {:?}",
+        text(&ed)
+    );
     press(&mut ed, "C-y");
-    assert!(text(&ed).starts_with("alpha beta gamma\n"), "C-y yanks it back: {:?}", text(&ed));
+    assert!(
+        text(&ed).starts_with("alpha beta gamma\n"),
+        "C-y yanks it back: {:?}",
+        text(&ed)
+    );
 
     // Back to Helix mode.
     switch_keymap(&mut ed, "helix-mode");
@@ -199,32 +216,54 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
 
     let _ = ed.open_document(Document::new(Text::from("second buffer\n"), None));
     let _ = ed.run_named("workbench-buffer-menu", &Context::default());
-    assert!(ed.picker().is_some(), "expected workbench buffer menu picker to open");
+    assert!(
+        ed.picker().is_some(),
+        "expected workbench buffer menu picker to open"
+    );
     assert_eq!(ed.picker_title(), "Flash Buffers");
     let _ = ed.handle(&Event::Key(KeyEvent::new(KeyCode::Esc, Modifiers::NONE)));
     wasm.pump(&mut ed);
     assert!(ed.picker().is_none(), "picker should close after Esc");
 
     let _ = ed.run_named("workbench-insert-header", &Context::default());
-    assert!(ed.prompt().is_some(), "expected minibuffer prompt for header");
+    assert!(
+        ed.prompt().is_some(),
+        "expected minibuffer prompt for header"
+    );
     send_keys(&mut ed, "Section A");
     let _ = ed.handle(&Event::Key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE)));
     wasm.pump(&mut ed);
-    assert!(text(&ed).contains("// === Section A ==="), "{:?}", text(&ed));
+    assert!(
+        text(&ed).contains("// === Section A ==="),
+        "{:?}",
+        text(&ed)
+    );
 
     // 5. Quickfix WASM plugin: opens a real bottom dock panel!
     let _ = ed.run_named("qf-panel", &Context::default());
-    assert!(ed.panels().next().is_some(), "expected quickfix WASM plugin to open a panel");
+    assert!(
+        ed.panels().next().is_some(),
+        "expected quickfix WASM plugin to open a panel"
+    );
     // Toggle closed
     let _ = ed.run_named("qf-panel", &Context::default());
-    assert!(ed.panels().next().is_none(), "expected quickfix panel to toggle closed");
+    assert!(
+        ed.panels().next().is_none(),
+        "expected quickfix panel to toggle closed"
+    );
 
     // 6. Pickers WASM plugin: buffer picker & command palette open cleanly
     let _ = ed.run_named("pick-buffers", &Context::default());
-    assert!(ed.picker().is_some(), "expected pickers WASM plugin to open buffer picker");
+    assert!(
+        ed.picker().is_some(),
+        "expected pickers WASM plugin to open buffer picker"
+    );
     let _ = ed.run_named("picker-close", &Context::default());
     let _ = ed.run_named("pick-commands", &Context::default());
-    assert!(ed.picker().is_some(), "expected pickers WASM plugin to open command picker");
+    assert!(
+        ed.picker().is_some(),
+        "expected pickers WASM plugin to open command picker"
+    );
     let _ = ed.run_named("picker-close", &Context::default());
 
     // 7. Statusline WASM plugin: renders 3-zone styled layout & switches themes live
@@ -258,8 +297,19 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
     // the messages in the echo area (not here), and the echo area on.
     assert!(layout.left.iter().any(|s| s.text.contains("<N>")));
     assert!(layout.left.iter().any(|s| s.text.contains("main.rs")));
-    assert!(layout.left.iter().any(|s| s.text.contains("(Rust Flymake[1 2])")));
-    assert!(!layout.left.iter().chain(&layout.right).any(|s| s.text.contains("Ready")));
+    assert!(
+        layout
+            .left
+            .iter()
+            .any(|s| s.text.contains("(Rust Flymake[1 2])"))
+    );
+    assert!(
+        !layout
+            .left
+            .iter()
+            .chain(&layout.right)
+            .any(|s| s.text.contains("Ready"))
+    );
     assert!(ed.echo_area(), "the mode-line's echo area");
     let _ = ed.run_named(
         "statusline-theme",
@@ -295,7 +345,10 @@ fn wasm_plugins_power_the_full_abi_v2_stack_and_swap_keymaps() {
     let cl_us = t_cl.elapsed().as_micros();
     assert!(app.minibuffer(), "{app:?}");
     assert_eq!(app.prefix, None, "a command keeps its `:`");
-    assert!(ed.commands().id("cmdline-theme").is_none(), "no preset switcher");
+    assert!(
+        ed.commands().id("cmdline-theme").is_none(),
+        "no preset switcher"
+    );
     let _ = ed.run_named("prompt-cancel", &Context::default());
     let _ = ed.run_named(
         "cmdline-look",
@@ -391,7 +444,10 @@ fn chord_mode_binds_every_key_to_a_live_command() {
         (insert, "C-g"),
     ] {
         let seq = parse_sequence(keys).unwrap();
-        assert!(ed.keymap().lookup(mode, &seq).is_some(), "{keys} is unbound");
+        assert!(
+            ed.keymap().lookup(mode, &seq).is_some(),
+            "{keys} is unbound"
+        );
     }
 
     // Without `workbench`, only its one binding goes, not the keymap.
@@ -430,7 +486,10 @@ fn switching_to_an_unknown_keymap_keeps_the_current_one() {
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
     switch_keymap(&mut ed, "no-such-keymap");
-    assert!(wasm.host().is_loaded("helix-mode"), "the running keymap stays");
+    assert!(
+        wasm.host().is_loaded("helix-mode"),
+        "the running keymap stays"
+    );
     assert!(ed.message().contains("failed"), "{}", ed.message());
 
     let _ = ed.run_named(
@@ -441,6 +500,106 @@ fn switching_to_an_unknown_keymap_keeps_the_current_one() {
         },
     );
     assert!(ed.message().contains("aborted"), "{}", ed.message());
+}
+
+/// Regression: `:wasm-reload` unloaded the running plugin before it knew
+/// the new file worked, so a bad build left the editor without its keymap.
+#[test]
+fn a_failed_reload_keeps_the_running_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("helix-mode.wasm");
+    std::fs::write(
+        &file,
+        include_bytes!("../../../wasm-plugins/prebuilt/helix_mode.wasm"),
+    )
+    .unwrap();
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.open_document(Document::new(Text::from("first\nsecond\nthird\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), Some(dir.path().to_owned()));
+    wasm.boot(&mut ed);
+    // Not a module, then a module that is not a Flash plugin.
+    for (bad, left) in [
+        (&b"not a wasm module"[..], "second\nthird\n"),
+        (&b"\0asm\x01\0\0\0"[..], "third\n"),
+    ] {
+        std::fs::write(&file, bad).unwrap();
+        let _ = ed.run_named(
+            "wasm-reload",
+            &Context {
+                arg: Some("helix-mode"),
+                ..Context::default()
+            },
+        );
+        assert!(
+            ed.message().contains("kept running plugin"),
+            "{}",
+            ed.message()
+        );
+        assert!(wasm.host().is_loaded("helix-mode"));
+        send_keys(&mut ed, "xd");
+        assert_eq!(text(&ed), left);
+    }
+}
+
+#[test]
+fn only_the_wasm_plugins_listed_start() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["mine", "other"] {
+        std::fs::write(
+            dir.path().join(format!("{name}.wasm")),
+            include_bytes!("../../../wasm-plugins/prebuilt/statusline.wasm"),
+        )
+        .unwrap();
+    }
+    for (config, expected) in [
+        // Two keymaps would fight over the keys: the first one listed.
+        (
+            "only = ['pickers', 'neovim-mode', 'helix-mode', 'mine']",
+            &["mine", "neovim-mode", "pickers"][..],
+        ),
+        (
+            "only = ['jupyter', 'neovim-mode', 'helix-mode']\ndisabled = ['neovim-mode']",
+            &["helix-mode", "jupyter"],
+        ),
+        ("only = []", &[]),
+    ] {
+        let mut ed = Editor::new_minimal(100, 30);
+        ed.open_document(Document::new(Text::from("abc\n"), None));
+        ed.load_config("test", Some(&format!("[plugins]\n{config}\n")));
+        let mut wasm = WasmPlugins::new(Default::default(), Some(dir.path().to_owned()));
+        wasm.boot(&mut ed);
+        let mut loaded: Vec<String> = wasm.loaded().into_iter().map(|p| p.name).collect();
+        loaded.sort();
+        assert_eq!(loaded, expected, "{config}: {}", ed.message());
+    }
+}
+
+#[test]
+fn disabled_wasm_plugins_are_not_loaded_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["statusline", "mine", "other"] {
+        std::fs::write(
+            dir.path().join(format!("{name}.wasm")),
+            include_bytes!("../../../wasm-plugins/prebuilt/statusline.wasm"),
+        )
+        .unwrap();
+    }
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.load_config(
+        "test",
+        Some("[plugins]\ndisabled = ['helix-mode', 'statusline', 'mine']\n"),
+    );
+    assert!(ed.config_errors().is_empty());
+    let mut wasm = WasmPlugins::new(Default::default(), Some(dir.path().to_owned()));
+    wasm.boot(&mut ed);
+    for name in ["helix-mode", "statusline", "mine"] {
+        assert!(
+            !wasm.host().is_loaded(name),
+            "loaded disabled plugin {name}"
+        );
+    }
+    assert!(wasm.host().is_loaded("pickers"));
+    assert!(wasm.host().is_loaded("other"));
 }
 
 /// A key of a bundled keymap is the user's: its built-in commands run
@@ -461,9 +620,21 @@ fn bundled_keymaps_run_their_built_in_commands_as_the_user() {
         wasm.boot(&mut ed);
         let normal = ed.modes().id("normal").unwrap();
         let extend = ed.modes().id("extend").unwrap();
-        for (mode, keys) in [(normal, "g d"), (normal, "g r"), (extend, "g d"), (normal, "x")] {
-            let action = ed.keymap().lookup(mode, &parse_sequence(keys).unwrap()).unwrap();
-            assert_eq!(action.acting.is_some(), is_override, "{keys} (override: {is_override})");
+        for (mode, keys) in [
+            (normal, "g d"),
+            (normal, "g r"),
+            (extend, "g d"),
+            (normal, "x"),
+        ] {
+            let action = ed
+                .keymap()
+                .lookup(mode, &parse_sequence(keys).unwrap())
+                .unwrap();
+            assert_eq!(
+                action.acting.is_some(),
+                is_override,
+                "{keys} (override: {is_override})"
+            );
         }
     }
     // The other bundled keymaps too.
@@ -477,10 +648,17 @@ fn bundled_keymaps_run_their_built_in_commands_as_the_user() {
             .keymap()
             .bindings(normal)
             .into_iter()
-            .filter(|(_, a)| ed.commands().info(a.command).is_some_and(|i| i.owner == flash_core::Owner::BUILTIN))
+            .filter(|(_, a)| {
+                ed.commands()
+                    .info(a.command)
+                    .is_some_and(|i| i.owner == flash_core::Owner::BUILTIN)
+            })
             .collect();
         assert!(!bound.is_empty(), "{keymap}");
-        assert!(bound.iter().all(|(_, a)| a.acting.is_none()), "{keymap}: {bound:?}");
+        assert!(
+            bound.iter().all(|(_, a)| a.acting.is_none()),
+            "{keymap}: {bound:?}"
+        );
     }
 }
 
@@ -518,7 +696,10 @@ fn helix_mode_finds_label_the_further_matches() {
     press(&mut ed, "A-f .");
     let view = ed.focus().unwrap();
     let doc = ed.view_document(view).unwrap().1;
-    let cells = ed.jump_labels().expect("labels after A-f").cells(doc.text());
+    let cells = ed
+        .jump_labels()
+        .expect("labels after A-f")
+        .cells(doc.text());
     assert_eq!(cells, [(3, 's'), (5, 'g')]);
     press(&mut ed, "g");
     assert!(ed.jump_labels().is_none());
@@ -530,9 +711,14 @@ fn helix_mode_finds_label_the_further_matches() {
 #[test]
 fn helix_mode_plain_find_leaves_the_next_key_alone() {
     let mut ed = Editor::new_minimal(80, 24);
-    ed.open_document(Document::new(Text::from("fn alpha() {}
+    ed.open_document(Document::new(
+        Text::from(
+            "fn alpha() {}
 fn beta() { alpha(); alpha(); }
-"), None));
+",
+        ),
+        None,
+    ));
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
     let view = ed.focus().unwrap();
@@ -561,6 +747,9 @@ fn binding_tables(source: &str) -> Vec<(&'static str, Rows)> {
                 &["normal", "extend"]
             } else if line.contains("EXTEND") {
                 &["extend"]
+            } else if line.contains("INSERT") {
+                // Replace mode is neovim-mode's alone, and has insert's keys.
+                &["insert", "replace"]
             } else {
                 &["normal"]
             };
@@ -587,8 +776,14 @@ fn binding_tables(source: &str) -> Vec<(&'static str, Rows)> {
 #[test]
 fn modal_keymaps_bind_every_key_to_the_command_they_name() {
     for (plugin, source) in [
-        ("helix-mode", include_str!("../../../wasm-plugins/helix-mode/src/lib.rs")),
-        ("neovim-mode", include_str!("../../../wasm-plugins/neovim-mode/src/lib.rs")),
+        (
+            "helix-mode",
+            include_str!("../../../wasm-plugins/helix-mode/src/lib.rs"),
+        ),
+        (
+            "neovim-mode",
+            include_str!("../../../wasm-plugins/neovim-mode/src/lib.rs"),
+        ),
     ] {
         let mut ed = Editor::new_minimal(100, 30);
         ed.open_document(Document::new(Text::from("abc\n"), None));
@@ -605,10 +800,17 @@ fn modal_keymaps_bind_every_key_to_the_command_they_name() {
             for (keys, cmd) in binds {
                 let name = cmd.split_whitespace().next().unwrap();
                 let want = ed.commands().base(name);
-                assert!(want.is_some(), "{plugin}: {mode_name} `{keys}` names unknown command {name:?}");
-                let seq = parse_sequence(&keys).unwrap_or_else(|e| panic!("{plugin}: bad keys {keys:?}: {e}"));
+                assert!(
+                    want.is_some(),
+                    "{plugin}: {mode_name} `{keys}` names unknown command {name:?}"
+                );
+                let seq = parse_sequence(&keys)
+                    .unwrap_or_else(|e| panic!("{plugin}: bad keys {keys:?}: {e}"));
                 let got = ed.keymap().lookup(mode, &seq).map(|a| a.command);
-                assert_eq!(got, want, "{plugin}: {mode_name} `{keys}` should run {cmd:?}");
+                assert_eq!(
+                    got, want,
+                    "{plugin}: {mode_name} `{keys}` should run {cmd:?}"
+                );
             }
         }
     }
@@ -647,7 +849,10 @@ fn neovim_visual_mode_moves_acts_and_escapes() {
 #[test]
 fn neovim_cc_empties_the_line_but_keeps_it() {
     let mut ed = Editor::new_minimal(80, 24);
-    ed.open_document(Document::new(Text::from("first\n    second\nthird\n"), None));
+    ed.open_document(Document::new(
+        Text::from("first\n    second\nthird\n"),
+        None,
+    ));
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
     switch_keymap(&mut ed, "neovim-mode");
@@ -671,10 +876,16 @@ fn quickfix_panel_reopens_after_its_pane_was_closed_directly() {
 
     for round in 0..2 {
         let _ = ed.run_named("qf-panel", &Context::default());
-        assert!(ed.panels().next().is_some(), "round {round}: one toggle opens the panel");
+        assert!(
+            ed.panels().next().is_some(),
+            "round {round}: one toggle opens the panel"
+        );
         // The panel took the focus; closing its pane closes the panel.
         let _ = ed.run_named("close-view", &Context::default());
-        assert!(ed.panels().next().is_none(), "round {round}: closing the pane closes it");
+        assert!(
+            ed.panels().next().is_none(),
+            "round {round}: closing the pane closes it"
+        );
     }
     // And the toggle still closes a panel it opened.
     let _ = ed.run_named("qf-panel", &Context::default());
@@ -689,7 +900,13 @@ fn unknown_theme_names_keep_the_current_theme() {
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
     let run = |ed: &mut Editor, cmd: &str, arg: &str| {
-        let _ = ed.run_named(cmd, &Context { arg: Some(arg), ..Context::default() });
+        let _ = ed.run_named(
+            cmd,
+            &Context {
+                arg: Some(arg),
+                ..Context::default()
+            },
+        );
     };
 
     let ctx = StatuslineContext {
@@ -715,7 +932,10 @@ fn unknown_theme_names_keep_the_current_theme() {
     let minimal = ed.render_statusline_layout(&ctx).unwrap().right.len();
     run(&mut ed, "statusline-theme", "minimall");
     assert!(ed.message().contains("unknown"), "{}", ed.message());
-    assert_eq!(ed.render_statusline_layout(&ctx).unwrap().right.len(), minimal);
+    assert_eq!(
+        ed.render_statusline_layout(&ctx).unwrap().right.len(),
+        minimal
+    );
 }
 
 #[test]
@@ -735,7 +955,10 @@ fn workbench_local_keys_follow_the_pane_whose_toggle_set_them() {
     let _ = ed.run_named("vsplit", &Context::default());
     let b = ed.focus().unwrap();
     assert_ne!(a, b);
-    assert!(toggle(&mut ed).contains("ON"), "b's first toggle turns b's keys on");
+    assert!(
+        toggle(&mut ed).contains("ON"),
+        "b's first toggle turns b's keys on"
+    );
     assert!(toggle(&mut ed).contains("OFF"));
 
     // Pane `a` still has the keys its own toggle turned on.
@@ -762,9 +985,19 @@ fn a_keymap_that_fails_to_load_leaves_the_previous_one_running() {
     // (and already loaded): each fails, and helix-mode keeps running.
     for target in [broken.to_str().unwrap(), "workbench"] {
         switch_keymap(&mut ed, target);
-        assert!(ed.message().contains("failed"), "{target}: {}", ed.message());
-        assert!(wasm.host().is_loaded("helix-mode"), "{target}: helix-mode restored");
-        assert!(ed.keymap().lookup(normal, &w).is_some(), "{target}: its keys are back");
+        assert!(
+            ed.message().contains("failed"),
+            "{target}: {}",
+            ed.message()
+        );
+        assert!(
+            wasm.host().is_loaded("helix-mode"),
+            "{target}: helix-mode restored"
+        );
+        assert!(
+            ed.keymap().lookup(normal, &w).is_some(),
+            "{target}: its keys are back"
+        );
     }
     // A later switch still replaces the restored keymap.
     switch_keymap(&mut ed, "neovim-mode");
@@ -838,7 +1071,9 @@ fn load_jupyter(ed: &mut Editor) {
 /// timers and answers, as a few turns of the event loop do (a timer may
 /// set another, due at once).
 fn wait_ms(ed: &mut Editor, wasm: &WasmPlugins, ms: u64) {
-    let now = ed.now().saturating_add(std::time::Duration::from_millis(ms));
+    let now = ed
+        .now()
+        .saturating_add(std::time::Duration::from_millis(ms));
     for _ in 0..3 {
         let _ = ed.tick_at(now);
         let _ = wasm.pump(ed);
@@ -881,15 +1116,36 @@ fn a_notebook_in_the_cell_view_saves_as_its_json() {
     wasm.boot(&mut ed);
     load_jupyter(&mut ed);
     let _ = ed.run_named("nb-open", &Context::default());
-    assert!(text(&ed).starts_with("# %% [markdown]\n# # Title\n# Some text\n"), "{}", text(&ed));
-    assert!(text(&ed).contains("# %% [code] [3]\nprint('hi')\nplot()\n"), "{}", text(&ed));
+    assert!(
+        text(&ed).starts_with("# %% [markdown]\n# # Title\n# Some text\n"),
+        "{}",
+        text(&ed)
+    );
+    assert!(
+        text(&ed).contains("# %% [code] [3]\nprint('hi')\nplot()\n"),
+        "{}",
+        text(&ed)
+    );
 
     let original: serde_json::Value = serde_json::from_str(NOTEBOOK).unwrap();
     let saved = notebook_saved(&mut ed, doc);
     assert_eq!(saved["nbformat_minor"], 5);
     assert_eq!(saved["metadata"], original["metadata"]);
-    for (got, want) in saved["cells"].as_array().unwrap().iter().zip(original["cells"].as_array().unwrap()) {
-        for key in ["cell_type", "id", "metadata", "source", "attachments", "outputs", "execution_count"] {
+    for (got, want) in saved["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(original["cells"].as_array().unwrap())
+    {
+        for key in [
+            "cell_type",
+            "id",
+            "metadata",
+            "source",
+            "attachments",
+            "outputs",
+            "execution_count",
+        ] {
             assert_eq!(got[key], want[key], "cell {} {key}", want["id"]);
         }
     }
@@ -897,23 +1153,36 @@ fn a_notebook_in_the_cell_view_saves_as_its_json() {
     // A new cell above the code cell: it gets a fresh id; the code cell
     // keeps its id and outputs.
     let code_at = text(&ed).find("print").unwrap();
-    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(code_at))
+        .unwrap();
     let _ = ed.run_named("nb-new-cell-above", &Context::default());
     let saved = notebook_saved(&mut ed, doc);
     assert_eq!(cell_ids(&saved), ["intro", "flash-1", "plot"]);
-    assert_eq!(saved["cells"][2]["outputs"], original["cells"][1]["outputs"]);
+    assert_eq!(
+        saved["cells"][2]["outputs"],
+        original["cells"][1]["outputs"]
+    );
     assert_eq!(saved["cells"][1]["outputs"], serde_json::json!([]));
     // The id given is kept from save to save.
-    assert_eq!(cell_ids(&notebook_saved(&mut ed, doc)), ["intro", "flash-1", "plot"]);
+    assert_eq!(
+        cell_ids(&notebook_saved(&mut ed, doc)),
+        ["intro", "flash-1", "plot"]
+    );
 
     // Moved down past the code cell, then deleted: the code cell's state
     // moves with it each time.
     let _ = ed.run_named("nb-move-cell-down", &Context::default());
-    assert_eq!(cell_ids(&notebook_saved(&mut ed, doc)), ["intro", "plot", "flash-1"]);
+    assert_eq!(
+        cell_ids(&notebook_saved(&mut ed, doc)),
+        ["intro", "plot", "flash-1"]
+    );
     let _ = ed.run_named("nb-delete-cell", &Context::default());
     let saved = notebook_saved(&mut ed, doc);
     assert_eq!(cell_ids(&saved), ["intro", "plot"]);
-    assert_eq!(saved["cells"][1]["outputs"], original["cells"][1]["outputs"]);
+    assert_eq!(
+        saved["cells"][1]["outputs"],
+        original["cells"][1]["outputs"]
+    );
 
     // The editor's own save writes the JSON to the file, and the buffer
     // counts as saved. (Forced: the test's document was not read from
@@ -925,7 +1194,8 @@ fn a_notebook_in_the_cell_view_saves_as_its_json() {
     };
     let mut out = Vec::new();
     flash_app::requests::execute(&mut ed, request, &mut out, &Default::default()).unwrap();
-    let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(on_disk, saved);
     assert!(!ed.document(doc).unwrap().is_modified(), "{}", ed.message());
 }
@@ -966,7 +1236,11 @@ fn opening_a_notebook_shows_its_cells_and_undo_keeps_it_valid() {
     let _ = ed.run_named("undo", &Context::default());
     assert_eq!(text(&ed), NOTEBOOK);
     let saved = ed.save_text(doc).unwrap().unwrap().unwrap();
-    assert_eq!(saved.to_string(), NOTEBOOK, "notebook JSON is written as it is");
+    assert_eq!(
+        saved.to_string(),
+        NOTEBOOK,
+        "notebook JSON is written as it is"
+    );
 }
 
 /// The notebook plugins are bundled but off: they boot only when the
@@ -976,8 +1250,14 @@ fn jupyter_and_colab_boot_only_when_the_config_enables_them() {
     let mut ed = Editor::new_minimal(100, 30);
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
-    assert!(ed.commands().id("nb-open").is_none(), "jupyter is off by default");
-    assert!(ed.commands().id("colab-menu").is_none(), "colab is off by default");
+    assert!(
+        ed.commands().id("nb-open").is_none(),
+        "jupyter is off by default"
+    );
+    assert!(
+        ed.commands().id("colab-menu").is_none(),
+        "colab is off by default"
+    );
 
     let mut ed = Editor::new_minimal(100, 30);
     ed.load_config(
@@ -989,7 +1269,10 @@ fn jupyter_and_colab_boot_only_when_the_config_enables_them() {
     assert!(ed.commands().id("nb-open").is_some());
     assert!(ed.commands().id("colab-menu").is_some());
     // Booted after the keymap, their keys are bound.
-    ed.open_document(Document::new(Text::from("# %% [code]\nx = 1\n"), Some("n.py".into())));
+    ed.open_document(Document::new(
+        Text::from("# %% [code]\nx = 1\n"),
+        Some("n.py".into()),
+    ));
     let _ = ed.run_named("nb-open", &Context::default());
     press(&mut ed, "space n n");
     assert_eq!(text(&ed).matches("# %%").count(), 2, "{}", text(&ed));
@@ -1002,7 +1285,10 @@ fn notebook_keys_work_when_jupyter_loads_after_the_keymap() {
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
     load_jupyter(&mut ed);
-    let view = ed.open_document(Document::new(Text::from("# %% [code]\nx = 1\n"), Some("n.py".into())));
+    let view = ed.open_document(Document::new(
+        Text::from("# %% [code]\nx = 1\n"),
+        Some("n.py".into()),
+    ));
     let _ = ed.run_named("nb-open", &Context::default());
     let before = text(&ed);
     press(&mut ed, "space n n");
@@ -1011,11 +1297,11 @@ fn notebook_keys_work_when_jupyter_loads_after_the_keymap() {
     let _ = view;
 }
 
-/// Review of the notebook plugin: its keys are bound in every buffer, and
-/// the cell commands edited whatever buffer had the focus. In a plain
-/// file, `space n d` replaced the whole file with an empty cell, `space n
-/// t` commented every line out, and `space n n` added a `# %%` line. They
-/// leave a buffer that is not a notebook as it is now.
+/// Regression: its keys are bound in every buffer, and the cell commands
+/// edited whatever buffer had the focus. In a plain file, `space n d`
+/// replaced the whole file with an empty cell, `space n t` commented every
+/// line out, and `space n n` added a `# %%` line. They leave a buffer that
+/// is not a notebook as it is now.
 #[test]
 fn notebook_cell_commands_leave_other_buffers_alone() {
     let mut ed = Editor::new_minimal(100, 30);
@@ -1024,7 +1310,15 @@ fn notebook_cell_commands_leave_other_buffers_alone() {
     load_jupyter(&mut ed);
     let body = "fn main() {\n    println!(\"hi\");\n}\n";
     ed.open_document(Document::new(Text::from(body), Some("main.rs".into())));
-    for keys in ["space n d", "space n t", "space n n", "space n N", "space n m", "] x", "[ x"] {
+    for keys in [
+        "space n d",
+        "space n t",
+        "space n n",
+        "space n N",
+        "space n m",
+        "] x",
+        "[ x",
+    ] {
         press(&mut ed, keys);
         assert_eq!(text(&ed), body, "{keys}");
     }
@@ -1071,13 +1365,12 @@ fn saved_cells(nb: &serde_json::Value) -> Vec<(String, bool, usize)> {
         .collect()
 }
 
-/// Review of the notebook plugin: what the cell text does not hold (a
-/// cell's id, metadata, attachments and outputs) was kept by the cell's
-/// position, and only the plugin's own cell commands moved it. An undo of
-/// a cell's delete or move, or a `# %%` header typed by hand, left it on
-/// the wrong cells, and the next save wrote it there: the code cell's
-/// outputs and id on the Markdown cell, the attachments on the wrong cell.
-/// It follows the cells' text now.
+/// Regression: what the cell text does not hold (a cell's id, metadata,
+/// attachments and outputs) was kept by the cell's position, and only the
+/// plugin's own cell commands moved it. An undo of a cell's delete or move,
+/// or a `# %%` header typed by hand, left it on the wrong cells, and the
+/// next save wrote it there: the code cell's outputs and id on the Markdown
+/// cell, the attachments on the wrong cell. It follows the cells' text now.
 #[test]
 fn cell_ids_and_outputs_follow_their_cells_through_undo_and_typing() {
     let mut ed = Editor::new_minimal(100, 30);
@@ -1092,26 +1385,40 @@ fn cell_ids_and_outputs_follow_their_cells_through_undo_and_typing() {
     assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), both);
 
     // The Markdown cell deleted, then the delete undone.
-    ed.set_selection(view, flash_core::Selection::point(3)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(3))
+        .unwrap();
     let _ = ed.run_named("nb-delete-cell", &Context::default());
     wait_ms(&mut ed, &wasm, 200);
-    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), [("plot".to_owned(), false, 2)]);
+    assert_eq!(
+        saved_cells(&notebook_saved(&mut ed, doc)),
+        [("plot".to_owned(), false, 2)]
+    );
     let _ = ed.run_named("undo", &Context::default());
     wait_ms(&mut ed, &wasm, 200);
-    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), both, "undo of a delete");
+    assert_eq!(
+        saved_cells(&notebook_saved(&mut ed, doc)),
+        both,
+        "undo of a delete"
+    );
 
     // The code cell moved up, then the move undone; saved at once, before
     // the cells are redrawn.
     let code_at = text(&ed).find("print").unwrap();
-    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(code_at))
+        .unwrap();
     let _ = ed.run_named("nb-move-cell-up", &Context::default());
     let moved = vec![("plot".to_owned(), false, 2), ("intro".to_owned(), true, 0)];
     assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), moved);
     let _ = ed.run_named("undo", &Context::default());
-    assert_eq!(saved_cells(&notebook_saved(&mut ed, doc)), both, "undo of a move");
+    assert_eq!(
+        saved_cells(&notebook_saved(&mut ed, doc)),
+        both,
+        "undo of a move"
+    );
 
     // A cell typed in by hand above the others.
-    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(0))
+        .unwrap();
     press(&mut ed, "i");
     type_text(&mut ed, "# %% [code]\nz = 1\n\n");
     press(&mut ed, "esc");
@@ -1126,15 +1433,18 @@ fn cell_ids_and_outputs_follow_their_cells_through_undo_and_typing() {
     assert_ne!(cells[0].0, "plot");
 }
 
-/// Review of the notebook plugin: opening a notebook set the kernel
-/// label back to the local Python, though `:colab-use-as-kernel` had
-/// put the notebooks' kernel on Colab: the statusline said ` py:python3 `
-/// while cells ran on Colab. The label stays as the kernel is now.
+/// Regression: opening a notebook set the kernel label back to the local
+/// Python, though `:colab-use-as-kernel` had put the notebooks' kernel on
+/// Colab: the statusline said ` py:python3 ` while cells ran on Colab. The
+/// label stays as the kernel is now.
 #[test]
 fn opening_a_notebook_keeps_the_colab_kernel_label() {
     let mut ed = Editor::new_minimal(100, 30);
     register_languages(&mut ed);
-    ed.load_config("config.toml", Some("[plugins]\nenabled = [\"jupyter\", \"colab\"]\n"));
+    ed.load_config(
+        "config.toml",
+        Some("[plugins]\nenabled = [\"jupyter\", \"colab\"]\n"),
+    );
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
     let _ = ed.run_named("colab-use-as-kernel", &Context::default());
@@ -1145,7 +1455,11 @@ fn opening_a_notebook_keeps_the_colab_kernel_label() {
     assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
     assert_eq!(ed.get_global_var("jupyter.kernel"), Some("Colab:Colab"));
     assert_eq!(ed.get_global_var("jupyter.backend"), Some("colab:default"));
-    assert!(status_row(&ed).contains("Jupyter[Colab:Colab]"), "{}", status_row(&ed));
+    assert!(
+        status_row(&ed).contains("Jupyter[Colab:Colab]"),
+        "{}",
+        status_row(&ed)
+    );
     // The output panel names it too.
     let _ = ed.run_named("nb-toggle-output", &Context::default());
     let panel = ed
@@ -1157,7 +1471,10 @@ fn opening_a_notebook_keeps_the_colab_kernel_label() {
 }
 
 /// Opens [`NOTEBOOK`] as cells, jupyter loaded.
-fn open_notebook(ed: &mut Editor, wasm: &mut WasmPlugins) -> (flash_core::ViewId, flash_core::DocumentId) {
+fn open_notebook(
+    ed: &mut Editor,
+    wasm: &mut WasmPlugins,
+) -> (flash_core::ViewId, flash_core::DocumentId) {
     wasm.boot(ed);
     load_jupyter(ed);
     let view = ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
@@ -1168,17 +1485,17 @@ fn open_notebook(ed: &mut Editor, wasm: &mut WasmPlugins) -> (flash_core::ViewId
     (view, doc)
 }
 
-/// Review of the notebook plugin: text typed above the first `# %%`
-/// header belonged to no cell, and a save dropped it from the `.ipynb`
-/// without a word; with a `{` first (a dict, a set), every save failed.
-/// It is a code cell of its own now, which gets a header when a cell
-/// goes above it or it moves down.
+/// Regression: text typed above the first `# %%` header belonged to no
+/// cell, and a save dropped it from the `.ipynb` without a word; with a `{`
+/// first (a dict, a set), every save failed. It is a code cell of its own
+/// now, which gets a header when a cell goes above it or it moves down.
 #[test]
 fn text_above_the_first_cell_header_is_saved_as_a_cell() {
     let mut ed = Editor::new_minimal(100, 30);
     let mut wasm = WasmPlugins::new(Default::default(), None);
     let (view, doc) = open_notebook(&mut ed, &mut wasm);
-    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(0))
+        .unwrap();
     press(&mut ed, "i");
     type_text(&mut ed, "import os\n\n");
     press(&mut ed, "esc");
@@ -1186,17 +1503,32 @@ fn text_above_the_first_cell_header_is_saved_as_a_cell() {
     let cells = saved_cells(&saved);
     assert_eq!(cells.len(), 3, "{saved:#}");
     assert_eq!(saved["cells"][0]["cell_type"], "code");
-    assert_eq!(saved["cells"][0]["source"], serde_json::json!(["import os"]));
-    assert_eq!(cells[1..], [("intro".to_owned(), true, 0), ("plot".to_owned(), false, 2)]);
+    assert_eq!(
+        saved["cells"][0]["source"],
+        serde_json::json!(["import os"])
+    );
+    assert_eq!(
+        cells[1..],
+        [("intro".to_owned(), true, 0), ("plot".to_owned(), false, 2)]
+    );
     let id = cells[0].0.clone();
 
     // Moved down below the Markdown cell, it gets a header and keeps its id.
-    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(0))
+        .unwrap();
     let _ = ed.run_named("nb-move-cell-down", &Context::default());
     assert!(text(&ed).starts_with("# %% [markdown]"), "{}", text(&ed));
-    assert!(text(&ed).contains("# %% [code]\nimport os\n"), "{}", text(&ed));
+    assert!(
+        text(&ed).contains("# %% [code]\nimport os\n"),
+        "{}",
+        text(&ed)
+    );
     let saved = notebook_saved(&mut ed, doc);
-    assert_eq!(saved["cells"][1]["source"], serde_json::json!(["import os"]), "{saved:#}");
+    assert_eq!(
+        saved["cells"][1]["source"],
+        serde_json::json!(["import os"]),
+        "{saved:#}"
+    );
     assert_eq!(saved_cells(&saved)[1].0, id);
     assert_eq!(saved["cells"].as_array().unwrap().len(), 3);
 
@@ -1205,56 +1537,73 @@ fn text_above_the_first_cell_header_is_saved_as_a_cell() {
     let mut ed = Editor::new_minimal(100, 30);
     let mut wasm = WasmPlugins::new(Default::default(), None);
     let (view, doc) = open_notebook(&mut ed, &mut wasm);
-    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(0))
+        .unwrap();
     press(&mut ed, "i");
     type_text(&mut ed, "{1, 2}\n");
     press(&mut ed, "esc");
     let saved = notebook_saved(&mut ed, doc);
-    assert_eq!(saved["cells"][0]["source"], serde_json::json!(["{1, 2}"]), "{saved:#}");
+    assert_eq!(
+        saved["cells"][0]["source"],
+        serde_json::json!(["{1, 2}"]),
+        "{saved:#}"
+    );
     assert_eq!(saved["cells"].as_array().unwrap().len(), 3);
-    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(0))
+        .unwrap();
     let _ = ed.run_named("nb-new-cell-above", &Context::default());
     let saved = notebook_saved(&mut ed, doc);
-    let sources: Vec<_> = saved["cells"].as_array().unwrap().iter().map(|c| c["source"].clone()).collect();
-    assert_eq!(sources[..2], [serde_json::json!([]), serde_json::json!(["{1, 2}"])], "{saved:#}");
+    let sources: Vec<_> = saved["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["source"].clone())
+        .collect();
+    assert_eq!(
+        sources[..2],
+        [serde_json::json!([]), serde_json::json!(["{1, 2}"])],
+        "{saved:#}"
+    );
     assert_eq!(sources.len(), 4);
 }
 
-/// Review of the notebook plugin: on a blank line above the first cell
-/// header (in no cell), the redraw showed the first cell active, but the
-/// cell commands acted on the last one: `space n d` there deleted the
-/// last cell. They act on the cell the redraw shows, the first.
+/// Regression: on a blank line above the first cell header (in no cell),
+/// the redraw showed the first cell active, but the cell commands acted on
+/// the last one: `space n d` there deleted the last cell. They act on the
+/// cell the redraw shows, the first.
 #[test]
 fn cell_commands_above_the_first_header_act_on_the_first_cell() {
     let mut ed = Editor::new_minimal(100, 30);
     let mut wasm = WasmPlugins::new(Default::default(), None);
     let (view, _doc) = open_notebook(&mut ed, &mut wasm);
-    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(0))
+        .unwrap();
     press(&mut ed, "i");
     type_text(&mut ed, "\n\n");
     press(&mut ed, "esc");
     wait_ms(&mut ed, &wasm, 200);
-    ed.set_selection(view, flash_core::Selection::point(0)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(0))
+        .unwrap();
     let _ = ed.run_named("nb-delete-cell", &Context::default());
     let now = text(&ed);
     assert!(now.contains("print('hi')"), "the last cell stays:\n{now}");
     assert!(!now.contains("# Title"), "the first cell goes:\n{now}");
 }
 
-/// Review of the notebook plugin: a cell header's kind was its first
-/// word, so a code cell's title made it another kind: `# %% raw data
-/// cleanup` (as VS Code and Spyder percent scripts title cells) was a Raw
-/// cell, `# %% markdown export` a Markdown one, and a save wrote the code
-/// as text that never runs. The kind is a `[tag]` now, also after a
-/// title (`# %% Notes [markdown]`, as jupytext writes it), or the whole
-/// header's one word.
+/// Regression: a cell header's kind was its first word, so a code cell's
+/// title made it another kind: `# %% raw data cleanup` (as VS Code and
+/// Spyder percent scripts title cells) was a Raw cell, `# %% markdown
+/// export` a Markdown one, and a save wrote the code as text that never
+/// runs. The kind is a `[tag]` now, also after a title (`# %% Notes
+/// [markdown]`, as jupytext writes it), or the whole header's one word.
 #[test]
 fn a_cell_title_does_not_change_the_cell_kind() {
     let mut ed = Editor::new_minimal(100, 30);
     let mut wasm = WasmPlugins::new(Default::default(), None);
     let (view, doc) = open_notebook(&mut ed, &mut wasm);
     let end = text(&ed).chars().count();
-    ed.set_selection(view, flash_core::Selection::point(end)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(end))
+        .unwrap();
     press(&mut ed, "i");
     type_text(
         &mut ed,
@@ -1266,12 +1615,22 @@ fn a_cell_title_does_not_change_the_cell_kind() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| (c["cell_type"].as_str().unwrap().to_owned(), c["source"].clone()))
+        .map(|c| {
+            (
+                c["cell_type"].as_str().unwrap().to_owned(),
+                c["source"].clone(),
+            )
+        })
         .collect();
     let cell = |kind: &str, src: &str| (kind.to_owned(), serde_json::json!([src]));
     assert_eq!(
         cells[2..],
-        [cell("code", "x = 1"), cell("code", "y = 2"), cell("markdown", "hello"), cell("markdown", "bye")],
+        [
+            cell("code", "x = 1"),
+            cell("code", "y = 2"),
+            cell("markdown", "hello"),
+            cell("markdown", "bye")
+        ],
         "{saved:#}"
     );
 }
@@ -1334,16 +1693,14 @@ fn output_panel(ed: &Editor) -> String {
         .unwrap_or_default()
 }
 
-/// Review of the notebook plugin's runs:
-/// - A cell ran in the directory Flash started in, not the notebook's: a
-///   notebook in a subdirectory that reads a file beside it (as Jupyter
-///   runs it) failed. It runs in the notebook's directory now, when that
-///   is inside Flash's (where the plugin may run programs).
-/// - With two cells running, the first to finish took the running sign
-///   off the other, which still ran.
-/// - A cell deleted while it ran left its output on no cell: the output
-///   panel listed it under a cell that no longer was, and an undo of
-///   the delete put it on whatever cell came back there. It is dropped.
+/// Regression:
+/// - A cell runs in its notebook's directory (when that is inside Flash's,
+///   where the plugin may run programs), so it finds the files beside the
+///   notebook, as under Jupyter.
+/// - With two cells running, the first to finish leaves the other's running
+///   sign alone.
+/// - The output of a cell deleted while it ran is dropped, not shown under
+///   another cell or under the one an undo brings back.
 #[test]
 fn notebook_runs_go_to_their_cells() {
     let dir = tempfile::tempdir().unwrap();
@@ -1363,7 +1720,8 @@ fn notebook_runs_go_to_their_cells() {
 
     // A second code cell below the first.
     let code_at = text(&ed).find("print").unwrap();
-    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(code_at))
+        .unwrap();
     let _ = ed.run_named("nb-new-cell-below", &Context::default());
     press(&mut ed, "i");
     type_text(&mut ed, "1 + 1");
@@ -1372,10 +1730,12 @@ fn notebook_runs_go_to_their_cells() {
     let _ = ed.take_requests();
 
     // Both run at once, in the notebook's directory.
-    ed.set_selection(view, flash_core::Selection::point(code_at)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(code_at))
+        .unwrap();
     let _ = ed.run_named("nb-run-cell", &Context::default());
     let second_at = text(&ed).find("1 + 1").unwrap();
-    ed.set_selection(view, flash_core::Selection::point(second_at)).unwrap();
+    ed.set_selection(view, flash_core::Selection::point(second_at))
+        .unwrap();
     let _ = ed.run_named("nb-run-cell", &Context::default());
     let runs = asked_run_jobs(&mut ed);
     assert_eq!(runs.len(), 2);
@@ -1391,7 +1751,11 @@ fn notebook_runs_go_to_their_cells() {
     let (by, first, _) = runs[0].clone();
     finish_run(&mut ed, &wasm, by, first, 0, "A-OUT\n");
     assert_ne!(sign_on(&ed, headers[1]), Some('⟳'));
-    assert_eq!(sign_on(&ed, headers[2]), Some('⟳'), "the second cell still runs");
+    assert_eq!(
+        sign_on(&ed, headers[2]),
+        Some('⟳'),
+        "the second cell still runs"
+    );
 
     // The second cell deleted while it runs: its output goes nowhere,
     // not even after an undo brings the cell back.
@@ -1399,7 +1763,11 @@ fn notebook_runs_go_to_their_cells() {
     let (by, second, _) = runs[1].clone();
     finish_run(&mut ed, &wasm, by, second, 0, "B-OUT\n");
     assert!(output_panel(&ed).contains("A-OUT"), "{}", output_panel(&ed));
-    assert!(!output_panel(&ed).contains("B-OUT"), "{}", output_panel(&ed));
+    assert!(
+        !output_panel(&ed).contains("B-OUT"),
+        "{}",
+        output_panel(&ed)
+    );
     let _ = ed.run_named("undo", &Context::default());
     wait_ms(&mut ed, &wasm, 200);
     let doc = ed.view(view).unwrap().doc();
@@ -1410,7 +1778,14 @@ fn notebook_runs_go_to_their_cells() {
 
 /// Answers a run [`asked_runs`] saw: it exited with `code`, printing
 /// `stdout`.
-fn finish_run(ed: &mut Editor, wasm: &WasmPlugins, by: flash_core::Owner, ticket: u64, code: i32, stdout: &str) {
+fn finish_run(
+    ed: &mut Editor,
+    wasm: &WasmPlugins,
+    by: flash_core::Owner,
+    ticket: u64,
+    code: i32,
+    stdout: &str,
+) {
     let out = flash_core::procjob::RunOutput {
         code: Some(code),
         signal: None,
@@ -1425,29 +1800,49 @@ fn finish_run(ed: &mut Editor, wasm: &WasmPlugins, by: flash_core::Owner, ticket
     let _ = ed.flush_events();
 }
 
-/// Review of the colab plugin: `:colab-stop <name>` of a session other
-/// than the active one cleared the active runtime (the statusline's
-/// ` Colab:… ` went) and moved the notebooks' kernel off it, though that
-/// runtime still ran. Only a stop of the active session does now.
+/// Regression: `:colab-stop <name>` of a session other than the active one
+/// cleared the active runtime (the statusline's ` Colab:… ` went) and moved
+/// the notebooks' kernel off it, though that runtime still ran. Only a stop
+/// of the active session does now.
 #[test]
 fn stopping_another_colab_session_keeps_the_active_one() {
     let mut ed = Editor::new_minimal(100, 30);
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
-    let _ = ed.run_named("wasm-load", &Context { arg: Some("colab"), ..Context::default() });
+    let _ = ed.run_named(
+        "wasm-load",
+        &Context {
+            arg: Some("colab"),
+            ..Context::default()
+        },
+    );
     let _ = ed.run_named("colab-use-as-kernel", &Context::default());
     assert_eq!(ed.get_global_var("jupyter.backend"), Some("colab:default"));
     let var = |ed: &Editor, k: &str| ed.get_global_var(k).unwrap_or("").to_owned();
 
-    let _ = ed.run_named("colab-stop", &Context { arg: Some("other"), ..Context::default() });
+    let _ = ed.run_named(
+        "colab-stop",
+        &Context {
+            arg: Some("other"),
+            ..Context::default()
+        },
+    );
     let runs = asked_runs(&mut ed);
     assert_eq!(runs.len(), 1);
     let (by, ticket, cmd, _) = runs[0].clone();
     assert_eq!(cmd, ["colab", "stop", "-s", "other"]);
     finish_run(&mut ed, &wasm, by, ticket, 0, "stopped\n");
-    assert_eq!(var(&ed, "colab.active_session"), "default", "the active session stays");
+    assert_eq!(
+        var(&ed, "colab.active_session"),
+        "default",
+        "the active session stays"
+    );
     assert_eq!(var(&ed, "colab.active_hw"), "Colab");
-    assert_eq!(var(&ed, "jupyter.backend"), "colab:default", "the kernel stays on it");
+    assert_eq!(
+        var(&ed, "jupyter.backend"),
+        "colab:default",
+        "the kernel stays on it"
+    );
 
     // The active session's own stop clears it, and the kernel goes back
     // to the local Python.
@@ -1461,16 +1856,25 @@ fn stopping_another_colab_session_keeps_the_active_one() {
     assert_eq!(var(&ed, "jupyter.kernel"), "python3");
 }
 
-/// Review of the colab plugin: `:colab-run-selection` with no selection
-/// runs the cursor's line. Under the helix keymap the cursor is a
-/// one-character selection, which it ran instead: `x`.
+/// Regression: `:colab-run-selection` with no selection runs the cursor's
+/// line. Under the helix keymap the cursor is a one-character selection,
+/// which it ran instead: `x`.
 #[test]
 fn colab_run_selection_runs_the_line_under_a_bare_cursor() {
     let mut ed = Editor::new_minimal(100, 30);
     let mut wasm = WasmPlugins::new(Default::default(), None);
     wasm.boot(&mut ed);
-    let _ = ed.run_named("wasm-load", &Context { arg: Some("colab"), ..Context::default() });
-    ed.open_document(Document::new(Text::from("x = 1\ny = 2\n"), Some("s.py".into())));
+    let _ = ed.run_named(
+        "wasm-load",
+        &Context {
+            arg: Some("colab"),
+            ..Context::default()
+        },
+    );
+    ed.open_document(Document::new(
+        Text::from("x = 1\ny = 2\n"),
+        Some("s.py".into()),
+    ));
     press(&mut ed, "j");
     let _ = ed.take_requests();
     let _ = ed.run_named("colab-run-selection", &Context::default());
@@ -1484,13 +1888,10 @@ fn colab_run_selection_runs_the_line_under_a_bare_cursor() {
     assert_eq!(runs[0].3.as_deref(), Some("y = 2\n"), "{:?}", runs[0]);
 }
 
-/// The statusline row of `ed`'s frame, as the terminal draws it.
-/// Review of the notebook plugin's environment picker: it listed the
-/// Python on `PATH` by its real path, past every symlink. A venv's
-/// `bin/python3` is a symlink to the Python it was made from, so with
-/// Flash started in an activated venv, picking "python3 (PATH)" ran
-/// cells on the base Python, without the venv's packages. It lists the
-/// path `PATH` finds now.
+/// Regression: the environment picker lists the Python on `PATH` by the path
+/// found there, not by its real path. A venv's `bin/python3` is a symlink to
+/// the Python it was made from, so resolving it would run cells without the
+/// venv's packages.
 #[test]
 fn the_environment_picker_keeps_a_venvs_python() {
     let Some(python) = flash_app::procs::find_on_path("python3") else {
@@ -1513,7 +1914,11 @@ fn the_environment_picker_keeps_a_venvs_python() {
     let dir = tempfile::tempdir().unwrap();
     let venv_bin = dir.path().join("venv/bin");
     std::fs::create_dir_all(&venv_bin).unwrap();
-    std::os::unix::fs::symlink(std::fs::canonicalize(&python).unwrap(), venv_bin.join("python3")).unwrap();
+    std::os::unix::fs::symlink(
+        std::fs::canonicalize(&python).unwrap(),
+        venv_bin.join("python3"),
+    )
+    .unwrap();
     let out = std::process::Command::new(&python)
         .arg("-I")
         .arg("-c")
@@ -1528,18 +1933,28 @@ fn the_environment_picker_keeps_a_venvs_python() {
         .lines()
         .find(|l| l.starts_with("python3\t"))
         .unwrap_or_else(|| panic!("{stdout}"));
-    assert_eq!(line.rsplit('\t').next(), Some(venv_python.as_str()), "{stdout}");
+    assert_eq!(
+        line.rsplit('\t').next(),
+        Some(venv_python.as_str()),
+        "{stdout}"
+    );
 
     // Picked, cells run on it.
     finish_run(&mut ed, &wasm, by, ticket, 0, &stdout);
     rank_picker(&mut ed);
-    let chosen = stdout.lines().position(|l| l.starts_with("python3\t")).unwrap();
+    let chosen = stdout
+        .lines()
+        .position(|l| l.starts_with("python3\t"))
+        .unwrap();
     for _ in 0..chosen {
         press(&mut ed, "down");
     }
     press(&mut ed, "ret");
     let _ = wasm.pump(&mut ed);
-    assert_eq!(ed.get_global_var("jupyter.backend"), Some(venv_python.as_str()));
+    assert_eq!(
+        ed.get_global_var("jupyter.backend"),
+        Some(venv_python.as_str())
+    );
 }
 
 /// Ranks the open picker's items, as the frontend's picker worker does.
@@ -1557,7 +1972,8 @@ fn rank_picker(ed: &mut Editor) {
 /// is Python).
 fn register_languages(ed: &mut Editor) {
     for info in flash_syntax::languages() {
-        ed.register_language(info, flash_core::Owner::BUILTIN).unwrap();
+        ed.register_language(info, flash_core::Owner::BUILTIN)
+            .unwrap();
     }
 }
 
@@ -1585,7 +2001,11 @@ fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
     ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
     let _ = ed.flush_events();
     wait_ms(&mut ed, &wasm, 0);
-    assert!(status_row(&ed).contains("Jupyter[python3]"), "{}", status_row(&ed));
+    assert!(
+        status_row(&ed).contains("Jupyter[python3]"),
+        "{}",
+        status_row(&ed)
+    );
 
     // A variable set later (as colab does on connecting) shows at the
     // next frame.
@@ -1595,10 +2015,10 @@ fn the_statusline_shows_the_notebook_kernel_and_colab_runtime() {
     assert!(!status_row(&ed).contains("Colab["), "{}", status_row(&ed));
 }
 
-/// Review of the statusline plugin: once a notebook had opened, every
-/// buffer showed its kernel (` py:python3 `), a Rust file's or a
-/// Markdown note's too, though the kernel runs only Python cells. It
-/// shows in Python buffers now, notebooks among them.
+/// Regression: once a notebook had opened, every buffer showed its kernel
+/// (` py:python3 `), a Rust file's or a Markdown note's too, though the
+/// kernel runs only Python cells. It shows in Python buffers now, notebooks
+/// among them.
 #[test]
 fn the_notebook_kernel_shows_only_in_python_buffers() {
     let mut ed = Editor::new_minimal(200, 30);
@@ -1609,17 +2029,31 @@ fn the_notebook_kernel_shows_only_in_python_buffers() {
     ed.open_document(Document::new(Text::from(NOTEBOOK), Some("nb.ipynb".into())));
     let _ = ed.flush_events();
     wait_ms(&mut ed, &wasm, 0);
-    assert!(status_row(&ed).contains("Jupyter[python3]"), "{}", status_row(&ed));
+    assert!(
+        status_row(&ed).contains("Jupyter[python3]"),
+        "{}",
+        status_row(&ed)
+    );
 
-    ed.open_document(Document::new(Text::from("fn main() {}\n"), Some("main.rs".into())));
+    ed.open_document(Document::new(
+        Text::from("fn main() {}\n"),
+        Some("main.rs".into()),
+    ));
     let _ = ed.flush_events();
     wait_ms(&mut ed, &wasm, 0);
     assert!(!status_row(&ed).contains("Jupyter["), "{}", status_row(&ed));
 
-    ed.open_document(Document::new(Text::from("print(1)\n"), Some("run.py".into())));
+    ed.open_document(Document::new(
+        Text::from("print(1)\n"),
+        Some("run.py".into()),
+    ));
     let _ = ed.flush_events();
     wait_ms(&mut ed, &wasm, 0);
-    assert!(status_row(&ed).contains("Jupyter[python3]"), "{}", status_row(&ed));
+    assert!(
+        status_row(&ed).contains("Jupyter[python3]"),
+        "{}",
+        status_row(&ed)
+    );
 }
 
 /// A notebook of `cells` code cells of `lines` lines each, each with an
@@ -1678,13 +2112,20 @@ fn large_notebooks_open_as_cells_and_keys_stay_fast() {
         wasm.boot(&mut ed);
         load_jupyter(&mut ed);
         let json = big_notebook(cells, lines, image_kb);
-        let view = ed.open_document(Document::new(Text::from(json.as_str()), Some("big.ipynb".into())));
+        let view = ed.open_document(Document::new(
+            Text::from(json.as_str()),
+            Some("big.ipynb".into()),
+        ));
         let doc = ed.view(view).unwrap().doc();
         let _ = ed.flush_events();
         let t = Instant::now();
         wait_ms(&mut ed, &wasm, 0);
         let open = t.elapsed();
-        assert!(text(&ed).starts_with("# %% [code]\nx_0 = 0 * 2\n"), "{cells}x{lines}: {}", ed.message());
+        assert!(
+            text(&ed).starts_with("# %% [code]\nx_0 = 0 * 2\n"),
+            "{cells}x{lines}: {}",
+            ed.message()
+        );
         assert_eq!(text(&ed).matches("# %% [code]").count(), cells);
         assert!(ed.saves_claimed(doc));
         assert_eq!(sign_on(&ed, 0), Some('▶'), "the first cell is active");
@@ -1723,25 +2164,50 @@ fn large_notebooks_open_as_cells_and_keys_stay_fast() {
         // notebook is redrawn with that cell active (`view-focus`), on the
         // command budget.
         let last_header = (cells - 1) * (lines + 2);
-        let at = ed.document(doc).unwrap().text().line_range(last_header + 1).unwrap().start;
-        ed.set_selection(view, flash_core::Selection::point(at)).unwrap();
+        let at = ed
+            .document(doc)
+            .unwrap()
+            .text()
+            .line_range(last_header + 1)
+            .unwrap()
+            .start;
+        ed.set_selection(view, flash_core::Selection::point(at))
+            .unwrap();
         let _ = ed.flush_events();
-        ed.open_document(Document::new(Text::from("x = 1\n"), Some("other.py".into())));
+        ed.open_document(Document::new(
+            Text::from("x = 1\n"),
+            Some("other.py".into()),
+        ));
         let _ = ed.flush_events();
         ed.set_focus(view).unwrap();
         let _ = ed.flush_events();
         wait_ms(&mut ed, &wasm, 0);
-        assert_eq!(sign_on(&ed, last_header + 1), Some('▌'), "{cells}x{lines}: redrawn on return");
+        assert_eq!(
+            sign_on(&ed, last_header + 1),
+            Some('▌'),
+            "{cells}x{lines}: redrawn on return"
+        );
         assert_eq!(sign_on(&ed, header + 1), Some('│'));
         // The cursor rests in another cell, nothing edited: redrawn with
         // it active.
-        let at = ed.document(doc).unwrap().text().line_range(1).unwrap().start;
-        ed.set_selection(view, flash_core::Selection::point(at)).unwrap();
+        let at = ed
+            .document(doc)
+            .unwrap()
+            .text()
+            .line_range(1)
+            .unwrap()
+            .start;
+        ed.set_selection(view, flash_core::Selection::point(at))
+            .unwrap();
         let _ = ed.flush_events();
         let t = Instant::now();
         wait_ms(&mut ed, &wasm, 50);
         let active = t.elapsed();
-        assert_eq!(sign_on(&ed, 1), Some('▌'), "{cells}x{lines}: the first cell active");
+        assert_eq!(
+            sign_on(&ed, 1),
+            Some('▌'),
+            "{cells}x{lines}: the first cell active"
+        );
         assert_eq!(sign_on(&ed, last_header + 1), Some('│'));
         println!(
             "notebook {cells}x{lines}, {image_kb} KB images ({} KB): open {open:?}, move {per_move:?}, key {per_key:?}, redraw {redraw:?}, cell change {active:?}",
@@ -1749,5 +2215,31 @@ fn large_notebooks_open_as_cells_and_keys_stay_fast() {
         );
         assert!(per_move.as_micros() < budget_us, "a move took {per_move:?}");
         assert!(per_key.as_micros() < budget_us, "a key took {per_key:?}");
+    }
+}
+
+/// `space x` runs a build with the quickfix plugin, and `space x x` is a
+/// longer key of `neovim-mode`: its keys run at once and its prefixes wait,
+/// whatever the plugins under it bind.
+#[test]
+fn neovim_mode_keys_never_wait_on_other_plugins() {
+    let mut ed = Editor::new_minimal(100, 30);
+    ed.open_document(Document::new(Text::from("abc\n"), None));
+    let mut wasm = WasmPlugins::new(Default::default(), None);
+    wasm.boot(&mut ed);
+    let other = ed.new_owner("other").unwrap();
+    ed.bind_keys(
+        other,
+        flash_core::ModeId::NORMAL,
+        &[("space q b", "picker-buffers")],
+    )
+    .unwrap();
+    switch_keymap(&mut ed, "neovim-mode");
+    let bindings = ed.keymap().bindings(flash_core::ModeId::NORMAL);
+    for (keys, _) in &bindings {
+        let waits = bindings
+            .iter()
+            .any(|(other, _)| other.len() > keys.len() && other.starts_with(keys));
+        assert!(!waits, "{keys:?} could go on");
     }
 }

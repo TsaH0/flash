@@ -1,6 +1,6 @@
-//! Generational slots (Stage 12a, DECISIONS 123): the storage behind every
-//! registry whose entries can be removed, so a plugin reloaded a thousand
-//! times uses the slots of one load, not a thousand.
+//! Generational slots: the storage behind every registry whose entries can
+//! be removed, so a plugin reloaded a thousand times uses the slots of one
+//! load, not a thousand.
 //!
 //! A key is an index and the generation the slot had when the value went
 //! in. Removing a value bumps its slot's generation and frees the slot, so

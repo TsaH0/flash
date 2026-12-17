@@ -1,4 +1,4 @@
-//! Position conversion for one line (Stage 10.4).
+//! Position conversion for one line.
 
 use super::{
     CompletionItem, has_lone_cr, lone_crs, lone_crs_after, matching, matching_cloned,
@@ -205,10 +205,10 @@ fn item(label: &str) -> CompletionItem {
     }
 }
 
-/// Review of the completion speedups (2026-12-08): live filtering runs
-/// on every key over the server's whole list. It ranks as [`matching`]
-/// does, and a kept item shares the server's raw JSON (kept for
-/// `completionItem/resolve`) with the list instead of copying it.
+/// Regression: live filtering runs on every key over the server's whole
+/// list. It ranks as [`matching`] does, and a kept item shares the server's
+/// raw JSON (kept for `completionItem/resolve`) with the list instead of
+/// copying it.
 #[test]
 fn matching_cloned_ranks_as_matching_and_shares_resolve_data() {
     let items: Vec<CompletionItem> = ["len", "Length", "is_empty", "lean", "Ünïcode", "ünï"]
@@ -235,11 +235,11 @@ fn matching_cloned_ranks_as_matching_and_shares_resolve_data() {
     }
 }
 
-/// Review follow-up (Stage 10): servers send every candidate in scope
-/// (rust-analyzer does) and leave filtering to the client. The items kept
-/// match the word before the cursor: exact-case prefix first, then any
-/// case, then the word's letters in order, each group in the server's
-/// order; the filter text is matched, not the label.
+/// Review follow-up: servers send every candidate in scope (rust-analyzer
+/// does) and leave filtering to the client. The items kept match the word
+/// before the cursor: exact-case prefix first, then any case, then the
+/// word's letters in order, each group in the server's order; the filter
+/// text is matched, not the label.
 #[test]
 fn matching_ranks_prefix_then_any_case_then_letters_in_order() {
     let mut filtered = item("FilteredAs");

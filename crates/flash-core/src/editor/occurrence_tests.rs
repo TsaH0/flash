@@ -1,6 +1,6 @@
-//! The cursor word's occurrences (`cursor-word`, owner request
-//! 2026-11-29): shown after a rest in normal mode, hidden by any move, edit
-//! or mode change, and nothing at all when the option is off.
+//! The cursor word's occurrences (`cursor-word`): shown after a rest in
+//! normal mode, hidden by any move, edit or mode change, and nothing at all
+//! when the option is off.
 
 use super::*;
 use crate::Selection;

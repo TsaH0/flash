@@ -5,20 +5,19 @@
 //! frontend must act on (redraw, quit); everything else is read through
 //! accessors. Text changes only through [`Document::commit`] (via
 //! [`Editor::commit`] or the key map), so every view of a document stays
-//! valid (DECISIONS 014).
+//! valid.
 //!
-//! The layout is the skeleton's, and temporary: each view fills the
-//! screen except its last row, which the frontend uses for a status line.
-//! Only the focused view is shown and scrolled.
+//! Views are laid out as tiles (`tiles`): splits share the screen above the
+//! status line, and plugin panels dock beside them or float over them.
 //!
-//! Time is an input ([`Editor::handle_at`]): the editor never reads a
-//! clock for state, so replaying a trace with its recorded times groups
-//! undo steps exactly as the session did. Typing keys commit as one undo
-//! group until a pause, a motion, a paste, or an undo (PLAN Stage 5).
+//! Time is an input ([`Editor::handle_at`]): the editor never reads a clock
+//! for state, so replaying a trace with its recorded times groups undo
+//! steps exactly as the session did. Typing keys commit as one undo group
+//! until a pause, a motion, a paste, or an undo.
 //!
 //! The editor performs no I/O. Saving, opening, the system clipboard, and
-//! suspending are [`Request`]s the frontend carries out (Stage 6); a
-//! one-line [`Prompt`] asks for file names and confirmations.
+//! suspending are [`Request`]s the frontend carries out; a one-line
+//! [`Prompt`] asks for file names and confirmations.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -57,6 +56,7 @@ mod labels;
 mod lsp;
 mod macros;
 mod markers;
+mod modal;
 pub(crate) mod mode;
 mod occurrence;
 pub use occurrence::WordOccurrence;
@@ -85,14 +85,15 @@ mod registers;
 mod reload;
 pub use plugin_pick::{MAX_PICK_ITEMS, PickSpec};
 mod segments;
-mod ui_providers;
 mod select;
 pub(crate) mod slots;
 mod syntax;
+mod ui_providers;
+pub use modal::{LineHandlerFn, SearchSyntaxFn};
 pub use segments::{MAX_SEGMENT_CELLS, MAX_SEGMENTS, SegmentError, SegmentFn};
 pub use ui_providers::{
-    CmdlineAppearance, CmdlineFn, ColorSpec, MAX_STATUS_SPANS, PickerAppearance, StatusSpan, StatuslineContext,
-    StatuslineFn, StatuslineLayout,
+    CmdlineAppearance, CmdlineFn, ColorSpec, MAX_STATUS_SPANS, PickerAppearance, PickerCount,
+    StatusSpan, StatuslineContext, StatuslineFn, StatuslineLayout,
 };
 mod terminal;
 pub use terminal::ShowAt;
@@ -127,10 +128,9 @@ pub use lsp::{LSP_NAMESPACE, LineDiagnostic};
 pub use markers::{MARK_NAMESPACE, MARK_SCOPE, MarkerApiError};
 pub use mode::{CursorShape, ModeError, ModeFlags, ModeId, ModeInfo, Modes};
 pub use options::{
-    CmdlineBorder, InlineDiagnosticsMode, InlineDiagnosticsPrefix,
-    NotificationMode, OptionError, OptionId, OptionInfo, OptionKind, OptionValue, Options,
-    RenderWhitespace, Scope, StatuslineSeparator, ToastBorder, ToastIcons, ToastPosition,
-    ViewOptions,
+    CmdlineBorder, InlineDiagnosticsMode, InlineDiagnosticsPrefix, NotificationMode, OptionError,
+    OptionId, OptionInfo, OptionKind, OptionValue, Options, RenderWhitespace, Scope,
+    StatuslineSeparator, ToastBorder, ToastIcons, ToastPosition, ViewOptions,
 };
 pub use owner::{Owner, OwnerError, RegistrySlots};
 pub use plugin_state::{
@@ -145,8 +145,6 @@ pub use tiles::{Rect, Separator};
 
 #[cfg(test)]
 mod auto_completion_tests;
-#[cfg(test)]
-mod backlog_tests;
 #[cfg(test)]
 mod cmdline_tests;
 #[cfg(test)]
@@ -187,6 +185,8 @@ mod macros_tests;
 #[cfg(test)]
 mod markers_tests;
 #[cfg(test)]
+mod modal_tests;
+#[cfg(test)]
 mod objects_tests;
 #[cfg(test)]
 mod occurrence_tests;
@@ -207,6 +207,8 @@ mod picker_tests;
 #[cfg(test)]
 mod plugin_io_tests;
 #[cfg(test)]
+mod plugin_policy_tests;
+#[cfg(test)]
 mod plugin_state_tests;
 #[cfg(test)]
 mod propose_tests;
@@ -215,7 +217,7 @@ pub(crate) mod proptests;
 #[cfg(test)]
 mod registers_tests;
 #[cfg(test)]
-mod review_tests;
+mod regression_tests;
 #[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
@@ -243,8 +245,7 @@ mod word_keys_tests;
 #[cfg(test)]
 mod workdir_tests;
 
-/// A window onto one document. Its selection lives in the document
-/// (DECISIONS 014).
+/// A window onto one document. Its selection lives in the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     doc: DocumentId,
@@ -303,7 +304,7 @@ impl View {
         (self.width, self.height)
     }
 
-    /// The view's built-in options, resolved (PLAN 2.11: a field read).
+    /// The view's built-in options, resolved (a field read).
     pub fn options(&self) -> &ViewOptions {
         &self.options
     }
@@ -341,9 +342,9 @@ pub struct Effects {
     pub markers: bool,
     /// Syntax highlights changed (a parse result, or the language).
     pub syntax: bool,
-    /// The popup opened, changed, or closed (Stage 10).
+    /// The popup opened, changed, or closed.
     pub popup: bool,
-    /// The picker opened, changed, or closed (Stage 11c-2).
+    /// The picker opened, changed, or closed.
     pub picker: bool,
     /// A temporary highlight of yanked text appeared or expired.
     pub yank_flash: bool,
@@ -401,14 +402,14 @@ pub struct Editor {
     focus: Option<ViewId>,
     screen: (u16, u16),
     message: String,
-    /// Bumped whenever `message` changes, so a caller can tell a change
-    /// it was not told of (owner audit 2026-11-29).
+    /// Bumped whenever `message` changes, so a caller can tell a change it
+    /// was not told of.
     message_serial: u64,
     quit: bool,
     /// The time of the event being handled (the last one given).
     now: Timestamp,
     prompt: Option<Prompt>,
-    /// Registers (Stage 11b-1): `"`, named, and the special ones.
+    /// Registers: `"`, named, and the special ones.
     registers: registers::Registers,
     /// The register `"x` selected for the next command.
     selected_register: Option<char>,
@@ -420,9 +421,9 @@ pub struct Editor {
     commands: Commands,
     hooks: hooks::Hooks,
     modes: Modes,
-    /// Allocated owners and which are retired (DECISIONS 122).
+    /// Allocated owners and which are retired.
     owners: owner::Owners,
-    /// Plugin view state, the acting owner, owned work (DECISIONS 126–127).
+    /// Plugin view state, the acting owner, owned work.
     plugins: plugin_state::PluginState,
     keymap: Keymap,
     /// A count typed before a command.
@@ -442,16 +443,16 @@ pub struct Editor {
     separators: Vec<Separator>,
     config_errors: Vec<ConfigError>,
     /// The user's config as last loaded (its source and text), applied
-    /// again when plugins register what it names (owner review of 12c).
+    /// again when plugins register what it names.
     user_config: Option<(String, Option<String>)>,
     /// Wall time of the last commit, for instrumentation only.
     last_commit_ns: u64,
-    /// Marker namespaces (a removed one's slot is reused, DECISIONS 123).
+    /// Marker namespaces (a removed one's slot is reused).
     namespaces: slots::Slots<markers::NamespaceEntry>,
     /// Interned theme scopes for decorations, by [`ScopeId`].
     scopes: Vec<String>,
-    /// Scopes first interned for a plugin ([`Editor::plugin_scope`]):
-    /// never removed, so capped (owner review of 12c).
+    /// Scopes first interned for a plugin ([`Editor::plugin_scope`]): never
+    /// removed, so capped.
     plugin_scope_count: usize,
     /// Registered languages (a removed one's slot is reused).
     languages: slots::Slots<syntax::LanguageEntry>,
@@ -463,11 +464,10 @@ pub struct Editor {
     /// windows ([`Editor::queue_syntax_jobs`]): unchanged, it is skipped.
     syntax_keys: slotmap::SecondaryMap<DocumentId, u64>,
     /// `[language-server.<name>]` and `[languages.<name>]`, per config
-    /// layer: 0 the defaults, 1 the user's (Stage 10).
+    /// layer: 0 the defaults, 1 the user's.
     lsp_servers: [std::collections::BTreeMap<String, crate::lsp::ServerConfig>; 2],
     lsp_languages: [std::collections::BTreeMap<String, Vec<String>>; 2],
-    /// `[languages.<name>] comment-token`: the defaults', the user's
-    /// (Stage 11b-2).
+    /// `[languages.<name>] comment-token`: the defaults', the user's.
     comment_tokens: [std::collections::BTreeMap<String, String>; 2],
     /// The number of the next syntax job (editor-wide, from 1).
     next_syntax_job: u64,
@@ -476,9 +476,9 @@ pub struct Editor {
     /// The theme's style for each interned scope (prefix fallback), by
     /// [`ScopeId`]: rebuilt when the theme changes or a scope is added.
     scope_styles: Vec<crate::theme::Style>,
-    /// LSP calls (Stage 10): the next call's number, the one outstanding
-    /// (a new call replaces it), the popup, and a definition waiting for
-    /// its file to load.
+    /// LSP calls: the next call's number, the one outstanding (a new call
+    /// replaces it), the popup, and a definition waiting for its file to
+    /// load.
     next_lsp_call: u64,
     /// The next language-server attachment's number.
     next_lsp_attachment: u64,
@@ -487,7 +487,7 @@ pub struct Editor {
     lsp_resolve: Vec<lsp::PendingResolve>,
     popup: Option<crate::lsp::Popup>,
     lsp_goto: Option<lsp::PendingGoto>,
-    /// A command waiting for the next key (`f`, `r`; Stage 11b-1).
+    /// A command waiting for the next key (`f`, `r`).
     pending_input: Option<pending_input::PendingInput>,
     /// The last repeatable motion, for `A-.`.
     last_motion: Option<pending_input::LastMotion>,
@@ -498,54 +498,55 @@ pub struct Editor {
     /// are reused, so their order is not the opening order.
     opened: slotmap::SecondaryMap<DocumentId, u64>,
     next_opened: u64,
-    /// Macro recording and replay (Stage 11b-1 T6).
+    /// Macro recording and replay.
     macros: macros::Macros,
-    /// Each tile's jumplist, on the view the tile shows (Stage 11b-1 T6).
+    /// Each tile's jumplist, on the view the tile shows.
     jumps: slotmap::SecondaryMap<ViewId, jumps::Jumps>,
-    /// The tree-sitter object request waiting for the worker, and the
-    /// next request's number (Stage 11b-2).
+    /// The tree-sitter object request waiting for the worker, and the next
+    /// request's number.
     object_request: Option<builtin::objects::PendingObjects>,
     next_object_request: u64,
-    /// Plugins' syntax node questions in flight (Stage 13c D8).
+    /// Plugins' syntax node questions in flight.
     node_asks: Vec<plugin_data::NodeAsk>,
-    /// Plugins' language-server calls in flight (Stage 13c D8).
+    /// Plugins' language-server calls in flight.
     lsp_asks: Vec<plugin_data::LspAsk>,
-    /// Jump labels waiting for their letters (Stage 11b-2).
+    /// Jump labels waiting for their letters.
     labels: Option<labels::JumpLabels>,
     /// The completion `auto-completion` will ask for after a pause.
     auto_completion: Option<auto_completion::AutoCompletion>,
     yank_flash: Option<commands::YankFlash>,
-    /// Toasts (Stage 13c D3).
+    /// Toasts.
     toasts: toasts::Toasts,
-    /// Status-line segments (Stage 13c D4).
+    /// Status-line segments.
     segments: segments::Segments,
     ui_providers: ui_providers::UiProviders,
-    /// The plugin picker open now (Stage 13c D5).
+    modal: modal::ModalHooks,
+    /// The plugin picker open now.
     plugin_pick: Option<plugin_pick::PluginPick>,
-    /// The pending sequence last sent to hooks (Stage 13c D6).
+    /// The pending sequence last sent to hooks.
     which_key: pending_keys::WhichKey,
     /// The cursor word's occurrences, pending or shown (`cursor-word`).
     occurrence: Option<occurrence::Occurrence>,
-    /// Plugin answers and timers (Stage 13a-2).
+    /// Plugin answers and timers.
     plugin_io: plugin_io::PluginIo,
-    /// Scratch buffers' owners (Stage 13a-1).
+    /// Scratch buffers' owners.
     scratch: slotmap::SecondaryMap<DocumentId, scratch::ScratchEntry>,
-    /// Panels (Stage 13a-1), in the order they opened; the panes on
-    /// screen with their rectangles; and each panel's panes as drawn.
+    /// Panels, in the order they opened; the panes on screen with their
+    /// rectangles; and each panel's panes as drawn.
     panels: slots::Slots<panels::PanelEntry>,
     panel_order: Vec<PanelId>,
     panel_panes: Vec<(ViewId, Rect)>,
-    /// Terminal buffers' screens (Stage 13d-2).
+    /// Terminal buffers' screens.
     terminals: slotmap::SecondaryMap<DocumentId, crate::term::TermScreen>,
     panel_shown: rustc_hash::FxHashMap<PanelId, Vec<(ViewId, Option<Rect>)>>,
     /// A completion was accepted during this event: it starts no pause.
     completion_accepted: bool,
-    /// The last compile (Stage 11c-1), the directory a command runs in
-    /// when the focused document has none, and the next run's number.
+    /// The last compile, the directory a command runs in when the focused
+    /// document has none, and the next run's number.
     compilation: Option<compile::Compilation>,
     working_dir: Option<PathBuf>,
     /// The tile before the focused one when that one closed: where
-    /// [`refocus`](Self::refocus) puts the focus (DECISIONS 174).
+    /// [`refocus`](Self::refocus) puts the focus.
     focus_after_close: Option<ViewId>,
     /// The working directory before the last `:cd` (`:cd -` goes back).
     previous_working_dir: Option<PathBuf>,
@@ -553,28 +554,28 @@ pub struct Editor {
     dir_listing: workdir::DirListing,
     next_run: u64,
     /// The view last focused that does not show `*compilation*`: where an
-    /// error opens (decision 6 of Stage 11c-1).
+    /// error opens.
     source_view: Option<ViewId>,
     /// The open picker, the last one closed (`space '`), and the next
-    /// picker's id (Stage 11c-2).
+    /// picker's id.
     picker: Option<crate::picker::Picker>,
     last_picker: Option<crate::picker::Picker>,
     next_picker: u64,
-    /// A file a picker's accept is loading (Stage 11c-2).
+    /// A file a picker's accept is loading.
     picker_open: Option<picker::PickerOpen>,
     /// An accept pressed before the current query's match came back: it
-    /// runs when that match arrives, and a query edit cancels it.
-    /// An accept pressed before its rows came, and who pressed it (owner
-    /// review of 12c: it opens with that authority).
+    /// runs when that match arrives, and a query edit cancels it. An accept
+    /// pressed before its rows came, and who pressed it (it opens with that
+    /// authority).
     picker_accept_owed: Option<(crate::picker::PickerId, picker::Accept, super::Owner)>,
     /// The recovery key (`plugin-recovery-key`), parsed when options
-    /// change (owner review of 12c).
+    /// change.
     recovery_key: Option<KeyEvent>,
     /// `echo-area`, read when options change: the rows under the views
     /// are the status line and, when set, the echo area below it.
     echo_area: bool,
-    /// A workspace symbol picker's query changed: asked of the server
-    /// when the debounce ends (Stage 11c-2).
+    /// A workspace symbol picker's query changed: asked of the server when
+    /// the debounce ends.
     picker_requery: Option<(crate::picker::PickerId, Timestamp)>,
     /// When each document was last focused, for the buffer picker
     /// (`focus_to` stamps it).
@@ -584,13 +585,12 @@ pub struct Editor {
     /// runs, language-server jumps): a load tagged with an older count is
     /// dropped, so a newer navigation always wins.
     navigation: u64,
-    /// The selection filters running, at most one per document (Stage
-    /// 11c-1 Task 5).
+    /// The selection filters running, at most one per document.
     filters: Vec<filter::FilterCapture>,
 }
 
 impl Editor {
-    /// Columns per tab stop unless set otherwise (an option from Stage 7).
+    /// Columns per tab stop unless set otherwise.
     pub const DEFAULT_TAB_WIDTH: NonZeroU8 = NonZeroU8::new(4).unwrap();
 
     /// An editor with no documents, for a `width` × `height` screen.
@@ -663,6 +663,7 @@ impl Editor {
             toasts: toasts::Toasts::default(),
             segments: segments::Segments::default(),
             ui_providers: ui_providers::UiProviders::default(),
+            modal: modal::ModalHooks::default(),
             plugin_pick: None,
             which_key: pending_keys::WhichKey::default(),
             occurrence: None,
@@ -698,7 +699,7 @@ impl Editor {
         editor.register_builtin_modes();
         editor.keymap.set_expiring(ModeId::TERMINAL);
         // `mark`'s namespace is the built-ins' from the start, so no other
-        // owner can take the name (Stage 8 review F4).
+        // owner can take the name.
         let mark = editor.register_namespace(MARK_NAMESPACE, Owner::BUILTIN);
         debug_assert!(mark.is_ok());
         let lsp = editor.register_namespace(lsp::LSP_NAMESPACE, Owner::BUILTIN);
@@ -762,11 +763,11 @@ impl Editor {
         self.insert_document(document)
     }
 
-    /// A new empty document, at `path` if given (a file that does not
-    /// exist yet), with the `default-line-ending` option's line ending:
-    /// the one factory for every new document (a scratch document, a
-    /// missing file named on the command line or opened later; Stage 7c
-    /// review R4). Not inserted: see [`open_document`](Self::open_document).
+    /// A new empty document, at `path` if given (a file that does not exist
+    /// yet), with the `default-line-ending` option's line ending: the one
+    /// factory for every new document (a scratch document, a missing file
+    /// named on the command line or opened later). Not inserted: see
+    /// [`open_document`](Self::open_document).
     pub fn new_document(&self, path: Option<PathBuf>) -> Document {
         Document::with_line_ending(Text::default(), path, self.default_line_ending())
     }
@@ -886,12 +887,12 @@ impl Editor {
         if removed.lsp_server().is_some() {
             self.requests.push(Request::LspDetach { doc });
         }
-        // Its running filter has nothing left to apply to (Stage 11c-1).
+        // Its running filter has nothing left to apply to.
         if let Some(filter) = self.take_filter(doc) {
             self.requests.push(Request::StopRun(filter.id()));
         }
         // A `:wq` waiting on its save can no longer be answered, and its
-        // owed saves will not report (owner audit).
+        // owed saves will not report.
         if matches!(
             self.quit_after,
             Some(commands::QuitAfter::Save { doc: d, .. } | commands::QuitAfter::Asking(d)) if d == doc
@@ -969,7 +970,7 @@ impl Editor {
     /// Splits the focused view: a new view of its document (same selection
     /// and scroll) below it, or beside it with `vertical`, focused.
     pub(crate) fn split(&mut self, vertical: bool) -> Effects {
-        // Only a tile splits: a panel's pane does not (Stage 13a-1).
+        // Only a tile splits: a panel's pane does not.
         let Some(focus) = self.focus.filter(|&f| self.tiling.contains(f)) else {
             return Effects::default();
         };
@@ -1005,7 +1006,7 @@ impl Editor {
 
     /// Shows only the focused view.
     pub(crate) fn only(&mut self) -> Effects {
-        // A panel's pane never becomes a tile (Stage 13a-1).
+        // A panel's pane never becomes a tile.
         let Some(focus) = self.focus.filter(|&f| self.tiling.contains(f)) else {
             return Effects::default();
         };
@@ -1036,6 +1037,17 @@ impl Editor {
             selection: true,
             ..Effects::default()
         }
+    }
+
+    /// Lays the views out again after the text area changed size (a
+    /// resize, the echo area's row). Views not on screen take the whole
+    /// area, as they would when shown alone.
+    fn fit_views_to_screen(&mut self) {
+        let (w, h) = self.view_area();
+        for view in self.views.values_mut() {
+            (view.width, view.height) = (w, h);
+        }
+        self.relayout();
     }
 
     /// Places the views on screen and sizes them to their tiles, then
@@ -1346,16 +1358,13 @@ impl Editor {
         for (id, view) in &mut self.views {
             view.options = self.options.resolve(Some(id), Some(view.doc));
         }
-        let echo = self.options.get(OptionId::ECHO_AREA, None, None) == Some(OptionValue::Bool(true));
+        let echo =
+            self.options.get(OptionId::ECHO_AREA, None, None) == Some(OptionValue::Bool(true));
         if echo != self.echo_area {
             // The views gain or lose a row: lay them out again, as a
             // resize does.
             self.echo_area = echo;
-            let (w, h) = self.view_area();
-            for view in self.views.values_mut() {
-                (view.width, view.height) = (w, h);
-            }
-            self.relayout();
+            self.fit_views_to_screen();
         }
         let groups: Vec<(DocumentId, Duration, usize)> = self
             .documents
@@ -1625,17 +1634,11 @@ impl Editor {
         let mut fx = match event {
             Event::Resize { width, height } => {
                 self.screen = (*width, *height);
-                // Labels were laid out for the old size (Stage 11b-2).
+                // Labels were laid out for the old size.
                 if self.labels.take().is_some() {
                     self.cancel_input();
                 }
-                // Views not on screen take the whole area, as they would
-                // when shown alone.
-                let (w, h) = self.view_area();
-                for view in self.views.values_mut() {
-                    (view.width, view.height) = (w, h);
-                }
-                self.relayout();
+                self.fit_views_to_screen();
                 self.emit(EditorEvent::Resized {
                     width: *width,
                     height: *height,
@@ -1645,7 +1648,7 @@ impl Editor {
                     ..Effects::default()
                 }
             }
-            // The terminal's focus (Stage 13a-2): an event for hooks only.
+            // The terminal's focus: an event for hooks only.
             Event::Focus { gained } => {
                 self.emit(if *gained {
                     EditorEvent::FocusGained
@@ -1654,10 +1657,10 @@ impl Editor {
                 });
                 Effects::default()
             }
-            // A paste is one transaction and its own undo step (PLAN 2.9);
-            // into the prompt, its text (not into a yes/no question).
+            // A paste is one transaction and its own undo step; into the
+            // prompt, its text (not into a yes/no question).
             Event::Paste { text } if self.input_mode() == ModeId::PICKER => self.picker_type(text),
-            // Into a terminal taking keys, its program's (Stage 13d-2).
+            // Into a terminal taking keys, its program's.
             Event::Paste { text }
                 if self.prompt.is_none() && self.input_mode() == ModeId::TERMINAL =>
             {
@@ -1689,8 +1692,7 @@ impl Editor {
         if let Some(note) = note {
             fx = fx.or(self.notify(note));
         }
-        // Jump labels the event made stale (a paste, a reply) stop
-        // waiting (Stage 11b-2 review).
+        // Jump labels the event made stale (a paste, a reply) stop waiting.
         fx.pending |= self.drop_stale_labels();
         // The search prompt's input changed: search again.
         fx = fx.or(self.search_incremental());
@@ -1699,6 +1701,7 @@ impl Editor {
         if let Some(view) = self.focus {
             if self.prompt.is_none() {
                 fx = fx.or(self.enforce_min(view));
+                fx = fx.or(self.enforce_cursor_only(view));
             }
             fx.scroll |= self.scroll(view);
         }
@@ -1725,16 +1728,16 @@ impl Editor {
     }
 
     /// Resolves `key` in the input mode's keymap and runs what it is bound
-    /// to; an unbound printable key is typed in a mode that inserts
-    /// unbound keys. No key is handled anywhere else (PLAN 2.11).
+    /// to; an unbound printable key is typed in a mode that inserts unbound
+    /// keys. No key is handled anywhere else.
     fn key(&mut self, key: KeyEvent) -> Effects {
-        // The recovery key, before anything a plugin could have bound or
-        // be waiting on (owner review of 12c).
+        // The recovery key, before anything a plugin could have bound or be
+        // waiting on.
         if self.is_recovery_key(key) {
             self.keymap.cancel();
             return self.recover_plugins();
         }
-        // A command waiting for the next key takes it first (Stage 11b-1).
+        // A command waiting for the next key takes it first.
         if let Some(fx) = self.feed_input(key) {
             return fx;
         }
@@ -1744,7 +1747,7 @@ impl Editor {
         let timeout_ns = self.sequence_timeout_ns();
         let mut fx = Effects::default();
         // Hover text is dismissed by the next key, which then acts as
-        // usual (Stage 10).
+        // usual.
         if self.hover_open() {
             fx.popup = self.close_popup();
         }
@@ -1786,9 +1789,9 @@ impl Editor {
                 fx.popup |= self.close_popup();
             }
         }
-        // The output pane's layer (Stage 11c-1) resolves before normal
-        // mode, as the completion list's does; a key it does not bind acts
-        // as usual. A sequence pending in normal mode goes on there.
+        // The output pane's layer resolves before normal mode, as the
+        // completion list's does; a key it does not bind acts as usual. A
+        // sequence pending in normal mode goes on there.
         if self.compilation_layer()
             && matches!(self.keymap.pending_mode(), None | Some(ModeId::COMPILATION))
         {
@@ -1810,30 +1813,29 @@ impl Editor {
         // Read after the completion layer, whose prefix may change it.
         let mut mode = self.input_mode();
         let focus = self.focus;
-        // The focused pane's and its buffer's local layers (Stage 13a-1).
+        // The focused pane's and its buffer's local layers.
         let local = self
             .focus
             .and_then(|v| self.views.get(v).map(|view| (v, view.doc)));
         let mut resolved = self.keymap.feed_in(mode, local, key, self.now, timeout_ns);
         // A sequence abandoned unbound in a terminal pane: its keys go to
-        // the program first, in order (Stage 13d-2 D7: `esc` then `x`
-        // beside an `esc esc` binding).
+        // the program first, in order (`esc` then `x` beside an `esc esc`
+        // binding).
         let dropped = self.keymap.take_dropped();
         if self.modes.flags(mode).terminal_unbound && !dropped.is_empty() {
             fx = fx.or(self.terminal_keys(&dropped));
         }
         if let Some(action) = resolved.first.take() {
             fx = fx.or(self.run_action(&action));
-            // The prefix's action waits for an argument (`f` beside an
-            // `f z` chord): the key is that argument (backlog B15).
+            // The prefix's action waits for an argument (`f` beside an `f
+            // z` chord): the key is that argument.
             if let Some(arg) = self.feed_input(key) {
                 self.keymap.cancel();
                 return fx.or(arg);
             }
             // The prefix's action changed the mode (or opened a prompt) or
             // the focus: the key was resolved for the old pane and mode; it
-            // starts over in the new ones, with the new pane's timeout
-            // (Stage 11a).
+            // starts over in the new ones, with the new pane's timeout.
             let now_mode = self.input_mode();
             if now_mode != mode || self.focus != focus {
                 self.keymap.cancel();
@@ -1889,12 +1891,12 @@ impl Editor {
     fn unbound(&mut self, mode: ModeId, key: KeyEvent) -> Effects {
         self.count = None;
         self.selected_register = None;
-        // A terminal pane's program takes every unbound key (Stage 13d-2).
+        // A terminal pane's program takes every unbound key.
         if self.modes.flags(mode).terminal_unbound {
             return self.terminal_keys(&[key]);
         }
-        // A plugin's mode that leaves `esc` unbound still has a way out
-        // (owner audit 2026-11-29; a 12c deferred minor): back to normal.
+        // A plugin's mode that leaves `esc` unbound still has a way out:
+        // back to normal.
         if key == KeyEvent::plain(KeyCode::Esc)
             && self
                 .modes
@@ -2187,7 +2189,10 @@ impl Editor {
     /// The text area of a view on the current screen: all but the rows
     /// under the views ([`bottom_rows`](Self::bottom_rows)).
     fn view_area(&self) -> (u16, u16) {
-        (self.screen.0, self.screen.1.saturating_sub(self.bottom_rows()))
+        (
+            self.screen.0,
+            self.screen.1.saturating_sub(self.bottom_rows()),
+        )
     }
 
     /// The rows under the views: the status line, and the echo area under
@@ -2215,9 +2220,9 @@ impl Editor {
     /// document's revision: another view's edit, undo or redo moved its
     /// selection and may have removed the lines it showed. Afterwards each
     /// visible view has a current layout, a top line inside the text, and
-    /// its cursor's location (Stage 7c review R2). Views off screen are
-    /// synchronized when shown. Returns whether any view scrolled. O(views
-    /// on screen) when nothing changed.
+    /// its cursor's location. Views off screen are synchronized when shown.
+    /// Returns whether any view scrolled. O(views on screen) when nothing
+    /// changed.
     fn sync_visible(&mut self) -> bool {
         let mut scrolled = false;
         // Tiles, then panel panes, by index: no list made per event.
@@ -2243,8 +2248,10 @@ impl Editor {
     /// The focused view's sequence timeout, in nanoseconds: its
     /// `terminal-esc-timeout-ms` for a pending `esc` in the terminal mode
     /// (a lone `esc` goes to the program soon), else its
-    /// `sequence-timeout-ms` (DECISIONS 174: a two-key prefix there needs
-    /// a person's time).
+    /// `sequence-timeout-ms` (a two-key prefix there needs a person's
+    /// time). None for a prefix whose continuations are shown
+    /// (`which-key-ms`): they are there to be read. One that is also bound
+    /// itself still runs when its time is up.
     fn sequence_timeout_ns(&self) -> u64 {
         let options = self
             .focus
@@ -2261,14 +2268,18 @@ impl Editor {
         } else {
             options.sequence_timeout_ms
         };
-        ms.saturating_mul(1_000_000)
+        let ns = ms.saturating_mul(1_000_000);
+        if self.pending_keys_shown() && self.keymap.pending_deadline(ns).is_none() {
+            return u64::MAX;
+        }
+        ns
     }
 
-    /// The only writer of `self.focus` (Stage 11a). A real change of focus,
-    /// to another view or to none, drops a pending key sequence, the
-    /// count and a selected register: they were typed for the pane that
-    /// had focus. A view that does not show `*compilation*` becomes the
-    /// source pane, where errors open (Stage 11c-1).
+    /// The only writer of `self.focus`. A real change of focus, to another
+    /// view or to none, drops a pending key sequence, the count and a
+    /// selected register: they were typed for the pane that had focus. A
+    /// view that does not show `*compilation*` becomes the source pane,
+    /// where errors open.
     fn focus_to(&mut self, view: Option<ViewId>) {
         let moved = self.focus != view;
         if moved {
@@ -2318,7 +2329,7 @@ impl Editor {
         }
         // The last tile closed while a panel had the focus (a terminal
         // tab's program ended under the dock): a hidden view fills the
-        // screen again, the focus staying in the panel (DECISIONS 174).
+        // screen again, the focus staying in the panel.
         if self.tiling.leaves().is_empty()
             && let Some(view) = self.hidden_tile_view()
         {
@@ -2378,8 +2389,8 @@ impl Editor {
             v.top_row = 0;
             let column = loc.column;
             // The whole cursor grapheme, not just its first column: a
-            // grapheme cut by the edge is drawn as blanks (a review on
-            // `stage-11b`: `日` at the last text column showed as a blank).
+            // grapheme cut by the edge is drawn as blanks (`日` at the last
+            // text column showed as a blank).
             let cells = cursor_cells(text, head, column, v.options.tab_width);
             if width > 0 {
                 if column < v.left {
@@ -2449,7 +2460,7 @@ impl View {
         // Rows may have gone (an edit shortened the top line).
         self.top = self.top.min(text.line_count().saturating_sub(1));
         // Laid out only as far as the top row or the screen's height, not
-        // to a long line's end (owner audit).
+        // to a long line's end.
         self.top_row = self
             .layout
             .row_at(text, self.top, self.top_row)
@@ -2549,9 +2560,9 @@ pub enum EditorError {
     NoSuchView(ViewId),
     /// The commit or selection change was rejected.
     Commit(CommitError),
-    /// A panel call was refused (Stage 13a-1).
+    /// A panel call was refused.
     Panel(&'static str),
-    /// A plugin timer or ask was refused (Stage 13a-2).
+    /// A plugin timer or ask was refused.
     Plugin(&'static str),
 }
 
@@ -2575,10 +2586,10 @@ impl std::error::Error for EditorError {
     }
 }
 
-/// What a paste puts in a prompt of `kind`: its text, whose line breaks
-/// the prompt drops. A shell prompt (Stage 11c-1) would run the lines
-/// together, so it drops one final line break (a copied line's) and
-/// refuses a paste of more lines (`Err` with their count).
+/// What a paste puts in a prompt of `kind`: its text, whose line breaks the
+/// prompt drops. A shell prompt would run the lines together, so it drops
+/// one final line break (a copied line's) and refuses a paste of more lines
+/// (`Err` with their count).
 fn prompt_paste<'a>(kind: &PromptKind, text: &'a str) -> Result<&'a str, usize> {
     if !matches!(kind, PromptKind::Shell(_)) {
         return Ok(text);

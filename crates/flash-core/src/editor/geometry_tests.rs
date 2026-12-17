@@ -1,4 +1,4 @@
-//! Stage 11a T4: line numbers and one text width (design §4.1).
+//! Line numbers and one text width.
 
 use super::gutter::{Geometry, file_lines};
 use super::test_keys::press;
@@ -87,8 +87,8 @@ fn the_gutter_shows_at_gutter_plus_8_and_hides_below() {
     );
 }
 
-/// The owner's test: a pane fixed at 12 columns; growing from 999 to 1,000
-/// lines hides the gutter (5 + 8 > 12), and undo brings it back.
+/// A pane fixed at 12 columns; growing from 999 to 1,000 lines hides the
+/// gutter (5 + 8 > 12), and undo brings it back.
 #[test]
 fn fixed_width_digit_growth_hides_and_restores_the_gutter() {
     let (mut ed, _, v) = editor(12, 999, "", "absolute");
@@ -226,7 +226,7 @@ fn a_gutter_toggle_queues_syntax_windows_with_wrap_off() {
     );
 }
 
-/// Labels per visual row (design §4.1).
+/// Labels per visual row.
 #[test]
 fn row_label_rules() {
     use super::gutter::Label;
@@ -263,11 +263,10 @@ fn row_label_rules() {
     assert_eq!(ed.row_label(v, 0, 0), None);
 }
 
-/// A review on `stage-11b` (P3): a double-width grapheme at the last text
-/// column is cut by the right edge, and a cut grapheme is drawn as blanks.
-/// Scrolling fits the cursor grapheme's whole width, not just where it
-/// starts: in a 10-column pane (gutter 2, text 8), `7l` on `1234567日`
-/// shows all of `日`.
+/// Regression: a double-width grapheme at the last text column is cut by
+/// the right edge, and a cut grapheme is drawn as blanks. Scrolling fits
+/// the cursor grapheme's whole width, not just where it starts: in a
+/// 10-column pane (gutter 2, text 8), `7l` on `1234567日` shows all of `日`.
 #[test]
 fn a_wide_cursor_grapheme_at_the_right_edge_is_scrolled_into_view() {
     for numbers in ["off", "absolute"] {

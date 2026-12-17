@@ -1,4 +1,4 @@
-//! The VM and its boundary, on a real `Editor` (Stage 12b T5).
+//! The VM and its boundary, on a real `Editor`.
 
 use std::time::{Duration, Instant};
 

@@ -1,9 +1,8 @@
-//! Revision-checked proposals (Stage 12a T3, DECISIONS 125): an edit
-//! built from what a plugin read commits only if the document has not
-//! changed since. Revisions only grow (an undo makes a new one), so a
-//! proposal read before an undo is stale even when the text is back to
-//! what it read. A stale proposal is refused whole, never mapped: the
-//! plugin reads again and retries.
+//! Revision-checked proposals: an edit built from what a plugin read
+//! commits only if the document has not changed since. Revisions only grow
+//! (an undo makes a new one), so a proposal read before an undo is stale
+//! even when the text is back to what it read. A stale proposal is refused
+//! whole, never mapped: the plugin reads again and retries.
 
 use std::fmt;
 

@@ -1,5 +1,4 @@
-//! Registers (Stage 11b-1 T2), as Helix 25.07.1 has them
-//! (`docs/reference/helix-25.07.1/view-register.rs.txt`):
+//! Registers, as Helix 25.07.1 has them (`helix-view/src/register.rs`):
 //!
 //! - `"` the default (yank, delete, change, paste), and any other char a
 //!   named register;
@@ -21,7 +20,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::{Editor, Request, ViewId};
-use crate::search::Matcher;
 
 /// The register a command uses when none is selected.
 pub const DEFAULT_REGISTER: char = '"';
@@ -63,7 +61,7 @@ pub enum RegisterError {
     /// `/` was given text that is not a valid pattern.
     BadPattern(String),
     /// `+`, `*` read or written while plugin `.0` acts without a `clipboard` grant: plugins may not
-    /// use the system clipboard (Stage 12c final review).
+    /// use the system clipboard.
     PluginClipboard(String),
 }
 
@@ -166,6 +164,16 @@ impl Editor {
     /// for writing.
     fn read_clipboard(&self, name: char) -> Result<Vec<String>, RegisterError> {
         self.check_plugin_clipboard()?;
+        // What was just written may not have reached the system yet (a key
+        // in a macro): it is what the clipboard will hold.
+        if self
+            .requests
+            .iter()
+            .any(|r| matches!(r, Request::Clipboard { .. }))
+            && let Some(saved) = self.registers.named.get(&name)
+        {
+            return Ok(saved.clone());
+        }
         let reader = self
             .registers
             .reader
@@ -182,7 +190,7 @@ impl Editor {
     }
 
     /// Refuses the acting plugin the system clipboard unless it has the
-    /// `clipboard` grant (Stage 13a-2).
+    /// `clipboard` grant.
     fn check_plugin_clipboard(&self) -> Result<(), RegisterError> {
         if let Some(plugin) = self.plugin_acting()
             && !self.plugin_may(plugin, super::Capability::Clipboard)
@@ -194,19 +202,15 @@ impl Editor {
     }
 
     /// Puts `text` on the system clipboard as `"+y` would, for the acting
-    /// plugin if it has a `clipboard` grant (Stage 13a-2, the explorer's
-    /// `Y`); the refusal's message otherwise.
+    /// plugin if it has a `clipboard` grant (the explorer's `Y`); the
+    /// refusal's message otherwise.
     pub fn set_clipboard(&mut self, text: &str) -> Result<(), String> {
         self.write_register('+', vec![text.to_owned()])
             .map_err(|e| e.to_string())
     }
 
     /// Writes `values` (one per selection) to register `name`.
-    pub fn write_register(
-        &mut self,
-        name: char,
-        values: Vec<String>,
-    ) -> Result<(), RegisterError> {
+    pub fn write_register(&mut self, name: char, values: Vec<String>) -> Result<(), RegisterError> {
         match name {
             '_' => Ok(()),
             '.' | '#' | '%' => Err(RegisterError::ReadOnly(name)),
@@ -214,8 +218,9 @@ impl Editor {
                 let Some(pattern) = values.last() else {
                     return Err(RegisterError::Empty('/'));
                 };
-                let matcher =
-                    Matcher::new(pattern).map_err(|e| RegisterError::BadPattern(e.to_string()))?;
+                let matcher = self
+                    .search_matcher(pattern)
+                    .map_err(|e| RegisterError::BadPattern(e.to_string()))?;
                 self.set_search(matcher);
                 Ok(())
             }

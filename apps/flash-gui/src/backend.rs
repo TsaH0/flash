@@ -127,7 +127,7 @@ impl Backend {
         let mut wasm_plugins = WasmPlugins::default();
         wasm_plugins.boot(&mut editor);
         let mut plugins = Plugins::default();
-        // Bundled plugins' editable copies (owner 2026-12-03).
+        // Bundled plugins' editable copies.
         plugins.set_plugin_dir(flash_app::plugins::plugin_dir());
         plugins.load_init(&mut editor, settings.init.as_deref());
         plugins.serve_startup(&mut editor);
@@ -360,12 +360,10 @@ impl Backend {
                     session,
                     trigger_characters,
                     resolve_provider,
-                } => self.editor.lsp_capabilities(
-                    doc,
-                    session,
-                    trigger_characters,
-                    resolve_provider,
-                ),
+                } => {
+                    self.editor
+                        .lsp_capabilities(doc, session, trigger_characters, resolve_provider)
+                }
                 LspEvent::DiagnosticsReady => {
                     let batches = self.lsp.take_diagnostics();
                     batches.into_iter().fold(Effects::default(), |fx, batch| {
@@ -388,12 +386,8 @@ impl Backend {
                 Effects::default()
             }
             Msg::Procs(done) => {
-                self.plugins.deliver_for(
-                    &mut self.editor,
-                    done.owner,
-                    done.ticket,
-                    done.answer,
-                );
+                self.plugins
+                    .deliver_for(&mut self.editor, done.owner, done.ticket, done.answer);
                 Effects::default()
             }
             Msg::Job(owner, id, event) => {

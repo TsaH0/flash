@@ -4,6 +4,7 @@
 use flash_core::{Editor, Effects, Request};
 
 use crate::plugins::Plugins;
+use crate::wasm_plugins::WasmPlugins;
 
 /// Rounds of requests one replayed event is served in, at most: each
 /// round's answers can queue more (a picker match owing another, a plugin
@@ -14,12 +15,13 @@ pub const ROUNDS: usize = 8;
 /// queued, and those their answers queue, until none is owed (at most
 /// [`ROUNDS`] rounds). Every other request is dropped: a replay touches
 /// no file but the plugins' and runs no shell command.
-pub fn serve(editor: &mut Editor, plugins: &mut Plugins) -> Effects {
+pub fn serve(editor: &mut Editor, wasm_plugins: &WasmPlugins, plugins: &mut Plugins) -> Effects {
     let mut fx = Effects::default();
     for _ in 0..ROUNDS {
-        // Plugin tasks and timers, everything due: a replay does not
-        // spread resumes over frames (Stage 13a-2).
+        // Plugin tasks and timers, everything due: a replay does not spread
+        // resumes over frames.
         let mut more = plugins.has_work(editor);
+        fx = fx.or(wasm_plugins.pump(editor));
         fx = fx.or(plugins.resume_within(editor, std::time::Duration::MAX));
         for request in editor.take_requests() {
             match request {
@@ -28,9 +30,8 @@ pub fn serve(editor: &mut Editor, plugins: &mut Plugins) -> Effects {
                     more = true;
                     fx = fx.or(plugins.serve(editor, by, op));
                 }
-                // A plugin's files, served live and at once (design
-                // "Testing": a session that touched files replays only if
-                // they are the same).
+                // A plugin's files, served live and at once (a session that
+                // touched files replays only if they are the same).
                 Request::PluginIo { by, ticket, op } => {
                     more = true;
                     fx = fx.or(plugins.serve_io(editor, by, ticket, op, None));

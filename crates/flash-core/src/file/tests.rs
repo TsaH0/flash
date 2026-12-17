@@ -1,4 +1,4 @@
-//! Loading and saving in temp directories (PLAN Stage 6 tests).
+//! Loading and saving in temp directories.
 
 use std::fs;
 use std::io::{self, Cursor};
@@ -310,9 +310,8 @@ fn save_with_hard_links_writes_in_place() {
     );
 }
 
-/// Stage 10b #3: a writable file in a directory that cannot take a new
-/// file is written in place (its backup in the system temp directory),
-/// instead of failing.
+/// A writable file in a directory that cannot take a new file is written in
+/// place (its backup in the system temp directory), instead of failing.
 #[cfg(unix)]
 #[test]
 fn save_into_a_read_only_directory_writes_in_place() {
@@ -354,9 +353,9 @@ fn save_of_a_read_only_file_in_a_read_only_directory_changes_nothing() {
     assert!(leftovers(&d, &["f.txt"]).is_empty());
 }
 
-/// Stage 10b #3: a rename the file system refuses (a bind-mounted single
-/// file, as Docker mounts `/etc/hosts`, gives EBUSY; EXDEV likewise)
-/// falls back to writing in place, with no temp file left.
+/// A rename the file system refuses (a bind-mounted single file, as Docker
+/// mounts `/etc/hosts`, gives EBUSY; EXDEV likewise) falls back to writing
+/// in place, with no temp file left.
 #[test]
 fn a_refused_rename_falls_back_to_in_place() {
     for kind in [io::ErrorKind::ResourceBusy, io::ErrorKind::CrossesDevices] {
@@ -384,8 +383,8 @@ fn a_refused_rename_falls_back_to_in_place() {
     }
 }
 
-/// Stage 10b #4: a name near the 255-byte limit still saves: the temp and
-/// backup names are cut to fit. New file, replacement, and in place.
+/// A name near the 255-byte limit still saves: the temp and backup names
+/// are cut to fit. New file, replacement, and in place.
 #[test]
 fn a_name_near_the_length_limit_saves() {
     for len in [200, 240, 255] {
@@ -649,9 +648,9 @@ fn relative_paths_resolve_against_the_current_directory() {
     );
 }
 
-/// Stage 7c review R9: before the original is truncated, the backup's
-/// directory entry is flushed too; if it cannot be, nothing destructive
-/// starts (the original is intact and the backup removed).
+/// Regression: before the original is truncated, the backup's directory
+/// entry is flushed too; if it cannot be, nothing destructive starts (the
+/// original is intact and the backup removed).
 #[cfg(unix)]
 #[test]
 fn an_unflushed_backup_stops_the_in_place_write() {
@@ -748,9 +747,9 @@ fn permissions_are_set_before_the_flush() {
     assert!(at(Phase::Sync) < at(Phase::Rename), "{phases:?}");
 }
 
-/// Stage 10b #9: a file replaced between `load`'s check of the path and
-/// its open: the disk state recorded is the file actually read, so the
-/// next save's conflict check compares against the right file.
+/// A file replaced between `load`'s check of the path and its open: the
+/// disk state recorded is the file actually read, so the next save's
+/// conflict check compares against the right file.
 #[test]
 fn load_records_the_state_of_the_file_it_read() {
     let d = dir();
@@ -775,8 +774,8 @@ fn load_records_the_state_of_the_file_it_read() {
     save(&p, &text("mine\n"), false, Some(&loaded.disk), false).unwrap();
 }
 
-/// Stage 10b D8: loading and `LineEnding::detect` share one counter, so
-/// they agree, including a CRLF split across reads.
+/// Loading and `LineEnding::detect` share one counter, so they agree,
+/// including a CRLF split across reads.
 #[test]
 fn load_and_detect_agree_on_the_line_ending() {
     for s in [
@@ -806,10 +805,10 @@ fn replace_externally(p: &Path) {
     fs::rename(&r, p).unwrap();
 }
 
-/// Stage 10b owner review P1: an in-place save whose target is replaced
-/// by another program during the save reports a conflict, never success,
-/// and leaves the replacement alone. Replaced before the save opens the
-/// file, or after it (while the backup is made).
+/// Regression: an in-place save whose target is replaced by another program
+/// during the save reports a conflict, never success, and leaves the
+/// replacement alone. Replaced before the save opens the file, or after it
+/// (while the backup is made).
 #[test]
 fn an_in_place_save_of_a_file_replaced_meanwhile_is_a_conflict() {
     for at in [Phase::OpenInPlace, Phase::Backup] {
@@ -837,9 +836,9 @@ fn an_in_place_save_of_a_file_replaced_meanwhile_is_a_conflict() {
     }
 }
 
-/// Stage 10b owner review P1: a failed in-place write reports a backup
-/// that holds the original. (A path replaced before the write is now a
-/// conflict that changes nothing: `a_replacement_during_the_backup_changes_nothing`.)
+/// Regression: a failed in-place write reports a backup that holds the original. (A
+/// path replaced before the write is now a conflict that changes nothing:
+/// `a_replacement_during_the_backup_changes_nothing`.)
 #[test]
 fn an_in_place_write_failure_keeps_the_original_in_its_backup() {
     let d = dir();
@@ -863,10 +862,10 @@ fn an_in_place_write_failure_keeps_the_original_in_its_backup() {
     assert_eq!(fs::read_to_string(&backup).unwrap(), "original\n");
 }
 
-/// Owner's review of 10b (second round, P1): an in-place save checks the
-/// file it opened against the conflict check's state before truncating
-/// it, so an external edit to the same file (same inode, same size) in
-/// between is a conflict and is not overwritten.
+/// Regression: an in-place save checks the file it opened against the
+/// conflict check's state before truncating it, so an external edit to the
+/// same file (same inode, same size) in between is a conflict and is not
+/// overwritten.
 #[test]
 fn an_in_place_save_does_not_overwrite_an_edit_made_after_the_check() {
     let d = dir();
@@ -896,9 +895,9 @@ fn an_in_place_save_does_not_overwrite_an_edit_made_after_the_check() {
     assert!(leftovers(&d, &["f.txt", "link"]).is_empty());
 }
 
-/// Owner's review of 10b (second round, P1): a path replaced while the
-/// backup is made is found before anything is truncated: the old file
-/// (still reachable through its other link) is unchanged.
+/// Regression: a path replaced while the backup is made is found before
+/// anything is truncated: the old file (still reachable through its other
+/// link) is unchanged.
 #[test]
 fn a_replacement_during_the_backup_changes_nothing() {
     let d = dir();
@@ -925,9 +924,9 @@ fn a_replacement_during_the_backup_changes_nothing() {
     assert!(leftovers(&d, &["f.txt", "link"]).is_empty());
 }
 
-/// Owner's review of 10b (second round, P1): a path replaced after the
-/// write (during the final directory flush) is not a success, and the
-/// backup of what the written file held is kept and named.
+/// Regression: a path replaced after the write (during the final directory
+/// flush) is not a success, and the backup of what the written file held is
+/// kept and named.
 #[test]
 fn a_replacement_after_the_write_keeps_the_backup() {
     let d = dir();
@@ -956,10 +955,9 @@ fn a_replacement_after_the_write_keeps_the_backup() {
     assert_eq!(fs::read_to_string(&link).unwrap(), "new\n");
 }
 
-/// Owner's review of 10b (third round, P1): an atomic save rechecks the
-/// destination just before the rename: a file another program put there
-/// after the conflict check is not overwritten, and the temp file is
-/// removed.
+/// Regression: an atomic save rechecks the destination just before the
+/// rename: a file another program put there after the conflict check is not
+/// overwritten, and the temp file is removed.
 #[test]
 fn an_atomic_save_does_not_replace_a_file_replaced_before_the_rename() {
     let d = dir();
@@ -983,8 +981,8 @@ fn an_atomic_save_does_not_replace_a_file_replaced_before_the_rename() {
     assert!(leftovers(&d, &["f.txt"]).is_empty());
 }
 
-/// Owner's review of 10b (third round, P1): a new file's save does not
-/// replace a file another program created at the path meanwhile.
+/// Regression: a new file's save does not replace a file another program
+/// created at the path meanwhile.
 #[test]
 fn an_atomic_save_of_a_new_file_does_not_replace_one_created_meanwhile() {
     let d = dir();
@@ -1001,8 +999,8 @@ fn an_atomic_save_of_a_new_file_does_not_replace_one_created_meanwhile() {
     assert!(leftovers(&d, &["new.txt"]).is_empty());
 }
 
-/// Owner's review of 10b (third round, P1): a path replaced after the
-/// rename (during the directory flush) is not reported as saved.
+/// Regression: a path replaced after the rename (during the directory
+/// flush) is not reported as saved.
 #[test]
 fn an_atomic_save_replaced_after_the_rename_is_not_a_success() {
     let d = dir();
@@ -1034,9 +1032,9 @@ fn retarget(link: &Path, to: &str) {
     fs::rename(&tmp, link).unwrap();
 }
 
-/// Owner's review of 10b (fourth round, P2): a save through a symlink that
-/// another program retargets during the save is not reported as saved,
-/// atomic or in place, before publishing or after.
+/// Regression: a save through a symlink that another program retargets
+/// during the save is not reported as saved, atomic or in place, before
+/// publishing or after.
 #[cfg(unix)]
 #[test]
 fn a_symlink_retargeted_during_a_save_is_not_a_success() {
@@ -1080,10 +1078,10 @@ fn a_symlink_retargeted_during_a_save_is_not_a_success() {
     }
 }
 
-/// Known bug (audit 2026-11-18): `:w` to another spelling of the open
-/// file (`d/./a`, `d/sub/../a`, a symlink to it) was a conflict, since
-/// the expected state was chosen by exact path. The spellings name one
-/// file, so its loaded state is what the check compares against.
+/// Regression: `:w` to another spelling of the open file (`d/./a`,
+/// `d/sub/../a`, a symlink to it) was a conflict, since the expected state
+/// was chosen by exact path. The spellings name one file, so its loaded
+/// state is what the check compares against.
 #[test]
 fn a_document_saved_under_another_spelling_of_its_path_is_not_a_conflict() {
     let d = dir();
@@ -1130,12 +1128,12 @@ fn a_document_saved_under_another_spelling_of_its_path_is_not_a_conflict() {
     assert!(!same_path_target(&p, &d.path().join("nope")));
 }
 
-/// Review of `8fb3eda` (Low): a hard link to the open file is the same
-/// file without resolving to the same path; saving through it was a
-/// conflict. It is written in place (it has two links) with no question.
+/// Regression: a hard link to the open file is the same file without
+/// resolving to the same path; saving through it was a conflict. It is
+/// written in place (it has two links) with no question.
 #[cfg(unix)]
 #[test]
-fn review_a_hard_link_to_the_open_file_is_the_same_file() {
+fn a_hard_link_to_the_open_file_is_the_same_file() {
     let d = dir();
     let (original, loaded) = existing(&d, "original", "before");
     let alias = d.path().join("alias");

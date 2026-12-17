@@ -1,5 +1,5 @@
-//! Libraries every plugin gets, with no grant and no I/O (Stage 13b T2,
-//! design §14): `json` and `hash`.
+//! Libraries every plugin gets, with no grant and no I/O: `json` and
+//! `hash`.
 //!
 //! - `json.encode(value)`: a table whose keys are exactly `1..n` is an
 //!   array (an empty table too), any other an object with string keys;
@@ -237,9 +237,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// The `time` table (Stage 14a; Emacs's `current-time` and
-/// `format-time-string`): the wall clock, not the editor's (a replay
-/// sees today's date).
+/// The `time` table (Emacs's `current-time` and `format-time-string`): the
+/// wall clock, not the editor's (a replay sees today's date).
 /// - `time.now()`: seconds since the Unix epoch, with fractions.
 /// - `time.date(format?, t?, {utc?})`: `t` (default now) formatted with
 ///   strftime's directives (default `"%Y-%m-%d %H:%M:%S"`), in the system's
@@ -314,9 +313,9 @@ pub(crate) fn time_library(lua: &Lua) -> mlua::Result<Table> {
     Ok(t)
 }
 
-/// The `base64` table (Stage 14; Emacs's base64-encode-string):
-/// `encode(text)` and `decode(text)` (standard alphabet, `=` padding;
-/// decoding ignores whitespace and returns nil and why on bad input).
+/// The `base64` table (Emacs's base64-encode-string): `encode(text)` and
+/// `decode(text)` (standard alphabet, `=` padding; decoding ignores
+/// whitespace and returns nil and why on bad input).
 pub(crate) fn base64_library(lua: &Lua) -> mlua::Result<Table> {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let t = lua.create_table()?;

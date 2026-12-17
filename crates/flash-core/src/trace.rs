@@ -1,4 +1,4 @@
-//! Trace record and replay (PLAN Stage 4, DECISIONS 016).
+//! Trace record and replay.
 //!
 //! A trace is the raw input of an editing session, as JSON Lines. The first
 //! line is a [`TraceHeader`] naming the document and its length and
@@ -53,11 +53,11 @@ pub struct TraceHeader {
     /// Starting cursor offset.
     pub cursor: u64,
     /// [`content_hash`] of the user config the session ran with, if any
-    /// (Stage 7: keys mean what the config binds them to).
+    /// (keys mean what the config binds them to).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<u64>,
     /// [`content_hash`] of the Luau init script the session ran with, if
-    /// any (Stage 12c: keys mean what its plugins bind them to).
+    /// any (keys mean what its plugins bind them to).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init: Option<u64>,
 }
@@ -67,8 +67,8 @@ pub struct TraceHeader {
 pub struct TraceEntry {
     /// Nanoseconds since recording started: the time the editor handles the
     /// event at ([`Editor::handle_at`]), which decides undo grouping. Not
-    /// required to be monotonic (history clamps). Stage 6 also uses it to
-    /// replay coalescing.
+    /// required to be monotonic (history clamps). Replay also uses it to
+    /// coalesce.
     pub t_ns: u64,
     pub event: Event,
 }
@@ -191,8 +191,8 @@ impl<R: BufRead> TraceReader<R> {
         loop {
             self.buf.clear();
             // The limit is on the content: room for it and a CRLF
-            // terminator, so a CRLF line of exactly the limit is read as
-            // an LF one is (Stage 10b).
+            // terminator, so a CRLF line of exactly the limit is read as an
+            // LF one is.
             let limit = u64::try_from(self.max_line)
                 .unwrap_or(u64::MAX)
                 .saturating_add(2);
@@ -255,6 +255,20 @@ impl<R: BufRead> Iterator for TraceReader<R> {
 /// header's length and hash) opened in one view, focused, with a cursor at
 /// `header.cursor`, on a screen of `header.size`.
 pub fn start(header: &TraceHeader, text: Text) -> Result<(Editor, ViewId), TraceError> {
+    start_in(header, text, Editor::new)
+}
+
+/// [`start`] in the editor a session has ([`Editor::new_minimal`]), whose
+/// keymap and interface are plugins the caller loads.
+pub fn start_minimal(header: &TraceHeader, text: Text) -> Result<(Editor, ViewId), TraceError> {
+    start_in(header, text, Editor::new_minimal)
+}
+
+fn start_in(
+    header: &TraceHeader,
+    text: Text,
+    new: fn(u16, u16) -> Editor,
+) -> Result<(Editor, ViewId), TraceError> {
     if u64::try_from(text.byte_len()).ok() != Some(header.len) {
         return Err(TraceError::Mismatch { what: "len" });
     }
@@ -268,7 +282,7 @@ pub fn start(header: &TraceHeader, text: Text) -> Result<(Editor, ViewId), Trace
         TraceSource::Fixture(_) => None,
     };
     let (width, height) = header.size;
-    let mut editor = Editor::new(width, height);
+    let mut editor = new(width, height);
     let doc = editor.open(text, path);
     let view = editor
         .open_view(doc)

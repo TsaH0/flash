@@ -1,7 +1,6 @@
-# Competitive programming (Stage 13e: the owner's cptui Greed plugin,
-# ported): bundled, loaded on first use, with no default grants (the owner
-# gave defaults to the explorer and git only). It shares cptui's ~/cp
-# workspace. To use it, add to config.toml:
+# Competitive programming (a port of cptui's Greed plugin): bundled, loaded
+# on first use, with no default grants. It shares cptui's ~/cp workspace. To
+# use it, add to config.toml:
 #   [plugins.cp]
 #   allow = ["fs.read:~/cp", "fs.write:~/cp", "open:~/cp", "save",
 #            "fs.read:~/.cache/cptui", "fs.write:~/.cache/cptui",
@@ -56,8 +55,7 @@ commands = [
     ["cp-close", "Close the CP results view (as cp-close-results)"],
     ["cp-add-test", "Add a custom testcase (as cp-add)"],
 ]
-# The owner's space c p keys (toggle-comments moved to space m for them,
-# 2026-12-02). space t as before.
+# Keys under space c p (toggle-comments is space m), and space t.
 keys = [
     ["normal", "space t", "cp-run"],
     ["normal", "space c p r", "cp-run"],

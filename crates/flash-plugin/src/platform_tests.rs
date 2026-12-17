@@ -1,4 +1,4 @@
-//! Stage 13a: the plugin platform (`docs/superpowers/plans/2026-11-29-stage-13a-plugin-core-and-explorer.md`).
+//! The plugin platform.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -28,8 +28,6 @@ fn run(ed: &mut Editor, name: &str) -> String {
     ed.run_named(name, &Context::default());
     ed.message().to_owned()
 }
-
-// ---- Task 1 ----
 
 #[test]
 fn hooks_of_one_round_share_one_frozen_table() {
@@ -128,8 +126,6 @@ fn a_hook_filter_is_matched_before_the_vm() {
     assert_eq!(run(&mut ed, "err"), "false unknown filter key \"colour\"");
 }
 
-// ---- Task 2 ----
-
 #[test]
 fn a_plugin_buffer_with_local_keys() {
     let (mut ed, main) = editor("abc");
@@ -170,8 +166,6 @@ fn a_plugin_buffer_with_local_keys() {
     h.unload(&mut ed, "p").unwrap();
     assert!(ed.document(doc).is_none(), "its buffer went with it");
 }
-
-// ---- Task 3 ----
 
 #[test]
 fn a_plugin_opens_a_float_panel_and_closes_it() {
@@ -228,8 +222,6 @@ fn a_panel_with_too_many_panes_is_refused_before_it_is_read() {
     assert_eq!(run(&mut ed, "many"), "at most 16 panes");
     assert_eq!(ed.panels().count(), 0);
 }
-
-// ---- Task 4 ----
 
 fn files(list: &[(&str, &str)]) -> PackageFiles {
     list.iter()
@@ -306,8 +298,6 @@ fn a_package_without_init_is_refused() {
         .unwrap_err();
     assert!(e.to_string().contains("init.luau"), "{e}");
 }
-
-// ---- Task 5 ----
 
 const FRAME: Duration = Duration::from_millis(2);
 
@@ -565,8 +555,6 @@ fn new_event_kinds_reach_hooks() {
     );
 }
 
-// ---- Task 6 ----
-
 /// Answers every plugin file request at once from `answer` (a fake file
 /// worker).
 fn answer_io(
@@ -714,8 +702,6 @@ fn path_helpers() {
     );
 }
 
-// ---- Task 7 ----
-
 #[test]
 fn plugins_lists_cost_grants_and_the_heap() {
     let (mut ed, _) = editor("abc");
@@ -767,7 +753,7 @@ fn the_plugins_grant_lets_a_plugin_reload_another() {
     assert!(h.owner("q").is_some());
 }
 
-// ---- Stage 13b T2: json and hash ----
+// ---- json and hash ----
 
 #[test]
 fn json_round_trips_and_refuses_what_has_no_json() {
@@ -808,9 +794,8 @@ fn json_round_trips_and_refuses_what_has_no_json() {
     );
 }
 
-/// Deep nesting in decoded text is refused, not followed down the stack:
-/// a plugin decodes what a server sent (review of the performance patch,
-/// which moved decoding to sonic-rs).
+/// Deep nesting in decoded text is refused, not followed down the stack: a
+/// plugin decodes what a server sent (which moved decoding to sonic-rs).
 #[test]
 fn json_decode_refuses_deep_nesting() {
     let (mut ed, _) = editor("abc");
@@ -833,7 +818,7 @@ fn json_decode_refuses_deep_nesting() {
     assert_eq!(run(&mut ed, "t"), "decoded refused refused refused");
 }
 
-// ---- Stage 13c-1: decorations ----
+// ---- decorations ----
 
 #[test]
 fn decorate_adds_signs_and_text_and_unmark_removes_them() {
@@ -905,7 +890,7 @@ fn a_visible_hook_decorates_the_lines_on_screen() {
     );
 }
 
-// ---- Stage 13c-2 D3: toasts ----
+// ---- toasts ----
 
 #[test]
 fn a_toast_shows_updates_in_place_and_refuses_bad_options() {
@@ -932,7 +917,7 @@ fn a_toast_shows_updates_in_place_and_refuses_bad_options() {
     assert!(ed.toasts().is_empty());
 }
 
-// ---- Stage 13c-2 D4: status-line segments ----
+// ---- status-line segments ----
 
 #[test]
 fn a_segment_runs_when_its_view_changes_and_an_error_is_reported() {
@@ -964,7 +949,7 @@ fn a_segment_runs_when_its_view_changes_and_an_error_is_reported() {
     assert_eq!(ed.segment_texts().count(), 0);
 }
 
-// ---- Stage 13c-2 D7: services and events between plugins ----
+// ---- services and events between plugins ----
 
 #[test]
 fn a_service_runs_as_its_provider_on_copies_and_goes_with_it() {
@@ -1061,7 +1046,7 @@ fn a_plugin_event_reaches_hooks_on_its_name_with_copied_data() {
     assert_eq!(run(&mut ed, "got"), "p:changed p b");
 }
 
-// ---- Stage 13c-3 D8: editor data ----
+// ---- editor data ----
 
 /// An editor on `text` as `a.rs`, attached to a pretend language server.
 fn attached(text: &str) -> (Editor, flash_core::DocumentId, ViewId) {
@@ -1197,7 +1182,7 @@ fn a_task_asks_the_language_server_for_symbols_and_its_own_request() {
     assert_eq!(ed.message(), "yes main function 3 nil method not found");
 }
 
-// ---- Stage 13c-3 D9: read-only marks ----
+// ---- read-only marks ----
 
 #[test]
 fn a_read_only_mark_refuses_edits_inside_it() {
@@ -1229,7 +1214,7 @@ fn a_read_only_mark_refuses_edits_inside_it() {
     assert_eq!(text(&ed), "> yabc");
 }
 
-// ---- Stage 13d-1 T4: the plugin theme layer ----
+// ---- the plugin theme layer ----
 
 #[test]
 fn theme_from_luau() {
@@ -1349,7 +1334,7 @@ fn base_theme_and_option_default_from_luau() {
     );
 }
 
-// ---- Stage 14a: time, append, data_dir ----
+// ---- time, append, data_dir ----
 
 #[test]
 fn time_formats_and_splits_a_moment() {
@@ -1400,8 +1385,8 @@ fn append_grows_a_plugins_own_buffer() {
     assert_eq!(run(&mut ed, "go"), "3 abc\nd|xy");
 }
 
-/// Stage 14: a script's hook gets only the kinds it named, though the
-/// round holds others (the core hands whole batches, DECISIONS 031).
+/// A script's hook gets only the kinds it named, though the round holds
+/// others (the core hands whole batches).
 #[test]
 fn a_hook_gets_only_the_kinds_it_named() {
     let (mut ed, view) = editor("abc");
@@ -1423,7 +1408,7 @@ fn a_hook_gets_only_the_kinds_it_named() {
     assert_eq!(run(&mut ed, "seen"), "document");
 }
 
-/// Stage 14: `ed:off` removes the plugin's own hook (remove-hook).
+/// `ed:off` removes the plugin's own hook (remove-hook).
 #[test]
 fn a_hook_is_removed_with_off_by_its_plugin_only() {
     let (mut ed, view) = editor("abc");
@@ -1473,10 +1458,10 @@ fn base64_round_trips_and_refuses_junk() {
     );
 }
 
-/// Stage 14: `ed:path` is absolute for a file opened by a relative path,
-/// so plugins can compare it with an agent's absolute paths.
-/// A plugin that may save, saving the document at the path `ed:path`
-/// gives (absolute, though it was opened relatively): its own path.
+/// `ed:path` is absolute for a file opened by a relative path, so plugins
+/// can compare it with an agent's absolute paths. A plugin that may save,
+/// saving the document at the path `ed:path` gives (absolute, though it was
+/// opened relatively): its own path.
 #[test]
 fn a_save_at_the_documents_absolute_path_is_its_own() {
     let mut ed = Editor::new(80, 24);

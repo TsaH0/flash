@@ -1,6 +1,6 @@
-//! The Stage 13 gate prototype (plan Task 7): operator-pending `d`/`c`/`y`
-//! with `w`/`e`/`b`, a count and `.`, written in Luau
-//! (`bench/plugins/operator.luau`), against Flash's own select-then-act.
+//! Operator-pending `d`/`c`/`y` with `w`/`e`/`b`, a count and `.`, written
+//! in Luau (`bench/plugins/operator.luau`), against Flash's own
+//! select-then-act.
 
 use flash_core::trace::{
     DEFAULT_MAX_LINE, TRACE_VERSION, TraceEntry, TraceHeader, TraceReader, TraceSource, TraceWriter,

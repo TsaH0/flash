@@ -1,4 +1,4 @@
-//! Parsing, highlighting, and the worker (Stage 9).
+//! Parsing, highlighting, and the worker.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
@@ -345,7 +345,7 @@ fn highlight_queries_use_only_evaluated_predicates() {
     }
 }
 
-/// The grammars added on 2026-12-04, each with its own query.
+/// The further grammars, each with its own query.
 #[test]
 fn added_languages_highlight_by_their_own_queries() {
     let cpp = "#include <vector>\nnamespace app {\nclass Widget : public Base {\npublic:\n  virtual void draw() const override;\n  std::vector<int> items;\n};\ntemplate <typename T> T biggest(T a, T b) { return a > b ? a : b; }\n}\nint main() { auto w = new app::Widget(); w->draw(); return nullptr == w; }\n";
@@ -703,12 +703,12 @@ fn close_cancels_and_forgets() {
     );
 }
 
-/// Owner syntax review: cancelling reached the parse but not the
-/// highlight or text-object queries, so closing a file whose query was
-/// running kept the worker from the next document (about 480 ms). A
-/// cancelled run delivers nothing even when only its queries are left.
+/// Regression: cancelling reached the parse but not the highlight or
+/// text-object queries, so closing a file whose query was running kept the
+/// worker from the next document (about 480 ms). A cancelled run delivers
+/// nothing even when only its queries are left.
 #[test]
-fn review_a_cancel_stops_the_queries_too() {
+fn a_cancel_stops_the_queries_too() {
     let big = "fn a() { let x = (1, 2); }\n".repeat(20_000);
     let (mut ed, _, _) = editor_with(&big, "big.rs");
     let mut job = job_of(&mut ed).unwrap();
@@ -790,11 +790,11 @@ fn merged_jobs_keep_every_edit() {
     assert_eq!(merge(merged, stale).edits, Edits::Reset);
 }
 
-/// Stress (PLAN Stage 9): 2,000 commits typed into a 2 MB Rust document
-/// while the worker parses it, results installed as they arrive. Every
-/// installed result is newer than the one before; none is installed
-/// for an older revision; once the worker catches up, the highlights
-/// equal a fresh parse's of the final text.
+/// Stress: 2,000 commits typed into a 2 MB Rust document while the worker
+/// parses it, results installed as they arrive. Every installed result is
+/// newer than the one before; none is installed for an older revision; once
+/// the worker catches up, the highlights equal a fresh parse's of the final
+/// text.
 #[test]
 fn typing_while_a_large_document_parses() {
     let big = "fn a(x: u32) -> u32 { let y = x + 1; y }\n".repeat(50_000);
@@ -895,14 +895,14 @@ fn typing_while_a_large_document_parses() {
     assert_eq!(got, want);
 }
 
-// ---- Stage 9 review (independent): failing tests ----
+// ---- failing tests ----
 
 /// The worker's slot must stay bounded like the document's pending list
-/// (`MAX_PENDING_EDITS`, DECISIONS 058): while a long parse runs, every
-/// job for the document merges into the unstarted one, and the merged
-/// edits are concatenated without limit.
+/// (`MAX_PENDING_EDITS`): while a long parse runs, every job for the
+/// document merges into the unstarted one, and the merged edits are
+/// concatenated without limit.
 #[test]
-fn review_merged_edits_stay_bounded() {
+fn merged_edits_stay_bounded() {
     use flash_core::syntax::MAX_PENDING_EDITS;
     let text = "x\n".repeat(4_000);
     let (mut ed, doc, view) = editor_with(&text, "a.rs");
@@ -932,10 +932,10 @@ fn review_merged_edits_stay_bounded() {
     }
 }
 
-/// Stage 10b (C): a window with more matches in progress at once than the
-/// query cursor's limit (deeply nested generics) still gets every
-/// highlight: the window is run again with a larger limit, instead of
-/// Tree-sitter silently dropping matches.
+/// A window with more matches in progress at once than the query cursor's
+/// limit (deeply nested generics) still gets every highlight: the window is
+/// run again with a larger limit, instead of Tree-sitter silently dropping
+/// matches.
 #[test]
 fn a_window_past_the_match_limit_is_fully_highlighted() {
     let n = 1000;
@@ -954,9 +954,9 @@ fn a_window_past_the_match_limit_is_fully_highlighted() {
     assert_eq!(highlighted, n, "every `Vec` has a highlight");
 }
 
-/// Stage 10b (C): a highlight query that does not compile is reported,
-/// once per language, with the reason, instead of the language silently
-/// going plain; later jobs are dropped quietly.
+/// A highlight query that does not compile is reported, once per language,
+/// with the reason, instead of the language silently going plain; later
+/// jobs are dropped quietly.
 #[test]
 fn a_broken_query_is_reported_once() {
     let (mut ed, doc, _) = editor_with("fn main() {}\n", "main.rs");
@@ -984,7 +984,7 @@ fn a_broken_query_is_reported_once() {
     assert!(syntax.run(&mut state, job, &not_cancelled()).is_none());
 }
 
-// ---- Stage 11b-2 T3: tree-sitter objects, end to end ----
+// ---- tree-sitter objects, end to end ----
 
 /// Presses `keys` (keymap notation) in `ed`.
 fn press(ed: &mut Editor, keys: &str) {
@@ -1112,8 +1112,8 @@ fn rust_functions_parameters_comments() {
     );
 }
 
-/// Owner decision 2: `] T` and `] e` jump on languages that have the
-/// captures; a missing capture leaves the selection.
+/// `] T` and `] e` jump on languages that have the captures; a missing
+/// capture leaves the selection.
 #[test]
 fn test_and_entry_jumps() {
     let src = "fn x() {}\n#[test]\nfn t() {}\nstruct S { f: u8, g: u8 }\n";
@@ -1174,13 +1174,13 @@ fn merge_keeps_an_object_query() {
     let _ = view;
 }
 
-/// Owner audit: an object job (no windows) merged over an unstarted
-/// highlight job kept that job's windows only clamped to the new text,
-/// not moved through the edits between them, so they could land inside
-/// a character; and an object query from an older revision was answered
+/// Regression: an object job (no windows) merged over an unstarted
+/// highlight job kept that job's windows only clamped to the new text, not
+/// moved through the edits between them, so they could land inside a
+/// character; and an object query from an older revision was answered
 /// against the newer text (and then dropped by the editor).
 #[test]
-fn review_merged_windows_follow_the_edits_and_objects_their_revision() {
+fn merged_windows_follow_the_edits_and_objects_their_revision() {
     use flash_core::Revision;
     use flash_core::syntax::{ObjectKind, ObjectQuery, Point, SyntaxEdit};
     let (mut ed, _, _, _) = objects_editor("fn a() {}\n", "a.rs", 3);
@@ -1241,12 +1241,12 @@ fn review_merged_windows_follow_the_edits_and_objects_their_revision() {
     );
 }
 
-/// Independent review of `879ec5b` (Medium): an object job merged over an
-/// unstarted highlight job took its empty windows, so the edit's
-/// highlights never arrived (and were not asked for again). The merge
-/// keeps the highlight job's windows when the later job asks for none.
+/// Regression: an object job merged over an unstarted highlight job took
+/// its empty windows, so the edit's highlights never arrived (and were not
+/// asked for again). The merge keeps the highlight job's windows when the
+/// later job asks for none.
 #[test]
-fn review_an_object_job_keeps_the_highlight_windows_it_replaces() {
+fn an_object_job_keeps_the_highlight_windows_it_replaces() {
     let (mut ed, view, _, _) = objects_editor("fn a() {}\n", "a.rs", 3);
     press(&mut ed, "m i f");
     let object = job_of(&mut ed).unwrap();
@@ -1270,9 +1270,9 @@ fn review_an_object_job_keeps_the_highlight_windows_it_replaces() {
     let _ = view;
 }
 
-/// Independent review of `879ec5b` (Low): object answers scanned every
-/// node per range and per count step, quadratic on the shared worker.
-/// `resolve` sorts once; it gives what the scans gave.
+/// Regression: object answers scanned every node per range and per count
+/// step, quadratic on the shared worker. `resolve` sorts once; it gives
+/// what the scans gave.
 mod resolve_equivalence {
     use crate::objects::{resolve, resolve_by_scan};
     use flash_core::Text;
@@ -1315,11 +1315,11 @@ mod resolve_equivalence {
     }
 }
 
-/// Owner audit: one node captured twice by one pattern (two capture
-/// names) kept whichever came first out of an unstable sort. The lower
-/// capture index wins, whatever the order the captures arrive in.
+/// Regression: one node captured twice by one pattern (two capture names)
+/// kept whichever came first out of an unstable sort. The lower capture
+/// index wins, whatever the order the captures arrive in.
 #[test]
-fn review_a_capture_tie_is_broken_by_its_index() {
+fn a_capture_tie_is_broken_by_its_index() {
     for captures in [
         vec![(0, 5, 0, 3), (0, 5, 0, 1)],
         vec![(0, 5, 0, 1), (0, 5, 0, 3)],
@@ -1338,7 +1338,7 @@ fn review_a_capture_tie_is_broken_by_its_index() {
     }
 }
 
-// ---- Stage 13c-3 D8: the syntax node at an offset, for plugins ----
+// ---- the syntax node at an offset, for plugins ----
 
 #[test]
 fn a_plugin_gets_the_named_nodes_around_an_offset() {

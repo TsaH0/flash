@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Flash, clean Neovim, and optionally Mitos on the Stage 10 workload.
+"""Compare Flash, clean Neovim, and optionally Mitos on the same editing workload.
 
 Run from the repository root after a release build:
     python3 bench/pty_latency.py > bench/results/neovim-pty.jsonl

@@ -4,18 +4,16 @@
 Usage: python3 bench/pty_burst.py target/release/flash [--plugin FILE]
        [--init FILE] [--keys N] [MODE...]
 `--plugin FILE` starts Flash with that plugin, through a temporary init
-script that loads it (Stage 12c; `--plugin` repeats); `--init FILE` passes
+script that loads it (`--plugin` repeats); `--init FILE` passes
 an init script of your own instead; `--env K=V`
 sets a variable for Flash (others starting FLASH_ are cleared); `--keys N`
 writes N keys in the typing modes (spaced: N writes; burst: N/32 writes
 of 32 keys; default 300 and 1280). Mode `spaced-normal` writes the keys
-of `--seq STR` (repeated) one at a time in normal mode (Stage 12b's
-operator gate: `--seq dw`, against `--seq wd`).
+of `--seq STR` (repeated) one at a time in normal mode (for example
+`--seq dw`, against `--seq wd`).
 Modes: spaced, burst (typing in insert mode), spaced-motion, burst-motion
-(`jk` in normal mode), picker and picker-yes (Stage 11c-2: see
-`run_picker`). One JSON
-line per mode. `writes` counts the
-writes attempted, those with output in their window (observed), those
+(`jk` in normal mode), picker and picker-yes (see `run_picker`).
+One JSON line per mode. `writes` counts the writes attempted, those with output in their window (observed), those
 with none (timeouts) and those whose output came after it (late); the
 latency percentiles are of observed responses only, not of every key.
 Only meaningful for typing: a `jk` burst ends where it began, and may
@@ -91,9 +89,9 @@ def init_args(tmp, plugins=(), init=None):
 def check_plugins(lines, plugins):
     """Whether the editor's exit log lists exactly the init script and
     `plugins` as loaded; fails if it lists others, so a plugin that failed
-    to load (a typo, a load error) is not reported as measured (owner
-    review of 12c). `None` from a binary too old to list them (before
-    2026-11-29): the result says it is unverified."""
+    to load (a typo, a load error) is not reported as measured.
+    `None` from a binary too old to list them: the result says it is
+    unverified."""
     if not plugins:
         return True
     run_line = next((l for l in lines if l.get("source") == "run"), {})
@@ -280,7 +278,7 @@ class Screen:
 
 
 def run_picker(binary, heavy=False):
-    """Stage 11c-2's gate: a picker over a 100,000-file walk while a
+    """A picker over a 100,000-file walk while a
     command produces output during the measured window. Listing is sampled
     per answer; stream growth is measured only across the window.
 
@@ -430,7 +428,7 @@ def run_picker(binary, heavy=False):
 
 if __name__ == "__main__":
     # Resolved here: the child starts in a temporary directory, where a
-    # relative path would name nothing (review).
+    # relative path would name nothing.
     binary = os.path.abspath(sys.argv[1])
     if not os.access(binary, os.X_OK):
         sys.exit(f"{sys.argv[1]}: not an executable")

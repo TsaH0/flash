@@ -1,5 +1,5 @@
-//! Stage 10.4: definition, hover and completion through the editor, and
-//! the popup (no transport: requests in, replies built by hand).
+//! Definition, hover and completion through the editor, and the popup (no
+//! transport: requests in, replies built by hand).
 
 use super::lsp_tests::{attached_editor, commit_insert, key};
 use super::test_keys::press;
@@ -223,10 +223,10 @@ fn a_definition_in_a_file_not_open_moves_the_cursor_once_it_loads() {
 }
 
 #[test]
-fn review_an_older_definition_load_does_not_take_the_focus_back() {
-    // Owner review 5: `g d` into b.rs (not open) started a load; a newer
-    // `g d` jumped within the document; then b.rs loaded and took the
-    // focus and the cursor back. The newer jump supersedes the load.
+fn an_older_definition_load_does_not_take_the_focus_back() {
+    // Regression: `g d` into b.rs (not open) started a load; a newer `g d`
+    // jumped within the document; then b.rs loaded and took the focus and
+    // the cursor back. The newer jump supersedes the load.
     let (mut ed, doc, view) = attached_editor("fn a() {}\nfn b() { a() }\n");
     press(&mut ed, "g d");
     let call = one_call(&mut ed);
@@ -337,9 +337,9 @@ fn calls_need_an_attached_document_on_a_running_session() {
     assert!(ed.message().contains("language server"), "{}", ed.message());
 }
 
-/// Stage 10b (Stage 10 review): a server that gave up for good (it could
-/// not start, crashed too often, or refused `initialize`) is reported as
-/// such, not as "starting" forever; a later session clears it.
+/// A server that gave up for good (it could not start, crashed too often,
+/// or refused `initialize`) is reported as such, not as "starting" forever;
+/// a later session clears it.
 #[test]
 fn a_server_that_gave_up_is_not_reported_as_starting() {
     let mut ed = super::lsp_tests::lsp_editor(true);
@@ -625,9 +625,9 @@ fn esc_dismisses_completion_and_other_keys_close_it_and_act() {
     assert_eq!(text(&ed, doc), "let x = vec \n", "space closed popup");
 }
 
-/// Stage 10b (Stage 10 review): a chord in the completion layer that the
-/// next key does not continue runs its prefix's own binding first, as in
-/// every other mode, then the key acts as usual.
+/// A chord in the completion layer that the next key does not continue runs
+/// its prefix's own binding first, as in every other mode, then the key
+/// acts as usual.
 #[test]
 fn a_completion_chord_not_continued_runs_its_prefix_first() {
     let mut ed = super::lsp_tests::lsp_editor(false);
@@ -729,7 +729,7 @@ fn the_new_keys_are_rebindable_defaults() {
     );
 }
 
-// ---- Review (2026-11-19): session end, outcomes ----
+// ---- Review: session end, outcomes ----
 
 #[test]
 fn a_stopped_session_drops_its_replies_and_diagnostics_at_once() {
@@ -802,9 +802,9 @@ fn reply_outcomes_say_what_became_of_each_reply() {
     );
 }
 
-/// Owner's review of 10b (second round, P2): a reattach on the same server
-/// session (a language change) makes the old attachment's reply and
-/// diagnostics stale: the session alone cannot tell them apart.
+/// Regression: a reattach on the same server session (a language change)
+/// makes the old attachment's reply and diagnostics stale: the session
+/// alone cannot tell them apart.
 #[test]
 fn a_reattach_on_the_same_session_drops_the_old_attachments_reply_and_diagnostics() {
     use crate::lsp::{Diagnostic, Diagnostics, Severity};
@@ -849,8 +849,8 @@ fn a_reattach_on_the_same_session_drops_the_old_attachments_reply_and_diagnostic
     assert!(!fx.markers, "the old attachment's diagnostics are dropped");
 }
 
-/// Owner review of 12c: a definition a plugin asked for opens no file when
-/// its answer comes, though the plugin is no longer acting then.
+/// Regression: a definition a plugin asked for opens no file when its
+/// answer comes, though the plugin is no longer acting then.
 #[test]
 fn a_plugins_definition_answer_opens_no_file() {
     let (mut ed, _, _) = attached_editor("use b::f;\n");
@@ -876,7 +876,7 @@ fn a_plugins_definition_answer_opens_no_file() {
     assert_eq!(ed.message(), "plugin p may not open files");
 }
 
-// ---- Stage 13c-3 D8: a plugin's language-server calls ----
+// ---- a plugin's language-server calls ----
 
 #[test]
 fn a_plugin_call_is_answered_to_its_ticket_beside_the_editors_own() {
@@ -952,9 +952,9 @@ fn resolve_calls(calls: &[Call]) -> Vec<Call> {
         .collect()
 }
 
-/// Review of the completion upgrade: a list asked for just after a
-/// trigger character (an empty word) and answered after more was typed is
-/// re-filtered, and accepting replaces what was typed.
+/// Regression: a list asked for just after a trigger character (an empty
+/// word) and answered after more was typed is re-filtered, and accepting
+/// replaces what was typed.
 #[test]
 fn a_late_answer_after_a_trigger_character_is_refiltered() {
     let (mut ed, doc, view) = attached_editor("x\n");

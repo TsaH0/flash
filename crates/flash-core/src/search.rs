@@ -1,5 +1,4 @@
-//! Regular expressions over the rope, without copying it (`regex-cursor`,
-//! PLAN Stage 7).
+//! Regular expressions over the rope, without copying it (`regex-cursor`).
 //!
 //! A [`Matcher`] runs over the chunks of a range of a [`Text`]; matches are
 //! absolute byte ranges. Chunks never split a code point, so every regex
@@ -16,11 +15,15 @@ use regex_cursor::{Cursor, Input};
 
 use crate::text::{Text, TextError};
 
-/// A compiled pattern.
+/// A compiled pattern. Groups named `start` and `end` in it say where what
+/// it finds starts and ends, when that is not the whole match.
 #[derive(Debug, Clone)]
 pub struct Matcher {
     regex: Regex,
     pattern: Arc<str>,
+    /// The numbers of the groups `start` and `end`.
+    start: Option<usize>,
+    end: Option<usize>,
 }
 
 /// `pattern` made case-insensitive unless it holds an uppercase letter
@@ -75,11 +78,86 @@ impl std::error::Error for PatternError {}
 impl Matcher {
     pub fn new(pattern: &str) -> Result<Matcher, PatternError> {
         Regex::new(pattern)
-            .map(|regex| Matcher {
-                regex,
-                pattern: pattern.into(),
+            .map(|regex| {
+                let group = |name| {
+                    regex
+                        .group_info()
+                        .to_index(regex_cursor::regex_automata::PatternID::ZERO, name)
+                };
+                let (start, end) = (group("start"), group("end"));
+                Matcher {
+                    regex,
+                    pattern: pattern.into(),
+                    start,
+                    end,
+                }
             })
             .map_err(|e| PatternError(e.to_string()))
+    }
+
+    /// The next match in `input`, and the part of it to show.
+    fn next_match<C: Cursor>(&self, input: Input<C>) -> Option<(Range<usize>, Range<usize>)> {
+        if self.start.is_none() && self.end.is_none() {
+            return self.regex.find(input).map(|m| (m.range(), m.range()));
+        }
+        let mut caps = self.regex.create_captures();
+        self.regex.search_captures(input, &mut caps);
+        let whole = caps.get_match()?.range();
+        let at = |group: Option<usize>| group.and_then(|g| caps.get_group(g)).map(|g| g.start);
+        let start = at(self.start).unwrap_or(whole.start);
+        let end = at(self.end).unwrap_or(whole.end).max(start);
+        Some((whole, start..end))
+    }
+
+    /// A matcher for `regex`, standing for the pattern `typed` in another
+    /// syntax: [`pattern`](Self::pattern) gives `typed` back.
+    pub fn translated(typed: &str, regex: &str) -> Result<Matcher, PatternError> {
+        Matcher::new(regex).map(|m| Matcher {
+            pattern: typed.into(),
+            ..m
+        })
+    }
+
+    /// The matches starting in `range`, in order, at most `limit`, each
+    /// with its groups (the first is the match; a group that took no part
+    /// is `None`). The whole text is context for `^`, `$` and `\b`; a match
+    /// ends by `range.end`. Empty matches count, once per position.
+    pub fn captures_in(
+        &self,
+        text: &Text,
+        range: Range<usize>,
+        limit: usize,
+    ) -> Result<Vec<Vec<Option<Range<usize>>>>, TextError> {
+        text.check_range(&range)?;
+        let mut found = Vec::new();
+        let mut caps = self.regex.create_captures();
+        let mut pos = range.start;
+        while found.len() < limit && pos <= range.end {
+            let Some(cursor) = TextCursor::at(text, pos) else {
+                break;
+            };
+            let mut input = Input::new(cursor);
+            input.set_range(pos..range.end);
+            self.regex.search_captures(input, &mut caps);
+            let Some(m) = caps.get_match() else {
+                break;
+            };
+            let span = m.range();
+            found.push(
+                (0..caps.group_len())
+                    .map(|i| caps.get_group(i).map(|g| g.start..g.end))
+                    .collect(),
+            );
+            pos = if span.is_empty() {
+                if span.end >= range.end {
+                    break;
+                }
+                span.end + char_len(text, span.end)
+            } else {
+                span.end
+            };
+        }
+        Ok(found)
     }
 
     /// The pattern it was compiled from.
@@ -111,17 +189,17 @@ impl Matcher {
             };
             let mut input = Input::new(cursor);
             input.set_range(pos..end);
-            let Some(m) = self.regex.find(input) else {
+            let Some((m, shown)) = self.next_match(input) else {
                 break;
             };
-            if m.start() >= window.end {
+            if m.start >= window.end {
                 break;
             }
-            if m.start() < m.end() {
-                found.push(m.range());
-                pos = m.end();
-            } else if m.end() < total {
-                pos = m.end() + char_len(text, m.end());
+            if m.start < m.end {
+                found.push(shown);
+                pos = m.end;
+            } else if m.end < total {
+                pos = m.end + char_len(text, m.end);
             } else {
                 break;
             }
@@ -173,14 +251,14 @@ impl Matcher {
             };
             let mut input = Input::new(cursor);
             input.set_start(pos);
-            let Some(m) = self.regex.find(input) else {
+            let Some((m, shown)) = self.next_match(input) else {
                 break;
             };
-            if m.start() < m.end() {
-                found.push(base + m.start()..base + m.end());
-                pos = m.end();
-            } else if m.end() < total {
-                pos = m.end() + char_len_at(chunks, &starts, m.end());
+            if m.start < m.end {
+                found.push(base + shown.start..base + shown.end);
+                pos = m.end;
+            } else if m.end < total {
+                pos = m.end + char_len_at(chunks, &starts, m.end);
             } else {
                 break;
             }
@@ -208,16 +286,16 @@ impl Matcher {
             };
             let mut input = Input::new(cursor);
             input.set_start(pos);
-            let Some(m) = self.regex.find(input) else {
+            let Some((m, shown)) = self.next_match(input) else {
                 break;
             };
-            if m.start() < m.end() {
-                if !f(m.start()..m.end()) {
+            if m.start < m.end {
+                if !f(shown) {
                     break;
                 }
-                pos = m.end();
-            } else if m.end() < total {
-                pos = m.end() + char_len(text, m.end());
+                pos = m.end;
+            } else if m.end < total {
+                pos = m.end + char_len(text, m.end);
             } else {
                 break;
             }
@@ -225,17 +303,16 @@ impl Matcher {
         Ok(())
     }
 
-    /// The lines of `text` holding a match (Stage 11c-2's global search),
-    /// in order, each once: its number and its byte range without the
-    /// terminator. At most `limit`. A match may be empty (`^$` finds a
-    /// blank line), but the empty line after a final line break is not a
-    /// line of the file; a match across a line break counts on the line
-    /// it starts on. The text is searched in windows of at most 1,024
-    /// lines and 256 KiB (a long line is split), each read up to 4 KiB
-    /// further so a match crossing into the next is found; `stop` is
-    /// asked between windows, and once it says so the lines found so far
-    /// are returned. After a line's first match the search goes on from
-    /// the next line.
+    /// The lines of `text` holding a match (for global search), in order,
+    /// each once: its number and its byte range without the terminator. At
+    /// most `limit`. A match may be empty (`^$` finds a blank line), but
+    /// the empty line after a final line break is not a line of the file; a
+    /// match across a line break counts on the line it starts on. The text
+    /// is searched in windows of at most 1,024 lines and 256 KiB (a long
+    /// line is split), each read up to 4 KiB further so a match crossing
+    /// into the next is found; `stop` is asked between windows, and once it
+    /// says so the lines found so far are returned. After a line's first
+    /// match the search goes on from the next line.
     pub fn matching_lines(
         &self,
         text: &Text,
@@ -680,7 +757,7 @@ impl Cursor for Chunks<'_> {
 mod tests {
     use proptest::prelude::*;
 
-    // ---- Stage 11c-2: global search ----
+    // ---- global search ----
 
     fn lines(pattern: &str, text: &str) -> Vec<(usize, String)> {
         let text = Text::from(text);
@@ -1021,10 +1098,56 @@ aBc
         assert!(a.find_window(&long, 0..11, 0).is_err());
     }
 
-    /// Owner audit: an inverted window or range found nothing instead of
+    /// Regression: an inverted window or range found nothing instead of
     /// saying the caller's range was wrong.
     #[test]
-    #[allow(clippy::reversed_empty_ranges)]
+    fn named_groups_bound_what_is_found() {
+        let text = Text::from("foobar xbar foobar\n");
+        let m = Matcher::new("foo(?<start>)bar").unwrap();
+        assert_eq!(
+            m.find_window(&text, 0..text.byte_len(), 99).unwrap(),
+            [3..6, 15..18]
+        );
+        let m = Matcher::new("foo(?<end>)bar").unwrap();
+        assert_eq!(
+            m.find_window(&text, 0..text.byte_len(), 99).unwrap(),
+            [0..3, 12..15]
+        );
+    }
+
+    #[test]
+    fn captures_in_a_range_give_every_group() {
+        let text = Text::from("a1 b a2\n");
+        let m = Matcher::new("a(\\d)|(b)").unwrap();
+        let all = m.captures_in(&text, 0..text.byte_len(), 9).unwrap();
+        assert_eq!(
+            all,
+            [
+                vec![Some(0..2), Some(1..2), None],
+                vec![Some(3..4), None, Some(3..4)],
+                vec![Some(5..7), Some(6..7), None],
+            ]
+        );
+        assert_eq!(
+            m.captures_in(&text, 1..text.byte_len(), 1).unwrap().len(),
+            1
+        );
+        // Empty ones once a place, with the text around as context.
+        let empty = Matcher::new("(?m)$").unwrap();
+        let at: Vec<_> = empty
+            .captures_in(&Text::from("ab\n\nc"), 0..5, 9)
+            .unwrap()
+            .into_iter()
+            .map(|m| m[0].clone().unwrap().start)
+            .collect();
+        assert_eq!(at, [2, 3, 5]);
+    }
+
+    #[test]
+    #[expect(
+        clippy::reversed_empty_ranges,
+        reason = "an inverted range is what is tested"
+    )]
     fn an_inverted_range_is_an_error() {
         let t = Text::from("aaaa");
         let a = Matcher::new("a").unwrap();
@@ -1046,8 +1169,8 @@ aBc
     }
 
     /// Searching backward stops at the first match at or after `before`
-    /// instead of scanning the rest of the text (review finding, Stage
-    /// 7): the time does not grow with the text after it.
+    /// instead of scanning the rest of the text: the time does not grow
+    /// with the text after it.
     #[test]
     fn previous_before_does_not_scan_the_suffix() {
         let t = Text::from("a ".repeat(1 << 20).as_str());

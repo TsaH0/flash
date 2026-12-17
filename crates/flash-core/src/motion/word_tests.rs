@@ -1,6 +1,5 @@
-//! Stage 11a T2: the word scanner against the design's tables
-//! (docs/superpowers/specs/2026-11-21-stage-11a-design.md §4.2, computed
-//! with a direct port of Helix 25.07.1) and against the reference model.
+//! The word scanner against tables computed with a direct port of Helix
+//! 25.07.1, and against the reference model.
 
 use proptest::prelude::*;
 
@@ -192,8 +191,8 @@ proptest! {
     }
 }
 
-/// Owner's review of 11a (P2): ends inside a cluster widen outward, the
-/// direction kept; a point goes to its cluster's start.
+/// Regression: ends inside a cluster widen outward, the direction kept; a
+/// point goes to its cluster's start.
 #[test]
 fn align_widens_to_whole_clusters() {
     let t = Text::from("a\u{301} b\r\nc");

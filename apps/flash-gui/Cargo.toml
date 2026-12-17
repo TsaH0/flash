@@ -4,10 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Flash: the GPU-accelerated desktop frontend"
 
 [[bin]]
 name = "flash-gui"
 path = "src/main.rs"
+
+[lints]
+workspace = true
 
 [dependencies]
 # `wayland-data-control`: without it arboard writes only the X11 (XWayland)

@@ -1,6 +1,6 @@
-# Trouble (Stage 13e): bundled, loaded on first use. Diagnostics, symbols
-# and TODOs in a bottom dock, as the owner's trouble.nvim keys (under
-# space q here: space x is the compile pane).
+# Trouble: bundled, loaded on first use. Diagnostics, symbols and TODOs in a
+# bottom dock, on trouble.nvim's keys (under space q here: space x is the
+# compile pane).
 name = "trouble"
 api = 1
 commands = [

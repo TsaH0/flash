@@ -1,4 +1,4 @@
-//! Document revisions and the bounded revision log (PLAN 2.7).
+//! Document revisions and the bounded revision log.
 //!
 //! A [`Revision`] counts effective text changes. The [`RevisionLog`] keeps
 //! the change sets of the most recent ones, so a position computed against
@@ -14,8 +14,8 @@ use crate::changeset::{Assoc, ChangeSet, ChangeSetError};
 use crate::text::{Text, TextError};
 
 /// The number of effective text changes a document has seen. Strictly
-/// increases on every commit that changes the text (including, from Stage
-/// 5, undo and redo); never on a selection-only commit.
+/// increases on every commit that changes the text (including undo and
+/// redo); never on a selection-only commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Revision(pub(crate) u64);
 
@@ -178,7 +178,7 @@ impl RevisionLog {
     /// Maps `positions` (sorted ascending, offsets in the text at revision
     /// `from`) to offsets in the text at `current`, through every logged
     /// change set after `from`, in order. Never through a composed change
-    /// set (DECISIONS 009). `from == current` leaves them unchanged.
+    /// set. `from == current` leaves them unchanged.
     ///
     /// Fails with [`MapError::Future`] if `from > current`,
     /// [`MapError::Evicted`] if `from` is older than [`oldest`](Self::oldest),

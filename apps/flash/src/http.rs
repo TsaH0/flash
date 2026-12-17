@@ -1,4 +1,4 @@
-//! Plugin HTTP through the system `curl` (Stage 13d D2).
+//! Plugin HTTP through the system `curl`.
 //!
 //! The arguments are fixed ([`args`]); everything a request holds (its
 //! URL, method, headers and body) goes in a curl config read from stdin

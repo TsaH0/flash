@@ -1,15 +1,13 @@
--- Terminal panes (Stage 13d-2 D9), on the plugin API only: a shell in a
--- bottom dock, toggled; lazygit in a float. Each is an `ed:terminal`
--- buffer; when its program ends, its panel and buffer go.
+-- Terminal panes, on the plugin API only: a shell in a bottom dock,
+-- toggled; lazygit in a float. Each is an `ed:terminal` buffer; when its
+-- program ends, its panel and buffer go.
 --
--- A multiplexer in zellij's keys on Alt (DECISIONS 174): shells as panes
--- beside the other tiles (`A-p n/d/r`, `A-n`) or as tabs in the focused
--- tile (`A-t n`), listed in the buffer picker (`space b`); `A-p x` closes
--- a pane (its tile goes), `A-t x` a tab (its tile stays, showing the
--- previous buffer), `A-p h/j/k/l` and `A-h/j/k/l` move the focus,
--- `A-t h/l` show the previous or next buffer; `C-h/j/k/l` move too. A pane of ours that takes
--- the focus in normal mode goes into the terminal mode, as zellij's do;
--- `C-\` (or `esc esc`) leaves it.
+-- A multiplexer in zellij's keys on Alt: shells as panes beside the other tiles (`A-p n/d/r`,
+-- `A-n`) or as tabs in the focused tile (`A-t n`), listed in the buffer picker (`space b`);
+-- `A-p x` closes a pane (its tile goes), `A-t x` a tab (its tile stays, showing the previous
+-- buffer), `A-p h/j/k/l` and `A-h/j/k/l` move the focus, `A-t h/l` show the previous or next
+-- buffer; `C-h/j/k/l` move too. A pane of ours that takes the focus in normal mode goes into
+-- the terminal mode, as zellij's do; `C-\` (or `esc esc`) leaves it.
 
 local ed = ...
 
@@ -43,8 +41,8 @@ end
 -- Focuses view `v`, a terminal pane, keys going to its program.
 local function enter_view(ed, v)
     -- `esc esc` and `C-\` leave; a lone `esc` reaches the program after
-    -- `terminal-esc-timeout-ms` (200), a lone `A-p` or `A-t` (prefixes
-    -- of the keys above) after `sequence-timeout-ms` (DECISIONS 174).
+    -- `terminal-esc-timeout-ms` (200), a lone `A-p` or `A-t` (prefixes of
+    -- the keys above) after `sequence-timeout-ms`.
     ed:terminal_enter(v)
 end
 
@@ -173,7 +171,7 @@ ed:command("terminal-esc", "Send esc to the focused terminal at once (bound in l
     end
 end)
 
--- ---- Panes and tabs (DECISIONS 174) ----
+-- ---- Panes and tabs ----
 
 ed:command("terminal-pane-new", "A shell in a new pane beside or below, whichever is squarer", function(ed)
     open_tiled(ed, "auto")
@@ -223,10 +221,9 @@ ed:command("terminal-tab-close", "Close the focused shell and every pane of it, 
     end
     local i = tiled_at(b)
     if i ~= nil then
-        -- A tab, not a pane: the tile stays and shows the previous
-        -- buffer. With none to show, it closes as a pane would (the
-        -- last view: Flash quits), never leaving no view (review of
-        -- DECISIONS 174).
+        -- A tab, not a pane: the tile stays and shows the previous buffer.
+        -- With none to show, it closes as a pane would (the last view:
+        -- Flash quits), never leaving no view.
         ed:run("goto-previous-buffer")
         -- (The tile may now hold another view, the file's own.)
         local _, now = focused_buffer(ed)

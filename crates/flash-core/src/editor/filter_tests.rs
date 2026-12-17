@@ -1,7 +1,6 @@
-//! Stage 11c-1 T5: the selection filters `|`, `A-|`, `!`, `A-!` and `$`,
-//! and `esc` / `:filter-stop` (DECISIONS 092, 095). The tests answer the
-//! editor's requests by hand: no process runs, and every `FilterDone` is
-//! built here.
+//! The selection filters `|`, `A-|`, `!`, `A-!` and `$`, and `esc` /
+//! `:filter-stop`. The tests answer the editor's requests by hand: no
+//! process runs, and every `FilterDone` is built here.
 
 use std::path::PathBuf;
 
@@ -474,7 +473,7 @@ fn a_truncated_result_applies_nothing() {
 }
 
 #[test]
-fn review_one_output_for_many_selections_is_capped_in_total() {
+fn one_output_for_many_selections_is_capped_in_total() {
     // `!` and `A-!` insert one output at every range: the copies count
     // toward the filter cap together, checked before any copy is made.
     let half = crate::run::FILTER_OUTPUT_CAP / 2;

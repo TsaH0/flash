@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 
+use crate::clipboard;
 use flash_core::{Editor, Effects, OptionId, OptionValue, Request, Text, file, trace};
 use flash_term::{osc52, terminal as term};
 
@@ -139,6 +140,7 @@ pub fn execute(
             let names = list_dirs(&dir);
             Outcome::Done(editor.dir_listed(dir, names))
         }
+        Request::Clipboard { text } if clipboard::write(&text) => Outcome::Done(Effects::default()),
         Request::Clipboard { text } => match osc52::sequence(&text, osc52::MAX_TEXT) {
             Some(seq) => {
                 out.write_all(&seq)?;
@@ -155,9 +157,8 @@ pub fn execute(
     })
 }
 
-/// `:cd` (owner 2026-12-02): makes `path` the process's working directory
-/// (so a relative path opened next is found from it); the directory, `..`
-/// and links resolved.
+/// `:cd`: makes `path` the process's working directory (so a relative path
+/// opened next is found from it); the directory, `..` and links resolved.
 pub fn change_dir(path: &Path) -> Result<PathBuf, String> {
     let dir = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !dir.is_dir() {

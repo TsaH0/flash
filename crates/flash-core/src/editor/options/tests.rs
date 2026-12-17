@@ -81,6 +81,7 @@ fn builtins_are_at_their_constant_ids() {
             (OptionId::GUI_CURSOR_ANIMATION, "gui-cursor-animation"),
             (OptionId::TERMINAL_ESC_TIMEOUT_MS, "terminal-esc-timeout-ms"),
             (OptionId::ECHO_AREA, "echo-area"),
+            (OptionId::NORMAL_SELECTION, "normal-selection"),
         ]
     );
     assert!(
@@ -261,7 +262,7 @@ fn group_pause_and_line_ending_reach_documents() {
     assert_eq!(ed.tab_width().get(), 2);
 }
 
-// ---- owned kinds and string options (Stage 12a T2, DECISIONS 124) ----
+// ---- owned kinds and string options ----
 
 #[test]
 fn a_runtime_choice_option_owns_its_names() {
@@ -414,7 +415,8 @@ fn a_plugin_default_ranks_under_the_user_and_goes_with_its_plugin() {
     assert_eq!(echo(&ed), Some(OptionValue::Bool(false)));
     ed.load_config("c.toml", Some(""));
     assert_eq!(echo(&ed), Some(OptionValue::Bool(true)));
-    ed.set_option_text(Scope::Global, "echo-area", "false").unwrap();
+    ed.set_option_text(Scope::Global, "echo-area", "false")
+        .unwrap();
     assert_eq!(echo(&ed), Some(OptionValue::Bool(false)));
     ed.unset_option(Scope::Global, OptionId::ECHO_AREA).unwrap();
     // The latest plugin's default wins; each goes with its owner.

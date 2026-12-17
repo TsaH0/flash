@@ -1,5 +1,5 @@
 -- The cptui workspace on disk, byte-compatible with the cptui TUI, its
--- Neovim plugin and its Greed plugin (Stage 13e port):
+-- Neovim plugin and its Greed plugin:
 --   <workspace>/[<contest>/]<full-title>/{source, tests/{N.in,N.out,tests.json}, .cptui/problem.toml}
 -- Every function that touches files takes the task's `ed`.
 
@@ -214,9 +214,9 @@ function M.create_problem(ed, task)
     for _, t in ipairs(task.tests or {}) do
         tests[#tests + 1] = { input = t.input or "", expected = t.output or "", kind = "sample" }
     end
-    -- Received again (review of 13e; owner, 2026-11-30, unlike cptui): the
-    -- samples are refreshed, but the user's custom tests and the status
-    -- stay; with no new samples, the old ones stay too.
+    -- Received again (unlike cptui): the samples are refreshed, but the
+    -- user's custom tests and the status stay; with no new samples, the old
+    -- ones stay too.
     if old then
         meta.status = old.status or meta.status
         local fresh = #tests > 0
@@ -359,8 +359,8 @@ function M.list_problems(ed)
         end
         -- A problem does not end the scan: cptui can make the workspace
         -- itself one (for ~/cp/main.cpp), with every other problem inside
-        -- it (owner's report, 2026-12-02). Its tests, solutions and hidden
-        -- directories are still skipped below.
+        -- it. Its tests, solutions and hidden directories are still skipped
+        -- below.
         if depth == 0 then
             return
         end

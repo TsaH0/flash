@@ -1,7 +1,6 @@
-//! What the core keeps for plugins (Stage 12a T4, DECISIONS 126–127):
-//! per-view state that the core owns but never looks into, the owner
-//! acting right now, and which pending work that owner started, so
-//! removing it removes that too.
+//! What the core keeps for plugins: per-view state that the core owns but
+//! never looks into, the owner acting right now, and which pending work
+//! that owner started, so removing it removes that too.
 //!
 //! - **View state:** `(view, owner, key) → Arc<dyn Any>`, at most
 //!   [`MAX_VIEW_KEYS`] keys per view and owner. Gone when the view closes
@@ -38,7 +37,7 @@ pub const MAX_VIEW_KEYS: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewStateError {
     NoView,
-    /// The owner was removed (DECISIONS 122).
+    /// The owner was removed.
     Retired(Owner),
     /// The owner already keeps [`MAX_VIEW_KEYS`] keys on this view.
     TooMany,
@@ -66,10 +65,10 @@ struct Value {
 }
 
 /// What a plugin may do beyond the editor itself, only when the user's
-/// config grants it (`[plugins.<name>] allow = [...]`; owner review of
-/// 12c), or a compiled-in bundled plugin's default does (Stage 13a-2,
-/// design §2). The scoped ones (`fs.*`, `open`, `run`) are checked by
-/// the frontend, which does the I/O, against [`Editor::plugin_grants`].
+/// config grants it (`[plugins.<name>] allow = [...]`), or a compiled-in
+/// bundled plugin's default does. The scoped ones (`fs.*`, `open`, `run`)
+/// are checked by the frontend, which does the I/O, against
+/// [`Editor::plugin_grants`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Capability {
     /// Save a document to its own path.
@@ -80,7 +79,7 @@ pub enum Capability {
     /// The system clipboard.
     Clipboard,
     /// Load, unload and reload plugins, as the user may (`:plugin-panel`'s
-    /// keys; Stage 13a-2).
+    /// keys).
     Plugins,
     /// Files under `dir`: read (list, stat, read), write (create, write,
     /// rename, copy into, remove) or trash.
@@ -89,10 +88,10 @@ pub enum Capability {
     Open { dir: GrantDir },
     /// Run `program` (a name looked up on `PATH`, or an absolute path).
     Run { program: String },
-    /// HTTP requests to `host` (Stage 13d): exact and lowercased, or
-    /// `*.example.com` for its subdomains (not the domain itself).
+    /// HTTP requests to `host`: exact and lowercased, or `*.example.com`
+    /// for its subdomains (not the domain itself).
     Net { host: String },
-    /// Read the secret `name` that `[secrets]` configures (Stage 13d).
+    /// Read the secret `name` that `[secrets]` configures.
     Secret { name: String },
 }
 
@@ -230,7 +229,7 @@ impl Capability {
             "run" => {
                 let plain =
                     !arg.is_empty() && !arg.chars().any(|c| c.is_whitespace() || c.is_control());
-                // A directory of programs (Stage 13b): `./problems/`, `~/bin/`.
+                // A directory of programs: `./problems/`, `~/bin/`.
                 let dir = arg.len() > 1
                     && arg.ends_with('/')
                     && GrantDir::parse(arg.trim_end_matches('/')).is_some();
@@ -253,8 +252,8 @@ impl Capability {
         }
     }
 
-    /// A `run:<dir>/` grant's directory: the programs under it are
-    /// granted (Stage 13b; compiled solutions).
+    /// A `run:<dir>/` grant's directory: the programs under it are granted
+    /// (compiled solutions).
     pub fn run_dir(&self) -> Option<GrantDir> {
         match self {
             Capability::Run { program } if program.len() > 1 && program.ends_with('/') => {
@@ -280,7 +279,7 @@ impl Capability {
     }
 }
 
-/// A secret's name: `[a-z0-9-]+`, at most 64 bytes (Stage 13d).
+/// A secret's name: `[a-z0-9-]+`, at most 64 bytes.
 pub fn valid_secret_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -289,8 +288,7 @@ pub fn valid_secret_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Where `[secrets]` says a secret's value is (Stage 13d D1): never the
-/// value itself.
+/// Where `[secrets]` says a secret's value is: never the value itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretSource {
     /// An environment variable.
@@ -303,12 +301,11 @@ pub enum SecretSource {
 #[derive(Clone)]
 pub(crate) struct PluginState {
     acting: Owner,
-    /// What the user's config grants each plugin, by name, for the file
-    /// it names (`[plugins.<name>] path = "…" allow = [...]`; owner review
-    /// of 12c).
+    /// What the user's config grants each plugin, by name, for the file it
+    /// names (`[plugins.<name>] path = "…" allow = [...]`).
     pub(crate) grants: HashMap<String, Grant>,
     /// The compiled-in bundled plugins' default grants, by name (only the
-    /// app sets them; Stage 13a-2).
+    /// app sets them).
     bundled: HashMap<String, Vec<Capability>>,
     /// Cross-plugin shared string variables (e.g. active Jupyter kernel or
     /// Colab runtime), bounded to 256 keys.
@@ -323,7 +320,10 @@ pub(crate) struct PluginState {
     /// `[plugins] enabled = [...]`: bundled plugins off by default that
     /// the config turns on.
     pub(crate) enabled: Vec<String>,
-    /// `[secrets]`: where each secret is (Stage 13d).
+    /// `[plugins] only = [...]`: the bundled plugins to run, if the config
+    /// lists them, in its order.
+    pub(crate) only: Option<Vec<String>>,
+    /// `[secrets]`: where each secret is.
     pub(crate) secrets: HashMap<String, SecretSource>,
     /// The file each plugin was loaded from, as its host reports it: a
     /// grant applies only to the file it names.
@@ -352,6 +352,7 @@ impl Default for PluginState {
             disabled: Vec::new(),
             off_by_default: Vec::new(),
             enabled: Vec::new(),
+            only: None,
             secrets: HashMap::new(),
             sources: HashMap::new(),
             views: SecondaryMap::new(),
@@ -386,8 +387,7 @@ impl Editor {
 
     /// Makes `owner` the one acting and returns the one that was: for the
     /// plugin host's service calls, which run as their provider and give
-    /// the caller back after (Stage 13c). Prefer
-    /// [`acting_as`](Self::acting_as).
+    /// the caller back after. Prefer [`acting_as`](Self::acting_as).
     pub fn set_acting(&mut self, owner: Owner) -> Owner {
         std::mem::replace(&mut self.plugins.acting, owner)
     }
@@ -515,9 +515,9 @@ impl Editor {
         self.remove_toasts(owner);
         self.remove_segments(owner);
         self.remove_ui_providers(owner);
+        self.remove_modal_hooks(owner);
         self.remove_node_asks(owner);
-        // An accept it queued on another's picker goes too (owner review
-        // of 12c).
+        // An accept it queued on another's picker goes too.
         if self
             .picker_accept_owed
             .is_some_and(|(_, _, by)| by == owner)
@@ -556,14 +556,23 @@ impl Editor {
     }
 
     /// Whether bundled plugin `name` is off: the config disables it
-    /// (`[plugins] disabled = [...]`), or it is off by default and the
-    /// config does not enable it (`[plugins] enabled = [...]`). Disabling
-    /// wins over enabling.
+    /// (`[plugins] disabled = [...]`), or lists the plugins to run
+    /// (`only = [...]`) without it, or, with no such list, it is off by
+    /// default and the config does not enable it (`enabled = [...]`).
     pub fn plugin_disabled(&self, name: &str) -> bool {
         let state = &self.plugins;
-        state.disabled.iter().any(|d| d == name)
-            || (state.off_by_default.iter().any(|n| n == name)
-                && !state.enabled.iter().any(|e| e == name))
+        let has = |list: &[String]| list.iter().any(|n| n == name);
+        has(&state.disabled)
+            || match &state.only {
+                Some(only) => !has(only),
+                None => has(&state.off_by_default) && !has(&state.enabled),
+            }
+    }
+
+    /// The plugins `[plugins] only = [...]` lists, in its order, if the
+    /// config has it.
+    pub fn only_plugins(&self) -> Option<&[String]> {
+        self.plugins.only.as_deref()
     }
 
     /// What plugin `owner` may do: the config's grant for its name and
@@ -609,7 +618,7 @@ impl Editor {
         }
     }
 
-    /// Where `[secrets]` says secret `name` is (Stage 13d).
+    /// Where `[secrets]` says secret `name` is.
     pub fn secret_source(&self, name: &str) -> Option<&SecretSource> {
         self.plugins.secrets.get(name)
     }
@@ -653,10 +662,10 @@ impl Editor {
         }
     }
 
-    /// The body of a lazy plugin's stub command (Stage 13a-2, design §1):
-    /// asks the frontend to load plugin `name`, then run `command` with
-    /// this context. Queued as a plugin request, so the load happens where
-    /// plugin requests are served, before the next key.
+    /// The body of a lazy plugin's stub command: asks the frontend to load
+    /// plugin `name`, then run `command` with this context. Queued as a
+    /// plugin request, so the load happens where plugin requests are
+    /// served, before the next key.
     pub fn activate_plugin(
         &mut self,
         name: &str,
@@ -736,8 +745,7 @@ impl Editor {
         if value.is_empty() {
             self.plugins.global_vars.remove(key);
         } else {
-            if !self.plugins.global_vars.contains_key(key)
-                && self.plugins.global_vars.len() >= 256
+            if !self.plugins.global_vars.contains_key(key) && self.plugins.global_vars.len() >= 256
             {
                 return Err("global var limit (256) reached");
             }
@@ -782,13 +790,20 @@ impl Editor {
         if !self.documents.contains_key(doc) {
             return Err(super::EditorError::NoSuchDocument(doc));
         }
-        self.plugins.save_filters.insert(doc, (owner, Arc::new(filter)));
+        self.plugins
+            .save_filters
+            .insert(doc, (owner, Arc::new(filter)));
         Ok(())
     }
 
     /// Ends `owner`'s claim on `doc`'s saves (another owner's stays).
     pub fn release_saves(&mut self, doc: DocumentId, owner: Owner) {
-        if self.plugins.save_filters.get(doc).is_some_and(|(o, _)| *o == owner) {
+        if self
+            .plugins
+            .save_filters
+            .get(doc)
+            .is_some_and(|(o, _)| *o == owner)
+        {
             self.plugins.save_filters.remove(doc);
         }
     }

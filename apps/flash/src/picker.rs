@@ -1,6 +1,5 @@
-//! The picker worker (Stage 11c-2, DECISIONS 103): one thread that ranks
-//! picker items, walks the files for a files picker and reads file
-//! previews, off the main thread.
+//! The picker worker: one thread that ranks picker items, walks the files
+//! for a files picker and reads file previews, off the main thread.
 //!
 //! Each job kind has a latest-wins slot. The thread runs a waiting match
 //! first, then a waiting preview, and only then the walk's next batch (at
@@ -117,8 +116,7 @@ struct Slots {
     woken: bool,
     closed: bool,
     /// Set by newer work (a query's match, another preview, a walk): a
-    /// preview being highlighted stops, so it never delays them (review
-    /// of 13e).
+    /// preview being highlighted stops, so it never delays them.
     cancel: Arc<std::sync::atomic::AtomicBool>,
     /// The preview to highlight again once the newer work is done.
     again: Option<(PreviewJob, Preview)>,
@@ -269,7 +267,7 @@ fn preview_work(
 
 /// `preview`'s highlights in `language`, unless `cancel` is set while it
 /// runs: none for no language, a placeholder, or text over
-/// [`PREVIEW_HIGHLIGHT_MAX_BYTES`] (Stage 13e).
+/// [`PREVIEW_HIGHLIGHT_MAX_BYTES`].
 pub fn preview_syntax(
     syntax: &mut flash_syntax::Syntax,
     language: Option<&std::sync::Arc<str>>,
@@ -337,8 +335,8 @@ pub fn read_preview(path: &Path) -> Preview {
 
 /// How long a walk's files are gathered and sorted before the first are
 /// listed. A walk that ends within it (some 250,000 files at the measured
-/// rate) lists in the sequential walk's order; a longer one lists its
-/// first part so, and the rest as the threads find it (DECISIONS 177).
+/// rate) lists in the sequential walk's order; a longer one lists its first
+/// part so, and the rest as the threads find it.
 const SORT_BUDGET: Duration = Duration::from_millis(200);
 
 /// A walk under way on the thread.
@@ -521,8 +519,8 @@ impl PickerWorker {
 fn work(shared: &Shared, wake: &dyn Fn() -> bool, item_limit: usize) {
     let (lock, ready) = &**shared;
     let mut walking: Option<Listing> = None;
-    // Previews are highlighted here (Stage 13e): a parser of its own, its
-    // queries compiled on first use.
+    // Previews are highlighted here: a parser of its own, its queries
+    // compiled on first use.
     let mut syntax = flash_syntax::Syntax::new();
     loop {
         let next = {
@@ -826,9 +824,8 @@ mod tests {
         assert_eq!(items[1].label, "sub/b.rs");
     }
 
-    /// The walk runs on several threads, but lists in the sequential
-    /// walk's order (each directory by name, depth first) every time
-    /// (review of the performance patch, 2026-12-03).
+    /// The walk runs on several threads, but lists in the sequential walk's
+    /// order (each directory by name, depth first) every time.
     #[test]
     fn a_parallel_walk_lists_in_the_sequential_walks_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -981,8 +978,8 @@ mod tests {
         assert_eq!((done.picker, done.path), (PickerId(3), path));
     }
 
-    /// Stage 13e: a preview is highlighted in its language, here, with the
-    /// real grammars; none for no language, a placeholder or a large text.
+    /// A preview is highlighted in its language, here, with the real
+    /// grammars; none for no language, a placeholder or a large text.
     #[test]
     fn a_preview_is_highlighted_in_its_language() {
         let mut syntax = flash_syntax::Syntax::new();
@@ -1006,7 +1003,7 @@ mod tests {
         assert!(preview_syntax(&mut syntax, Some(&unknown), &text, &never).is_none());
     }
 
-    /// Review of 13e: newer work cuts a preview's highlighting short. The
+    /// Regression: newer work cuts a preview's highlighting short. The
     /// file's text is handed over at once, unhighlighted, and highlighted
     /// again after; a second cut hands nothing over twice.
     #[test]

@@ -9,8 +9,8 @@
 // it (Helix removes at the block's smallest indent); no `#` fallback for
 // a language without a token. The full licence is in LICENSES/MPL-2.0.txt.
 
-//! Line comment toggles (Stage 11b-2): `C-c`, `space c` (class P: line
-//! comments only) and `space A-c`. DECISIONS 083.
+//! Line comment toggles: `C-c`, `space c` (class P: line comments only) and
+//! `space A-c`.
 
 use super::builtin::{Body, on_view};
 use super::{DocumentId, Editor, Effects, ViewId};

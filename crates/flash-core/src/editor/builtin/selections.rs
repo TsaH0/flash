@@ -1,9 +1,8 @@
-//! Stage 11b-1 T4: selection keys (`A-; A-: A-minus A-_ A-x A-, A-( A-)
-//! C A-C * A-*`), as Helix 25.07.1 (`commands.rs.txt`
-//! `flip_selections`, `ensure_selections_forward`, `merge_*`,
-//! `shrink_to_line_bounds`, `remove_primary_selection`,
-//! `reorder_selection_contents`, `copy_selection_on_line`,
-//! `search_selection_impl`).
+//! Selection keys (`A-; A-: A-minus A-_ A-x A-, A-( A-) C A-C * A-*`), as
+//! Helix 25.07.1 (`helix-term/src/commands.rs` `flip_selections`,
+//! `ensure_selections_forward`, `merge_*`, `shrink_to_line_bounds`,
+//! `remove_primary_selection`, `reorder_selection_contents`,
+//! `copy_selection_on_line`, `search_selection_impl`).
 
 use super::super::mode;
 use super::super::{Editor, Effects, ViewId};
@@ -20,14 +19,9 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn char_at(text: &Text, pos: usize) -> Option<char> {
-    let (chunk, start) = text.chunk_containing(pos)?;
-    chunk.get(pos - start..)?.chars().next()
-}
-
 fn char_before(text: &Text, pos: usize) -> Option<char> {
     (pos > 0)
-        .then(|| char_at(text, text.floor_char_boundary(pos - 1)))
+        .then(|| text.char_at(text.floor_char_boundary(pos - 1)))
         .flatten()
 }
 
@@ -173,7 +167,7 @@ impl Editor {
         for (index, &r) in sel.ranges().iter().enumerate() {
             let is_primary = index == sel.primary_index();
             // Head exclusive: the range's last grapheme is its cursor. A
-            // point is copied as a point (backlog B25).
+            // point is copied as a point.
             let point = r.is_empty();
             let (head, anchor) = if point {
                 (r.head(), r.head())
@@ -247,13 +241,13 @@ impl Editor {
                 continue;
             };
             let starts = boundaries
-                && char_at(text, r.start()).is_some_and(is_word)
+                && text.char_at(r.start()).is_some_and(is_word)
                 && !char_before(text, r.start()).is_some_and(is_word);
             let ends = boundaries
                 && r.end() > 0
                 && r.end() < text.byte_len()
                 && char_before(text, r.end()).is_some_and(is_word)
-                && !char_at(text, r.end()).is_some_and(is_word);
+                && !text.char_at(r.end()).is_some_and(is_word);
             let part = format!(
                 "{}{}{}",
                 if starts { "\\b" } else { "" },
@@ -269,8 +263,7 @@ impl Editor {
             Ok(m) => m,
             Err(e) => return self.notify(e),
         };
-        // The register first: a refused write leaves the search as it was
-        // (backlog B13).
+        // The register first: a refused write leaves the search as it was.
         if register != '/'
             && let Err(e) = self.write_register(register, vec![pattern.clone()])
         {

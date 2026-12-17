@@ -5,7 +5,7 @@
 use std::num::NonZeroU8;
 use std::time::Instant;
 
-use flash_core::theme::{Attributes, Color};
+use flash_core::theme::{Attributes, Color, Style};
 use flash_core::width::grapheme_width;
 use flash_core::{Editor, ToastBorder, ToastIcons, ToastLevel, ToastPosition};
 use flash_term::emit::{CursorState, Shape};
@@ -14,12 +14,56 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::atlas::{CellMetrics, GlyphAtlas};
 use crate::color::{
-    ACCENT_CYAN_SRGB, ACCENT_GREEN_SRGB, ACCENT_RED_SRGB, ACCENT_SRGB, ACCENT_YELLOW_SRGB,
-    DEFAULT_BG_SRGB, DEFAULT_FG_SRGB, GuiPalette, color_to_srgb, mix_rgba, resolve_bg, resolve_fg,
-    rgba_from_srgb, with_alpha,
+    ACCENT_GREEN_SRGB, ACCENT_RED_SRGB, ACCENT_SRGB, ACCENT_YELLOW_SRGB, DEFAULT_BG_SRGB,
+    DEFAULT_FG_SRGB, GuiPalette, color_to_srgb, mix_rgba, resolve_bg, resolve_fg, rgba_from_srgb,
+    with_alpha,
 };
 use crate::cursor::SmoothCursor;
 use crate::gpu::{GlyphInstance, QuadInstance};
+
+/// The cursor's colors: its fill, and the text in a block cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CursorColors {
+    fill: [u8; 3],
+    text: [u8; 3],
+}
+
+/// The theme's `ui.cursor`; what it leaves out is the page's colors
+/// swapped, as a terminal's cursor.
+fn cursor_colors(style: Style, default_fg: [u8; 3], default_bg: [u8; 3]) -> CursorColors {
+    let (fill, text) = if style.attributes.contains(Attributes::REVERSE) {
+        (style.fg, style.bg)
+    } else {
+        (style.bg, style.fg)
+    };
+    CursorColors {
+        fill: color_to_srgb(fill, default_fg),
+        text: color_to_srgb(text, default_bg),
+    }
+}
+
+/// Cells the cursor covers: a block or an underline is as wide as the
+/// character it is on.
+fn cursor_cells(grid: &Grid, c: CursorState) -> u16 {
+    if c.y >= grid.height() || c.x >= grid.width() {
+        return 1;
+    }
+    let after = &grid.row(c.y)[usize::from(c.x) + 1..];
+    1 + after.iter().take_while(|c| c.is_continuation()).count() as u16
+}
+
+/// The cursor's rectangle in `cell`; `cw` is one cell's width. Whole pixels
+/// for the thin shapes, so that their edges are sharp.
+fn cursor_rect(shape: Shape, [x, y, w, h]: [f32; 4], cw: f32) -> [f32; 4] {
+    match shape {
+        Shape::Block => [x, y, w, h],
+        Shape::Bar => [x.round(), y, (cw * 0.15).round().max(2.0), h],
+        Shape::Underline => {
+            let t = (h * 0.08).round().max(2.0);
+            [x, (y + h).round() - t, w, t]
+        }
+    }
+}
 
 /// Display cells of one grapheme in UI overlays (control chars take 1 cell).
 #[inline]
@@ -122,8 +166,8 @@ fn flat_status_row(editor: &flash_core::Editor, rows: u16) -> Option<u16> {
     if rows == 0 || editor.echo_area() {
         return None;
     }
-    let minibuffer_picker = editor.picker().is_some()
-        && editor.picker_appearance().is_some_and(|a| a.minibuffer());
+    let minibuffer_picker =
+        editor.picker().is_some() && editor.picker_appearance().is_some_and(|a| a.minibuffer());
     let minibuffer_prompt = editor
         .prompt()
         .and_then(|p| editor.cmdline_appearance(p))
@@ -226,7 +270,10 @@ impl SceneBuilder {
 
     /// Rebuilds the GPU scene for the current frame. Returns `true` if cursor
     /// spring animation is still active and needs another frame.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "drawing needs the geometry, the style and the atlas"
+    )]
     pub fn build(
         &mut self,
         editor: &Editor,
@@ -248,7 +295,10 @@ impl SceneBuilder {
         self.build_once(editor, grid, grid_cursor, viewport, atlas, queue, now)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "drawing needs the geometry, the style and the atlas"
+    )]
     fn build_once(
         &mut self,
         editor: &Editor,
@@ -378,7 +428,42 @@ impl SceneBuilder {
                     sbg,
                 ));
             }
+        }
 
+        // 2. The cursor: over the cells' backgrounds, under the text. The
+        // picker's query and the prompt have it too: they are in the grid.
+        let cursor_cell = cursor_colors(ui.cursor, default_fg, default_bg);
+        let mut animating = false;
+        if let Some(c) = grid_cursor {
+            let cells = cursor_cells(grid, c);
+            let [x, y, w, h] = cursor_rect(
+                c.shape,
+                [
+                    ox + f32::from(c.x) * cw,
+                    oy + f32::from(c.y) * ch,
+                    cw * f32::from(cells),
+                    ch,
+                ],
+                cw,
+            );
+            let color = rgba_from_srgb(cursor_cell.fill, 1.0);
+            self.cursor
+                .set_enabled(self.allow_animate && editor.gui_cursor_animation());
+            self.cursor.set_target_at([x, y, w, h], (cw, ch), now);
+            animating = self.cursor.step(now);
+            if let Some(corners) = self.cursor.trail() {
+                self.base_quads.push(QuadInstance::polygon(corners, color));
+            }
+            self.base_quads.push(QuadInstance::solid(x, y, w, h, color));
+        } else {
+            self.cursor.reset();
+        }
+        let block_cursor = grid_cursor.filter(|c| c.shape == Shape::Block);
+
+        for y in 0..rows {
+            let row = grid.row(y);
+            let py = oy + y as f32 * ch;
+            let is_status = flat_row == Some(y);
             for x in 0..cols {
                 let cell = &row[usize::from(x)];
                 if cell.is_continuation() {
@@ -394,7 +479,9 @@ impl SceneBuilder {
                 }
 
                 let px = ox + x as f32 * cw;
-                let fg = if is_status {
+                let fg = if block_cursor.is_some_and(|c| (c.x, c.y) == (x, y)) {
+                    rgba_from_srgb(cursor_cell.text, 1.0)
+                } else if is_status {
                     let (fg, bg) = status_cell_colors(cell.style, default_fg, default_bg);
                     rgba_from_srgb(flat_status_fg(fg, bg, palette.surface), 1.0)
                 } else {
@@ -458,50 +545,6 @@ impl SceneBuilder {
             ));
         }
 
-        // 2. Neovide-style smooth animated cursor on the editor canvas.
-        let mut animating = false;
-        // The picker's query and the prompt have it too: they are in the grid.
-        if let Some(c) = grid_cursor {
-            let cx = ox + f32::from(c.x) * cw;
-            let cy = oy + f32::from(c.y) * ch;
-            let (target, cursor_srgb, fill_alpha, border_w, glow_blur) = match c.shape {
-                Shape::Block => ([cx, cy, cw, ch], ACCENT_SRGB, 0.28, 1.5, 9.0),
-                Shape::Bar => (
-                    [cx, cy + 1.0, (cw * 0.22).max(2.2), ch - 2.0],
-                    ACCENT_CYAN_SRGB,
-                    0.96,
-                    0.0,
-                    6.0,
-                ),
-                Shape::Underline => (
-                    [cx, cy + ch - 2.5, cw, 2.5],
-                    ACCENT_YELLOW_SRGB,
-                    0.95,
-                    0.0,
-                    5.0,
-                ),
-            };
-            self.cursor
-                .set_enabled(self.allow_animate && editor.gui_cursor_animation());
-            self.cursor.set_target_at(target, (cw, ch), now);
-            animating = self.cursor.step(now);
-            let rect = self.cursor.rect();
-            let cursor_col = rgba_from_srgb(cursor_srgb, fill_alpha);
-            let cursor_border = rgba_from_srgb(cursor_srgb, 0.94);
-            self.base_quads.push(QuadInstance::panel(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                cursor_col,
-                cursor_border,
-                3.0,
-                border_w,
-                glow_blur,
-                0.34,
-            ));
-        }
-
         // 3. Floating Toasts (rounded notification cards, below the top padding).
         if !editor.toasts().is_empty() {
             self.draw_floating_toasts(
@@ -529,20 +572,27 @@ impl SceneBuilder {
         let cy = (y + (h - t) * 0.5).round();
         let (right, bottom) = (x + w, y + h);
         if arms & LEFT != 0 {
-            self.base_quads.push(QuadInstance::solid(x, cy, cx + t - x, t, color));
+            self.base_quads
+                .push(QuadInstance::solid(x, cy, cx + t - x, t, color));
         }
         if arms & RIGHT != 0 {
-            self.base_quads.push(QuadInstance::solid(cx, cy, right - cx, t, color));
+            self.base_quads
+                .push(QuadInstance::solid(cx, cy, right - cx, t, color));
         }
         if arms & UP != 0 {
-            self.base_quads.push(QuadInstance::solid(cx, y, t, cy + t - y, color));
+            self.base_quads
+                .push(QuadInstance::solid(cx, y, t, cy + t - y, color));
         }
         if arms & DOWN != 0 {
-            self.base_quads.push(QuadInstance::solid(cx, cy, t, bottom - cy, color));
+            self.base_quads
+                .push(QuadInstance::solid(cx, cy, t, bottom - cy, color));
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "drawing needs the geometry, the style and the atlas"
+    )]
     fn draw_bordered_card(
         &mut self,
         x: f32,
@@ -588,7 +638,10 @@ impl SceneBuilder {
 
     /// Renders floating notification toast cards at the configured `toast-position`,
     /// with severity icon badges, optional titles, and configurable borders.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "drawing needs the geometry, the style and the atlas"
+    )]
     fn draw_floating_toasts(
         &mut self,
         editor: &Editor,
@@ -759,7 +812,10 @@ impl SceneBuilder {
 
 /// Draws a single-line string into `glyphs` using display column widths,
 /// sanitizing control chars and returning the final `x` position.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "drawing needs the geometry, the style and the atlas"
+)]
 fn draw_str_overlay(
     glyphs: &mut Vec<GlyphInstance>,
     atlas: &mut GlyphAtlas,
@@ -827,7 +883,47 @@ fn draw_str_overlay(
 
 #[cfg(test)]
 mod tests {
-    use super::{overlay_cells, overlay_fits, overlay_symbol, overlay_width};
+    use flash_core::theme::{Attributes, Color, Style};
+    use flash_term::emit::Shape;
+
+    use super::{
+        CursorColors, cursor_colors, cursor_rect, overlay_cells, overlay_fits, overlay_symbol,
+        overlay_width,
+    };
+
+    #[test]
+    fn the_cursor_takes_the_themes_colors() {
+        let (fg, bg) = ([200; 3], [10; 3]);
+        let themed = Style {
+            fg: Color::Rgb(1, 2, 3),
+            bg: Color::Rgb(4, 5, 6),
+            ..Style::default()
+        };
+        let want = CursorColors {
+            fill: [4, 5, 6],
+            text: [1, 2, 3],
+        };
+        assert_eq!(cursor_colors(themed, fg, bg), want);
+        // Without colors, and as plain reverse video: the page's, swapped.
+        let swapped = CursorColors { fill: fg, text: bg };
+        assert_eq!(cursor_colors(Style::default(), fg, bg), swapped);
+        let reverse = Style {
+            attributes: Attributes::REVERSE,
+            ..Style::default()
+        };
+        assert_eq!(cursor_colors(reverse, fg, bg), swapped);
+    }
+
+    #[test]
+    fn a_block_cursor_fills_its_cell() {
+        let cell = [30.5, 40.0, 10.0, 24.0];
+        assert_eq!(cursor_rect(Shape::Block, cell, 10.0), cell);
+        assert_eq!(cursor_rect(Shape::Bar, cell, 10.0), [31.0, 40.0, 2.0, 24.0]);
+        assert_eq!(
+            cursor_rect(Shape::Underline, cell, 10.0),
+            [30.5, 62.0, 10.0, 2.0]
+        );
+    }
 
     #[test]
     fn overlay_widths_are_display_cells() {
@@ -899,8 +995,19 @@ mod chrome_tests {
 
     #[test]
     fn the_chrome_is_a_cell_of_padding_with_no_title_bar() {
-        let m = CellMetrics { width: 9.6, height: 24.0, baseline: 17.0, font_size: 15.0 };
-        assert_eq!(Chrome::for_metrics(m), Chrome { left: 10.0, top: 10.0 });
+        let m = CellMetrics {
+            width: 9.6,
+            height: 24.0,
+            baseline: 17.0,
+            font_size: 15.0,
+        };
+        assert_eq!(
+            Chrome::for_metrics(m),
+            Chrome {
+                left: 10.0,
+                top: 10.0
+            }
+        );
     }
 
     #[test]

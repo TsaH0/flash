@@ -1,4 +1,4 @@
-//! Search and replace (PLAN Stage 7b).
+//! Search and replace.
 //!
 //! `/` and `?` open a prompt; as it is typed, the next (or previous) match
 //! from where the search started is selected, wrapping around the text.
@@ -141,8 +141,7 @@ pub(crate) struct Search {
     again: Option<Again>,
 }
 
-/// The rest of a counted `n`/`N` (Helix repeats the search `count`
-/// times; backlog B27).
+/// The rest of a counted `n`/`N` (Helix repeats the search `count` times).
 #[derive(Debug, Clone)]
 struct Again {
     view: ViewId,
@@ -163,10 +162,9 @@ struct Run {
     repeat: usize,
 }
 
-/// A selection to put back, with the revision it is valid for: other
-/// panes may edit the document meanwhile, so it is mapped forward before
-/// it is restored (a review on `stage-11b`: unmapped offsets selected
-/// other text).
+/// A selection to put back, with the revision it is valid for: other panes
+/// may edit the document meanwhile, so it is mapped forward before it is
+/// restored (unmapped offsets selected other text).
 #[derive(Debug, Clone)]
 struct Origin {
     selection: Selection,
@@ -188,15 +186,14 @@ struct Pending {
     view: ViewId,
     extend: bool,
     /// An incremental search: the selection from before the prompt, put
-    /// back if nothing matches. It is the search's own, so Enter before
-    /// the result arrives (which closes the prompt) still restores it (a
-    /// review on `stage-11b`: the no-match result left the previous match
-    /// selected).
+    /// back if nothing matches. It is the search's own, so Enter before the
+    /// result arrives (which closes the prompt) still restores it (the
+    /// no-match result left the previous match selected).
     restore: Option<Origin>,
     /// The view's [`selection_version`](crate::Document::selection_version)
-    /// when the search started: if the user has moved the selection
-    /// since, the result is dropped (a review on `stage-11b`: a late match
-    /// replaced the selection `l` had made, so the next `d` deleted it).
+    /// when the search started: if the user has moved the selection since,
+    /// the result is dropped (a late match replaced the selection `l` had
+    /// made, so the next `d` deleted it).
     version: u64,
     /// The pattern searched for (a register's for `" x n`), its
     /// direction, and how many more times to search after this one.
@@ -273,7 +270,7 @@ impl Editor {
             self.search.matcher = None;
             return self.restore(view, origin);
         }
-        match Matcher::new(&self.search.typed) {
+        match self.search_matcher(&self.search.typed) {
             Ok(m) => {
                 self.search.pattern = self.search.typed.clone();
                 self.search.matcher = Some(m.clone());
@@ -311,7 +308,7 @@ impl Editor {
         {
             return None;
         }
-        Matcher::new(input).err().map(|e| e.to_string())
+        self.search_matcher(input).err().map(|e| e.to_string())
     }
 
     /// The search prompt closed: `accept` keeps the match, else the
@@ -338,11 +335,10 @@ impl Editor {
     }
 
     /// `n` (or `N` with `reverse`): the next match of the current pattern
-    /// from the primary selection, `count` times; with `extend`, each
-    /// added as a new primary selection. A register selected with `"x`
-    /// holds the pattern for this repeat only (Helix's
-    /// `search_next_or_prev_impl`; backlog B27, B28); `/` is the current
-    /// search.
+    /// from the primary selection, `count` times; with `extend`, each added
+    /// as a new primary selection. A register selected with `"x` holds the
+    /// pattern for this repeat only (Helix's `search_next_or_prev_impl`);
+    /// `/` is the current search.
     pub(crate) fn search_next(
         &mut self,
         view: ViewId,
@@ -359,7 +355,7 @@ impl Editor {
                 let Some(pattern) = values.first() else {
                     return self.notify(format_args!("register {register} is empty"));
                 };
-                match Matcher::new(pattern) {
+                match self.search_matcher(pattern) {
                     Ok(m) => m,
                     Err(e) => return self.notify(format_args!("invalid regex: {e}")),
                 }
@@ -417,7 +413,7 @@ impl Editor {
                 break;
             };
             // A replay searches inline, so `n` in a macro selects before
-            // the next key (Stage 11b-1 T6).
+            // the next key.
             if job.text.byte_len() < INLINE_MAX || self.replaying() {
                 fx = fx.or(self.apply_search(job.run()));
                 next = self.search.again.take().and_then(|a| self.run_again(a));
@@ -554,7 +550,12 @@ impl Editor {
         let Some(current) = self.selection(view).cloned() else {
             return Effects::default();
         };
-        let range = Range::new(span.start, span.end);
+        // A normal mode of cursors goes to the match's start.
+        let range = if self.cursor_only(view) {
+            Range::point(span.start)
+        } else {
+            Range::new(span.start, span.end)
+        };
         let next = if pending.extend {
             current.with_range(range)
         } else {
@@ -692,8 +693,8 @@ fn parse_substitution(spec: &str) -> Option<(String, String)> {
         if escaped {
             if c == '\\' && parts.len() == 2 {
                 // In the replacement, `\\` is one backslash: the regex
-                // crate's replacement syntax takes `\` literally (Stage 10b
-                // #14). In the pattern it stays the regex escape.
+                // crate's replacement syntax takes `\` literally.
+                // In the pattern it stays the regex escape.
                 parts.last_mut()?.push('\\');
             } else if c != delim {
                 parts.last_mut()?.push('\\');
@@ -720,10 +721,9 @@ fn parse_substitution(spec: &str) -> Option<(String, String)> {
         3 => (parts[0].clone(), parts[1].clone(), parts[2].clone()),
         _ => return None,
     };
-    // A leading `\v` (vim's very-magic) is accepted and dropped: the
-    // regex syntax already behaves that way, and in it `\v` is a vertical
-    // tab (owner, PLAN Stage 11; `space v`). Elsewhere it keeps that
-    // meaning.
+    // A leading `\v` (vim's very-magic) is accepted and dropped: the regex
+    // syntax already behaves that way, and in it `\v` is a vertical tab
+    // (`space v`). Elsewhere it keeps that meaning.
     let pattern = pattern
         .strip_prefix("\\v")
         .map_or(pattern.clone(), str::to_owned);

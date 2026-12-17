@@ -1,5 +1,5 @@
-//! Markers (PLAN Stage 8): ranges of a document's text that follow its
-//! edits, for diagnostics, plugin annotations, and decorations.
+//! Markers: ranges of a document's text that follow its edits, for
+//! diagnostics, plugin annotations, and decorations.
 //!
 //! A marker has an ID, a range `start..=end` in bytes (`start <= end`,
 //! both char boundaries), a gravity per end, what happens when its text
@@ -19,16 +19,16 @@
 //! - If the ends cross (only possible when both lie in one edit, e.g. an
 //!   empty marker with `start: After, end: Before` at an insertion), the
 //!   end moves to the start: the marker is empty at the start's image.
-//! - [`OnDelete::Invalidate`]: a marker is removed when the change
-//!   deletes all of its text: a non-empty marker whose range lies inside
-//!   one deleted run, or an empty one strictly inside one (the characters
-//!   on both sides of it deleted). [`OnDelete::Collapse`] markers stay,
-//!   empty, at the image of their start, even when new text replaces the
-//!   deleted text (Stage 8 review F2).
+//! - [`OnDelete::Invalidate`]: a marker is removed when the change deletes
+//!   all of its text: a non-empty marker whose range lies inside one
+//!   deleted run, or an empty one strictly inside one (the characters on
+//!   both sides of it deleted). [`OnDelete::Collapse`] markers stay, empty,
+//!   at the image of their start, even when new text replaces the deleted
+//!   text.
 //! - Undo maps markers through the inverse change like any other commit;
 //!   it does not bring back removed markers or restore earlier ranges.
 //!
-//! # Storage (Phase B, DECISIONS 055)
+//! # Storage
 //!
 //! Markers sorted by `(start, end, id)` and cut into chunks of 256 to
 //! 512. Each chunk stores positions relative to its own `delta`. An edit
@@ -65,10 +65,10 @@ new_key_type! {
 /// A marker. It names a marker of one store (one document): each store
 /// takes a process-unique tag when its first marker is added, and an ID
 /// resolves only in the store whose tag it carries, so a handle from one
-/// document never finds a marker of another. IDs are not reused while
-/// the store lives. A cloned store (a cloned document) takes a new tag,
-/// so markers added to the copy and to the original never share an ID;
-/// IDs from the original do not resolve in the copy (Stage 8 review F3).
+/// document never finds a marker of another. IDs are not reused while the
+/// store lives. A cloned store (a cloned document) takes a new tag, so
+/// markers added to the copy and to the original never share an ID; IDs
+/// from the original do not resolve in the copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MarkerId {
     store: u64,
@@ -103,16 +103,16 @@ impl Namespace {
 pub struct ScopeId(pub(crate) u32);
 
 /// A sign: one character drawn in the sign column of its marker's start
-/// line (Stage 13c).
+/// line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sign {
     pub ch: char,
     pub scope: ScopeId,
 }
 
-/// What a marker draws besides its range's decoration (Stage 13c): a
-/// sign, its start line's background, and text after that line's end.
-/// Kept beside the marker, dropped with it.
+/// What a marker draws besides its range's decoration: a sign, its start
+/// line's background, and text after that line's end. Kept beside the
+/// marker, dropped with it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Decor {
     pub sign: Option<Sign>,
@@ -147,9 +147,9 @@ pub struct MarkerSpec {
     pub data: u64,
     /// Drawn in this scope's style, if any.
     pub decoration: Option<ScopeId>,
-    /// A commit that changes text inside its range is refused (Stage 13c:
-    /// a commit buffer's header, a REPL's prompt). Text inserted at
-    /// either end is allowed.
+    /// A commit that changes text inside its range is refused (a commit
+    /// buffer's header, a REPL's prompt). Text inserted at either end is
+    /// allowed.
     pub read_only: bool,
 }
 
@@ -324,10 +324,10 @@ pub struct Markers {
     groups: Vec<Group>,
     /// Scratch: the chunks an edit touched.
     touched: Vec<ChunkKey>,
-    /// Decorations beside markers, and how many have a sign (Stage 13c).
+    /// Decorations beside markers, and how many have a sign.
     decor: std::collections::HashMap<Key, Decor>,
     signs: usize,
-    /// The read-only markers (Stage 13c).
+    /// The read-only markers.
     read_only: std::collections::HashSet<Key>,
 }
 
@@ -445,11 +445,10 @@ impl Markers {
         Ok(self.id(key))
     }
 
-    /// Adds many markers: all, or none if any range is invalid. When
-    /// every new marker sorts after every marker already here (output
-    /// appended at the end, Stage 11c-1), they are appended: O(new log
-    /// new + chunk size). Otherwise the store is rebuilt: O((markers +
-    /// new) log(markers + new)).
+    /// Adds many markers: all, or none if any range is invalid. When every
+    /// new marker sorts after every marker already here (output appended at
+    /// the end), they are appended: O(new log new + chunk size). Otherwise
+    /// the store is rebuilt: O((markers + new) log(markers + new)).
     pub fn add_all(
         &mut self,
         text: &Text,

@@ -226,7 +226,7 @@ fn only_wanted_kinds_are_queued() {
     assert!(ed.hooks.queue.is_empty());
 }
 
-// ---- Stage 13a-1 T1: filters matched in Rust ----
+// ---- filters matched in Rust ----
 
 fn record_filtered(
     ed: &mut Editor,

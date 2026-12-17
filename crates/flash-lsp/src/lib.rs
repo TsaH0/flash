@@ -1,6 +1,6 @@
-//! Flash's language-server client (PLAN Stage 10): server processes over
-//! stdio, the base protocol's framing, JSON-RPC, position encodings, and
-//! the sync of committed change sets, all off the main thread.
+//! Flash's language-server client: server processes over stdio, the base
+//! protocol's framing, JSON-RPC, position encodings, and the sync of
+//! committed change sets, all off the main thread.
 //!
 //! The editor ([`flash_core::Editor`]) decides what is attached and
 //! queues [`flash_core::Request`]s; [`Lsp::handle`] takes the language

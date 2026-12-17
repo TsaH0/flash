@@ -1,7 +1,7 @@
-//! A plugin's picker (Stage 13c D5): `ed:pick{title, items}` in a task
-//! opens the editor's picker over the plugin's items (matching and keys
-//! as every picker's) and waits; accepting an item answers its index,
-//! and any other close (escape, another picker, an unload) answers none.
+//! A plugin's picker: `ed:pick{title, items}` in a task opens the editor's
+//! picker over the plugin's items (matching and keys as every picker's) and
+//! waits; accepting an item answers its index, and any other close (escape,
+//! another picker, an unload) answers none.
 
 use super::{Editor, Effects, IoAnswer, Owner};
 use crate::picker::{PickTarget, PickerId, PickerItem, PickerKind};
@@ -16,7 +16,7 @@ pub struct PickSpec {
     pub text: String,
     pub detail: String,
     pub preview: Option<Text>,
-    /// The language its preview is highlighted in (Stage 13e).
+    /// The language its preview is highlighted in.
     pub language: Option<String>,
 }
 
@@ -105,7 +105,7 @@ impl Editor {
         }
     }
 
-    /// The current row's preview highlights, for a plugin item (Stage 13e).
+    /// The current row's preview highlights, for a plugin item.
     pub fn picker_preview_text_spans(&self) -> &[crate::syntax::SyntaxSpan] {
         let Some((pick, i)) = self.current_plugin_item() else {
             return &[];

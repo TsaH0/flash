@@ -1,4 +1,4 @@
--- Small pure helpers of the CP plugin (Stage 13e port of cptui).
+-- Small pure helpers of the CP plugin.
 
 local M = {}
 
@@ -16,10 +16,10 @@ end
 local GROUPS_PER_PAUSE = 65536
 
 -- `s` (standard base64; whitespace ignored) as bytes, or nil if it is not
--- base64. Decoded into a byte buffer (review of 13e: one table slot per
--- byte took 16 bytes each, a 1 MB image the whole plugin heap); `pause`,
--- if given, is called between chunks, so a task can wait there and a
--- large image does not run past one resume's budget.
+-- base64. Decoded into a byte buffer (one table slot per byte took 16 bytes
+-- each, a 1 MB image the whole plugin heap); `pause`, if given, is called
+-- between chunks, so a task can wait there and a large image does not run
+-- past one resume's budget.
 function M.base64_decode(s, pause)
     s = string.gsub(s or "", "%s", "")
     local n = #s

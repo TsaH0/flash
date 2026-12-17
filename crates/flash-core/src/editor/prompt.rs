@@ -31,23 +31,24 @@ pub enum PromptKind {
     Quit,
     /// Yes/no: close this view, the last of a modified document.
     CloseView(ViewId),
-    /// A shell command for `space x` or a selection filter (Stage 11c-1).
+    /// A shell command for `space x` or a selection filter.
     Shell(ShellAction),
-    /// Yes/no: stop the running compile and run `command` in `dir`
-    /// instead (Stage 11c-1).
+    /// Yes/no: stop the running compile and run `command` in `dir` instead.
     StopRun { command: String, dir: PathBuf },
-    /// A picker's query line (Stage 11c-2): kept by the picker, never the
-    /// editor's prompt.
+    /// A picker's query line: kept by the picker, never the editor's
+    /// prompt.
     Picker,
-    /// A line a plugin's task asked for (Stage 13a-2): answered to `by`'s
-    /// `ticket`.
+    /// A line a plugin's task asked for: answered to `by`'s `ticket`.
     Plugin { by: Owner, ticket: u64 },
     /// Yes/no, a plugin's task asked.
     PluginConfirm { by: Owner, ticket: u64 },
+    /// A line for the command `id`, as its argument, run as `by`
+    /// ([`Editor::read_line`](super::Editor::read_line)).
+    ForCommand { id: super::CommandId, by: Owner },
 }
 
-/// What a shell command typed in the prompt is for (Stage 11c-1): the
-/// compile behind `space x`, or one of Helix's selection filters.
+/// What a shell command typed in the prompt is for: the compile behind
+/// `space x`, or one of Helix's selection filters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellAction {
     /// `space x`: the output fills `*compilation*`.

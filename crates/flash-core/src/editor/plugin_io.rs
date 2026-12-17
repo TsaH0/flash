@@ -1,5 +1,4 @@
-//! What the editor answers for plugins itself, and plugin timers (Stage
-//! 13a-2 T5, design §9 and §12).
+//! What the editor answers for plugins itself, and plugin timers.
 //!
 //! - **Input and confirm:** a plugin's task asks; the editor opens a
 //!   prompt (a line, or a yes/no question) tagged with the asking owner
@@ -9,10 +8,10 @@
 //!   (cancelled): the user's prompt is never taken from them. The host
 //!   takes the answers ([`Editor::take_plugin_answers`]) and resumes the
 //!   task.
-//! - **Timers:** `(owner, id, due, period)`, on the editor's clock, so
-//!   [`Editor::deadline`] wakes the frontend and a replay at the same
-//!   times fires them the same. A timer far behind fires once and is then
-//!   due a period from now. The host takes the fired ones
+//! - **Timers:** ` (id, due, period)`, on the editor's clock, so
+//!   [`Editor::deadline`] wakes the frontend and a replay at the same times
+//!   fires them the same. A timer far behind fires once and is then due a
+//!   period from now. The host takes the fired ones
 //!   ([`Editor::take_fired_timers`]) and runs their functions.
 //! - Removing an owner closes its prompt and drops its answers, timers and
 //!   fired timers.
@@ -38,20 +37,19 @@ pub enum IoAnswer {
     Run(crate::procjob::RunResult),
     /// A plugin picker's chosen item, or `None` if it closed without one.
     Pick(Option<usize>),
-    /// The named syntax nodes around an offset, innermost first, or
-    /// `None` without a tree (Stage 13c).
+    /// The named syntax nodes around an offset, innermost first, or `None`
+    /// without a tree.
     Node(Option<Vec<crate::syntax::SyntaxNode>>),
-    /// A plugin's language-server call: its answer, or why there is none
-    /// (Stage 13c).
+    /// A plugin's language-server call: its answer, or why there is none.
     Lsp(Result<super::plugin_data::PluginLsp, String>),
-    /// A secret's value, or why there is none (Stage 13d D1).
+    /// A secret's value, or why there is none.
     Secret(Result<SecretValue, String>),
-    /// An HTTP response, or why there is none (Stage 13d D2).
+    /// An HTTP response, or why there is none.
     Http(Result<crate::netjob::HttpResponse, String>),
 }
 
-/// A secret's value: its `Debug` never shows it (Stage 13d D1), so no
-/// log or assertion message that prints an answer leaks one.
+/// A secret's value: its `Debug` never shows it, so no log or assertion
+/// message that prints an answer leaks one.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretValue(pub String);
 
@@ -306,7 +304,7 @@ impl Editor {
     /// answers, timers and fired timers go.
     pub(super) fn remove_plugin_io(&mut self, owner: Owner) {
         let theirs = self.prompt.as_ref().is_some_and(|p| {
-            matches!(*p.kind(), PromptKind::Plugin { by, .. } | PromptKind::PluginConfirm { by, .. } if by == owner)
+            matches!(*p.kind(), PromptKind::Plugin { by, .. } | PromptKind::PluginConfirm { by, .. } | PromptKind::ForCommand { by, .. } if by == owner)
         });
         if theirs {
             self.prompt = None;

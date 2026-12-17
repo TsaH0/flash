@@ -1,6 +1,6 @@
--- todo (Stage 13c D10): TODO, FIXME and NOTE highlighted in the lines on
--- screen (`visible` events, marks in the plugin's namespace), and
--- `space T` to pick one of the buffer's and go to it (`ed:pick`).
+-- todo: TODO, FIXME and NOTE highlighted in the lines on screen (`visible`
+-- events, marks in the plugin's namespace), and `space T` to pick one of
+-- the buffer's and go to it (`ed:pick`).
 
 local ed = ...
 local scan = require("./scan")
@@ -124,7 +124,7 @@ ed:command("todo", "Pick a TODO, FIXME or NOTE of the buffer and go to it", func
     end)
 end)
 
--- ---- Jumps (Stage 13e D5): ] n / [ n ----
+-- ---- Jumps: ] n / [ n ----
 
 -- The offsets of every TODO, FIXME and NOTE in view `v`'s buffer, in
 -- order (read in batches, as the picker does).

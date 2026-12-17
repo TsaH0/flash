@@ -1,7 +1,7 @@
-//! Bundled plugins (Stage 13a-2, design §1): packages compiled into the
-//! binary from `plugins/<name>/`, loaded lazily through their manifests'
-//! commands and keys, each with the default grants the owner chose (only
-//! these get defaults; a user file of the same name gets none).
+//! Bundled plugins: packages compiled into the binary from
+//! `plugins/<name>/`, loaded lazily through their manifests' commands and
+//! keys, each with its own default grants (only these get defaults; a user
+//! file of the same name gets none).
 
 use flash_core::{Capability, Editor};
 use flash_plugin::PackageFiles;
@@ -14,7 +14,7 @@ pub struct Bundled {
     pub name: &'static str,
     /// Its files, `plugin.toml` among them, by path inside the package.
     pub files: &'static [(&'static str, &'static str)],
-    /// Its default grants (design §2; the owner's list).
+    /// Its default grants.
     pub defaults: &'static [&'static str],
 }
 
@@ -57,9 +57,8 @@ impl Bundled {
     }
 }
 
-/// Writes each shipped plugin's files to `root/<name>/` (DECISIONS 178),
-/// skipping a plugin whose directory exists: its name and whether it was
-/// written, in order.
+/// Writes each shipped plugin's files to `root/<name>/`, skipping a plugin
+/// whose directory exists: its name and whether it was written, in order.
 pub fn export(root: &std::path::Path) -> std::io::Result<Vec<(String, bool)>> {
     let mut done = Vec::new();
     for b in SHIPPED {
@@ -102,7 +101,7 @@ const SHIPPED: &[Bundled] = &[
                 include_str!("../../../plugins/explorer/view.luau"),
             ),
         ],
-        // The owner's defaults (design §2).
+        // Its default grants.
         defaults: &["fs.read:~", "fs.write:~", "fs.trash:~", "open:~"],
     },
     Bundled {
@@ -115,7 +114,7 @@ const SHIPPED: &[Bundled] = &[
                 include_str!("../../../plugins/git/model.luau"),
             ),
         ],
-        // The owner's defaults (design §2).
+        // Its default grants.
         defaults: &["run:git", "fs.read:.", "open:."],
     },
     Bundled {
@@ -146,7 +145,7 @@ const SHIPPED: &[Bundled] = &[
             ("ui.luau", include_str!("../../../plugins/cp/ui.luau")),
             ("util.luau", include_str!("../../../plugins/cp/util.luau")),
         ],
-        // None: the owner gave defaults to the explorer and git only.
+        // None: only the explorer and git have defaults.
         defaults: &[],
     },
     Bundled {
@@ -161,7 +160,7 @@ const SHIPPED: &[Bundled] = &[
                 include_str!("../../../plugins/plugin-panel/init.luau"),
             ),
         ],
-        // Its keys reload and unload plugins (design §13).
+        // Its keys reload and unload plugins.
         defaults: &["plugins"],
     },
     Bundled {
@@ -192,8 +191,8 @@ const SHIPPED: &[Bundled] = &[
                 include_str!("../../../plugins/agent/protocol.luau"),
             ),
         ],
-        // None (the owner's rule): it runs the agent's program, granted by
-        // the user ([plugins.agent] allow = ["run:claude"]).
+        // None: it runs the agent's program, granted by the user
+        // ([plugins.agent] allow = ["run:claude"]).
         defaults: &[],
     },
     Bundled {
@@ -212,7 +211,7 @@ const SHIPPED: &[Bundled] = &[
                 include_str!("../../../plugins/agent-files/diff.luau"),
             ),
         ],
-        // None (the owner's rule); see its manifest for what it uses.
+        // None; see its manifest for what it uses.
         defaults: &[],
     },
     Bundled {
@@ -225,7 +224,7 @@ const SHIPPED: &[Bundled] = &[
             ),
             ("md.luau", include_str!("../../../plugins/notes/md.luau")),
         ],
-        // None (the owner's rule): it reads and writes the vault.
+        // None: it reads and writes the vault.
         defaults: &[],
     },
     Bundled {
@@ -242,7 +241,7 @@ const SHIPPED: &[Bundled] = &[
                 include_str!("../../../plugins/mail/notmuch.luau"),
             ),
         ],
-        // None (the owner's rule): it runs notmuch and the send program.
+        // None: it runs notmuch and the send program.
         defaults: &[],
     },
     Bundled {
@@ -268,7 +267,7 @@ const SHIPPED: &[Bundled] = &[
             ),
         ],
         // The shells it may start as `$SHELL`, and lazygit, in the start
-        // directory (DECISIONS 162).
+        // directory.
         defaults: &[
             "run:sh",
             "run:bash",
@@ -294,8 +293,7 @@ const SHIPPED: &[Bundled] = &[
                 include_str!("../../../plugins/format/formatters.luau"),
             ),
         ],
-        // The owner's conform formatters, on the files in the start
-        // directory (DECISIONS 163).
+        // The formatters, on the files in the start directory.
         defaults: &[
             "run:stylua",
             "run:ruff",
@@ -346,6 +344,38 @@ const SHIPPED: &[Bundled] = &[
         ],
         // None: it reads the lines on screen and marks them.
         defaults: &[],
+    },
+    Bundled {
+        name: "multibuffer",
+        files: &[
+            (
+                MANIFEST,
+                include_str!("../../../plugins/multibuffer/plugin.toml"),
+            ),
+            (
+                "init.luau",
+                include_str!("../../../plugins/multibuffer/init.luau"),
+            ),
+        ],
+        // None: open buffers need no grant. Searching and opening other
+        // files does, and is the user's to allow.
+        defaults: &[],
+    },
+    Bundled {
+        name: "flash-session",
+        files: &[
+            (
+                MANIFEST,
+                include_str!("../../../plugins/flash-session/plugin.toml"),
+            ),
+            (
+                "init.luau",
+                include_str!("../../../plugins/flash-session/init.luau"),
+            ),
+        ],
+        // A session's files may be anywhere under the home directory. The
+        // sessions themselves are in the plugin's own data directory.
+        defaults: &["open:~"],
     },
 ];
 
@@ -437,8 +467,8 @@ pub fn register(editor: &mut Editor) {
 mod tests {
     use super::*;
 
-    /// Exported, each shipped plugin reads back as the package compiled
-    /// in (DECISIONS 178); a copy already there is kept as it is.
+    /// Exported, each shipped plugin reads back as the package compiled in;
+    /// a copy already there is kept as it is.
     #[test]
     fn exported_plugins_read_back_as_compiled_and_copies_are_kept() {
         let dir = tempfile::tempdir().unwrap();

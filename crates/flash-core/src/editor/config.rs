@@ -1,4 +1,4 @@
-//! Configuration from TOML (PLAN 2.11): options and key bindings.
+//! Configuration from TOML: options and key bindings.
 //!
 //! ```toml
 //! [options]
@@ -68,20 +68,22 @@ struct Checked {
     options: Vec<(OptionId, OptionValue)>,
     keys: Vec<(ModeId, Vec<(KeySeq, Bind)>)>,
     theme: BTreeMap<String, Style>,
-    /// `[language-server.<name>]` (Stage 10).
+    /// `[language-server.<name>]`.
     servers: BTreeMap<String, crate::lsp::ServerConfig>,
     /// `[languages.<name>] language-servers`.
     languages: BTreeMap<String, Vec<String>>,
-    /// `[languages.<name>] comment-token` (Stage 11b-2).
+    /// `[languages.<name>] comment-token`.
     comment_tokens: BTreeMap<String, String>,
     /// `[plugins.<name>] allow = [...]`, if the file has a `[plugins]`
-    /// section (owner review of 12c).
+    /// section.
     grants: Option<std::collections::HashMap<String, super::plugin_state::Grant>>,
-    /// `[plugins] disabled = [...]` (Stage 13a-2).
+    /// `[plugins] disabled = [...]`.
     disabled: Option<Vec<String>>,
     /// `[plugins] enabled = [...]`: bundled plugins off by default to turn on.
     enabled: Option<Vec<String>>,
-    /// `[secrets]` (Stage 13d), if the file has one.
+    /// `[plugins] only = [...]`: the bundled plugins to run, and no others.
+    only: Option<Vec<String>>,
+    /// `[secrets]`, if the file has one.
     secrets: Option<std::collections::HashMap<String, super::SecretSource>>,
 }
 
@@ -109,7 +111,7 @@ impl Editor {
     /// plugin's commands, modes or options resolve once it has registered
     /// them, and again after it reloads (its registrations are new). Says
     /// so only if what is skipped changed. Plugin hosts call it after a
-    /// load, an unload or a reload (owner review of 12c).
+    /// load, an unload or a reload.
     pub fn reapply_config(&mut self) -> super::Effects {
         let Some((source, text)) = self.user_config.clone() else {
             return super::Effects::default();
@@ -136,7 +138,7 @@ impl Editor {
     /// ([`Owner::DEFAULTS`] or [`Owner::CONFIG`]), replacing that owner's
     /// previous bindings and values. Returns the entries it skipped.
     pub fn apply_config(&mut self, owner: Owner, source: &str, text: &str) -> Vec<ConfigError> {
-        // A removed owner sets nothing, key layers included (DECISIONS 122).
+        // A removed owner sets nothing, key layers included.
         if let Err(e) = self.owners.check(owner) {
             return vec![ConfigError {
                 source: source.to_owned(),
@@ -172,6 +174,7 @@ impl Editor {
             self.plugins.grants = checked.grants.unwrap_or_default();
             self.plugins.disabled = checked.disabled.unwrap_or_default();
             self.plugins.enabled = checked.enabled.unwrap_or_default();
+            self.plugins.only = checked.only;
             self.plugins.secrets = checked.secrets.unwrap_or_default();
         } else if checked.secrets.is_some() {
             errors.push(ConfigError {
@@ -182,6 +185,7 @@ impl Editor {
         } else if checked.grants.is_some()
             || checked.disabled.is_some()
             || checked.enabled.is_some()
+            || checked.only.is_some()
         {
             errors.push(ConfigError {
                 source: source.to_owned(),
@@ -209,16 +213,22 @@ impl Editor {
         self.set_config_key_layers(Owner::DEFAULTS, checked.keys);
     }
 
+    /// Keys bound as they were stay as they are: the config is applied
+    /// again at each plugin load, and a rebuilt mode drops the sequence
+    /// pending in it.
     fn set_config_key_layers(&mut self, owner: Owner, keys: Vec<(ModeId, Vec<(KeySeq, Bind)>)>) {
+        if self.keymap.binds_exactly(owner, &keys) {
+            return;
+        }
         self.keymap.remove_owner(owner);
         for (mode, binds) in keys {
             self.keymap.set_layer(owner, mode, binds);
         }
     }
 
-    /// Sets plugin `owner`'s theme layer (Stage 13d D4, `ed:theme`):
-    /// `styles` by scope name, as the config's `[theme]` (an unknown
-    /// `ui.*` name is refused, with nothing set). Empty clears it.
+    /// Sets plugin `owner`'s theme layer (`ed:theme`): `styles` by scope
+    /// name, as the config's `[theme]` (an unknown `ui.*` name is refused,
+    /// with nothing set). Empty clears it.
     pub fn set_plugin_theme(
         &mut self,
         owner: Owner,
@@ -269,6 +279,7 @@ impl Editor {
             grants: None,
             disabled: None,
             enabled: None,
+            only: None,
             secrets: None,
         };
         let error = |entry: String, reason: String| ConfigError {
@@ -351,8 +362,8 @@ impl Editor {
                         checked.keys.push((mode, layer));
                     }
                 }
-                // `[secrets] name = { env = "VAR" }` or `{ file = "~/path" }`
-                // (Stage 13d D1): where a value is, never the value.
+                // `[secrets] name = { env = "VAR" }` or `{ file = "~/path"
+                // }`: where a value is, never the value.
                 ("secrets", toml::Value::Table(secrets)) => {
                     let out = checked.secrets.get_or_insert_default();
                     for (name, value) in secrets {
@@ -395,9 +406,9 @@ impl Editor {
                     for (scope, value) in styles {
                         let entry = format!("theme.{scope:?}");
                         // `ui.*` names are a fixed set (a typo would do
-                        // nothing); other names are for syntax (Stage 9).
-                        // The mode badge's `ui.statusline.<mode>` went with
-                        // the badge (owner, 2026-11-29).
+                        // nothing); other names are for syntax. The mode
+                        // badge's `ui.statusline.<mode>` went with the
+                        // badge.
                         if scope.starts_with("ui.") && !UI_SCOPES.contains(&scope.as_str()) {
                             errors.push(error(entry, "unknown ui scope".into()));
                             continue;
@@ -452,9 +463,8 @@ impl Editor {
                                 }
                                 // Matched at a line's first non-blank, so
                                 // blanks at its ends could never match: it
-                                // would only ever be added (review of
-                                // `8fb3eda`); a line token holds no line
-                                // break (review of `411cae1`).
+                                // would only ever be added; a line token
+                                // holds no line break.
                                 "comment-token" => match value.as_str() {
                                     Some(token)
                                         if !token.is_empty()
@@ -480,19 +490,26 @@ impl Editor {
                     let grants = checked.grants.get_or_insert_default();
                     for (name, value) in plugins {
                         let entry = format!("plugins.{name}");
-                        // `[plugins] disabled = [...]` (Stage 13a-2) and
-                        // `enabled = [...]` (bundled plugins off by default).
-                        if (name == "disabled" || name == "enabled") && !value.is_table() {
+                        // `[plugins] disabled = [...]`, `enabled = [...]`
+                        // (bundled plugins off by default) and `only = [...]`.
+                        if matches!(name.as_str(), "disabled" | "enabled" | "only")
+                            && !value.is_table()
+                        {
                             match value.as_array().and_then(|a| {
                                 a.iter()
                                     .map(|v| v.as_str().map(str::to_owned))
                                     .collect::<Option<Vec<_>>>()
                             }) {
                                 Some(list) if name == "disabled" => checked.disabled = Some(list),
+                                Some(list) if name == "only" => checked.only = Some(list),
                                 Some(list) => checked.enabled = Some(list),
                                 None if name == "disabled" => errors.push(error(
                                     entry,
                                     "expected disabled = [\"name\", ...] (bundled plugins to leave off)".into(),
+                                )),
+                                None if name == "only" => errors.push(error(
+                                    entry,
+                                    "expected only = [\"name\", ...] (the plugins to run, and no others)".into(),
                                 )),
                                 None => errors.push(error(
                                     entry,
@@ -519,8 +536,8 @@ impl Editor {
                                 }
                             },
                         };
-                        // A bundled plugin's grant names no file (Stage
-                        // 13a-2); any other names the file it is for.
+                        // A bundled plugin's grant names no file; any other
+                        // names the file it is for.
                         if path.is_none() && !self.is_bundled(name) {
                             errors.push(error(
                                 entry,
@@ -583,7 +600,7 @@ impl Editor {
                     arg: arg.filter(|a| !a.is_empty()).map(Arc::from),
                 })
             }
-            // `{ sticky = true }`: a sticky prefix (Stage 11b-1).
+            // `{ sticky = true }`: a sticky prefix.
             toml::Value::Table(t)
                 if t.len() == 1 && t.get("sticky") == Some(&toml::Value::Boolean(true)) =>
             {

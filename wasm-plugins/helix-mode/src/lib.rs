@@ -190,7 +190,6 @@ const SHARED_BINDS: &[(&str, &str)] = &[
     ("z b", "align-view-bottom"),
 ];
 
-
 /// Select (extend) mode's motions: each extends the selections.
 const EXTEND_BINDS: &[(&str, &str)] = &[
     ("h", "extend-left"),

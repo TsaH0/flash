@@ -106,10 +106,10 @@ fn locations_on_wrapped_rows() {
     assert_eq!(layout.locate(&t, 99), None);
 }
 
-/// `g j` / `g k`: by wrapped rows with hints, else exactly by lines.
-/// Owner audit: the column lookup is for unwrapped lines only (its marks
-/// hold a row's start column when wrapping); while wrapping it gives no
-/// answer instead of a wrong one.
+/// `g j` / `g k`: by wrapped rows with hints, else exactly by lines. The
+/// column lookup is for unwrapped lines only (its marks hold a row's start
+/// column when wrapping); while wrapping it gives no answer instead of a
+/// wrong one.
 #[test]
 fn offset_at_column_answers_only_without_wrapping() {
     let t = Text::from("hello world foo\nbar");
@@ -194,9 +194,9 @@ fn queries_on_a_long_line_walk_near_the_offset() {
     }
 }
 
-/// Owner audit: `j` on a long wrapped line laid the whole line out (to
-/// count its rows) just to learn that another row follows. It lays out
-/// only as far as the next row.
+/// Regression: `j` on a long wrapped line laid the whole line out (to count
+/// its rows) just to learn that another row follows. It lays out only as
+/// far as the next row.
 #[test]
 fn a_row_down_lays_out_only_the_rows_it_crosses() {
     use crate::motion::Columns;
@@ -438,13 +438,12 @@ proptest! {
     }
 }
 
-/// Review of `8fb3eda` (found by the release proptests; also on the tree
-/// before 11b-2): a row ending was placed after reading a lone `\r`, and
-/// a `\n` inserted right after it (making `\r\n` a line break) counted as
-/// untouched, so the cached break stayed where the shorter line needs
-/// none. What a read ends on depends on the next character.
+/// Regression: a row ending was placed after reading a lone `\r`, and a
+/// `\n` inserted right after it (making `\r\n` a line break) counted as
+/// untouched, so the cached break stayed where the shorter line needs none.
+/// What a read ends on depends on the next character.
 #[test]
-fn review_cached_wrap_matches_fresh_after_cr_becomes_crlf() {
+fn cached_wrap_matches_fresh_after_cr_becomes_crlf() {
     use crate::motion::Columns;
     let mut doc = Document::new(Text::from("😀\t老虎a\re\u{301}老虎"), None);
     let view = SlotMap::<ViewId, ()>::with_key().insert(());

@@ -1,10 +1,10 @@
-//! A scripted language server for Flash's tests (Stage 10). It keeps the
-//! documents it is sent, applying `didChange` in the encoding it chose,
-//! and answers `flash/text` with what it has, so a test can compare the
-//! server's text with the editor's; with `"open": true`, it answers with
-//! the documents it has open instead, one `<uri> <languageId>` per line,
-//! sorted; with `"log": true`, every document message received so far, in
-//! order, one `<method> <uri>` per line.
+//! A scripted language server for Flash's tests. It keeps the documents it
+//! is sent, applying `didChange` in the encoding it chose, and answers
+//! `flash/text` with what it has, so a test can compare the server's text
+//! with the editor's; with `"open": true`, it answers with the documents it
+//! has open instead, one `<uri> <languageId>` per line, sorted; with
+//! `"log": true`, every document message received so far, in order, one
+//! `<method> <uri>` per line.
 //!
 //! Flags:
 //! - `--encoding utf-8|utf-16|none`: what to choose (`none`: say nothing,
@@ -40,13 +40,13 @@
 //!   with `"answers": true` lists the ids of the answers received.
 //! - `--canonical-uris`: publish diagnostics under the URI of the file's
 //!   canonical path (links resolved), as servers that resolve them do.
-//! - Pickers (Stage 11c-2): `textDocument/documentSymbol` answers each
-//!   `fn NAME` of the document as a `DocumentSymbol` (kind 12) whose
-//!   children are the `let NAME`s on its line; `workspace/symbol` answers
-//!   every `fn NAME` of every open document whose name contains the
-//!   query, flat, with `containerName` `fake`; `textDocument/references`
-//!   answers every occurrence of the word at the position, the first
-//!   left out unless `includeDeclaration` is true.
+//! - Pickers: `textDocument/documentSymbol` answers each `fn NAME` of the
+//!   document as a `DocumentSymbol` (kind 12) whose children are the `let
+//!   NAME`s on its line; `workspace/symbol` answers every `fn NAME` of
+//!   every open document whose name contains the query, flat, with
+//!   `containerName` `fake`; `textDocument/references` answers every
+//!   occurrence of the word at the position, the first left out unless
+//!   `includeDeclaration` is true.
 //! - `--stale-on-reopen`: when a URI it closed is opened again, publish
 //!   one diagnostic ("stale") under the version that URI had when it was
 //!   closed, instead of anything for the new open: a late publish from
@@ -478,7 +478,7 @@ fn main() {
                 json!(open.join("\n"))
             }
             "flash/text" => json!(docs.get(params["uri"].as_str().unwrap_or_default())),
-            // A plugin's request (Stage 13c): its params back.
+            // A plugin's request: its params back.
             "flash/echo" => params.clone(),
             "textDocument/hover" => {
                 let p = &params["position"];

@@ -1,6 +1,5 @@
-//! Config files: the default keymap, the PLAN Stage 7 acceptance test
-//! (rebind and unbind in every mode, options at runtime), bad entries, and
-//! reloading.
+//! Config files: the default keymap, rebinding (rebind and unbind in every
+//! mode, options at runtime), bad entries, and reloading.
 
 use super::*;
 use crate::{
@@ -48,8 +47,8 @@ fn the_default_config_is_clean_and_binds_every_built_in_mode() {
     assert!(ed.config_errors().is_empty());
 }
 
-/// PLAN Stage 7 acceptance: a config rebinds and unbinds default keys in
-/// every mode and changes options at runtime, without a restart.
+/// A config rebinds and unbinds default keys in every mode and changes
+/// options at runtime, without a restart.
 #[test]
 fn a_config_rebinds_and_unbinds_in_every_mode_and_sets_options_at_runtime() {
     let (mut ed, v) = editor("abcdef\nxyz");
@@ -122,8 +121,7 @@ fn a_config_rebinds_and_unbinds_in_every_mode_and_sets_options_at_runtime() {
     press(&mut ed, "end ret");
     assert!(ed.prompt().is_none());
 
-    // Question: y unbound, o says yes (`:q` asks; C-q left the defaults
-    // in Stage 11b-1).
+    // Question: y unbound, o says yes (`:q` asks).
     press(&mut ed, "i Z esc : q ret");
     assert!(ed.prompt().is_some(), "unsaved: asks");
     press(&mut ed, "y");
@@ -379,11 +377,10 @@ fn hostile_patterns_counts_and_command_lines() {
     let _ = Selection::point(0);
 }
 
-/// Stage 10b #8: a reload replaces what the last config set, not global
-/// values set at runtime with `:set`. An option the new config does not
-/// mention keeps its `:set` value; one it sets takes the config's value
-/// (as vim's `:source` does); one only the old config set goes back to
-/// its default.
+/// A reload replaces what the last config set, not global values set at
+/// runtime with `:set`. An option the new config does not mention keeps its
+/// `:set` value; one it sets takes the config's value (as vim's `:source`
+/// does); one only the old config set goes back to its default.
 #[test]
 fn reloading_keeps_set_values_the_config_does_not_set() {
     use crate::{OptionId, OptionValue};
@@ -415,7 +412,7 @@ fn reloading_keeps_set_values_the_config_does_not_set() {
     assert_eq!(ed.option(timeout, None), Some(OptionValue::Int(100)));
 }
 
-// ---- Stage 13a-2 T4: scoped grants, bundled names, disabled ----
+// ---- scoped grants, bundled names, disabled ----
 
 #[test]
 fn scoped_grants_parse_and_bad_ones_are_named() {
@@ -461,7 +458,7 @@ fn scoped_grants_parse_and_bad_ones_are_named() {
         "fs.read:relative",
         "run:",
         "fs.write:~/../etc",
-        // `net:` is a grant since Stage 13d; a bad host is still refused.
+        // `net:` is a grant; a bad host is still refused.
         "net:a/b",
         "nope:x",
     ] {
@@ -524,6 +521,33 @@ fn a_bundled_plugin_off_by_default_is_disabled_until_enabled() {
     assert_eq!(ed.config_errors().len(), 1);
     ed.load_config("test", None);
     assert!(ed.plugin_disabled("agent"), "a reload replaces the list");
+}
+
+#[test]
+fn only_the_plugins_listed_are_on() {
+    let (mut ed, _) = editor("");
+    for name in ["agent", "git", "explorer"] {
+        ed.set_bundled_defaults(name, Vec::new());
+    }
+    ed.set_bundled_off_by_default("agent");
+    ed.load_config("test", Some("[plugins]\nonly = [\"agent\", \"git\"]\n"));
+    assert_eq!(ed.config_errors(), []);
+    assert!(!ed.plugin_disabled("agent"), "listed, so on");
+    assert!(!ed.plugin_disabled("git"));
+    assert!(ed.plugin_disabled("explorer"));
+    ed.load_config(
+        "test",
+        Some("[plugins]\nonly = [\"git\"]\nenabled = [\"agent\"]\ndisabled = [\"git\"]\n"),
+    );
+    assert!(ed.plugin_disabled("git"), "disabled wins over only");
+    assert!(ed.plugin_disabled("agent"), "only wins over enabled");
+    ed.load_config("test", Some("[plugins]\nonly = []\n"));
+    assert!(ed.plugin_disabled("git"), "an empty list is no plugins");
+    ed.load_config("test", Some("[plugins]\nonly = \"git\"\n"));
+    assert_eq!(ed.config_errors().len(), 1);
+    ed.load_config("test", None);
+    assert!(!ed.plugin_disabled("git"), "a reload replaces the list");
+    assert!(ed.plugin_disabled("agent"));
 }
 
 #[test]
@@ -653,15 +677,31 @@ fn a_plugin_base_theme_ranks_between_the_defaults_and_the_preset() {
     let look = ed.new_owner("look").unwrap();
     let other = ed.new_owner("other").unwrap();
     ed.set_plugin_base_theme(look, [("ui.text".to_owned(), style("#111111"))].into());
-    assert_eq!(ed.theme().ui().text.fg, Color::Rgb(0x11, 0x11, 0x11), "base over default");
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x11, 0x11, 0x11),
+        "base over default"
+    );
     ed.theme_command(Some("tokyo-night"));
     let preset_text = ed.theme().ui().text.fg;
-    assert_ne!(preset_text, Color::Rgb(0x11, 0x11, 0x11), "the preset wins over a base");
+    assert_ne!(
+        preset_text,
+        Color::Rgb(0x11, 0x11, 0x11),
+        "the preset wins over a base"
+    );
     ed.theme_command(Some("default"));
     assert_eq!(ed.theme().ui().text.fg, Color::Rgb(0x11, 0x11, 0x11));
     ed.set_plugin_theme(other, [("ui.text".to_owned(), style("#222222"))].into());
-    assert_eq!(ed.theme().ui().text.fg, Color::Rgb(0x22, 0x22, 0x22), "a plugin layer wins");
+    assert_eq!(
+        ed.theme().ui().text.fg,
+        Color::Rgb(0x22, 0x22, 0x22),
+        "a plugin layer wins"
+    );
     ed.remove_owner(other);
     ed.remove_owner(look);
-    assert_eq!(ed.theme().get("ui.text"), default_text, "unload clears the base");
+    assert_eq!(
+        ed.theme().get("ui.text"),
+        default_text,
+        "unload clears the base"
+    );
 }

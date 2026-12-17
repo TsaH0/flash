@@ -41,6 +41,28 @@ fn vs_quad(@builtin(vertex_index) vid: u32, inst: QuadInstance) -> QuadOut {
         vec2<f32>(1.0, 1.0),
     );
     let uv = corners[vid];
+
+    // A polygon (the cursor's trail): its four corners are in rect and
+    // border_color; the quad drawn is their bounds and a pixel around.
+    if inst.params.x < 0.0 {
+        let lo = min(min(inst.rect.xy, inst.rect.zw), min(inst.border_color.xy, inst.border_color.zw));
+        let hi = max(max(inst.rect.xy, inst.rect.zw), max(inst.border_color.xy, inst.border_color.zw));
+        let at = mix(lo - vec2<f32>(1.0, 1.0), hi + vec2<f32>(1.0, 1.0), uv);
+        var poly: QuadOut;
+        poly.pos = vec4<f32>(
+            (at.x / globals.viewport.x) * 2.0 - 1.0,
+            1.0 - (at.y / globals.viewport.y) * 2.0,
+            0.0,
+            1.0,
+        );
+        poly.local_pos = at;
+        poly.half_size = inst.rect.xy;
+        poly.color = inst.color;
+        poly.border_color = inst.border_color;
+        poly.params = vec4<f32>(inst.params.x, 0.0, inst.rect.zw);
+        return poly;
+    }
+
     let shadow_pad = inst.params.z * 2.2;
     let expand = vec2<f32>(shadow_pad, shadow_pad);
     let origin = inst.rect.xy - expand;
@@ -69,12 +91,43 @@ fn sdf_rounded_box(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0, 0.0))) - radius;
 }
 
+// Signed distance to a quadrilateral, concave or crossed ones included.
+fn sdf_quadrilateral(p: vec2<f32>, corners: array<vec2<f32>, 4>) -> f32 {
+    var v = corners;
+    var d = dot(p - v[0], p - v[0]);
+    var s = 1.0;
+    for (var i = 0u; i < 4u; i++) {
+        let a = v[i];
+        let b = v[(i + 3u) % 4u];
+        let e = b - a;
+        let w = p - a;
+        // Two corners may meet: an edge of no length is a point.
+        let q = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-6), 0.0, 1.0);
+        d = min(d, dot(q, q));
+        let above = p.y >= a.y;
+        let below = p.y < b.y;
+        let left = e.x * w.y > e.y * w.x;
+        if (above && below && left) || (!above && !below && !left) {
+            s = -s;
+        }
+    }
+    return s * sqrt(d);
+}
+
 @fragment
 fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
     let radius = in.params.x;
     let border_w = in.params.y;
     let shadow_blur = in.params.z;
     let shadow_alpha = in.params.w;
+
+    if radius < 0.0 {
+        let dist = sdf_quadrilateral(
+            in.local_pos,
+            array<vec2<f32>, 4>(in.half_size, in.params.zw, in.border_color.xy, in.border_color.zw),
+        );
+        return vec4<f32>(in.color.rgb, in.color.a * clamp(0.5 - dist, 0.0, 1.0));
+    }
 
     // Fast path for sharp unbordered cell backgrounds (no SDF AA overhead).
     if radius <= 0.0 && border_w <= 0.0 && shadow_blur <= 0.0 {

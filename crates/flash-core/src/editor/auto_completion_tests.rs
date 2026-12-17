@@ -1,7 +1,6 @@
-//! Automatic LSP completion (owner request, built with Stage 11b-2):
-//! `auto-completion = true` asks the server after a typing pause in insert
-//! mode; time is an input (`handle_at`, `tick_at`), so a replay fires the
-//! same requests at the same times.
+//! Automatic LSP completion: `auto-completion = true` asks the server after
+//! a typing pause in insert mode; time is an input (`handle_at`,
+//! `tick_at`), so a replay fires the same requests at the same times.
 
 use super::lsp_calls_tests::{calls, item, reply};
 use super::lsp_tests::attached_editor;
@@ -223,11 +222,11 @@ fn the_keys_still_ask_with_it_on() {
     let _ = Duration::ZERO;
 }
 
-/// Review of `8fb3eda` (High): a completion answered after `esc`, with the
-/// cursor where it was asked, opened its list in normal mode, and `ret`
-/// there accepted it instead of running normal mode's `ret`.
+/// Regression: a completion answered after `esc`, with the cursor where it
+/// was asked, opened its list in normal mode, and `ret` there accepted it
+/// instead of running normal mode's `ret`.
 #[test]
-fn review_a_late_completion_does_not_open_in_normal_mode() {
+fn a_late_completion_does_not_open_in_normal_mode() {
     for keys in ["", "C-space"] {
         let (mut ed, doc, view) = typing(true);
         key_at(&mut ed, "v e", ms(10));
@@ -254,11 +253,11 @@ fn review_a_late_completion_does_not_open_in_normal_mode() {
     }
 }
 
-/// Review of `8fb3eda` (Medium): typing again and pausing while an
-/// automatic ask was outstanding lost the new pause (the old call blocked
-/// it, and its answer was then stale).
+/// Regression: typing again and pausing while an automatic ask was
+/// outstanding lost the new pause (the old call blocked it, and its answer
+/// was then stale).
 #[test]
-fn review_a_slow_answer_does_not_swallow_the_next_pause() {
+fn a_slow_answer_does_not_swallow_the_next_pause() {
     let (mut ed, _, _) = typing(true);
     key_at(&mut ed, "v e", ms(10));
     ed.tick_at(ms(260));
@@ -275,8 +274,6 @@ fn review_a_slow_answer_does_not_swallow_the_next_pause() {
     next.extend(completions(&mut ed));
     assert_eq!(next, [11], "the latest pause asks, once");
 }
-
-// ---- Review of `411cae1` ----
 
 /// A save conflict's question while insert mode waits for an answer.
 fn conflict_question(ed: &mut Editor, view: ViewId) {
@@ -295,7 +292,7 @@ fn conflict_question(ed: &mut Editor, view: ViewId) {
 /// opened its list over it, and `ret` accepted the completion instead of
 /// answering the question.
 #[test]
-fn review_a_late_completion_does_not_open_over_a_question() {
+fn a_late_completion_does_not_open_over_a_question() {
     let (mut ed, doc, view) = typing(true);
     key_at(&mut ed, "v e", ms(10));
     ed.tick_at(ms(1_000));
@@ -331,7 +328,7 @@ fn review_a_late_completion_does_not_open_over_a_question() {
 
 /// The pause does not ask while a prompt or question covers insert mode.
 #[test]
-fn review_the_pause_does_not_ask_behind_a_prompt() {
+fn the_pause_does_not_ask_behind_a_prompt() {
     let (mut ed, _, view) = typing(true);
     key_at(&mut ed, "v e", ms(10));
     conflict_question(&mut ed, view);
@@ -343,7 +340,7 @@ fn review_the_pause_does_not_ask_behind_a_prompt() {
 /// asked again and the next `ret` accepted a second item instead of
 /// starting a line.
 #[test]
-fn review_accepting_does_not_ask_again() {
+fn accepting_does_not_ask_again() {
     let (mut ed, doc, _) = typing(true);
     key_at(&mut ed, "v e", ms(10));
     ed.tick_at(ms(1_000));
@@ -373,7 +370,7 @@ fn review_accepting_does_not_ask_again() {
 /// Leaving insert mode ends its outstanding completion: `esc i` with the
 /// cursor back where it was asked does not bring the old answer back.
 #[test]
-fn review_leaving_the_mode_ends_its_ask() {
+fn leaving_the_mode_ends_its_ask() {
     let (mut ed, _, view) = typing(true);
     key_at(&mut ed, "v e", ms(10));
     ed.tick_at(ms(1_000));

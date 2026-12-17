@@ -1,4 +1,5 @@
-//! The owner's reviews of 12c (2026-11-29): the core's part of the fixes.
+//! What plugins may do to the core: grants, key layers, lifecycle commands and
+//! their limits.
 
 use super::*;
 use crate::{Event, Text, parse_sequence};
@@ -31,7 +32,7 @@ fn saves(ed: &mut Editor) -> usize {
         .count()
 }
 
-// ---- C9, C7: grants are bound to an approved source, hints are TOML ----
+// ---- Grants are bound to an approved source, hints are TOML ----
 
 #[test]
 fn grants_follow_the_approved_source_path() {
@@ -92,7 +93,7 @@ fn a_plugin_loaded_without_a_file_cannot_be_granted() {
     );
 }
 
-// ---- C3: one key spelled twice in one layer ----
+// ---- One key spelled twice in one layer ----
 
 #[test]
 fn a_layer_with_two_spellings_of_one_key_is_refused() {
@@ -102,7 +103,7 @@ fn a_layer_with_two_spellings_of_one_key_is_refused() {
     assert!(matches!(result, Err(BindError::Duplicate(_))), "{result:?}");
 }
 
-// ---- C5: a removed mode's name ----
+// ---- A removed mode's name ----
 
 #[test]
 fn a_removed_modes_name_is_still_known() {
@@ -116,7 +117,7 @@ fn a_removed_modes_name_is_still_known() {
     assert_eq!(ed.modes().name_of(m), Some("pm"));
 }
 
-// ---- C2: a reloaded plugin keeps its keys' precedence ----
+// ---- A reloaded plugin keeps its keys' precedence ----
 
 #[test]
 fn a_successor_owner_keeps_its_predecessors_key_rank() {
@@ -148,7 +149,7 @@ fn a_successor_owner_keeps_its_predecessors_key_rank() {
     );
 }
 
-// ---- A3: recovery ----
+// ---- Recovery ----
 
 #[test]
 fn lifecycle_commands_cannot_be_overridden() {
@@ -221,7 +222,7 @@ fn the_recovery_key_is_an_option_only_the_user_sets() {
     assert_eq!(ed.commands().id("p-x"), None);
 }
 
-// ---- A2: limits are the user's ----
+// ---- Limits are the user's ----
 
 #[test]
 fn plugins_cannot_change_their_limits() {

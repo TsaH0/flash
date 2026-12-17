@@ -147,7 +147,8 @@ fn there_is_one_look_the_removed_style_options_are_unknown() {
     let mut ed = editor();
     for name in ["cmdline-style", "cmdline-position", "picker-style"] {
         assert!(
-            ed.set_option_text(crate::Scope::Global, name, "zed").is_err(),
+            ed.set_option_text(crate::Scope::Global, name, "zed")
+                .is_err(),
             "{name} is gone"
         );
     }

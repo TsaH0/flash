@@ -1,5 +1,5 @@
-//! The client against the scripted fake server (Stage 10): sync, restart,
-//! hangs, shutdown, floods, stale and unversioned diagnostics, replies.
+//! The client against the scripted fake server: sync, restart, hangs,
+//! shutdown, floods, stale and unversioned diagnostics, replies.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -236,10 +236,10 @@ fn sync_matches(name: &str, args: &[&str]) {
     assert_eq!(h.server_text().as_deref(), Some(h.text().as_str()));
 }
 
-/// The owner's audit: the lone-CR flag was a one-way latch, set by any
-/// inserted CR, so pressing Enter once in a CRLF file sent every later
-/// position of that document through a scan from its start. It now
-/// follows the text, and the server still gets the right text.
+/// Regression: the lone-CR flag was a one-way latch, set by any inserted
+/// CR, so pressing Enter once in a CRLF file sent every later position of
+/// that document through a scan from its start. It now follows the text,
+/// and the server still gets the right text.
 #[test]
 fn typing_crlf_newlines_does_not_latch_the_lone_cr_scan() {
     let mut h = Harness::new("crlf", &[], "fn a() {}\r\nfn b() {}\r\n");
@@ -256,9 +256,9 @@ fn typing_crlf_newlines_does_not_latch_the_lone_cr_scan() {
     assert_eq!(h.server_text().as_deref(), Some(h.text().as_str()));
 }
 
-/// The owner's audit: commits caught up together went as one didChange
-/// each, so a burst took as many writer slots (a full writer resends the
-/// whole text). They now go as one, its changes in commit order.
+/// Regression: commits caught up together went as one didChange each, so a
+/// burst took as many writer slots (a full writer resends the whole text).
+/// They now go as one, its changes in commit order.
 #[test]
 fn commits_caught_up_together_go_in_one_did_change() {
     let mut h = Harness::new("batch", &[], "fn a() {}\n");
@@ -288,12 +288,12 @@ fn commits_caught_up_together_go_in_one_did_change() {
     assert_eq!(changes(&h) - before, 1);
 }
 
-/// Review of `2b8eb7a`: commits caught up together went in one didChange
-/// however large (three 4 MiB replacements of control characters, six
-/// bytes each escaped, made a 72 MiB frame past the server's 64 MiB
-/// limit, and it disconnected). Frames now stop at a 1 MiB budget, split
-/// between commits: two replacements of about 1.2 MiB encoded go alone,
-/// and the two small edits after them together.
+/// Regression: commits caught up together went in one didChange however
+/// large (three 4 MiB replacements of control characters, six bytes each
+/// escaped, made a 72 MiB frame past the server's 64 MiB limit, and it
+/// disconnected). Frames now stop at a 1 MiB budget, split between commits:
+/// two replacements of about 1.2 MiB encoded go alone, and the two small
+/// edits after them together.
 #[test]
 fn a_large_catch_up_is_split_into_frames_at_commits() {
     let mut h = Harness::new("frames", &[], "x");
@@ -415,9 +415,9 @@ fn a_server_ignoring_shutdown_is_killed() {
 }
 
 #[test]
-fn review_exit_waits_for_the_shutdown_reply() {
-    // Owner review 5: the server got `exit` before it had answered
-    // `shutdown`; the protocol sends `exit` after the answer.
+fn exit_waits_for_the_shutdown_reply() {
+    // Regression: the server got `exit` before it had answered `shutdown`;
+    // the protocol sends `exit` after the answer.
     let log = std::env::temp_dir().join(format!(
         "flash-fake-shutdown-{}-{:?}.log",
         std::process::id(),
@@ -527,7 +527,7 @@ fn replies_convert_positions() {
     assert!(matches!(h.reply(4), ReplyBody::Failed(m) if m.contains("stale")));
 }
 
-// ---- Stage 11c-2: the pickers' calls ----
+// ---- the pickers' calls ----
 
 /// `(start, end)` offsets of `l` in the harness's document.
 fn offsets(h: &Harness, l: &flash_core::lsp::Location) -> (usize, usize) {
@@ -624,7 +624,7 @@ fn a_symbol_in_an_edited_document_is_converted_from_its_snapshot() {
     assert_eq!(l.end.and_then(|e| e.offset), Some(10));
 }
 
-// ---- Review (2026-11-19): backpressure, initialization, sync kinds ----
+// ---- Review: backpressure, initialization, sync kinds ----
 
 fn harness_with(name: &str, args: &[&str], text: &str, options: Options) -> Harness {
     Harness::new_with(name, args, text, options)
@@ -685,12 +685,12 @@ fn a_full_writer_queue_recovers_without_another_edit() {
     );
 }
 
-/// Owner audit: an answer to the server's own request (here
-/// `workspace/configuration`) that did not fit the full writer was
-/// dropped, and a server waiting on it could wait forever. It is kept and
-/// sent once the writer has room.
+/// Regression: an answer to the server's own request (here
+/// `workspace/configuration`) that did not fit the full writer was dropped,
+/// and a server waiting on it could wait forever. It is kept and sent once
+/// the writer has room.
 #[test]
-fn review_an_answer_to_the_server_survives_a_full_writer() {
+fn an_answer_to_the_server_survives_a_full_writer() {
     let options = Options {
         outbound: 2,
         ..options()
@@ -796,9 +796,9 @@ fn a_replaced_call_is_cancelled_and_not_answered() {
     );
 }
 
-/// Review of the completion upgrade: a completion item's resolve is
-/// neither replaced by a later call nor by another resolve (an accepted
-/// item's auto-import waits on its answer).
+/// Regression: a completion item's resolve is neither replaced by a later
+/// call nor by another resolve (an accepted item's auto-import waits on its
+/// answer).
 #[test]
 fn a_resolve_is_not_replaced() {
     let options = Options {
@@ -892,9 +892,9 @@ fn stopping_a_slow_server_does_not_hold_up_another() {
     let _ = other_view;
 }
 
-/// Stage 10b (Stage 10 review): a server that spells the document's URI
-/// differently (`c++` where the client sent `c%2B%2B`) still has its
-/// diagnostics matched to the document: URIs are compared as paths.
+/// A server that spells the document's URI differently (`c++` where the
+/// client sent `c%2B%2B`) still has its diagnostics matched to the
+/// document: URIs are compared as paths.
 #[test]
 fn diagnostics_under_a_differently_encoded_uri_reach_the_document() {
     let mut h = Harness::new("c++ (copy)", &["--diagnose", "--decode-uris"], "BAD\n");
@@ -906,12 +906,12 @@ fn diagnostics_under_a_differently_encoded_uri_reach_the_document() {
     assert_eq!(batches[0].items.len(), 1);
 }
 
-/// Owner audit: a document opened through a symlinked directory, and a
-/// server that publishes under the file's canonical path (as servers
-/// that resolve links do): the paths differed as text and the
-/// diagnostics were dropped.
+/// Regression: a document opened through a symlinked directory, and a
+/// server that publishes under the file's canonical path (as servers that
+/// resolve links do): the paths differed as text and the diagnostics were
+/// dropped.
 #[test]
-fn review_diagnostics_under_the_canonical_path_reach_the_document() {
+fn diagnostics_under_the_canonical_path_reach_the_document() {
     let real = dir("canonical-real");
     let link = std::env::temp_dir().join(format!("flash-lsp-{}-canonical", std::process::id()));
     let _ = std::fs::remove_file(&link);
@@ -927,10 +927,10 @@ fn review_diagnostics_under_the_canonical_path_reach_the_document() {
     assert_eq!(batches[0].items.len(), 1);
 }
 
-/// Stage 10b (Stage 10 review): reloading the config with a changed
-/// server command line starts that server anew, even while another
-/// document keeps the old one running: here the new arguments turn
-/// diagnostics on, and they arrive for both documents.
+/// Reloading the config with a changed server command line starts that
+/// server anew, even while another document keeps the old one running: here
+/// the new arguments turn diagnostics on, and they arrive for both
+/// documents.
 #[test]
 fn a_reload_with_new_server_args_runs_the_new_command() {
     let mut h = Harness::new("reconfig", &[], "BAD\n");
@@ -958,10 +958,10 @@ fn a_reload_with_new_server_args_runs_the_new_command() {
     assert_eq!(docs.len(), 2, "both documents on the new server");
 }
 
-/// Stage 10b (Stage 10 review): a save-as of the only document open on a
-/// server moves it on the running server (didClose, didOpen) instead of
-/// stopping the server and starting another (which re-indexes the whole
-/// project): the session stays the same.
+/// A save-as of the only document open on a server moves it on the running
+/// server (didClose, didOpen) instead of stopping the server and starting
+/// another (which re-indexes the whole project): the session stays the
+/// same.
 #[test]
 fn a_save_as_keeps_the_running_server() {
     let mut h = Harness::new("saveas", &[], "fn main() {}\n");
@@ -985,10 +985,10 @@ fn a_save_as_keeps_the_running_server() {
     assert_eq!(h.server_text().as_deref(), Some("fn main() {}\n"));
 }
 
-/// Stage 10b (Stage 10 review): dropping `Lsp` without `shutdown` stops
-/// the manager (and its servers), as its docs say; so does `deliver`
-/// returning false. The manager owns the `deliver` closure, so its end is
-/// seen when the closure's sender disconnects.
+/// Dropping `Lsp` without `shutdown` stops the manager (and its servers),
+/// as its docs say; so does `deliver` returning false. The manager owns the
+/// `deliver` closure, so its end is seen when the closure's sender
+/// disconnects.
 #[test]
 fn dropping_lsp_or_refusing_events_stops_the_manager() {
     /// An editor with the fake server configured and `name`'s document.
@@ -1057,13 +1057,12 @@ fn dropping_lsp_or_refusing_events_stops_the_manager() {
     drop(lsp);
 }
 
-/// Stage 10b (Stage 10 review): while a server's writer queue is full, the
-/// client's retries (every 20 ms) do not build and serialize the whole
-/// text each time, only to fail to queue it: it is built when it can be
-/// sent. (It first counted every whole text and allowed 5; how many are
-/// legitimately built depends on timing, so it was flaky in release.
-/// What it checks is the defect itself: a whole text built and not
-/// queued.)
+/// While a server's writer queue is full, the client's retries (every 20
+/// ms) do not build and serialize the whole text each time, only to fail to
+/// queue it: it is built when it can be sent. (It first counted every whole
+/// text and allowed 5; how many are legitimately built depends on timing,
+/// so it was flaky in release. What it checks is the defect itself: a whole
+/// text built and not queued.)
 #[test]
 fn a_full_writer_queue_does_not_rebuild_the_text_on_every_retry() {
     let options = Options {
@@ -1081,9 +1080,9 @@ fn a_full_writer_queue_does_not_rebuild_the_text_on_every_retry() {
     assert_eq!(wasted, 0, "whole texts built and then not queued");
 }
 
-/// Stage 10b (Stage 10 review): a server that gives up for good tells the
-/// editor so for each of its documents, a document opened on it later
-/// included, so requests do not report "starting" forever.
+/// A server that gives up for good tells the editor so for each of its
+/// documents, a document opened on it later included, so requests do not
+/// report "starting" forever.
 #[test]
 fn a_server_that_gives_up_says_so_for_each_document() {
     // initialize refused.
@@ -1120,10 +1119,10 @@ fn a_server_that_gives_up_says_so_for_each_document() {
     );
 }
 
-/// Stage 10b owner review (P2): a save-as while the server's writer is
-/// full still closes the old URI. The didClose that did not fit is sent
-/// once there is room, before the new URI is opened, so the server does
-/// not keep a stale document.
+/// Regression: a save-as while the server's writer is full still closes the
+/// old URI. The didClose that did not fit is sent once there is room,
+/// before the new URI is opened, so the server does not keep a stale
+/// document.
 #[test]
 fn a_close_that_does_not_fit_the_writer_is_sent_later() {
     let options = Options {
@@ -1155,13 +1154,12 @@ fn a_close_that_does_not_fit_the_writer_is_sent_later() {
     assert!(open[0].contains("renamed.rs"), "{open:?}");
 }
 
-/// Owner's review of 10b (second round, P3): while a server owes a
-/// didClose (it did not fit the writer), nothing else is sent for its
-/// documents, calls included: a call on another, synced document that
-/// finds room before the retry sends the owed close first. The race needs
-/// a writer slot to open within the 20 ms retry, so without the gate this
-/// test catches it only when the timing falls that way; with it, the
-/// order always holds.
+/// Regression: while a server owes a didClose (it did not fit the writer),
+/// nothing else is sent for its documents, calls included: a call on
+/// another, synced document that finds room before the retry sends the owed
+/// close first. The race needs a writer slot to open within the 20 ms
+/// retry, so without the gate this test catches it only when the timing
+/// falls that way; with it, the order always holds.
 #[test]
 fn nothing_overtakes_an_owed_close() {
     let options = Options {
@@ -1230,11 +1228,10 @@ fn nothing_overtakes_an_owed_close() {
     assert!(close < first_hover, "the close came first: {log:?}");
 }
 
-/// Owner's review of 10b (third round, P2): a publish the server made for
-/// a document before it was reopened on the same URI and process (a
-/// language change), arriving after the reopen, is not taken as the new
-/// attachment's, even though the text's revision did not change: each
-/// open's wire versions are new.
+/// Regression: a publish the server made for a document before it was
+/// reopened on the same URI and process (a language change), arriving after
+/// the reopen, is not taken as the new attachment's, even though the text's
+/// revision did not change: each open's wire versions are new.
 #[test]
 fn a_late_publish_from_before_a_same_uri_reopen_is_dropped() {
     let mut ed = Editor::new(80, 24);
@@ -1289,9 +1286,9 @@ fn a_late_publish_from_before_a_same_uri_reopen_is_dropped() {
     lsp.shutdown(Duration::from_secs(2));
 }
 
-/// Owner's review of 10b (fourth round, P3): a stale publish arriving
-/// right after a fresh one (before the manager drains them) does not
-/// swallow the fresh one: the fresh batch still reaches the editor.
+/// Regression: a stale publish arriving right after a fresh one (before the
+/// manager drains them) does not swallow the fresh one: the fresh batch
+/// still reaches the editor.
 #[test]
 fn a_stale_publish_after_a_fresh_one_does_not_swallow_it() {
     let mut h = Harness::new("thenstale", &["--diagnose", "--then-stale"], "BAD\n");
@@ -1313,7 +1310,7 @@ fn a_stale_publish_after_a_fresh_one_does_not_swallow_it() {
     }
 }
 
-// ---- Stage 13c-3: a plugin's calls ----
+// ---- a plugin's calls ----
 
 #[test]
 fn a_plugin_call_is_filled_in_and_neither_cancels_nor_is_cancelled() {

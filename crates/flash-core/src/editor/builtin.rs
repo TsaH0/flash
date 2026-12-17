@@ -1,6 +1,6 @@
 //! Built-in commands (owner [`Owner::BUILTIN`]): every action the editor
-//! has, by name. Keys reach them only through keymaps (Stage 7); the
-//! command line and plugins reach them by name.
+//! has, by name. Keys reach them only through keymaps; the command line and
+//! plugins reach them by name.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -114,8 +114,7 @@ fn motion_of(ed: &Editor, v: ViewId, name: &str, count: usize) -> Option<Motion>
             direction: Forward,
             tab_width,
         },
-        // Helix's names (Stage 11b-1 T3): visual lines are rows, lines
-        // are file lines.
+        // Helix's names: visual lines are rows, lines are file lines.
         "visual-line-up" => Motion::Row {
             count,
             direction: Backward,
@@ -390,6 +389,16 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         "Close the view (asks if it holds the last copy of unsaved changes).",
         |ed, cx| on_view(ed, cx, |ed, v| ed.close_view_command(v)),
     ),
+    (
+        "save-quit",
+        "Save, then quit once it is saved (:wq).",
+        |ed, cx| ed.save_quit(cx.arg),
+    ),
+    (
+        "save-all",
+        "Save every modified document that has a path.",
+        |ed, _| ed.save_all(),
+    ),
     ("quit", "Quit (asks if anything is unsaved).", |ed, _| {
         ed.quit_command()
     }),
@@ -441,7 +450,7 @@ static COMMANDS: &[(&str, &str, Body)] = &[
         "Show the latest entry from the notification history.",
         |ed, _| ed.notifications_command(),
     ),
-    // Terminal panes (Stage 13d-2 D7).
+    // Terminal panes.
     (
         "terminal-leave",
         "Stop sending keys to the terminal: normal keys act on the editor again.",
@@ -527,7 +536,7 @@ static COMMANDS: &[(&str, &str, Body)] = &[
 
 /// Commands of modes, selections, the prompt, and the command line.
 static MODAL: &[(&str, &str, Body)] = &[
-    // Language servers (Stage 10).
+    // Language servers.
     (
         "goto-definition",
         "Go to the definition under the cursor (language server).",
@@ -749,8 +758,7 @@ static MODAL: &[(&str, &str, Body)] = &[
             })
         },
     ),
-    // The names before Stage 11a, kept so existing keymaps load (owner,
-    // 2026-11-21).
+    // Older names, kept so existing keymaps load.
     (
         "select-next-word",
         "Old name of move-next-word-start.",
@@ -915,6 +923,11 @@ static MODAL: &[(&str, &str, Body)] = &[
         |ed, cx| ed.replay_macro(cx.count()),
     ),
     (
+        "feed-keys",
+        "Act on the argument's keys as if typed, count times, as one undo step (macro notation: iab<esc>).",
+        |ed, cx| ed.feed_keys(cx.arg.unwrap_or(""), cx.count()),
+    ),
+    (
         "jump-forward",
         "Go forward count entries in the jumplist (C-i, tab).",
         |ed, cx| on_view(ed, cx, |ed, v| ed.jump(v, true, cx.count())),
@@ -926,10 +939,13 @@ static MODAL: &[(&str, &str, Body)] = &[
     ),
     (
         "save-selection",
-        "Save the selections on the jumplist (C-s).",
+        "Save the selections on the jumplist (C-s); with the argument quiet, say nothing.",
         |ed, cx| {
             on_view(ed, cx, |ed, v| {
                 ed.push_jump(v);
+                if cx.arg == Some("quiet") {
+                    return Effects::default();
+                }
                 ed.notify("selection saved to the jumplist")
             })
         },
@@ -963,8 +979,8 @@ static MODAL: &[(&str, &str, Body)] = &[
             let (Some(digit), prev) = (digit, cx.count.map(NonZeroUsize::get)) else {
                 return ed.notify("count: expected a digit");
             };
-            // A count does not use the register `"x` selected: it stays
-            // for the command the count is for (backlog B10).
+            // A count does not use the register `"x` selected: it stays for
+            // the command the count is for.
             ed.selected_register = ed.command_register;
             ed.count = prev
                 .unwrap_or(0)
@@ -1035,8 +1051,11 @@ static MODAL: &[(&str, &str, Body)] = &[
     ),
     (
         "command-line",
-        "Run a command by name: `name [argument]`.",
-        |ed, _| ed.open_prompt(PromptKind::Command, ":"),
+        "Run a command by name: `name [argument]` (the argument: the line to start with).",
+        |ed, cx| {
+            let line = cx.arg.unwrap_or_default().to_owned();
+            ed.open_prompt_with(PromptKind::Command, ":", line)
+        },
     ),
     ("prompt-accept", "Accept the prompt's input.", |ed, _| {
         ed.answer(true)
@@ -1125,10 +1144,10 @@ fn at_line_start(text: &crate::Text, pos: usize) -> Result<bool, crate::TextErro
     Ok(text.line_start(text.line_of_offset(pos)?)? == pos)
 }
 
-/// `X` (owner: `x` mirrored; Helix 25.07.1's `extend_line_above`): `r`'s
-/// whole lines facing backward, `count - 1` more lines up; if it already
-/// is whole lines, `count` more. In select mode the anchor stays and the
-/// head goes up instead (to its line's start, then by lines).
+/// `X` (`x` mirrored; Helix 25.07.1's `extend_line_above`): `r`'s whole
+/// lines facing backward, `count - 1` more lines up; if it already is whole
+/// lines, `count` more. In select mode the anchor stays and the head goes
+/// up instead (to its line's start, then by lines).
 fn select_lines_upward(
     text: &crate::Text,
     r: Range,
@@ -1137,8 +1156,8 @@ fn select_lines_upward(
 ) -> Result<Range, crate::TextError> {
     let count = count.max(1);
     if extend {
-        // The head's cursor, on its own line (review of `c084354`: the
-        // range's start was the anchor's line for a forward selection).
+        // The head's cursor, on its own line (the range's start was the
+        // anchor's line for a forward selection).
         let cursor = mode::cursor_grapheme(text, r)?;
         let grow = at_line_start(text, cursor)?;
         let line = text.line_of_offset(cursor)?;
@@ -1163,10 +1182,10 @@ fn select_lines_upward(
     Ok(Range::new(end, text.line_start(line.saturating_sub(up))?))
 }
 
-/// One `V` step (owner: lines like `w`): a range that ends just after a
-/// line break with its head there, or that is whole lines, becomes the
-/// whole next line; otherwise the cursor's grapheme through its line's
-/// end (the break included). `None`: no line after (unchanged).
+/// One `V` step (lines like `w`): a range that ends just after a line break
+/// with its head there, or that is whole lines, becomes the whole next
+/// line; otherwise the cursor's grapheme through its line's end (the break
+/// included). `None`: no line after (unchanged).
 fn line_by_word_rule(text: &crate::Text, r: Range) -> Result<Option<Range>, crate::TextError> {
     let end = r.end();
     let after_break = end > r.start() && at_line_start(text, end)?;

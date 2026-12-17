@@ -4,76 +4,22 @@
 //! the prompt's prefix and placeholder, and how many rows are shown.
 
 use flash_core::theme::{Attributes, Color, Style, UiStyles};
-use flash_core::{CmdlineAppearance, CmdlineBorder, Editor, Prompt};
+use flash_core::{CmdlineAppearance, Editor, Prompt};
 
-use super::{prompt_line, put_text, text_width};
+use super::borders::border_chars;
+use super::cells::{BOLD, DIM, put_text, text_width};
+use super::status::prompt_line;
 use crate::grid::Grid;
-
-const BOLD: Style = Style {
-    fg: Color::Reset,
-    bg: Color::Reset,
-    attributes: Attributes::BOLD,
-};
 
 /// The most suggestion rows shown; the list scrolls to the selected one.
 const ROWS_MAX: usize = 8;
 
-const DIM: Style = Style {
-    fg: Color::Reset,
-    bg: Color::Reset,
-    attributes: Attributes::DIM,
-};
-
-struct BorderChars {
-    tl: &'static str,
-    tr: &'static str,
-    bl: &'static str,
-    br: &'static str,
-    h: &'static str,
-    v: &'static str,
-}
-
-fn border_chars(border: CmdlineBorder) -> Option<BorderChars> {
-    Some(match border {
-        CmdlineBorder::Rounded => BorderChars {
-            tl: "╭",
-            tr: "╮",
-            bl: "╰",
-            br: "╯",
-            h: "─",
-            v: "│",
-        },
-        CmdlineBorder::Single => BorderChars {
-            tl: "┌",
-            tr: "┐",
-            bl: "└",
-            br: "┘",
-            h: "─",
-            v: "│",
-        },
-        CmdlineBorder::Double => BorderChars {
-            tl: "╔",
-            tr: "╗",
-            bl: "╚",
-            br: "╝",
-            h: "═",
-            v: "║",
-        },
-        CmdlineBorder::Heavy => BorderChars {
-            tl: "┏",
-            tr: "┓",
-            bl: "┗",
-            br: "┛",
-            h: "━",
-            v: "┃",
-        },
-        CmdlineBorder::None => return None,
-    })
-}
-
 /// The prompt row's text and the cursor's column in it: the plugin's
 /// prefix in place of the prompt's label, when it gives one.
-pub(super) fn prompt_text(prompt: &Prompt, appearance: Option<&CmdlineAppearance>) -> (String, usize) {
+pub(super) fn prompt_text(
+    prompt: &Prompt,
+    appearance: Option<&CmdlineAppearance>,
+) -> (String, usize) {
     match appearance.and_then(|a| a.prefix.as_deref()) {
         Some(prefix) => {
             let mut line = String::with_capacity(prefix.len() + prompt.input().len());
@@ -108,7 +54,11 @@ pub(super) fn draw_menu(
     let chrome = if border.is_some() { 2 } else { 0 };
     let rows = suggestions
         .len()
-        .min(appearance.and_then(|a| a.max_suggestions).unwrap_or(ROWS_MAX))
+        .min(
+            appearance
+                .and_then(|a| a.max_suggestions)
+                .unwrap_or(ROWS_MAX),
+        )
         .min(32)
         .min(usize::from(text_rows.saturating_sub(chrome)));
     if rows == 0 {
@@ -123,13 +73,15 @@ pub(super) fn draw_menu(
     }
 
     let (row_left, row_right, mut sy) = if let Some(b) = &border {
-        let bs = appearance.and_then(|a| a.accent).map_or(ui.popup_border, |c| {
-            ui.popup_border.patch(Style {
-                fg: c.to_color(),
-                bg: Color::Reset,
-                attributes: Attributes::default(),
-            })
-        });
+        let bs = appearance
+            .and_then(|a| a.accent)
+            .map_or(ui.popup_border, |c| {
+                ui.popup_border.patch(Style {
+                    fg: c.to_color(),
+                    bg: Color::Reset,
+                    attributes: Attributes::default(),
+                })
+            });
         grid.put(box_x, box_y, right, b.tl, 1, bs, false);
         for x in (box_x + 1)..right - 1 {
             grid.put(x, box_y, right, b.h, 1, bs, false);
@@ -226,7 +178,6 @@ const MINIBUFFER_ROWS: usize = 10;
 pub(super) fn draw_minibuffer_rows(
     grid: &mut Grid,
     editor: &Editor,
-    _appearance: Option<&CmdlineAppearance>,
     (width, top, bottom): (u16, u16, u16),
     ui: &UiStyles,
 ) {
@@ -247,7 +198,13 @@ pub(super) fn draw_minibuffer_rows(
     for y in top..bottom {
         grid.fill(0, y, width, ui.prompt);
     }
-    for (row, (i, sug)) in suggestions.iter().enumerate().skip(first).take(rows).enumerate() {
+    for (row, (i, sug)) in suggestions
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(rows)
+        .enumerate()
+    {
         let y = top + row as u16;
         let style = if selected == Some(i) {
             ui.prompt.patch(ui.minibuffer_selected)

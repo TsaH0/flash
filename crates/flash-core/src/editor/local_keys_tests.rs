@@ -1,4 +1,4 @@
-//! Stage 13a-1 T2: key layers local to a buffer or a pane.
+//! Key layers local to a buffer or a pane.
 
 use super::test_keys::press;
 use super::*;
@@ -93,9 +93,9 @@ fn a_pending_sequence_does_not_cross_panes() {
     assert_ne!(ed.message(), "c", "the sequence started in another pane");
 }
 
-/// Stage 13a-2: a local key that is a prefix in a lower layer (`space`,
-/// the leader) runs at once in its target; the lower layer's longer
-/// sequences under it are hidden there, and stay everywhere else.
+/// A local key that is a prefix in a lower layer (`space`, the leader) runs
+/// at once in its target; the lower layer's longer sequences under it are
+/// hidden there, and stay everywhere else.
 #[test]
 fn a_local_key_shadows_the_sequences_it_starts() {
     let (mut ed, doc, v1, _, v3) = editor();

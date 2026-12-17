@@ -2,6 +2,7 @@
 name = "jupyter"
 version = "0.1.0"
 edition = "2024"
+description = "Flash bundled WASM plugin: notebook editor, cell runner, and kernel picker"
 
 [lib]
 crate-type = ["cdylib"]

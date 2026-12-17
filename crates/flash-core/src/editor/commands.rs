@@ -18,8 +18,8 @@ use crate::text::Text;
 use crate::transaction::Transaction;
 use crate::{ChangeSet, Range, Selection};
 
-/// The yank flash (owner, 2026-11-30: a smooth fade, not a blink): held
-/// at full strength, then eased out, redrawn about every frame meanwhile.
+/// The yank flash (a smooth fade, not a blink): held at full strength, then
+/// eased out, redrawn about every frame meanwhile.
 const YANK_FLASH_HOLD: Duration = Duration::from_millis(120);
 const YANK_FLASH_FADE: Duration = Duration::from_millis(280);
 const YANK_FLASH_FRAME: Duration = Duration::from_millis(16);
@@ -64,26 +64,26 @@ impl YankFlash {
     }
 }
 
-/// Where an opened file goes ([`Request::Open`], Stage 11b-1).
+/// Where an opened file goes ([`Request::Open`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OpenTarget {
     /// The view that asked (a split goes beside it).
     pub origin: Option<ViewId>,
     pub place: Place,
-    /// Where the cursor goes (an error's place, Stage 11c-1). With it, a
-    /// missing file is reported (`{path}: no such file`) and nothing
-    /// opens; without it, a missing file opens as a new one.
+    /// Where the cursor goes (an error's place). With it, a missing file is
+    /// reported (`{path}: no such file`) and nothing opens; without it, a
+    /// missing file opens as a new one.
     pub at: Option<LineCol>,
-    /// The navigation that asked (an error visit, Stage 11c-1, or a
-    /// language-server jump): a load that comes back after a newer
-    /// navigation or a newer run is dropped.
+    /// The navigation that asked (an error visit or a language-server
+    /// jump): a load that comes back after a newer navigation or a newer
+    /// run is dropped.
     pub visit: Option<u64>,
 }
 
-/// A place in a file: 1-based, the column counting characters
-/// (DECISIONS 094). A line past the last goes to the last line (the one
-/// before a final line break), a column past the line's end to its last
-/// character; no column is the line's start.
+/// A place in a file: 1-based, the column counting characters. A line past
+/// the last goes to the last line (the one before a final line break), a
+/// column past the line's end to its last character; no column is the
+/// line's start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineCol {
     pub line: u32,
@@ -124,9 +124,8 @@ impl LineCol {
 }
 
 /// In the focused tile, or in a split: stacked (`vertical: false`, `C-w f`)
-/// or side by side (`vertical: true`, `C-w F`), or stacked above the
-/// origin (an error opened while the output pane is the only pane,
-/// Stage 11c-1).
+/// or side by side (`vertical: true`, `C-w F`), or stacked above the origin
+/// (an error opened while the output pane is the only pane).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Place {
     #[default]
@@ -141,15 +140,14 @@ pub enum Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Request {
-    /// Bytes for terminal `doc`'s program (Stage 13d-2): keys typed in
-    /// its pane, a paste, a plugin's `terminal_send`.
+    /// Bytes for terminal `doc`'s program: keys typed in its pane, a paste,
+    /// a plugin's `terminal_send`.
     TerminalInput { doc: DocumentId, bytes: Vec<u8> },
-    /// Terminal `doc`'s buffer closed, or a plugin killed its program:
-    /// the program goes (Stage 13d-2).
+    /// Terminal `doc`'s buffer closed, or a plugin killed its program: the
+    /// program goes.
     TerminalClose { doc: DocumentId },
-    /// Read `doc`'s file at `path` again, then call
-    /// [`Editor::reloaded`] (Stage 14a). `force` reloads over unsaved
-    /// changes.
+    /// Read `doc`'s file at `path` again, then call [`Editor::reloaded`].
+    /// `force` reloads over unsaved changes.
     Reload {
         doc: DocumentId,
         path: PathBuf,
@@ -166,12 +164,12 @@ pub enum Request {
         force: bool,
     },
     /// Load `path` (`file::load`), then call [`Editor::opened_at`] with
-    /// `target`, which says where the file goes (Stage 11b-1).
+    /// `target`, which says where the file goes.
     Open { path: PathBuf, target: OpenTarget },
-    /// `:cd` (owner 2026-12-02): make `path` (`..` and links resolved; a
-    /// directory) the process's working directory, then call
-    /// [`Editor::dir_changed`]. In order with saves and opens: one asked
-    /// before it names its file from the old directory.
+    /// `:cd`: make `path` (`..` and links resolved; a directory) the
+    /// process's working directory, then call [`Editor::dir_changed`]. In
+    /// order with saves and opens: one asked before it names its file from
+    /// the old directory.
     ChangeDir { path: PathBuf },
     /// List the subdirectories of `dir` (names, at most
     /// [`DIR_LIST_MAX`](super::DIR_LIST_MAX); links to directories count)
@@ -189,16 +187,16 @@ pub enum Request {
     /// and pass the result to [`Editor::search_done`].
     Search(super::SearchJob),
     /// Parse and highlight on the syntax worker, then pass the result to
-    /// [`Editor::syntax_done`] (Stage 9).
+    /// [`Editor::syntax_done`].
     Syntax(crate::syntax::SyntaxJob),
     /// Forget the syntax worker's tree for this document (closed, or its
     /// language changed).
     SyntaxClose(DocumentId),
     /// Open `doc` (at `path`, in `language`, its text at `revision`) on
     /// `server`, starting the server for the file's workspace root if
-    /// needed (Stage 10). A document already attached is moved: closed on
-    /// its server and opened again there if it is the same one (a
-    /// save-as), else detached from the old one first (Stage 10b).
+    /// needed. A document already attached is moved: closed on its server
+    /// and opened again there if it is the same one (a save-as), else
+    /// detached from the old one first.
     LspAttach {
         doc: DocumentId,
         server: Box<crate::lsp::ServerConfig>,
@@ -209,7 +207,7 @@ pub enum Request {
         lone_crs: usize,
         revision: crate::document::Revision,
         /// The attachment's number: the manager stamps the document's
-        /// diagnostics with it (owner review of 10b).
+        /// diagnostics with it.
         attachment: u64,
     },
     /// Bring `doc`'s server up to `revision` (`text` is the text there).
@@ -227,35 +225,34 @@ pub enum Request {
     /// Ask `call.doc`'s server (definition, hover, completion); the answer
     /// goes to [`Editor::lsp_reply`].
     LspCall(crate::lsp::Call),
-    /// Rank a picker's items against its query (Stage 11c-2): latest
-    /// wins; the answer goes to [`Editor::picker_matched`].
+    /// Rank a picker's items against its query: latest wins; the answer
+    /// goes to [`Editor::picker_matched`].
     PickerMatch(crate::picker::MatchJob),
-    /// List files for a files picker (Stage 11c-2): batches go to
+    /// List files for a files picker: batches go to
     /// [`Editor::picker_items`] with the job's source.
     PickerWalk(crate::picker::WalkJob),
     /// Read a file for the picker's preview, then call
     /// [`Editor::picker_preview`].
     PickerPreview(crate::picker::PreviewJob),
-    /// Search files for a global search picker (Stage 11c-2): batches go
-    /// to [`Editor::picker_items`] with the job's source.
+    /// Search files for a global search picker: batches go to
+    /// [`Editor::picker_items`] with the job's source.
     PickerSearch(crate::picker::SearchFilesJob),
     /// Run this compile (`sh -c` in its own process group, stdout and
-    /// stderr merged) and pass its output to [`Editor::run_output`]
-    /// (Stage 11c-1). A compile already running is stopped first.
+    /// stderr merged) and pass its output to [`Editor::run_output`]. A
+    /// compile already running is stopped first.
     Compile(crate::run::CompileJob),
     /// Run this selection filter and pass its result to
-    /// [`Editor::filter_done`] (Stage 11c-1).
+    /// [`Editor::filter_done`].
     Filter(crate::run::FilterJob),
     /// Stop this run: SIGTERM to its process group, SIGKILL after
     /// [`STOP_GRACE`](crate::run::STOP_GRACE). Its end is still reported.
     StopRun(crate::run::RunId),
-    /// A plugin lifecycle operation (Stage 12c, DECISIONS 139), asked for
-    /// while `by` was acting: the frontend's plugin host serves it and
-    /// decides whether `by` may (DECISIONS 142).
+    /// A plugin lifecycle operation, asked for while `by` was acting: the
+    /// frontend's plugin host serves it and decides whether `by` may.
     Plugin { by: super::Owner, op: PluginOp },
-    /// A plugin task's file operation or open (Stage 13a-2): the frontend
-    /// checks `by`'s grants, does it, and hands the result to the plugin
-    /// host for `ticket`.
+    /// A plugin task's file operation or open: the frontend checks `by`'s
+    /// grants, does it, and hands the result to the plugin host for
+    /// `ticket`.
     PluginIo {
         by: super::Owner,
         ticket: u64,
@@ -272,30 +269,29 @@ pub enum PluginIoOp {
         path: PathBuf,
         place: Place,
     },
-    /// Run a program through a `run:` grant (Stage 13b).
+    /// Run a program through a `run:` grant.
     Run(Box<crate::procjob::RunJob>),
-    /// Start a long-lived program (a job; the request's ticket is its
-    /// ID): its output and exit come back as job events (Stage 13b).
+    /// Start a long-lived program (a job; the request's ticket is its ID):
+    /// its output and exit come back as job events.
     Spawn(Box<crate::procjob::RunJob>),
-    /// Read secret `name` through a `secret:` grant (Stage 13d D1).
+    /// Read secret `name` through a `secret:` grant.
     Secret {
         name: String,
     },
-    /// An HTTP request through a `net:` grant (Stage 13d D2).
+    /// An HTTP request through a `net:` grant.
     Http(Box<crate::netjob::HttpJob>),
-    /// Watch `path` (a file, or a directory's entries) through an
-    /// `fs.read` grant; the request's ticket is the watch's ID, its events
-    /// come back as watch events (Stage 13d D3).
+    /// Watch `path` (a file, or a directory's entries) through an `fs.read`
+    /// grant; the request's ticket is the watch's ID, its events come back
+    /// as watch events.
     Watch {
         path: PathBuf,
     },
     /// Start a program in a pseudo-terminal for a terminal buffer, through
-    /// a `run:` grant; the request's ticket is its exit's job ID (Stage
-    /// 13d-2 D8).
+    /// a `run:` grant; the request's ticket is its exit's job ID.
     Terminal(Box<crate::term::TermJob>),
     /// End the asking plugin's running programs (`ed:run`'s; not its jobs
     /// or terminals). Nothing is answered: each run's own answer says it
-    /// was killed (Stage 13e).
+    /// was killed.
     StopRuns,
 }
 
@@ -310,13 +306,13 @@ pub enum PluginOp {
     Reload { name: String },
     /// Say which plugins are loaded.
     List,
-    /// Evaluate Luau `code` as the user (Stage 14, `:lua`; Emacs's
-    /// eval-expression): in the init script's globals if one is loaded,
-    /// else as plugin `user`. Only the user may ask.
+    /// Evaluate Luau `code` as the user (`:lua`; Emacs's eval-expression):
+    /// in the init script's globals if one is loaded, else as plugin
+    /// `user`. Only the user may ask.
     Eval { code: String },
     /// Load lazy plugin `name` (a stub of its command `command` ran), then
-    /// run `command` with the stub's context (Stage 13a-2, design §1).
-    /// Anyone may ask: it does what running the command would.
+    /// run `command` with the stub's context. Anyone may ask: it does what
+    /// running the command would.
     Activate {
         name: String,
         command: String,
@@ -356,18 +352,16 @@ fn display(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// A quit waiting for a save (Stage 7c follow-up review F2).
+/// A quit waiting for a save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuitAfter {
-    /// `:wq`: quit once this document's save succeeds. A conflict keeps
-    /// it while the overwrite question is open; a failure, a declined
+    /// `:wq`: quit once this document's save succeeds. A conflict keeps it
+    /// while the overwrite question is open; a failure, a declined
     /// overwrite, or a cancelled save-as cancels it. `ahead` saves of the
-    /// document asked before `:wq` report first and are not its save
-    /// (owner review 4).
+    /// document asked before `:wq` report first and are not its save.
     Save { doc: DocumentId, ahead: usize },
-    /// `:wq`'s save conflicted and the overwrite question is open: no
-    /// save quits (owner review 6); yes arms `Save` for the forced save,
-    /// no cancels.
+    /// `:wq`'s save conflicted and the overwrite question is open: no save
+    /// quits; yes arms `Save` for the forced save, no cancels.
     Asking(DocumentId),
     /// Quit was asked while saves were writing every modified document:
     /// quit (or ask) when one succeeds; a failure cancels it.
@@ -400,11 +394,11 @@ impl Editor {
         &self.requests
     }
 
-    /// Shows `doc` where `target` says (Stage 11b-1): in the focused tile
-    /// (a view of it that is off screen, else a new one), or in a new view
-    /// splitting `target.origin` (if it still exists and is shown, else
-    /// the focused view). A split takes the focus unless the user moved it
-    /// away from a live origin meanwhile.
+    /// Shows `doc` where `target` says: in the focused tile (a view of it
+    /// that is off screen, else a new one), or in a new view splitting
+    /// `target.origin` (if it still exists and is shown, else the focused
+    /// view). A split takes the focus unless the user moved it away from a
+    /// live origin meanwhile.
     pub(crate) fn place_document(
         &mut self,
         doc: DocumentId,
@@ -420,7 +414,7 @@ impl Editor {
                     .map(|(id, _)| id);
                 // A load that finished after the focus left the pane that
                 // asked goes to that pane, and the focus stays where the
-                // user put it (owner review 4).
+                // user put it.
                 let origin = target
                     .origin
                     .filter(|&o| self.focus != Some(o) && self.tiling.contains(o));
@@ -575,19 +569,19 @@ impl Editor {
             Err(SaveError::Conflict) => Outcome::Conflict,
             Err(_) => Outcome::Failed,
         };
-        // A save under another path (save-as) re-detects the language
-        // and reattaches the language server (Stage 10).
+        // A save under another path (save-as) re-detects the language and
+        // reattaches the language server.
         let mut relocated = false;
-        // A `saved` event for plugins (Stage 13a-2).
+        // A `saved` event for plugins.
         let mut saved_event = false;
         // What closing a prompt the conflict question replaced did.
         let mut closed = Effects::default();
         let message = match result {
             Ok(saved) => {
                 // A read-only document (the compilation output) is
-                // exported: the file is a copy, and the live document
-                // keeps no path, so opening the file later shows the
-                // file, not the next run's output (owner review 3).
+                // exported: the file is a copy, and the live document keeps
+                // no path, so opening the file later shows the file, not
+                // the next run's output.
                 let verb = if document.is_read_only() {
                     "wrote"
                 } else {
@@ -635,8 +629,8 @@ impl Editor {
             self.apply_language(doc);
         }
         // Delivered now when the answer comes between operations, as a
-        // diagnostics batch is (review of 13e: a hook waiting on the save
-        // ran only at the next key); inside one, at its end.
+        // diagnostics batch is (a hook waiting on the save ran only at the
+        // next key); inside one, at its end.
         if saved_event {
             closed = closed.or(self.delivering(|ed| {
                 ed.emit(super::EditorEvent::Saved { doc });
@@ -698,15 +692,24 @@ impl Editor {
         target: OpenTarget,
         result: Result<Loaded, LoadError>,
     ) -> Effects {
+        // Hooks hear of the new view now, not at the next key.
+        self.delivering(|ed| ed.place_loaded(path, target, result))
+    }
+
+    fn place_loaded(
+        &mut self,
+        path: PathBuf,
+        target: OpenTarget,
+        result: Result<Loaded, LoadError>,
+    ) -> Effects {
         // An error's file whose visit was superseded (another error
         // visited, or a new run started) while it loaded: nothing opens.
         if target.visit.is_some_and(|v| v != self.navigation) {
             return Effects::default();
         }
         // Another load of this file finished first (two `C-w f` before
-        // either completed), or it is open under another spelling (owner
-        // review 4): show that document, so the panes share its text and
-        // history (backlog B01).
+        // either completed), or it is open under another spelling: show
+        // that document, so the panes share its text and history.
         let picker = self.picker_open.filter(|p| Some(p.visit) == target.visit);
         if let Some(p) = picker {
             self.picker_open = None;
@@ -718,7 +721,7 @@ impl Editor {
         let (document, message) = match (open, result) {
             (Some(_), Ok(_) | Err(LoadError::NotFound)) => (None, None),
             (None, Ok(loaded)) => (Some(Document::from_loaded(loaded, path.clone())), None),
-            // An error's file (Stage 11c-1) is never made up.
+            // An error's file is never made up.
             (None, Err(LoadError::NotFound)) if target.at.is_some() || picker.is_some() => {
                 (None, Some(format!("{}: no such file", display(&path))))
             }
@@ -761,8 +764,7 @@ impl Editor {
         if view.is_some() && picker.is_some_and(|p| p.close) {
             fx = fx.or(self.close_picker());
         }
-        // A definition waiting for this file (Stage 10); a failed load
-        // drops it.
+        // A definition waiting for this file; a failed load drops it.
         fx = fx.or(self.lsp_opened(&path, view));
         if let Some(view) = self.focus {
             fx.scroll |= self.scroll(view);
@@ -792,8 +794,8 @@ impl Editor {
 
     pub(crate) fn request(&mut self, request: Request) {
         // A plugin's code may not reach files or the system clipboard
-        // through the editor's own commands (Stage 12c final review): no
-        // saving to another path, no opening, no OSC 52.
+        // through the editor's own commands: no saving to another path, no
+        // opening, no OSC 52.
         if let Some(plugin) = self.plugin_acting()
             && let Some(refusal) = self.refused_to_plugin(plugin, &request)
         {
@@ -832,11 +834,11 @@ impl Editor {
     }
 
     /// Why `plugin` may not have `request` done, if it may not: this is
-    /// where the external effects are dispatched, so the check is here
-    /// (owner review of 12c). Saving to the document's own path and shell
-    /// commands and the system clipboard need a grant; opening files
-    /// through the editor's commands and writing other paths are never a
-    /// plugin's (it opens through `ed:open` and its `open:` grant).
+    /// where the external effects are dispatched, so the check is here.
+    /// Saving to the document's own path and shell commands and the system
+    /// clipboard need a grant; opening files through the editor's commands
+    /// and writing other paths are never a plugin's (it opens through
+    /// `ed:open` and its `open:` grant).
     fn refused_to_plugin(&self, plugin: super::Owner, request: &Request) -> Option<String> {
         use super::Capability;
         let name = self.owner_name(plugin).unwrap_or("?");
@@ -846,7 +848,7 @@ impl Editor {
         };
         match request {
             // Its own path however spelled: `ed:path` gives it absolute
-            // though the file was opened by a relative one (Stage 14).
+            // though the file was opened by a relative one.
             Request::Save { doc, path, .. }
                 if self
                     .documents
@@ -859,7 +861,7 @@ impl Editor {
             Request::Save { .. } => unless(Capability::Save),
             Request::Open { .. } => never("open files"),
             Request::ChangeDir { .. } => never("change the working directory"),
-            // A `clipboard` grant (Stage 13a-2; the explorer's `Y`).
+            // A `clipboard` grant (the explorer's `Y`).
             Request::Clipboard { .. } => unless(Capability::Clipboard),
             Request::Compile(_) | Request::Filter(_) => unless(Capability::Shell),
             _ => None,
@@ -888,10 +890,9 @@ impl Editor {
 
     /// Shows `prompt`. A prompt already open is first closed as Esc closes
     /// it, so what it stood for ends with it: a search puts the selection
-    /// back, a declined save-as or overwrite drops the `:wq` waiting on it
-    /// (Stage 10b #5). A tree-sitter object answer still pending is
-    /// dropped: the user moved on (owner syntax review). Returns what
-    /// closing it did.
+    /// back, a declined save-as or overwrite drops the `:wq` waiting on it.
+    /// A tree-sitter object answer still pending is dropped: the user moved
+    /// on. Returns what closing it did.
     fn show_prompt(&mut self, prompt: Prompt) -> Effects {
         let closed = if self.prompt.is_some() {
             self.answer(false)
@@ -919,6 +920,32 @@ impl Editor {
             }
             None => self.open_prompt(PromptKind::SaveAs(doc), "save as: "),
         }
+    }
+
+    /// Saves every modified document with a path, and says which have none.
+    pub(crate) fn save_all(&mut self) -> Effects {
+        let modified: Vec<(super::DocumentId, Option<PathBuf>)> = self
+            .documents
+            .iter()
+            .filter(|(_, d)| !d.is_read_only() && d.is_modified() && !d.is_being_saved())
+            .map(|(id, d)| (id, d.path().map(Path::to_path_buf)))
+            .collect();
+        let mut unnamed = 0;
+        for (doc, path) in modified {
+            match path {
+                Some(path) => self.request(Request::Save {
+                    doc,
+                    path,
+                    force: false,
+                }),
+                None => unnamed += 1,
+            }
+        }
+        if unnamed > 0 {
+            let s = if unnamed == 1 { " has" } else { "s have" };
+            return self.notify(format_args!("{unnamed} unsaved document{s} no path"));
+        }
+        Effects::default()
     }
 
     /// Asks for a path to open.
@@ -990,7 +1017,7 @@ impl Editor {
             return Effects::default();
         };
         let _ = self.close_view(view);
-        // `*compilation*` stays, hidden, with its run (Stage 11c-1).
+        // `*compilation*` stays, hidden, with its run.
         if !self.is_compilation(doc)
             && self
                 .documents
@@ -1055,26 +1082,14 @@ impl Editor {
         let written = self.write_register(register, pieces);
         let flash = written.is_ok() && register != '_';
         if flash {
-            self.plugins.yank_flash = self.acting();
-            self.yank_flash = self.view_document(view).and_then(|(v, doc)| {
-                let selection = doc.selection(view)?;
-                let ranges = if primary_only {
+            let ranges = self.selection(view).map(|selection| {
+                if primary_only {
                     vec![*selection.primary()]
                 } else {
                     selection.ranges().to_vec()
-                };
-                Some(YankFlash {
-                    view,
-                    doc: v.doc(),
-                    revision: doc.revision(),
-                    ranges,
-                    start: self.now,
-                    due: self
-                        .now
-                        .saturating_add(YANK_FLASH_HOLD)
-                        .saturating_add(YANK_FLASH_FADE),
-                })
+                }
             });
+            self.flash_yank(view, ranges.unwrap_or_default());
         }
         let message = match written {
             Ok(()) if primary_only => format!("yanked primary selection to register {register}"),
@@ -1091,6 +1106,26 @@ impl Editor {
             ..Effects::default()
         };
         fx.or(self.exit_select(view))
+    }
+
+    /// Briefly highlights `ranges` of `view` as text just copied.
+    pub fn flash_yank(&mut self, view: ViewId, ranges: Vec<Range>) -> Effects {
+        self.plugins.yank_flash = self.acting();
+        self.yank_flash = self.view_document(view).map(|(v, doc)| YankFlash {
+            view,
+            doc: v.doc(),
+            revision: doc.revision(),
+            ranges,
+            start: self.now,
+            due: self
+                .now
+                .saturating_add(YANK_FLASH_HOLD)
+                .saturating_add(YANK_FLASH_FADE),
+        });
+        Effects {
+            yank_flash: true,
+            ..Effects::default()
+        }
     }
 
     /// How strongly the yank flash shows now, from 1 (just yanked) to 0
@@ -1145,16 +1180,16 @@ impl Editor {
         // `c` enters insert mode first (the mode change closes the undo
         // group), then deletes as a typing edit: what is typed next joins
         // the deletion's undo step, as in Helix, where the whole insert is
-        // one step (backlog B02).
+        // one step.
         let mut fx = if change {
             self.set_mode(view, ModeId::INSERT)
         } else {
             Effects::default()
         };
         fx = fx.or(if change && linewise {
-            // Whole lines become one line each, with the first one's
-            // indent (with `auto-indent`), the cursor after it (Helix opens
-            // a line above the deleted ones; owner request 2026-11-30).
+            // Whole lines become one line each, with the first one's indent
+            // (with `auto-indent`), the cursor after it (Helix opens a line
+            // above the deleted ones).
             let indents: Vec<String> = match self.view_document(view) {
                 Some((_, doc)) => doc.selection(view).map_or_else(Vec::new, |s| {
                     s.ranges()
@@ -1189,8 +1224,8 @@ impl Editor {
         } else {
             self.edit(view, change, |t, sel, _| Transaction::delete(t, sel))
         });
-        // Say what was cut, after the delete, which reports its own result
-        // (Stage 10b #13); an error from the delete stays the message.
+        // Say what was cut, after the delete, which reports its own result;
+        // an error from the delete stays the message.
         if let Some(n) = yanked.filter(|_| self.message.is_empty()) {
             let s = if n == 1 { "" } else { "s" };
             fx.message |= self.report(Some(format!("cut {n} selection{s} to register {register}")));
@@ -1240,7 +1275,7 @@ impl Editor {
         }) {
             return self.notify("repeat too large");
         }
-        // A line ending is `\n` or `\r\n`; a lone `\r` is content (B20).
+        // A line ending is `\n` or `\r\n`; a lone `\r` is content.
         let linewise = values.iter().any(|v| v.ends_with('\n'));
         let fx = self.edit(view, false, |text, sel, ending| {
             let pieces: Vec<String> = values
@@ -1252,7 +1287,7 @@ impl Editor {
             let mut ranges = Vec::with_capacity(sel.ranges().len());
             let mut offset = 0;
             // A line-wise paste after an unterminated last line starts a
-            // line of its own (backlog B07; Helix joins it, DECISIONS 077).
+            // line of its own (Helix joins it).
             let mut unterminated = linewise && text.byte_len() > 0 && !ends_with_line_break(text);
             for (i, r) in sel.ranges().iter().enumerate() {
                 let pos = match (at, linewise) {
@@ -1336,7 +1371,7 @@ impl Editor {
                 .collect();
             let last = pieces.last().cloned().unwrap_or_default();
             // Empty ranges take no piece (Helix skips them before taking
-            // the next; backlog B08).
+            // the next).
             let edits = sel
                 .ranges()
                 .iter()
@@ -1395,11 +1430,34 @@ impl Editor {
         }
     }
 
+    /// Saves the focused document (to `path`, if given) and quits once
+    /// that succeeds.
+    pub(crate) fn save_quit(&mut self, path: Option<&str>) -> Effects {
+        self.quit_after = self
+            .focus
+            .and_then(|v| self.view_doc_id(v).ok())
+            .map(|doc| QuitAfter::Save {
+                doc,
+                ahead: self.saves_owed.get(doc).copied().unwrap_or(0),
+            });
+        self.run_named(
+            "save",
+            &Context {
+                view: None,
+                count: None,
+                arg: path,
+            },
+        )
+    }
+
     /// Runs a command line: `name [argument]`, with the aliases `w`
     /// (save), `q`, `q!`, `wq`, `o`/`e` (open), `set` and `setlocal`
     /// (`name value`; without a value, show it).
     pub(crate) fn command_line(&mut self, line: &str) -> Effects {
         let line = line.trim();
+        if let Some(fx) = self.handle_line(line) {
+            return fx;
+        }
         // `s/pattern/replacement/` and `%s/…/…/` (any delimiter that is
         // not a letter, digit, or space).
         let substitution = |rest: &str| {
@@ -1429,16 +1487,7 @@ impl Editor {
             "w" => self.run_named("save", &cx(arg)),
             "q" => self.run_named("quit", &cx(None)),
             "q!" => self.run_named("quit-force", &cx(None)),
-            "wq" => {
-                self.quit_after = self
-                    .focus
-                    .and_then(|v| self.view_doc_id(v).ok())
-                    .map(|doc| QuitAfter::Save {
-                        doc,
-                        ahead: self.saves_owed.get(doc).copied().unwrap_or(0),
-                    });
-                self.run_named("save", &cx(arg))
-            }
+            "wq" => self.save_quit(arg),
             "o" | "e" => self.run_named("open", &cx(arg)),
             "cd" => self.run_named("change-current-directory", &cx(arg)),
             "pwd" => self.run_named("show-directory", &cx(None)),
@@ -1490,8 +1539,8 @@ impl Editor {
             ..Effects::default()
         };
         // Enter on a search pattern that does not compile: keep the prompt
-        // and say why, rather than accepting the last valid prefix
-        // searched for while typing (Stage 7c review R7).
+        // and say why, rather than accepting the last valid prefix searched
+        // for while typing.
         if yes
             && matches!(prompt.kind(), PromptKind::Search { .. })
             && let Some(error) = self.invalid_search_draft(prompt.input())
@@ -1502,7 +1551,7 @@ impl Editor {
         }
         let input = prompt.input().to_owned();
         match prompt.into_kind() {
-            // Answered to the plugin's task, Esc included (Stage 13a-2).
+            // Answered to the plugin's task, Esc included.
             kind @ (PromptKind::Plugin { .. } | PromptKind::PluginConfirm { .. }) => {
                 self.plugin_prompt_answered(&kind, yes, &input);
                 fx.requests = true;
@@ -1516,6 +1565,13 @@ impl Editor {
                     self.cancel_quit_after(doc);
                 }
                 fx.message = self.report(None::<String>);
+            }
+            PromptKind::ForCommand { id, by } => {
+                let cx = Context {
+                    arg: Some(&input),
+                    ..Context::default()
+                };
+                fx = fx.or(self.acting_as(by, |ed| ed.run(id, &cx)));
             }
             PromptKind::Open if !input.is_empty() => {
                 self.request(Request::Open {
@@ -1534,7 +1590,7 @@ impl Editor {
                 fx = fx.or(self.command_line(&input));
             }
             // Enter on an empty pattern closes the prompt, as in every
-            // other prompt (it used to reopen it; Stage 10b).
+            // other prompt.
             PromptKind::Regex(_) if input.is_empty() => {}
             PromptKind::Regex(action) => {
                 if let Some(view) = self.focus {
@@ -1547,7 +1603,7 @@ impl Editor {
             PromptKind::Overwrite { doc, path } => {
                 // The destination that conflicted, not the document's own
                 // path: a save-as must not turn into a forced save of the
-                // original (Stage 7c review R1).
+                // original.
                 if self.documents.contains_key(doc) {
                     // `:wq` waits for this save, after any still owed.
                     if self.quit_after == Some(QuitAfter::Asking(doc)) {
@@ -1611,8 +1667,8 @@ pub(crate) enum Paste {
     Cursor,
 }
 
-/// `s` with every line ending (`\r\n`, `\n`) written as `ending`. A
-/// lone `\r` is content, as everywhere in `Text` (backlog B20).
+/// `s` with every line ending (`\r\n`, `\n`) written as `ending`. A lone
+/// `\r` is content, as everywhere in `Text`.
 fn with_line_ending(s: &str, ending: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();

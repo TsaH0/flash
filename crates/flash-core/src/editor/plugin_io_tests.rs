@@ -1,5 +1,5 @@
-//! Stage 13a-2 T5: what the editor answers for plugins (input, confirm),
-//! plugin timers, and the new events.
+//! What the editor answers for plugins (input, confirm), plugin timers, and
+//! the new events.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -192,12 +192,12 @@ fn a_save_is_an_event() {
         dir_synced: true,
     };
     // Delivered when the save's answer comes, with no key after it
-    // (review of 13e: `cp-run` saved, then judged only at the next key).
+    // (`cp-run` saved, then judged only at the next key).
     ed.saved(doc, path, Ok(saved));
     assert_eq!(*seen.lock().unwrap(), [EditorEvent::Saved { doc }]);
 }
 
-// ---- Stage 13c-1 T2: visible ----
+// ---- visible ----
 
 #[test]
 fn visible_is_sent_when_the_lines_on_screen_or_the_text_change() {
@@ -251,14 +251,36 @@ fn owner_filtered_takes_leave_other_owners_work_in_order() {
     assert!(ed.has_plugin_work(), "the other owner's answers wait");
     assert_eq!(
         ed.take_plugin_answers(),
-        [(luau, 1, IoAnswer::Input(None)), (luau, 3, IoAnswer::Input(None))]
+        [
+            (luau, 1, IoAnswer::Input(None)),
+            (luau, 3, IoAnswer::Input(None))
+        ]
     );
 
-    let tw = ed.add_plugin_timer(wasm, Duration::from_millis(10), false).unwrap();
-    let tl = ed.add_plugin_timer(luau, Duration::from_millis(10), false).unwrap();
+    let tw = ed
+        .add_plugin_timer(wasm, Duration::from_millis(10), false)
+        .unwrap();
+    let tl = ed
+        .add_plugin_timer(luau, Duration::from_millis(10), false)
+        .unwrap();
     ed.tick_at(ms(10));
     assert_eq!(ed.take_fired_timers_where(|o| o == wasm), [(wasm, tw)]);
     assert_eq!(ed.take_fired_timers_where(|o| o == wasm), []);
     assert_eq!(ed.take_fired_timers(), [(luau, tl)]);
     assert!(!ed.has_plugin_work());
+}
+
+/// Regression: a file that finished loading told the hooks at the next key,
+/// so a plugin that opened it could not act on it.
+#[test]
+fn an_opened_file_is_delivered_when_it_loads() {
+    let (mut ed, _) = editor();
+    let seen = collect(&mut ed, EventKinds::VIEW);
+    ed.opened("/p/new.txt".into(), Err(crate::file::LoadError::NotFound));
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, EditorEvent::ViewOpened { .. })),
+        "{seen:?}"
+    );
 }

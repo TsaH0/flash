@@ -1,7 +1,7 @@
-//! The picker (Stage 11c-2, DECISIONS 103): a query line, a ranked list
-//! of items and a preview, opened by `space f`, `space b`, `space /` and
-//! the rest. This module holds the picker's state and the jobs it hands
-//! the frontend; the editor drives it (`editor/picker.rs`).
+//! The picker: a query line, a ranked list of items and a preview, opened
+//! by `space f`, `space b`, `space /` and the rest. This module holds the
+//! picker's state and the jobs it hands the frontend; the editor drives it
+//! (`editor/picker.rs`).
 //!
 //! Items live in an append-only list of `Arc` chunks, so a match job is a
 //! snapshot that costs one clone per chunk. Ranking runs off the main
@@ -36,9 +36,9 @@ pub const PICKER_TAKE_ITEMS: usize = 8_192;
 pub const PREVIEW_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// File previews a picker keeps.
 pub const PREVIEWS_KEPT: usize = 16;
-/// The text bytes a picker's kept previews may hold together (owner
-/// review of 12c: sixteen 10 MiB files were 160 MiB per picker, kept
-/// while it is closed). The newest is always kept.
+/// The text bytes a picker's kept previews may hold together (sixteen 10
+/// MiB files were 160 MiB per picker, kept while it is closed). The newest
+/// is always kept.
 pub const PREVIEWS_KEPT_BYTES: usize = 2 * PREVIEW_MAX_BYTES as usize;
 /// The narrowest picker box with a preview (Helix's
 /// `MIN_AREA_WIDTH_FOR_PREVIEW`).
@@ -161,8 +161,8 @@ pub enum PickerKind {
     GlobalSearch,
     Commands,
     References,
-    /// A plugin's list (`ed:pick`, Stage 13c D5); its title is the
-    /// editor's [`picker_title`](crate::Editor::picker_title).
+    /// A plugin's list (`ed:pick`); its title is the editor's
+    /// [`picker_title`](crate::Editor::picker_title).
     Plugin,
 }
 
@@ -233,9 +233,9 @@ pub enum PickTarget {
     },
     /// A named command, run as if typed with no count.
     Command(String),
-    /// A language server's place (a symbol's name, a reference): its
-    /// range selected, the cursor at its start (Stage 11c-2). The second
-    /// is a symbol's whole extent, which the preview highlights.
+    /// A language server's place (a symbol's name, a reference): its range
+    /// selected, the cursor at its start. The second is a symbol's whole
+    /// extent, which the preview highlights.
     Lsp(crate::lsp::Location, Option<Box<crate::lsp::Location>>),
     /// Item `n` of a plugin's list: accepting it answers the plugin.
     Plugin(usize),
@@ -364,7 +364,7 @@ impl PartialEq for WalkJob {
 
 impl Eq for WalkJob {}
 
-/// Results a global search lists at most (DECISIONS 103).
+/// Results a global search lists at most.
 pub const PICKER_SEARCH_MAX: usize = 100_000;
 
 /// An open document's text, searched instead of its file (unsaved edits
@@ -413,7 +413,7 @@ impl Eq for SearchFilesJob {}
 pub struct PreviewJob {
     pub picker: PickerId,
     pub path: PathBuf,
-    /// The language to highlight it in, if any (Stage 13e).
+    /// The language to highlight it in, if any.
     pub language: Option<Arc<str>>,
     /// A plugin item's own preview to highlight, by item, instead of a
     /// file to read (`path` is then empty).
@@ -468,7 +468,7 @@ pub struct PreviewDone {
     pub picker: PickerId,
     pub path: PathBuf,
     pub preview: Preview,
-    /// Its highlights, if its language has them (Stage 13e).
+    /// Its highlights, if its language has them.
     pub syntax: Option<PreviewSyntax>,
     /// The plugin item whose preview this highlights, if it is one.
     pub item: Option<usize>,
@@ -619,7 +619,7 @@ impl Picker {
             .map(|(_, preview, _)| preview)
     }
 
-    /// The highlights of the preview read for `path` (Stage 13e).
+    /// The highlights of the preview read for `path`.
     pub fn preview_spans(&self, path: &Path) -> &[crate::syntax::SyntaxSpan] {
         self.previews
             .iter()
@@ -927,7 +927,7 @@ impl Picker {
         self.listing = false;
         self.preview_asked = None;
         // Not kept while closed: a reopened picker reads its files again,
-        // so it shows what they hold now (owner review of 12c).
+        // so it shows what they hold now.
         self.previews.clear();
     }
 

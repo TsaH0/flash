@@ -1,7 +1,7 @@
-//! Line numbers (Stage 11a, design §4.1): the gutter's width, the text
-//! width every reader of a view's width uses, and the labels a renderer
-//! paints. All of it is computed from the option, the document's line
-//! count and the view's width, never stored, so it cannot go stale.
+//! Line numbers: the gutter's width, the text width every reader of a
+//! view's width uses, and the labels a renderer paints. All of it is
+//! computed from the option, the document's line count and the view's
+//! width, never stored, so it cannot go stale.
 
 use super::{Editor, View, ViewId};
 use crate::document::Document;
@@ -16,7 +16,7 @@ pub enum LineNumbers {
     Relative,
 }
 
-/// The `sign-column` option (Stage 13c).
+/// The `sign-column` option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SignColumn {
     /// Shown while the document has a marker with a sign, or a language
@@ -39,7 +39,7 @@ pub struct Geometry {
 }
 
 /// The fewest text columns a view keeps when it shows line numbers: with
-/// fewer, the gutter is hidden (owner, 2026-11-21).
+/// fewer, the gutter is hidden.
 pub const MIN_TEXT_WIDTH: u16 = 8;
 
 /// A row's line number, and whether it is the primary cursor's line.
@@ -69,7 +69,7 @@ fn digits(mut n: usize) -> u16 {
 
 /// A view's gutter resolved once (for a frame): its geometry, its
 /// document's file lines and the primary cursor's line, so labelling a row
-/// is arithmetic, not a rope lookup (owner review of 11a).
+/// is arithmetic, not a rope lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gutter {
     pub geometry: Geometry,
@@ -108,12 +108,12 @@ impl View {
             .0
     }
 
-    /// Whether the automatic sign column is shown for `doc`: while it has
-    /// a marker with a sign, or (with `diagnostic-signs`) while a server
-    /// that has not given up is attached, diagnostics or not. Diagnostics
-    /// come and go, mostly on leaving insert mode, where they are held:
-    /// the column with them moved the text at each `Esc` (owner,
-    /// 2026-12-01; Helix keeps its diagnostics column too).
+    /// Whether the automatic sign column is shown for `doc`: while it has a
+    /// marker with a sign, or (with `diagnostic-signs`) while a server that
+    /// has not given up is attached, diagnostics or not. Diagnostics come
+    /// and go, mostly on leaving insert mode, where they are held: the
+    /// column with them moved the text at each `Esc` (Helix keeps its
+    /// diagnostics column too).
     fn has_signs(&self, doc: &Document) -> bool {
         doc.markers().signs() > 0
             || (self.options.diagnostic_signs

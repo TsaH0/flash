@@ -1,5 +1,4 @@
-//! The script API (Stage 12c T3, DECISIONS 137, 145, 146): each method
-//! through a loaded chunk, on a real `Editor`.
+//! The script API: each method through a loaded chunk, on a real `Editor`.
 
 use std::path::Path;
 
@@ -170,9 +169,9 @@ fn an_override_from_a_script_wraps_the_native_command() {
     assert_eq!(ed.message(), "w");
 }
 
-/// Stage 13e: `run_beneath(name)` with no arguments passes the call on as
-/// it came, as its caller; with arguments, or for another command, it
-/// acts as the plugin (which may not write other files, nor save).
+/// `run_beneath(name)` with no arguments passes the call on as it came, as
+/// its caller; with arguments, or for another command, it acts as the
+/// plugin (which may not write other files, nor save).
 #[test]
 fn run_beneath_without_arguments_passes_the_call_on_as_its_caller() {
     let mut ed = Editor::new(80, 24);
@@ -243,9 +242,9 @@ fn run_beneath_without_arguments_passes_the_call_on_as_its_caller() {
     );
 }
 
-/// Review of 13e (security): the pass-through is the override's own
-/// plugin's. Another plugin running inside it (a service's provider, which
-/// overrides the command lower down) acts as itself: without `save`, its
+/// Regression: the pass-through is the override's own plugin's. Another
+/// plugin running inside it (a service's provider, which overrides the
+/// command lower down) acts as itself: without `save`, its
 /// `run_beneath("save")` saves nothing.
 #[test]
 fn only_the_overrides_own_plugin_passes_its_call_on() {
@@ -368,7 +367,7 @@ fn marks_decorate_and_unmark_removes_them() {
     assert_eq!(ed.message(), "marked 2");
     assert!(fx.markers, "{fx:?}");
     let doc = ed.view_document(v).unwrap().1;
-    // The plugin's own namespace: its name and owner (owner review).
+    // The plugin's own namespace: its name and owner.
     let ns = ed
         .namespace(&format!("p#{}", h.owner("p").unwrap().get()))
         .unwrap();
@@ -488,7 +487,7 @@ fn a_mode_change_from_a_script_is_reported() {
 
 #[test]
 fn indent_is_the_editors_level() {
-    // DECISIONS 165: what the editor indents with, for formatters.
+    // What the editor indents with, for formatters.
     for (src, want) in [
         ("x\n", "4 false"),
         ("a {\n  b\n}\n", "2 false"),
@@ -510,7 +509,7 @@ fn indent_is_the_editors_level() {
     }
 }
 
-// ---- Terminal panes and tabs (DECISIONS 174): ed:show, view-focus ----
+// ---- Terminal panes and tabs: ed:show, view-focus ----
 
 #[test]
 fn show_puts_the_plugins_buffer_in_a_tile_or_a_split() {

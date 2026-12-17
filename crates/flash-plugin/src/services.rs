@@ -1,4 +1,4 @@
-//! Services and events between plugins (Stage 13c D7).
+//! Services and events between plugins.
 //!
 //! - `ed:provide(name, {fn, ...})` publishes a frozen table of wrappers
 //!   under `name` (one provider per name); `ed:service(name)` returns it,

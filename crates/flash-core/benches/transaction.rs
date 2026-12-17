@@ -1,4 +1,4 @@
-//! Criterion benchmarks for multi-cursor transactions (PLAN Stage 3).
+//! Criterion benchmarks for multi-cursor transactions.
 //!
 //! Run: `cargo bench -p flash-core --features internals --bench transaction`
 //!

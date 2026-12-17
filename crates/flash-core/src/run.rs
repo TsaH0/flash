@@ -1,6 +1,6 @@
-//! Shared types for shell runs (Stage 11c-1): the compile runner and the
-//! shell filters. This crate spawns nothing; the application runs these
-//! jobs and sends back [`RunUpdate`]s and [`FilterDone`]s.
+//! Shared types for shell runs: the compile runner and the shell filters.
+//! This crate spawns nothing; the application runs these jobs and sends
+//! back [`RunUpdate`]s and [`FilterDone`]s.
 
 use std::path::PathBuf;
 use std::time::Duration;

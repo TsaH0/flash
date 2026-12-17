@@ -1,4 +1,4 @@
-//! Stage 6 editor behaviour: requests, prompt, files, register, views.
+//! Editor behaviour: requests, prompt, files, register, views.
 
 use std::path::{Path, PathBuf};
 
@@ -477,15 +477,13 @@ fn copy_cut_and_paste_with_several_cursors() {
     let (mut ed, doc, view) = editor_with("ab cd ef", None);
     let sel = Selection::new([Range::new(0, 2), Range::new(3, 5)], 0).unwrap();
     ed.set_selection(view, sel).unwrap();
-    // Ctrl+C copies in normal mode (in insert mode it leaves the mode:
-    // DECISIONS 060).
+    // Ctrl+C copies in normal mode (in insert mode it leaves the mode).
     ed.set_mode(view, ModeId::NORMAL);
     let fx = cmd(&mut ed, "copy");
     ed.set_mode(view, ModeId::INSERT);
     assert!(fx.message);
     assert_eq!(ed.register(), ["ab", "cd"]);
-    // A yank no longer writes the system clipboard (owner, 2026-11-21:
-    // `space y` does; Stage 11b-1 T2).
+    // A yank no longer writes the system clipboard (`space y` does).
     assert!(ed.take_requests().is_empty());
     assert_eq!(ed.message(), "yanked 2 selections to register \"");
     // Same number of ranges: piece i goes to range i.
@@ -494,8 +492,7 @@ fn copy_cut_and_paste_with_several_cursors() {
     cmd(&mut ed, "paste");
     assert_eq!(text(&ed, doc), "abab cd efcd");
     // Different number: piece i at range i, the last piece repeated for
-    // further ranges (Helix's paste; Stage 11b-1 T2), so one range gets
-    // the first piece.
+    // further ranges (Helix's paste), so one range gets the first piece.
     ed.set_selection(view, Selection::point(0)).unwrap();
     cmd(&mut ed, "paste");
     assert_eq!(text(&ed, doc), "ababab cd efcd");
@@ -527,8 +524,7 @@ fn copy_with_nothing_selected_and_paste_with_nothing_copied() {
 fn ctrl_z_suspends_and_alt_keys_undo() {
     let (mut ed, doc, _) = editor_with("", None);
     typed(&mut ed, "ab");
-    // C-z suspends from normal mode (Helix; insert C-z was removed,
-    // owner 2026-11-21).
+    // C-z suspends from normal mode (Helix; insert C-z was removed).
     ed.handle(&plain(KeyCode::Esc));
     let fx = ed.handle(&ctrl('z'));
     assert!(fx.requests && !fx.text);
@@ -553,8 +549,8 @@ fn page_keys_and_view_cycling() {
             .unwrap()
     };
     assert_eq!(line(&ed, a), 9);
-    // Helix's page up (Stage 11b-1 T3): the view goes back a page and the
-    // cursor only moves to stay in it, to its last row.
+    // Helix's page up: the view goes back a page and the cursor only moves
+    // to stay in it, to its last row.
     ed.handle(&plain(KeyCode::PageUp));
     assert_eq!(line(&ed, a), 8);
     let b = ed.open_view(doc).unwrap();
@@ -623,8 +619,8 @@ fn crlf_editor() -> Editor {
     ed
 }
 
-/// Stage 7c review R4: every new empty document takes the
-/// `default-line-ending` option, however it is created.
+/// Regression: every new empty document takes the `default-line-ending`
+/// option, however it is created.
 #[test]
 fn a_missing_file_opened_later_takes_the_default_line_ending() {
     let mut ed = crlf_editor();
@@ -681,9 +677,9 @@ fn saved_path(ed: &mut Editor) -> PathBuf {
     }
 }
 
-/// Stage 7c follow-up review F2: `:wq` quits only once the save it asked
-/// for succeeded. A conflict on an unmodified document asks; no cancels
-/// the quit, yes saves and then quits.
+/// Regression: `:wq` quits only once the save it asked for succeeded. A
+/// conflict on an unmodified document asks; no cancels the quit, yes saves
+/// and then quits.
 #[test]
 fn wq_onto_an_existing_file_asks_before_quitting() {
     let (mut ed, doc, _) = editor_with("body\n", Some("a.txt"));
@@ -747,12 +743,12 @@ fn wq_quits_after_its_own_save_succeeds() {
     assert!(ed.should_quit());
 }
 
-/// Owner review 4: `:wq second.txt` while `:w first.txt` was still
-/// saving quit when first.txt's save finished, so second.txt was never
-/// written. A frontend runs one save of a document at a time and reports
-/// them in order, so `:wq` waits for the saves asked before it.
+/// Regression: `:wq second.txt` while `:w first.txt` was still saving quit
+/// when first.txt's save finished, so second.txt was never written. A
+/// frontend runs one save of a document at a time and reports them in
+/// order, so `:wq` waits for the saves asked before it.
 #[test]
-fn review_wq_does_not_quit_on_an_earlier_save() {
+fn wq_does_not_quit_on_an_earlier_save() {
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     ed.command_line("w first.txt");
     let first = saved_path(&mut ed);
@@ -776,12 +772,12 @@ fn review_wq_does_not_quit_on_an_earlier_save() {
     assert!(ed.should_quit());
 }
 
-/// Owner review 6: `:wq keep.txt` hit a conflict and asked to overwrite;
-/// a `:w other.txt` queued after it then succeeded and Flash quit, with
-/// keep.txt unwritten and the question unanswered. While the question is
-/// open no save quits; yes waits for the forced save.
+/// Regression: `:wq keep.txt` hit a conflict and asked to overwrite; a `:w
+/// other.txt` queued after it then succeeded and Flash quit, with keep.txt
+/// unwritten and the question unanswered. While the question is open no
+/// save quits; yes waits for the forced save.
 #[test]
-fn review_wq_waits_for_its_overwrite_answer() {
+fn wq_waits_for_its_overwrite_answer() {
     let (mut ed, doc, _) = editor_with("body\n", Some("a.txt"));
     ed.command_line("wq keep.txt");
     let keep = saved_path(&mut ed);
@@ -801,11 +797,11 @@ fn review_wq_waits_for_its_overwrite_answer() {
     assert!(ed.should_quit());
 }
 
-/// Owner audit: a `:wq` waiting on a document that is then closed stayed
-/// armed, and that document's owed saves stayed counted. Closing it
-/// cancels both.
+/// Regression: a `:wq` waiting on a document that is then closed stayed
+/// armed, and that document's owed saves stayed counted. Closing it cancels
+/// both.
 #[test]
-fn review_closing_a_document_cancels_its_wq() {
+fn closing_a_document_cancels_its_wq() {
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
     ed.command_line("wq");
     saved_path(&mut ed);
@@ -847,9 +843,9 @@ fn a_quit_waiting_for_a_save_is_cancelled_by_a_declined_overwrite() {
     assert!(!ed.should_quit());
 }
 
-/// Stage 10b #5: a save conflict that arrives while a `/` search prompt
-/// is open closes that prompt through its close path (the selection from
-/// before the search comes back, its state is cleared) before asking.
+/// A save conflict that arrives while a `/` search prompt is open closes
+/// that prompt through its close path (the selection from before the search
+/// comes back, its state is cleared) before asking.
 #[test]
 fn a_conflict_closes_an_open_search_prompt_first() {
     let (mut ed, doc, view) = editor_with("one two one", Some("a.txt"));
@@ -876,9 +872,9 @@ fn a_conflict_closes_an_open_search_prompt_first() {
     assert_eq!(ed.selection(view).unwrap(), &before);
 }
 
-/// Stage 10b #5: `:wq` on a scratch document asks for a path; a conflict
-/// from another document's save replaces that question. The abandoned
-/// `:wq` must not quit the editor when that document is saved later.
+/// `:wq` on a scratch document asks for a path; a conflict from another
+/// document's save replaces that question. The abandoned `:wq` must not
+/// quit the editor when that document is saved later.
 #[test]
 fn a_conflict_replacing_a_save_as_prompt_drops_its_quit() {
     let (mut ed, a, _) = editor_with("abc", Some("a.txt"));
@@ -926,9 +922,9 @@ fn a_repeated_conflict_keeps_its_question() {
     assert!(ed.saved(doc, path, ok_saved(4)).quit, "the :wq still quits");
 }
 
-/// Stage 10b #6: two saves in flight at once each hold their own mark.
-/// The first to finish does not clear the second's, so a quit still
-/// waits for the save of the current text instead of asking.
+/// Two saves in flight at once each hold their own mark. The first to
+/// finish does not clear the second's, so a quit still waits for the save
+/// of the current text instead of asking.
 #[test]
 fn overlapping_saves_keep_each_others_saving_mark() {
     let (mut ed, doc, _) = editor_with("abc", Some("a.txt"));
@@ -967,8 +963,8 @@ fn overlapping_saves_keep_each_others_saving_mark() {
     assert!(!ed.document(doc).unwrap().is_being_saved());
 }
 
-/// Stage 10b #13: cut says what it cut, as copy says what it copied (the
-/// delete after it cleared the message).
+/// Cut says what it cut, as copy says what it copied (the delete after it
+/// cleared the message).
 #[test]
 fn cut_reports_what_it_cut() {
     let (mut ed, doc, view) = editor_with("abc def", None);
@@ -982,8 +978,8 @@ fn cut_reports_what_it_cut() {
     assert!(fx.message);
 }
 
-/// Runs command `name` as a key bound to it would, effects included
-/// (Stage 11b-1: the CUA keys these tests used are Helix's now).
+/// Runs command `name` as a key bound to it would, effects included (the
+/// CUA keys these tests used are Helix's now).
 fn cmd(ed: &mut Editor, name: &str) -> Effects {
     let mut fx = ed.run_named(name, &crate::Context::default());
     fx.requests |= !ed.requests.is_empty();
@@ -1064,7 +1060,10 @@ fn a_claimed_document_saves_what_its_plugin_gives() {
     .unwrap();
     assert!(ed.saves_claimed(doc));
     let snap = ed.begin_save(doc, Path::new("a.ipynb")).unwrap().unwrap();
-    assert_eq!(snap.text.to_string(), "{\"cells\": \"# %% [code]\\nx = 1\\n\"}");
+    assert_eq!(
+        snap.text.to_string(),
+        "{\"cells\": \"# %% [code]\\nx = 1\\n\"}"
+    );
     assert!(!snap.bom);
     // The synchronous save asks for the same text.
     let text = ed.save_text(doc).unwrap().unwrap().unwrap();
@@ -1081,7 +1080,8 @@ fn a_claimed_save_the_plugin_refuses_fails_and_keeps_the_editor_open() {
     let (mut ed, doc, _) = editor_with("cells\n", Some("a.ipynb"));
     typed(&mut ed, "x");
     let owner = ed.new_owner("wasm:jupyter").unwrap();
-    ed.claim_saves(doc, owner, |_, _| Err("bad notebook".into())).unwrap();
+    ed.claim_saves(doc, owner, |_, _| Err("bad notebook".into()))
+        .unwrap();
     ed.command_line("wq");
     let path = saved_path(&mut ed);
     assert!(ed.begin_save(doc, &path).unwrap().is_err());

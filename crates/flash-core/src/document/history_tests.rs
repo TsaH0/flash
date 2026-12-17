@@ -309,7 +309,7 @@ fn node_bytes(node: &Node) -> usize {
 #[test]
 fn a_long_typing_run_splits_at_the_group_size_bound() {
     // Merging composes the whole group per key, so an unbounded group makes
-    // each key cost O(group size) (PLAN revision 3, Appendix B item 1).
+    // each key cost O(group size).
     let (mut doc, v) = doc_with_views("", 1);
     doc.set_group_max_bytes(100);
     // One unbroken run, 1 ms apart: the pause never ends the group.
@@ -584,10 +584,10 @@ fn extreme_ids_steps_and_times_do_not_panic() {
     assert_eq!(text(&doc), "xyzwabc");
 }
 
-/// Stage 10b (C): a typing group that cancels out (`x`, then Backspace)
-/// leaves the document unmodified: its text is the saved text, although
-/// the group stays an undo step. Undoing back past it, or redoing it, is
-/// unmodified too; a real change is modified.
+/// A typing group that cancels out (`x`, then Backspace) leaves the
+/// document unmodified: its text is the saved text, although the group
+/// stays an undo step. Undoing back past it, or redoing it, is unmodified
+/// too; a real change is modified.
 #[test]
 fn a_group_that_cancels_out_is_not_a_modification() {
     let (mut doc, v) = doc_with_views("abc", 1);
@@ -606,10 +606,10 @@ fn a_group_that_cancels_out_is_not_a_modification() {
     assert!(doc.is_modified());
 }
 
-/// Stage 10b owner review (P3): two branches that each cancel out (type,
-/// then Backspace) from the same parent hold the same text, so with one
-/// saved, the other is not a modification either: each node is walked up
-/// past identity changes and the walks' ends compared, siblings included.
+/// Regression: two branches that each cancel out (type, then Backspace)
+/// from the same parent hold the same text, so with one saved, the other is
+/// not a modification either: each node is walked up past identity changes
+/// and the walks' ends compared, siblings included.
 #[test]
 fn sibling_branches_that_cancel_out_are_not_a_modification() {
     let (mut doc, v) = doc_with_views("abc", 1);

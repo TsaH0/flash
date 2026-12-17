@@ -229,11 +229,11 @@ fn plain(code: KeyCode) -> Event {
 }
 
 /// An editor showing `s`, in insert mode with a cursor at 0: these cases
-/// draw the Stage 6 point cursor (normal mode's block has its own test).
+/// draw the point cursor (normal mode's block has its own test).
 fn editor_with(s: &str, width: u16, height: u16) -> Editor {
     let mut ed = Editor::new(width, height);
-    // Insert C-o opened the open prompt before Stage 11b-1 removed it from
-    // the defaults; these cases draw that prompt, so a test config binds it.
+    // The defaults bind no key to the open prompt; these cases draw that
+    // prompt, so a test config binds it.
     ed.load_config("test", Some("[keys.insert]\n\"C-o\" = \"open\"\n"));
     assert_eq!(ed.config_errors(), []);
     ed.notify("");
@@ -276,7 +276,7 @@ fn draws_lines_status_and_cursor() {
     assert!(bytes.ends_with(b"\x1b[?2026l"));
 }
 
-/// Stage 11b-1 T6: a recording macro's register shows after the mode.
+/// A recording macro's register shows after the mode.
 #[test]
 fn status_shows_a_recording_macro() {
     let mut ed = Editor::new(60, 3);
@@ -310,7 +310,7 @@ fn status_shows_path_modified_cursors_and_message() {
     )
     .unwrap();
     // `copy` with nothing selected (in insert mode Ctrl+C now leaves the
-    // mode: DECISIONS 060).
+    // mode).
     ed.run_named(
         "copy",
         &flash_core::Context {
@@ -682,9 +682,9 @@ fn the_prompt_replaces_the_status_line_and_scrolls() {
     assert_eq!(s.row(0), "text");
 }
 
-/// Backlog B30: while the prompt is open, what the editor says (a
-/// pattern that does not compile, an origin lost to the revision log) is
-/// drawn after the input, which keeps the cursor.
+/// While the prompt is open, what the editor says (a pattern that does not
+/// compile, an origin lost to the revision log) is drawn after the input,
+/// which keeps the cursor.
 #[test]
 fn the_prompt_shows_the_editors_message() {
     let mut ed = Editor::new(60, 3);
@@ -713,7 +713,7 @@ fn the_prompt_shows_the_editors_message() {
     assert_eq!(s.cursor, Some((2, 2)));
 }
 
-/// Backlog B30: the lost-origin message, said while typing a pattern.
+/// The lost-origin message, said while typing a pattern.
 #[test]
 fn the_prompt_shows_a_lost_origin() {
     use flash_core::document::{Document, RevisionLog};
@@ -1015,9 +1015,9 @@ fn underlined(s: &Screen, y: usize, w: usize) -> String {
         .collect()
 }
 
-/// Highlighting sees the whole text, as search does: `^foo` does not
-/// match after a newline, `\bfoo` not inside a word, `foo\b` not before a
-/// letter past the right edge (review finding, Stage 7).
+/// Highlighting sees the whole text, as search does: `^foo` does not match
+/// after a newline, `\bfoo` not inside a word, `foo\b` not before a letter
+/// past the right edge.
 #[test]
 fn highlighting_keeps_the_whole_text_as_context() {
     let mut ed = editor_with("x\nfoo\n", 20, 4);
@@ -1052,7 +1052,7 @@ fn highlighting_on_a_scrolled_long_line() {
 }
 
 /// An unchanged frame reuses the last frame's matches: no search runs
-/// (review finding, Stage 7: every frame searched up to 64 KiB per line).
+/// (every frame searched up to 64 KiB per line).
 #[test]
 fn unchanged_frames_do_not_search_again() {
     let mut ed = editor_with("foo bar foo\nxfoo", 20, 4);
@@ -1108,11 +1108,11 @@ fn a_match_across_a_wrapped_row_break_is_underlined() {
     assert_eq!(rows.matches('u').count(), 6, "{rows}");
 }
 
-/// Owner review 5: a match over a line break (`one\ntwo`) was selected
-/// whole but underlined on its first line only: the second line's window
-/// looked back no further than its own line's start.
+/// Regression: a match over a line break (`one\ntwo`) was selected whole
+/// but underlined on its first line only: the second line's window looked
+/// back no further than its own line's start.
 #[test]
-fn review_a_match_over_a_line_break_is_underlined_on_both_lines() {
+fn a_match_over_a_line_break_is_underlined_on_both_lines() {
     let mut ed = editor_with("one\ntwo\n", 10, 4);
     search(&mut ed, r"one\ntwo");
     let s = screen(&ed);
@@ -1131,11 +1131,11 @@ fn outside(s: &Screen, y: usize, skip: std::ops::Range<usize>) -> Vec<(usize, ch
         .collect()
 }
 
-/// Stage 7c review R3: a cluster terminals disagree on, written into
-/// unchanged neighbours by a cell-diff frame. A terminal that draws it
-/// per char (4 cells, not 2) overdraws the next two cells; the frame must
-/// repaint them, so the screen matches a fresh full frame outside the
-/// cluster on either kind of terminal.
+/// Regression: a cluster terminals disagree on, written into unchanged
+/// neighbours by a cell-diff frame. A terminal that draws it per char (4
+/// cells, not 2) overdraws the next two cells; the frame must repaint them,
+/// so the screen matches a fresh full frame outside the cluster on either
+/// kind of terminal.
 #[test]
 fn an_incremental_frame_repairs_what_a_disputed_cluster_overdraws() {
     use crate::emit::Emitter;
@@ -1185,7 +1185,7 @@ fn an_incremental_frame_repairs_what_a_disputed_cluster_overdraws() {
 /// A disputed cluster whose per-char width would cross the screen's right
 /// edge is drawn as U+FFFD: a terminal that draws it per char would
 /// otherwise wrap it onto the next row (or scroll at the bottom right),
-/// which no later cursor move repairs (Stage 7c review R3).
+/// which no later cursor move repairs.
 #[test]
 fn a_disputed_cluster_never_wraps_at_the_right_edge() {
     let family = "\u{1F469}\u{200D}\u{1F4BB}";
@@ -1233,10 +1233,10 @@ fn a_disputed_cluster_beside_a_separator_leaves_it_intact() {
     assert_eq!(outside(&screen, 0, 8..10), outside(&fresh, 0, 8..10));
 }
 
-/// Stage 7c follow-up review F3: a cluster whose per-char width is far
-/// beyond what a cell can record (402 cells for 201 joined people) is
-/// still judged by its true width: on a 300-column screen it is drawn as
-/// U+FFFD, in the text and in the prompt.
+/// Regression: a cluster whose per-char width is far beyond what a cell can
+/// record (402 cells for 201 joined people) is still judged by its true
+/// width: on a 300-column screen it is drawn as U+FFFD, in the text and in
+/// the prompt.
 #[test]
 fn a_very_long_cluster_is_judged_by_its_true_width() {
     let cluster = format!("\u{1F469}{}", "\u{200D}\u{1F469}".repeat(200));
@@ -1293,8 +1293,8 @@ fn spill_beyond_a_cell_falls_back() {
     assert_eq!(g.cell(10, 0).spill, 0);
 }
 
-/// Stage 8: decorate `start..end` of the focused view's document in
-/// `scope` (a namespace for the tests).
+/// Decorate `start..end` of the focused view's document in `scope` (a
+/// namespace for the tests).
 fn decorate(
     ed: &mut Editor,
     start: usize,
@@ -1407,14 +1407,14 @@ fn decorations_on_scrolled_and_wrapped_lines() {
     assert_eq!(underlined(&s, 6, 10), "uu........");
 }
 
-/// Review (Stage 8): a decoration is drawn over every grapheme its bytes
-/// touch. A marker on only the combining accent of "e\u{301}" (bytes
-/// 1..3, char boundaries; e.g. a diagnostic on that code point) is drawn
-/// nowhere: each grapheme takes the decorations covering its first byte,
-/// so a marker starting inside a cluster is skipped, while one ending
-/// inside it (0..1) is drawn.
+/// Review: a decoration is drawn over every grapheme its bytes touch. A
+/// marker on only the combining accent of "e\u{301}" (bytes 1..3, char
+/// boundaries; e.g. a diagnostic on that code point) is drawn nowhere: each
+/// grapheme takes the decorations covering its first byte, so a marker
+/// starting inside a cluster is skipped, while one ending inside it (0..1)
+/// is drawn.
 #[test]
-fn review_a_decoration_starting_inside_a_cluster_is_drawn() {
+fn a_decoration_starting_inside_a_cluster_is_drawn() {
     let mut ed = themed("e\u{301}x", 20, 3);
     decorate(&mut ed, 0, 1, "diagnostic.hint");
     decorate(&mut ed, 1, 3, "diagnostic.error");
@@ -1430,10 +1430,10 @@ fn review_a_decoration_starting_inside_a_cluster_is_drawn() {
     );
 }
 
-/// Owner audit: an empty decoration (a language server's point
-/// diagnostic, "expected `;`") was drawn nowhere. It is drawn over the
-/// grapheme at its position, or at a line's end over the one before it;
-/// on an empty line there is nothing to draw it on.
+/// Regression: an empty decoration (a language server's point diagnostic,
+/// "expected `;`") was drawn nowhere. It is drawn over the grapheme at its
+/// position, or at a line's end over the one before it; on an empty line
+/// there is nothing to draw it on.
 #[test]
 fn an_empty_decoration_is_drawn_on_a_grapheme() {
     let mut ed = themed("ab;\n\ncd", 20, 4);
@@ -1465,10 +1465,10 @@ fn decorations_follow_theme_reloads() {
     assert_eq!(underlined(&screen(&ed), 0, 3), "...");
 }
 
-/// The decorations a frame collects follow what is visible, not the
-/// line's length: a 200,000-byte line with a marker every 10 bytes,
-/// drawn 20 columns wide, collects the few markers on screen (review
-/// finding, Stage 8: every marker to the end of the line, every frame).
+/// The decorations a frame collects follow what is visible, not the line's
+/// length: a 200,000-byte line with a marker every 10 bytes, drawn 20
+/// columns wide, collects the few markers on screen (every marker to the
+/// end of the line, every frame).
 #[test]
 fn decoration_work_is_bounded_by_the_visible_text() {
     use flash_core::marker::MarkerSpec;
@@ -1501,9 +1501,9 @@ fn decoration_work_is_bounded_by_the_visible_text() {
     assert!(r.decorations() <= 64, "{} decorations", r.decorations());
 }
 
-/// Stage 9: an editor with a Rust document whose `fn` keywords are
-/// highlighted (installed by hand, as the worker would), keywords
-/// underlined by the theme.
+/// An editor with a Rust document whose `fn` keywords are highlighted
+/// (installed by hand, as the worker would), keywords underlined by the
+/// theme.
 fn highlighted(s: &str, w: u16, h: u16) -> Editor {
     use flash_core::syntax::{LanguageInfo, Span, SyntaxDone};
     let mut ed = Editor::new(w, h);
@@ -1620,8 +1620,8 @@ fn syntax_spans_on_scrolled_and_wrapped_lines() {
     assert_eq!(underlined(&s, 5, 10), "uu........");
 }
 
-/// Stage 10: with no message to show, the status line shows the
-/// diagnostic under the cursor.
+/// With no message to show, the status line shows the diagnostic under the
+/// cursor.
 #[test]
 fn the_status_line_shows_the_diagnostic_at_the_cursor() {
     use flash_core::lsp::{Diagnostic, Diagnostics, Severity};
@@ -1684,8 +1684,8 @@ fn the_status_line_shows_the_diagnostic_at_the_cursor() {
     assert_eq!(screen(&ed).row(2), "saved");
 }
 
-/// Stage 10: an editor with `text` open as `a.rs`, attached to language
-/// server session 1, its cursor at `at`.
+/// An editor with `text` open as `a.rs`, attached to language server
+/// session 1, its cursor at `at`.
 fn lsp_editor(text: &str, width: u16, height: u16, at: usize) -> (Editor, flash_core::ViewId) {
     use flash_core::syntax::LanguageInfo;
     let mut ed = Editor::new(width, height);
@@ -1915,17 +1915,25 @@ fn completion_popup_shows_helix_style_kind_and_import_detail() {
     let s = screen(&ed);
     assert!(s.row(2).contains("HashMap"), "row: {}", s.row(2));
     assert!(s.row(2).contains("struct"), "row: {}", s.row(2));
-    assert!(s.row(2).contains("use std::collections::HashMap"), "row: {}", s.row(2));
+    assert!(
+        s.row(2).contains("use std::collections::HashMap"),
+        "row: {}",
+        s.row(2)
+    );
     assert!(s.row(3).contains("parse"), "row: {}", s.row(3));
     assert!(s.row(3).contains("function"), "row: {}", s.row(3));
-    assert!(s.row(3).contains("fn(&str) -> Result<T>"), "row: {}", s.row(3));
+    assert!(
+        s.row(3).contains("fn(&str) -> Result<T>"),
+        "row: {}",
+        s.row(3)
+    );
 }
 
-/// Stage 10b #11: in normal mode a secondary cursor is drawn on its
-/// cursor grapheme, as the primary is: the selection's last grapheme for a
-/// forward range, the first for a backward one. It was drawn one cell past
-/// a forward range, and not at all inside a backward one. In insert mode
-/// it stays at the head.
+/// In normal mode a secondary cursor is drawn on its cursor grapheme, as
+/// the primary is: the selection's last grapheme for a forward range, the
+/// first for a backward one. It was drawn one cell past a forward range,
+/// and not at all inside a backward one. In insert mode it stays at the
+/// head.
 #[test]
 fn secondary_cursors_are_drawn_on_their_cursor_grapheme() {
     let mut ed = Editor::new(20, 3);
@@ -1955,9 +1963,9 @@ fn secondary_cursors_are_drawn_on_their_cursor_grapheme() {
     assert_eq!(under, [5, 8]);
 }
 
-/// Stage 10b (C): a search match that starts before the bytes a line's
-/// drawing starts from (a layout mark inside the match, or a wrapped row
-/// scrolled off) is still found, so its visible part is underlined.
+/// A search match that starts before the bytes a line's drawing starts from
+/// (a layout mark inside the match, or a wrapped row scrolled off) is still
+/// found, so its visible part is underlined.
 #[test]
 fn a_match_starting_before_the_window_is_found() {
     use super::highlight::{Highlights, Window};
@@ -1997,7 +2005,7 @@ fn a_match_starting_before_the_window_is_found() {
     highlights.end();
 }
 
-// ---- Stage 11a: line numbers ----
+// ---- line numbers ----
 
 fn set(ed: &mut Editor, name: &str, value: &str) {
     ed.set_option_text(flash_core::Scope::Global, name, value)
@@ -2092,11 +2100,11 @@ fn a_hidden_gutter_draws_text_from_the_left_edge() {
     assert_eq!(screen(&ed).row(0), "a");
 }
 
-/// A review on `stage-11b` (P3): in a 10-column pane with absolute
-/// numbers (gutter 2, text 8) and wrap off, the cursor on `日` of
-/// `1234567日` (columns 7-8) used to show a blank: the view scrolled to
-/// its first column only, and a grapheme cut by the edge is blanks. The
-/// view now scrolls one column so all of it is drawn under the cursor.
+/// Regression: in a 10-column pane with absolute numbers (gutter 2, text 8)
+/// and wrap off, the cursor on `日` of `1234567日` (columns 7-8) used to show
+/// a blank: the view scrolled to its first column only, and a grapheme cut
+/// by the edge is blanks. The view now scrolls one column so all of it is
+/// drawn under the cursor.
 #[test]
 fn a_wide_grapheme_under_the_cursor_at_the_gutters_edge_is_drawn() {
     let mut ed = editor_with("1234567日", 10, 3);
@@ -2110,8 +2118,8 @@ fn a_wide_grapheme_under_the_cursor_at_the_gutters_edge_is_drawn() {
     assert_eq!(s.cursor, Some((2 + 7 - 1, 0)));
 }
 
-/// Stage 11b-1: a key waiting for its argument (`f`, `r`) shows on the
-/// status line like a pending sequence, and goes when the argument comes.
+/// A key waiting for its argument (`f`, `r`) shows on the status line like
+/// a pending sequence, and goes when the argument comes.
 #[test]
 fn a_pending_argument_shows_on_the_status_line() {
     let mut ed = Editor::new(40, 3);
@@ -2132,7 +2140,7 @@ fn a_pending_argument_shows_on_the_status_line() {
     );
 }
 
-/// Stage 11b-2 T4: `g w` from the start of `s` in normal mode.
+/// `g w` from the start of `s` in normal mode.
 fn labelled(s: &str, width: u16, height: u16, setup: impl FnOnce(&mut Editor)) -> Editor {
     let mut ed = editor_with(s, width, height);
     let v = ed.focus().unwrap();
@@ -2217,8 +2225,8 @@ fn jump_labels_are_drawn_over_their_targets() {
     assert!(rows.iter().any(|r| r == "aa bb cc"), "{rows:?}");
 }
 
-/// A document without a path shows its own name (`*compilation*`, Stage
-/// 11c-1) where the path would be, on the status and separator lines.
+/// A document without a path shows its own name (`*compilation*`) where the
+/// path would be, on the status and separator lines.
 #[test]
 fn a_named_document_shows_its_name() {
     let mut ed = Editor::new(40, 10);
@@ -2260,7 +2268,7 @@ fn a_named_document_shows_its_name() {
     );
 }
 
-// ---- Stage 11c-2 Task 3: the picker (DECISIONS 103) ----
+// ---- the picker ----
 
 /// Presses `keys` (the keymap's notation).
 fn keys(ed: &mut Editor, keys: &str) {
@@ -2435,8 +2443,8 @@ fn yank_flashes_the_copied_ranges_until_the_deadline() {
     );
     assert_eq!(s.cells[0], before.cells[0]);
 
-    // Owner, 2026-11-30: it fades out smoothly. Held at full strength,
-    // then eased out, redrawn about every frame until it is gone.
+    // It fades out smoothly. Held at full strength, then eased out, redrawn
+    // about every frame until it is gone.
     assert_eq!(ed.yank_strength(view), 1.0);
     let mut at = now;
     let mut strengths = vec![];
@@ -2475,9 +2483,9 @@ fn yank_flashes_the_copied_ranges_until_the_deadline() {
     );
 }
 
-/// `cursor-word` (owner request 2026-11-29): after the pause, the cursor
-/// word's other whole-word occurrences take `ui.cursor-word`; the one under
-/// the cursor and longer words containing it do not.
+/// `cursor-word`: after the pause, the cursor word's other whole-word
+/// occurrences take `ui.cursor-word`; the one under the cursor and longer
+/// words containing it do not.
 #[test]
 fn the_cursor_words_other_occurrences_are_drawn_after_the_pause() {
     use flash_core::Timestamp;
@@ -2519,8 +2527,8 @@ fn the_cursor_words_other_occurrences_are_drawn_after_the_pause() {
     assert_eq!(&screen(&ed).underlined[1][..10], &none);
 }
 
-/// Owner request 2026-11-29: an open document's preview is drawn in its
-/// syntax highlights, as its view is.
+/// An open document's preview is drawn in its syntax highlights, as its
+/// view is.
 #[test]
 fn the_preview_of_an_open_document_is_highlighted() {
     let mut ed = highlighted("fn a() {}\nlet b = 1;\n", 80, 24);
@@ -2645,8 +2653,8 @@ fn file_preview_uses_global_tab_stops() {
     assert_eq!(screen(&ed).cells[4][41 + 8], 'x');
 }
 
-/// Stage 13e: a file not open is previewed in its highlights (as the
-/// picker worker made them), drawn in the theme's syntax scopes.
+/// A file not open is previewed in its highlights (as the picker worker
+/// made them), drawn in the theme's syntax scopes.
 #[test]
 fn file_preview_is_drawn_in_its_highlights() {
     use flash_core::picker::{Preview, PreviewDone, PreviewSyntax};
@@ -2757,7 +2765,7 @@ fn a_cut_listing_says_so() {
     assert!(s.row(2).contains("listing stopped"), "{:?}", s.row(2));
 }
 
-// ---- DECISIONS 116: the picker's and status line's look ----
+// ---- the picker's and status line's look ----
 
 /// A files picker at 80 × 24 listing `items` (labels and targets), its
 /// match answered.
@@ -2840,9 +2848,9 @@ fn preview_rows(s: &Screen, want: &[&str]) -> Vec<usize> {
         .collect()
 }
 
-/// `space s` (owner request 2026-12-06): a symbol's preview highlights all
-/// of it, a function's every line, in a file not open; a line its range
-/// only ends at the start of is not.
+/// `space s`: a symbol's preview highlights all of it, a function's every
+/// line, in a file not open; a line its range only ends at the start of is
+/// not.
 #[test]
 fn a_symbol_in_a_file_previews_with_all_its_lines_highlighted() {
     use flash_core::picker::{PickTarget, PickerItem, Preview};
@@ -2962,9 +2970,8 @@ fn a_long_list_draws_a_scroll_thumb_on_its_edge() {
     assert!(!(4..22).any(|y| s.cells[y][39] == '┃'));
 }
 
-/// The status line as before 2026-11-27 (owner, 2026-11-29): one row
-/// in the status line's style: the mode, the document, the cursors, the
-/// position, then the message.
+/// The plain status line: one row in the status line's style: the mode, the
+/// document, the cursors, the position, then the message.
 #[test]
 fn the_status_line_is_one_plain_row_with_the_position_before_the_message() {
     let mut ed = Editor::new(60, 3);
@@ -2983,9 +2990,8 @@ fn the_status_line_is_one_plain_row_with_the_position_before_the_message() {
     assert!(!s.contains(" NORMAL "), "no badge: {s:?}");
 }
 
-/// The one-row status line draws no mode badge (`4cb5e1a`), so a mode's
-/// `ui.statusline.<mode>` is refused, not silently ignored (owner,
-/// 2026-11-29, after the audit).
+/// The one-row status line draws no mode badge, so a mode's
+/// `ui.statusline.<mode>` is refused, not silently ignored.
 #[test]
 fn mode_badge_scopes_are_refused() {
     let mut ed = Editor::new(30, 3);
@@ -3021,7 +3027,7 @@ fn a_path_under_the_working_directory_is_shown_relative() {
     assert!(screen(&ed).row(2).starts_with("NORMAL  src/a.rs"));
 }
 
-// ---- Stage 13a-1 T3: panels and cursor-line ----
+// ---- panels and cursor-line ----
 
 fn scratch(ed: &mut Editor, owner: flash_core::Owner, text: &str) -> flash_core::DocumentId {
     ed.open_scratch(
@@ -3102,7 +3108,7 @@ fn cursor_line_draws_the_cursor_row() {
     assert!(!s.reversed[0].iter().any(|&r| r), "not the others");
 }
 
-// ---- Stage 13c-1 T1: signs, line backgrounds, end-of-line text ----
+// ---- signs, line backgrounds, end-of-line text ----
 
 fn decorate_lines(ed: &mut Editor, items: Vec<(usize, flash_core::marker::Decor)>) {
     let ns = ed
@@ -3194,7 +3200,7 @@ fn a_line_scope_draws_the_rows_background() {
     assert!(out.contains("48;5;196"), "the background is drawn");
 }
 
-// ---- Stage 13c-2 D3: toasts ----
+// ---- toasts ----
 
 #[test]
 fn toasts_stack_bottom_right_above_the_status_line() {
@@ -3212,7 +3218,7 @@ fn toasts_stack_bottom_right_above_the_status_line() {
     assert_eq!(screen(&ed).row(4), format!(" {}", "x".repeat(19)));
 }
 
-// ---- Stage 13c-2 D4: status-line segments ----
+// ---- status-line segments ----
 
 #[test]
 fn segments_follow_the_position_and_give_way_to_the_message() {
@@ -3229,7 +3235,7 @@ fn segments_follow_the_position_and_give_way_to_the_message() {
     assert!(bottom.ends_with("1:1  AAAA  xxxxxxxx"), "{bottom:?}");
 }
 
-// ---- Stage 13c-2 D5: a plugin's picker ----
+// ---- a plugin's picker ----
 
 #[test]
 fn a_plugin_picker_shows_its_title() {
@@ -3245,7 +3251,7 @@ fn a_plugin_picker_shows_its_title() {
     assert!(s.row(1).contains("Fruit"), "{:?}", s.row(1));
 }
 
-// ---- Stage 13d-2: terminal panes ----
+// ---- terminal panes ----
 
 fn terminal_editor(width: u16, height: u16) -> (Editor, flash_core::DocumentId) {
     let mut ed = Editor::new(width, height);
@@ -3501,7 +3507,10 @@ fn the_echo_area_has_the_last_row_under_the_status_line() {
     );
     assert_eq!(s.row(5), "hello there");
     // The prompt takes the echo area; the status line stays.
-    ed.handle(&Event::Key(KeyEvent::new(KeyCode::Char('o'), Modifiers::CTRL)));
+    ed.handle(&Event::Key(KeyEvent::new(
+        KeyCode::Char('o'),
+        Modifiers::CTRL,
+    )));
     let s = screen(&ed);
     assert!(s.reversed[4][0], "{:?}", s.row(4));
     assert!(!s.reversed[5][0]);
@@ -3510,6 +3519,59 @@ fn the_echo_area_has_the_last_row_under_the_status_line() {
     ed.set_option_text(flash_core::Scope::Global, "echo-area", "false")
         .unwrap();
     assert_eq!(ed.bottom_rows(), 1);
+}
+
+/// With the echo area on, the message goes there only: a plugin's status
+/// line is not handed it too (it would show twice).
+#[test]
+fn the_echo_area_keeps_the_message_from_a_plugin_status_line() {
+    let mut ed = editor_with("one\ntwo\nthree", 40, 6);
+    let owner = ed.new_owner("look").unwrap();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    ed.set_statusline_provider(owner, move |ctx| {
+        log.borrow_mut().push(ctx.message.clone());
+        None
+    })
+    .unwrap();
+    ed.notify("hello there");
+    screen(&ed);
+    assert_eq!(
+        seen.borrow().last().map(String::as_str),
+        Some("hello there")
+    );
+    ed.set_option_text(flash_core::Scope::Global, "echo-area", "true")
+        .unwrap();
+    let s = screen(&ed);
+    assert_eq!(seen.borrow().last().map(String::as_str), Some(""));
+    assert_eq!(s.row(5), "hello there");
+}
+
+#[test]
+fn minibuffer_clips_oversized_markers_and_skips_hidden_status() {
+    let mut ed = picker_editor(40, 12);
+    let owner = ed.new_owner("look").unwrap();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = calls.clone();
+    ed.set_statusline_provider(owner, move |_| {
+        seen.set(seen.get() + 1);
+        None
+    })
+    .unwrap();
+    let mut look = flash_core::PickerAppearance {
+        layout: Some("minibuffer".into()),
+        rows: Some(3),
+        marker: Some("*".repeat(65536)),
+        ..Default::default()
+    };
+    ed.set_picker_appearance(owner, Some(look.clone())).unwrap();
+    let s = screen(&ed);
+    assert_eq!(s.row(9), "*".repeat(40));
+    assert_eq!(calls.get(), 0, "preview replaces the status line");
+    look.preview = Some("none".into());
+    ed.set_picker_appearance(owner, Some(look)).unwrap();
+    assert_eq!(screen(&ed).row(9), "*".repeat(40));
+    assert_eq!(calls.get(), 1, "without a preview the status is visible");
 }
 
 /// A plugin's minibuffer look: the query (count first, then the
@@ -3608,7 +3670,10 @@ fn a_full_panel_covers_the_text_area_without_a_frame() {
             title: "Files".into(),
             header: "~/a".into(),
             footer: "3/9".into(),
-            panes: vec![pane(left, Some(flash_core::Size::Cells(20))), pane(right, None)],
+            panes: vec![
+                pane(left, Some(flash_core::Size::Cells(20))),
+                pane(right, None),
+            ],
         },
         Some(0),
     )
@@ -3618,7 +3683,10 @@ fn a_full_panel_covers_the_text_area_without_a_frame() {
     assert!(s.row(1).starts_with("left"), "{:?}", s.row(1));
     assert_eq!(s.cells[1][20], '│');
     assert!(s.row(1).contains("right"));
-    assert!((0..11).all(|y| !s.row(y).contains("tile")), "the tiles are covered");
+    assert!(
+        (0..11).all(|y| !s.row(y).contains("tile")),
+        "the tiles are covered"
+    );
     assert_eq!(s.row(10), " 3/9");
     assert!(s.reversed[11][0], "the status line stays");
 }

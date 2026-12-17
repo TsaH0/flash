@@ -1,5 +1,5 @@
-//! Shell runs off the main thread (Stage 11c-1): the compile run behind
-//! `space x`, and the selection filters (`|`, `A-|`, `!`, `A-!`, `$`).
+//! Shell runs off the main thread: the compile run behind `space x`, and
+//! the selection filters (`|`, `A-|`, `!`, `A-!`, `$`).
 //!
 //! Every run is `sh -c <command>` in a process group of its own, whose ID
 //! is the shell's pid.
@@ -11,19 +11,17 @@
 //! with input, a stdin writer, and the worker reads stdout itself. A
 //! stopped run gets one more thread, its stop timer.
 //!
-//! Reaping and signalling (fix 1, owner 2026-11-22). The group ID is safe
-//! to signal only while the shell is unreaped: until then its pid, and so
-//! its group ID, cannot be reused. The waiter observes the exit with
-//! `waitid(EXITED | NOWAIT)`, which leaves the shell a zombie, and reaps it
-//! only under the run's state lock. Every group signal goes through
-//! [`signal_group`] under that same lock, and only while `reaped` is
-//! false. A stop sends SIGTERM, then SIGCONT (a group stopped by job
-//! control acts on the SIGTERM only once continued), and sets a deadline
-//! `STOP_GRACE` away. A stopped shell that exits is held unreaped until
-//! the deadline; then the group gets SIGKILL unless it is empty, and only
+//! Reaping and signalling (fix 1). The group ID is safe to signal only while the shell
+//! is unreaped: until then its pid, and so its group ID, cannot be reused. The waiter
+//! observes the exit with `waitid(EXITED | NOWAIT)`, which leaves the shell a zombie,
+//! and reaps it only under the run's state lock. Every group signal goes through
+//! [`signal_group`] under that same lock, and only while `reaped` is false. A stop sends
+//! SIGTERM, then SIGCONT (a group stopped by job control acts on the SIGTERM only once
+//! continued), and sets a deadline `STOP_GRACE` away. A stopped shell that exits is held
+//! unreaped until the deadline; then the group gets SIGKILL unless it is empty, and only
 //! then is the shell reaped. The stop timer does the same if the shell still runs at the
-//! deadline. A run that was never stopped is reaped as soon as it exits;
-//! descendants it left running are not signalled (a recorded limit).
+//! deadline. A run that was never stopped is reaped as soon as it exits; descendants it
+//! left running are not signalled (a recorded limit).
 //!
 //! The end of a run. A descendant can keep the output pipe open after the
 //! shell has gone, so the reader does not wait for end-of-file alone: it
@@ -90,7 +88,7 @@ pub struct Runner {
     shared: Arc<Shared>,
     /// Compiles not known to be reaped; the current one last.
     compiles: Vec<(RunId, Arc<Run>)>,
-    /// The compile waiting for older runs to stop (Stage 11c-1 review).
+    /// The compile waiting for older runs to stop.
     queue: Arc<Mutex<Queue>>,
     filters: HashMap<RunId, Arc<Mutex<FilterCtl>>>,
 }

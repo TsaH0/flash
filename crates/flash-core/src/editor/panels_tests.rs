@@ -1,4 +1,4 @@
-//! Stage 13a-1 T3: panels laid out in Rust.
+//! Panels laid out in Rust.
 
 use proptest::prelude::*;
 

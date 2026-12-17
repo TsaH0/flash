@@ -1,8 +1,8 @@
-//! File I/O off the main thread (PLAN 2.8, revision 3).
+//! File I/O off the main thread.
 //!
-//! Saving or opening a large file takes hundreds of milliseconds (282 ms
-//! to save and 220 ms to load 100 MB on the Stage 6 machine); done inline
-//! it stalls every key behind it. [`Io`] owns one worker thread that runs
+//! Saving or opening a large file takes hundreds of milliseconds (282 ms to
+//! save and 220 ms to load 100 MB on the reference machine); done inline it
+//! stalls every key behind it. [`Io`] owns one worker thread that runs
 //! saves and opens in order and hands each result to a `deliver` callback
 //! (the main loop's channel). The main loop applies results with
 //! [`Io::complete`], on its own thread, like any other event.
@@ -33,10 +33,10 @@ enum Job {
     },
     Open {
         path: PathBuf,
-        /// Where the file goes once loaded (Stage 11b-1).
+        /// Where the file goes once loaded.
         target: OpenTarget,
     },
-    /// An open document's file read again (Stage 14a).
+    /// An open document's file read again.
     Reload {
         doc: DocumentId,
         path: PathBuf,
@@ -115,6 +115,10 @@ impl Io {
     /// [`Request::ChangeDir`] and starts it on the worker; gives any other
     /// request back. A save of a document already
     /// being saved waits for that save to complete.
+    #[expect(
+        clippy::result_large_err,
+        reason = "`Err` hands the request back, it is not a failure"
+    )]
     pub fn submit(&mut self, editor: &mut Editor, request: Request) -> Result<Effects, Request> {
         match request {
             Request::Save { doc, path, force } => {
@@ -214,8 +218,8 @@ impl Io {
     /// While saves wait their turn behind one in progress, each finished
     /// job is taken from `next_done` (waiting at most the time left) and
     /// completed into `editor`, which starts the next: none is lost at
-    /// exit (owner audit), and each starts from the last one's disk state.
-    /// Returns whether everything finished in time.
+    /// exit, and each starts from the last one's disk state. Returns
+    /// whether everything finished in time.
     pub fn finish(
         mut self,
         editor: &mut Editor,
@@ -256,7 +260,7 @@ fn run(job: Job) -> Done {
             snapshot,
             force,
         } => {
-            // A slow disk, for the exit tests (Stage 10b).
+            // A slow disk, for the exit tests.
             #[cfg(debug_assertions)]
             if let Some(ms) = std::env::var("FLASH_DEBUG_SLOW_SAVE_MS")
                 .ok()

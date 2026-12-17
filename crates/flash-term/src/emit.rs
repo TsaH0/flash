@@ -1,10 +1,9 @@
-//! Writing a grid to the terminal (PLAN Stage 7c): what changed since the
-//! previous frame, as few bytes as practical.
+//! Writing a grid to the terminal: what changed since the previous frame,
+//! as few bytes as practical.
 //!
-//! Three strategies, compared by bytes and cells per frame
-//! (DECISIONS 044):
+//! Three strategies, compared by bytes and cells per frame:
 //!
-//! - [`Strategy::Full`]: every row, every frame (the Stage 6 renderer).
+//! - [`Strategy::Full`]: every row, every frame.
 //! - [`Strategy::Rows`]: every row that changed, whole.
 //! - [`Strategy::Cells`]: the changed runs of cells in each row. Runs
 //!   separated by a few unchanged cells are joined (writing them is
@@ -107,9 +106,9 @@ impl Emitter {
             pen: Pen::default(),
             cells: 0,
         };
-        // The first row that differs (0 with no previous frame): rows
-        // before it are equal, so they are compared once here and not again
-        // below (Stage 10b D4). `Full` rewrites every row of a changed frame.
+        // The first row that differs (0 with no previous frame): rows before
+        // it are equal, so they are compared once here and not again below.
+        // `Full` rewrites every row of a changed frame.
         let first = match prev {
             None => Some(0),
             Some(p) => (0..next.height()).find(|&y| p.row(y) != next.row(y)),
@@ -301,10 +300,10 @@ impl Writer<'_> {
                     None => break,
                 }
             }
-            // Whole graphemes: through any continuation cells, and
-            // through the cells a disputed cluster in the run may overdraw
-            // on a terminal that draws it per char (they are repainted
-            // after it; Stage 7c review R3).
+            // Whole graphemes: through any continuation cells, and through
+            // the cells a disputed cluster in the run may overdraw on a
+            // terminal that draws it per char (they are repainted after
+            // it).
             loop {
                 while end < n && row[end].is_continuation() {
                     end += 1;

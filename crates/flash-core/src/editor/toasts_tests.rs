@@ -1,4 +1,4 @@
-//! Stage 13c-2 D3: toasts.
+//! Toasts.
 
 use std::time::Duration;
 

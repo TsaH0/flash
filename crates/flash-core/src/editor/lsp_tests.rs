@@ -1,5 +1,5 @@
-//! Stage 10: LSP configuration, attachment, and the change log through the
-//! editor (no transport: requests only).
+//! LSP configuration, attachment, and the change log through the editor (no
+//! transport: requests only).
 
 use super::*;
 use crate::lsp::{MAX_PENDING_CHANGES, Sync};
@@ -219,8 +219,8 @@ fn language_changes_detach_and_reattach() {
     ed.open_view(doc).unwrap();
     lsp_requests(&mut ed);
     ed.command_line("language toml");
-    // One attach: it moves the document off its old server (Stage 10b:
-    // a detach first would stop a server it is the only document of).
+    // One attach: it moves the document off its old server (a detach first
+    // would stop a server it is the only document of).
     let requests = lsp_requests(&mut ed);
     assert!(
         matches!(&requests[..], [Request::LspAttach { doc: d, server, .. }] if *d == doc && server.name == "taplo"),
@@ -295,7 +295,7 @@ fn turning_lsp_off_detaches_everything() {
     let _ = key('x');
 }
 
-// ---- Stage 10.3: diagnostics ----
+// ---- diagnostics ----
 
 use crate::lsp::{Diagnostic, Diagnostics, Severity};
 
@@ -381,12 +381,12 @@ fn current_diagnostics_are_installed_as_decorated_markers() {
     assert!(diagnostic_ranges(&ed, doc).is_empty());
 }
 
-/// Owner audit: the old diagnostics were cleared before the new batch was
+/// Regression: the old diagnostics were cleared before the new batch was
 /// checked, and one range inside a character refused the whole batch, so
 /// every valid diagnostic went. A bad range is moved to character
 /// boundaries; the rest are installed.
 #[test]
-fn review_one_bad_range_does_not_drop_the_batch() {
+fn one_bad_range_does_not_drop_the_batch() {
     let (mut ed, doc, _) = attached_editor("\u{e9}t\u{e9}\n");
     ed.lsp_diagnostics(batch(&ed, doc, 7, &[(0, 2, Severity::Error, "old")]));
     let fx = ed.lsp_diagnostics(batch(
@@ -473,8 +473,8 @@ fn detaching_or_a_new_session_clears_diagnostics() {
     assert!(!ed.lsp_diagnostics(b).markers);
 }
 
-/// Diagnostics tint their text by default, never underline it (owner,
-/// 2026-11-30: the red underline looked wrong); a hint is not drawn.
+/// Diagnostics tint their text by default, never underline it (the red
+/// underline looked wrong); a hint is not drawn.
 #[test]
 fn diagnostics_are_drawn_with_theme_defaults() {
     let ed = Editor::new(10, 10);
@@ -499,10 +499,10 @@ fn diagnostics_are_drawn_with_theme_defaults() {
     }
 }
 
-/// Owner, 2026-11-30: typing `lng` in C++ turned it red mid-word (the
-/// server's "undeclared identifier" for each prefix) and back. Like
-/// Neovim, a batch that arrives while a view of the document is in insert
-/// mode is held, and shown when the last such view leaves it.
+/// Regression: typing `lng` in C++ turned it red mid-word (the server's
+/// "undeclared identifier" for each prefix) and back. Like Neovim, a batch
+/// that arrives while a view of the document is in insert mode is held, and
+/// shown when the last such view leaves it.
 #[test]
 fn diagnostics_wait_while_a_view_of_the_document_is_inserting() {
     let (mut ed, doc, view) = attached_editor("abc\n");
@@ -533,10 +533,9 @@ fn diagnostics_wait_while_a_view_of_the_document_is_inserting() {
     assert!(!ed.set_mode(view, ModeId::NORMAL).markers);
 }
 
-/// Owner, 2026-12-01: "diagnostics constantly displace the screen left and
-/// right when normal and insert mode change". The automatic sign column
-/// came and went with the diagnostics, which are shown on leaving insert
-/// mode; like Helix, it stays while a server is attached.
+/// Regression: the automatic sign column came and went with the
+/// diagnostics, which are shown on leaving insert mode; like Helix, it
+/// stays while a server is attached.
 #[test]
 fn the_sign_column_does_not_come_and_go_with_diagnostics() {
     let (mut ed, doc, view) = attached_editor("abc\n");
@@ -611,8 +610,8 @@ fn a_batch_is_capped_at_max_diagnostics() {
     );
 }
 
-/// Like `mark` (Stage 8 review F4): the built-ins hold the `lsp`
-/// namespace from startup, so no plugin can take it.
+/// Like `mark`: the built-ins hold the `lsp` namespace from startup, so no
+/// plugin can take it.
 #[test]
 fn the_lsp_namespace_is_reserved_at_startup() {
     let mut ed = Editor::new(10, 10);
@@ -623,9 +622,9 @@ fn the_lsp_namespace_is_reserved_at_startup() {
     );
 }
 
-/// Stage 10b (Stage 10 review): a config reload that changes the
-/// attached server's command (or args, or roots) reattaches the document
-/// with the new configuration; one that changes nothing about it does not.
+/// A config reload that changes the attached server's command (or args, or
+/// roots) reattaches the document with the new configuration; one that
+/// changes nothing about it does not.
 #[test]
 fn a_changed_server_config_reattaches() {
     let config = |command: &str| {
@@ -656,10 +655,10 @@ fn a_changed_server_config_reattaches() {
     );
 }
 
-/// Stage 10b owner review (P2): a language change between two languages
-/// served by the same server reattaches the document with the new
-/// language ID (the server keeps running: its process key is its
-/// configuration and root, not the language).
+/// Regression: a language change between two languages served by the same
+/// server reattaches the document with the new language ID (the server
+/// keeps running: its process key is its configuration and root, not the
+/// language).
 #[test]
 fn a_language_change_on_the_same_server_reattaches_with_the_new_language() {
     let mut ed = lsp_editor(false);

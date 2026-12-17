@@ -14,7 +14,11 @@ static QF_DOC_ID: AtomicU64 = AtomicU64::new(0);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn flash_init() -> i32 {
-    d::register_command("qf-run", "Run a compile/build command into quickfix", CMD_RUN);
+    d::register_command(
+        "qf-run",
+        "Run a compile/build command into quickfix",
+        CMD_RUN,
+    );
     d::register_command("qf-panel", "Toggle the quickfix dock panel", CMD_PANEL);
 
     d::bind_key("normal", "space x", "qf-run");

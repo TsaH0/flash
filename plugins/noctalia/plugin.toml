@@ -1,6 +1,5 @@
-# Noctalia's live colors (Stage 13d D5): not bundled; load it from
-# init.luau with ed:load_plugin("<this directory>") and grant it the
-# palette's directory:
+# Noctalia's live colors: not bundled; load it from init.luau with
+# ed:load_plugin("<this directory>") and grant it the palette's directory:
 #   [plugins.noctalia]
 #   path = "<this directory>"
 #   allow = ["fs.read:~/.config/nvim/lua/noctalia"]

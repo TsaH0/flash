@@ -1,5 +1,5 @@
--- notes (Stage 14): Obsidian-style markdown notes on `space n`, as
--- Emacs's org-roam and markdown-mode.
+-- notes: Obsidian-style markdown notes on `space n`, as Emacs's org-roam
+-- and markdown-mode.
 --
 -- In a note (a `.md` file), the lines on screen are styled: headings,
 -- **bold**, *italic*, ~~struck~~, ==highlighted==, `code`, [[wikilinks]]

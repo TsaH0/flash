@@ -1,4 +1,4 @@
-//! Searches of large documents off the main thread (PLAN Stage 7b).
+//! Searches of large documents off the main thread.
 //!
 //! One worker thread and a one-job slot: a new search replaces one that
 //! has not started yet (latest wins), so typing a pattern quickly does

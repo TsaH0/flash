@@ -1,4 +1,4 @@
-//! `Slots`: freed slots are reused under a new generation (DECISIONS 123).
+//! `Slots`: freed slots are reused under a new generation.
 
 use super::*;
 

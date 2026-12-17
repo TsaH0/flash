@@ -1,9 +1,9 @@
--- The Competitive Companion and browser-extension receiver (Stage 13e port
--- of cptui's): the Python bridge listens on 127.0.0.1 and passes each HTTP
--- request to the plugin as a JSON-RPC line on its stdout; the answer goes
--- back on its stdin. Requests are handled in tasks (they read and write
--- the workspace). It never starts by itself; stopping it or unloading the
--- plugin ends the bridge.
+-- The Competitive Companion and browser-extension receiver: the Python
+-- bridge listens on 127.0.0.1 and passes each HTTP request to the plugin as
+-- a JSON-RPC line on its stdout; the answer goes back on its stdin.
+-- Requests are handled in tasks (they read and write the workspace). It
+-- never starts by itself; stopping it or unloading the plugin ends the
+-- bridge.
 
 local bridge = require("./bridge")
 local config = require("./config")
@@ -180,8 +180,8 @@ function M.save_solutions(ed, batch)
             local ext = ({ ["image/jpeg"] = "jpg", ["image/webp"] = "webp" })[file.image_mime] or "png"
             local image = dir .. "/" .. stem .. "." .. ext
             -- Decoded in pieces, each waiting on a cheap stat so the next
-            -- resumes with a fresh budget (review of 13e: a large image ran
-            -- past one resume's).
+            -- resumes with a fresh budget (a large image ran past one
+            -- resume's).
             local bytes = util.base64_decode(file.image_base64, function()
                 ed:fs_stat(dir)
             end)
@@ -326,8 +326,8 @@ function M.start(ed)
         end,
         on_exit = function(ed, code, signal, err)
             -- Stopped (cp-receiver-stop said so), or replaced by a newer
-            -- bridge: this late exit is not the current one's (review of
-            -- 13e: it cleared a bridge started since).
+            -- bridge: this late exit is not the current one's (it cleared a
+            -- bridge started since).
             if this ~= nil and M.job ~= this then
                 return
             end
@@ -340,8 +340,8 @@ function M.start(ed)
             elseif not was and signal == nil then
                 say(ed, "cp: the receiver stopped (port " .. tostring(port) .. " in use by cptui or Neovim?)" .. detail)
             else
-                -- Not asked to stop (review of 13e: a bridge killed by the
-                -- output cap of a long-lived job was silently gone).
+                -- Not asked to stop (a bridge killed by the output cap of a
+                -- long-lived job was silently gone).
                 say(ed, "cp: the receiver stopped unexpectedly ("
                     .. (signal and ("signal " .. tostring(signal)) or ("exit " .. tostring(code)))
                     .. ")" .. detail .. "; cp-receive starts it again")

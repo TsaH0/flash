@@ -106,7 +106,7 @@ function M.message(text)
     return table.concat(lines, "\n")
 end
 
--- ---- Signs (Stage 13c) ----
+-- ---- Signs ----
 --
 -- A hunk is {a0, an, b0, bn}: `an` lines of the old text after its first
 -- `a0` lines became `bn` lines of the new text after its first `b0`.
@@ -244,7 +244,7 @@ function M.signs(hunks)
     return signs
 end
 
--- ---- Hunk actions, blame and browse (Stage 13e) ----
+-- ---- Hunk actions, blame and browse ----
 
 -- The line a hunk starts on in the new text (where its first sign is).
 function M.hunk_line(h)
@@ -305,9 +305,9 @@ end
 
 -- A zero-context patch of hunk `h` of file `rel` (from the repository's
 -- top), for `git apply --cached --unidiff-zero`: `old` is the index's
--- lines, `new` the buffer's (both split on "\n"). At the file's end a
--- last line without a newline is marked as git marks it, and a hunk that
--- only changes the final newline replaces the last line (review of 13e).
+-- lines, `new` the buffer's (both split on "\n"). At the file's end a last
+-- line without a newline is marked as git marks it, and a hunk that only
+-- changes the final newline replaces the last line.
 function M.patch(rel, old, new, h)
     local a0, an, b0, bn = h[1], h[2], h[3], h[4]
     local na, a_nl = real(old)
@@ -369,9 +369,8 @@ end
 -- The lines of a buffer of `n` lines (as `string.split` counts them) a
 -- reset of hunk `h` reads: from 0-based line `first` (the line above the
 -- hunk) to the start of line `stop`, or to the text's end when `stop` is
--- nil (the hunk reaches the last line, whose final newline may differ).
--- A bounded window (review of 13e: the whole text of a file over 1 MiB
--- could not be read).
+-- nil (the hunk reaches the last line, whose final newline may differ). A
+-- bounded window (the whole text of a file over 1 MiB could not be read).
 function M.reset_window(h, n)
     local first = math.max(h[3] - 1, 0)
     local stop = h[3] + h[4]

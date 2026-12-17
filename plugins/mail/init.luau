@@ -1,7 +1,6 @@
--- mail (Stage 14): email on `space i` (inbox), as Emacs's notmuch.el: a float with
--- the threads a search finds beside the selected thread, tags for state
--- (unread, inbox, flagged, deleted), and compose and reply in a buffer
--- sent with `C-c C-c`.
+-- mail: email on `space i` (inbox), as Emacs's notmuch.el: a float with the
+-- threads a search finds beside the selected thread, tags for state (unread,
+-- inbox, flagged, deleted), and compose and reply in a buffer sent with `C-c C-c`.
 --
 -- The backend is notmuch (`mail-backend`), its program `mail-program`;
 -- mail goes out through a sendmail-compatible program (`mail-send`,

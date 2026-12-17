@@ -139,7 +139,7 @@ fn higher_layers_win_and_unbinding_hides_lower_ones() {
         names(&map),
         [("g g".into(), 3), ("x".into(), 4), ("z".into(), 5)]
     );
-    // A plugin's binding runs as that plugin (owner review of 12c).
+    // A plugin's binding runs as that plugin.
     assert_eq!(
         map.lookup(N, &seq("x")),
         Some(&Action {
@@ -235,11 +235,11 @@ fn sequences_prefixes_and_timeouts() {
     assert_eq!(map.feed(N, shifted, at(0), TIMEOUT), run(7));
 }
 
-/// Owner audit: an ambiguous prefix's action ran only when another key
-/// came. Its deadline is the last key's time plus the timeout, and once
-/// past it the action can be taken without a key.
+/// Regression: an ambiguous prefix's action ran only when another key came.
+/// Its deadline is the last key's time plus the timeout, and once past it
+/// the action can be taken without a key.
 #[test]
-fn review_an_ambiguous_prefix_expires_without_a_key() {
+fn an_ambiguous_prefix_expires_without_a_key() {
     let mut map = Keymap::default();
     map.set_layer(
         Owner::DEFAULTS,
@@ -363,9 +363,9 @@ proptest! {
     }
 }
 
-/// Characters and special keys never share an identifier: special keys
-/// used to start at 0x100000, inside the Unicode range, so typing U+100000
-/// ran Enter's binding (review finding, Stage 7).
+/// Characters and special keys never share an identifier: special keys used
+/// to start at 0x100000, inside the Unicode range, so typing U+100000 ran
+/// Enter's binding.
 #[test]
 fn every_key_has_its_own_sort_key() {
     let specials = [
@@ -410,4 +410,44 @@ fn every_key_has_its_own_sort_key() {
             }
         }
     }
+}
+
+#[test]
+fn a_whole_layer_never_waits_on_the_ones_under_it() {
+    let mut map = Keymap::default();
+    map.set_layer(
+        Owner(10),
+        N,
+        vec![
+            (seq("space q b"), cmd(1)),
+            (seq("space f"), cmd(2)),
+            (seq("space n x"), cmd(3)),
+        ],
+    );
+    map.set_layer(
+        Owner(11),
+        N,
+        vec![(seq("space q"), cmd(4)), (seq("space f f"), cmd(5))],
+    );
+    map.set_whole(Owner(11));
+    let bound = |map: &Keymap| -> Vec<String> {
+        map.bindings(N)
+            .iter()
+            .map(|(keys, _)| {
+                keys.iter()
+                    .map(|&k| key_name(k))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    };
+    let mut keys = bound(&map);
+    keys.sort();
+    assert_eq!(keys, ["space f f", "space n x", "space q"]);
+    // A layer above it still adds to its prefixes.
+    map.set_layer(Owner(12), N, vec![(seq("space f g"), cmd(6))]);
+    assert!(bound(&map).contains(&"space f g".to_owned()));
+    // What was hidden comes back when it goes.
+    map.remove_owner(Owner(11));
+    assert_eq!(bound(&map).len(), 4);
 }

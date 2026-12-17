@@ -34,7 +34,7 @@
 //!
 //! [`Text::insert`], [`Text::delete`], and [`Text::replace`] are
 //! `pub(crate)`: outside this crate, text changes only through the document's
-//! transaction mechanism (docs/PLAN.md 2.2, 2.6).
+//! transaction mechanism.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -160,8 +160,7 @@ impl Graphemes<'_> {
             Some(Ok(next)) => next,
             // The step needs bytes outside the current chunk. Redo it from
             // `position` with a cursor that fetches what it asks for.
-            // Partial cursor state is not carried across chunks
-            // (DECISIONS 008).
+            // Partial cursor state is not carried across chunks.
             Some(Err(_)) | None => {
                 self.reuse = None;
                 text.grapheme_step(position, direction)
@@ -299,10 +298,10 @@ impl Text {
         // At a chunk start, unicode-segmentation 1.13.3 asks for the chunk
         // before as context and then applies GB9b (a Prepend joins what
         // follows) before GB5 (a break before CR, LF or a control). So the
-        // query is put to a window holding the char before and the char
-        // at `offset` instead (contiguous text, `offset` inside it); any
-        // further context comes from the rope as usual (independent review
-        // of `879ec5b`: `'a\u{600}\r\n` at 4).
+        // query is put to a window holding the char before and the char at
+        // `offset` instead (contiguous text, `offset` inside it); any
+        // further context comes from the rope as usual (`'a\u{600}\r\n` at
+        // 4).
         if chunk.start == offset {
             if let Some(found) = self.boundary_in_window(&mut cursor, offset) {
                 return found;
@@ -383,7 +382,7 @@ impl Text {
     ///
     /// crop's own `RopeSlice::graphemes` is not used: in crop 0.4.3 it
     /// mis-tracks chunk offsets going backward and splits regional-indicator
-    /// pairs that cross a chunk boundary (DECISIONS 012).
+    /// pairs that cross a chunk boundary.
     pub fn graphemes(
         &self,
         offset: usize,
@@ -423,14 +422,19 @@ impl Text {
         self.rope.chunk_at_byte(byte)
     }
 
+    /// The char starting at byte `pos`: `None` at the end and inside a char.
+    pub(crate) fn char_at(&self, pos: usize) -> Option<char> {
+        let (chunk, start) = self.chunk_containing(pos)?;
+        chunk.get(pos - start..)?.chars().next()
+    }
+
     /// The bytes of `range` (clamped to the text), chunk by chunk, with no
     /// need for the range's ends to be char boundaries (a tree-sitter
-    /// node's need not be). A short range is one O(log n) lookup per
-    /// chunk and no allocation; past the first chunk, more than 4 KiB
-    /// walks a single slice iterator over its char-aligned middle (one
-    /// descent and one traversal allocation, DECISIONS 008) rather than
-    /// descending from the root for every chunk, and looks up a tail
-    /// that ends inside a char once more.
+    /// node's need not be). A short range is one O(log n) lookup per chunk
+    /// and no allocation; past the first chunk, more than 4 KiB walks a
+    /// single slice iterator over its char-aligned middle (one descent and
+    /// one traversal allocation) rather than descending from the root for
+    /// every chunk, and looks up a tail that ends inside a char once more.
     pub fn byte_chunks(&self, range: std::ops::Range<usize>) -> ByteChunks<'_> {
         ByteChunks {
             text: self,
@@ -465,9 +469,9 @@ impl Text {
         // unicode-segmentation 1.13.3's chunked `next_boundary` can stop at
         // a chunk start that is not a boundary (a Prepend before regional
         // indicators: `\u{600}🇺|🇸`), though its `is_boundary` there is
-        // right; such a stop is confirmed and stepped past (independent
-        // review of `879ec5b`). Only a step crossing chunks lands on a
-        // chunk start, so a step within a chunk pays nothing.
+        // right; such a stop is confirmed and stepped past. Only a step
+        // crossing chunks lands on a chunk start, so a step within a chunk
+        // pays nothing.
         while at > 0
             && at < len
             && self.chunk_at(at).is_some_and(|c| c.start == at)
@@ -554,10 +558,10 @@ impl Text {
         Ok(full.start..end)
     }
 
-    /// [`Text::line_range`] of each of `lines` (ascending), or `None` for
-    /// a line past the last, found in one forward pass from the first
-    /// line's start: O(log n + bytes up to the last line's end). For runs
-    /// of nearby lines, such as output just appended (Stage 11c-1).
+    /// [`Text::line_range`] of each of `lines` (ascending), or `None` for a
+    /// line past the last, found in one forward pass from the first line's
+    /// start: O(log n + bytes up to the last line's end). For runs of
+    /// nearby lines, such as output just appended.
     pub(crate) fn line_ranges(&self, lines: &[usize]) -> Vec<Option<Range<usize>>> {
         debug_assert!(lines.is_sorted(), "lines in ascending order");
         let mut out = Vec::with_capacity(lines.len());

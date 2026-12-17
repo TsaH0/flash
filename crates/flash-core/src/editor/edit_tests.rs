@@ -1,8 +1,8 @@
-//! Stage 11b-1 T4: edits and history, as Helix 25.07.1
-//! (`commands.rs.txt` `switch_case*`, `indent`, `unindent`,
-//! `join_selections_impl`, `increment_impl`, `align_selections`,
-//! `trim_selections`, `add_newline_impl`, `kill_to_line_*`, `earlier`,
-//! `later`, `commit_undo_checkpoint`), and the kept high-use bindings.
+//! Edits and history, as Helix 25.07.1 (`helix-term/src/commands.rs`
+//! `switch_case*`, `indent`, `unindent`, `join_selections_impl`,
+//! `increment_impl`, `align_selections`, `trim_selections`,
+//! `add_newline_impl`, `kill_to_line_*`, `earlier`, `later`,
+//! `commit_undo_checkpoint`), and the kept high-use bindings.
 
 use super::test_keys::{covers, press};
 use super::*;
@@ -174,7 +174,7 @@ fn case_keys() {
 fn indent_and_unindent() {
     let (mut ed, v) = editor("a\n\n  b\n");
     press(&mut ed, "% >");
-    // The file indents by 2 (DECISIONS 165: the detected style).
+    // The file indents by 2 (the detected style).
     assert_eq!(text(&ed, v), "  a\n\n    b\n", "blank lines untouched");
     press(&mut ed, "<");
     assert_eq!(text(&ed, v), "a\n\n  b\n");
@@ -196,7 +196,7 @@ fn indent_and_unindent() {
 
 #[test]
 fn indent_detects_only_line_leading_tabs_across_chunks() {
-    // Within the 1000 lines detection reads (DECISIONS 165).
+    // Within the 1000 lines detection reads.
     for (last, unit) in [("\t界", "\t"), ("界\t", "    ")] {
         let src = format!(
             "x\r\n{}\t\r\n{}{last}",
@@ -441,7 +441,7 @@ fn insert_mode_keys() {
     press(&mut ed, "S-backspace backspace x y left C-d");
     assert_eq!(text(&ed, v), "x");
     press(&mut ed, "left del z C-j w ret q S-tab tab");
-    // Tab goes to the next indent stop in spaces (DECISIONS 165).
+    // Tab goes to the next indent stop in spaces.
     assert_eq!(text(&ed, v), "z\nw\nq       ");
     // C-s: an undo checkpoint inside one insert session.
     press(&mut ed, "esc i 1 C-s");
@@ -498,8 +498,8 @@ fn earlier_and_later() {
     );
 }
 
-/// The high-use bindings kept from before 11b (design §5, PLAN 11b):
-/// each checked as selections in text and what `d` deletes afterwards.
+/// High-use bindings: each checked as selections in text and what `d`
+/// deletes afterwards.
 #[test]
 fn kept_bindings() {
     // x selects the line, again the next; d deletes them.

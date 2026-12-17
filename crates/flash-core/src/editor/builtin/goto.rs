@@ -1,8 +1,8 @@
-//! Stage 11b-1 T3: goto (`G`, `g g e | s t c b . n p`), paging (`C-b C-f
-//! C-u C-d`), and view mode `z` (align and scroll), as Helix 25.07.1
-//! (`commands.rs.txt` `goto_*`, `scroll`, `page_*`, `scroll_up/down`;
-//! `view-lib.rs.txt` `align_view`). Flash has no `scrolloff` option, so
-//! these behave as Helix with `scrolloff = 0`.
+//! Goto (`G`, `g g e | s t c b. n p`), paging (`C-b C-f C-u C-d`), and view
+//! mode `z` (align and scroll), as Helix 25.07.1
+//! (`helix-term/src/commands.rs` `goto_*`, `scroll`, `page_*`,
+//! `scroll_up/down`; `helix-view/src/lib.rs` `align_view`). Flash has no
+//! `scrolloff` option, so these behave as Helix with `scrolloff = 0`.
 
 use std::num::NonZeroUsize;
 
@@ -239,10 +239,9 @@ impl Editor {
         let Some(current) = self.views.get(view).map(|v| v.doc) else {
             return Effects::default();
         };
-        // Opening order, not slot order (backlog B06). A plugin's
-        // unlisted buffers (a panel's, the terminal dock's) are not the
-        // tile's to show, as the buffer picker leaves them out
-        // (DECISIONS 174).
+        // Opening order, not slot order. A plugin's unlisted buffers (a
+        // panel's, the terminal dock's) are not the tile's to show, as the
+        // buffer picker leaves them out.
         let mut docs = self.documents_in_open_order();
         docs.retain(|&d| d == current || !self.scratch_unlisted(d));
         let Some(i) = docs.iter().position(|&d| d == current) else {
@@ -260,7 +259,7 @@ impl Editor {
         };
         let target = docs[j];
         // A whole cycle comes back here: the tile keeps its view and
-        // cursor (backlog B29).
+        // cursor.
         if target == current {
             return Effects::default();
         }
@@ -282,6 +281,44 @@ impl Editor {
                 ..Effects::default()
             },
             Err(e) => self.notify(e),
+        }
+    }
+
+    /// Closes `view`'s document in every tile; each shows the document
+    /// opened before it, or a new empty one, so the layout stays. Unsaved
+    /// changes are kept unless `force`.
+    pub(crate) fn close_buffer(&mut self, view: ViewId, force: bool) -> Effects {
+        let Some(doc) = self.views.get(view).map(|v| v.doc) else {
+            return Effects::default();
+        };
+        let document = &self.documents[doc];
+        if !force && !document.is_read_only() && document.is_modified() {
+            return self.notify("unsaved changes: save first, or `close-buffer force` drops them");
+        }
+        let tiles: Vec<ViewId> = self.tiles.iter().map(|&(v, _)| v).collect();
+        for tile in tiles {
+            if self.views.get(tile).map(|v| v.doc) != Some(doc) || self.set_focus(tile).is_err() {
+                continue;
+            }
+            self.goto_buffer(tile, false, 1);
+            if self.focus().and_then(|v| self.views.get(v)).map(|v| v.doc) == Some(doc) {
+                self.open_document(Document::new(Text::default(), None));
+            }
+        }
+        // The view asked about may itself have gone off screen.
+        let fx = Effects {
+            text: true,
+            selection: true,
+            scroll: true,
+            ..Effects::default()
+        };
+        // A compile's output goes on, hidden.
+        if self.is_compilation(doc) {
+            return fx;
+        }
+        match self.close_document(doc) {
+            Ok(()) => fx,
+            Err(e) => fx.or(self.notify(e)),
         }
     }
 
@@ -371,7 +408,7 @@ impl Editor {
         } else {
             let bottom = step(&mut v.layout, text, top, height as isize - 1);
             // Rows, not offsets: a cursor inside the bottom row is still
-            // visible (backlog B05).
+            // visible.
             let at = v.layout.locate(text, cursor).map(|l| (l.line, l.row));
             if at.is_some_and(|at| at <= bottom) {
                 return fx;
@@ -521,6 +558,11 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
         "goto-previous-buffer",
         "Show the previous document in this tile (g p).",
         |ed, cx| on_view(ed, cx, |ed, v| ed.goto_buffer(v, false, cx.count())),
+    ),
+    (
+        "close-buffer",
+        "Close the document, keeping its tile (the argument force drops unsaved changes).",
+        |ed, cx| on_view(ed, cx, |ed, v| ed.close_buffer(v, cx.arg == Some("force"))),
     ),
     (
         "goto-last-modification",

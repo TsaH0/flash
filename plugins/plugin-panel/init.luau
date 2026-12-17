@@ -1,8 +1,7 @@
--- :plugin-panel (Stage 13a-2, design §13), on the platform's own API:
--- one row per plugin (loaded or lazy, its mean cost per entry over the
--- last 1,000 entries, its grants, each default marked), the one shared
--- VM's heap in the header, keys to reload, unload and show a plugin's
--- last error.
+-- :plugin-panel, on the platform's own API: one row per plugin (loaded or
+-- lazy, its mean cost per entry over the last 1,000 entries, its grants,
+-- each default marked), the one shared VM's heap in the header, keys to
+-- reload, unload and show a plugin's last error.
 
 local ed = ...
 

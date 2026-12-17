@@ -1,5 +1,5 @@
-//! The standing benchmark (PLAN Stage 4): N views of one document, 10,000
-//! selections each, one edit, complete commit.
+//! The standing benchmark: N views of one document, 10,000 selections each,
+//! one edit, complete commit.
 //!
 //! Run: `cargo bench -p flash-core --bench document`
 //!
@@ -11,14 +11,14 @@
 //! `origin = 10k` is a 10,000-cursor edit. Later stages add their
 //! subsystems (history, markers, highlighting, plugins) to this benchmark.
 //!
-//! Stage 8: `markers/medium` repeats the one-cursor and 10,000-cursor
-//! commits, the undo, and a 60-line viewport query with 0, 1k, 10k and
-//! 100k markers on the document.
+//! `markers/medium` repeats the one-cursor and 10,000-cursor commits, the
+//! undo, and a 60-line viewport query with 0, 1k, 10k and 100k markers on
+//! the document.
 //!
-//! Stage 5: every commit now also records a history node (the inverse is
-//! computed against the old text). `undo/…` measures undoing that edit
-//! from the origin view: the stored inverse and selection committed, every
-//! bystander mapped through it.
+//! Every commit now also records a history node (the inverse is computed
+//! against the old text). `undo/…` measures undoing that edit from the
+//! origin view: the stored inverse and selection committed, every bystander
+//! mapped through it.
 
 mod common;
 
@@ -141,8 +141,8 @@ fn with_markers(ed: &mut Editor, view: ViewId, n: usize) {
     ed.add_markers(doc, specs).unwrap();
 }
 
-/// Stage 8: the commit, undo, and a viewport query with 0 to 100,000
-/// markers (PLAN: 1k / 10k / 100k in the standing benchmark).
+/// The commit, undo, and a viewport query with 0 to 100,000 markers (1k /
+/// 10k / 100k in the standing benchmark).
 fn bench_markers(c: &mut Criterion, fx: &Fixture) {
     let text = Text::from(fx.content.as_str());
     let middle = text.line_start(text.line_count() / 2).unwrap();
@@ -206,10 +206,10 @@ fn bench_markers(c: &mut Criterion, fx: &Fixture) {
     g.finish();
 }
 
-/// DECISIONS 101: a commit keeps the document's lone-CR count, reading
-/// the bytes around each edit when the text has CRs. The medium fixture
-/// with CRLF line ends, one view: one cursor and 10,000 at line starts,
-/// typing `x` or Enter (`"\r\n"`).
+/// A commit keeps the document's lone-CR count, reading the bytes around
+/// each edit when the text has CRs. The medium fixture with CRLF line ends,
+/// one view: one cursor and 10,000 at line starts, typing `x` or Enter
+/// (`"\r\n"`).
 fn bench_crlf(c: &mut Criterion) {
     let text = Text::from(common::medium().content.replace('\n', "\r\n").as_str());
     let middle = text.line_start(text.line_count() / 2).unwrap();

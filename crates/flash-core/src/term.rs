@@ -1,7 +1,7 @@
-//! Terminal screens as data (Stage 13d-2 D6, D7): what a terminal pane
-//! shows, and the bytes a key sends to its program. The emulator and the
-//! pseudo-terminal live in the frontend; the core holds a snapshot per
-//! terminal buffer, which the renderer draws.
+//! Terminal screens as data: what a terminal pane shows, and the bytes a
+//! key sends to its program. The emulator and the pseudo-terminal live in
+//! the frontend; the core holds a snapshot per terminal buffer, which the
+//! renderer draws.
 
 use compact_str::CompactString;
 use smallvec::SmallVec;
@@ -87,8 +87,8 @@ impl TermScreen {
 /// at most.
 pub const MAX_TERM_ENV: usize = 64;
 
-/// What `ed:terminal` asks the frontend to start (Stage 13d-2 D8): a
-/// program in a pseudo-terminal, shown in terminal buffer `doc`.
+/// What `ed:terminal` asks the frontend to start: a program in a
+/// pseudo-terminal, shown in terminal buffer `doc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermJob {
     pub doc: crate::editor::DocumentId,

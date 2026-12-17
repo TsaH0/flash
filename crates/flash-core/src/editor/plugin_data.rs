@@ -1,7 +1,7 @@
-//! Editor data for plugins that needs a worker (Stage 13c D8): the syntax
-//! node at an offset, from the syntax worker's tree, and language-server
-//! calls (document symbols, a custom request). Diagnostics are read at
-//! once ([`Editor::diagnostics_of`]).
+//! Editor data for plugins that needs a worker: the syntax node at an
+//! offset, from the syntax worker's tree, and language-server calls
+//! (document symbols, a custom request). Diagnostics are read at once
+//! ([`Editor::diagnostics_of`]).
 //!
 //! A plugin's language-server call is outside the editor's own calls
 //! (one at a time, each replacing the last): it neither cancels them nor

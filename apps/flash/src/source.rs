@@ -1,29 +1,25 @@
-//! Where the main loop's messages come from (PLAN 2.8; the Stage 7c
-//! input-thread experiment, DECISIONS 045).
+//! Where the main loop's messages come from.
 //!
-//! - [`Threaded`] (the Stage 6 design): an input thread blocks in
-//!   crossterm's `read` and sends each event down the channel the workers
-//!   and the signal thread also send to; the main loop blocks on the
-//!   channel. A key costs a thread wake-up and a channel hand-off before
-//!   the main loop sees it.
-//! - [`Polled`] (the default since Stage 7c): no input thread. The main loop blocks in one `poll(2)`
-//!   over the terminal and a wake pipe; workers and the signal thread send
-//!   down the channel and then write a byte to the pipe ([`Waker`]). When
-//!   the terminal is readable, crossterm parses what is there on the main
-//!   thread. Resizes reach crossterm through its own `SIGWINCH` pipe, which
-//!   this `poll` does not watch, so the signal thread also forwards
-//!   `SIGWINCH` as a wake-up.
+//! - [`Threaded`]: an input thread blocks in crossterm's `read` and sends
+//!   each event down the channel the workers and the signal thread also
+//!   send to; the main loop blocks on the channel. A key costs a thread
+//!   wake-up and a channel hand-off before the main loop sees it.
+//! - [`Polled`] (the default): no input thread. The main loop blocks in one `poll(2)` over the
+//!   terminal and a wake pipe; workers and the signal thread send down the channel and then write a
+//!   byte to the pipe ([`Waker`]). When the terminal is readable, crossterm parses what is there on
+//!   the main thread. Resizes reach crossterm through its own `SIGWINCH` pipe, which this `poll`
+//!   does not watch, so the signal thread also forwards `SIGWINCH` as a wake-up.
 //!
 //! A terminal that hangs up (its emulator quits, an ssh connection drops)
 //! reads as end of file or EIO forever, and crossterm 0.29 retries such a
-//! read in a loop inside `poll`, never returning (Stage 10b #1). So
-//! [`Polled`] asks the kernel whether the terminal has hung up before each
-//! call into crossterm, and reports a hang-up as a read error instead.
-//! A hang-up in the microseconds between that check and crossterm's read
-//! still spins, and no signal can end it then; closing that window needs
-//! crossterm changed. [`Threaded`]'s input thread waits inside crossterm's
-//! read and cannot check first: it spins too, but the main loop serves the
-//! `SIGHUP` a controlling terminal sends and exits.
+//! read in a loop inside `poll`, never returning. So [`Polled`] asks the
+//! kernel whether the terminal has hung up before each call into crossterm,
+//! and reports a hang-up as a read error instead. A hang-up in the
+//! microseconds between that check and crossterm's read still spins, and no
+//! signal can end it then; closing that window needs crossterm changed.
+//! [`Threaded`]'s input thread waits inside crossterm's read and cannot
+//! check first: it spins too, but the main loop serves the `SIGHUP` a
+//! controlling terminal sends and exits.
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -94,8 +90,8 @@ impl<M> Source<M> for Threaded<M> {
 }
 
 /// Terminal events taken in a row before the channel is looked at, so a
-/// terminal that stays readable cannot starve signals and worker results
-/// (Stage 7c review R5). Keys keep priority otherwise.
+/// terminal that stays readable cannot starve signals and worker results.
+/// Keys keep priority otherwise.
 const INPUT_RUN: u32 = 16;
 
 /// The next message: input first, but after `INPUT_RUN` inputs in a row
@@ -223,8 +219,8 @@ impl<M> Source<M> for Polled<M> {
             if let Some(m) = self.try_next()? {
                 return Ok(Waited::Msg(m));
             }
-            // As `Threaded`: no sender and nothing queued is the end
-            // (owner audit: it spun here at full CPU).
+            // As `Threaded`: no sender and nothing queued is the end (it
+            // spun here at full CPU).
             if self.closed {
                 return Ok(Waited::Closed);
             }
@@ -331,10 +327,10 @@ mod tests {
         assert!(matches!(source.wait(None).unwrap(), Waited::Closed));
     }
 
-    /// Stage 7c review R5: with a terminal that never stops being
-    /// readable, a queued channel message (a signal, a save or search
-    /// result) is still taken within `INPUT_RUN + 1` calls, and input is
-    /// taken again right after it.
+    /// Regression: with a terminal that never stops being readable, a
+    /// queued channel message (a signal, a save or search result) is still
+    /// taken within `INPUT_RUN + 1` calls, and input is taken again right
+    /// after it.
     #[test]
     fn endless_input_does_not_starve_the_channel() {
         let mut run = 0;
@@ -354,12 +350,12 @@ mod tests {
         assert_eq!(next, Some("done"));
     }
 
-    /// Owner audit: with every sender and waker gone, the wake pipe reads
-    /// as hung up at once and `try_recv().ok()` hid the disconnection, so
-    /// `wait` spun at full CPU instead of returning `Closed` as
-    /// `Threaded` does.
+    /// Regression: with every sender and waker gone, the wake pipe reads as
+    /// hung up at once and `try_recv().ok()` hid the disconnection, so
+    /// `wait` spun at full CPU instead of returning `Closed` as `Threaded`
+    /// does.
     #[test]
-    fn review_a_closed_channel_ends_the_wait() {
+    fn a_closed_channel_ends_the_wait() {
         let (tx, rx) = mpsc::channel::<u8>();
         let (mut source, waker) = Polled::without_terminal(rx).unwrap();
         tx.send(5).unwrap();

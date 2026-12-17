@@ -1,4 +1,4 @@
-//! The branching undo tree (PLAN 2.7, Stage 5).
+//! The branching undo tree.
 //!
 //! Every effective commit of a [`Document`](super::Document) becomes a
 //! [`Node`] holding the change set from its parent's text to its own
@@ -253,8 +253,8 @@ impl IndexMut<usize> for Nodes {
     }
 }
 
-/// A macro replay (Stage 11b-1 T6): while one runs, every commit to the
-/// document merges into one node, whoever makes it.
+/// A macro replay: while one runs, every commit to the document merges into
+/// one node, whoever makes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ReplayId(pub(crate) u64);
 
@@ -330,7 +330,7 @@ pub(crate) struct Path {
 
 impl History {
     /// Default longest pause between two typing commits of one undo step.
-    /// An option from Stage 7 (PLAN 2.11, "undo-group pause").
+    /// The default of the undo-group pause option.
     pub const DEFAULT_GROUP_PAUSE: Duration = Duration::from_secs(1);
 
     /// Default bound on the bytes one undo group inserts and deletes
@@ -636,7 +636,7 @@ impl History {
                 self.head = path.target;
                 self.open = None;
                 // An undo, redo or jump in a macro ends its step; later
-                // commits open another (DECISIONS 078).
+                // commits open another.
                 if let Some(replay) = &mut self.replay {
                     replay.snapshot = None;
                 }

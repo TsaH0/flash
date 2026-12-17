@@ -73,7 +73,8 @@ and startup scripts in `init.luau` there. Both frontends also accept
 
 **WebAssembly.** Run `:wasm-list` to see loaded plugins. Try
 `:wasm-switch-keymap neovim-mode` or `:wasm-switch-keymap chord-mode` to change
-how you edit. Put modules in the `wasm/` subdirectory of your Flash config
+how you edit. To start with a keymap, put
+`ed:run("wasm-switch-keymap", "neovim-mode")` in `init.luau`. Put modules in the `wasm/` subdirectory of your Flash config
 directory to load extra plugins or override bundled ones. To edit a bundled
 plugin without rebuilding Flash, start with `flash --export-plugins` and
 follow the [WASM guide](docs/reference/wasm-plugins.md#customizing-a-bundled-plugin).
@@ -88,12 +89,13 @@ loading and how to edit copies of the [bundled scripts](plugins/).
 | Guide | What it covers |
 | --- | --- |
 | [Study guides](docs/study/README.md) | Follow an edit, a plugin command, or a syntax highlight through the source |
+| [Architecture](docs/ARCHITECTURE.md) | Boundaries, crate map, and responsiveness rules |
 | [Feature status](docs/STATUS.md) | Implemented capabilities and bundled modules |
 | [Syntax highlighting](docs/study/syntax-highlighting.md) | Parsing, themes, and query development |
 | [WASM plugin SDK](docs/reference/wasm-plugins.md) | Plugin development and the host ABI |
 | [Luau plugin API](docs/reference/plugins.md) | Scripting and plugin capabilities |
 | [Benchmarks](bench/results/README.md) | Measured plugin startup and dispatch latency |
-| [Contributor guide](AGENTS.md) | Workspace layout and development checks |
+| [Contributing](CONTRIBUTING.md) | Workspace layout, checks, and commit conventions |
 
 ## Development
 
@@ -112,3 +114,11 @@ rustup target add wasm32-unknown-unknown
 
 Third-party license notices are in [`LICENSES/`](LICENSES/) and alongside the
 vendored code in [`vendor/`](vendor/).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full set of checks CI runs.
+
+## License
+
+Flash is dual-licensed under the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option. Files ported
+from Helix keep the [MPL 2.0](LICENSES/MPL-2.0.txt), as their headers say.

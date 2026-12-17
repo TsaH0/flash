@@ -1,4 +1,4 @@
-//! `edits_for` against a naive model over `String`s (Stage 9).
+//! `edits_for` against a naive model over `String`s.
 
 use proptest::prelude::*;
 

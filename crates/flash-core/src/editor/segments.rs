@@ -1,5 +1,5 @@
-//! Status-line segments (Stage 13c D4): text plugins add to the status
-//! line, drawn after the position and before the message.
+//! Status-line segments: text plugins add to the status line, drawn after
+//! the position and before the message.
 //!
 //! A segment is a function of the focused view. Its text is kept with the
 //! (view, revision, mode) it was made for and made again, at the end of
@@ -196,8 +196,7 @@ impl Editor {
 
     /// Marks `owner`'s segments to be made again at the end of the
     /// operation, though their view, revision and mode did not move: what
-    /// they show came from elsewhere (Stage 13e: git's counts, new
-    /// diagnostics).
+    /// they show came from elsewhere (git's counts, new diagnostics).
     pub fn segments_stale(&mut self, owner: Owner) {
         for s in self.segments.list.iter_mut().filter(|s| s.owner == owner) {
             s.made_for = None;
@@ -205,8 +204,8 @@ impl Editor {
     }
 
     /// Makes `owner`'s segments again at the end of this operation, though
-    /// nothing they are kept by changed (Stage 14a: a plugin's own state
-    /// did, as Emacs's `force-mode-line-update`).
+    /// nothing they are kept by changed (a plugin's own state did, as
+    /// Emacs's `force-mode-line-update`).
     pub fn refresh_segments_of(&mut self, owner: Owner) {
         for s in self.segments.list.iter_mut().filter(|s| s.owner == owner) {
             s.made_for = None;

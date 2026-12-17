@@ -1,4 +1,4 @@
-//! Terminal buffers and the terminal mode (Stage 13d-2 D6, D7).
+//! Terminal buffers and the terminal mode.
 
 use std::time::Duration;
 
@@ -193,7 +193,7 @@ fn a_plugin_closes_only_its_own_buffers() {
     );
 }
 
-// ---- Terminal panes and tabs (DECISIONS 174) ----
+// ---- Terminal panes and tabs ----
 
 #[test]
 fn ctrl_backslash_leaves_the_terminal_mode() {

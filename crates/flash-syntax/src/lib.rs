@@ -1,5 +1,5 @@
-//! Flash's syntax worker (PLAN Stage 9): Tree-sitter parsing and
-//! highlight queries, off the main thread.
+//! Flash's syntax worker: Tree-sitter parsing and highlight queries, off
+//! the main thread.
 //!
 //! The editor ([`flash_core::Editor`]) records each commit's edits and asks
 //! for highlights with [`flash_core::syntax::SyntaxJob`]s. This crate

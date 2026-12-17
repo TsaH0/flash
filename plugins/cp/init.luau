@@ -1,8 +1,8 @@
--- Competitive programming (Stage 13e: a port of the owner's cptui Greed
--- plugin, on the same ~/cp workspace as cptui and its Neovim plugin):
--- Competitive Companion receiver, compile and judge, a results view,
--- editable testcases, problem navigation, fetched solutions with OCR.
--- Keys under space c p (toggle-comments is space m in Flash's keymap).
+-- Competitive programming (a port of cptui's Greed plugin, on the same ~/cp
+-- workspace as cptui and its Neovim plugin): Competitive Companion
+-- receiver, compile and judge, a results view, editable testcases, problem
+-- navigation, fetched solutions with OCR. Keys under space c p
+-- (toggle-comments is space m in Flash's keymap).
 
 local ed = ...
 local config = require("./config")
@@ -63,10 +63,10 @@ local function linked_dir(ed, file)
     return config.workspace(ed) .. "/.flash-files/" .. hash.sha256(normal(file))
 end
 
--- The problem directory `file` belongs to, or nil. A C++/Python file is
--- the problem's only when it is that problem's source: cptui can make a
+-- The problem directory `file` belongs to, or nil. A C++/Python file is the
+-- problem's only when it is that problem's source: cptui can make a
 -- directory such as ~/cp itself a problem for main.cpp, and ~/cp/main.py
--- beside it must not run main.cpp (owner's report, 2026-12-02).
+-- beside it must not run main.cpp.
 local function problem_dir_of(ed, file)
     local dir = storage.find_problem_dir(ed, file)
     if dir and config.language_labels[config.extension(file)] then
@@ -116,8 +116,8 @@ end
 
 local function index(ed, problem, arg)
     local v = ed:focus()
-    -- A given argument must be a number (review of 13e: `cp-delete two`
-    -- fell back to the selected testcase).
+    -- A given argument must be a number (`cp-delete two` fell back to the
+    -- selected testcase).
     local value
     if arg ~= nil then
         value = tonumber(arg)
@@ -142,8 +142,8 @@ receiver.on_problem = function(ed, dir, meta)
     open_file(ed, dir .. "/" .. meta.source)
 end
 
--- `p` absolute, without `.` and `..` parts: a view's path is kept as it
--- was opened (`main.cpp`, `./main.cpp`, `../A/main.cpp`; review of 13e).
+-- `p` absolute, without `.` and `..` parts: a view's path is kept as it was
+-- opened (`main.cpp`, `./main.cpp`, `../A/main.cpp`).
 normal = function(p)
     if string.sub(p, 1, 1) == "\0" then
         return p
@@ -246,7 +246,7 @@ function actions.run(ed, arg)
     local v = view_of(ed, p.dir .. "/" .. p.meta.source)
     if v and ed:modified(v) then
         -- Its revision: a save of a later text (the user's own, after this
-        -- one failed) does not start this run (review of 13e).
+        -- one failed) does not start this run.
         M.pending = { buffer = ed:buffer_of(v), view = v, revision = ed:revision(v), problem = p, indices = indices }
         ed:run("save", nil, nil, v)
         return
@@ -553,7 +553,7 @@ ed:command("cp-receiver-status", "Check the Competitive Companion receiver", fun
     actions.receive(ed, "status")
 end)
 
--- Stage 13b's names, kept.
+-- Older names, kept.
 ed:command("cp-test", "Save, compile and run all tests (as cp-run)", task(actions.run))
 ed:command("cp-close", "Close the CP results view (as cp-close-results)", function(ed)
     ui.close(ed)

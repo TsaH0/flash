@@ -197,12 +197,12 @@ impl Session {
     }
 
     /// Waits until the editor reports a save in its echo area ("saved
-    /// <path>, N bytes", never "unsaved"), instead of sleeping and hoping
-    /// (Stage 10b).
+    /// <path>, N bytes", never "unsaved"), instead of sleeping and hoping.
     fn wait_saved(&mut self) {
         self.wait_until("the save reported", |s| {
             let t = s.text();
-            t.match_indices("saved ").any(|(i, _)| !t[..i].ends_with("un"))
+            t.match_indices("saved ")
+                .any(|(i, _)| !t[..i].ends_with("un"))
         });
     }
 
@@ -318,7 +318,7 @@ impl Session {
     }
 }
 
-/// A test that fails leaves no editor running (Stage 10b).
+/// A test that fails leaves no editor running.
 impl Drop for Session {
     fn drop(&mut self) {
         if let Ok(None) = self.child.try_wait() {
@@ -438,9 +438,7 @@ ed:notify("churning")"#,
     s.wait_until("the plugin's message", |s| s.text().contains("churning"));
     let before = s.text().len();
     s.send(b"iXY\x1b");
-    s.wait_until("normal mode again", |s| {
-        s.text()[before..].contains("<N>")
-    });
+    s.wait_until("normal mode again", |s| s.text()[before..].contains("<N>"));
     s.send(b":wq\r");
     assert!(s.wait_exit().success());
     assert_eq!(fs::read_to_string(doc).unwrap(), "XYabc\n");
@@ -515,9 +513,7 @@ fn a_broken_init_script_is_reported_and_config_still_applies() {
         });
         let before = s.text().len();
         s.send(b"Zq\x1b");
-        s.wait_until("normal mode again", |s| {
-            s.text()[before..].contains("<N>")
-        });
+        s.wait_until("normal mode again", |s| s.text()[before..].contains("<N>"));
         s.send(b":wq\r");
         assert!(s.wait_exit().success(), "{source}");
         assert_eq!(fs::read_to_string(&doc).unwrap(), "qabc\n", "{source}");
@@ -580,8 +576,7 @@ fn plugin_reload_picks_up_an_edited_file() {
     assert_eq!(fs::read_to_string(doc).unwrap(), "Wabc\n");
 }
 
-/// `:set` of a limit applies at once, not at the next `:config-reload`
-/// (owner audit 2026-11-29; a 12c deferred minor).
+/// `:set` of a limit applies at once, not at the next `:config-reload`.
 #[test]
 fn a_plugin_limit_set_with_set_applies_at_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -698,10 +693,8 @@ fn type_save_and_quit() {
     fs::write(&doc, "abc\n").unwrap();
     let mut s = Session::start(&[&doc], &[]);
     s.wait_ready();
-    // 'i' (insert mode), 'x', Ctrl+S, Ctrl+Q (raw mode: XON/XOFF are
-    // plain keys).
-    // Helix keys (Stage 11b-1): C-c leaves insert mode (DECISIONS 060),
-    // then :w and :q.
+    // 'i' (insert mode), 'x', Ctrl+S, Ctrl+Q (raw mode: XON/XOFF are plain
+    // keys). Helix keys: C-c leaves insert mode, then :w and :q.
     s.send(b"ix\x03:w\r:q\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
@@ -709,9 +702,9 @@ fn type_save_and_quit() {
     s.assert_restored();
 }
 
-/// The polled input design (the default since Stage 7c, DECISIONS 045):
-/// keys typed, a resize redraws at the new size, a save on the I/O thread
-/// reports back (waking the poll), and the terminal is restored.
+/// The polled input design (the default): keys typed, a resize redraws at
+/// the new size, a save on the I/O thread reports back (waking the poll),
+/// and the terminal is restored.
 #[test]
 fn the_polled_input_loop_types_resizes_and_saves() {
     types_resizes_and_saves("main");
@@ -768,9 +761,8 @@ fn types_resizes_and_saves(input: &str) {
     s.assert_restored();
 }
 
-/// Stage 7c review R4, through the real binary: a file named on the
-/// command line that does not exist yet takes the configured
-/// `default-line-ending`.
+/// Through the real binary: a file named on the command line that does not
+/// exist yet takes the configured `default-line-ending`.
 #[test]
 fn a_new_file_takes_the_configured_line_ending() {
     let dir = tempfile::tempdir().unwrap();
@@ -789,9 +781,8 @@ fn a_new_file_takes_the_configured_line_ending() {
     s.assert_restored();
 }
 
-/// Stage 7c review R1, through the real binary: `:w other` onto an
-/// existing file asks, and yes overwrites that file, not the document's
-/// own.
+/// Through the real binary: `:w other` onto an existing file asks, and yes
+/// overwrites that file, not the document's own.
 #[test]
 fn confirming_an_overwrite_writes_the_file_asked_for() {
     let dir = tempfile::tempdir().unwrap();
@@ -822,8 +813,8 @@ fn confirming_an_overwrite_writes_the_file_asked_for() {
     s.assert_restored();
 }
 
-/// Stage 7c follow-up review F2, through the real binary: `:wq` onto an
-/// existing file asks, and declining neither writes nor quits.
+/// Through the real binary: `:wq` onto an existing file asks, and declining
+/// neither writes nor quits.
 #[test]
 fn wq_onto_an_existing_file_asks_and_no_keeps_running() {
     let dir = tempfile::tempdir().unwrap();
@@ -873,9 +864,8 @@ fn a_cancelled_wq_does_not_quit_after_a_later_save() {
     s.assert_restored();
 }
 
-/// Stage 8, through the real binary: `:mark` decorates the selection in
-/// the default theme's `ui.mark` (underline), and `:mark-clear` removes
-/// it.
+/// Through the real binary: `:mark` decorates the selection in the default
+/// theme's `ui.mark` (underline), and `:mark-clear` removes it.
 #[test]
 fn mark_underlines_the_selection() {
     let dir = tempfile::tempdir().unwrap();
@@ -897,10 +887,10 @@ fn mark_underlines_the_selection() {
     s.assert_restored();
 }
 
-/// Stage 9: a Rust file is highlighted by the syntax worker without a key
-/// pressed: the `n` of `fn` (the block cursor covers the `f`) is drawn
-/// in the default colors' keyword color, cyan (`flash2-theme`). Typing keeps working
-/// and the edit is highlighted again.
+/// A Rust file is highlighted by the syntax worker without a key pressed: the `n` of
+/// `fn` (the block cursor covers the `f`) is drawn in the default colors' keyword
+/// color, cyan (`flash2-theme`). Typing keeps working and the edit is highlighted
+/// again.
 #[test]
 fn rust_files_open_highlighted() {
     let dir = tempfile::tempdir().unwrap();
@@ -908,8 +898,9 @@ fn rust_files_open_highlighted() {
     fs::write(&doc, "fn main() {}\n").unwrap();
     let mut s = Session::start(&[&doc], &[]);
     s.wait_ready();
-    let keyword =
-        |s: &mut Session| String::from_utf8_lossy(&s.output.lock().unwrap()).contains(";38;2;0;255;255mn");
+    let keyword = |s: &mut Session| {
+        String::from_utf8_lossy(&s.output.lock().unwrap()).contains(";38;2;0;255;255mn")
+    };
     s.wait_until("the keyword's color", keyword);
     let before = s.output.lock().unwrap().len();
     s.send(b"ifn x() {}\n\x1b");
@@ -950,13 +941,13 @@ fn a_panic_restores_the_terminal() {
     s.assert_restored();
 }
 
-/// Stage 10b #1: when the terminal goes away (its emulator quits, an ssh
-/// connection drops), the editor exits promptly instead of spinning on a
-/// terminal that reads as end of file or EIO forever. As in a shell (the
-/// pty is the controlling terminal, so `SIGHUP` arrives too) in both input
-/// designs, and with no controlling terminal (no signal: only the hang-up
-/// itself tells) in the polled one, the default. The threaded design
-/// relies on the signal: its input thread is inside crossterm's read.
+/// When the terminal goes away (its emulator quits, an ssh connection
+/// drops), the editor exits promptly instead of spinning on a terminal that
+/// reads as end of file or EIO forever. As in a shell (the pty is the
+/// controlling terminal, so `SIGHUP` arrives too) in both input designs,
+/// and with no controlling terminal (no signal: only the hang-up itself
+/// tells) in the polled one, the default. The threaded design relies on the
+/// signal: its input thread is inside crossterm's read.
 #[test]
 fn a_terminal_that_hangs_up_ends_the_editor() {
     for (input, ctty) in [("main", true), ("thread", true), ("main", false)] {
@@ -983,10 +974,10 @@ fn a_terminal_that_hangs_up_ends_the_editor() {
     }
 }
 
-/// Stage 10b #7: a panic on a background thread (a worker) leaves the
-/// terminal as the editor set it: raw, on the alternate screen, nothing
-/// printed over the frame. The editor keeps working and says so; the panic
-/// message is printed once the terminal is restored at exit.
+/// A panic on a background thread (a worker) leaves the terminal as the
+/// editor set it: raw, on the alternate screen, nothing printed over the
+/// frame. The editor keeps working and says so; the panic message is
+/// printed once the terminal is restored at exit.
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "requires FLASH_DEBUG_WORKER_PANIC")]
 fn a_worker_panic_keeps_the_terminal_and_the_editor() {
@@ -1028,11 +1019,10 @@ fn a_worker_panic_keeps_the_terminal_and_the_editor() {
     );
 }
 
-/// Stage 10b #10: a resize the editor is told about redraws the whole
-/// screen even when the size ends where it was (a shrink and a grow back
-/// within one batch): the terminal may have cut or reflowed what it
-/// showed in between, so a frame of only the differences would leave
-/// those columns blank or stale.
+/// A resize the editor is told about redraws the whole screen even when the
+/// size ends where it was (a shrink and a grow back within one batch): the
+/// terminal may have cut or reflowed what it showed in between, so a frame
+/// of only the differences would leave those columns blank or stale.
 #[test]
 fn a_resize_back_to_the_same_size_redraws_everything() {
     let dir = tempfile::tempdir().unwrap();
@@ -1052,9 +1042,9 @@ fn a_resize_back_to_the_same_size_redraws_everything() {
     assert!(s.wait_exit().success());
 }
 
-/// Stage 10b (C): exiting while a save is still being written restores
-/// the terminal first and says what it is waiting for, instead of leaving
-/// the last frame frozen on screen for up to 30 s; the save still finishes.
+/// Exiting while a save is still being written restores the terminal first
+/// and says what it is waiting for, instead of leaving the last frame
+/// frozen on screen for up to 30 s; the save still finishes.
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "requires FLASH_DEBUG_SLOW_SAVE_MS")]
 fn exiting_during_a_slow_save_restores_the_terminal_first() {
@@ -1099,9 +1089,9 @@ fn sigterm_restores_the_terminal() {
     assert_eq!(fs::read_to_string(&doc).unwrap(), "abc\n");
 }
 
-/// Stage 7c review R5: while the terminal stays readable (keys arriving
-/// faster than the editor handles them), a signal sent down the channel
-/// is still served within a bounded number of events. Both input designs.
+/// Regression: while the terminal stays readable (keys arriving faster than
+/// the editor handles them), a signal sent down the channel is still served
+/// within a bounded number of events. Both input designs.
 #[test]
 fn a_signal_is_served_while_keys_keep_arriving() {
     for input in ["main", "thread"] {
@@ -1176,9 +1166,9 @@ fn the_keyboard_flag_is_pushed_and_a_config_turns_it_off() {
     s.assert_restored();
 }
 
-/// Focus reporting (Stage 13a-2): on at start, off before exit (and
-/// around a suspend, through the same restore); a focus event from the
-/// terminal reaches a plugin's `focus` hook.
+/// Focus reporting: on at start, off before exit (and around a suspend,
+/// through the same restore); a focus event from the terminal reaches a
+/// plugin's `focus` hook.
 #[test]
 fn focus_reporting_is_enabled_and_restored() {
     let dir = tempfile::tempdir().unwrap();
@@ -1207,11 +1197,10 @@ fn focus_reporting_is_enabled_and_restored() {
     s.assert_restored();
 }
 
-/// The bundled explorer in the real binary (Stage 13a-2): loaded on its
-/// first `space e`, its listing off the main thread, drawn full screen
-/// with no frame, its title on the first row (only the current pane at
-/// 80 columns), a file created through its default grant on the file
-/// worker, closed with `q`.
+/// The bundled explorer in the real binary: loaded on its first `space e`,
+/// its listing off the main thread, drawn full screen with no frame, its
+/// title on the first row (only the current pane at 80 columns), a file
+/// created through its default grant on the file worker, closed with `q`.
 #[test]
 fn space_e_opens_the_explorer_at_the_buffers_directory() {
     let dir = tempfile::tempdir().unwrap();
@@ -1246,9 +1235,9 @@ fn space_e_opens_the_explorer_at_the_buffers_directory() {
     s.assert_restored();
 }
 
-/// Git on `space g` in the real binary (Stage 13b): `git status` run on a
-/// process thread through the default `run:git` grant, the status drawn
-/// in its frame, a file staged with `s`.
+/// Git on `space g` in the real binary: `git status` run on a process
+/// thread through the default `run:git` grant, the status drawn in its
+/// frame, a file staged with `s`.
 #[test]
 fn space_g_shows_the_status_and_stages() {
     let dir = tempfile::tempdir().unwrap();
@@ -1285,11 +1274,11 @@ fn space_g_shows_the_status_and_stages() {
     s.assert_restored();
 }
 
-/// The explorer's first frame on a directory of 1,000 entries (design
-/// "Performance": the number measured becomes the bound): from `space e`
-/// to the frame showing `1/1000`, the package's lazy load and the VM's
-/// start included. Ten fresh sessions. Run on the release build:
-/// `cargo test --release -p flash --test pty -- --ignored explorer_first_frame`.
+/// The explorer's first frame on a directory of 1,000 entries (the number
+/// measured becomes the bound): from `space e` to the frame showing `1/1000`,
+/// the package's lazy load and the VM's start included. Ten fresh sessions. Run
+/// on the release build: `cargo test --release -p flash --test pty -- --ignored
+/// explorer_first_frame`.
 #[test]
 #[ignore = "a measurement; run on the release build"]
 fn explorer_first_frame_latency() {
@@ -1340,9 +1329,9 @@ fn explorer_first_frame_latency() {
     }
 }
 
-/// Saving runs off the main loop (PLAN 2.8): keys typed right after
-/// Ctrl+S on a large file are drawn before the save reports back, and
-/// quitting waits for the save instead of asking.
+/// Saving runs off the main loop: keys typed right after Ctrl+S on a large
+/// file are drawn before the save reports back, and quitting waits for the
+/// save instead of asking.
 #[test]
 fn a_large_save_does_not_block_typing() {
     let dir = tempfile::tempdir().unwrap();
@@ -1366,9 +1355,8 @@ fn a_large_save_does_not_block_typing() {
     s.assert_restored();
 }
 
-/// Search on a 1 MB file runs on the search thread (PLAN Stage 7
-/// acceptance: search works on `medium` without blocking input): the
-/// match at the end is selected and the status line shows its line.
+/// Search on a 1 MB file runs on the search thread without blocking input:
+/// the match at the end is selected and the status line shows its line.
 #[test]
 fn searching_a_large_file_finds_the_match() {
     let dir = tempfile::tempdir().unwrap();
@@ -1410,7 +1398,7 @@ fn ctrl_z_suspends_and_continuing_resumes() {
     s.assert_restored();
 }
 
-/// Owner audit: a terminal resized while the editor was stopped sends
+/// Regression: a terminal resized while the editor was stopped sends
 /// `SIGWINCH` to the foreground job (the shell), never to the editor; on
 /// continuing, the editor asks the terminal for its size again.
 #[test]
@@ -1457,8 +1445,7 @@ fn a_recorded_session_replays() {
     let mut s = Session::start(&[&doc], &[("FLASH_TRACE", trace.to_str().unwrap())]);
     s.wait_ready();
     s.send(b"ixy\x1b[C");
-    // C-c leaves insert mode (DECISIONS 060); `:q` asks (Stage 11b-1
-    // removed C-q).
+    // C-c leaves insert mode; `:q` asks.
     s.send(b"\x03:q\r");
     s.wait_until("the quit question", |s| s.text().contains("quit anyway"));
     s.send(b"y");
@@ -1486,8 +1473,8 @@ fn a_recorded_session_replays() {
     assert_eq!(fs::read_to_string(&doc).unwrap(), "abc\n");
 }
 
-/// Stage 12c: a trace records the init script's hash; `--replay` with the
-/// same `--init` replays without a warning, and without it warns.
+/// A trace records the init script's hash; `--replay` with the same
+/// `--init` replays without a warning, and without it warns.
 #[test]
 fn a_trace_recorded_with_an_init_plugin_replays_with_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -1547,8 +1534,8 @@ ed:bind("normal", { Q = "stamp" })"#,
     assert_eq!(fs::read_to_string(&doc).unwrap(), "abc\n");
 }
 
-/// Owner review of 12c (W3): the trace's fingerprint covers the plugins
-/// the init script loaded, so a changed plugin is reported on replay.
+/// Regression: the trace's fingerprint covers the plugins the init script
+/// loaded, so a changed plugin is reported on replay.
 #[test]
 fn a_replay_with_a_changed_plugin_warns() {
     let dir = tempfile::tempdir().unwrap();
@@ -1596,8 +1583,8 @@ fn a_replay_with_a_changed_plugin_warns() {
     );
 }
 
-/// PLAN Stage 7: a config file binds keys at startup, and after the file
-/// changes `:config-reload` applies the new bindings without a restart.
+/// A config file binds keys at startup, and after the file changes
+/// `:config-reload` applies the new bindings without a restart.
 #[test]
 fn a_config_file_binds_keys_and_reloads_at_runtime() {
     let dir = tempfile::tempdir().unwrap();
@@ -1639,7 +1626,7 @@ fn interactive_latency() {
     let out = std::env::var("FLASH_PTY_LATENCY_OUT").expect("set FLASH_PTY_LATENCY_OUT");
     let dir = tempfile::tempdir().unwrap();
     // `FLASH_PTY_EXT=rs`: the same text as a Rust file, highlighted by the
-    // syntax worker (Stage 9).
+    // syntax worker.
     let ext = std::env::var("FLASH_PTY_EXT").unwrap_or_else(|_| "txt".to_owned());
     let doc = dir.path().join(format!("medium.{ext}"));
     let mut content: String = (0..25_000)
@@ -1655,11 +1642,11 @@ fn interactive_latency() {
     }
     fs::write(&doc, &content).unwrap();
     let render = std::env::var("FLASH_PTY_RENDER").unwrap_or_else(|_| "cells".to_owned());
-    // `FLASH_PTY_LSP=none|fake|rust-analyzer` (Stage 10): the fixture as
-    // valid Rust, with a language server attached (`fake` floods 100
-    // diagnostics batches after each change), a completion asked every 25
-    // keys and one after a pause, or none (the baseline). The server's answer times are
-    // the log's second line (`"source":"lsp"`), apart from key latency.
+    // `FLASH_PTY_LSP=none|fake|rust-analyzer`: the fixture as valid Rust, with a
+    // language server attached (`fake` floods 100 diagnostics batches after each
+    // change), a completion asked every 25 keys and one after a pause, or none (the
+    // baseline). The server's answer times are the log's second line
+    // (`"source":"lsp"`), apart from key latency.
     let config = lsp.as_deref().filter(|&l| l != "none").map(|server| {
         let (command, args): (std::path::PathBuf, &[&str]) = match server {
             "fake" => (fake_server(), &["--diagnose", "--flood", "100"]),
@@ -1670,8 +1657,8 @@ fn interactive_latency() {
         fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"medium\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[[bin]]\nname = \"medium\"\npath = \"medium.rs\"\n").unwrap();
         lsp_config(dir.path(), &command, args)
     });
-    // `FLASH_PTY_LINE_NUMBERS=absolute|relative` (Stage 11a): the gutter
-    // on, without a language server.
+    // `FLASH_PTY_LINE_NUMBERS=absolute|relative`: the gutter on, without a
+    // language server.
     let numbers = std::env::var("FLASH_PTY_LINE_NUMBERS").ok();
     let config = match (config, numbers) {
         (config, None) => config,
@@ -1702,9 +1689,9 @@ fn interactive_latency() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     thread::sleep(Duration::from_secs(settle));
-    // `FLASH_PTY_RUN=flood|yes|hang` (Stage 11c-1): before the keys,
-    // `space x` runs a command that streams output, floods it, or never
-    // ends; focus stays in the source pane (DECISIONS 092, decision 6).
+    // `FLASH_PTY_RUN=flood|yes|hang`: before the keys, `space x` runs a
+    // command that streams output, floods it, or never ends; focus stays in
+    // the source pane (decision 6).
     let run = std::env::var("FLASH_PTY_RUN").ok();
     if let Some(run) = &run {
         assert!(!server, "FLASH_PTY_RUN is for runs without FLASH_PTY_LSP");
@@ -1731,10 +1718,10 @@ fn interactive_latency() {
     let keys: &[&[u8]] = &[
         b"x", b"y", b"\x7f", b"\x1b[B", b"\x1b[C", b"z", b"\r", b"\x1b[A",
     ];
-    // `FLASH_PTY_LABELS=1` (Stage 11b-2): every 25th key leaves insert
-    // mode and shows jump labels (`C-c g w`); the next one cancels them
-    // and types again (`C-c i`: an Esc written with the `i` reads as
-    // `A-i`), so the overlay's frames are measured.
+    // `FLASH_PTY_LABELS=1`: every 25th key leaves insert mode and shows
+    // jump labels (`C-c g w`); the next one cancels them and types again
+    // (`C-c i`: an Esc written with the `i` reads as `A-i`), so the
+    // overlay's frames are measured.
     let labels = std::env::var_os("FLASH_PTY_LABELS").is_some();
     assert!(
         !(labels && server),
@@ -1774,9 +1761,9 @@ fn interactive_latency() {
         s.send(b"\x1b");
         thread::sleep(Duration::from_millis(100));
     }
-    // The terminal's side (Stage 11c-1, both numbers): from writing each
-    // key to the first and the last byte of output after it, up to 300 ms
-    // past the last key.
+    // The terminal's side (both numbers): from writing each key to the
+    // first and the last byte of output after it, up to 300 ms past the
+    // last key.
     let until = *sent.last().unwrap() + Duration::from_millis(300);
     while Instant::now() < until {
         thread::sleep(Duration::from_millis(10));
@@ -1903,14 +1890,13 @@ fn percentiles(mut v: Vec<u64>) -> String {
     )
 }
 
-/// Not a check: the input path and the output strategies measured from
-/// the terminal's side (DECISIONS 044, 045). For each input design
-/// (`FLASH_INPUT` thread or main) and strategy, 400 keys 5 ms apart into a
-/// 1 MB file; the delay from writing a key to the pty to the first and
-/// the last byte of its frame arriving. Then the same on a slow link (the
-/// master read 256 bytes per millisecond, about 256 KB/s) with keys 20 ms
-/// apart. Appends one JSON line per run to `$FLASH_PTY_LATENCY_OUT`. Run
-/// with `--ignored`.
+/// Not a check: the input path and the output strategies measured from the
+/// terminal's side. For each input design (`FLASH_INPUT` thread or main)
+/// and strategy, 400 keys 5 ms apart into a 1 MB file; the delay from
+/// writing a key to the pty to the first and the last byte of its frame
+/// arriving. Then the same on a slow link (the master read 256 bytes per
+/// millisecond, about 256 KB/s) with keys 20 ms apart. Appends one JSON
+/// line per run to `$FLASH_PTY_LATENCY_OUT`. Run with `--ignored`.
 #[test]
 #[ignore]
 fn input_and_output_paths() {
@@ -1976,7 +1962,7 @@ fn input_and_output_paths() {
     }
 }
 
-// ---- Stage 10: language servers ----
+// ---- language servers ----
 
 /// The scripted fake server (a `flash-lsp` binary), built if needed: it
 /// is another package's binary, so cargo does not build it for these
@@ -2061,8 +2047,8 @@ fn a_server_flooding_diagnostics_does_not_hold_up_typing() {
     s.assert_restored();
 }
 
-/// Stage 11c-2: `space s` asks the server, lists its symbols, and picking
-/// one selects its name; `g r` lists the references.
+/// `space s` asks the server, lists its symbols, and picking one selects
+/// its name; `g r` lists the references.
 #[test]
 fn space_s_and_g_r_use_the_server() {
     let dir = tempfile::tempdir().unwrap();
@@ -2102,9 +2088,7 @@ fn space_s_and_g_r_use_the_server() {
     // Esc on its own read (with `:` it would be Alt+:).
     let before = s.text().len();
     s.send(b"\x1b");
-    s.wait_until("the picker closed", |s| {
-        s.text()[before..].contains("<N>")
-    });
+    s.wait_until("the picker closed", |s| s.text()[before..].contains("<N>"));
     s.send(b":q!\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
@@ -2224,7 +2208,7 @@ fn rust_analyzer_diagnostics_hover_and_definition() {
     s.wait_until("the save", |s| s.text().contains("saved "));
     let saved = fs::read_to_string(&doc).unwrap();
     assert!(saved.contains("    let _y = match"), "{saved}");
-    // C-c already left insert mode for the save (Stage 11b-1).
+    // C-c already left insert mode for the save.
     s.send(b":q!\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
@@ -2260,16 +2244,16 @@ fn completion_after_a_pause_is_shown_and_accepted() {
         fs::read_to_string(&doc).unwrap(),
         "beta_value\nfn main() {}\n"
     );
-    // C-c already left insert mode for the save (Stage 11b-1).
+    // C-c already left insert mode for the save.
     s.send(b":q!\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
     s.assert_restored();
 }
 
-/// Automatic completion (owner request): with `auto-completion = true`
-/// the list shows after a typing pause with no key pressed for it, and
-/// Tab accepts it as for Ctrl+Space.
+/// Automatic completion: with `auto-completion = true` the list shows after
+/// a typing pause with no key pressed for it, and Tab accepts it as for
+/// Ctrl+Space.
 #[test]
 fn auto_completion_shows_the_list_after_a_pause() {
     let dir = tempfile::tempdir().unwrap();
@@ -2301,7 +2285,7 @@ fn auto_completion_shows_the_list_after_a_pause() {
     s.assert_restored();
 }
 
-// ---- Stage 11c-1: the runner ----
+// ---- the runner ----
 
 /// `space x` from normal mode with `command`, then waits for the output
 /// pane's first line (`$ command  # in dir`; `# in` is drawn nowhere
@@ -2561,10 +2545,9 @@ fn a_pipe_filter_replaces_the_selection() {
     s.assert_restored();
 }
 
-/// Stage 11c-2: the buffer picker through the real binary. The query and
-/// `ret` arrive in one write, before the picker worker has answered: the
-/// accept waits for the match and opens `a.txt`, so the edit after it
-/// lands there.
+/// The buffer picker through the real binary. The query and `ret` arrive in
+/// one write, before the picker worker has answered: the accept waits for
+/// the match and opens `a.txt`, so the edit after it lands there.
 #[test]
 fn a_picker_accept_typed_ahead_of_its_match_opens_the_item() {
     let dir = tempfile::tempdir().unwrap();
@@ -2598,9 +2581,9 @@ fn a_picker_accept_typed_ahead_of_its_match_opens_the_item() {
     s.assert_restored();
 }
 
-/// Stage 11c-2: `space f` walks from the workspace root (the directory
-/// with `.git`, above the working directory), skips what `.gitignore`
-/// lists, previews the current file, and opens the one picked.
+/// `space f` walks from the workspace root (the directory with `.git`,
+/// above the working directory), skips what `.gitignore` lists, previews
+/// the current file, and opens the one picked.
 #[test]
 fn space_f_walks_the_workspace_and_opens_a_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -2649,9 +2632,9 @@ fn space_f_walks_the_workspace_and_opens_a_file() {
     s.assert_restored();
 }
 
-/// Owner review: `space f needle ret` typed while the walk still scans.
-/// The first results have no row (0/0); the accept waits for the row the
-/// walk lists last instead of being spent on them.
+/// Regression: `space f needle ret` typed while the walk still scans. The
+/// first results have no row (0/0); the accept waits for the row the walk
+/// lists last instead of being spent on them.
 #[test]
 fn an_accept_typed_during_a_walk_opens_the_file_listed_later() {
     let dir = tempfile::tempdir().unwrap();
@@ -2683,9 +2666,9 @@ fn an_accept_typed_during_a_walk_opens_the_file_listed_later() {
     s.assert_restored();
 }
 
-/// Stage 11c-2: `space /` searches the working directory 275 ms after
-/// the query last changed; picking a result opens its file with the whole
-/// line selected, so `d` deletes the line.
+/// `space /` searches the working directory 275 ms after the query last
+/// changed; picking a result opens its file with the whole line selected,
+/// so `d` deletes the line.
 #[test]
 fn space_slash_searches_and_selects_the_line() {
     let dir = tempfile::tempdir().unwrap();
@@ -2720,9 +2703,9 @@ fn space_slash_searches_and_selects_the_line() {
     s.assert_restored();
 }
 
-/// Stage 11c-2's gate: `space f` on a 100,000-file tree, the query typed
-/// a key at a time while the walk streams. Returns the latency log and
-/// what the screen showed after the keys.
+/// The picker's latency: `space f` on a 100,000-file tree, the query typed
+/// a key at a time while the walk streams. Returns the latency log and what
+/// the screen showed after the keys.
 fn pick_in_a_big_tree() -> String {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -2758,9 +2741,7 @@ fn pick_in_a_big_tree() -> String {
     let screen = last_frame(&s.text()[before..]);
     let before = s.text().len();
     s.send(b"\x1b");
-    s.wait_until("the picker closed", |s| {
-        s.text()[before..].contains("<N>")
-    });
+    s.wait_until("the picker closed", |s| s.text()[before..].contains("<N>"));
     s.send(b":q!\r");
     let status = s.wait_exit();
     assert!(status.success(), "{status:?}: {}", s.stderr());
@@ -2793,7 +2774,10 @@ fn a_100k_file_tree_is_listed_without_blocking_input() {
     let query = screen.find("Find file: zq7pick").expect(screen);
     let list = &screen[query + "Find file: zq7pick".len()..];
     let first = list.find("zq7pick_target.rs").expect("the target row");
-    assert!(!list[..first].contains(".rs"), "the target is the first row");
+    assert!(
+        !list[..first].contains(".rs"),
+        "the target is the first row"
+    );
     // Each key's latency (read to flush), from the app's own log: under
     // 2 ms at p99 in a release build; a debug build is held to 10 ms.
     // The total's p99 (`p99_ns` at the top level, before the stages).
@@ -2864,9 +2848,8 @@ fn which(name: &str) -> Result<std::path::PathBuf, ()> {
         .ok_or(())
 }
 
-/// Stage 14: the agent plugin through the real main loop: its dock, its
-/// prompt, a fake Claude Code's streamed turn, and the edited file's
-/// buffer reloaded.
+/// The agent plugin through the real main loop: its dock, its prompt, a
+/// fake Claude Code's streamed turn, and the edited file's buffer reloaded.
 #[test]
 fn the_agent_runs_a_turn_in_the_real_editor() {
     let dir = tempfile::tempdir().unwrap();
@@ -2932,8 +2915,8 @@ done
     assert!(s.wait_exit().success());
 }
 
-/// `:cd` (owner 2026-12-02): a file opened before keeps its place, a
-/// relative path opened after is found in the new directory.
+/// `:cd`: a file opened before keeps its place, a relative path opened
+/// after is found in the new directory.
 #[test]
 fn cd_keeps_open_files_and_opens_new_ones_from_the_new_directory() {
     let dir = tempfile::tempdir().unwrap();

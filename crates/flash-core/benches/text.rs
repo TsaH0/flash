@@ -276,7 +276,7 @@ fn indent_first_line(c: &mut Criterion) {
 }
 
 /// Enter in a big indented file: the indent style is detected on each
-/// press (DECISIONS 165), from at most 1000 lines.
+/// press, from at most 1000 lines.
 fn enter_auto_indent(c: &mut Criterion) {
     use flash_core::{Context, Editor, ModeId, Selection};
     let mut g = c.benchmark_group("enter_auto_indent");

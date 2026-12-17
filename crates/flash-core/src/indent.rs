@@ -1,5 +1,5 @@
 //! Indentation: a document's indent style and the indent a new or changed
-//! line gets (owner request 2026-11-30, DECISIONS 165).
+//! line gets.
 //!
 //! The style is detected from the text as Helix 25.07.1 does
 //! (`helix-core/src/indent.rs`, `auto_detect_indent_style`, MPL-2.0): a

@@ -1,6 +1,6 @@
-//! Macros (Stage 11b-1 T6), as Helix 25.07.1's `record_macro` and
-//! `replay_macro` (`commands.rs.txt:6555-6629`), except that a replay is
-//! one undo step per document (owner, design §8; DECISIONS 078).
+//! Macros, as Helix 25.07.1's `record_macro` and `replay_macro`
+//! (`helix-term/src/commands.rs:6555-6629`), except that a replay is one
+//! undo step per document.
 //!
 //! - `Q` starts recording into the selected register (`@` by default).
 //!   Every key the user presses is recorded before it is handled; `Q`
@@ -12,7 +12,8 @@
 //! - `q` replays the selected register (`@`) `count` times through the
 //!   ordinary key handling. A register already replaying is refused; an
 //!   empty register or a bad notation runs nothing. A command's error
-//!   does not stop the replay.
+//!   does not stop the replay, unless the command says so
+//!   ([`Editor::stop_replay`]).
 //! - While the outermost replay runs, every document merges its commits
 //!   into one history node (see `Document::begin_replay`); searches run
 //!   inline whatever the document's size.
@@ -22,6 +23,12 @@ use crate::document::ReplayId;
 
 /// The register `Q` and `q` use unless one is selected.
 pub(crate) const MACRO_REGISTER: char = '@';
+
+/// What `feed-keys` replays as: no register's name.
+const FED: char = '\0';
+
+/// How deep replays nest.
+const MAX_NESTED: usize = 16;
 
 /// A recording in progress.
 #[derive(Debug, Clone)]
@@ -41,6 +48,8 @@ pub(crate) struct Macros {
     /// The outermost replay's merge, and the next replay's number.
     replay: Option<ReplayId>,
     next_replay: u64,
+    /// The keys left of the replays running are dropped.
+    stopped: bool,
     /// Last nonempty status produced during the replay, including nested calls.
     pub(super) last_message: Option<String>,
 }
@@ -84,8 +93,8 @@ impl Editor {
     pub(crate) fn record_macro(&mut self) -> Effects {
         let selected = self.command_register.take();
         // A replay never starts or stops a recording: a `Q` in a replayed
-        // register stopped the user's recording and dropped the real
-        // replay key (owner review 6).
+        // register stopped the user's recording and dropped the real replay
+        // key.
         if self.replaying() {
             return self.notify("a replayed macro cannot start or stop recording");
         }
@@ -145,18 +154,50 @@ impl Editor {
             Ok(_) => return self.notify(format_args!("register [{register}] is empty")),
             Err(e) => return self.notify(format_args!("invalid macro: {e}")),
         };
+        self.replay_keys(register, &keys, count)
+    }
+
+    /// Acts on `notation`'s keys (a macro's) as if typed, as one undo step
+    /// per document.
+    pub(crate) fn feed_keys(&mut self, notation: &str, count: usize) -> Effects {
+        // Keys that feed keys end somewhere; a register cannot replay
+        // itself, but these have no name.
+        if self.macros.replaying.len() >= MAX_NESTED {
+            return self.notify("feed-keys: nested too deep");
+        }
+        match parse_macro(notation) {
+            Ok(keys) => self.replay_keys(FED, &keys, count),
+            Err(e) => self.notify(format_args!("feed-keys: {e}")),
+        }
+    }
+
+    /// Drops the keys left of the macro replaying, its repeats and the
+    /// macros that ran it: for a command that could not do its part, as a
+    /// motion with nowhere to go. Nothing if none is.
+    pub fn stop_replay(&mut self) {
+        self.macros.stopped = self.replaying();
+    }
+
+    fn replay_keys(&mut self, register: char, keys: &[KeyEvent], count: usize) -> Effects {
         let outermost = self.macros.replay.is_none();
         if outermost {
             self.begin_replay();
         }
         self.macros.replaying.push(register);
         let mut fx = Effects::default();
-        for _ in 0..count.max(1) {
-            for &key in &keys {
+        'replay: for _ in 0..count.max(1) {
+            for &key in keys {
                 fx = fx.or(self.handle_inner(&Event::Key(key)));
+                if self.macros.stopped {
+                    break 'replay;
+                }
             }
         }
         self.macros.replaying.pop();
+        // Keys fed end by themselves; a macro ends the one that ran it.
+        if outermost || register == FED {
+            self.macros.stopped = false;
+        }
         if outermost {
             self.end_replay();
             if let Some(message) = self.macros.last_message.take() {

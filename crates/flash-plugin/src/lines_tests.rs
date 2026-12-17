@@ -1,5 +1,5 @@
 //! The demonstration mode, written entirely as a plugin
-//! (`plugins/lines.luau`; Stage 12c T6, DECISIONS 147).
+//! (`plugins/lines.luau`).
 
 use flash_core::{Editor, Event, ModeId, Range, Selection, Text, ViewId, parse_sequence};
 
@@ -197,8 +197,7 @@ fn unloading_lines_mid_use() {
     assert_eq!(ed.modes().id("lines"), None);
 }
 
-/// Owner review of 12c (B6): entering and moving keep the primary
-/// selection where it was.
+/// Regression: entering and moving keep the primary selection where it was.
 #[test]
 fn the_primary_selection_stays_primary() {
     let (mut ed, v, _h) = with_lines(ABC, 0);

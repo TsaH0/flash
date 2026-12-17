@@ -1,4 +1,4 @@
-//! `plugin.toml`, a package's manifest (Stage 13a-2, design §1):
+//! `plugin.toml`, a package's manifest:
 //!
 //! ```toml
 //! name = "explorer"
@@ -10,12 +10,11 @@
 //!
 //! `capabilities` is what the package asks for, shown to the user; it
 //! grants nothing (the config or a bundled default does). `commands` and
-//! `keys` make it lazy: Flash registers stubs and loads it on first use.
-//! So does `events = ["pending"]` (Stage 13c): it loads on the first event
-//! of that kind (which-key, which nothing else could load). And
-//! `overrides = [["save", "what it does"]]` (Stage 13e): a stub overrides
-//! the command, loads the plugin on its first run, then runs it again (the
-//! plugin's own override by then).
+//! `keys` make it lazy: Flash registers stubs and loads it on first use. So
+//! does `events = ["pending"]`: it loads on the first event of that kind
+//! (which-key, which nothing else could load). And `overrides = [["save",
+//! "what it does"]]`: a stub overrides the command, loads the plugin on its
+//! first run, then runs it again (the plugin's own override by then).
 
 use flash_core::Capability;
 

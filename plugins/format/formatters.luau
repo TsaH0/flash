@@ -1,5 +1,5 @@
--- Formatters by language, and the edits a format makes: pure functions,
--- no editor calls (Stage 13e D2).
+-- Formatters by language, and the edits a format makes: pure functions, no
+-- editor calls.
 
 local M = {}
 
@@ -41,8 +41,8 @@ local function biome(file)
 end
 -- clang-format's style when no .clang-format applies: LLVM with the
 -- editor's indent (`opts.indent_width`, `opts.indent_tabs`, from
--- `ed:indent`), so a format writes what the editor types (DECISIONS 165).
--- It goes in `--style`: clang-format 23 takes only a style's name in
+-- `ed:indent`), so a format writes what the editor types. It goes in
+-- `--style`: clang-format 23 takes only a style's name in
 -- `--fallback-style`, and refuses the file otherwise.
 function M.clang_style(opts)
     local width = math.floor(tonumber(opts and opts.indent_width) or 4)
@@ -96,8 +96,8 @@ M.BY_LANGUAGE = {
     python = {
         { function(file)
             -- Imports sorted (conform.nvim's ruff_organize_imports): lint
-            -- findings exit 0 (owner, 2026-11-30: it passed a flag ruff
-            -- does not have, `--force-exit-zero`).
+            -- findings exit 0 (it passed a flag ruff does not have,
+            -- `--force-exit-zero`).
             return { "ruff", "check", "--fix", "--force-exclude", "--select", "I", "--exit-zero", "--no-cache", "--stdin-filename", file, "-" }
         end },
         { function(file)
@@ -226,10 +226,10 @@ function M.apply_lsp(text, edits)
     return table.concat(out)
 end
 
--- What a Cargo.toml says of the edition (owner 2026-12-02: rustfmt told
--- 2021 rejected a 2024 crate's let chains): `package` (it has one), its
--- `edition`, whether it `inherits` the workspace's, and the
--- `[workspace.package]` edition. Lines, not TOML: enough for these keys.
+-- What a Cargo.toml says of the edition (rustfmt told 2021 rejected a 2024
+-- crate's let chains): `package` (it has one), its `edition`, whether it
+-- `inherits` the workspace's, and the `[workspace.package]` edition. Lines,
+-- not TOML: enough for these keys.
 function M.cargo_edition(text)
     local out = { package = false }
     local section = nil

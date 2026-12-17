@@ -1,4 +1,4 @@
-//! Stage 13a-1 T2: scratch buffers a plugin owns.
+//! Scratch buffers a plugin owns.
 
 use super::test_keys::press;
 use super::*;

@@ -1,17 +1,17 @@
 //! End-to-end latency of the editor without a terminal.
 //!
-//! Replays a fixed key trace (written and read back through
-//! `flash_core::trace`) through `Editor::handle_at` + `Renderer::render` into an
-//! in-memory sink (cleared per event) and reports p50/p95/p99/max per
-//! fixture and viewport. This is the dequeue-to-flush path minus the
-//! terminal write itself (PLAN section 4, "End-to-end terminal path").
+//! Replays a fixed key trace (written and read back through `flash_core::trace`)
+//! through `Editor::handle_at` + `Renderer::render` into an in-memory sink
+//! (cleared per event) and reports p50/p95/p99/max per fixture and viewport.
+//! This is the dequeue-to-flush path minus the terminal write itself
+//! ("End-to-end terminal path").
 //!
 //! Run: `cargo bench -p flash --bench editor`
 //! Output: a table on stdout and JSON lines in `$FLASH_BENCH_JSON` if set.
 //!
-//! Also reports the bytes each frame writes (PLAN section 4: what the
-//! terminal must parse and repaint, which timing to `flush` cannot see),
-//! and honours the idle mode (`FLASH_BENCH_IDLE_US`, see `common::idle`).
+//! Also reports the bytes each frame writes (what the terminal must parse
+//! and repaint, which timing to `flush` cannot see), and honours the idle
+//! mode (`FLASH_BENCH_IDLE_US`, see `common::idle`).
 
 #[path = "../../../crates/flash-core/benches/common/mod.rs"]
 mod common;
@@ -88,7 +88,7 @@ fn trace_for(fx: &Fixture, text: &Text, width: u16, height: u16) -> (TraceHeader
     {
         writer
             .write(&TraceEntry {
-                // 100 ms apart: typing speed, so edits group (Stage 5).
+                // 100 ms apart: typing speed, so edits group.
                 t_ns: i as u64 * 100_000_000,
                 event: event.clone(),
             })
@@ -123,7 +123,7 @@ fn run(
     renderer.render(&editor, 0, &mut sink).unwrap();
     let idle = common::idle();
     // The pattern types: enter insert mode first (untimed), so the run
-    // measures what Stage 6's did.
+    // measures typing alone.
     editor.handle_at(
         &flash_core::Event::Key(KeyEvent::plain(KeyCode::Char('i'))),
         Timestamp::ZERO,
@@ -145,10 +145,10 @@ fn run(
     (samples, frame_bytes, frame_cells)
 }
 
-/// The Stage 7 review's highlight case: 24 lines of 70,000 `a` on an
-/// 80×24 screen, every character matching `.`. Times per frame for a frame
-/// where nothing changed, and per event of the pattern (in insert mode,
-/// on the middle line), with the matches highlighted.
+/// The search-highlight case: 24 lines of 70,000 `a` on an 80×24 screen,
+/// every character matching `.`. Times per frame for a frame where nothing
+/// changed, and per event of the pattern (in insert mode, on the middle
+/// line), with the matches highlighted.
 fn highlight_case(json: &mut Option<std::fs::File>, idle: &str, highlight: bool) {
     let content = format!("{}\n", "a".repeat(70_000)).repeat(24);
     let mut editor = Editor::new(80, 24);
@@ -219,9 +219,9 @@ fn highlight_case(json: &mut Option<std::fs::File>, idle: &str, highlight: bool)
     }
 }
 
-/// Stage 7c review R2: one 100,000-byte line, the cursor at its end,
-/// shown alone and in two side-by-side views of the same document;
-/// characters typed at the end, each key's event plus frame timed.
+/// Regression: one 100,000-byte line, the cursor at its end, shown alone
+/// and in two side-by-side views of the same document; characters typed at
+/// the end, each key's event plus frame timed.
 fn split_long_line_case(json: &mut Option<std::fs::File>, idle: &str, split: bool) {
     let content = "x".repeat(100_000);
     let mut editor = flash_core::Editor::new(80, 24);
@@ -278,9 +278,9 @@ fn split_long_line_case(json: &mut Option<std::fs::File>, idle: &str, split: boo
     }
 }
 
-/// Stage 8: the `medium` fixture (1 MB) at 80×24 with `n` decorated
-/// markers spread over its lines (several on the screen), the key pattern
-/// typed in insert mode in the middle; each key's event plus frame.
+/// The `medium` fixture (1 MB) at 80×24 with `n` decorated markers spread
+/// over its lines (several on the screen), the key pattern typed in insert
+/// mode in the middle; each key's event plus frame.
 fn markers_case(json: &mut Option<std::fs::File>, idle: &str, n: usize) {
     use flash_core::marker::MarkerSpec;
     let fx = common::medium();
@@ -340,10 +340,10 @@ fn markers_case(json: &mut Option<std::fs::File>, idle: &str, n: usize) {
     }
 }
 
-/// Stage 13a-1's panel case: the key pattern in a tile of the medium
-/// fixture on a 120×40 screen, with or without an unfocused float of
-/// three 200-line panes (the explorer's 22% / 33% / rest) over it, so
-/// each frame draws the frame, its hairlines and its panes.
+/// The panel case: the key pattern in a tile of the medium fixture on a
+/// 120×40 screen, with or without an unfocused float of three 200-line
+/// panes (the explorer's 22% / 33% / rest) over it, so each frame draws the
+/// frame, its hairlines and its panes.
 fn panel_case(json: &mut Option<std::fs::File>, idle: &str, float: bool) {
     let fx = common::medium();
     let mut editor = Editor::new(120, 40);
@@ -447,15 +447,14 @@ fn rss_kib() -> u64 {
         .unwrap_or(0)
 }
 
-/// How the Stage 9 cases parse.
+/// How the syntax cases parse.
 #[derive(Clone, Copy, PartialEq)]
 enum SyntaxMode {
     /// No languages registered.
     Off,
     /// The defaults (`syntax-max-bytes` 8 MiB).
     Default,
-    /// The size cap lifted (PLAN Stage 9 stress: edit while `large`
-    /// reparses).
+    /// The size cap lifted (stress: edit while `large` reparses).
     Uncapped,
 }
 
@@ -487,13 +486,13 @@ fn rust_sources() -> Fixture {
     }
 }
 
-/// Stage 9: `fx` opened as a Rust file at 80×24 with the syntax worker
-/// running, the key pattern typed in insert mode in the middle from the
-/// moment the file opens (so the first keys land while the first parse
-/// runs), then again once a result is in (keys while incremental
-/// reparses run). Each key's event, request routing, installing what
-/// arrived, and frame are timed; also the time to the first result, the
-/// time from the last key to its result, and the process RSS growth.
+/// `fx` opened as a Rust file at 80×24 with the syntax worker running, the
+/// key pattern typed in insert mode in the middle from the moment the file
+/// opens (so the first keys land while the first parse runs), then again
+/// once a result is in (keys while incremental reparses run). Each key's
+/// event, request routing, installing what arrived, and frame are timed;
+/// also the time to the first result, the time from the last key to its
+/// result, and the process RSS growth.
 fn syntax_case(json: &mut Option<std::fs::File>, idle: &str, fx: &Fixture, mode: SyntaxMode) {
     use flash_core::Request;
     let rss_before = rss_kib();
@@ -660,8 +659,8 @@ fn syntax_case(json: &mut Option<std::fs::File>, idle: &str, fx: &Fixture, mode:
     }
 }
 
-/// The Stage 9 cases: real code and the generated fixtures, with and
-/// without the worker; `large` also uncapped (the stress case).
+/// Real code and the generated fixtures, with and without the worker;
+/// `large` also uncapped (the stress case).
 fn syntax_cases(json: &mut Option<std::fs::File>, idle: &str, with_large: bool) {
     for fx in [rust_sources(), common::medium()] {
         syntax_case(json, idle, &fx, SyntaxMode::Off);
@@ -680,7 +679,7 @@ fn main() {
     let idle = common::idle_json();
     let mut json = std::env::var_os("FLASH_BENCH_JSON")
         .map(|p| std::fs::File::create(p).expect("create JSON output"));
-    // `FLASH_BENCH_ONLY=syntax`: only the Stage 9 cases.
+    // `FLASH_BENCH_ONLY=syntax`: only the syntax cases.
     // `FLASH_BENCH_ONLY=syntax-src`: only real code (quick).
     if std::env::var("FLASH_BENCH_ONLY").is_ok_and(|v| v == "syntax-src") {
         let fx = rust_sources();
@@ -688,7 +687,7 @@ fn main() {
         syntax_case(&mut json, &idle, &fx, SyntaxMode::Default);
         return;
     }
-    // `FLASH_BENCH_ONLY=panels`: only Stage 13a-1's panel case.
+    // `FLASH_BENCH_ONLY=panels`: only the panel case.
     if std::env::var("FLASH_BENCH_ONLY").is_ok_and(|v| v == "panels") {
         panel_case(&mut json, &idle, false);
         panel_case(&mut json, &idle, true);

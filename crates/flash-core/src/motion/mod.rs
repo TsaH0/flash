@@ -273,14 +273,14 @@ impl Motion {
     }
 }
 
-/// Word motion for insertion points (insert mode's word keys; Stage
-/// 11a): `count` times to the next (previous) position where a word
-/// starts, by the word scanner's own test ([`word::word_start_after`]),
-/// or the text's end (start). O(log n + distance).
+/// Word motion for insertion points (insert mode's word keys): `count`
+/// times to the next (previous) position where a word starts, by the word
+/// scanner's own test ([`word::word_start_after`]), or the text's end
+/// (start). O(log n + distance).
 fn word(text: &Text, head: usize, count: usize, direction: Direction) -> Result<usize, TextError> {
     // A head inside a cluster scans from the cluster's start (forward) or
-    // end (backward): no word starts inside a cluster, so the answer is
-    // the same, and the scan never sees half a cluster (Stage 10b #15a).
+    // end (backward): no word starts inside a cluster, so the answer is the
+    // same, and the scan never sees half a cluster.
     let mut pos = head;
     if count > 0 && !text.is_grapheme_boundary(head) {
         let other = match direction {
@@ -333,7 +333,7 @@ fn vertical(
         .before(text, target, goal)
         // A hint is only an optimisation: one that is not a grapheme
         // boundary of this line (stale, from an older text) is ignored, not
-        // an error (Stage 10b #15).
+        // an error.
         .filter(|&(o, c)| {
             c <= goal && (content.start..=content.end).contains(&o) && text.is_grapheme_boundary(o)
         })

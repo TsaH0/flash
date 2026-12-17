@@ -1,24 +1,23 @@
-//! Panels (Stage 13a-1, design §5): groups of panes a plugin shows, laid
-//! out in Rust. A *float* is one rounded frame over the tiles, its panes
-//! side by side between hairlines, its title and header in the top
-//! border and its footer in the bottom one; under `collapse_below`
-//! columns only its primary pane shows. A *dock* takes rows (a bottom
-//! dock) or columns (a left or right one) from the tiles, a title row on
-//! top and a border column facing the tiles (a side dock).
+//! Panels: groups of panes a plugin shows, laid out in Rust. A *float* is
+//! one rounded frame over the tiles, its panes side by side between
+//! hairlines, its title and header in the top border and its footer in the
+//! bottom one; under `collapse_below` columns only its primary pane shows.
+//! A *dock* takes rows (a bottom dock) or columns (a left or right one)
+//! from the tiles, a title row on top and a border column facing the tiles
+//! (a side dock).
 //!
-//! The layout functions are pure: rectangles from an area and a spec, so
-//! a resize is laid out with no Luau call, and every plugin's panels
-//! share one engine (owner: "keep column ratios … parameterized").
-//! Each pane is an ordinary view of a document; panel views are never in
-//! the tile tree.
+//! The layout functions are pure: rectangles from an area and a spec, so a
+//! resize is laid out with no Luau call, and every plugin's panels share
+//! one engine ("keep column ratios … parameterized"). Each pane is an
+//! ordinary view of a document; panel views are never in the tile tree.
 
 use super::owner::Owner;
 use super::slots::SlotKey;
 use super::tiles::Rect;
 use super::{DocumentId, Editor, EditorError, EditorEvent, ViewId};
 
-/// Panes in one panel, at most: each needs a column and a hairline, and
-/// a plugin's call is bounded (12c rule).
+/// Panes in one panel, at most: each needs a column and a hairline, and a
+/// plugin's call is bounded.
 pub const MAX_PANES: usize = 16;
 
 /// A width or height: cells, or a percentage of what there is.
@@ -159,9 +158,8 @@ fn split(x: u16, width: u16, widths: &[Option<Size>]) -> Option<Split> {
 }
 
 /// A float in `area` (the text area): the frame is the area less two
-/// columns on each side and one row above and below, as the owner's
-/// `explorer.lua`; `None` when that leaves less than 3×3, or a pane
-/// cannot get a column.
+/// columns on each side and one row above and below; `None` when that
+/// leaves less than 3×3, or a pane cannot get a column.
 ///
 /// A full panel ([`PanelKind::Full`]) is the whole area: its panes take
 /// every column, between its first row (title and header) and its last
@@ -554,9 +552,9 @@ impl Editor {
         Ok(())
     }
 
-    /// Resizes `owner`'s dock `id` to `size` and lays it out again (Stage
-    /// 13c: which-key grows and shrinks without closing its pane, which
-    /// would drop the key sequence it shows). A float has no size.
+    /// Resizes `owner`'s dock `id` to `size` and lays it out again
+    /// (which-key grows and shrinks without closing its pane, which would
+    /// drop the key sequence it shows). A float has no size.
     pub fn set_panel_size(
         &mut self,
         owner: Owner,

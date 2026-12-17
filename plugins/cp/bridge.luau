@@ -1,6 +1,6 @@
--- The localhost HTTP bridge, cptui's receiver.py (Stage 13e: the same
--- program the Greed plugin runs, embedded, as a bundled plugin has no
--- folder on disk; run as `python3 -u -c <this> --port N`).
+-- The localhost HTTP bridge, cptui's receiver.py (the same program the
+-- Greed plugin runs, embedded, as a bundled plugin has no folder on disk;
+-- run as `python3 -u -c <this> --port N`).
 return [=====[
 #!/usr/bin/env python3
 """Localhost HTTP <-> editor JSON-RPC bridge (cptui's, as Greed and Flash run it).

@@ -8,7 +8,7 @@
 //! As shipped the look is Flash 2.0's minibuffer: the prompt on the last row
 //! (`:`, `I-search: `, `Find file: `) with its completions listed under
 //! it, the mode-line right above. `:cmdline-look menu` switches to the
-//! menu above the prompt (Helix's); `:cmdline-look flash2` back. Edit this
+//! menu above the prompt; `:cmdline-look flash2` back. Edit this
 //! file, or replace it with your own `.wasm`.
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -36,7 +36,9 @@ pub extern "C" fn flash_on_command(cb_id: u32, arg_ptr: i32, arg_len: i32) -> i3
             "" | "flash2" | "minibuffer" => true,
             "menu" | "helix" => false,
             other => {
-                d::set_message(&format!("unknown command-line look {other:?} (flash2, menu)"));
+                d::set_message(&format!(
+                    "unknown command-line look {other:?} (flash2, menu)"
+                ));
                 return 0;
             }
         };

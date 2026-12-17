@@ -1,6 +1,6 @@
-//! Stage 11b-1 T1: the keys that find or replace with the next key's
-//! char (`f t F T r`), and `A-.` (Helix 25.07.1's names, `replace-char`
-//! for its `replace`: Flash's `replace` is the regex replace).
+//! The keys that find or replace with the next key's char (`f t F T r`),
+//! and `A-.` (Helix 25.07.1's names, `replace-char` for its `replace`:
+//! Flash's `replace` is the regex replace).
 
 use super::super::pending_input::InputKind;
 use super::{Body, on_view};

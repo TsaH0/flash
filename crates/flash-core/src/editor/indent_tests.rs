@@ -1,6 +1,6 @@
-//! Insert mode's indentation through the keys (owner request 2026-11-30,
-//! DECISIONS 165): Enter, `o`/`O`, `x c`, Tab, Backspace, typed closers,
-//! `>`/`<` with the detected style, and `auto-indent = false`.
+//! Insert mode's indentation through the keys: Enter, `o`/`O`, `x c`, Tab,
+//! Backspace, typed closers, `>`/`<` with the detected style, and
+//! `auto-indent = false`.
 
 use super::test_keys::press;
 use super::*;

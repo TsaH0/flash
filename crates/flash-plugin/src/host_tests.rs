@@ -1,5 +1,5 @@
-//! The owner's audit of 2026-11-29 (its codebase audit page): the
-//! plugin host's part of the fixes.
+//! The plugin host: plugin names, leaving plugin modes, and refusals in
+//! plugin commands.
 
 use flash_core::{Editor, Text, ViewId};
 

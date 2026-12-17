@@ -1,4 +1,4 @@
-//! Stage 13a-2 T6: the plugin file worker.
+//! The plugin file worker.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -299,6 +299,155 @@ fn copying_a_directory_into_itself_is_refused() {
     )));
     assert!(e.contains("into itself"), "{e}");
     assert!(!t.join("a/b/a").exists(), "nothing created");
+}
+
+/// Regression: opening the destination truncated the source, so a file
+/// copied onto itself under another name was emptied.
+#[cfg(unix)]
+#[test]
+fn copying_a_file_onto_itself_is_refused_and_keeps_it() {
+    let (_d, t) = tmp();
+    let file = t.join("data");
+    fs::write(&file, "contents").unwrap();
+    fs::hard_link(&file, t.join("hard")).unwrap();
+    std::os::unix::fs::symlink(&file, t.join("soft")).unwrap();
+    let copy = |from: &str, to: &str| {
+        run(&job(
+            FsOpKind::Copy {
+                from: t.join(from),
+                to: t.join(to),
+                overwrite: true,
+            },
+            &all(&t),
+            &t,
+        ))
+    };
+    for (from, to) in [
+        ("data", "data"),
+        ("data", "hard"),
+        ("data", "soft"),
+        ("soft", "data"),
+    ] {
+        let e = err(copy(from, to));
+        assert!(e.contains("onto itself"), "{from} to {to}: {e}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "contents");
+        assert!(fs::symlink_metadata(&file).unwrap().is_file());
+    }
+}
+
+/// Regression: a file inside a copied directory that is already the
+/// destination's (a hard link) was emptied.
+#[cfg(unix)]
+#[test]
+fn copying_a_directory_over_links_to_its_own_files_keeps_them() {
+    let (_d, t) = tmp();
+    fs::create_dir_all(t.join("a")).unwrap();
+    fs::create_dir_all(t.join("b")).unwrap();
+    fs::write(t.join("a/data"), "contents").unwrap();
+    fs::hard_link(t.join("a/data"), t.join("b/data")).unwrap();
+    let e = err(run(&job(
+        FsOpKind::Copy {
+            from: t.join("a"),
+            to: t.join("b"),
+            overwrite: true,
+        },
+        &all(&t),
+        &t,
+    )));
+    assert!(e.contains("onto itself"), "{e}");
+    assert_eq!(fs::read_to_string(t.join("a/data")).unwrap(), "contents");
+}
+
+/// A link copied over the file it points to would leave only a link to
+/// itself; over a link like it, it is replaced.
+#[cfg(unix)]
+#[test]
+fn copying_a_directory_of_links_keeps_the_files_they_point_to() {
+    let (_d, t) = tmp();
+    fs::create_dir_all(t.join("a")).unwrap();
+    fs::create_dir_all(t.join("b")).unwrap();
+    fs::write(t.join("b/data"), "contents").unwrap();
+    std::os::unix::fs::symlink(t.join("b/data"), t.join("a/data")).unwrap();
+    let copy = |to: &str| {
+        run(&job(
+            FsOpKind::Copy {
+                from: t.join("a"),
+                to: t.join(to),
+                overwrite: true,
+            },
+            &all(&t),
+            &t,
+        ))
+    };
+    let e = err(copy("b"));
+    assert!(e.contains("onto itself"), "{e}");
+    assert!(fs::symlink_metadata(t.join("b/data")).unwrap().is_file());
+    assert_eq!(fs::read_to_string(t.join("b/data")).unwrap(), "contents");
+    ok(copy("c"));
+    ok(copy("c"));
+    assert_eq!(fs::read_to_string(t.join("c/data")).unwrap(), "contents");
+}
+
+#[cfg(unix)]
+#[test]
+fn copying_a_directory_into_itself_through_a_link_is_refused() {
+    let (_d, t) = tmp();
+    fs::create_dir_all(t.join("a")).unwrap();
+    std::os::unix::fs::symlink(t.join("a"), t.join("link")).unwrap();
+    let e = err(run(&job(
+        FsOpKind::Copy {
+            from: t.join("a"),
+            to: t.join("link/copy"),
+            overwrite: false,
+        },
+        &all(&t),
+        &t,
+    )));
+    assert!(e.contains("into itself"), "{e}");
+    assert!(!t.join("a/copy").exists(), "nothing created");
+}
+
+#[cfg(unix)]
+#[test]
+fn copying_a_directory_onto_a_link_to_its_own_child_is_refused() {
+    let (_d, t) = tmp();
+    let child = t.join("a/child");
+    fs::create_dir_all(&child).unwrap();
+    let link = t.join("link");
+    std::os::unix::fs::symlink(&child, &link).unwrap();
+    for overwrite in [false, true] {
+        let e = err(run(&job(
+            FsOpKind::Copy {
+                from: t.join("a"),
+                to: link.clone(),
+                overwrite,
+            },
+            &all(&t),
+            &t,
+        )));
+        assert!(e.contains("into itself"), "{e}");
+        assert!(!child.join("child").exists(), "nothing created");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn copying_a_dangling_symlink_onto_itself_is_refused() {
+    let (_d, t) = tmp();
+    let link = t.join("link");
+    let target = Path::new("missing");
+    std::os::unix::fs::symlink(target, &link).unwrap();
+    let e = err(run(&job(
+        FsOpKind::Copy {
+            from: link.clone(),
+            to: link.clone(),
+            overwrite: true,
+        },
+        &all(&t),
+        &t,
+    )));
+    assert!(e.contains("onto itself"), "{e}");
+    assert_eq!(fs::read_link(link).unwrap(), target);
 }
 
 #[test]

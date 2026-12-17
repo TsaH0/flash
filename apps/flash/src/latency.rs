@@ -38,8 +38,7 @@ pub struct Summary {
     pub p50: u64,
     pub p95: u64,
     pub p99: u64,
-    /// The 99.9th percentile (stages only print it: 12b's collector
-    /// measurement, DECISIONS 129).
+    /// The 99.9th percentile (only printed for stages).
     pub p999: u64,
     pub max: u64,
 }
@@ -72,8 +71,7 @@ impl Summary {
     }
 }
 
-/// One input event's timings along the input path (PLAN Stage 6
-/// instrumentation), in nanoseconds.
+/// One input event's timings along the input path, in nanoseconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Timing {
     /// Event read (input thread) → frame flushed.
@@ -86,9 +84,9 @@ pub struct Timing {
     pub commit: u64,
 }
 
-/// One frame written: its costs. Events handled in one batch share a
-/// frame, and a worker's result may cause a frame with no event, so
-/// frames are counted on their own (Stage 7c follow-up review).
+/// One frame written: its costs. Events handled in one batch share a frame,
+/// and a worker's result may cause a frame with no event, so frames are
+/// counted on their own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Frame {
     /// Building the frame.
@@ -96,7 +94,7 @@ pub struct Frame {
     /// Writing and flushing the frame.
     pub flush: u64,
     /// Bytes written: what the terminal still has to parse and repaint
-    /// after `flush` returns (PLAN section 4).
+    /// after `flush` returns.
     pub bytes: u64,
     /// Cells written.
     pub cells: u64,
@@ -117,10 +115,9 @@ pub struct Frame {
 /// session summarises the most recent ones.
 pub const MAX_SAMPLES: usize = 1 << 18;
 
-/// Timings of many events and frames, summarised per stage. Keeps at
-/// most its capacity of each (the most recent) and always the last event
-/// timing, so a session that reports nothing keeps no history (Stage 7c
-/// review R6).
+/// Timings of many events and frames, summarised per stage. Keeps at most
+/// its capacity of each (the most recent) and always the last event timing,
+/// so a session that reports nothing keeps no history.
 #[derive(Debug, Default)]
 pub struct Stages {
     events: VecDeque<Timing>,
@@ -186,10 +183,10 @@ impl Stages {
     }
 
     /// One JSON object: `fields`, then the total's counts and percentiles
-    /// at the top level (as before Stage 6), then `"stages"` with each
-    /// stage's percentiles. `queue`, `command`, `commit` and the total are
-    /// per event; `layout`, `flush`, `frame_bytes` and `frame_cells` per
-    /// frame written (zeros if none was). `None` without events.
+    /// at the top level, then `"stages"` with each stage's percentiles.
+    /// `queue`, `command`, `commit` and the total are per event; `layout`,
+    /// `flush`, `frame_bytes` and `frame_cells` per frame written (zeros if
+    /// none was). `None` without events.
     pub fn to_json(&self, fields: &str) -> Option<String> {
         let per_event = |f: fn(&Timing) -> u64| -> Vec<u64> { self.events.iter().map(f).collect() };
         let per_frame = |f: fn(&Frame) -> u64| -> Summary {
@@ -252,9 +249,8 @@ impl Stages {
     }
 }
 
-/// What the shell runner's output did to the frames (Stage 11c-1), so a
-/// latency run shows whether its keys were typed while output was being
-/// taken.
+/// What the shell runner's output did to the frames, so a latency run shows
+/// whether its keys were typed while output was being taken.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RunCounts {
     /// Frames that took from the runner.
@@ -300,8 +296,8 @@ impl RunCounts {
     }
 }
 
-/// What the picker worker's results did to the frames (Stage 11c-2), for
-/// the latency log's `"source":"picker"` line.
+/// What the picker worker's results did to the frames, for the latency
+/// log's `"source":"picker"` line.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PickCounts {
     /// Frames that took from the picker worker.
@@ -325,9 +321,8 @@ impl PickCounts {
     }
 }
 
-/// Wake messages (the runner's, Stage 11c-1; the picker worker's, Stage
-/// 11c-2), counted where the real main loop sends and receives them: the
-/// worker's wake calls
+/// Wake messages (the runner's and the picker worker's), counted where the
+/// real main loop sends and receives them: the worker's wake calls
 /// [`WakeCount::sent`] just before sending, and the main loop calls
 /// [`WakeCount::received`] as it dequeues one. A wake is queued from its
 /// send to its receipt.
@@ -360,13 +355,13 @@ impl WakeCount {
     }
 }
 
-/// Language-server answer times (Stage 10), kept apart from key latency:
-/// from a call being queued to its reply reaching the main loop, by what
-/// the editor made of the reply (used, empty, stale, failed, timed out),
-/// plus calls replaced before an answer (cancelled on the server), calls
-/// still unanswered, and how many diagnostics batches were taken.
-/// Bounded: at most `capacity` times per kind; unanswered calls are
-/// forgotten past 1,024.
+/// Language-server answer times, kept apart from key latency: from a call
+/// being queued to its reply reaching the main loop, by what the editor
+/// made of the reply (used, empty, stale, failed, timed out), plus calls
+/// replaced before an answer (cancelled on the server), calls still
+/// unanswered, and how many diagnostics batches were taken. Bounded: at
+/// most `capacity` times per kind; unanswered calls are forgotten past
+/// 1,024.
 #[derive(Debug, Default)]
 pub struct LspTimes {
     sent: rustc_hash::FxHashMap<u64, Instant>,
@@ -471,7 +466,7 @@ mod tests {
         assert_eq!(json_string("a\"b\\c\n"), r#""a\"b\\c\u000a""#);
     }
 
-    /// Stage 11c-1: the runner's counts, after the given fields.
+    /// The runner's counts, after the given fields.
     #[test]
     fn pick_counts_json() {
         let c = PickCounts {
@@ -510,7 +505,7 @@ mod tests {
         );
     }
 
-    /// Stage 11c-1: the most wakes queued at once, sent minus received.
+    /// The most wakes queued at once, sent minus received.
     #[test]
     fn wake_count_keeps_the_most_queued() {
         let w = WakeCount::default();
@@ -665,8 +660,8 @@ mod tests {
         }
     }
 
-    /// Stage 7c review R6: with nothing to report, no history is kept;
-    /// the last timing (the status readout) still is.
+    /// Regression: with nothing to report, no history is kept; the last
+    /// timing (the status readout) still is.
     #[test]
     fn disabled_stages_keep_only_the_last_timing() {
         let mut st = Stages::new(0);

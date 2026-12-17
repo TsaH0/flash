@@ -22,12 +22,11 @@ fn alt(code: KeyCode) -> Event {
     key(code, Modifiers::ALT)
 }
 
-/// The Stage 6 keys these tests were written with (`A-z` undo, `A-y`
-/// redo, `A-down` add a cursor, `C-q` quit, `C-o` open, `C-v` paste,
-/// `C-home`/`C-end` in normal mode, `C-pageup`/`C-pagedown` views), which
-/// Stage 11b-1 removed from the
-/// defaults (manifest class R; DECISIONS 078). A test config binds them, so
-/// the tests keep driving the same commands through the same key path.
+/// Keys these tests drive that are not in the default keymap (`A-z` undo,
+/// `A-y` redo, `A-down` add a cursor, `C-q` quit, `C-o` open, `C-v` paste,
+/// `C-home`/`C-end` in normal mode, `C-pageup`/`C-pagedown` views). A test
+/// config binds them, so the tests drive the same commands through the same
+/// key path.
 pub(crate) const LEGACY_KEYS: &str = r#"
 [keys.insert]
 "A-z" = "undo"
@@ -69,8 +68,8 @@ fn editor(s: &str) -> (Editor, DocumentId, ViewId) {
     (ed, doc, view)
 }
 
-/// Puts `view` in insert mode with a cursor at the start of each
-/// selection, like `i` (the Stage 6 keys live on in insert mode).
+/// Puts `view` in insert mode with a cursor at the start of each selection,
+/// like `i`.
 pub(crate) fn insert_mode(ed: &mut Editor, view: ViewId) {
     ed.set_mode(view, ModeId::INSERT);
     let sel = ed.selection(view).unwrap().clone();
@@ -117,8 +116,8 @@ fn shift_extends() {
         ed.selection(view),
         Some(&Selection::single(Range::new(0, 2)))
     );
-    // Insert mode's Backspace deletes before the head, as Helix does
-    // (DECISIONS 121); the range keeps the rest of its text.
+    // Insert mode's Backspace deletes before the head, as Helix does; the
+    // range keeps the rest of its text.
     ed.handle(&plain(KeyCode::Backspace));
     assert_eq!(text(&ed, doc), "ac");
     assert_eq!(
@@ -135,8 +134,8 @@ fn alt_down_adds_cursor_and_typing_hits_both() {
     assert_eq!(ed.selection(view).unwrap().primary_index(), 1);
     ed.handle(&plain(KeyCode::Char('y')));
     assert_eq!(text(&ed, doc), "yab\nycd");
-    // Stage 6's Esc (keep the primary) is the `keep-primary` command; Esc
-    // in insert mode now returns to normal mode.
+    // Keeping only the primary is the `keep-primary` command; Esc in insert
+    // mode returns to normal mode.
     ed.run_named("keep-primary", &Context::default());
     assert_eq!(ed.selection(view), Some(&Selection::point(5)));
 }
@@ -318,8 +317,8 @@ fn scroll_follows_primary_head() {
     assert_eq!(ed.view(view).unwrap().top(), 31);
 }
 
-/// `scrolloff` keeps lines of context above and below the cursor, with
-/// and without soft wrap (the zip review: it only applied unwrapped).
+/// `scrolloff` keeps lines of context above and below the cursor, with and
+/// without soft wrap.
 #[test]
 fn scrolloff_keeps_context_lines_wrapped_or_not() {
     for wrap in [false, true] {
@@ -352,9 +351,9 @@ fn scrolloff_keeps_context_lines_wrapped_or_not() {
     }
 }
 
-/// Owner audit: on a long wrapped line, opening it and pressing `j` laid
-/// the whole line out (scrolling and the row motion each counted its
-/// rows). Both lay out only the rows near the screen.
+/// Regression: on a long wrapped line, opening it and pressing `j` laid the
+/// whole line out (scrolling and the row motion each counted its rows).
+/// Both lay out only the rows near the screen.
 #[test]
 fn a_long_wrapped_line_is_laid_out_only_near_the_screen() {
     let walked = || crate::layout::WALKED.with(|w| w.get());
@@ -442,7 +441,7 @@ fn modifiers_and_key_constructors() {
     );
 }
 
-// ---- history (Stage 5) ----
+// ---- history ----
 
 fn at(ms: u64) -> Timestamp {
     Timestamp::from_nanos(ms * 1_000_000)
@@ -650,9 +649,9 @@ fn undo_from_another_view_maps_the_typing_view() {
     assert_eq!(heads(&ed, a), [5]);
 }
 
-/// PLAN 4 `one-line`: after one jump into a long line, editing and moving
-/// near the head walk only near it (the layout's marks; Stage 6 walked
-/// the whole line from its start on every key).
+/// After one jump into a long line, editing and moving near the head walk
+/// only near it (the layout's marks), not the whole line from its start on
+/// every key.
 #[test]
 fn local_edits_on_a_long_line_do_not_walk_it() {
     use crate::layout::{Layout, SPACING, WALKED};
@@ -709,7 +708,7 @@ fn local_edits_on_a_long_line_do_not_walk_it() {
 }
 
 /// A supplementary-plane character is inserted, not taken for a special
-/// key (review finding, Stage 7).
+/// key.
 #[test]
 fn supplementary_characters_insert_themselves() {
     let mut ed = Editor::new(80, 24);
@@ -745,7 +744,7 @@ fn type_keys(ed: &mut Editor, keys: &str) {
 
 /// A prefix that is also bound (`g`, with `g g`) runs when the next key
 /// does not continue it; if its action changes the mode, the next key is
-/// resolved in the new mode (review finding, Stage 7).
+/// resolved in the new mode.
 #[test]
 fn a_key_after_a_mode_changing_prefix_uses_the_new_mode() {
     let (mut ed, v) = with_keys("[keys.normal]\ng = \"insert-mode\"\n", "abc");
@@ -774,8 +773,8 @@ fn split_editor() -> (Editor, ViewId, ViewId) {
     (ed, first, second)
 }
 
-/// A global option change reaches every pane's layout, not only the
-/// focused one's (review finding, Stage 7).
+/// A global option change reaches every pane's layout, not only the focused
+/// one's.
 #[test]
 fn option_changes_reconfigure_every_visible_split() {
     let (mut ed, first, second) = split_editor();
@@ -792,9 +791,9 @@ fn option_changes_reconfigure_every_visible_split() {
     }
 }
 
-/// A split copies the view-scoped option values of the view it splits,
-/// so its registry agrees with its resolved options, before and after
-/// an unrelated refresh (review finding, Stage 7).
+/// A split copies the view-scoped option values of the view it splits, so
+/// its registry agrees with its resolved options, before and after an
+/// unrelated refresh.
 #[test]
 fn a_split_copies_view_scoped_options() {
     let mut ed = Editor::new(80, 24);
@@ -829,7 +828,7 @@ fn a_split_copies_view_scoped_options() {
     );
 }
 
-/// The review's reproduction: 18 `vsplit`s on the widest screen.
+/// 18 `vsplit`s on the widest screen.
 #[test]
 fn many_splits_on_the_widest_screen_do_not_overflow() {
     let mut ed = Editor::new(u16::MAX, u16::MAX);
@@ -842,10 +841,10 @@ fn many_splits_on_the_widest_screen_do_not_overflow() {
     assert_eq!(ed.tiles().len(), 37);
 }
 
-/// Every view on screen is up to date with its document: its layout is
-/// of the current revision, its top line is in the text, and its cursor
-/// location is where its cursor is now, inside the view (Stage 7c review
-/// R2: a sibling split kept the old viewport and cache after an edit).
+/// Every view on screen is up to date with its document: its layout is of
+/// the current revision, its top line is in the text, and its cursor
+/// location is where its cursor is now, inside the view (a sibling split
+/// kept the old viewport and cache after an edit).
 fn assert_visible_views_current(ed: &Editor) {
     for &(view, _) in ed.tiles() {
         let (v, doc) = ed.view_document(view).unwrap();
@@ -964,10 +963,10 @@ fn a_wrapped_sibling_follows_a_shortened_document() {
     assert_visible_views_current(&ed);
 }
 
-/// Typing at the end of a long line shown in two panes walks only near
-/// the cursor in both: the sibling's layout follows each edit from its
-/// marks instead of being left stale for the renderer to lay out from the
-/// line start (Stage 7c review R2: 8 ms a frame on a 100,000-byte line).
+/// Typing at the end of a long line shown in two panes walks only near the
+/// cursor in both: the sibling's layout follows each edit from its marks
+/// instead of being left stale for the renderer to lay out from the line
+/// start (8 ms a frame on a 100,000-byte line).
 #[test]
 fn typing_on_a_long_line_shown_twice_walks_only_near_the_cursor() {
     use crate::layout::{SPACING, WALKED};
@@ -995,8 +994,8 @@ fn cx_arg(arg: &str) -> crate::Context<'_> {
     }
 }
 
-/// Stage 7c follow-up review F1: a named command run directly (not
-/// through a key) leaves every visible view current.
+/// Regression: a named command run directly (not through a key) leaves
+/// every visible view current.
 #[test]
 fn a_named_edit_keeps_every_visible_view_current() {
     let (mut ed, _, _, _) = shared_split("abc\ndef", 0);
@@ -1036,9 +1035,9 @@ fn a_hook_edit_after_a_key_keeps_every_visible_view_current() {
     assert_visible_views_current(&ed);
 }
 
-/// The owner's default keys (2026-11-18): in normal mode `H` goes to the
-/// first non-blank character (vim `^`) and `L` to the line's end (`$`);
-/// Ctrl+C leaves insert mode, and still copies in normal mode.
+/// The default keys: in normal mode `H` goes to the first non-blank
+/// character (vim `^`) and `L` to the line's end (`$`); Ctrl+C leaves
+/// insert mode, and still copies in normal mode.
 #[test]
 fn h_l_and_ctrl_c_defaults() {
     let mut ed = Editor::new(80, 24);
@@ -1051,8 +1050,8 @@ fn h_l_and_ctrl_c_defaults() {
     ed.handle(&plain(KeyCode::Char('L')));
     // Normal mode's block covers the last character before the newline.
     assert_eq!(ed.cursor_position(view), Some(13), "L: line end");
-    // Ctrl+C in normal mode toggles comments (Helix; Stage 11b-2 T5, it
-    // copied before): no language, so it says so and copies nothing.
+    // Ctrl+C in normal mode toggles comments (as Helix): no language, so it
+    // says so and copies nothing.
     ed.set_selection(view, Selection::single(Range::new(4, 7)))
         .unwrap();
     ed.handle(&ctrl(KeyCode::Char('c')));

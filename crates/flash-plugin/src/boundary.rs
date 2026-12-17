@@ -1,5 +1,5 @@
-//! The boundary (DECISIONS 129): the VM, every entry into a script, and
-//! the methods of the editor handle scripts get.
+//! The boundary: the VM, every entry into a script, and the methods of the
+//! editor handle scripts get.
 //!
 //! An entry lends the `&mut Editor` it was called with through
 //! [`Lua::scope`]: the handle is valid for that call only (a handle kept
@@ -41,38 +41,37 @@ pub(crate) struct Shared {
     /// The init script's owner: the one that may `load_plugin`.
     pub(crate) init: Cell<Option<Owner>>,
     /// The view the running command was asked to act on, if any: what an
-    /// override's `run_beneath` passes on (owner review of 12c).
+    /// override's `run_beneath` passes on.
     pub(crate) target: Cell<Option<ViewId>>,
     /// The override call running, if any: what `run_beneath` with no
-    /// arguments passes on unchanged, as its caller (Stage 13e).
+    /// arguments passes on unchanged, as its caller.
     pub(crate) call: std::cell::RefCell<Option<OverrideCall>>,
-    /// The dispatch the last hook ran in, and when its hooks' shared
-    /// budget runs out (owner review of 12c).
+    /// The dispatch the last hook ran in, and when its hooks' shared budget
+    /// runs out.
     dispatch: Cell<(u64, Option<Instant>)>,
     /// Views in the view cache, live or not (pruned as it grows).
     cached_views: Cell<usize>,
     /// The view cache: view ID → its object (set once the VM is made).
     views: std::cell::OnceCell<Table>,
-    /// The event tables' field names and kinds, made once (owner review
-    /// of 12c, hook option 2).
+    /// The event tables' field names and kinds, made once (hook option 2).
     names: std::cell::OnceCell<Names>,
-    /// The frozen event table of the last delivery round, and the events
-    /// it was made from: every hook of a round given the same events gets
-    /// the same table (Stage 13a-1).
+    /// The frozen event table of the last delivery round, and the events it
+    /// was made from: every hook of a round given the same events gets the
+    /// same table.
     events: std::cell::RefCell<Option<(u64, Vec<EditorEvent>, Table)>>,
     /// Safepoints left before the interrupt reads the clock again.
     ticks: Cell<u16>,
-    /// Every plugin's tasks and timer functions (Stage 13a-2).
+    /// Every plugin's tasks and timer functions.
     pub(crate) tasks: std::cell::RefCell<crate::tasks::Tasks>,
     /// The task being resumed, if one is.
     pub(crate) current_task: Cell<Option<u64>>,
-    /// Services plugins provide (Stage 13c).
+    /// Services plugins provide.
     pub(crate) services: std::cell::RefCell<crate::services::Services>,
     /// The loaded plugins, by name, in load order (the host's list, for
     /// `ed:plugins()`).
     pub(crate) loaded: std::cell::RefCell<Vec<(String, Owner)>>,
     /// Each plugin's last [`COST_WINDOW`] entries' times, in ns, and its
-    /// last error (`:plugin-panel`, design §13).
+    /// last error (`:plugin-panel`).
     pub(crate) costs:
         std::cell::RefCell<std::collections::HashMap<Owner, std::collections::VecDeque<u32>>>,
     pub(crate) errors: std::cell::RefCell<std::collections::HashMap<Owner, String>>,
@@ -82,8 +81,7 @@ pub(crate) struct Shared {
     /// plugins' own data lives under `<data>/flash/plugins/<name>`.
     pub(crate) places:
         std::cell::RefCell<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)>,
-    /// The user's shell, for `path.shell()` (Stage 13d-2): `$SHELL`, else
-    /// `sh`.
+    /// The user's shell, for `path.shell()`: `$SHELL`, else `sh`.
     pub(crate) shell: std::cell::RefCell<String>,
 }
 
@@ -97,7 +95,7 @@ pub(crate) struct Names {
     selection: LuaString,
     view_opened: LuaString,
     view_closed: LuaString,
-    // Stage 13a-2.
+    // Buffers, focus and size.
     buffer: LuaString,
     buffer_opened: LuaString,
     buffer_closed: LuaString,
@@ -107,7 +105,7 @@ pub(crate) struct Names {
     resize: LuaString,
     width: LuaString,
     height: LuaString,
-    // Stage 13c.
+    // What is on screen, pending keys and plugin events.
     visible: LuaString,
     first: LuaString,
     last: LuaString,
@@ -117,9 +115,7 @@ pub(crate) struct Names {
     name: LuaString,
     from: LuaString,
     data: LuaString,
-    // Stage 13e review.
     diagnostics: LuaString,
-    // DECISIONS 174.
     view_focused: LuaString,
 }
 
@@ -188,27 +184,27 @@ impl std::error::Error for Interrupt {}
 #[derive(Clone, Copy)]
 pub(crate) struct View(pub(crate) ViewId);
 
-/// A scratch buffer (or any document), as scripts hold it (Stage 13a-1).
+/// A scratch buffer (or any document), as scripts hold it.
 #[derive(Clone, Copy)]
 pub(crate) struct Buffer(pub(crate) flash_core::DocumentId);
 
-/// A job, as scripts hold it (Stage 13b): its owner and ID.
+/// A job, as scripts hold it: its owner and ID.
 #[derive(Clone, Copy)]
 pub(crate) struct Job(pub(crate) Owner, pub(crate) u64);
 
-/// A watch, as scripts hold it (Stage 13d): its ID.
+/// A watch, as scripts hold it: its ID.
 #[derive(Clone, Copy)]
 pub(crate) struct Watch(pub(crate) u64);
 
-/// A plugin timer, as scripts hold it (Stage 13a-2).
+/// A plugin timer, as scripts hold it.
 #[derive(Clone, Copy)]
 pub(crate) struct Timer(pub(crate) u64);
 
-/// A panel, as scripts hold it (Stage 13a-1).
+/// A panel, as scripts hold it.
 #[derive(Clone, Copy)]
 pub(crate) struct Panel(pub(crate) flash_core::PanelId);
 
-/// A hook a script subscribed (Stage 14): `ed:off(hook)` removes it.
+/// A hook a script subscribed: `ed:off(hook)` removes it.
 pub(crate) struct Hook(pub(crate) flash_core::HookId);
 
 /// A Lua value a script keeps in view state.
@@ -247,7 +243,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     math.raw_set("random", Value::Nil)?;
     math.raw_set("randomseed", Value::Nil)?;
     globals.raw_set("path", path_library(&lua)?)?;
-    // Stage 13b: no grant, no I/O.
+    // No grant, no I/O.
     globals.raw_set("json", crate::libs::json_library(&lua)?)?;
     globals.raw_set("hash", crate::libs::hash_library(&lua)?)?;
     globals.raw_set("time", crate::libs::time_library(&lua)?)?;
@@ -297,9 +293,8 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     });
     let clock = Rc::clone(&shared);
     // The clock is read every `CLOCK_EVERY` safepoints, not at each:
-    // reading it at each made a tight loop 5.3× slower (12b M3; Stage
-    // 13a-1). `enter` zeroes the count, so an entry's first safepoint
-    // checks.
+    // reading it at each made a tight loop 5.3× slower. `enter` zeroes the
+    // count, so an entry's first safepoint checks.
     lua.set_interrupt(move |_| {
         let left = clock.ticks.get();
         if left > 0 {
@@ -317,14 +312,14 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
     let _ = shared.views.set(views);
     let _ = shared.names.set(Names::new(&lua)?);
     lua.set_app_data(Rc::clone(&shared));
-    // Views compare by ID: `e.view == ed:focus()` (DECISIONS 145).
+    // Views compare by ID: `e.view == ed:focus()`.
     lua.register_userdata_type::<View>(|reg| {
         reg.add_meta_method(MetaMethod::Eq, |_, this, other: AnyUserData| {
             Ok(other.borrow::<View>().is_ok_and(|o| o.0 == this.0))
         });
     })?;
-    // A job, as `ed:spawn` returns it (Stage 13b): its methods are queued
-    // for the frontend, applied once a frame.
+    // A job, as `ed:spawn` returns it: its methods are queued for the
+    // frontend, applied once a frame.
     lua.register_userdata_type::<Job>(|reg| {
         let queue = |lua: &Lua, job: &Job, op: crate::tasks::JobOp| -> mlua::Result<()> {
             let shared = shared_of(lua)?;
@@ -350,8 +345,8 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
             Ok(shared_of(lua)?.tasks.borrow().jobs.contains_key(&this.1))
         });
     })?;
-    // A watch, as `ed:watch` returns it (Stage 13d): `cancel` stops its
-    // calls at once and the frontend's watch at the next frame.
+    // A watch, as `ed:watch` returns it: `cancel` stops its calls at once
+    // and the frontend's watch at the next frame.
     lua.register_userdata_type::<Watch>(|reg| {
         reg.add_method("cancel", |lua, this, ()| {
             let shared = shared_of(lua)?;
@@ -366,7 +361,7 @@ pub(crate) fn new_vm(limits: Limits) -> mlua::Result<(Lua, Rc<Shared>)> {
             Ok(shared_of(lua)?.tasks.borrow().watches.contains_key(&this.0))
         });
     })?;
-    // A timer, as `ed:after` and `ed:every` return it (Stage 13a-2).
+    // A timer, as `ed:after` and `ed:every` return it.
     lua.register_userdata_type::<Timer>(|reg| {
         reg.add_method("cancel", |lua, this, ()| {
             let shared = shared_of(lua)?;
@@ -399,9 +394,9 @@ pub(crate) fn encode_path(p: &std::path::Path) -> String {
     }
 }
 
-/// `path` (Stage 13a-2, design §10): string helpers, no I/O, no grant:
-/// `join(a, b, …)`, `parent(p)`, `name(p)`, `ext(p)`, `home()`, `start()`.
-/// Exact paths (a non-UTF-8 name's form) go in and come out as such.
+/// `path`: string helpers, no I/O, no grant: `join(a, b, …)`, `parent(p)`,
+/// `name(p)`, `ext(p)`, `home()`, `start()`. Exact paths (a non-UTF-8
+/// name's form) go in and come out as such.
 fn path_library(lua: &Lua) -> mlua::Result<Table> {
     use flash_core::fsjob::{decode_path, encode_path};
     use std::path::{Path, PathBuf};
@@ -457,7 +452,7 @@ fn path_library(lua: &Lua) -> mlua::Result<Table> {
         "start",
         lua.create_function(|lua, ()| Ok(encode(&shared_of(lua)?.places.borrow().1)))?,
     )?;
-    // The user's shell: a program for `ed:terminal` (Stage 13d-2).
+    // The user's shell: a program for `ed:terminal`.
     t.raw_set(
         "shell",
         lua.create_function(|lua, ()| Ok(shared_of(lua)?.shell.borrow().clone()))?,
@@ -569,9 +564,8 @@ pub(crate) fn eval(
 }
 
 /// The module a `require` names: `"./x"`, `"x"` or `"./lib/x"` (an
-/// extension `.luau` or `.lua` may be given) is `x.luau` or `lib/x.luau`
-/// of the package; `None` for an absolute name, `..`, `.` or an empty
-/// part (Stage 13a-2, design §1).
+/// extension `.luau` or `.lua` may be given) is `x.luau` or `lib/x.luau` of
+/// the package; `None` for an absolute name, `..`, `.` or an empty part.
 pub(crate) fn module_path(name: &str) -> Option<String> {
     if name.starts_with('/') {
         return None;
@@ -689,8 +683,8 @@ pub(crate) fn enter(
             call(handle)
         })
     });
-    // The entry's time for `:plugin-panel`; an outer entry's includes
-    // its nested ones (Stage 13a-2).
+    // The entry's time for `:plugin-panel`; an outer entry's includes its
+    // nested ones.
     if depth == 0 {
         let ns = u32::try_from(started.elapsed().as_nanos()).unwrap_or(u32::MAX);
         let mut costs = shared.costs.borrow_mut();
@@ -763,9 +757,9 @@ pub(crate) fn seen(ed: &Editor) -> Seen {
 }
 
 /// What a finished entry reports: the focused view's text or selection if
-/// they changed (and so its scroll), as a native command would; an error
-/// is the editor's message and the host's last error. Reporting more makes
-/// the frontend redo work for nothing on every key (12b, M5).
+/// they changed (and so its scroll), as a native command would; an error is
+/// the editor's message and the host's last error. Reporting more makes the
+/// frontend redo work for nothing on every key.
 pub(crate) fn settle(
     ed: &mut Editor,
     shared: &Shared,
@@ -812,10 +806,10 @@ pub(crate) fn shared_of(lua: &Lua) -> mlua::Result<Rc<Shared>> {
         .ok_or_else(|| mlua::Error::runtime("no plugin host"))
 }
 
-/// A core command whose body is the script function `key`.
-/// An override's call as it came (Stage 13e): `ed:run_beneath(name)`
-/// with no arguments, for this same command, runs what it hides with
-/// these, as the caller (it could have run that itself).
+/// A core command whose body is the script function `key`. An override's
+/// call as it came: `ed:run_beneath(name)` with no arguments, for this same
+/// command, runs what it hides with these, as the caller (it could have run
+/// that itself).
 #[derive(Debug, Clone)]
 pub(crate) struct OverrideCall {
     pub(crate) name: String,
@@ -870,9 +864,9 @@ pub(crate) fn command_body(
     })
 }
 
-/// A status-line segment whose body is the script function `key`, called
-/// as `fn(ed, view)` under the hook budget (Stage 13c D4): its string, or
-/// none for nil, any other value or an error (reported as a hook's is).
+/// A status-line segment whose body is the script function `key`, called as
+/// `fn(ed, view)` under the hook budget: its string, or none for nil, any
+/// other value or an error (reported as a hook's is).
 pub(crate) fn segment_body(
     lua: &Lua,
     owner: Owner,
@@ -903,12 +897,12 @@ pub(crate) fn segment_body(
     })
 }
 
-/// A hook whose body is the script function `key`; it gets the batch as
-/// one table per event (DECISIONS 145).
+/// A hook whose body is the script function `key`; it gets the batch as one
+/// table per event.
 ///
-/// The core hands a subscriber the round's whole batch when it holds a
-/// kind it wants (DECISIONS 031); a script gets only the kinds it named
-/// (Stage 14: an agent's `plugin` hook was handed selection events).
+/// The core hands a subscriber the round's whole batch when it holds a kind
+/// it wants; a script gets only the kinds it named (an agent's `plugin`
+/// hook was handed selection events).
 pub(crate) fn hook_body(
     lua: &Lua,
     owner: Owner,
@@ -936,7 +930,7 @@ pub(crate) fn hook_body(
             &mine
         };
         // One budget for every hook on this dispatch, counting from the
-        // first, before its event tables are built (owner review of 12c).
+        // first, before its event tables are built.
         let now = Instant::now();
         let due = match shared.dispatch.get() {
             (id, Some(due)) if id == ed.dispatch_id() => due,
@@ -960,12 +954,11 @@ pub(crate) fn hook_body(
 /// The view cache's name in the Lua registry.
 const VIEWS: &str = "flash.views";
 
-/// View `v`'s object, made once and kept for the view's life (owner
-/// review of 12c, hook option 2): hooks and `ed:focus()` hand scripts the
-/// same object for a view, and make none per event. Keyed by the view
-/// ID's 64 bits as a light userdata, which a Luau number could not hold
-/// exactly; closed views are dropped when the cache outgrows the views
-/// open.
+/// View `v`'s object, made once and kept for the view's life (hook option
+/// 2): hooks and `ed:focus()` hand scripts the same object for a view, and
+/// make none per event. Keyed by the view ID's 64 bits as a light userdata,
+/// which a Luau number could not hold exactly; closed views are dropped
+/// when the cache outgrows the views open.
 pub(crate) fn view_object(lua: &Lua, ed: &Editor, v: ViewId) -> mlua::Result<AnyUserData> {
     let shared = lua
         .app_data_ref::<Rc<Shared>>()
@@ -1062,7 +1055,7 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
             EditorEvent::ModeChanged { view: v, to, .. } => {
                 t.raw_set(&n.kind, &n.mode)?;
                 t.raw_set(&n.view, view(v)?)?;
-                // Named even if the mode was removed since (owner review).
+                // Named even if the mode was removed since.
                 t.raw_set(&n.mode, ed.modes().name_of(to))?;
             }
             EditorEvent::ViewOpened { view: v } => {
@@ -1124,7 +1117,7 @@ fn event_tables(lua: &Lua, ed: &Editor, events: &[EditorEvent]) -> mlua::Result<
             _ => continue,
         }
         // Shared by the round's hooks: frozen, so none sees another's
-        // change (Stage 13a-1).
+        // change.
         t.set_readonly(true);
         batch.raw_push(t)?;
     }

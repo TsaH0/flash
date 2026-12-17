@@ -1,5 +1,5 @@
-//! Stage 11b-2 T4: jump labels (`g w`, select `g w`, `ret`), as Helix
-//! 25.07.1's `jump_to_word` and `jump_to_label` (`commands.rs.txt:6632-6830`).
+//! Jump labels (`g w`, select `g w`, `ret`), as Helix 25.07.1's `jump_to_word`
+//! and `jump_to_label` (`helix-term/src/commands.rs:6632-6830`).
 
 use super::labels::{FIND_LABEL_ALPHABET, JUMP_LABEL_ALPHABET, label_letters};
 use super::test_keys::{covers, press};
@@ -91,7 +91,7 @@ fn two_letters_jump() {
     assert!(ed.jump_labels().is_none());
     assert!(!ed.awaiting_input());
     assert_eq!(ed.jump_count(v), 0, "no jumplist push (Helix 25.07.1)");
-    // `ret` in normal mode is the same (owner).
+    // `ret` in normal mode is the same.
     at(&mut ed, v, 6, 7);
     press(&mut ed, "ret a a");
     assert_eq!(selection(&ed, v), [(9, 11)]);
@@ -172,7 +172,7 @@ fn edits_focus_and_resize_clear_the_labels() {
 /// Review: a paste while labels wait edits the text, so the labels go;
 /// the next key must act as usual, not be eaten by an invisible prompt.
 #[test]
-fn review_a_paste_does_not_leave_an_invisible_label_prompt() {
+fn a_paste_does_not_leave_an_invisible_label_prompt() {
     let (mut ed, v) = editor("aa bb cc\nzz", 80, 24);
     at(&mut ed, v, 0, 1);
     press(&mut ed, "g w");
@@ -186,7 +186,7 @@ fn review_a_paste_does_not_leave_an_invisible_label_prompt() {
 /// Review: a selection changed while labels wait (a click, a reply)
 /// drops them; the old jump must not overwrite the new selection.
 #[test]
-fn review_external_selection_change_cancels_a_pending_jump() {
+fn external_selection_change_cancels_a_pending_jump() {
     let (mut ed, v) = editor("aa bb cc dd ee", 80, 24);
     at(&mut ed, v, 6, 7);
     press(&mut ed, "g w");
@@ -204,7 +204,7 @@ fn review_external_selection_change_cancels_a_pending_jump() {
 /// Review: a first letter no label starts with ends the wait (Helix waits
 /// for a second key when the prefix equals the count, with nothing drawn).
 #[test]
-fn review_jump_prefix_with_no_candidates_cancels() {
+fn jump_prefix_with_no_candidates_cancels() {
     let (mut ed, v) = editor(&"ab ".repeat(27), 200, 24);
     at(&mut ed, v, 0, 1);
     press(&mut ed, "g w");
@@ -217,7 +217,7 @@ fn review_jump_prefix_with_no_candidates_cancels() {
 /// Review: words scrolled out of the view, sideways or below a wrapped
 /// screen, get no labels (they could not be typed from what is shown).
 #[test]
-fn review_no_labels_for_horizontally_hidden_words() {
+fn no_labels_for_horizontally_hidden_words() {
     let line = format!("hidden\n{}aa bb cc dd", " ".repeat(50));
     let (mut ed, v) = editor(&line, 20, 5);
     let bb = line.find("bb").unwrap();
@@ -255,11 +255,11 @@ fn review_no_labels_for_horizontally_hidden_words() {
     assert!(!t.iter().any(|w| w == "mm"), "{t:?}");
 }
 
-/// Review of `8fb3eda` (Medium): in a four-column pane, `x  ab` labelled
-/// `ab` with its second letter off screen (a one-letter label cannot be
-/// read as a pair). Both cells must be drawn.
+/// Regression: in a four-column pane, `x ab` labelled `ab` with its second
+/// letter off screen (a one-letter label cannot be read as a pair). Both
+/// cells must be drawn.
 #[test]
-fn review_a_label_needs_both_letters_on_screen() {
+fn a_label_needs_both_letters_on_screen() {
     let (mut ed, v) = editor("x  ab", 4, 3);
     at(&mut ed, v, 0, 1);
     press(&mut ed, "g w");
@@ -273,11 +273,11 @@ fn review_a_label_needs_both_letters_on_screen() {
     assert_eq!(targets(&ed, v), ["ab"]);
 }
 
-/// Review of `c084354` (Low): a zero-width word grapheme (U+1160) as a
-/// word's second grapheme got the second letter, which no cell shows.
-/// Both letters need a cell of their own.
+/// Regression: a zero-width word grapheme (U+1160) as a word's second
+/// grapheme got the second letter, which no cell shows. Both letters need a
+/// cell of their own.
 #[test]
-fn review_a_zero_width_grapheme_takes_no_letter() {
+fn a_zero_width_grapheme_takes_no_letter() {
     let (mut ed, v) = editor("xx a\u{1160} bb\n", 80, 24);
     at(&mut ed, v, 0, 1);
     press(&mut ed, "g w");
@@ -291,10 +291,10 @@ fn review_a_zero_width_grapheme_takes_no_letter() {
     assert_eq!(starts, [8], "only bb");
 }
 
-/// Review of `c084354` (Low): labels stayed drawn behind a save-conflict
-/// question, which owns the keys.
+/// Regression: labels stayed drawn behind a save-conflict question, which
+/// owns the keys.
 #[test]
-fn review_labels_are_not_shown_under_a_question() {
+fn labels_are_not_shown_under_a_question() {
     let (mut ed, v) = editor("xx aa bb\n", 80, 24);
     let doc = ed.view(v).unwrap().doc();
     at(&mut ed, v, 0, 1);
@@ -309,10 +309,9 @@ fn review_labels_are_not_shown_under_a_question() {
     assert!(!ed.awaiting_input());
 }
 
-/// Independent review of `879ec5b` (Medium): with wrap off, `g w` walked
-/// every hidden word of each long line on screen (a 3 MB line: a second).
-/// The scan now skips hidden stretches; it finds exactly the labels the
-/// word-by-word scan finds.
+/// Regression: with wrap off, `g w` walked every hidden word of each long
+/// line on screen (a 3 MB line: a second). The scan now skips hidden
+/// stretches; it finds exactly the labels the word-by-word scan finds.
 mod skips {
     use super::*;
     use proptest::prelude::*;

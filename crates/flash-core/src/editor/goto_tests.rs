@@ -1,6 +1,6 @@
-//! Stage 11b-1 T3: goto, visual-row motions, paging and view mode `z`,
-//! as Helix 25.07.1 (`commands.rs.txt` `goto_*`, `scroll`, `page_*`;
-//! `view-lib.rs.txt` `align_view`), with `scrolloff` 0: Flash has no
+//! Goto, visual-row motions, paging and view mode `z`, as Helix 25.07.1
+//! (`helix-term/src/commands.rs` `goto_*`, `scroll`, `page_*`;
+//! `helix-view/src/lib.rs` `align_view`), with `scrolloff` 0: Flash has no
 //! scrolloff option.
 
 use super::test_keys::{covers, press};
@@ -504,9 +504,8 @@ c", 80, 10,
     );
 }
 
-/// Keys bound before 11b, now checked against Helix: select mode's `h l`
-/// (`move_horizontally` with `put_cursor`), `home`, `L`, and the insert
-/// keys kept by the owner.
+/// Keys checked against Helix: select mode's `h l` (`move_horizontally`
+/// with `put_cursor`), `home`, `L`, and insert mode's keys.
 #[test]
 fn char_and_line_keys_kept() {
     let (mut ed, v) = editor("abcdef\nxy", 80, 10);

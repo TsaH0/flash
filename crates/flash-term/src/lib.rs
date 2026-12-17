@@ -1,4 +1,4 @@
-//! The terminal frontend over the headless editor (PLAN 2.2, 2.9).
+//! The terminal frontend over the headless editor.
 //!
 //! - [`input`]: crossterm events to core [`flash_core::Event`]s.
 //! - [`render`]: frames of the focused view, status line, and prompt.
@@ -7,8 +7,8 @@
 //!   restoration (on drop, from a panic hook, around a suspend).
 //!
 //! Text from a file is never written to the terminal raw: control
-//! characters are drawn as U+FFFD and bidirectional overrides are dropped
-//! (DECISIONS 012), so a file cannot inject escape sequences.
+//! characters are drawn as U+FFFD and bidirectional overrides are dropped,
+//! so a file cannot inject escape sequences.
 
 #![forbid(unsafe_code)]
 

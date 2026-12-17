@@ -1,5 +1,4 @@
-//! Language servers, as the editor sees them (PLAN Stage 10): plain data,
-//! no transport.
+//! Language servers, as the editor sees them: plain data, no transport.
 //!
 //! The `flash-lsp` crate runs the servers (processes, framing, JSON-RPC,
 //! position encodings). The core decides which server a document is
@@ -86,16 +85,16 @@ pub const MAX_PENDING_CHANGES: usize = 256;
 pub(crate) struct DocLsp {
     pub(crate) server: String,
     /// The server's whole configuration when attached: a reload that
-    /// changes any of it reattaches (Stage 10b).
+    /// changes any of it reattaches.
     pub(crate) config: ServerConfig,
     pub(crate) path: std::path::PathBuf,
     /// The language ID it was opened with: with the path, the attachment's
     /// identity, so a language change reattaches (the server's process is
-    /// keyed by its configuration and root alone; Stage 10b owner review).
+    /// keyed by its configuration and root alone).
     pub(crate) language: String,
     /// This attachment's number (the editor's, never reused): replies and
-    /// diagnostics for an earlier attachment of the document are stale
-    /// even on the same server session (owner review of 10b).
+    /// diagnostics for an earlier attachment of the document are stale even
+    /// on the same server session.
     pub(crate) attachment: u64,
     pending: Vec<Change>,
     full: bool,
@@ -108,7 +107,7 @@ pub(crate) struct DocLsp {
     /// their markers carry as data.
     pub(crate) messages: Vec<(Severity, String)>,
     /// The latest batch that came while a view of the document was in an
-    /// insert mode, shown once none is (owner, 2026-11-30).
+    /// insert mode, shown once none is.
     pub(crate) held: Option<Diagnostics>,
     /// Completion trigger characters advertised by the server's
     /// `completionProvider.triggerCharacters`.
@@ -240,7 +239,7 @@ pub enum CallKind {
         item: Box<serde_json::Value>,
     },
     /// `textDocument/references` at the offset, the declaration included
-    /// (Stage 11c-2, as Helix).
+    /// (as Helix).
     References,
     /// `textDocument/documentSymbol` (the offset is not used).
     DocumentSymbols,
@@ -248,15 +247,15 @@ pub enum CallKind {
     WorkspaceSymbols {
         query: String,
     },
-    /// A plugin's `textDocument/documentSymbol` (Stage 13c): answered as
+    /// A plugin's `textDocument/documentSymbol`: answered as
     /// [`DocumentSymbols`](CallKind::DocumentSymbols), but it neither
     /// cancels the editor's own call nor is cancelled by it.
     PluginSymbols,
-    /// A plugin's request `method` with `params` (Stage 13c), answered with
-    /// the raw result ([`ReplyBody::Json`]). The client adds
-    /// `textDocument` to an object `params` without one, and `position`
-    /// (the call's offset, in the server's encoding) when `position` is
-    /// set. It cancels nothing and is not cancelled.
+    /// A plugin's request `method` with `params`, answered with the raw
+    /// result ([`ReplyBody::Json`]). The client adds `textDocument` to an
+    /// object `params` without one, and `position` (the call's offset, in
+    /// the server's encoding) when `position` is set. It cancels nothing
+    /// and is not cancelled.
     PluginRequest {
         method: String,
         params: serde_json::Value,
@@ -305,8 +304,8 @@ pub struct Location {
     /// Whether `character` counts UTF-16 units (else bytes).
     pub utf16: bool,
     /// The range's end, where it is selected (a reference, a symbol's
-    /// name; Stage 11c-2): its line and character, and in an open
-    /// document its offset, converted as `open`'s. `None`: a cursor.
+    /// name): its line and character, and in an open document its offset,
+    /// converted as `open`'s. `None`: a cursor.
     pub end: Option<LocationEnd>,
 }
 
@@ -318,10 +317,10 @@ pub struct LocationEnd {
     pub offset: Option<usize>,
 }
 
-/// A document or workspace symbol (Stage 11c-2): its name, its LSP
-/// `SymbolKind`, the symbol it is in (a nested symbol's parent, or a
-/// flat one's `containerName`), its name's place, and the place of all
-/// of it (a function's whole body: what a picker's preview highlights).
+/// A document or workspace symbol: its name, its LSP `SymbolKind`, the
+/// symbol it is in (a nested symbol's parent, or a flat one's
+/// `containerName`), its name's place, and the place of all of it (a
+/// function's whole body: what a picker's preview highlights).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
     pub name: String,
@@ -456,7 +455,7 @@ pub struct CompletionItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplyBody {
     Definition(Option<Location>),
-    /// References (Stage 11c-2), in the server's order.
+    /// References, in the server's order.
     Locations(Vec<Location>),
     /// Document or workspace symbols, flattened, in the server's order.
     Symbols(Vec<Symbol>),
@@ -469,7 +468,7 @@ pub enum ReplyBody {
     /// lazy `additionalTextEdits` for auto-imports and extra details).
     /// Boxed: an item is large, and every reply would carry its size.
     ResolvedCompletion(Box<CompletionItem>),
-    /// A plugin request's result as the server gave it (Stage 13c).
+    /// A plugin request's result as the server gave it.
     Json(serde_json::Value),
     /// The server failed or restarted, or the call was stale or could
     /// not be sent.
@@ -504,9 +503,9 @@ pub struct Reply {
     pub body: ReplyBody,
 }
 
-/// Whether `text` has a lone CR: a `\r` not followed by `\n`. The
-/// protocol ends a line there and Flash's line model does not (DECISIONS
-/// 003), so LSP positions in such a text need [`lsp_line_start`]. O(n).
+/// Whether `text` has a lone CR: a `\r` not followed by `\n`. The protocol
+/// ends a line there and Flash's line model does not, so LSP positions in
+/// such a text need [`lsp_line_start`]. O(n).
 pub fn has_lone_cr(text: &Text) -> bool {
     lone_crs(text, 0..text.byte_len()) > 0
 }
@@ -743,8 +742,8 @@ pub struct Popup {
     pub(crate) revision: Revision,
     /// The primary cursor's offset it was asked at (the anchor).
     pub(crate) at: usize,
-    /// The view's mode when it was asked: shown only in that mode
-    /// (review of `8fb3eda`: a completion list in normal mode took `ret`).
+    /// The view's mode when it was asked: shown only in that mode (a
+    /// completion list in normal mode took `ret`).
     pub(crate) mode: crate::editor::ModeId,
     pub(crate) content: PopupContent,
 }

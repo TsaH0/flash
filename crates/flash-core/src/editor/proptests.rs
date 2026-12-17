@@ -132,8 +132,8 @@ fn check(ed: &Editor, after: &Event) {
             let fresh = Layout::new(view.layout().config()).locate(doc.text(), head);
             assert_eq!(Some(*c), fresh, "cursor location after {after:?}");
         }
-        // PLAN 2.5: after each command, a normal- or extend-mode view
-        // has no empty range except at the end of the text.
+        // After each command, a normal- or extend-mode view has no empty
+        // range except at the end of the text.
         if ed.focus() == Some(id)
             && ed.prompt().is_none()
             && ed.modes().flags(view.mode()).min_grapheme

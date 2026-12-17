@@ -28,7 +28,7 @@ pub fn changeset_apply(c: &ChangeSet, text: &mut Text) -> Result<(), ChangeSetEr
 }
 
 /// Validates and applies `txn` to a bare text and selection
-/// (`Transaction::apply`), for benchmarks comparable with Stage 3.
+/// (`Transaction::apply`), for benchmarks.
 pub fn transaction_apply(
     txn: &Transaction,
     text: &mut Text,

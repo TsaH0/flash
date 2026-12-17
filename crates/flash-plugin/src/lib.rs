@@ -1,5 +1,4 @@
-//! Flash plugins (Stage 12b): the Luau VM and its boundary with the core
-//! (DECISIONS 129–130).
+//! Flash plugins: the Luau VM and its boundary with the core.
 //!
 //! `flash-core` never links the VM. The [`Host`] owns one Luau state on the
 //! main thread; what a plugin registers in the core (commands, hooks) is an
@@ -9,8 +8,7 @@
 //! plugin's owner acting ([`Editor::acting_as`]), under a time budget and
 //! the VM's memory limit.
 //!
-//! The script API here is the measurement API of the Stage 12a–12b plan:
-//! only what 12b measures. 12c designs the real one.
+//! The script API is documented in `docs/reference/plugins.md`.
 //!
 //! [`Editor::acting_as`]: flash_core::Editor::acting_as
 
@@ -50,8 +48,7 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// 12b's measurement values: 16 MiB, 50 ms, 1 ms (12c decides the
-    /// shipped ones).
+    /// 16 MiB, 50 ms a command, 1 ms a hook.
     fn default() -> Self {
         Limits {
             memory: 16 << 20,
@@ -95,15 +92,15 @@ impl fmt::Display for PluginError {
 
 impl std::error::Error for PluginError {}
 
-/// The plugin API version this Flash serves: a manifest's `api` may not
-/// be newer (Stage 13a-2).
+/// The plugin API version this Flash serves: a manifest's `api` may not be
+/// newer.
 pub const API_VERSION: u32 = 1;
 
-/// The plugin the init script is loaded as (DECISIONS 141).
+/// The plugin the init script is loaded as.
 pub const INIT: &str = "init";
 
-/// A package's files (Stage 13a-2, design §1): each module's path inside
-/// it (`init.luau`, `lib/x.luau`) and its source.
+/// A package's files: each module's path inside it (`init.luau`,
+/// `lib/x.luau`) and its source.
 pub type PackageFiles = BTreeMap<String, String>;
 
 /// Where a package comes from: compiled into Flash, or a directory.
@@ -166,7 +163,7 @@ struct Plugin {
     owner: Owner,
     /// Where it was loaded from, for reload.
     origin: Origin,
-    /// Loaded by [`Host::load_init`]: may load plugins (DECISIONS 142).
+    /// Loaded by [`Host::load_init`]: may load plugins.
     init: bool,
     /// The plugin's globals (reads fall through to the shared, read-only
     /// standard library).
@@ -219,10 +216,9 @@ impl Host {
         self.load_as(editor, name, source, Origin::Inline, false, None)
     }
 
-    /// Loads package `name` (design §1): its `init.luau` runs as a plugin
-    /// would, with `require` loading its other modules. A bundled one's
-    /// grants are its name's (`bundled:<name>`); a directory's are its
-    /// path's.
+    /// Loads package `name`: its `init.luau` runs as a plugin would, with
+    /// `require` loading its other modules. A bundled one's grants are its
+    /// name's (`bundled:<name>`); a directory's are its path's.
     pub fn load_package(
         &mut self,
         editor: &mut Editor,
@@ -242,7 +238,7 @@ impl Host {
     }
 
     /// Loads the init script at `path` as plugin [`INIT`]: the one plugin
-    /// that may load others (DECISIONS 141–142).
+    /// that may load others.
     pub fn load_init(
         &mut self,
         editor: &mut Editor,
@@ -268,7 +264,7 @@ impl Host {
         init: bool,
         owner: Option<Owner>,
     ) -> Result<Effects, PluginError> {
-        // A path without a file stem gave "" (owner audit 2026-11-29).
+        // A path without a file stem gave "".
         if name.trim().is_empty() {
             return Err(PluginError::Load("a plugin needs a name".into()));
         }
@@ -281,8 +277,7 @@ impl Host {
                 .new_owner(name)
                 .map_err(|e| PluginError::Load(e.to_string()))?,
         };
-        // A grant in the user's config applies to the file it names
-        // (owner review of 12c).
+        // A grant in the user's config applies to the file it names.
         if let Some(source) = origin.grant_source(name) {
             editor.set_plugin_source(owner, &source);
         }
@@ -301,7 +296,7 @@ impl Host {
         match loaded {
             Ok((env, fx)) => {
                 // Its hooks see the events of its load only once it has
-                // loaded (owner review of 12c).
+                // loaded.
                 editor.flush_events();
                 // The user's config may name what it registered.
                 let fx = fx.or(editor.reapply_config());
@@ -320,7 +315,7 @@ impl Host {
             }
             Err(e) => {
                 // Undone before any event is delivered: none of its hooks
-                // runs (owner review of 12c).
+                // runs.
                 editor.remove_owner(owner);
                 self.shared.tasks.borrow_mut().drop_owner(owner);
                 self.shared.services.borrow_mut().drop_owner(owner);
@@ -355,18 +350,17 @@ impl Host {
             .retain(|(_, o)| *o != plugin.owner);
         self.shared.costs.borrow_mut().remove(&plugin.owner);
         self.shared.errors.borrow_mut().remove(&plugin.owner);
-        // Its globals go before the collection, or it keeps them (owner
-        // review of 12c).
+        // Its globals go before the collection, or it keeps them.
         drop(plugin);
         self.collect();
         editor.reapply_config();
         Some(unloaded())
     }
 
-    /// Loads `source` in place of plugin `name`, compiled first: if it
-    /// does not compile, the loaded version stays (DECISIONS 140). If it
-    /// compiles but fails while running, it is undone and `name` is left
-    /// unloaded. A package keeps its other modules.
+    /// Loads `source` in place of plugin `name`, compiled first: if it does
+    /// not compile, the loaded version stays. If it compiles but fails
+    /// while running, it is undone and `name` is left unloaded. A package
+    /// keeps its other modules.
     pub fn reload(
         &mut self,
         editor: &mut Editor,
@@ -417,8 +411,8 @@ impl Host {
             .ok_or_else(|| PluginError::Load(format!("no plugin {name:?}")))?;
         boundary::compile(&self.lua, name, source)?;
         let init = self.plugins[i].init;
-        // The new version's keys rank where the old one's did (owner
-        // review of 12c): its owner is made before the old one goes.
+        // The new version's keys rank where the old one's did: its owner is
+        // made before the old one goes.
         let owner = editor
             .new_owner_succeeding(name, self.plugins[i].owner)
             .map_err(|e| PluginError::Load(e.to_string()))?;
@@ -466,11 +460,10 @@ impl Host {
         boundary::eval(&self.lua, &self.shared, editor, owner, &env, code)
     }
 
-    /// Serves a [`flash_core::Request::Plugin`]: `op`, asked for while
-    /// `by` acted, reading files with `read`. Only the user
-    /// ([`Owner::BUILTIN`]) and the init script may load, unload or
-    /// reload; a plugin may unload itself (DECISIONS 142). The outcome is
-    /// the editor's message.
+    /// Serves a [`flash_core::Request::Plugin`]: `op`, asked for while `by`
+    /// acted, reading files with `read`. Only the user ([`Owner::BUILTIN`])
+    /// and the init script may load, unload or reload; a plugin may unload
+    /// itself. The outcome is the editor's message.
     pub fn serve(
         &mut self,
         editor: &mut Editor,
@@ -483,14 +476,14 @@ impl Host {
             .iter()
             .find(|p| p.owner == by)
             .is_some_and(|p| p.init);
-        // Evaluating code is the user's alone (Stage 14).
+        // Evaluating code is the user's alone.
         if matches!(op, PluginOp::Eval { .. }) && by != Owner::BUILTIN {
             let who = editor.owner_name(by).unwrap_or("?").to_owned();
             return editor.notify(format_args!("plugin {who} may not evaluate code"));
         }
         let allowed = by == Owner::BUILTIN
             || by_init
-            // `:plugin-panel`'s keys (Stage 13a-2).
+            // `:plugin-panel`'s keys.
             || editor.plugin_may(by, flash_core::Capability::Plugins)
             || matches!(&op, PluginOp::List | PluginOp::Activate { .. })
             || matches!(&op, PluginOp::Unload { name } if self.owner(name) == Some(by));
@@ -619,7 +612,7 @@ impl Host {
     }
 
     /// Applies new limits: the memory limit now, the budgets from the next
-    /// entry on (DECISIONS 143).
+    /// entry on.
     pub fn set_limits(&mut self, limits: Limits) {
         self.shared.set_limits(limits);
         // Below what is in use, the next allocation fails (and is reported
@@ -647,18 +640,18 @@ impl Host {
         let _ = self.lua.gc_collect();
     }
 
-    /// One incremental collection step (after each frame, DECISIONS 144).
+    /// One incremental collection step (after each frame).
     pub fn gc_step(&self) {
         // References the editor dropped (cleared state, removed commands)
-        // are released here too, not only at an unload (owner review).
+        // are released here too, not only at an unload.
         self.lua.expire_registry_values();
         let _ = self.lua.gc_step();
     }
 
-    /// The editor's answers and fired timers since the last call, then
-    /// the tasks to resume, oldest first, until `budget` is spent (at
-    /// least one resume if any is due): once a frame, before drawing
-    /// (design §3). What they changed.
+    /// The editor's answers and fired timers since the last call, then the
+    /// tasks to resume, oldest first, until `budget` is spent (at least one
+    /// resume if any is due): once a frame, before drawing. What they
+    /// changed.
     pub fn resume_due(&mut self, editor: &mut Editor, budget: Duration) -> Effects {
         let start = std::time::Instant::now();
         for (owner, ticket, answer) in editor.take_plugin_answers() {
@@ -677,7 +670,7 @@ impl Host {
             }
         }
         let mut first = true;
-        // Watches' batches (Stage 13d), oldest first, in the budget.
+        // Watches' batches, oldest first, in the budget.
         loop {
             if !first && start.elapsed() >= budget {
                 break;
@@ -690,7 +683,7 @@ impl Host {
             ran = true;
             fx = fx.or(self.watch_callback(editor, owner, id, events));
         }
-        // Jobs' output and exits (Stage 13b), oldest first, in the budget.
+        // Jobs' output and exits, oldest first, in the budget.
         loop {
             if !first && start.elapsed() >= budget {
                 break;
@@ -717,7 +710,7 @@ impl Host {
         }
         // What they emitted and queued is delivered, and the status-line
         // segments they made stale are made again, now: not at the next
-        // key (Stage 13e).
+        // key.
         if ran {
             fx = fx.or(editor.flush_events());
         }
@@ -1005,7 +998,7 @@ impl Host {
 #[cfg(test)]
 mod api_tests;
 #[cfg(test)]
-mod audit_tests;
+mod host_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
@@ -1015,4 +1008,4 @@ mod operator_tests;
 #[cfg(test)]
 mod platform_tests;
 #[cfg(test)]
-mod review_tests;
+mod regression_tests;

@@ -1,18 +1,16 @@
-//! The global search's file search (Stage 11c-2, DECISIONS 103 decision
-//! 5, after Helix 25.07.1's `global_search`): every file the file walk
-//! lists under the root, in its order; open documents searched from
-//! memory, so unsaved edits are found; other files read as raw bytes
-//! (UTF-8, else skipped), with no rope built. A file holding a NUL is
-//! binary and skipped. Each matching line is one result, `path:line` with
-//! the line's text.
+//! The global search's file search (after Helix 25.07.1's `global_search`):
+//! every file the file walk lists under the root, in its order; open
+//! documents searched from memory, so unsaved edits are found; other files
+//! read as raw bytes (UTF-8, else skipped), with no rope built. A file
+//! holding a NUL is binary and skipped. Each matching line is one result,
+//! `path:line` with the line's text.
 //!
-//! The walk and the search run on several threads (the performance
-//! patch), but the results are handed over in the sequential walk's order:
-//! the parallel walk's files are sorted into it first, and each chunk's
-//! results wait until every earlier chunk's are in. A search so lists the
-//! same results in the same order every time, and a cut at the limit keeps
-//! the first ones (DECISIONS 177). The first result comes once the walk is
-//! done (some 100 ms for 84,000 files).
+//! The walk and the search run on several threads, but the results are
+//! handed over in the sequential walk's order: the parallel walk's files
+//! are sorted into it first, and each chunk's results wait until every
+//! earlier chunk's are in. A search so lists the same results in the same
+//! order every time, and a cut at the limit keeps the first ones. The first
+//! result comes once the walk is done (some 100 ms for 84,000 files).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
@@ -637,9 +635,9 @@ mod tests {
         }
     }
 
-    /// Files are searched in parallel, but results come in the walk's
-    /// order (path, then line) every time, and a cut keeps the first ones
-    /// in that order (review of the performance patch, 2026-12-03).
+    /// Files are searched in parallel, but results come in the walk's order
+    /// (path, then line) every time, and a cut keeps the first ones in that
+    /// order.
     #[test]
     fn many_files_come_in_walk_order_and_the_cut_keeps_the_first() {
         let dir = tempfile::tempdir().unwrap();

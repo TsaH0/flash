@@ -1,13 +1,13 @@
-//! Automatic LSP completion (owner request, built with Stage 11b-2;
-//! DECISIONS 085): with `auto-completion` on, typing in insert mode asks
-//! the server after `auto-completion-delay-ms` without another key.
+//! Automatic LSP completion: with `auto-completion` on, typing in insert
+//! mode asks the server after `auto-completion-delay-ms` without another
+//! key.
 //!
 //! The core has no clock: the pause is a deadline the frontend waits for
 //! ([`Editor::deadline`]) and reports with [`Editor::tick_at`]; an event
 //! arriving after it fires it first ([`Editor::handle_at`]), so a replay
-//! makes the same requests at the same times. Replies go through the
-//! usual stale rule (DECISIONS 062): session, focus and mode; a list that
-//! arrives after more of the same word was typed is re-filtered to it.
+//! makes the same requests at the same times. Replies go through the usual
+//! stale rule: session, focus and mode; a list that arrives after more of
+//! the same word was typed is re-filtered to it.
 
 use std::time::Duration;
 
@@ -68,8 +68,7 @@ impl Editor {
     /// Asks the completion due by `now`, if it is still for what is shown:
     /// its view focused in insert mode, its document at the same revision,
     /// one cursor where it was, and no call outstanding but a completion
-    /// (which the new ask replaces: its answer would be stale anyway;
-    /// review of `8fb3eda`).
+    /// (which the new ask replaces: its answer would be stale anyway).
     pub(crate) fn fire_due(&mut self, now: Timestamp) -> Effects {
         self.fire_timers(now);
         // Each frame of its fade is drawn; it ends at `due`.
@@ -105,9 +104,8 @@ impl Editor {
     }
 
     /// An ambiguous key prefix whose sequence timeout has passed by `now`
-    /// runs its own action, as the next key would have run it (owner
-    /// audit: with no next key it never ran). Only in the mode it is
-    /// pending in.
+    /// runs its own action, as the next key would have run it (with no next
+    /// key it never ran). Only in the mode it is pending in.
     fn fire_prefix(&mut self, now: Timestamp) -> Effects {
         let Some(mode) = self.keymap.pending_mode() else {
             return Effects::default();
@@ -119,8 +117,8 @@ impl Editor {
         }
         let timeout = self.sequence_timeout_ns();
         let expired = self.keymap.expire(mode, now, timeout);
-        // A terminal pane's sequence that timed out unbound: its keys go
-        // to the program (Stage 13d-2 D7: `esc` alone, after the pause).
+        // A terminal pane's sequence that timed out unbound: its keys go to
+        // the program (`esc` alone, after the pause).
         let dropped = self.keymap.take_dropped();
         if self.modes.flags(mode).terminal_unbound && !dropped.is_empty() {
             let mut fx = self.terminal_keys(&dropped);

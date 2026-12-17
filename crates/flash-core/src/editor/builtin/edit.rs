@@ -1,7 +1,6 @@
-//! Stage 11b-1 T4: edits (`~ ` A-` > < J A-J C-a C-x & _ [ space
-//! ] space`), insert mode's deletes and checkpoint, history by time
-//! (`A-u`/`A-U`), `I`, and the owner's `space v`, as Helix 25.07.1
-//! (`commands.rs.txt`) unless a DECISIONS entry says otherwise.
+//! Edits (`~ ` A-` > < J A-J C-a C-x & _ [ space ] space`), insert mode's
+//! deletes and checkpoint, history by time (`A-u`/`A-U`), `I`, and `space
+//! v`, as Helix 25.07.1 (`helix-term/src/commands.rs`) unless noted.
 
 use super::super::mode::{self, ModeId};
 use super::super::prompt::PromptKind;
@@ -166,9 +165,8 @@ impl Editor {
         fx.or(self.exit_select(view))
     }
 
-    /// The indent unit: the file's detected style, else `tab-width`
-    /// spaces (Helix's rule; DECISIONS 165, which replaces 075's "a tab if
-    /// any line starts with one").
+    /// The indent unit: the file's detected style, else `tab-width` spaces
+    /// (Helix's rule).
     fn indent_unit(&self, view: ViewId) -> String {
         self.indent_style(view)
             .map_or_else(|| "    ".to_owned(), |s| s.unit())
@@ -410,10 +408,10 @@ impl Editor {
                 if col >= columns.len() {
                     columns.push(Vec::new());
                 }
-                // The row's own index, so a row with fewer selections
-                // does not shift later rows' padding (backlog B19).
-                // Non-overlapping ranges are in document order, so this
-                // head is the furthest one encountered on the row.
+                // The row's own index, so a row with fewer selections does
+                // not shift later rows' padding. Non-overlapping ranges are
+                // in document order, so this head is the furthest one
+                // encountered on the row.
                 let row = row_limits.len() - 1;
                 row_limits[row].1 = r.head();
                 columns[col].push((row, r.start(), r.head()));
@@ -425,11 +423,11 @@ impl Editor {
                 .collect::<Result<_, _>>()?;
             for column in columns {
                 // Columns are measured on the padded rows, so a tab that
-                // absorbs earlier padding is accounted for (backlog B18);
-                // a tab that grows past the target raises it. Padding
-                // before a tab moves the column from stop to stop, so
-                // rows may never meet: then nothing is applied (owner
-                // review 6: 128 spaces a line, still a column apart).
+                // absorbs earlier padding is accounted for; a tab that
+                // grows past the target raises it. Padding before a tab
+                // moves the column from stop to stop, so rows may never
+                // meet: then nothing is applied (128 spaces a line, still a
+                // column apart).
                 let mut settled_once = false;
                 for _ in 0..ALIGN_ROUNDS {
                     let max = column
@@ -564,8 +562,8 @@ impl Editor {
                     spans.push((a, b));
                 }
             }
-            // Cursors close together delete overlapping spans: merged,
-            // they are one deletion (backlog B04).
+            // Cursors close together delete overlapping spans: merged, they
+            // are one deletion.
             spans.sort_unstable();
             let mut edits: Vec<(std::ops::Range<usize>, &str)> = Vec::with_capacity(spans.len());
             for (a, b) in spans {
@@ -581,7 +579,7 @@ impl Editor {
     }
 
     /// Insert `C-w`/`A-backspace` and `A-d`/`A-del`: to where insert
-    /// `C-left`/`C-right` go (11a's insertion points), `count` words.
+    /// `C-left`/`C-right` go, `count` words.
     fn delete_word(&mut self, view: ViewId, forward: bool, count: usize) -> Effects {
         let motion = Motion::Word {
             count: count.max(1),
@@ -678,7 +676,7 @@ impl Editor {
                 let which = if later { "newest" } else { "oldest" };
                 return fx.or(self.notify(format_args!("already at the {which} change")));
             }
-            // `Editor::goto` reports the change itself (backlog B09).
+            // `Editor::goto` reports the change itself.
             if let Err(e) = self.goto(view, target) {
                 return fx.or(self.notify(e));
             }
@@ -705,9 +703,8 @@ impl Editor {
     }
 }
 
-/// The prompt text `space v` opens with (owner, choice A of 2026-11-21):
-/// `s/` if there is more than one range or any range is longer than one
-/// grapheme, else `%s/`.
+/// The prompt text `space v` opens with: `s/` if there is more than one
+/// range or any range is longer than one grapheme, else `%s/`.
 pub(crate) fn substitute_prefill(text: &Text, selection: &Selection) -> &'static str {
     let long = |r: &Range| mode::next(text, r.start()) < r.end();
     if selection.ranges().len() > 1 || selection.ranges().iter().any(long) {

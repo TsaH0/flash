@@ -163,10 +163,10 @@ pub fn save_document(
     save(path, text, bom, expected, force)
 }
 
-/// Whether `a` and `b` name the same file: equal, equal once resolved as
-/// a save resolves its target (symlinks followed, `.` and `..` gone), or
-/// (Unix) two existing names of one inode, as hard links are (review of
-/// `8fb3eda`). A path that cannot be resolved is only itself.
+/// Whether `a` and `b` name the same file: equal, equal once resolved as a
+/// save resolves its target (symlinks followed, `.` and `..` gone), or
+/// (Unix) two existing names of one inode, as hard links are. A path that
+/// cannot be resolved is only itself.
 pub fn same_path_target(a: &Path, b: &Path) -> bool {
     a == b || matches!((resolve(a), resolve(b)), (Ok(x), Ok(y)) if x == y) || same_inode(a, b)
 }
@@ -297,7 +297,7 @@ const NAME_MAX: usize = 255;
 
 /// A fresh name for a file about `target`, in `dir` (`None`: next to
 /// `target`): `.<name>.flash-<pid>-<nanos>-<i>.<ext>`, with `<name>` cut so
-/// the whole stays within [`NAME_MAX`] bytes (Stage 10b #4).
+/// the whole stays within [`NAME_MAX`] bytes.
 fn sibling(target: &Path, dir: Option<&Path>, ext: &str, i: u32) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -441,7 +441,7 @@ fn atomic(
         Ok(created) => created,
         // A directory that takes no new file (not writable) cannot replace
         // the target either; an existing target can still be written in
-        // place (Stage 10b #3).
+        // place.
         Err(e) if existing.is_some() && e.kind() == io::ErrorKind::PermissionDenied => {
             let m = existing.expect("checked");
             return in_place(job, m, expected, SaveMethod::InPlaceDirectory, hook);
@@ -468,7 +468,7 @@ fn atomic(
         .and_then(|()| write_content(&file, text, bom))
         .map_err(|e| fail(Phase::Write, e))?;
     // Permissions before the flush, so what the rename publishes is
-    // durable, metadata included (Stage 7c review R9).
+    // durable, metadata included.
     if let Some(m) = existing {
         hook(Phase::Permissions)
             .and_then(|()| file.set_permissions(m.permissions()))
@@ -478,7 +478,7 @@ fn atomic(
         .and_then(|()| file.sync_all())
         .map_err(|e| fail(Phase::Sync, e))?;
     // The temp file's handle is kept through the rename, to check below
-    // that the path names it (Stage 10b owner review, third round).
+    // that the path names it.
     let renamed = hook(Phase::Rename).and_then(|()| {
         // The destination is checked again just before it is replaced: a
         // file another program put there since the conflict check is not
@@ -496,8 +496,7 @@ fn atomic(
         }
         Ok(()) => {}
         // The file system will not replace the target (a bind-mounted
-        // single file: EBUSY, or EXDEV): written in place instead (Stage
-        // 10b #3).
+        // single file: EBUSY, or EXDEV): written in place instead.
         Err(e)
             if existing.is_some()
                 && matches!(
@@ -571,15 +570,15 @@ fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
 }
 
 /// Writes `target` in place behind a backup. `existing` is the target's
-/// metadata from before, and `expected` the state the conflict check
-/// passed (`None` when forced). Everything goes through one read-write
-/// handle, so the backup is a copy of the file written (Stage 10b owner
-/// review P1). Before anything is truncated, the open file must still be
-/// the one checked (same file, and with `expected`, same size, mtime and
-/// content) and the path must still name it; else [`SaveError::Conflict`]
-/// and nothing has changed. After the write, a path that no longer names
-/// the file is an error that keeps the backup. This narrows the races
-/// with other programs; it does not make an in-place write atomic.
+/// metadata from before, and `expected` the state the conflict check passed
+/// (`None` when forced). Everything goes through one read-write handle, so
+/// the backup is a copy of the file written. Before anything is truncated,
+/// the open file must still be the one checked (same file, and with
+/// `expected`, same size, mtime and content) and the path must still name
+/// it; else [`SaveError::Conflict`] and nothing has changed. After the
+/// write, a path that no longer names the file is an error that keeps the
+/// backup. This narrows the races with other programs; it does not make an
+/// in-place write atomic.
 fn in_place(
     job: &Job<'_>,
     existing: &fs::Metadata,
@@ -603,8 +602,7 @@ fn in_place(
         return Err(SaveError::Conflict);
     }
     // 1. A flushed copy of it next to it, or, when the directory takes no
-    //    new file, in the system temp directory (Stage 10b #3), hashed as
-    //    it is copied.
+    //    new file, in the system temp directory, hashed as it is copied.
     hook(Phase::Backup).map_err(io_error(Phase::Backup))?;
     let (backup, mut copy) = match create_sibling(target, None, "bak", 0o600) {
         Ok(made) => made,
@@ -626,10 +624,9 @@ fn in_place(
             return Err(io_error(Phase::Backup)(e));
         }
     };
-    // The backup's name must be durable before the target is truncated:
-    // a flushed file without a flushed directory entry may be lost in a
-    // crash. If it cannot be flushed, nothing destructive starts (Stage
-    // 7c review R9).
+    // The backup's name must be durable before the target is truncated: a
+    // flushed file without a flushed directory entry may be lost in a
+    // crash. If it cannot be flushed, nothing destructive starts.
     if let Err(e) = hook(Phase::BackupDir).and_then(|()| sync_dir(&backup)) {
         let _ = fs::remove_file(&backup);
         return Err(io_error(Phase::BackupDir)(e));
@@ -696,8 +693,7 @@ fn in_place(
 }
 
 /// Whether the user's `path` still resolves to `target`: a symlink on the
-/// way may have been pointed elsewhere since the save resolved it (Stage
-/// 10b owner review, fourth round).
+/// way may have been pointed elsewhere since the save resolved it.
 fn resolves_to(path: &Path, target: &Path) -> bool {
     resolve(path).is_ok_and(|p| p == target)
 }

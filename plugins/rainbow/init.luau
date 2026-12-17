@@ -1,8 +1,7 @@
--- Rainbow delimiters (Stage 13e D7): `()`, `[]` and `{}` in the lines on
--- screen (`visible` events) coloured by depth, in the plugin's own marks.
--- The depth at the first line shown comes from the 2,000 lines above it.
--- Brackets in strings and comments count too (the plugin API has no
--- highlight scopes).
+-- Rainbow delimiters: `()`, `[]` and `{}` in the lines on screen (`visible`
+-- events) coloured by depth, in the plugin's own marks. The depth at the
+-- first line shown comes from the 2,000 lines above it. Brackets in strings
+-- and comments count too (the plugin API has no highlight scopes).
 
 local ed = ...
 
@@ -67,8 +66,8 @@ local function find(ed, v, first, last, by)
 end
 
 -- The marks of `v`'s buffer, for the lines its views show: their ranges
--- merged, so lines two views share are read once and none are left out
--- (review of 13e: two splits from one line, of unequal heights).
+-- merged, so lines two views share are read once and none are left out (two
+-- splits from one line, of unequal heights).
 local function redraw(ed, v)
     local buffer = ed:buffer_of(v)
     ed:unmark(v)

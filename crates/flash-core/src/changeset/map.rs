@@ -35,7 +35,7 @@ impl ChangeSet {
                 }
                 // Only for an empty range: a delete starting at its end,
                 // unless an insert follows it there (a replacement inserts
-                // at `start`; owner audit).
+                // at `start`).
                 Op::Delete(_) if old == end => {
                     if matches!(ops.peek(), Some(Op::Insert(_))) {
                         return None;
@@ -163,7 +163,7 @@ impl ChangeSet {
 
     /// This change set's edit groups, in order: the one decoding of the
     /// canonical form's `Retain` runs and `(Delete?, Insert?)` groups for
-    /// the forward walks (Stage 10b D9). O(ops), no allocation.
+    /// the forward walks. O(ops), no allocation.
     pub(crate) fn groups(&self) -> impl Iterator<Item = Group> + '_ {
         let (mut old, mut new) = (0, 0);
         let mut ops = self.ops.iter().peekable();

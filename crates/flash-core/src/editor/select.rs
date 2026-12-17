@@ -1,9 +1,8 @@
-//! Multi-selection commands (PLAN Stage 7): select, split, keep, or
-//! remove by regex inside the selections; split on lines; rotate the
-//! primary.
+//! Multi-selection commands: select, split, keep, or remove by regex inside
+//! the selections; split on lines; rotate the primary.
 //!
 //! Patterns are searched only inside each selection, over the rope
-//! (`crate::search`). Results are normalised by the PLAN 2.5 merge rule
+//! (`crate::search`). Results are normalised by the selection merge rule
 //! (touching selections stay separate). A command that would leave no
 //! selection changes nothing and says so.
 

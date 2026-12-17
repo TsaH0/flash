@@ -2,6 +2,7 @@
 name = "colab"
 version = "0.1.0"
 edition = "2024"
+description = "Flash bundled WASM plugin: Google Colab sessions, runtimes and remote kernels"
 
 [lib]
 crate-type = ["cdylib"]

@@ -1,5 +1,5 @@
-//! The selection filters' editor side (Stage 11c-1; DECISIONS 092, 095):
-//! Helix's `|`, `A-|`, `!`, `A-!` and `$`, and `esc` / `:filter-stop`.
+//! The selection filters' editor side: Helix's `|`, `A-|`, `!`, `A-!` and
+//! `$`, and `esc` / `:filter-stop`.
 //!
 //! The core runs nothing. Enter in a filter's prompt captures the
 //! document's revision and the view's selection in a [`FilterCapture`]
@@ -399,7 +399,7 @@ impl Editor {
     }
 }
 
-/// The filter commands (Helix's names; DECISIONS 095).
+/// The filter commands (Helix's names).
 pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
     (
         "shell-pipe",

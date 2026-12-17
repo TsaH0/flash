@@ -1,6 +1,7 @@
-//! Stage 11b-1 T2: registers, yank and paste, as Helix 25.07.1 does them
-//! (`commands.rs.txt` `yank_impl`, `delete_selection_impl`, `paste_impl`,
-//! `replace_with_yanked_impl`, `insert_register`; `view-register.rs.txt`).
+//! Registers, yank and paste, as Helix 25.07.1 does them
+//! (`helix-term/src/commands.rs` `yank_impl`, `delete_selection_impl`,
+//! `paste_impl`, `replace_with_yanked_impl`, `insert_register`;
+//! `helix-view/src/register.rs`).
 
 use super::registers::RegisterError;
 use super::test_keys::{covers, press};
@@ -149,7 +150,7 @@ fn clipboard_register_writes_osc52() {
     );
 }
 
-/// Owner, 2026-11-21: `y` no longer writes the system clipboard.
+/// `y` no longer writes the system clipboard.
 #[test]
 fn y_no_longer_writes_the_clipboard() {
     let (mut ed, _) = editor("ab");
@@ -196,8 +197,8 @@ fn paste_is_line_wise_for_whole_lines() {
     ed.write_register('"', vec!["x\n".into()]).unwrap();
     press(&mut ed, "l P");
     assert_eq!(text(&ed, v), "x\none\ntwo");
-    // On the last line without a final newline, after starts a line of
-    // its own (backlog B07; Helix joins it, DECISIONS 077).
+    // On the last line without a final newline, after starts a line of its
+    // own (Helix joins it).
     let (mut ed, v) = editor("one\ntwo");
     ed.write_register('"', vec!["x\n".into()]).unwrap();
     press(&mut ed, "j p");
@@ -338,8 +339,8 @@ fn system_clipboard(
     shared
 }
 
-/// Owner, 2026-12-01: `"+p` reads the system clipboard where the frontend
-/// can (the GUI), and `space p` / `space P` / `space R` are Helix's.
+/// `"+p` reads the system clipboard where the frontend can (the GUI), and
+/// `space p` / `space P` / `space R` are Helix's.
 #[test]
 fn clipboard_register_reads_through_the_frontends_reader() {
     let (mut ed, v) = editor("ab cd");

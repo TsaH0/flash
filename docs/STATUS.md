@@ -23,7 +23,7 @@
   with floating pickers and hints derived from the current key bindings.
 - **Bundled WASM Plugins (`wasm-plugins/`)**:
   - `helix-mode` (default) — selection-first modal keymap
-  - `neovim-mode` (optional) — operator-first modal keymap with a visual mode (`v`: motions extend; `d`/`x`, `y`, `c`, `>`/`<`; `esc` or `v` leaves)
+  - `neovim-mode` (optional) — operator-first modal keymap, checked against Neovim 0.13 case by case: operators with motions, text objects and surrounds; characterwise, linewise and blockwise visual mode; replace mode; registers, marks, macros and `.`; `:` ranges and commands (`:s` with `\v`, `:g`, `:normal`, `:sort`, …) with Vim's search patterns; multiple cursors (`Q`, `zq{motion}`, `zqn`). Folds, spelling, window resizing and the language-server features Flash lacks answer with a message
   - `chord-mode` (optional) — chorded keymap for navigation and editing
   - `workbench` (default) — TODO overlays, buffer menu, header prompt, and buffer-local keys
   - `quickfix` (default) — compile prompt, error navigation, and quickfix dock
@@ -34,7 +34,8 @@
   - `flash2-theme` (default) — the Flash 2.0 colors as a base theme layer, under `:theme` presets (`:flash2-theme off`)
 - **Luau Runtime (`flash-plugin`)**: Retained in full for `init.luau` and
   quick plugins (`explorer`, `git`, `which-key`, `terminal`, `format`, `notes`,
-  `todo`, `trouble`, `agent`, `rainbow`, etc.), running side-by-side with WASM.
+  `todo`, `trouble`, `agent`, `rainbow`, `flash-session`, etc.), running
+  side-by-side with WASM.
 - **Syntax Highlighting (`flash-syntax`)**: Off-thread Tree-sitter for Rust,
   TOML, JSON/JSONC, C, C++, Python, JavaScript/JSX, TypeScript, TSX, Go,
   Bash, YAML, Luau, and Lua, with Flash-owned queries under

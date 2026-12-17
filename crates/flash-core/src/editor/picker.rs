@@ -1,7 +1,7 @@
-//! Stage 11c-2: the picker in the editor (DECISIONS 103). Its keys
-//! (`[keys.picker]`), the pickers that need no I/O (buffers, the jumplist,
-//! diagnostics, the command palette, the last picker), accepting an item,
-//! and the match jobs and their results (`picker/mod.rs` holds the state).
+//! The picker in the editor. Its keys (`[keys.picker]`), the pickers that
+//! need no I/O (buffers, the jumplist, diagnostics, the command palette,
+//! the last picker), accepting an item, and the match jobs and their
+//! results (`picker/mod.rs` holds the state).
 
 use std::path::{Path, PathBuf};
 
@@ -10,12 +10,10 @@ use super::commands::{OpenTarget, Place};
 use super::lsp::LSP_NAMESPACE;
 use super::{Context, DocumentId, Editor, Effects, ModeId, Request, Timestamp, ViewId, key_name};
 use crate::lsp::{CallKind, Location, Severity, Symbol};
-use crate::picker::{
-    MatchDone, PickTarget, Picker, PickerFrame, PickerId, PickerItem, PickerKind,
-};
+use crate::picker::{MatchDone, PickTarget, Picker, PickerFrame, PickerId, PickerItem, PickerKind};
 use crate::selection::{Range, Selection};
 
-/// What `space j` and the rest say during a macro replay (DECISIONS 103).
+/// What `space j` and the rest say during a macro replay.
 pub(super) const REFUSED_IN_MACRO: &str = "pickers do not run in macros";
 
 /// How long a dynamic workspace symbol or global grep query rests before
@@ -76,8 +74,14 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
         "picker-global-search",
         "Search the files under the working directory for a pattern (a regex, \
          case-insensitive unless it has an uppercase letter); pick a matching \
-         line (space /).",
-        |ed, _| ed.open_global_search(),
+         line (space /). An argument is the pattern to start with.",
+        |ed, cx| {
+            let fx = ed.open_global_search();
+            match cx.arg {
+                Some(query) => fx.or(ed.picker_type(query)),
+                None => fx,
+            }
+        },
     ),
     (
         "picker-buffers",
@@ -294,7 +298,7 @@ impl Editor {
             self.requests.push(Request::PickerMatch(job));
         }
         if let Some(mut job) = p.preview_job(shown) {
-            // Highlighted as the file would be if it were open (Stage 13e).
+            // Highlighted as the file would be if it were open.
             job.language = self.preview_language(Some(&job.path), None);
             self.requests.push(Request::PickerPreview(job));
         }
@@ -376,7 +380,7 @@ impl Editor {
             Some(mut p) => {
                 p.stop();
                 // A plugin's picker answers none, and is not kept: its
-                // answer is given (Stage 13c D5).
+                // answer is given.
                 if p.kind() == PickerKind::Plugin {
                     self.end_plugin_pick(p.id(), None);
                 } else {
@@ -401,7 +405,7 @@ impl Editor {
         self.next_picker += 1;
         p.reopened(id);
         self.picker = Some(p);
-        // Reopened now: whoever acts now owns it (DECISIONS 127).
+        // Reopened now: whoever acts now owns it.
         self.plugins.picker = self.acting();
         fx
     }
@@ -1174,13 +1178,12 @@ impl Editor {
 
     /// Where the open picker's current row previews an open document: the
     /// document, the bytes its preview shows and highlights (empty at the
-    /// place for most rows; a symbol's whole extent, so a function's
-    /// lines all show as the one picked), and the view whose options it
-    /// is drawn with (the focused view if it shows the document, else
-    /// any). A place found at an earlier revision is mapped to the current
-    /// text, as accepting it is (owner review of 12c: the preview showed
-    /// the old offset's line). `None` for a file preview, a command, or no
-    /// picker.
+    /// place for most rows; a symbol's whole extent, so a function's lines
+    /// all show as the one picked), and the view whose options it is drawn
+    /// with (the focused view if it shows the document, else any). A place
+    /// found at an earlier revision is mapped to the current text, as
+    /// accepting it is (the preview showed the old offset's line). `None`
+    /// for a file preview, a command, or no picker.
     pub fn picker_preview_place(
         &self,
     ) -> Option<(DocumentId, std::ops::Range<usize>, Option<ViewId>)> {

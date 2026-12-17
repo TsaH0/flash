@@ -4,18 +4,8 @@
 /.idea
 /.vscode
 
-# Shell and tool dotfiles that ended up in the repo root
-/.bash_profile
-/.bashrc
-/.gitconfig
-/.profile
-/.ripgreprc
-/.zprofile
-/.zshrc
-
-# Local archives
-/*.zip
-
-# Local agent settings and worktrees (including nested directories)
+# Local agent settings and worktrees
 .claude/
+
+# Nested build output
 target/

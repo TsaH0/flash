@@ -8,6 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use winit::window::Window;
 
 use crate::atlas::GlyphAtlas;
+use crate::cursor::Corners;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -23,11 +24,24 @@ pub struct QuadInstance {
     pub rect: [f32; 4],
     pub color: [f32; 4],
     pub border_color: [f32; 4],
-    /// `[radius, border_width, shadow_blur, shadow_alpha]`
+    /// `[radius, border_width, shadow_blur, shadow_alpha]`; a negative
+    /// radius marks a [`QuadInstance::polygon`].
     pub params: [f32; 4],
 }
 
 impl QuadInstance {
+    /// A filled, antialiased quadrilateral (the cursor's trail). Its
+    /// corners take the places of `rect` and `border_color`.
+    #[inline]
+    pub fn polygon([a, b, c, d]: Corners, color: [f32; 4]) -> Self {
+        Self {
+            rect: [a[0], a[1], b[0], b[1]],
+            color,
+            border_color: [c[0], c[1], d[0], d[1]],
+            params: [-1.0, 0.0, 0.0, 0.0],
+        }
+    }
+
     #[inline]
     pub fn solid(x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> Self {
         Self {
@@ -49,7 +63,10 @@ impl QuadInstance {
     }
 
     #[inline]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a quad is its geometry and colors"
+    )]
     pub fn panel(
         x: f32,
         y: f32,
@@ -69,6 +86,16 @@ impl QuadInstance {
             params: [radius, border_w, shadow_blur, shadow_alpha],
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn gui_shader_validates() {
+    use wgpu::naga::{front::wgsl, valid};
+    let module = wgsl::parse_str(include_str!("shader.wgsl")).unwrap();
+    valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
+        .validate(&module)
+        .unwrap();
 }
 
 /// One instanced textured glyph quad sampling the dynamic atlas.
@@ -416,10 +443,12 @@ impl GpuState {
     /// Renders a multi-layer frame (`layers` of `(quads, glyphs)`) in a single
     /// GPU render pass so floating overlays (picker, command line, toasts)
     /// composite cleanly over the editor canvas with minimal draw calls.
+    /// `before_present` runs only if there is a frame to present.
     pub fn render(
         &mut self,
         clear_color: [f32; 4],
         layers: &[(&[QuadInstance], &[GlyphInstance])],
+        before_present: impl FnOnce(),
     ) -> Result<(), wgpu::SurfaceError> {
         let total_quads: usize = layers.iter().map(|(q, _)| q.len()).sum();
         let total_glyphs: usize = layers.iter().map(|(_, g)| g.len()).sum();
@@ -536,6 +565,7 @@ impl GpuState {
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
+        before_present();
         frame.present();
         Ok(())
     }

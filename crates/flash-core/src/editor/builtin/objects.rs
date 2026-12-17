@@ -1,7 +1,6 @@
-//! Stage 11b-2: `m i`/`m a` (text objects, the owner's seek rule), `m m`
-//! and `[ p`/`] p`, as Helix 25.07.1's `select_textobject`,
-//! `match_brackets` and `goto_*_paragraph` (DECISIONS 079). The objects
-//! themselves are [`crate::textobject`].
+//! `m i`/`m a` (text objects, with forward seek), `m m` and `[ p`/`] p`, as
+//! Helix 25.07.1's `select_textobject`, `match_brackets` and
+//! `goto_*_paragraph`. The objects themselves are [`crate::textobject`].
 
 use std::sync::Arc;
 
@@ -12,12 +11,12 @@ use super::{Body, on_view};
 use crate::document::Revision;
 use crate::syntax::{ObjectKind, ObjectQuery, SyntaxDone, SyntaxJob};
 use crate::textobject::{self, Object, pairs, paragraph};
-use crate::{Range, Selection};
+use crate::{Context, Range, Selection};
 
-/// A tree-sitter object request waiting for the worker (Stage 11b-2). Its
-/// answer applies only if it is the latest request and the pane, its
-/// document, revision, mode and selection are still the same and focused
-/// (design §8: two panes may show one document with the same selection).
+/// A tree-sitter object request waiting for the worker. Its answer applies
+/// only if it is the latest request and the pane, its document, revision,
+/// mode and selection are still the same and focused (two panes may show
+/// one document with the same selection).
 #[derive(Debug, Clone)]
 pub(crate) struct PendingObjects {
     id: u64,
@@ -29,6 +28,15 @@ pub(crate) struct PendingObjects {
     kind: ObjectKind,
     object: &'static str,
     language: String,
+}
+
+/// `m i` and `m a`: the object the argument names, else the next key.
+fn textobject(ed: &mut Editor, cx: &Context<'_>, around: bool) -> Effects {
+    let named = cx.arg.and_then(|a| a.chars().next());
+    on_view(ed, cx, |ed, v| match named {
+        Some(ch) => ed.select_textobject(v, around, ch, cx.count()),
+        None => ed.await_textobject(v, around, cx.count),
+    })
 }
 
 impl Editor {
@@ -133,7 +141,7 @@ fn ts_object(ch: char) -> &'static str {
 impl Editor {
     /// Asks the syntax worker for `object` around or next to each range of
     /// `view` (a job with no windows), or says why not. Refused during a
-    /// macro replay, which cannot wait for the answer (owner).
+    /// macro replay, which cannot wait for the answer.
     pub(crate) fn request_objects(
         &mut self,
         view: ViewId,
@@ -350,13 +358,13 @@ pub(super) const COMMANDS: &[(&str, &str, Body)] = &[
     ),
     (
         "select-textobject-inner",
-        "Select inside the object the next key names (m i; pairs seek forward on the line).",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.await_textobject(v, false, cx.count)),
+        "Select inside the object the argument or the next key names (m i; pairs seek forward on the line).",
+        |ed, cx| textobject(ed, cx, false),
     ),
     (
         "select-textobject-around",
-        "Select around the object the next key names (m a; pairs seek forward on the line).",
-        |ed, cx| on_view(ed, cx, |ed, v| ed.await_textobject(v, true, cx.count)),
+        "Select around the object the argument or the next key names (m a; pairs seek forward on the line).",
+        |ed, cx| textobject(ed, cx, true),
     ),
     (
         "match-brackets",

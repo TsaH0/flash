@@ -1,5 +1,5 @@
-//! History memory and latency over long typing sessions (PLAN Stage 5:
-//! "measure bytes per history node over a long typing trace").
+//! History memory and latency over long typing sessions ("measure bytes per
+//! history node over a long typing trace").
 //!
 //! Each scenario drives a fresh editor on the `medium` fixture through
 //! `Editor::handle_at` with synthetic session times, and reports:

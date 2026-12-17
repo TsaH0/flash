@@ -1,5 +1,4 @@
-//! Loading, unloading and reloading plugins by name, and who may
-//! (Stage 12c T2, DECISIONS 139–142).
+//! Loading, unloading and reloading plugins by name, and who may.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -403,8 +402,8 @@ fn a_missing_file_is_reported() {
     assert_eq!(ed.message(), "plugin-load gone.luau: not found");
 }
 
-/// Owner review of 12c (C2): reloading a plugin keeps its keys' place
-/// among other plugins'.
+/// Regression: reloading a plugin keeps its keys' place among other
+/// plugins'.
 #[test]
 fn a_reload_keeps_the_plugins_key_precedence() {
     let (mut ed, _) = editor("abc");
@@ -429,8 +428,8 @@ fn a_reload_keeps_the_plugins_key_precedence() {
     );
 }
 
-/// Owner review of 12c (C9): a grant for the file a plugin was loaded
-/// from applies; the host reports the file.
+/// Regression: a grant for the file a plugin was loaded from applies; the
+/// host reports the file.
 #[test]
 fn a_plugin_loaded_from_its_granted_file_may_save() {
     let (mut ed, _) = editor("abc");

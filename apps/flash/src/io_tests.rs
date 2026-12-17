@@ -94,12 +94,12 @@ fn a_second_save_waits_for_the_first_without_a_false_conflict() {
 }
 
 #[test]
-fn review_a_deferred_save_is_written_before_exit() {
-    // Owner audit: a second save of a document waits for the first in
+fn a_deferred_save_is_written_before_exit() {
+    // Regression: a second save of a document waits for the first in
     // `deferred`, which only `complete` on the main loop promotes; exit
     // dropped it silently. `finish` completes the saves still coming, so
-    // each waiting save starts in turn (and with the first's disk state,
-    // so no false conflict).
+    // each waiting save starts in turn (and with the first's disk state, so
+    // no false conflict).
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.txt");
     fs::write(&a, "abc").unwrap();

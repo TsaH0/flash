@@ -1,6 +1,4 @@
-//! Regression tests for the Stage 11b-1 bug backlog
-//! (`docs/reviews/stage-11b-1-bug-backlog.md`), one per entry, named by
-//! its number. Each failed on `200097b`.
+//! Regression tests for editing commands, each a bug that once shipped.
 
 use std::path::PathBuf;
 
@@ -81,10 +79,10 @@ fn opens(ed: &mut Editor) -> Vec<(PathBuf, OpenTarget)> {
         .collect()
 }
 
-/// B01: two loads of one path, both started before either finished,
-/// show one document: the panes share text and history.
+/// Two loads of one path, both started before either finished, show one
+/// document: the panes share text and history.
 #[test]
-fn b01_two_pending_split_opens_share_one_document() {
+fn two_pending_split_opens_share_one_document() {
     let mut ed = Editor::new(160, 60);
     let doc = ed.open(Text::from("b.txt"), None);
     let a = ed.open_view(doc).unwrap();
@@ -120,10 +118,10 @@ fn b01_two_pending_split_opens_share_one_document() {
     assert_eq!(text(&ed, panes[0]), "B\n");
 }
 
-/// B02: `c` on whole lines and what is typed after it undo as one step
-/// (and redo as one); so does `c` on part of a line.
+/// `c` on whole lines and what is typed after it undo as one step (and redo
+/// as one); so does `c` on part of a line.
 #[test]
-fn b02_change_and_typing_are_one_undo_step() {
+fn change_and_typing_are_one_undo_step() {
     let (mut ed, v) = editor("a\nb\nc\n");
     press(&mut ed, "x c X esc");
     assert_eq!(text(&ed, v), "X\nb\nc\n");
@@ -147,10 +145,10 @@ fn b02_change_and_typing_are_one_undo_step() {
     assert_eq!(text(&ed, v), "abc");
 }
 
-/// B03: `r` on a range that splits a grapheme replaces the whole
-/// grapheme, forward and backward.
+/// `r` on a range that splits a grapheme replaces the whole grapheme,
+/// forward and backward.
 #[test]
-fn b03_replace_never_splits_a_grapheme() {
+fn replace_never_splits_a_grapheme() {
     for (anchor, head) in [(0, 1), (1, 0)] {
         let (mut ed, v) = editor("a\u{301}b");
         select(&mut ed, v, &[(anchor, head)]);
@@ -158,7 +156,7 @@ fn b03_replace_never_splits_a_grapheme() {
         assert_eq!(text(&ed, v), "xb", "{anchor}..{head}");
         assert_eq!(spans(&ed, v), [(0, 1)], "the new grapheme is selected");
     }
-    // As the backlog reproduced it: a search selects the base only.
+    // A search selects the base only.
     let (mut ed, v) = editor("a\u{301}b");
     press(&mut ed, "/ a ret");
     assert_eq!(spans(&ed, v), [(0, 1)]);
@@ -166,11 +164,11 @@ fn b03_replace_never_splits_a_grapheme() {
     assert_eq!(text(&ed, v), "xb");
 }
 
-/// Owner review 6: `a` and its combining accent selected apart (regex
-/// `.`), then `r X`: both widen to the one grapheme, the edits overlapped
-/// and `r` was refused. The grapheme is replaced once.
+/// Regression: `a` and its combining accent selected apart (regex `.`),
+/// then `r X`: both widen to the one grapheme, the edits overlapped and `r`
+/// was refused. The grapheme is replaced once.
 #[test]
-fn review_replace_with_two_selections_in_one_grapheme() {
+fn replace_with_two_selections_in_one_grapheme() {
     let (mut ed, v) = editor("a\u{301}b");
     select(&mut ed, v, &[(0, 1), (1, 3)]);
     press(&mut ed, "r X");
@@ -179,10 +177,9 @@ fn review_replace_with_two_selections_in_one_grapheme() {
     assert_eq!(text(&ed, v), "a\u{301}b");
 }
 
-/// B04: insert `C-u` with cursors whose deletions overlap deletes their
-/// union.
+/// Insert `C-u` with cursors whose deletions overlap deletes their union.
 #[test]
-fn b04_overlapping_insert_deletions_merge() {
+fn overlapping_insert_deletions_merge() {
     let (mut ed, v) = editor("one two three");
     press(&mut ed, "i");
     ed.set_selection(
@@ -195,10 +192,10 @@ fn b04_overlapping_insert_deletions_merge() {
     assert_eq!(ed.message(), "");
 }
 
-/// B05: `z k` keeps a cursor that is still visible on the bottom row
-/// where it is.
+/// `z k` keeps a cursor that is still visible on the bottom row where it
+/// is.
 #[test]
-fn b05_scroll_up_keeps_a_visible_cursor_on_the_bottom_row() {
+fn scroll_up_keeps_a_visible_cursor_on_the_bottom_row() {
     let s: String = (0..20).map(|i| format!("line{i}\n")).collect();
     let start = |i: usize| -> usize { (0..i).map(|j| format!("line{j}\n").len()).sum() };
     let mut ed = Editor::new(80, 5);
@@ -217,10 +214,10 @@ fn b05_scroll_up_keeps_a_visible_cursor_on_the_bottom_row() {
     assert_eq!(spans(&ed, v), [(start(3), start(3) + 1)]);
 }
 
-/// B06: `g n`/`g p` follow opening order, also after a document's slot
-/// is reused.
+/// `g n`/`g p` follow opening order, also after a document's slot is
+/// reused.
 #[test]
-fn b06_buffer_cycle_follows_opening_order() {
+fn buffer_cycle_follows_opening_order() {
     let mut ed = Editor::new(80, 24);
     let a = ed.open(Text::from("A"), None);
     let b = ed.open(Text::from("B"), None);
@@ -242,10 +239,10 @@ fn b06_buffer_cycle_follows_opening_order() {
     let _ = va;
 }
 
-/// B07: a line-wise paste after an unterminated last line starts its
-/// own line, with LF and CRLF.
+/// A line-wise paste after an unterminated last line starts its own line,
+/// with LF and CRLF.
 #[test]
-fn b07_linewise_paste_after_an_unterminated_last_line() {
+fn linewise_paste_after_an_unterminated_last_line() {
     let (mut ed, v) = editor("one\nlast");
     press(&mut ed, "x y g e p");
     assert_eq!(text(&ed, v), "one\nlast\none\n");
@@ -259,9 +256,9 @@ fn b07_linewise_paste_after_an_unterminated_last_line() {
     assert_eq!(text(&ed, v), "one\nlast\none\n");
 }
 
-/// B08: `R` skips empty ranges before taking the next piece.
+/// `R` skips empty ranges before taking the next piece.
 #[test]
-fn b08_replace_with_yanked_skips_empty_ranges() {
+fn replace_with_yanked_skips_empty_ranges() {
     let (mut ed, v) = editor("xc");
     min_grapheme_off(&mut ed);
     ed.write_register('"', vec!["a".into(), "b".into()])
@@ -271,9 +268,9 @@ fn b08_replace_with_yanked_skips_empty_ranges() {
     assert_eq!(text(&ed, v), "xa");
 }
 
-/// B09: `A-u` and `A-U` report one document change per history move.
+/// `A-u` and `A-U` report one document change per history move.
 #[test]
-fn b09_history_by_time_reports_each_move_once() {
+fn history_by_time_reports_each_move_once() {
     use std::cell::Cell;
     use std::rc::Rc;
     let (mut ed, _v) = editor("abc");
@@ -295,9 +292,9 @@ fn b09_history_by_time_reports_each_move_once() {
     assert_eq!(changes.get(), 2, "A-U");
 }
 
-/// B10: a count and a named register both reach `p`, in either order.
+/// A count and a named register both reach `p`, in either order.
 #[test]
-fn b10_count_and_register_are_both_prefixes() {
+fn count_and_register_are_both_prefixes() {
     for keys in ["\" a 2 p", "2 \" a p"] {
         let (mut ed, v) = editor("ab");
         ed.write_register('a', vec!["a".into()]).unwrap();
@@ -308,10 +305,10 @@ fn b10_count_and_register_are_both_prefixes() {
     }
 }
 
-/// B11: a selected register does not carry into another pane, nor past
-/// an unbound key.
+/// A selected register does not carry into another pane, nor past an
+/// unbound key.
 #[test]
-fn b11_a_selected_register_belongs_to_its_pane() {
+fn a_selected_register_belongs_to_its_pane() {
     let mut ed = Editor::new(80, 24);
     ed.write_register('a', vec!["a".into()]).unwrap();
     ed.write_register('"', vec!["b".into()]).unwrap();
@@ -333,10 +330,10 @@ fn b11_a_selected_register_belongs_to_its_pane() {
     assert_eq!(text(&ed, v), "XbYZ", "unbound key");
 }
 
-/// B12: a find that matches a combining mark lands on its whole
-/// grapheme, backward, forward and in select mode.
+/// A find that matches a combining mark lands on its whole grapheme,
+/// backward, forward and in select mode.
 #[test]
-fn b12_find_lands_on_the_containing_grapheme() {
+fn find_lands_on_the_containing_grapheme() {
     // x a ◌́ b: the mark is bytes 2..4.
     let (mut ed, v) = editor("xa\u{301}b");
     select(&mut ed, v, &[(4, 5)]);
@@ -365,9 +362,9 @@ fn b12_find_lands_on_the_containing_grapheme() {
     assert_eq!(ranges(&ed, v), [(5, 1)]);
 }
 
-/// B13: a register write that is refused leaves the search as it was.
+/// A register write that is refused leaves the search as it was.
 #[test]
-fn b13_a_refused_search_register_write_keeps_the_search() {
+fn a_refused_search_register_write_keeps_the_search() {
     let (mut ed, v) = editor("first second");
     press(&mut ed, "/ f i r s t ret");
     assert_eq!(ed.search_pattern(), "first");
@@ -381,10 +378,9 @@ fn b13_a_refused_search_register_write_keeps_the_search() {
     );
 }
 
-/// B15: an ambiguous `f` (beside a user's `f z` chord) still finds the
-/// next key.
+/// An ambiguous `f` (beside a user's `f z` chord) still finds the next key.
 #[test]
-fn b15_an_ambiguous_find_takes_the_next_key() {
+fn an_ambiguous_find_takes_the_next_key() {
     let mut ed = Editor::new(80, 24);
     ed.load_config("test", Some("[keys.normal]\n\"f z\" = \"collapse\"\n"));
     assert_eq!(ed.config_errors(), []);
@@ -400,11 +396,11 @@ fn b15_an_ambiguous_find_takes_the_next_key() {
     assert_eq!(spans(&ed, v), [(6, 7)]);
 }
 
-/// Owner audit: an ambiguous `l` (beside a user's `l z` chord) never
-/// moved without another key. Once the sequence timeout passes, the
-/// editor's deadline fires it.
+/// Regression: an ambiguous `l` (beside a user's `l z` chord) never moved
+/// without another key. Once the sequence timeout passes, the editor's
+/// deadline fires it.
 #[test]
-fn review_an_ambiguous_prefix_fires_at_its_timeout() {
+fn an_ambiguous_prefix_fires_at_its_timeout() {
     let mut ed = Editor::new(80, 24);
     ed.load_config("test", Some("[keys.normal]\n\"l z\" = \"collapse\"\n"));
     assert_eq!(ed.config_errors(), []);
@@ -421,10 +417,10 @@ fn review_an_ambiguous_prefix_fires_at_its_timeout() {
     assert_eq!(ed.deadline(), None);
 }
 
-/// B16, B17, B21, B24: `C-a`/`C-x` on large, separated and padded
-/// integers, and with a count wider than `i64`.
+/// `C-a`/`C-x` on large, separated and padded integers, and with a count
+/// wider than `i64`.
 #[test]
-fn b16_b17_b21_b24_integer_edge_cases() {
+fn integer_edge_cases() {
     let cases = [
         (
             "0xffffffffffffffffffffffffffffffff",
@@ -452,10 +448,9 @@ fn b16_b17_b21_b24_integer_edge_cases() {
     }
 }
 
-/// B18: `&` measures columns after earlier padding, where a tab may
-/// absorb it.
+/// `&` measures columns after earlier padding, where a tab may absorb it.
 #[test]
-fn b18_align_measures_columns_after_padding() {
+fn align_measures_columns_after_padding() {
     let (mut ed, v) = editor("a\tX\n  b   Y");
     select(&mut ed, v, &[(0, 1), (2, 3), (6, 7), (10, 11)]);
     press(&mut ed, "&");
@@ -468,13 +463,13 @@ fn b18_align_measures_columns_after_padding() {
     assert_eq!(crate::width::display_column(&t, y, tab).unwrap(), 6);
 }
 
-/// Owner review 6: `&` over `\ta` and `\tbb` (the selections start
-/// before the tabs) added 128 spaces to each line and left the heads a
-/// column apart, with no error: padding before a tab only moves it from
-/// stop to stop, so one line's head can be at 4, 8, … and the other's at
-/// 5, 9, …. Alignment that cannot settle changes nothing and says so.
+/// Regression: `&` over `\ta` and `\tbb` (the selections start before the
+/// tabs) added 128 spaces to each line and left the heads a column apart,
+/// with no error: padding before a tab only moves it from stop to stop, so
+/// one line's head can be at 4, 8, … and the other's at 5, 9, …. Alignment
+/// that cannot settle changes nothing and says so.
 #[test]
-fn review_align_that_cannot_settle_changes_nothing() {
+fn align_that_cannot_settle_changes_nothing() {
     let (mut ed, v) = editor("\ta\n\tbb\n");
     select(&mut ed, v, &[(0, 2), (3, 6)]);
     press(&mut ed, "&");
@@ -482,19 +477,18 @@ fn review_align_that_cannot_settle_changes_nothing() {
     assert!(ed.message().contains("cannot align"), "{}", ed.message());
 }
 
-/// B19: `&` pads each row by its own selections when a middle row has
-/// fewer.
+/// `&` pads each row by its own selections when a middle row has fewer.
 #[test]
-fn b19_align_keeps_each_rows_own_padding() {
+fn align_keeps_each_rows_own_padding() {
     let (mut ed, v) = editor("a     X\n b\nc   Y");
     select(&mut ed, v, &[(0, 1), (6, 7), (9, 10), (11, 12), (15, 16)]);
     press(&mut ed, "&");
     assert_eq!(text(&ed, v), " a     X\n b\n c     Y");
 }
 
-/// B20: yank and paste keep a lone carriage return.
+/// Yank and paste keep a lone carriage return.
 #[test]
-fn b20_paste_keeps_a_lone_carriage_return() {
+fn paste_keeps_a_lone_carriage_return() {
     let (mut ed, v) = editor("a\rb\n");
     press(&mut ed, "x y");
     assert_eq!(ed.register(), ["a\rb\n"]);
@@ -513,9 +507,9 @@ fn b20_paste_keeps_a_lone_carriage_return() {
     assert_eq!(text(&ed, v), "x\nq\n");
 }
 
-/// B22: a chord nested in sticky `Z` returns to the sticky layer.
+/// A chord nested in sticky `Z` returns to the sticky layer.
 #[test]
-fn b22_a_nested_chord_returns_to_sticky_z() {
+fn a_nested_chord_returns_to_sticky_z() {
     let mut ed = Editor::new(80, 24);
     ed.load_config("test", Some("[keys.normal]\n\"Z x q\" = \"move-right\"\n"));
     assert_eq!(ed.config_errors(), []);
@@ -535,9 +529,9 @@ fn b22_a_nested_chord_returns_to_sticky_z() {
     assert_eq!(spans(&ed, v), [(3, 4)], "normal mode again");
 }
 
-/// B23: `g f` expands `~` to the home directory the frontend gave.
+/// `g f` expands `~` to the home directory the frontend gave.
 #[test]
-fn b23_goto_file_expands_the_home_directory() {
+fn goto_file_expands_the_home_directory() {
     let (mut ed, v) = editor("~/notes.txt");
     ed.set_home_dir(Some(PathBuf::from("/home/u")));
     select(&mut ed, v, &[(3, 4)]);
@@ -558,9 +552,9 @@ fn b23_goto_file_expands_the_home_directory() {
     assert_eq!(paths, [PathBuf::from("~/notes.txt")]);
 }
 
-/// B25: `C` copies a point as a point at the same column.
+/// `C` copies a point as a point at the same column.
 #[test]
-fn b25_copying_a_point_keeps_a_point() {
+fn copying_a_point_keeps_a_point() {
     let (mut ed, v) = editor("ab\ncd");
     min_grapheme_off(&mut ed);
     select(&mut ed, v, &[(1, 1)]);
@@ -570,10 +564,10 @@ fn b25_copying_a_point_keeps_a_point() {
     assert_eq!(text(&ed, v), "ab\ncd", "deleting points deletes nothing");
 }
 
-/// B26: another pane's mode change keeps the focused pane's pending
-/// find; the focused pane's own change still cancels it.
+/// Another pane's mode change keeps the focused pane's pending find; the
+/// focused pane's own change still cancels it.
 #[test]
-fn b26_a_background_mode_change_keeps_a_pending_find() {
+fn a_background_mode_change_keeps_a_pending_find() {
     let mut ed = Editor::new(80, 24);
     let d2 = ed.open(Text::from("other"), None);
     let b = ed.open_view(d2).unwrap();
@@ -599,10 +593,10 @@ fn b26_a_background_mode_change_keeps_a_pending_find() {
     );
 }
 
-/// B27: `n`/`N` repeat the search `count` times, wrapping, adding in
-/// select mode, and through background searches.
+/// `n`/`N` repeat the search `count` times, wrapping, adding in select
+/// mode, and through background searches.
 #[test]
-fn b27_search_repeats_take_a_count() {
+fn search_repeats_take_a_count() {
     let (mut ed, v) = editor("x x x x");
     press(&mut ed, "/ x ret");
     assert_eq!(spans(&ed, v), [(2, 3)]);
@@ -623,7 +617,7 @@ fn b27_search_repeats_take_a_count() {
 }
 
 #[test]
-fn b27_counted_repeats_through_background_searches() {
+fn counted_repeats_through_background_searches() {
     let n = find::INLINE_MAX / 2 + 8;
     let s = "x ".repeat(n);
     let (mut ed, v) = editor(&s);
@@ -656,10 +650,10 @@ fn b27_counted_repeats_through_background_searches() {
     assert_eq!(spans(&ed, v), [(8, 9)]);
 }
 
-/// B28: `" x n` searches for register `x`'s pattern, without changing
-/// the current search; a bad pattern does not jump.
+/// `" x n` searches for register `x`'s pattern, without changing the
+/// current search; a bad pattern does not jump.
 #[test]
-fn b28_repeat_search_uses_the_selected_register() {
+fn repeat_search_uses_the_selected_register() {
     let (mut ed, v) = editor("p q p q");
     select(&mut ed, v, &[(0, 1)]);
     press(&mut ed, "\" a y / q ret");
@@ -675,9 +669,9 @@ fn b28_repeat_search_uses_the_selected_register() {
     assert!(ed.message().contains("invalid regex"), "{}", ed.message());
 }
 
-/// B29: a whole buffer cycle keeps the view and its cursor.
+/// A whole buffer cycle keeps the view and its cursor.
 #[test]
-fn b29_a_full_buffer_cycle_keeps_the_view() {
+fn a_full_buffer_cycle_keeps_the_view() {
     let mut ed = Editor::new(80, 24);
     let a = ed.open(Text::from("hello"), None);
     let _b = ed.open(Text::from("world"), None);

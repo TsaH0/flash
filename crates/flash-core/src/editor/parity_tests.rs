@@ -1,9 +1,9 @@
-//! Stage 11b: the parity table test (design §5; plan 11b-1).
+//! The parity table test.
 //!
 //! The manifest (`docs/reference/helix-25.07.1/parity.tsv`) has one row
 //! per binding of Helix 25.07.1's default keymap, plus Flash-only and
 //! removed rows. This test parses the pinned keymap itself, expanding it
-//! as `expand.py` does, and checks the manifest and Flash's default
+//! into key sequences, and checks the manifest and Flash's default
 //! keymap against it. It only checks wiring: behaviour tests carry the
 //! weight, and a row counts as ready only when one of them claims it with
 //! `test_keys::covers`, which proves the keys were pressed.
@@ -16,13 +16,6 @@ use super::*;
 const MANIFEST: &str = include_str!("../../../../docs/reference/helix-25.07.1/parity.tsv");
 const HELIX: &str = include_str!("../../../../docs/reference/helix-25.07.1/keymap-default.rs.txt");
 
-/// The gates whose S, E, P and F rows must all be ready: bound to their
-/// target and claimed by a behaviour test (Stage 11b-1 Task 6 replaced
-/// the per-task target list with the manifest's gate column; 11b-2 Task
-/// 6 added its own gate; 11c-1 Task 3 the runner's, whose rows its tasks
-/// claim as they bind them; 11c-2 Task 2 the pickers', likewise).
-const GATE: &[&str] = &["11b-1", "11b-2", "11c-1", "11c-2"];
-
 /// One manifest row.
 #[derive(Debug, Clone)]
 struct Row {
@@ -31,7 +24,6 @@ struct Row {
     helix: String,
     class: char,
     target: String,
-    gate: String,
 }
 
 fn manifest() -> Vec<Row> {
@@ -40,7 +32,7 @@ fn manifest() -> Vec<Row> {
         .filter(|l| !l.starts_with('#') && !l.is_empty())
         .map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            assert_eq!(f.len(), 8, "manifest row {l:?}");
+            assert_eq!(f.len(), 6, "manifest row {l:?}");
             Row {
                 mode: match f[0] {
                     "normal" => "normal",
@@ -52,7 +44,6 @@ fn manifest() -> Vec<Row> {
                 helix: f[2].to_owned(),
                 class: f[3].chars().next().unwrap(),
                 target: f[4].to_owned(),
-                gate: f[6].to_owned(),
             }
         })
         .collect()
@@ -86,7 +77,7 @@ fn resolve(ed: &Editor, mode: &str, keys: &str) -> Option<String> {
     })
 }
 
-// ---- The pinned keymap, expanded as expand.py does ----
+// ---- The pinned keymap, expanded ----
 
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
@@ -100,7 +91,7 @@ enum Tok {
     Ident(String),
 }
 
-/// The tokens `expand.py`'s regex finds; anything else is skipped.
+/// The tokens of a keymap literal; anything else is skipped.
 fn tokens(src: &str) -> Vec<Tok> {
     let b = src.as_bytes();
     let mut out = Vec::new();
@@ -404,6 +395,8 @@ fn deferred_and_removed_keys_are_unbound() {
     );
 }
 
+/// Every S, E, P and F row is bound to its target and claimed by a behaviour
+/// test.
 #[test]
 fn rows_report_their_state() {
     let ed = Editor::new(80, 24);
@@ -413,9 +406,6 @@ fn rows_report_their_state() {
         .iter()
         .filter(|r| matches!(r.class, 'S' | 'E' | 'P' | 'F'))
     {
-        if !GATE.contains(&r.gate.as_str()) {
-            continue;
-        }
         let state = match resolve(&ed, r.mode, &r.keys) {
             Some(c) if c == r.target => {
                 if claims.contains(&(r.mode.to_owned(), r.keys.clone())) {
@@ -426,10 +416,7 @@ fn rows_report_their_state() {
             Some(c) => format!("old: {c}"),
             None => "unbound".to_owned(),
         };
-        not_ready.push(format!(
-            "{} {} ({}, gate {}): {state}",
-            r.mode, r.keys, r.target, r.gate
-        ));
+        not_ready.push(format!("{} {} ({}): {state}", r.mode, r.keys, r.target));
     }
     assert!(
         not_ready.is_empty(),
@@ -449,18 +436,4 @@ fn claims_name_real_rows() {
         unknown.is_empty(),
         "claims of rows the manifest lacks: {unknown:?}"
     );
-}
-
-/// A later gate's rows are not claimed yet: a claim means a behaviour
-/// test pressed the key, and their targets are not built.
-#[test]
-fn later_gates_are_not_claimed() {
-    let claims = claims();
-    let early: Vec<String> = manifest()
-        .iter()
-        .filter(|r| matches!(r.class, 'S' | 'E' | 'P' | 'F') && !GATE.contains(&r.gate.as_str()))
-        .filter(|r| claims.contains(&(r.mode.to_owned(), r.keys.clone())))
-        .map(|r| format!("{} {} (gate {})", r.mode, r.keys, r.gate))
-        .collect();
-    assert!(early.is_empty(), "claimed before their gate: {early:?}");
 }

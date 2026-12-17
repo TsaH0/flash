@@ -1,7 +1,7 @@
 //! Helix 25.07.1's own tests for text objects, pairs and paragraph moves
-//! (`core-textobject.rs.txt`, `core-movement.rs.txt`), translated to byte
-//! offsets, plus the owner's seek rule (Stage 11b-2, DECISIONS 079).
-//! Cases where the seek rule changes Helix's answer say so.
+//! (`helix-core/src/textobject.rs`, `helix-core/src/movement.rs`),
+//! translated to byte offsets, plus the seek rule. Cases where the seek
+//! rule changes Helix's answer say so.
 
 use super::pairs::{PairError, find_nth_pairs_pos, matching_bracket};
 use super::paragraph::{next_paragraph, prev_paragraph};
@@ -575,9 +575,9 @@ fn helix_paragraph_moves() {
     }
 }
 
-/// Review of `8fb3eda`: `seek_bracket` searched forward from each opener
-/// on the line in turn, quadratic in unmatched openers (16 000 `(` took
-/// 140 ms in release). One pass with a stack finds the same pair.
+/// Regression: `seek_bracket` searched forward from each opener on the line
+/// in turn, quadratic in unmatched openers (16 000 `(` took 140 ms in
+/// release). One pass with a stack finds the same pair.
 mod seek_bracket_one_pass {
     use super::super::{seek_bracket, seek_bracket_by_search};
     use crate::Text;
@@ -622,10 +622,10 @@ mod seek_bracket_one_pass {
     }
 }
 
-/// Review of `411cae1`: the closest-pair search (`m i m`, `m d m`) ran a
-/// backward search per unmatched close, quadratic (32 000 `)` took 1.6 s
-/// in release). The searches now share results; this checks it against
-/// the old one.
+/// Regression: the closest-pair search (`m i m`, `m d m`) ran a backward
+/// search per unmatched close, quadratic (32 000 `)` took 1.6 s in
+/// release). The searches now share results; this checks it against the old
+/// one.
 mod closest_pairs_shared_searches {
     use super::super::pairs::{find_nth_closest_pairs, find_nth_closest_pairs_by_search};
     use crate::{Range, Text};
@@ -683,12 +683,11 @@ mod closest_pairs_shared_searches {
     }
 }
 
-/// Review of `c084354` (Medium): a counted paragraph object kept looping
-/// after the text's end (`100000000 m i p` took 54 ms in release and
-/// gave `m i p`'s range). It stops once there is nothing left: even the
-/// largest count ends at once.
+/// Regression: a counted paragraph object kept looping after the text's end
+/// (`100000000 m i p` took 54 ms in release and gave `m i p`'s range). It
+/// stops once there is nothing left: even the largest count ends at once.
 #[test]
-fn review_a_huge_paragraph_count_stops_at_the_end() {
+fn a_huge_paragraph_count_stops_at_the_end() {
     for s in ["abc\n", "a\n\nb\n\nc", ""] {
         let text = Text::from(s);
         for object in [Object::Inside, Object::Around] {

@@ -1,7 +1,6 @@
-//! The plugin host in the app (Stage 12c, DECISIONS 141–144): the init
-//! script, the plugin requests, the limits, the collector; and (Stage
-//! 13a-2) the bundled plugins, lazy until first used, and packages read
-//! from directories.
+//! The plugin host in the app: the init script, the plugin requests, the
+//! limits, the collector; and the bundled plugins, lazy until first used,
+//! and packages read from directories.
 //!
 //! The VM is made only when something is loaded: with no init script,
 //! no `plugin-load` and no bundled plugin used, Flash runs without one.
@@ -47,8 +46,7 @@ pub fn init_path_from(
 
 /// The plugin folder: `$XDG_CONFIG_HOME/flash/plugins`, else
 /// `$HOME/.config/flash/plugins`. A bundled plugin's package there,
-/// `<folder>/<name>/`, is run instead of the compiled-in one (owner
-/// 2026-12-03, DECISIONS 178).
+/// `<folder>/<name>/`, is run instead of the compiled-in one.
 pub fn plugin_dir() -> Option<PathBuf> {
     plugin_dir_from(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))
 }
@@ -61,7 +59,7 @@ pub fn plugin_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<
         .or_else(|| nonempty(home).map(|h| h.join(".config/flash/plugins")))
 }
 
-/// The plugin limits the options set (DECISIONS 143).
+/// The plugin limits the options set.
 pub fn limits_from(editor: &Editor) -> Limits {
     let int = |id: OptionId, default: i64| match editor.option(id, None) {
         Some(OptionValue::Int(n)) => n,
@@ -81,30 +79,29 @@ pub struct Plugins {
     host: Option<Host>,
     /// Every source read, in order: the init script's, then each plugin
     /// file's (its canonical path), with its content hash: a trace's
-    /// fingerprint (owner review of 12c).
+    /// fingerprint.
     loaded: Vec<(String, u64)>,
     /// The limits the host last had set.
     applied: Option<Limits>,
-    /// The bundled plugins not disabled (Stage 13a-2).
+    /// The bundled plugins not disabled.
     lazy: Vec<Lazy>,
     /// Whether they were registered.
     registered: bool,
-    /// Home, start and trash directories for plugin files (Stage 13a-2),
-    /// read from the environment once.
+    /// Home, start and trash directories for plugin files, read from the
+    /// environment once.
     places: Option<crate::files::Places>,
-    /// Plugin programs on their threads (Stage 13b); none: run at once,
-    /// here (a replay, a test).
+    /// Plugin programs on their threads; none: run at once, here (a replay,
+    /// a test).
     procs: Option<crate::procs::Procs>,
     /// Programs found on `PATH`, by name (looked up once).
     which: HashMap<String, Option<PathBuf>>,
-    /// Long-lived plugin programs (Stage 13b); none: `ed:spawn` is
-    /// refused (a replay, a test without one).
+    /// Long-lived plugin programs; none: `ed:spawn` is refused (a replay, a
+    /// test without one).
     jobs: Option<crate::procs::Jobs>,
-    /// File watches (Stage 13d); none: `ed:watch` fails (a replay, a test
-    /// without one).
+    /// File watches; none: `ed:watch` fails (a replay, a test without one).
     watcher: Option<crate::watch::Watcher>,
-    /// Plugin terminals (Stage 13d-2); none: `ed:terminal` fails (a
-    /// replay, a test without them).
+    /// Plugin terminals; none: `ed:terminal` fails (a replay, a test
+    /// without them).
     terminals: Option<crate::terminals::Terminals>,
     /// `path.shell()`, if not `$SHELL` (tests).
     shell: Option<String>,
@@ -188,8 +185,8 @@ impl Plugins {
     }
 
     /// Runs the init script at `path` as plugin `init`, if it exists. A
-    /// failure is the editor's message; the editor goes on (§2.11). The
-    /// plugins it asks for are queued as requests, served next.
+    /// failure is the editor's message; the editor goes on. The plugins it
+    /// asks for are queued as requests, served next.
     pub fn load_init(&mut self, editor: &mut Editor, path: Option<&Path>) -> Effects {
         // The bundled plugins' stubs first: the init script may run them,
         // or load a plugin of the same name in their place.
@@ -244,8 +241,8 @@ impl Plugins {
                 _ => {}
             }
         }
-        // A plugin loaded under a bundled one's name replaces it (design
-        // §1): the stub, or the bundled plugin itself, goes first.
+        // A plugin loaded under a bundled one's name replaces it: the stub,
+        // or the bundled plugin itself, goes first.
         let name = match &op {
             PluginOp::Load { path } => {
                 let name = path
@@ -258,7 +255,7 @@ impl Plugins {
             PluginOp::Unload { name } | PluginOp::Reload { name } => name.clone(),
             _ => String::new(),
         };
-        // Its programs go with it (Stage 13b): killed once it is gone.
+        // Its programs go with it: killed once it is gone.
         let before = self.host.as_ref().and_then(|h| h.owner(&name));
         let read = std::cell::RefCell::new(Vec::new());
         let fx = match self.ensure(editor) {
@@ -457,7 +454,7 @@ impl Plugins {
             }
         }
         // An override: its first run loads the plugin, whose own override
-        // then runs (Stage 13e).
+        // then runs.
         for (command, doc) in &self.lazy[i].manifest.overrides {
             let (plugin, cmd) = (name.to_owned(), command.clone());
             let body =
@@ -466,7 +463,7 @@ impl Plugins {
                 fx = fx.or(editor.notify(format_args!("bundled {name}: {command}: {e}")));
             }
         }
-        // An event trigger: the first such event loads it (Stage 13c).
+        // An event trigger: the first such event loads it.
         if !self.lazy[i].manifest.events.is_empty() {
             let plugin = name.to_owned();
             let body = move |ed: &mut Editor, _: &[flash_core::EditorEvent]| {
@@ -551,10 +548,13 @@ impl Plugins {
     }
 
     /// A stub ran: loads its plugin (if it is not loaded yet), then runs
-    /// the command it stood for with the stub's context.
-    /// The command runs as `by`, who ran the stub (review of 13e: a stub
-    /// of an override of a core command must not run it as the editor).
-    #[allow(clippy::too_many_arguments)]
+    /// the command it stood for with the stub's context. The command runs
+    /// as `by`, who ran the stub (a stub of an override of a core command
+    /// must not run it as the editor).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of the stub's request"
+    )]
     fn activate(
         &mut self,
         editor: &mut Editor,
@@ -780,10 +780,9 @@ impl Plugins {
         self.places = Some(places);
     }
 
-    /// Serves a plugin task's file operation or open (Stage 13a-2):
-    /// files on `worker` (or here, at once, without one: a replay, a
-    /// test), opens through the plugin's `open:` grants. The answer goes
-    /// to the host for `ticket`.
+    /// Serves a plugin task's file operation or open: files on `worker` (or
+    /// here, at once, without one: a replay, a test), opens through the
+    /// plugin's `open:` grants. The answer goes to the host for `ticket`.
     pub fn serve_io(
         &mut self,
         editor: &mut Editor,
@@ -812,7 +811,9 @@ impl Plugins {
             flash_core::PluginIoOp::Run(job) => {
                 let checked = crate::procs::check(editor, by, *job, &places, &mut self.which);
                 match (checked, &self.procs) {
-                    (Err(e), _) => self.deliver_for(editor, by, ticket, flash_core::IoAnswer::Run(Err(e))),
+                    (Err(e), _) => {
+                        self.deliver_for(editor, by, ticket, flash_core::IoAnswer::Run(Err(e)))
+                    }
                     (Ok(run), Some(procs)) => {
                         if let Err(now) = procs.submit(by, ticket, run) {
                             self.deliver_for(editor, by, ticket, flash_core::IoAnswer::Run(now));
@@ -974,9 +975,9 @@ impl Plugins {
         }
     }
 
-    /// Starts `job` for `by` (Stage 13d D2): its `net:` grant checked,
-    /// then curl on the program threads (or here, at once, without them).
-    /// `Some` is the answer to give now (a refusal, or the run done here).
+    /// Starts `job` for `by`: its `net:` grant checked, then curl on the
+    /// program threads (or here, at once, without them). `Some` is the
+    /// answer to give now (a refusal, or the run done here).
     fn start_http(
         &mut self,
         editor: &Editor,
@@ -1098,10 +1099,9 @@ impl Plugins {
     }
 
     /// Applies the limit options if they changed since they were last
-    /// applied: called after every event's requests, so a `:set` applies
-    /// at once, as a config reload does (owner audit 2026-11-29; before,
-    /// only `:config-reload` applied them). Three option reads when
-    /// nothing changed.
+    /// applied: called after every event's requests, so a `:set` applies at
+    /// once, as a config reload does (before, only `:config-reload` applied
+    /// them). Three option reads when nothing changed.
     pub fn sync_limits(&mut self, editor: &Editor) {
         if let Some(host) = &mut self.host {
             let limits = limits_from(editor);
@@ -1114,7 +1114,7 @@ impl Plugins {
 
     /// Keeps plugins' start directory (`path.start()`, `.` in grants, a
     /// run's default `cwd`) on the editor's working directory: after a
-    /// `:cd`, a terminal or a formatter starts there (owner 2026-12-02).
+    /// `:cd`, a terminal or a formatter starts there.
     pub fn sync_working_dir(&mut self, editor: &Editor) {
         let Some(dir) = editor.working_dir() else {
             return;
@@ -1127,7 +1127,7 @@ impl Plugins {
         self.set_places(places);
     }
 
-    /// The resumes of one frame together, at most (design §3).
+    /// The resumes of one frame together, at most.
     pub const FRAME_BUDGET: Duration = Duration::from_millis(2);
 
     /// Once a frame, before drawing: answers delivered, fired timers run,
@@ -1142,7 +1142,7 @@ impl Plugins {
         // What scripts asked of their jobs, before their next callbacks;
         // a job's spawn not served yet keeps them for when it starts.
         self.apply_job_ops();
-        // Watches cancelled from Luau stop (Stage 13d).
+        // Watches cancelled from Luau stop.
         if let (Some(host), Some(watcher)) = (&mut self.host, &self.watcher) {
             for id in host.take_unwatched() {
                 watcher.remove(id);
@@ -1165,8 +1165,7 @@ impl Plugins {
         editor.has_plugin_work() || self.host.as_ref().is_some_and(Host::has_ready)
     }
 
-    /// One incremental collection step, if a VM exists (after each frame,
-    /// DECISIONS 144).
+    /// One incremental collection step, if a VM exists (after each frame).
     pub fn gc_step(&self) {
         if let Some(host) = &self.host {
             host.gc_step();
@@ -1208,5 +1207,5 @@ impl Plugins {
 }
 
 #[cfg(test)]
-#[path = "plugins_tests.rs"]
+#[path = "plugins_tests/mod.rs"]
 mod tests;

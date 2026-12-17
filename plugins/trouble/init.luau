@@ -1,8 +1,8 @@
--- Trouble (Stage 13e D3): a bottom dock listing diagnostics (of every
--- file a pane shows, or of the focused buffer), the focused buffer's
--- symbols, or its TODOs. `ret` goes to an item, `p` shows it and stays,
--- `r` reads the list again, `q`/`esc` closes. The list follows edits,
--- panes opening or closing and new diagnostics, 200 ms after the last.
+-- Trouble: a bottom dock listing diagnostics (of every file a pane shows,
+-- or of the focused buffer), the focused buffer's symbols, or its TODOs.
+-- `ret` goes to an item, `p` shows it and stays, `r` reads the list again,
+-- `q`/`esc` closes. The list follows edits, panes opening or closing and
+-- new diagnostics, 200 ms after the last.
 
 local ed = ...
 local scan = require("./scan")
@@ -202,7 +202,7 @@ local function refresh(ed)
     ed:task(function(ed)
         local rows = collect(ed)
         -- The list asked for changed while the server answered (symbols
-        -- wait for it): this answer is the old list's (review of 13e).
+        -- wait for it): this answer is the old list's.
         if S.mode == nil or S.mode ~= mode or S.source ~= source then
             return
         end
@@ -248,8 +248,7 @@ local function toggle(ed, mode)
             size = "30%",
             title = TITLES[mode],
             panes = { { buffer = S.buf } },
-            -- The symbols list leaves the focus where it was (as the
-            -- owner's `focus=false`).
+            -- The symbols list leaves the focus where it was.
             focus = mode ~= "symbols" and 1 or nil,
         })
         ed:set("cursor-line", true, ed:panel_pane(S.panel, 1))

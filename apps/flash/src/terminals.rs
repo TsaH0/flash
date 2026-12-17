@@ -1,8 +1,8 @@
-//! Plugin terminals (Stage 13d-2 D8): per terminal buffer, a
-//! `rio-vt` emulator, a pseudo-terminal (`teletypewriter`), and its reader
-//! thread (`rio_vt::performer::Machine`). The core holds only a [`TermScreen`]
-//! per buffer; [`Terminals::refresh`] copies the emulator's visible grid into
-//! it, once a frame, for the terminals that drew since.
+//! Plugin terminals: per terminal buffer, a `rio-vt` emulator, a
+//! pseudo-terminal (`teletypewriter`), and its reader thread
+//! (`rio_vt::performer::Machine`). The core holds only a [`TermScreen`] per
+//! buffer; [`Terminals::refresh`] copies the emulator's visible grid into it,
+//! once a frame, for the terminals that drew since.
 //!
 //! - **Wakes:** the reader thread asks the main loop to look at most once
 //!   between two refreshes ([`TermMsg::Wakeup`]); the program's answers
@@ -13,8 +13,8 @@
 //! - **Kill** (the buffer closed, `ed:terminal_kill`, an unload): SIGHUP
 //!   to the program's process group, SIGKILL after [`KILL_GRACE`] if it is
 //!   still there. The exit is reported as any other.
-//! - **Not here** *(13d calls)*: scrollback (none is kept), the mouse,
-//!   the clipboard (OSC 52), colour queries (OSC 4/10/11).
+//! - **Not supported**: scrollback (none is kept), the mouse, the clipboard
+//!   (OSC 52), colour queries (OSC 4/10/11).
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -409,7 +409,7 @@ impl Terminals {
     /// Copies the screens of the terminals that drew since the last call,
     /// and that a pane shows, into the editor. A hidden one stays dirty
     /// (and sends no more wakes) until a pane shows it again: its grid is
-    /// not copied for nothing (review of 13e).
+    /// not copied for nothing.
     pub fn refresh(&self, editor: &mut Editor) -> Effects {
         if self.live.is_empty()
             || !self

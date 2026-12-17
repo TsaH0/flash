@@ -1,5 +1,4 @@
-//! Owners, retirement, and registries that reuse their slots (Stage 12a
-//! T1, DECISIONS 122–123).
+//! Owners, retirement, and registries that reuse their slots.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

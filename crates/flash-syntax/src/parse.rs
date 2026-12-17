@@ -91,10 +91,10 @@ impl Syntax {
         parse(&mut self.parser, &lang, text, None, &AtomicBool::new(false))
     }
 
-    /// `text` in `language`, parsed afresh and highlighted whole: its
-    /// spans and the capture names they index. `None` for a language with
-    /// no highlights, or once `cancel` is set (a picker's preview of a
-    /// file not open, Stage 13e).
+    /// `text` in `language`, parsed afresh and highlighted whole: its spans
+    /// and the capture names they index. `None` for a language with no
+    /// highlights, or once `cancel` is set (a picker's preview of a file
+    /// not open).
     pub fn highlight_text(
         &mut self,
         language: &str,
@@ -200,7 +200,7 @@ impl Syntax {
             revision: job.revision,
             language: Arc::clone(&job.language),
         });
-        // A cancelled query delivers nothing (owner syntax review).
+        // A cancelled query delivers nothing.
         let (spans, objects) = (spans?, objects?);
         Some(SyntaxDone {
             doc: job.doc,
@@ -246,8 +246,7 @@ fn compiled<'a>(
 }
 
 /// `highlights` compiled for `language`, which the parser must accept; the
-/// error says which failed (a grammar crate bump can break either; Stage
-/// 10b).
+/// error says which failed (a grammar crate bump can break either).
 fn compile(language: Language, highlights: &str) -> Result<Compiled, Failed> {
     let failed = |message: String| Failed {
         message: Some(message),

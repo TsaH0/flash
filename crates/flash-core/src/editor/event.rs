@@ -1,8 +1,8 @@
 //! Raw input events, independent of any terminal library.
 //!
 //! These are what a frontend feeds [`Editor::handle`](super::Editor::handle)
-//! and what a trace records (DECISIONS 016): keys with modifiers, bracketed
-//! pastes, and resizes. Key releases are the frontend's to filter.
+//! and what a trace records: keys with modifiers, bracketed pastes, and
+//! resizes. Key releases are the frontend's to filter.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,12 +12,12 @@ use serde::{Deserialize, Serialize};
 pub enum Event {
     /// A key press (or repeat).
     Key(KeyEvent),
-    /// A bracketed paste: inserted as one transaction (PLAN 2.9).
+    /// A bracketed paste: inserted as one transaction.
     Paste { text: String },
     /// The terminal (screen) size changed.
     Resize { width: u16, height: u16 },
-    /// The terminal gained or lost the focus (Stage 13a-2; `CSI ?1004h`
-    /// reporting): an event for plugins' hooks, nothing else.
+    /// The terminal gained or lost the focus (`CSI ?1004h` reporting): an
+    /// event for plugins' hooks, nothing else.
     Focus { gained: bool },
 }
 

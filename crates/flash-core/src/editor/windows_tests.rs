@@ -1,6 +1,6 @@
-//! Stage 11b-1 T5: windows (`C-w`, `space w`), sticky `Z`, and opening
-//! files in place or in a split (`g f`, `C-w f`, `C-w F`), as Helix
-//! 25.07.1 (`tree.rs.txt` `find_split_in_direction` and its test;
+//! Windows (`C-w`, `space w`), sticky `Z`, and opening files in place or in
+//! a split (`g f`, `C-w f`, `C-w F`), as Helix 25.07.1
+//! (`helix-view/src/tree.rs` `find_split_in_direction` and its test;
 //! `keymap-default.rs.txt`'s sticky `Z`).
 
 use std::path::PathBuf;
@@ -409,10 +409,10 @@ fn g_f_opens_the_path_in_place() {
 }
 
 #[test]
-fn review_a_late_g_f_opens_in_the_pane_that_asked() {
-    // Owner review 4: `g f` in the left pane, the focus moved to the
-    // right one before the file loaded, and the file replaced the right
-    // pane. It goes to the pane that asked; the focus stays put.
+fn a_late_g_f_opens_in_the_pane_that_asked() {
+    // Regression: `g f` in the left pane, the focus moved to the right one
+    // before the file loaded, and the file replaced the right pane. It goes
+    // to the pane that asked; the focus stays put.
     let (mut ed, left) = editor("b.txt");
     ed.set_selection(left, Selection::single(Range::new(0, 5)))
         .unwrap();
@@ -440,9 +440,9 @@ fn review_a_late_g_f_opens_in_the_pane_that_asked() {
 }
 
 #[test]
-fn review_one_file_by_two_spellings_is_one_document() {
-    // Owner review 4: a file opened by its absolute path, then by a
-    // relative one, became a second document without the first's edits.
+fn one_file_by_two_spellings_is_one_document() {
+    // Regression: a file opened by its absolute path, then by a relative
+    // one, became a second document without the first's edits.
     let (mut ed, _) = editor("");
     ed.set_working_dir(Some(PathBuf::from("/work")));
     let abs = PathBuf::from("/work/a.txt");

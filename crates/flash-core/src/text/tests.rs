@@ -347,10 +347,10 @@ fn chunks_cover_text_and_are_never_empty() {
 
 #[test]
 fn chunk_at_returns_the_chunk_containing_each_byte() {
-    // Pins the vendored `Rope::chunk_at_byte` (DECISIONS 008), especially at
-    // leaf and gap edges, so a crop upgrade that changes its lookup fails
-    // here rather than only through grapheme results. Edits split leaves
-    // into gap buffers, whose two sides are separate chunks.
+    // Pins the vendored `Rope::chunk_at_byte`, especially at leaf and gap
+    // edges, so a crop upgrade that changes its lookup fails here rather
+    // than only through grapheme results. Edits split leaves into gap
+    // buffers, whose two sides are separate chunks.
     let mut s = "line one\né老😀\n".repeat(1_500);
     let mut t = Text::from(s.as_str());
     for i in 0..40 {
@@ -473,7 +473,7 @@ fn builder_matches_from() {
 
 #[test]
 fn text_can_be_sent_to_worker_threads() {
-    // PLAN 2.8: background workers receive snapshots. Compile-time check.
+    // Background workers receive snapshots. Compile-time check.
     fn assert_send_sync<T: Send + Sync + 'static>() {}
     assert_send_sync::<Text>();
     assert_send_sync::<TextError>();
@@ -514,7 +514,7 @@ fn error_messages() {
 /// `Text::graphemes` from every char boundary, both directions, against the
 /// reference model's grapheme boundaries, on texts crop splits into several
 /// chunks (one splits a regional-indicator pair). crop 0.4.3's own
-/// `RopeSlice::graphemes` fails both (DECISIONS 012).
+/// `RopeSlice::graphemes` fails both.
 #[test]
 fn graphemes_match_reference_boundaries() {
     use super::reference::{RefText, move_over_boundaries};
@@ -628,13 +628,13 @@ fn byte_chunks_of_long_ranges_across_leaves_and_gaps() {
     }
 }
 
-/// Independent review of `879ec5b` (pre-existing): `is_grapheme_boundary`
-/// said a Prepend char (U+0600) before CR, LF or a control does not break
-/// when the offset began a rope chunk, against UAX #29 GB5 and against
-/// `graphemes` (unicode-segmentation 1.13.3 decides GB9b first in
-/// `provide_context`). Checked at every offset with chunks of every size.
+/// Regression: `is_grapheme_boundary` said a Prepend char (U+0600) before
+/// CR, LF or a control does not break when the offset began a rope chunk,
+/// against UAX #29 GB5 and against `graphemes` (unicode-segmentation 1.13.3
+/// decides GB9b first in `provide_context`). Checked at every offset with
+/// chunks of every size.
 #[test]
-fn review_a_prepend_before_a_control_breaks_at_any_chunk_start() {
+fn a_prepend_before_a_control_breaks_at_any_chunk_start() {
     for s in [
         "'a\u{600}\r\n",
         "\u{600}\n",

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use flash_core::{Capability, Editor, Effects, FsOp, GrantDir, Owner};
-use flash_wasm::{WasmError, WasmHost, WasmLimits, WasmPluginInfo};
+use flash_wasm::{CompiledPlugin, WasmError, WasmHost, WasmLimits, WasmPluginInfo};
 
 /// One compiled-in WebAssembly plugin.
 pub struct BundledWasm {
@@ -184,25 +184,54 @@ impl WasmPlugins {
         {
             editor.set_bundled_off_by_default(plugin.name);
         }
+        // `[plugins] only = [...]` names every plugin to start, the keymap
+        // too: the first one listed, as two would fight over the keys.
+        let only = editor.only_plugins();
+        let keymap = only.and_then(|only| {
+            only.iter()
+                .find(|n| BUNDLED_KEYMAPS.contains(&n.as_str()) && !editor.plugin_disabled(n))
+        });
         let starts = |p: &&BundledWasm| {
-            p.default_enabled
-                || (!BUNDLED_KEYMAPS.contains(&p.name) && !editor.plugin_disabled(p.name))
+            let is_keymap = BUNDLED_KEYMAPS.contains(&p.name);
+            !editor.plugin_disabled(p.name)
+                && match only {
+                    Some(_) if is_keymap => keymap.is_some_and(|k| k == p.name),
+                    Some(_) => true,
+                    None => p.default_enabled || !is_keymap,
+                }
         };
         let startup: Vec<&BundledWasm> = BUNDLED_WASM.iter().filter(starts).collect();
 
         // Load all startup bundled WASM plugins (preferring user
         // overrides in `~/.config/flash/wasm/<name>.wasm` when present).
-        for plugin in startup {
-            // A project-local file with the same name is not a startup plugin.
-            match load_named(&self.host, self.dir.as_deref(), editor, plugin.name) {
+        // By name only: a project-local file with the same name is never a
+        // startup plugin.
+        let (resolved, missing): (Vec<_>, Vec<_>) = startup
+            .iter()
+            .map(|p| resolve_named(self.dir.as_deref(), p.name).map_err(|e| (p.name, e)))
+            .partition(Result::is_ok);
+        let resolved: Vec<Resolved> = resolved.into_iter().filter_map(Result::ok).collect();
+        let sources: Vec<(&str, &[u8])> = resolved
+            .iter()
+            .map(|r| (r.name.as_str(), &*r.bytes))
+            .collect();
+        let compiled = self.host.compile_all(&sources);
+        let mut failed: Vec<(&str, WasmError)> =
+            missing.into_iter().filter_map(Result::err).collect();
+        for (r, compiled) in resolved.iter().zip(compiled) {
+            let loaded = compiled
+                .and_then(|code| load_code(&self.host, editor, code, r.path.clone(), r.bundled));
+            match loaded {
                 Ok(e) => fx = fx.or(e),
-                Err(err) => {
-                    fx = fx.or(editor.notify(format!("wasm boot {}: {err}", plugin.name)));
-                }
+                Err(e) => failed.push((&r.name, e)),
             }
         }
+        for (name, err) in failed {
+            fx = fx.or(editor.notify(format!("wasm boot {name}: {err}")));
+        }
 
-        // Auto-load any extra user `.wasm` plugins placed in `~/.config/flash/wasm/`.
+        // Auto-load any extra user `.wasm` plugins placed in
+        // `~/.config/flash/wasm/`, if `only` does not leave them out.
         if let Some(dir) = &self.dir
             && let Ok(entries) = fs::read_dir(dir)
         {
@@ -217,10 +246,16 @@ impl WasmPlugins {
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                if stem.is_empty() || self.host.is_loaded(&stem) {
+                if stem.is_empty() || self.host.is_loaded(&stem) || editor.plugin_disabled(&stem) {
                     continue;
                 }
-                if BUNDLED_WASM.iter().any(|b| b.name == stem && !b.default_enabled) {
+                let left_out = match editor.only_plugins() {
+                    Some(_) => BUNDLED_KEYMAPS.contains(&stem.as_str()),
+                    None => BUNDLED_WASM
+                        .iter()
+                        .any(|b| b.name == stem && !b.default_enabled),
+                };
+                if left_out {
                     continue;
                 }
                 let result = fs::read(&path)
@@ -270,7 +305,9 @@ impl WasmPlugins {
                     return ed.notify("usage: :wasm-load <name-or-path>");
                 };
                 match load_target(&host, dir.as_deref(), ed, arg) {
-                    Ok(fx) => fx.or(ed.reapply_config()).or(ed.notify(format!("loaded wasm plugin: {arg}"))),
+                    Ok(fx) => fx
+                        .or(ed.reapply_config())
+                        .or(ed.notify(format!("loaded wasm plugin: {arg}"))),
                     Err(e) => ed.notify(format!("wasm-load failed: {e}")),
                 }
             },
@@ -287,7 +324,9 @@ impl WasmPlugins {
                     return ed.notify("usage: :wasm-unload <name>");
                 };
                 match host.unload(ed, arg) {
-                    Ok(fx) => fx.or(ed.reapply_config()).or(ed.notify(format!("unloaded wasm plugin: {arg}"))),
+                    Ok(fx) => fx
+                        .or(ed.reapply_config())
+                        .or(ed.notify(format!("unloaded wasm plugin: {arg}"))),
                     Err(e) => ed.notify(format!("wasm-unload failed: {e}")),
                 }
             },
@@ -304,22 +343,47 @@ impl WasmPlugins {
                 let Some(arg) = cx.arg.map(str::trim).filter(|s| !s.is_empty()) else {
                     return ed.notify("usage: :wasm-reload <name>");
                 };
-                // Read the new bytes first: a missing file keeps the
-                // running plugin.
-                let resolved = match resolve_target(dir.as_deref(), arg) {
-                    Ok(r) => r,
+                // Read and compile the new code first: a missing or broken
+                // file does not touch the running plugin.
+                let new = resolve_target(dir.as_deref(), arg).and_then(|r| {
+                    let code = host.compile(&r.name, &r.bytes)?;
+                    Ok((code, r))
+                });
+                let (
+                    code,
+                    Resolved {
+                        name,
+                        path,
+                        bundled,
+                        ..
+                    },
+                ) = match new {
+                    Ok(new) => new,
                     Err(e) => {
-                        return ed.notify(format!("wasm-reload aborted (kept running plugin): {e}"));
+                        return ed
+                            .notify(format!("wasm-reload aborted (kept running plugin): {e}"));
                     }
                 };
-                let name = resolved.name.clone();
-                let unloaded = host.unload(ed, &name).unwrap_or_default();
-                let result = load_resolved(&host, ed, resolved);
-                let fx = unloaded.or(ed.reapply_config());
-                match result {
-                    Ok(loaded) => fx.or(loaded).or(ed.notify(format!("reloaded wasm plugin: {name}"))),
-                    Err(e) => fx.or(ed.notify(format!("wasm-reload failed: {e}"))),
-                }
+                let previous = host.running(&name);
+                let mut fx = host.unload(ed, &name).unwrap_or_default();
+                let message = match load_code(&host, ed, code, path, bundled) {
+                    Ok(loaded) => {
+                        fx = fx.or(loaded);
+                        format!("reloaded wasm plugin: {name}")
+                    }
+                    // It compiles but does not start: the old code again.
+                    Err(e) => match previous.map(|(code, source)| {
+                        let bundled = source.is_none();
+                        load_code(&host, ed, code, source, bundled)
+                    }) {
+                        Some(Ok(restored)) => {
+                            fx = fx.or(restored);
+                            format!("wasm-reload aborted (kept running plugin): {e}")
+                        }
+                        _ => format!("wasm-reload failed: {e}"),
+                    },
+                };
+                fx.or(ed.reapply_config()).or(ed.notify(message))
             },
         );
 
@@ -488,14 +552,39 @@ fn load_resolved(
     editor: &mut Editor,
     resolved: Resolved,
 ) -> Result<Effects, WasmError> {
-    let fx = host.load_bytes(editor, &resolved.name, &resolved.bytes, resolved.path)?;
+    let code = host.compile(&resolved.name, &resolved.bytes)?;
+    load_code(host, editor, code, resolved.path, resolved.bundled)
+}
+
+/// Starts compiled `code`, from the file `source` or `bundled`.
+fn load_code(
+    host: &WasmHost,
+    editor: &mut Editor,
+    code: CompiledPlugin,
+    source: Option<PathBuf>,
+    bundled: bool,
+) -> Result<Effects, WasmError> {
+    let name = code.name().to_owned();
+    let fx = host.load_compiled(editor, code, source)?;
+    delegate_keys(host, editor, &name, bundled)?;
+    Ok(fx)
+}
+
+/// Lets the keys of the component `name`, just loaded, run commands as the
+/// user, if it is `bundled`.
+fn delegate_keys(
+    host: &WasmHost,
+    editor: &mut Editor,
+    name: &str,
+    bundled: bool,
+) -> Result<(), WasmError> {
     // A key of a bundled component is the user pressing it, so some of
     // its built-in commands run as the user rather than as the plugin:
     // quickfix's error keys open the error's file, and a bundled keymap
     // is Flash's own keys (`g d` may open the definition's file, which
     // a plugin may not). Disk overrides do not inherit this delegation.
-    let delegated: Vec<String> = match resolved.name.as_str() {
-        _ if !resolved.bundled => Vec::new(),
+    let delegated: Vec<String> = match name {
+        _ if !bundled => Vec::new(),
         "quickfix" => vec!["next-error".into(), "previous-error".into()],
         name if BUNDLED_KEYMAPS.contains(&name) => editor
             .commands()
@@ -506,14 +595,22 @@ fn load_resolved(
         _ => Vec::new(),
     };
     if !delegated.is_empty()
-        && let Some(plugin) = host.loaded().into_iter().find(|p| p.name == resolved.name)
+        && let Some(plugin) = host.loaded().into_iter().find(|p| p.name == name)
     {
-        let names: Vec<&str> = delegated.iter().map(String::as_str).collect();
+        // A bundled keymap's own commands are its keys too (`g d` through
+        // `nvim-lsp`).
+        let own: Vec<String> = editor
+            .commands()
+            .iter()
+            .filter(|c| c.owner == plugin.owner && name != "quickfix")
+            .map(|c| c.name.to_owned())
+            .collect();
+        let names: Vec<&str> = delegated.iter().chain(&own).map(String::as_str).collect();
         editor
             .delegate_global_key_commands(plugin.owner, &names)
             .map_err(|e| WasmError::Owner(e.to_string()))?;
     }
-    Ok(fx)
+    Ok(())
 }
 
 fn load_target(
@@ -523,17 +620,6 @@ fn load_target(
     target: &str,
 ) -> Result<Effects, WasmError> {
     load_resolved(host, editor, resolve_target(dir, target)?)
-}
-
-/// Loads by name only: a project-local file with the same name is never a
-/// startup plugin.
-fn load_named(
-    host: &WasmHost,
-    dir: Option<&Path>,
-    editor: &mut Editor,
-    target: &str,
-) -> Result<Effects, WasmError> {
-    load_resolved(host, editor, resolve_named(dir, target)?)
 }
 
 /// The default grants of the bundled WASM plugins that run programs: the

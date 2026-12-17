@@ -1,15 +1,15 @@
-//! The plugin file worker (Stage 13a-2 T6, design §10): one thread, a
-//! bounded queue of [`QUEUE`] jobs, results handed to a `deliver`
-//! callback (the main loop's channel, as the picker's are).
+//! The plugin file worker: one thread, a bounded queue of [`QUEUE`] jobs,
+//! results handed to a `deliver` callback (the main loop's channel, as the
+//! picker's are).
 //!
-//! Every path is checked against the plugin's grants on the worker,
-//! before it is used ([`check`]): made absolute, its existing ancestors
-//! resolved through symlinks, then prefix-checked against the grants of
-//! the operation's kind. A path's last part is resolved too for reads and
-//! writes of contents (so a link cannot read or write outside), but not
-//! for renames, trashing and removal, which act on the link itself. The
-//! race between the check and the use (a link swapped in between) is a
-//! recorded limit (design §2).
+//! Every path is checked against the plugin's grants on the worker, before
+//! it is used ([`check`]): made absolute, its existing ancestors resolved
+//! through symlinks, then prefix-checked against the grants of the
+//! operation's kind. A path's last part is resolved too for reads and
+//! writes of contents (so a link cannot read or write outside), but not for
+//! renames, trashing and removal, which act on the link itself. The race
+//! between the check and the use (a link swapped in between) is a recorded
+//! limit.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -131,8 +131,8 @@ impl Places {
             .map_or_else(|| self.home.join(".local/share"), Path::to_path_buf)
     }
 
-    /// Plugin `name`'s own directory (Stage 14a): `<data>/flash/plugins/
-    /// <name>`. Every plugin may read and write its own, ungranted.
+    /// Plugin `name`'s own directory: `<data>/flash/plugins/ <name>`. Every
+    /// plugin may read and write its own, ungranted.
     pub fn plugin_data(&self, name: &str) -> PathBuf {
         self.data().join("flash/plugins").join(name)
     }
@@ -160,9 +160,9 @@ pub fn job_for(editor: &Editor, owner: Owner, op: FsOpKind, places: &Places) -> 
             _ => None,
         })
         .collect();
-    // Its own data directory, always (Stage 14a); made when an operation
-    // reaches into it, never otherwise (a plugin that does not use it
-    // leaves no directory behind).
+    // Its own data directory, always; made when an operation reaches into
+    // it, never otherwise (a plugin that does not use it leaves no
+    // directory behind).
     if let Some(name) = editor.owner_name(owner) {
         let own = places.plugin_data(name);
         if op.paths().iter().any(|(_, p)| p.starts_with(&own)) {
@@ -501,13 +501,46 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     written
 }
 
+/// Whether `a` and `b` name the same existing file: equal canonical paths
+/// (symlinks resolved) or, on Unix, the same device and inode (hard links).
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    if let (Ok(x), Ok(y)) = (fs::canonicalize(a), fs::canonicalize(b))
+        && x == y
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (fs::metadata(a), fs::metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    false
+}
+
+fn onto_itself(from: &Path, to: &Path) -> String {
+    format!(
+        "cannot copy {} onto itself ({})",
+        from.display(),
+        to.display()
+    )
+}
+
 /// Copies `from` to `to` (a directory recursively, links as links),
 /// after counting it: refused over [`MAX_COPY_ENTRIES`] or
-/// [`MAX_COPY_BYTES`], into itself, or onto something without
+/// [`MAX_COPY_BYTES`], into or onto itself, or onto something without
 /// `overwrite`. Nothing is created when it is refused.
 fn copy(from: &Path, to: &Path, overwrite: bool) -> Result<(), String> {
     let meta = fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    if meta.is_dir() && to.starts_with(from) {
+    if from == to || same_file(from, to) {
+        return Err(onto_itself(from, to));
+    }
+    // The worker resolves the parents, but leaves the final component a
+    // link. A destination link to a source subdirectory is inside it too.
+    if meta.is_dir()
+        && (to.starts_with(from) || fs::canonicalize(to).is_ok_and(|path| path.starts_with(from)))
+    {
         return Err(format!(
             "cannot copy {} into itself ({})",
             from.display(),
@@ -541,9 +574,14 @@ fn copy(from: &Path, to: &Path, overwrite: bool) -> Result<(), String> {
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
+    let refused = || io::Error::new(io::ErrorKind::InvalidInput, onto_itself(from, to));
     if meta.file_type().is_symlink() {
         let target = fs::read_link(from)?;
-        if fs::symlink_metadata(to).is_ok() {
+        if let Ok(old) = fs::symlink_metadata(to) {
+            // `to` is the file the link leads to.
+            if !old.file_type().is_symlink() && same_file(from, to) {
+                return Err(refused());
+            }
             fs::remove_file(to)?;
         }
         symlink(&target, to)
@@ -554,6 +592,9 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
             copy_tree(&item.path(), &to.join(item.file_name()))?;
         }
         Ok(())
+    } else if same_file(from, to) {
+        // Opening `to` would empty `from`.
+        Err(refused())
     } else {
         fs::copy(from, to).map(drop)
     }

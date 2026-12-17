@@ -1,12 +1,12 @@
-//! Who registered something: every command, hook, mode, option, key
-//! layer, namespace and language has an owner, and removing an owner
-//! removes all of them (PLAN Stage 7: owned, removable registrations).
+//! Who registered something: every command, hook, mode, option, key layer,
+//! namespace and language has an owner, and removing an owner removes all
+//! of them (owned, removable registrations).
 //!
 //! Owners other than the three constants are allocated by
-//! [`Editor::new_owner`] and never reused (Stage 12a, DECISIONS 122): once
-//! [`Editor::remove_owner`] retires one, anything registered under it is
-//! refused, so a plugin's closure still running after its own removal
-//! cannot leave a registration behind.
+//! [`Editor::new_owner`] and never reused: once [`Editor::remove_owner`]
+//! retires one, anything registered under it is refused, so a plugin's
+//! closure still running after its own removal cannot leave a registration
+//! behind.
 
 use std::fmt;
 
@@ -104,9 +104,9 @@ impl Editor {
         Ok(Owner(n))
     }
 
-    /// [`new_owner`](Self::new_owner) for the next version of
-    /// `predecessor` (a plugin's reload): its key layers rank where the
-    /// predecessor's did, not as the newest (owner review of 12c).
+    /// [`new_owner`](Self::new_owner) for the next version of `predecessor`
+    /// (a plugin's reload): its key layers rank where the predecessor's
+    /// did, not as the newest.
     pub fn new_owner_succeeding(
         &mut self,
         name: &str,
@@ -129,8 +129,8 @@ impl Editor {
     }
 }
 
-/// How many slots each registry holds, live or free (DECISIONS 123): a
-/// plugin host checks that reloads reuse them.
+/// How many slots each registry holds, live or free: a plugin host checks
+/// that reloads reuse them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistrySlots {
     pub commands: usize,

@@ -1,7 +1,7 @@
 //! Flash GUI: a low-latency GPU-accelerated frontend for Flash.
 //!
 //! Renders Flash's `Grid` directly on the GPU (zero PTY / zero ANSI encoding)
-//! with a dynamic shelf-packed glyph atlas, Neovide-style smooth spring cursor,
+//! with a dynamic shelf-packed glyph atlas, a spring-animated cursor,
 //! and native floating overlays for the fuzzy picker, command line, and toasts.
 
 #![forbid(unsafe_code)]
@@ -45,9 +45,26 @@ use crate::ui::SceneBuilder;
 const DEFAULT_FONT_SIZE: f32 = 15.0;
 const MIN_FONT_SIZE: f32 = 8.0;
 const MAX_FONT_SIZE: f32 = 48.0;
-/// Pace cursor spring frames (~125 Hz) so `PresentMode::Mailbox` does not
-/// spin at thousands of FPS during glides.
+/// Between the frames of a cursor animation where the window system does
+/// not pace them (see [`paces_redraws`]): `PresentMode::Mailbox` would spin
+/// at thousands of FPS.
 const ANIM_FRAME_INTERVAL: Duration = Duration::from_millis(8);
+
+/// Whether a requested redraw waits for the display's next frame after
+/// `Window::pre_present_notify`: Wayland's frame callbacks. A timer drifts
+/// against the display, and the animation stutters.
+fn paces_redraws(event_loop: &ActiveEventLoop) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::wayland::ActiveEventLoopExtWayland;
+        event_loop.is_wayland()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = event_loop;
+        false
+    }
+}
 
 struct Cli {
     path: Option<PathBuf>,
@@ -396,7 +413,16 @@ impl FlashGuiApp {
                 self.scene.overlay_glyphs.as_slice(),
             ),
         ];
-        match gpu.render(self.scene.clear_color, &layers) {
+        // Only while animating: any other frame is drawn as soon as there is
+        // something new to show.
+        let paced = animating && paces_redraws(event_loop);
+        let window = self.window.as_deref();
+        let before_present = || {
+            if paced && let Some(win) = window {
+                win.pre_present_notify();
+            }
+        };
+        match gpu.render(self.scene.clear_color, &layers, before_present) {
             Ok(()) => {}
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                 let (w, h) = gpu.size();
@@ -419,12 +445,8 @@ impl FlashGuiApp {
                 win.set_ime_cursor_area(PhysicalPosition::new(x, y), PhysicalSize::new(w, h));
             }
         }
-        self.next_anim_frame = if animating {
-            Some(Instant::now() + ANIM_FRAME_INTERVAL)
-        } else {
-            None
-        };
-        if self.dirty
+        self.next_anim_frame = (animating && !paced).then(|| Instant::now() + ANIM_FRAME_INTERVAL);
+        if (self.dirty || paced)
             && let Some(win) = &self.window
         {
             win.request_redraw();

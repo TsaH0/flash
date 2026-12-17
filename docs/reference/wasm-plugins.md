@@ -108,6 +108,9 @@ from the user plugin directory, skip `:wasm-load`.
 | `flash_on_fs` | `(ticket: i32, ok: i32, ptr: i32, len: i32) -> i32` | Receives JSON `FsOutput` for an async `fs_read`, `fs_write`, or `fs_list` ticket |
 | `flash_on_save` | `(doc_id: i64) -> i64` | For a document whose saves the plugin claimed (`claim_saves`): returns the text the save writes, as a packed `(ptr << 32) \| len` buffer (`return_text`); `0` fails the save |
 
+| `flash_on_command_line` | `(ptr: i32, len: i32) -> i32` | Reads each `:` line first, after `register_command_line`; `0` leaves the line to the editor |
+| `flash_search_pattern` | `(ptr: i32, len: i32) -> i64` | Turns a typed search pattern into the regular expression to search for (`return_text`), after `register_search_syntax`; `0` takes it as typed. It must not call host imports |
+
 Answers and timers reach a plugin through `WasmHost::pump()`, which both
 frontends call in their event loops before servicing Luau callbacks.
 Statusline and command-line renders are cached by their inputs. The editor is
@@ -131,6 +134,7 @@ changes outside a WASM command. WASM command dispatch and
 - **Panes, Panels & Quickfix:** `split_pane`, `close_pane`, `focus_pane`, `create_scratch`, `set_scratch_text`, `open_panel`, `close_panel`, `compile_run`, `quickfix_next`, `quickfix_prev`
 - **Async I/O, Processes & Terminals:** `run_process`, `fs_read`, `fs_write`, `fs_list`, `open_terminal`, `terminal_send`, `get_working_dir`
 - **Saves:** `claim_saves`, `release_saves`
+- **Modal Keymaps:** `read_key`, `read_line`, `stop_replay`, `command_count`, `command_register`, `run_command_with`, `selections_get`, `selections_set`, `buffer_edit`, `change_origin_set`, `redo_origin`, `line_info`, `buffer_search`, `set_search`, `last_find`, `register_pieces`, `set_register_pieces`, `yank_flash`, `mark_set`, `mark_del`, `marks_get`, `track_ranges`, `tracked_range`, `indent_unit`, `buffer_id`, `whole_keys`, `register_command_line`, `register_search_syntax`
 - **Options & Feedback:** `set_option`, `set_option_default`, `get_option`, `set_buffer_option`, `set_message`, `notify`
 
 Notes on the v2 imports:
@@ -180,7 +184,9 @@ Notes on the v2 imports:
   (the terminal's focus), `resize`, `diagnostics`, `pending`, `plugin`.
 - Fuel: commands, timers, answers (`flash_on_pick`, `flash_on_run`, …) and
   `flash_on_save` run on the command budget (125M Wasm operators by
-  default); `flash_on_event` and the render callbacks run on the per-frame
+  default; a command and `flash_on_save` get 500 more per byte of the
+  focused document and 200k per selection, up to 4G, so work over a whole
+  large file finishes); `flash_on_event` and the render callbacks run on the per-frame
   budget (5M).
   An event fires on every key, and a trap there is silent: do heavy work
   (converting a whole buffer, redrawing every line) from a timer
@@ -221,6 +227,73 @@ Notes on the v2 imports:
   `unbind_key` drops a key from the batch it is queued in: a later row for
   the same keys replaces an earlier one, and an unbind removes it.
 
+## Writing a modal keymap
+
+These imports give a keymap what the built-in commands have. The bundled
+`neovim-mode` is built on them, and `flash-wasm-sdk` wraps each one.
+
+| Import | What it does |
+| --- | --- |
+| `read_key(command)` | Gives the next key to `command` as its argument (`x`, `space`, `C-a`, `esc`), before any keymap. A change of focus, mode, text or selection ends the wait. |
+| `read_line(label, initial, command)` | Asks for a line and gives it to `command`, within the key that ends the line, so a macro can hold both. Nothing runs if the prompt is left. `ask_input`'s answer comes later, through `pump`. |
+| `stop_replay()` | Ends the macro replaying, if one is: for a motion with nowhere to go. |
+| `command_count()`, `command_register()` | The count and register typed before the running command; `0` for none. |
+| `run_command_with(name, arg, count, register, after)` | `run_command` with a count and a register (`0`: none). With `after` nonzero it runs once the callback has returned, when it may call back into the plugin; at most 256 wait. `-1` if there is no such command. |
+| `selections_get`, `selections_set` | Every selection of the focused pane. |
+| `buffer_edit(edits)` | Several edits as one transaction, with the selection afterwards. With `group` set they join the open undo step, as typing does. `-1`, with nothing changed, if a range is not valid. |
+| `change_origin_set(selections)` | What undoing the next change selects, when a command moves the cursor before the typing it starts. It lasts until the text or a selection changes. |
+| `redo_origin()` | The byte the cursor was at before the change redo would make again, or `-1`. |
+| `line_info(by_offset, at, out)` | The line numbered `at`, or holding byte `at`: its number, start, end, and where the next starts, as four words. |
+| `buffer_search(pattern, start, end, limit, …)` | The matches starting in a range, with their groups. |
+| `set_search(typed, regex)` | Makes `regex` the search pattern, shown and read back as `typed`. |
+| `last_find()` | The last find-a-character motion: the character, bit 32 if it stopped before it, bit 33 if it went backward; `-1` for none. |
+| `register_pieces`, `set_register_pieces` | A register's pieces, one per selection. |
+| `yank_flash(ranges)` | Briefly highlights ranges as text just copied. |
+| `mark_set`, `mark_del`, `marks_get` | Named positions that follow edits, per buffer or global; at most 4096. `marks_get` returns JSON. |
+| `track_ranges(ranges)`, `tracked_range(i, out)` | Follows many ranges through edits, replacing those tracked before: cheaper than a mark each for a command that visits many lines. |
+| `indent_unit`, `buffer_id` | One level of the buffer's indentation; the focused buffer's id. |
+| `whole_keys()` | The plugin's keys never wait on those of plugins under it: its `space q` hides their `space q b`, and its `space f f` hides their `space f`. The user's config still ranks above. |
+| `register_command_line()` | `flash_on_command_line` reads every `:` line first. |
+| `register_search_syntax()` | `flash_search_pattern` reads every typed search pattern. |
+
+What passes with every key is little-endian `u32` words, then any text, not
+JSON. `0xffffffff` stands for a missing number:
+
+- Selections: the primary's index, how many, then each one's anchor, head
+  and goal column.
+- Edits: `group`, how many, then each one's start, end and text length; the
+  selections (two zero words for none); then the texts, one after another.
+- Ranges: how many, then each one's start and end.
+- Register pieces: how many, then each one's length, then the texts.
+- Matches: how many, how many groups each has, then each group's start and
+  end. The first group is the whole match.
+
+In a pattern, groups named `start` and `end` say where the part to show and
+select starts and ends, when that is not the whole match.
+
+Set the `normal-selection` option to `cursor` (with `set_option_default`) for
+a normal mode that keeps only a cursor: motions and searches then leave no
+range selected.
+
+Registrations end when the plugin unloads. A command stopped at its budget
+leaves the plugin loaded, but whatever it was changing in its own memory
+stays half changed, and a `RefCell` borrowed then stays borrowed. Keep state
+so that the next command can start afresh.
+
+### Testing `neovim-mode`
+
+`apps/flash/tests/neovim.rs` types each case of
+`apps/flash/tests/data/neovim.json` and compares the text, cursor, mode and
+registers with what Neovim 0.13 did. To add cases, edit `neovim.lua` there
+and write the JSON again, with `MINI_NVIM` a checkout of mini.nvim:
+
+```sh
+MINI_NVIM=/path/to/mini.nvim nvim --headless --clean -S apps/flash/tests/data/neovim.lua
+cargo test -p flash --release --test neovim
+```
+
+Where the keymap differs on purpose, the test lists the case and the reason.
+
 ## Customizing a bundled plugin
 
 The terminal binary's `flash --export-plugins` writes a standalone Cargo
@@ -247,8 +320,10 @@ Both frontends use `$XDG_CONFIG_HOME/flash/wasm/` when `XDG_CONFIG_HOME` is
 nonempty, otherwise `~/.config/flash/wasm/`. A file named after a default
 plugin, such as `statusline.wasm`, takes precedence over the embedded module.
 Flash also loads extra `.wasm` files there at startup, except overrides for
-optional bundled plugins, which are loaded on demand. Project-local `.wasm`
-files are not loaded automatically.
+optional bundled plugins, which are loaded on demand. In `config.toml`,
+`[plugins] disabled = ["statusline", "my-plugin"]` skips those plugins at
+startup, including disk overrides. Project-local `.wasm` files are not
+loaded automatically.
 
 | Command | Action |
 | --- | --- |
@@ -258,9 +333,9 @@ files are not loaded automatically.
 | `:wasm-reload <name>` | Resolve the name again and reload; put local modules in the WASM directory to reload them by name. |
 | `:wasm-switch-keymap <name-or-path>` | Replace the active keymap. Bundled choices are `helix-mode` (default), `neovim-mode`, and `chord-mode`. If the new keymap fails to compile or initialize, the previous one is loaded again. |
 
-Reload and keymap switch resolve and read the replacement before unloading the
-old module. A missing target keeps the old module; a readable replacement that
-fails validation or initialization can leave it unloaded.
+Reload reads and compiles the replacement before unloading the old module.
+If the replacement compiles but fails to initialize, Flash tries to start
+another instance of the previous module.
 
 The embedded `quickfix` plugin binds `] q` and `[ q` to native error navigation.
 Flash treats those two bindings as user actions so they can open a file named

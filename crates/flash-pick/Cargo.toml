@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Flash picker ranking: frizbee over string slices, cancellable, no Flash types"
+
+[lints]
+workspace = true
 
 [dependencies]
 frizbee.workspace = true

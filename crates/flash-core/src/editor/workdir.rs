@@ -1,7 +1,7 @@
-//! `:cd` and `:pwd` (owner 2026-12-02; Helix's `change-current-directory`
-//! and `show-directory`): Flash's working directory, changed from the
-//! command line, with the directories of what is typed after `cd`
-//! suggested as Emacs' `C-x C-f` does for files.
+//! `:cd` and `:pwd` (Helix's `change-current-directory` and
+//! `show-directory`): Flash's working directory, changed from the command
+//! line, with the directories of what is typed after `cd` suggested as
+//! Emacs' `C-x C-f` does for files.
 //!
 //! The core reads no file system: the frontend changes directory
 //! ([`Request::ChangeDir`], answered by [`Editor::dir_changed`]) and lists

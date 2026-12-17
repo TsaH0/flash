@@ -1,4 +1,4 @@
-//! Stage 13c-2 D4: status-line segments.
+//! Status-line segments.
 
 use std::cell::Cell;
 use std::rc::Rc;

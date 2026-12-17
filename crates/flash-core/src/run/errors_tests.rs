@@ -42,10 +42,10 @@ fn rejects_lookalikes() {
 }
 
 #[test]
-fn review_a_number_cut_by_the_scan_cap_is_not_read() {
-    // The owner's reproducer: the cap fell inside `42`, and the column
-    // was read as 4. A number that ends at the cap is taken only if what
-    // follows it was seen.
+fn a_number_cut_by_the_scan_cap_is_not_read() {
+    // Regression: the cap fell inside `42`, and the column was read as 4. A
+    // number that ends at the cap is taken only if what follows it was
+    // seen.
     let place_at_cap = |tail: &str| {
         let head = format!("a.c:1:{tail}");
         let path = format!("{}{head}", "d".repeat(ERROR_SCAN_MAX - head.len()));
@@ -66,10 +66,10 @@ fn review_a_number_cut_by_the_scan_cap_is_not_read() {
 }
 
 #[test]
-fn review_a_number_cut_from_what_follows_it_is_not_read() {
-    // Owner review 4: `file.c:7x` is not a place, but with the cap right
-    // after the `7` the `x` was not seen and line 7 was read. A number at
-    // the cap counts only if the next character could end it.
+fn a_number_cut_from_what_follows_it_is_not_read() {
+    // Regression: `file.c:7x` is not a place, but with the cap right after
+    // the `7` the `x` was not seen and line 7 was read. A number at the cap
+    // counts only if the next character could end it.
     assert_eq!(place("file.c:7x"), None);
     let at_cap = |head: &str, rest: &str| {
         let pad = "d".repeat(ERROR_SCAN_MAX - head.len());

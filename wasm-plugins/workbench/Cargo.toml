@@ -2,6 +2,7 @@
 name = "workbench"
 version = "0.1.0"
 edition = "2024"
+description = "Flash bundled WASM plugin: TODO overlays, buffer menu, and header prompt"
 
 [lib]
 crate-type = ["cdylib"]

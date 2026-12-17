@@ -1,6 +1,6 @@
-//! Plugin processes as data (Stage 13b T1, design §14): what `ed:run`
-//! asks and what comes back. The frontend checks the `run:` grant and the
-//! working directory, and runs it; no I/O here.
+//! Plugin processes as data: what `ed:run` asks and what comes back. The
+//! frontend checks the `run:` grant and the working directory, and runs it;
+//! no I/O here.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -42,7 +42,7 @@ pub struct RunOutput {
     pub timed_out: bool,
     /// Output past `max_output` was dropped.
     pub truncated: bool,
-    /// How long it ran, in milliseconds (Stage 13b: CP verdicts).
+    /// How long it ran, in milliseconds (CP verdicts).
     pub ms: u64,
 }
 

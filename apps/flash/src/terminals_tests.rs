@@ -1,4 +1,4 @@
-//! Stage 13d-2 Task 7: the terminal host on real pseudo-terminals.
+//! The terminal host on real pseudo-terminals.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -214,8 +214,8 @@ fn kill_hangs_up_then_kills_what_ignores_it() {
     assert_eq!(s.terminals.running(s.owner), 0);
 }
 
-/// Review of 13e: a terminal no pane shows is not copied when it draws;
-/// it is once a pane shows it again.
+/// Regression: a terminal no pane shows is not copied when it draws; it is
+/// once a pane shows it again.
 #[test]
 fn a_hidden_terminal_is_copied_only_once_shown() {
     let mut s = session();

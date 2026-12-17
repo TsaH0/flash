@@ -1,6 +1,5 @@
-//! When the main loop takes from the shell runner (Stage 11c-1): at most
-//! one take per frame, never in a frame of keys unless a take has waited
-//! too long.
+//! When the main loop takes from the shell runner: at most one take per
+//! frame, never in a frame of keys unless a take has waited too long.
 //!
 //! - A runner wake in a frame that has handled no key and taken nothing
 //!   is taken at once.
@@ -63,10 +62,9 @@ impl RunSchedule {
 /// Whether the editor's deadline (`deadline`, due at `due_at`) fires in a
 /// frame that began at `now`, and at which of the editor's times: once it
 /// is due, unless the frame starts with a key (`input_first`), which fires
-/// it itself as the trace replay does. A frame woken by anything else
-/// fires it too: steady background messages (a compile's output, language
-/// server traffic) must not hold it back until the next key (owner
-/// audit).
+/// it itself as the trace replay does. A frame woken by anything else fires
+/// it too: steady background messages (a compile's output, language server
+/// traffic) must not hold it back until the next key.
 pub fn deadline_due<T: Copy>(
     input_first: bool,
     deadline: Option<T>,
@@ -84,7 +82,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn review_a_due_deadline_fires_whatever_woke_the_loop() {
+    fn a_due_deadline_fires_whatever_woke_the_loop() {
         let now = Instant::now();
         let past = Some(now - ms(1));
         let future = Some(now + ms(50));
@@ -112,9 +110,9 @@ mod tests {
     }
 
     #[test]
-    fn review_a_second_wake_in_a_frame_waits_for_the_next() {
-        // The owner's reproducer: two wakes in one drain took twice the
-        // per-frame budget in one frame.
+    fn a_second_wake_in_a_frame_waits_for_the_next() {
+        // Regression: two wakes in one drain took twice the per-frame
+        // budget in one frame.
         let mut s = RunSchedule::default();
         let t = Instant::now();
         s.begin(t, true);
@@ -136,9 +134,9 @@ mod tests {
     }
 
     #[test]
-    fn review_a_due_take_waits_at_most_its_bound_behind_input() {
-        // The owner's reproducer: with input queued without a gap, a
-        // finished command waited 178 ms for the first pause.
+    fn a_due_take_waits_at_most_its_bound_behind_input() {
+        // Regression: with input queued without a gap, a finished command
+        // waited 178 ms for the first pause.
         let mut s = RunSchedule::default();
         let t = Instant::now();
         s.begin(t, true);

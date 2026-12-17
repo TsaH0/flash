@@ -1,0 +1,22 @@
+# Multibuffer: bundled, loaded on first use. Pieces of many files (a
+# search's matches, or the diagnostics) in one buffer to edit, whose edits
+# go back to the files' buffers on a sync.
+#
+# Open buffers need no grant. To search every file under the start
+# directory and open the ones found:
+#   [plugins.multibuffer]
+#   allow = ["run:rg", "fs.read:.", "open:."]
+name = "multibuffer"
+api = 1
+commands = [
+    ["multibuffer-search", "Show every match of a text, with its context, in one buffer to edit"],
+    ["multibuffer-diagnostics", "Show the open buffers' diagnostics, with their context, in one buffer to edit"],
+    ["multibuffer-sync", "Put the multibuffer's edits into the buffers they came from (bound in it)"],
+    ["multibuffer-refresh", "Make the multibuffer again, dropping edits not synced"],
+    ["multibuffer-next", "Go to the multibuffer's next excerpt (bound in it)"],
+    ["multibuffer-prev", "Go to the multibuffer's previous excerpt (bound in it)"],
+    ["multibuffer-goto", "Go to the line under the cursor in its own file (bound in the multibuffer)"],
+]
+keys = [
+    ["normal", "space M", "multibuffer-diagnostics"],
+]

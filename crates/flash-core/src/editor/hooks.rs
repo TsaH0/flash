@@ -1,5 +1,5 @@
-//! Event hooks (PLAN Stage 7): owned subscriptions to what happens in the
-//! editor, delivered in batches.
+//! Event hooks: owned subscriptions to what happens in the editor,
+//! delivered in batches.
 //!
 //! The editor queues events as documents, selections, modes, and views
 //! change, and delivers them when the outermost [`Editor::handle`] or
@@ -12,10 +12,9 @@
 //! message says so, so hooks cannot recurse without bound.
 //!
 //! Subscribers are called in subscription order. A batch goes to the
-//! subscribers live when it starts: one unsubscribed during it gets
-//! nothing more, one subscribed during it waits for the next batch, and
-//! delivery scans live subscribers only, however many came and went
-//! (DECISIONS 123).
+//! subscribers live when it starts: one unsubscribed during it gets nothing
+//! more, one subscribed during it waits for the next batch, and delivery
+//! scans live subscribers only, however many came and went.
 //!
 //! Text changes report the document (`DocumentChanged`); every view of it
 //! had its selection mapped. `SelectionChanged` names the view whose
@@ -61,7 +60,7 @@ pub enum EditorEvent {
     ViewClosed {
         view: ViewId,
     },
-    /// A document was opened or closed (Stage 13a-2).
+    /// A document was opened or closed.
     BufferOpened {
         doc: DocumentId,
     },
@@ -80,31 +79,31 @@ pub enum EditorEvent {
         width: u16,
         height: u16,
     },
-    /// `view` shows lines `first..=last` (at most; the last may be cut)
-    /// of its document, newly scrolled, resized or edited (Stage 13c).
+    /// `view` shows lines `first..=last` (at most; the last may be cut) of
+    /// its document, newly scrolled, resized or edited.
     Visible {
         view: ViewId,
         first: usize,
         last: usize,
     },
     /// A key sequence has been pending for `which-key-ms` (`active`), was
-    /// extended while shown (`active`), or ended (not `active`; Stage
-    /// 13c). `Editor::pending_keys` says what it is.
+    /// extended while shown (`active`), or ended (not `active`).
+    /// `Editor::pending_keys` says what it is.
     Pending {
         active: bool,
     },
-    /// A plugin's event (`ed:emit`, Stage 13c): its name and data are
+    /// A plugin's event (`ed:emit`): its name and data are
     /// [`Editor::plugin_event`]'s, kept until the operation ends.
     Plugin {
         id: u64,
     },
-    /// `doc`'s diagnostics changed: a server's batch replaced them, or
-    /// they were cleared (Stage 13e review).
+    /// `doc`'s diagnostics changed: a server's batch replaced them, or they
+    /// were cleared.
     DiagnosticsChanged {
         doc: DocumentId,
     },
-    /// The focus moved to `view` (DECISIONS 174): a pane chosen, shown
-    /// from the buffer picker, opened, or focused again after a close.
+    /// The focus moved to `view`: a pane chosen, shown from the buffer
+    /// picker, opened, or focused again after a close.
     ViewFocused {
         view: ViewId,
     },
@@ -144,27 +143,27 @@ impl EventKinds {
     pub const SELECTION: EventKinds = EventKinds(2);
     pub const MODE: EventKinds = EventKinds(4);
     pub const VIEW: EventKinds = EventKinds(8);
-    /// Documents opened and closed (Stage 13a-2).
+    /// Documents opened and closed.
     pub const BUFFER: EventKinds = EventKinds(16);
     pub const SAVE: EventKinds = EventKinds(32);
     pub const FOCUS: EventKinds = EventKinds(64);
     pub const RESIZE: EventKinds = EventKinds(128);
-    /// A view's lines on screen or its document's revision changed
-    /// (Stage 13c): for decorating what is shown. Not in [`ALL`]: asked
-    /// for by name only, being frequent and only for decorating.
+    /// A view's lines on screen or its document's revision changed: for
+    /// decorating what is shown. Not in [`ALL`]: asked for by name only,
+    /// being frequent and only for decorating.
     ///
     /// [`ALL`]: EventKinds::ALL
     pub const VISIBLE: EventKinds = EventKinds(256);
-    /// A pending key sequence to show, or its end (Stage 13c). Not in
+    /// A pending key sequence to show, or its end. Not in
     /// [`ALL`](EventKinds::ALL): asked for by name.
     pub const PENDING: EventKinds = EventKinds(512);
-    /// Plugins' own events (Stage 13c). Not in [`ALL`](EventKinds::ALL).
+    /// Plugins' own events. Not in [`ALL`](EventKinds::ALL).
     pub const PLUGIN: EventKinds = EventKinds(1024);
-    /// A document's diagnostics changed (Stage 13e review). Not in
-    /// [`ALL`](EventKinds::ALL): asked for by name.
+    /// A document's diagnostics changed. Not in [`ALL`](EventKinds::ALL):
+    /// asked for by name.
     pub const DIAGNOSTICS: EventKinds = EventKinds(2048);
-    /// The focus moved to another view (DECISIONS 174). Not in
-    /// [`ALL`](EventKinds::ALL): asked for by name.
+    /// The focus moved to another view. Not in [`ALL`](EventKinds::ALL):
+    /// asked for by name.
     pub const VIEW_FOCUS: EventKinds = EventKinds(4096);
     /// Every kind but [`VISIBLE`](EventKinds::VISIBLE).
     pub const ALL: EventKinds = EventKinds(255);
@@ -193,8 +192,8 @@ pub struct HookId(pub(crate) SlotKey);
 /// A subscriber's body: the batch, and what it changed.
 pub type HookFn = dyn Fn(&mut Editor, &[EditorEvent]) -> Effects;
 
-/// Which events a subscriber gets, matched in Rust before it is called
-/// (Stage 13a-1): every field set must match; none set matches all.
+/// Which events a subscriber gets, matched in Rust before it is called:
+/// every field set must match; none set matches all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookFilter {
     /// The event's document: its own, or its view's.
@@ -206,7 +205,7 @@ pub struct HookFilter {
     pub mode: Option<super::ModeId>,
     /// The language of the event's document at delivery.
     pub language: Option<String>,
-    /// A plugin event's name (Stage 13c): only those events match.
+    /// A plugin event's name: only those events match.
     pub name: Option<String>,
 }
 
@@ -241,7 +240,7 @@ pub(crate) struct Hooks {
     /// The kinds some live subscriber wants: only these are queued.
     wanted: EventKinds,
     /// Outermost deliveries so far, and whether one is under way: hooks
-    /// share one budget per dispatch (owner review of 12c).
+    /// share one budget per dispatch.
     dispatches: u64,
     dispatching: bool,
     /// Plugin events' names and data, by ID, until the operation ends.
@@ -249,7 +248,7 @@ pub(crate) struct Hooks {
     next_payload: u64,
     /// Delivery rounds so far: a round's subscribers see the same batch.
     rounds: u64,
-    /// What each view showed when its last `Visible` was sent (Stage 13c).
+    /// What each view showed when its last `Visible` was sent.
     visible: rustc_hash::FxHashMap<ViewId, (usize, usize, crate::document::Revision)>,
 }
 
@@ -314,7 +313,7 @@ impl Editor {
 
     /// [`subscribe`](Self::subscribe) to the events `filter` matches: a
     /// batch with none is not delivered, and one with some is delivered
-    /// with only those (Stage 13a-1).
+    /// with only those.
     pub fn subscribe_filtered(
         &mut self,
         kinds: EventKinds,
@@ -337,17 +336,17 @@ impl Editor {
         self.hooks.order.push(id);
         self.hooks.wanted = self.hooks.wanted | kinds;
         // A new `visible` subscriber is told what every view shows at the
-        // next delivery, not only views that move after it subscribed
-        // (review of 13e: a plugin loaded after another one wanting the
-        // kind saw nothing until a scroll).
+        // next delivery, not only views that move after it subscribed (a
+        // plugin loaded after another one wanting the kind saw nothing
+        // until a scroll).
         if kinds.contains(EventKinds::VISIBLE) {
             self.hooks.visible.clear();
         }
         Ok(id)
     }
 
-    /// [`unsubscribe`](Self::unsubscribe) if `owner` subscribed `id`
-    /// (Stage 14: a plugin's `ed:off`, Emacs's `remove-hook`).
+    /// [`unsubscribe`](Self::unsubscribe) if `owner` subscribed `id` (a
+    /// plugin's `ed:off`, Emacs's `remove-hook`).
     pub fn unsubscribe_as(&mut self, owner: Owner, id: HookId) -> bool {
         if self.hooks.subs.get(id.0).is_none_or(|s| s.owner != owner) {
             return false;
@@ -383,8 +382,8 @@ impl Editor {
         selection: bool,
     ) {
         if from != to {
-            // A first line that names a language (a shebang) is detected
-            // as it is typed (Stage 10b).
+            // A first line that names a language (a shebang) is detected as
+            // it is typed.
             self.redetect_after(doc, from, to);
             self.emit(EditorEvent::DocumentChanged { doc, from, to });
         }
@@ -393,23 +392,23 @@ impl Editor {
         }
     }
 
-    /// Delivers the queued events now (after direct API calls; `handle`
-    /// and `run` deliver on their own), then brings every view on screen
-    /// up to date with its document: this is the outermost boundary of
-    /// every operation, after anything a subscriber edited (Stage 7c
-    /// follow-up review F1). Returns what subscribers changed.
+    /// Delivers the queued events now (after direct API calls; `handle` and
+    /// `run` deliver on their own), then brings every view on screen up to
+    /// date with its document: this is the outermost boundary of every
+    /// operation, after anything a subscriber edited. Returns what
+    /// subscribers changed.
     pub fn flush_events(&mut self) -> Effects {
-        // A shown key sequence extended or ended (Stage 13c).
+        // A shown key sequence extended or ended.
         self.note_pending_keys();
         let mut fx = self.deliver_queued();
         fx.scroll |= self.sync_visible();
-        // What is on screen, for hooks that decorate it (Stage 13c): one
-        // more round, only if some hook wants it and a view changed.
+        // What is on screen, for hooks that decorate it: one more round,
+        // only if some hook wants it and a view changed.
         if self.hooks.wanted.intersects(EventKinds::VISIBLE) && self.note_visible() {
             fx = fx.or(self.deliver_queued());
             fx.scroll |= self.sync_visible();
         }
-        // Status-line segments whose view, revision or mode moved (13c).
+        // Status-line segments whose view, revision or mode moved.
         fx.message |= self.refresh_segments();
         // Plugin events are delivered: their data goes.
         if self.hooks.queue.is_empty() && !self.hooks.dispatching {
@@ -418,8 +417,8 @@ impl Editor {
         fx
     }
 
-    /// Sends plugin event `name` with `data` to the hooks that want it
-    /// (Stage 13c), delivered at the end of the operation; `false` past
+    /// Sends plugin event `name` with `data` to the hooks that want it,
+    /// delivered at the end of the operation; `false` past
     /// [`MAX_PLUGIN_EVENTS`] in one operation (none is sent).
     pub fn emit_plugin_event(&mut self, name: &str, data: serde_json::Value) -> bool {
         if !self.hooks.wanted.intersects(EventKinds::PLUGIN) {
@@ -550,7 +549,7 @@ impl Editor {
 
     /// The delivery round under way, or the last one: hooks of one round
     /// are given the same events (filtered per hook), so a frontend may
-    /// build what it hands them once per round (Stage 13a-1).
+    /// build what it hands them once per round.
     pub fn delivery_round(&self) -> u64 {
         self.hooks.rounds
     }
