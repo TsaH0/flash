@@ -363,7 +363,9 @@ fn confirm_answers_true_or_false() {
     }
 }
 
-/// Iterations of `for i = 1, n do end` that take about a millisecond.
+/// Iterations of `for i = 1, n do end` that take at least about a
+/// millisecond: the fastest of several timings, as the first ones may run
+/// before the CPU is at full speed.
 fn per_ms(h: &mut Host, ed: &mut Editor) -> f64 {
     h.load(
         ed,
@@ -373,15 +375,21 @@ fn per_ms(h: &mut Host, ed: &mut Editor) -> f64 {
     )
     .unwrap();
     let n = 2_000_000;
-    let t = Instant::now();
-    ed.run_named(
-        "spin",
-        &Context {
-            arg: Some(&n.to_string()),
-            ..Context::default()
-        },
-    );
-    n as f64 / (t.elapsed().as_secs_f64() * 1000.0)
+    let fastest = (0..20)
+        .map(|_| {
+            let t = Instant::now();
+            ed.run_named(
+                "spin",
+                &Context {
+                    arg: Some(&n.to_string()),
+                    ..Context::default()
+                },
+            );
+            t.elapsed()
+        })
+        .min()
+        .unwrap();
+    n as f64 / (fastest.as_secs_f64() * 1000.0)
 }
 
 #[test]

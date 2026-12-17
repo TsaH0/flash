@@ -235,7 +235,12 @@ fn ctrl_slash_toggles_shell_dock_and_the_same_shell_comes_back() {
     keys(&mut ed, &mut plugins, "C-/");
     assert_eq!(panel_titles(&ed), ["terminal"], "{}", ed.message());
     assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
-    keys(&mut ed, &mut plugins, "x = 4 2 ret e c h o space $ x ret");
+    type_at_prompt(
+        &mut ed,
+        &mut plugins,
+        &rx,
+        "x = 4 2 ; e c h o space $ x ret",
+    );
     term_until(&mut ed, &mut plugins, &rx, |ed| {
         focused_terminal(ed).lines().any(|l| l == "42")
     });
@@ -247,7 +252,7 @@ fn ctrl_slash_toggles_shell_dock_and_the_same_shell_comes_back() {
     // The same shell, its variable still set.
     keys(&mut ed, &mut plugins, "C-/");
     assert_eq!(ed.view(ed.focus().unwrap()).unwrap().doc(), shell);
-    keys(&mut ed, &mut plugins, "e c h o space $ x $ x ret");
+    type_at_prompt(&mut ed, &mut plugins, &rx, "e c h o space $ x $ x ret");
     term_until(&mut ed, &mut plugins, &rx, |ed| {
         focused_terminal(ed).lines().any(|l| l == "4242")
     });
@@ -296,6 +301,21 @@ fn focused_doc(ed: &Editor) -> flash_core::DocumentId {
     ed.view(ed.focus().unwrap()).unwrap().doc()
 }
 
+/// Types `typed` at the focused shell's prompt, once it shows one. Keys
+/// sent sooner are echoed before the prompt is printed, and the command's
+/// output then follows the prompt on its line.
+fn type_at_prompt(
+    ed: &mut Editor,
+    plugins: &mut Plugins,
+    rx: &std::sync::mpsc::Receiver<crate::terminals::TermMsg>,
+    typed: &str,
+) {
+    term_until(ed, plugins, rx, |ed| {
+        focused_terminal(ed).trim_end().ends_with(['$', '#'])
+    });
+    keys(ed, plugins, typed);
+}
+
 /// Pumps terminal messages until the shell in the focused pane printed
 /// `line` as a line of its own.
 fn shell_printed(
@@ -324,7 +344,12 @@ fn alt_t_n_opens_a_shell_tab_that_the_buffer_list_and_tab_keys_come_back_to() {
     let tab = focused_doc(&ed);
     assert!(ed.is_terminal(tab));
     assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
-    keys(&mut ed, &mut plugins, "x = 4 2 ret e c h o space $ x ret");
+    type_at_prompt(
+        &mut ed,
+        &mut plugins,
+        &rx,
+        "x = 4 2 ; e c h o space $ x ret",
+    );
     shell_printed(&mut ed, &mut plugins, &rx, "42");
     // C-\ leaves the terminal mode: keys act on the editor again.
     keys(&mut ed, &mut plugins, "C-\\");
@@ -338,7 +363,7 @@ fn alt_t_n_opens_a_shell_tab_that_the_buffer_list_and_tab_keys_come_back_to() {
     keys(&mut ed, &mut plugins, "A-t l");
     assert_eq!(focused_doc(&ed), tab);
     assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
-    keys(&mut ed, &mut plugins, "e c h o space $ x $ x ret");
+    type_at_prompt(&mut ed, &mut plugins, &rx, "e c h o space $ x $ x ret");
     shell_printed(&mut ed, &mut plugins, &rx, "4242");
     // The buffer picker lists it by name.
     keys(&mut ed, &mut plugins, "C-\\ space b");
@@ -366,7 +391,7 @@ fn alt_p_n_opens_a_shell_pane_beside_and_alt_keys_move_between_panes() {
     let (f, p) = (ed.tiles()[0].1, ed.tiles()[1].1);
     assert!(p.x > f.x && p.y == f.y, "beside: {f:?} {p:?}");
     assert_eq!(ed.input_mode(), flash_core::ModeId::TERMINAL);
-    keys(&mut ed, &mut plugins, "e c h o space p a n e ret");
+    type_at_prompt(&mut ed, &mut plugins, &rx, "e c h o space p a n e ret");
     shell_printed(&mut ed, &mut plugins, &rx, "pane");
     // A-h from the terminal: to the file, in normal mode.
     keys(&mut ed, &mut plugins, "A-h");
