@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use winit::window::Window;
 
-use crate::atlas::GlyphAtlas;
+use crate::atlas::{FontLoader, GlyphAtlas};
 use crate::cursor::Corners;
 
 #[repr(C)]
@@ -144,6 +144,7 @@ pub struct GpuState {
 impl GpuState {
     pub fn new(
         window: Arc<Window>,
+        fonts: FontLoader,
         font_family: Option<String>,
         font_size_px: f32,
     ) -> Result<Self, String> {
@@ -211,7 +212,7 @@ impl GpuState {
         };
         surface.configure(&device, &config);
 
-        let atlas = GlyphAtlas::new(&device, font_family, font_size_px);
+        let atlas = GlyphAtlas::new(&device, fonts.finish(), font_family, font_size_px);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("flash-gui-shader"),

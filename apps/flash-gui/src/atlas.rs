@@ -3,6 +3,9 @@
 //! Each unique `(grapheme, bold, italic)` is shaped and rasterized once on CPU,
 //! uploaded to a single `Rgba8UnormSrgb` GPU texture, and drawn via instanced quads.
 
+use std::io;
+use std::thread::{self, JoinHandle};
+
 use rustc_hash::FxHashMap;
 
 /// Printable ASCII, cached in a table: no key to build or hash for the
@@ -56,6 +59,30 @@ pub struct CellMetrics {
     pub font_size: f32,
 }
 
+/// The system's fonts, being listed on a thread of their own: every
+/// installed face's tables are read, which is slow when the files are not
+/// in the disk cache, and window and GPU setup can overlap it.
+pub struct FontLoader(io::Result<JoinHandle<FontSystem>>);
+
+impl FontLoader {
+    pub fn spawn() -> Self {
+        Self(
+            thread::Builder::new()
+                .name("flash-gui-fonts".to_owned())
+                .spawn(FontSystem::new),
+        )
+    }
+
+    /// Waits for the fonts. Without the thread (it did not start, or it
+    /// panicked) they are listed here instead.
+    pub fn finish(self) -> FontSystem {
+        self.0
+            .ok()
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_else(FontSystem::new)
+    }
+}
+
 /// Dynamic GPU glyph atlas with shelf packing.
 pub struct GlyphAtlas {
     font_system: FontSystem,
@@ -84,8 +111,12 @@ pub struct GlyphAtlas {
 }
 
 impl GlyphAtlas {
-    pub fn new(device: &wgpu::Device, family_name: Option<String>, font_size_px: f32) -> Self {
-        let mut font_system = FontSystem::new();
+    pub fn new(
+        device: &wgpu::Device,
+        mut font_system: FontSystem,
+        family_name: Option<String>,
+        font_size_px: f32,
+    ) -> Self {
         let swash_cache = SwashCache::new();
         let metrics = measure_cell(&mut font_system, family_name.as_deref(), font_size_px);
         let mut scratch_buffer = Buffer::new(
@@ -434,5 +465,22 @@ fn measure_cell(
         height: line_height,
         baseline,
         font_size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::thread;
+
+    use super::FontLoader;
+
+    #[test]
+    fn fonts_load_with_or_without_the_thread() {
+        let faces = FontLoader::spawn().finish().db().len();
+        let not_started = FontLoader(Err(io::Error::other("no thread")));
+        assert_eq!(not_started.finish().db().len(), faces);
+        let panicked = FontLoader(Ok(thread::spawn(|| panic!("listing fonts"))));
+        assert_eq!(panicked.finish().db().len(), faces);
     }
 }
