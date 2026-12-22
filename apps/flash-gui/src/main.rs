@@ -36,7 +36,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
-use crate::atlas::CellMetrics;
+use crate::atlas::{CellMetrics, FontLoader};
 use crate::backend::{Backend, GuiWake};
 use crate::gpu::GpuState;
 use crate::input::{InputAction, convert_key};
@@ -157,6 +157,8 @@ fn parse_cli(args: &[OsString]) -> Result<Cli, String> {
 struct FlashGuiApp {
     cli: Cli,
     proxy: EventLoopProxy<GuiWake>,
+    /// Taken when the window is made.
+    fonts: Option<FontLoader>,
     window: Option<Arc<Window>>,
     window_title: String,
     title_key: TitleKey,
@@ -230,11 +232,12 @@ struct TitleKey {
 }
 
 impl FlashGuiApp {
-    fn new(cli: Cli, proxy: EventLoopProxy<GuiWake>) -> Self {
+    fn new(cli: Cli, proxy: EventLoopProxy<GuiWake>, fonts: FontLoader) -> Self {
         let animate = cli.animate_cursor;
         Self {
             cli,
             proxy,
+            fonts: Some(fonts),
             window: None,
             window_title: String::from("Flash"),
             title_key: TitleKey::default(),
@@ -475,7 +478,8 @@ impl ApplicationHandler<GuiWake> for FlashGuiApp {
         // The command line's font for now; the config's once it is read.
         let (family, size) = wanted_font(&self.cli, self.backend.as_ref(), self.zoom);
         let font_px = (size * self.scale_factor).round();
-        let gpu = match GpuState::new(Arc::clone(&window), family, font_px) {
+        let fonts = self.fonts.take().unwrap_or_else(FontLoader::spawn);
+        let gpu = match GpuState::new(Arc::clone(&window), fonts, family, font_px) {
             Ok(g) => g,
             Err(e) => {
                 self.error = Some(e);
@@ -690,6 +694,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // First, so that it overlaps as much of the start as it can.
+    let fonts = FontLoader::spawn();
     let event_loop = match EventLoop::<GuiWake>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
@@ -698,7 +704,7 @@ fn main() -> ExitCode {
         }
     };
     let proxy = event_loop.create_proxy();
-    let mut app = FlashGuiApp::new(cli, proxy);
+    let mut app = FlashGuiApp::new(cli, proxy, fonts);
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("flash-gui: {e}");
         return ExitCode::FAILURE;
